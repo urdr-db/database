@@ -164,7 +164,8 @@ impl<'s> Checker<'s> {
 
     fn run(&self) -> Result<()> {
         self.declarations()?;
-        for d in &self.s.declarations {
+        // Declarations of used packages were checked with their package.
+        for d in self.s.declarations.iter().filter(|d| d.package == 0) {
             self.element(&d.element)?;
             walk(&d.element.children, &mut |e| self.element(e))?;
             let children: Vec<&Instr> = d.element.children.iter().collect();
@@ -689,6 +690,13 @@ impl<'s> Checker<'s> {
     }
 
     fn template(&self, e: &XslElement) -> Result<()> {
+        if e.attr("name").is_none() && e.attr("visibility").is_some() {
+            return Err(self.err(
+                "XTSE0500",
+                "only a named xsl:template can have a visibility",
+                e.pos,
+            ));
+        }
         if e.attr("match").is_none() {
             if e.attr("name").is_none() {
                 return Err(self.err("XTSE0500", "xsl:template needs match or name", e.pos));

@@ -171,3 +171,7 @@ unless asked.
 
 - Running a stylesheet from Studio.
 - Streaming (`xsl:stream`) and schema-aware XSLT.
+- Stylesheet packages in the database. The XSLT engine understands
+  `xsl:package` and `xsl:use-package`, with visibility and overrides,
+  but a stylesheet run in the server cannot find a package yet; a
+  `packages/` folder in each database is planned.

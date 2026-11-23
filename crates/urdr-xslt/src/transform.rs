@@ -241,6 +241,15 @@ pub fn run(
             None => {}
         }
     }
+    if matches!(prepared.entry, Entry::Mode(_))
+        && options.select.is_none()
+        && options.context_item.is_none()
+    {
+        return Err(XsltError::new(
+            "XTDE0044",
+            "a transformation that starts in a mode needs an initial match selection",
+        ));
+    }
     let select = options.select.clone().unwrap_or_else(|| {
         options
             .context_item

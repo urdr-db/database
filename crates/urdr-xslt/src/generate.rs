@@ -37,6 +37,7 @@ use urdr_xq_syntax::ast::{
 use crate::compile::{Instr, LiteralElement, Stylesheet, Value, XslElement};
 use crate::error::{Result, XsltError};
 use crate::names::{FN_NS, XSLT_NS};
+use crate::package::ComponentKind;
 use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
 
 /// The namespace of the functions and variables the generated module
@@ -831,14 +832,17 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         }
     }
     if let Entry::Function(n, arity) = entry {
-        let public = functions.iter().any(|(fname, a, f)| {
-            fname.as_ref() == Some(n)
-                && a == arity
-                && matches!(
-                    f.text("visibility").map(str::trim),
-                    Some("public" | "final")
-                )
-        });
+        let public = match s.visibility(ComponentKind::Function, n, *arity) {
+            Some(v) => v.is_exposed(),
+            None => functions.iter().any(|(fname, a, f)| {
+                fname.as_ref() == Some(n)
+                    && a == arity
+                    && matches!(
+                        f.text("visibility").map(str::trim),
+                        Some("public" | "final")
+                    )
+            }),
+        };
         if !public {
             return Err(err(
                 "XTDE0041",
@@ -919,6 +923,16 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             (1..=*arity).map(|i| gvar(&format!("arg{i}"))).collect(),
         ),
         Entry::Mode(m) => {
+            if let Some(name) = m {
+                if s.visibility(ComponentKind::Mode, name, 0)
+                    .is_some_and(|v| !v.is_exposed())
+                {
+                    return Err(err(
+                        "XTDE0045",
+                        format!("the mode Q{{{}}}{} is not public", name.0, name.1),
+                    ));
+                }
+            }
             let m = m.clone().or_else(|| {
                 s.settings
                     .default_mode
@@ -937,6 +951,14 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             )
         }
         Entry::Template(n) => {
+            if s.visibility(ComponentKind::Template, n, 0)
+                .is_some_and(|v| !v.is_exposed())
+            {
+                return Err(err(
+                    "XTDE0040",
+                    format!("the template Q{{{}}}{} is not public", n.0, n.1),
+                ));
+            }
             let i = *g.named.get(n).ok_or_else(|| {
                 err(
                     "XTDE0040",
@@ -989,6 +1011,21 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         params,
         result_document_names: g.result_document_names,
     })
+}
+
+/// Whether a declaration is an abstract component that nothing
+/// overrides: invoking it is an error (section 3.5.3.3).
+fn is_abstract(e: &XslElement) -> bool {
+    e.text("visibility").map(str::trim) == Some("abstract")
+}
+
+/// `XTDE3052` for invoking the abstract component `e`.
+fn abstract_call(e: &XslElement) -> Expr {
+    let n = e.text("name").unwrap_or_default();
+    error_call(
+        "XTDE3052",
+        &format!("{n} is abstract and no package overrides it"),
+    )
 }
 
 /// Default priority of one alternative of a pattern (section 6.5).
@@ -1400,6 +1437,9 @@ impl<'s> Gen<'s> {
     /// The value of a variable or parameter element: its `select`, or its
     /// content (a document node unless `as` is given), or `""`.
     fn variable_value(&mut self, e: &XslElement) -> Result<Expr> {
+        if is_abstract(e) {
+            return Ok(abstract_call(e));
+        }
         if let Some(x) = expr_attr(e, "select")? {
             return Ok(self.prepare(x));
         }
@@ -1445,7 +1485,11 @@ impl<'s> Gen<'s> {
                 }
             })
             .collect();
-        let b = self.constructor(&body(e))?;
+        let b = if is_abstract(e) {
+            abstract_call(e)
+        } else {
+            self.constructor(&body(e))?
+        };
         Ok(PrologDecl::Function {
             annotations: Vec::new(),
             name: name(&n.0, &n.1),
@@ -1470,7 +1514,11 @@ impl<'s> Gen<'s> {
         self.rule_absent = children(e, "context-item").any(|c| c.text("use") == Some("absent"));
         let pos = gname("pos");
         let last = gname("last");
-        let b = self.constructor(&body(e));
+        let b = if is_abstract(e) {
+            Ok(abstract_call(e))
+        } else {
+            self.constructor(&body(e))
+        };
         self.rule_absent = false;
         let mut b = b?;
         bind_focus_seq(&mut b, &pos, &last);
@@ -1527,6 +1575,9 @@ impl<'s> Gen<'s> {
         };
         if let Some(ty) = type_attr(e) {
             result = coerce(result, Some(&ty), "XTTE0505");
+        }
+        if is_abstract(e) {
+            result = abstract_call(e);
         }
         self.in_template = false;
         self.current_mode = None;
@@ -2744,7 +2795,10 @@ impl Gen<'_> {
         }
         (self.in_template, self.current_mode, self.current_rule) = saved;
         let ctx = gname("ctx");
-        let all = seq(parts);
+        let all = match self.attribute_sets[i].1.iter().find(|d| is_abstract(d)) {
+            Some(d) => abstract_call(d),
+            None => seq(parts),
+        };
         let body = if_(
             fn_("exists", vec![var(ctx.clone())]),
             map_op(var(ctx.clone()), all.clone()),

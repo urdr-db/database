@@ -73,6 +73,61 @@ fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence),
     Ok(((qname.uri, qname.local), v))
 }
 
+/// The packages a test case offers, by name, version and file.
+struct CatalogPackages(Vec<(String, String, std::path::PathBuf)>);
+
+impl urdr_xslt::PackageLoader for CatalogPackages {
+    fn versions(&self, name: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(n, _, _)| n == name)
+            .map(|(_, v, _)| v.clone())
+            .collect()
+    }
+
+    fn load(&self, name: &str, version: &str) -> Result<(String, Vec<u8>), String> {
+        let (_, _, file) = self
+            .0
+            .iter()
+            .find(|(n, v, _)| n == name && v == version)
+            .ok_or_else(|| format!("no package {name} {version}"))?;
+        let text =
+            std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        Ok((file_uri(file), text))
+    }
+}
+
+/// The `name` and `package-version` of the `xsl:package` in `file`, for
+/// catalog entries that do not give them.
+fn package_header(file: &Path) -> (Option<String>, Option<String>) {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return (None, None);
+    };
+    let Some(start) = text.find(":package").or_else(|| text.find("<package")) else {
+        return (None, None);
+    };
+    let tag = &text[start..];
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+    let attr = |name: &str| {
+        let mut rest = tag;
+        while let Some(i) = rest.find(name) {
+            let before = rest[..i].chars().last();
+            let after = rest[i + name.len()..].trim_start();
+            if before.is_some_and(char::is_whitespace) {
+                if let Some(v) = after.strip_prefix('=') {
+                    let v = v.trim_start();
+                    let q = v.chars().next()?;
+                    let v = &v[1..];
+                    return v.find(q).map(|e| v[..e].trim().to_owned());
+                }
+            }
+            rest = &rest[i + name.len()..];
+        }
+        None
+    };
+    (attr("name"), attr("package-version"))
+}
+
 impl XsltProcessor for UrdrXsltProcessor {
     fn name(&self) -> String {
         "urdr".into()
@@ -88,25 +143,49 @@ impl XsltProcessor for UrdrXsltProcessor {
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun {
         let unsupported = |why: &str| XsltRun::of(Execution::Unsupported(why.to_owned()));
         let test = &request.test_case.test;
-        if !test.packages.is_empty() || request.environment.is_some_and(|e| !e.packages.is_empty())
-        {
-            return unsupported("packages are not supported yet (X-04)");
-        }
+        let packages = test
+            .packages
+            .iter()
+            .chain(request.environment.iter().flat_map(|e| &e.packages));
         let stylesheets = test
             .stylesheets
             .iter()
             .chain(request.environment.iter().flat_map(|e| &e.stylesheets));
-        let Some(principal) = stylesheets.clone().find(|s| s.is_principal()) else {
-            return unsupported(
-                "no principal stylesheet (embedded stylesheets are not supported yet)",
-            );
+        let principal_file = match stylesheets.clone().find(|s| s.is_principal()) {
+            Some(s) => &s.file,
+            None => match packages
+                .clone()
+                .find(|p| p.role.as_deref() == Some("principal"))
+            {
+                Some(p) => &p.file,
+                None => {
+                    return unsupported(
+                        "no principal stylesheet (embedded stylesheets are not supported yet)",
+                    );
+                }
+            },
         };
-        let text = match std::fs::read(&principal.file) {
+        let library = CatalogPackages(
+            packages
+                .filter(|p| p.role.as_deref() != Some("principal"))
+                .map(|p| {
+                    let (name, version) = package_header(&p.file);
+                    (
+                        name.or_else(|| p.uri.clone()).unwrap_or_default(),
+                        version
+                            .or_else(|| p.package_version.clone())
+                            .unwrap_or_else(|| "1".into()),
+                        p.file.clone(),
+                    )
+                })
+                .collect(),
+        );
+        let text = match std::fs::read(principal_file) {
             Ok(t) => t,
             Err(e) => {
                 return XsltRun::of(Execution::Unsupported(format!(
                     "cannot read {}: {e}",
-                    principal.file.display()
+                    principal_file.display()
                 )));
             }
         };
@@ -123,9 +202,10 @@ impl XsltProcessor for UrdrXsltProcessor {
         let options = CompileOptions {
             static_params,
             loader: Some(&FileLoader),
+            packages: Some(&library),
         };
         let stylesheet =
-            match urdr_xslt::read_stylesheet(&text, &file_uri(&principal.file), &options) {
+            match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {
                 Ok(s) => s,
                 Err(e) => {
                     return XsltRun::of(Execution::Error {

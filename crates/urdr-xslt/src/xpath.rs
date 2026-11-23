@@ -47,7 +47,7 @@ pub struct NameContext {
 }
 
 impl NameContext {
-    fn lookup(&self, prefix: &str) -> Option<&str> {
+    pub(crate) fn lookup(&self, prefix: &str) -> Option<&str> {
         self.namespaces
             .iter()
             .rev()
