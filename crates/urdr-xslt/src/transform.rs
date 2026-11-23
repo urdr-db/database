@@ -54,6 +54,41 @@ pub struct TransformOptions {
     /// browser) needs this set, or those functions fail with
     /// `urdr:NIMP0001`.
     pub current_datetime: Option<urdr_xdm::DateTime>,
+    /// Receives the documents `xsl:message` and failed `xsl:assert`
+    /// instructions make, also when the transformation then fails;
+    /// `None` drops them.
+    pub messages: Option<Arc<Messages>>,
+    /// Check `xsl:assert` instructions. Off by default, as the
+    /// specification asks (section 23.2).
+    pub assertions: bool,
+}
+
+/// Collects the messages of a transformation (`xsl:message`), each a
+/// document node, in the order they were made.
+#[derive(Debug, Default)]
+pub struct Messages(std::sync::Mutex<Vec<Sequence>>);
+
+impl Messages {
+    /// The messages so far, leaving none.
+    pub fn take(&self) -> Vec<Sequence> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+impl urdr_xq_exec::TraceSink for Messages {
+    fn trace(&self, label: &str, value: &Sequence) {
+        if label == crate::generate::MESSAGE_LABEL {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(value.clone());
+        }
+    }
 }
 
 impl Default for Entry {
@@ -235,6 +270,10 @@ pub fn run(
     for (i, arg) in options.function_params.iter().enumerate() {
         variables.insert(var_name(GEN_NS, &format!("arg{}", i + 1)), arg.clone());
     }
+    variables.insert(
+        var_name(GEN_NS, crate::generate::ASSERTIONS_VAR),
+        Sequence::one(urdr_xdm::AtomicValue::boolean(options.assertions)),
+    );
     let dc = DynamicContext {
         context_item: options.context_item.clone(),
         variables,
@@ -246,6 +285,10 @@ pub fn run(
         // expressions wrapped in the `urdr:xpath1-compatibility` pragma.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
+        trace: options
+            .messages
+            .clone()
+            .map(|m| m as Arc<dyn urdr_xq_exec::TraceSink>),
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {

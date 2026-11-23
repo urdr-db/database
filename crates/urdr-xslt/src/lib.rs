@@ -45,5 +45,5 @@ pub use error::{Location, XsltError};
 pub use generate::Entry;
 pub use space::{SpaceRules, parse_source};
 pub use transform::{
-    Prepared, ResultDocument, TransformOptions, TransformResult, prepare, run, transform,
+    Messages, Prepared, ResultDocument, TransformOptions, TransformResult, prepare, run, transform,
 };

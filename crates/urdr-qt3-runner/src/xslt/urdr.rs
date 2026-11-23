@@ -138,7 +138,8 @@ impl XsltProcessor for UrdrXsltProcessor {
             let p = p.map_err(|e| format!("err:{}", e.code()));
             Execution::Value(Box::new(UrdrValue(v, p)))
         };
-        match self.run(&stylesheet, request) {
+        let messages = Arc::new(urdr_xslt::Messages::default());
+        let mut run = match self.run(&stylesheet, request, &messages) {
             Ok((principal, result)) => {
                 let mut run = XsltRun::of(value(principal, result.output));
                 run.result_documents = result
@@ -148,15 +149,20 @@ impl XsltProcessor for UrdrXsltProcessor {
                     .collect();
                 run
             }
-            Err(Failure::Unsupported(why)) => unsupported(&why),
+            Err(Failure::Unsupported(why)) => return unsupported(&why),
             Err(Failure::Error(code, message)) => {
                 if code.ends_with("NIMP0001") {
-                    unsupported(&message)
-                } else {
-                    XsltRun::of(Execution::Error { code, message })
+                    return unsupported(&message);
                 }
+                XsltRun::of(Execution::Error { code, message })
             }
-        }
+        };
+        run.messages = messages
+            .take()
+            .into_iter()
+            .map(|m| value(m, Ok(Params::default())))
+            .collect();
+        run
     }
 
     fn check(&mut self, value: &dyn QueryValue, assertion: &XsltAssertion) -> Result<bool, String> {
@@ -432,6 +438,7 @@ impl UrdrXsltProcessor {
         &mut self,
         stylesheet: &urdr_xslt::compile::Stylesheet,
         request: &XsltRequest<'_>,
+        messages: &Arc<urdr_xslt::Messages>,
     ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
@@ -476,16 +483,21 @@ impl UrdrXsltProcessor {
                 .map_err(|e| Failure::Unsupported(e.to_string()))
         };
         let mut select = None;
+        let mut template_params = HashMap::new();
+        let mut tunnel_params = HashMap::new();
+        let mut function_params = Vec::new();
         let entry = match &test.initial {
+            // Without an entry point, templates are applied to the source
+            // document when there is one, and `xsl:initial-template` is
+            // called when there is none.
+            None if context_item.is_some() => Some(Entry::Mode(None)),
             None => None,
             Some(Initial::Mode {
                 name,
                 select: sel,
                 params: ps,
             }) => {
-                if !ps.is_empty() {
-                    return Err(Failure::Unsupported("initial mode parameters".into()));
-                }
+                entry_params(ps, &context_item, &mut template_params, &mut tunnel_params)?;
                 if let Some(sel) = sel {
                     let check = XPathCheck {
                         xpath: sel.clone(),
@@ -501,13 +513,20 @@ impl UrdrXsltProcessor {
                 })
             }
             Some(Initial::Template { name, params: ps }) => {
-                if !ps.is_empty() {
-                    return Err(Failure::Unsupported("initial template parameters".into()));
-                }
+                entry_params(ps, &context_item, &mut template_params, &mut tunnel_params)?;
                 Some(Entry::Template(resolve(name)?))
             }
-            Some(Initial::Function { .. }) => {
-                return Err(Failure::Unsupported("an initial function".into()));
+            Some(Initial::Function { name, params: ps }) => {
+                for p in ps {
+                    let check = XPathCheck {
+                        xpath: p.select.clone(),
+                        namespaces: p.namespaces.clone(),
+                    };
+                    function_params.push(
+                        xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?,
+                    );
+                }
+                Some(Entry::Function(resolve(name)?, ps.len()))
             }
         };
         let result = urdr_xslt::transform(
@@ -525,6 +544,12 @@ impl UrdrXsltProcessor {
                     None,
                 ),
                 current_datetime: None,
+                template_params,
+                tunnel_params,
+                function_params,
+                messages: Some(Arc::clone(messages)),
+                // The suite's `enable_assertions` dependency is met.
+                assertions: true,
                 ..TransformOptions::default()
             },
         )?;
@@ -533,4 +558,32 @@ impl UrdrXsltProcessor {
         let principal = result.principal.clone();
         Ok((principal, result))
     }
+}
+
+/// Evaluates the parameters of the initial mode or template into the
+/// ordinary and tunnel parameter maps.
+fn entry_params(
+    ps: &[XsltParam],
+    context_item: &Option<Item>,
+    params: &mut HashMap<(String, String), Sequence>,
+    tunnel: &mut HashMap<(String, String), Sequence>,
+) -> Result<(), Failure> {
+    for p in ps {
+        let name = p
+            .name
+            .as_deref()
+            .ok_or(Failure::Unsupported("a parameter without a name".into()))?;
+        let ctx = NameContext {
+            namespaces: Arc::new(p.namespaces.clone()),
+            default_element_namespace: String::new(),
+        };
+        let q = resolve_qname(name, &ctx, None).map_err(|e| Failure::Unsupported(e.to_string()))?;
+        let check = XPathCheck {
+            xpath: p.select.clone(),
+            namespaces: p.namespaces.clone(),
+        };
+        let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
+        if p.tunnel { &mut *tunnel } else { &mut *params }.insert((q.uri, q.local), v);
+    }
+    Ok(())
 }

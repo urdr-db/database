@@ -1633,7 +1633,8 @@ impl Compiler<'_, '_> {
                 let mut out = Vec::new();
                 for n in &e.children {
                     match n {
-                        Node::Text(t, p) => out.push(Instr::Text(t.clone(), *p)),
+                        // A text value template with `expand-text="yes"`.
+                        Node::Text(t, p) => out.push(self.text(t, *p, settings)?),
                         Node::Element(c) => {
                             return Err(
                                 self.at(err("XTSE0010", "xsl:text can contain only text"), c.pos)
