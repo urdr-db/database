@@ -56,8 +56,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// (decision `binary-store`). Minor 7 has `Validate` check every schema
 /// hint in its own language (XML Schema, RELAX NG, Schematron, DTD), with
 /// `ValidationIssue.language`, `ValidationIssue.severity` and
-/// `ValidationReport.languages` (decision `validate-request`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 7 };
+/// `ValidationReport.languages` (decision `validate-request`). Minor 8
+/// added schemas on plain `http:` after the user agrees:
+/// `Validate.allow_http`, `DescribeSchema.allow_http`, `http_schemas` on
+/// `ValidationReport` and `SchemaOutline`, and `SchemaCopy.plain_http`
+/// (decision `schema-sources`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 8 };
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -106,6 +110,11 @@ pub const BINARY_STORE_MINOR: u32 = 6;
 /// reports a document whose only hints are in other languages as having
 /// no schema.
 pub const VALIDATE_LANGUAGES_MINOR: u32 = 7;
+
+/// The first minor version of major 1 whose servers download schemas on
+/// plain `http:` when a request says the user agreed, and list those not
+/// downloaded in `http_schemas`. A server before it ignores `allow_http`.
+pub const HTTP_SCHEMAS_MINOR: u32 = 8;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

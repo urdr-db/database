@@ -6,7 +6,11 @@
 //! The server downloads such a schema once and keeps the copy, but only
 //! when every one of these holds:
 //!
-//! 1. the address is `https:`, with no user name or password in it;
+//! 1. the address is `https:`, with no user name or password in it; or
+//!    plain `http:` when the user who asks has agreed to it after being
+//!    told the dangers ([`SchemaSites::check_with`], decision
+//!    `schema-sources`: a plain download can be read and changed on the
+//!    way, and its copy is then used by everyone);
 //! 2. its host matches a pattern the administrator listed
 //!    ([`SchemaSitesConfig::hosts`], `[schemas] hosts` in `urdr.toml`),
 //!    with the same patterns as the query sandbox's hosts;
@@ -80,10 +84,12 @@ pub struct SchemaUrl {
     pub url: String,
     /// The host name, or an IP address (IPv6 without brackets).
     pub host: String,
-    /// The port, 443 unless the address names one.
+    /// The port, 443 (80 for `http:`) unless the address names one.
     pub port: u16,
     /// What follows the host and port: path and query, at least `/`.
     pub path: String,
+    /// `false` for a plain `http:` address, which is fetched without TLS.
+    pub secure: bool,
 }
 
 /// The resolved list of schema sites and the download limits.
@@ -209,7 +215,15 @@ impl SchemaSites {
     /// for an unlisted host the pattern that would allow it, so a message
     /// can tell the administrator what to add.
     pub fn check(&self, url: &str) -> Result<SchemaUrl, AccessError> {
-        let parsed = parse_https(url)?;
+        self.check_with(url, false)
+    }
+
+    /// [`SchemaSites::check`], also allowing a plain `http:` address on a
+    /// listed host with `plain_http`: only when the user who asks has
+    /// agreed to it. The other checks are the same.
+    pub fn check_with(&self, url: &str, plain_http: bool) -> Result<SchemaUrl, AccessError> {
+        let parsed = parse_url(url, plain_http)?;
+        let default_port = if parsed.secure { 443 } else { 80 };
         // Patterns write IPv6 addresses in brackets.
         let name = if parsed.host.contains(':') {
             format!("[{}]", parsed.host)
@@ -224,7 +238,7 @@ impl SchemaSites {
                  can add {:?} to [schemas] hosts in urdr.toml or start the server \
                  with --allow-schema-host",
                 parsed.host,
-                if parsed.port == 443 {
+                if parsed.port == default_port {
                     name
                 } else {
                     format!("{name}:{}", parsed.port)
@@ -248,16 +262,31 @@ impl SchemaSites {
     }
 }
 
-/// Splits an `https:` address into host, port and path.
-fn parse_https(url: &str) -> Result<SchemaUrl, AccessError> {
+/// Whether `url` is a plain `http:` address, whatever else is wrong
+/// with it.
+#[must_use]
+pub fn is_plain_http(url: &str) -> bool {
+    url.split_once("://")
+        .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"))
+}
+
+/// Splits an `https:` address, or with `plain_http` an `http:` one, into
+/// host, port and path.
+fn parse_url(url: &str, plain_http: bool) -> Result<SchemaUrl, AccessError> {
     let denied = |why: &str| AccessError::Denied(format!("schema address {url:?}: {why}"));
     let url = url.split('#').next().unwrap_or(url);
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(denied("not an absolute https: address"));
     };
-    if !scheme.eq_ignore_ascii_case("https") {
-        return Err(denied("schemas are fetched over https: only"));
+    let secure = scheme.eq_ignore_ascii_case("https");
+    if !secure && !(plain_http && scheme.eq_ignore_ascii_case("http")) {
+        return Err(denied(if scheme.eq_ignore_ascii_case("http") {
+            "schemas are fetched over plain http: only when the user agrees to it"
+        } else {
+            "schemas are fetched over https: only"
+        }));
     }
+    let default_port = if secure { 443 } else { 80 };
     if url.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
         return Err(denied(
             "the address holds spaces, backslashes or control characters",
@@ -288,7 +317,7 @@ fn parse_https(url: &str) -> Result<SchemaUrl, AccessError> {
         }
     };
     let port = match port {
-        None | Some("") => 443,
+        None | Some("") => default_port,
         Some(p) => p
             .parse::<u16>()
             .ok()
@@ -317,16 +346,18 @@ fn parse_https(url: &str) -> Result<SchemaUrl, AccessError> {
     } else {
         host.clone()
     };
-    let shown_port = if port == 443 {
+    let shown_port = if port == default_port {
         String::new()
     } else {
         format!(":{port}")
     };
+    let scheme = if secure { "https" } else { "http" };
     Ok(SchemaUrl {
-        url: format!("https://{shown_host}{shown_port}{path}"),
+        url: format!("{scheme}://{shown_host}{shown_port}{path}"),
         host,
         port,
         path,
+        secure,
     })
 }
 
@@ -448,6 +479,31 @@ mod tests {
         ] {
             assert!(s.check(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn plain_http_only_when_agreed() {
+        let s = sites(&["tei-c.org"]);
+        let e = s.check("http://tei-c.org/a.rng").unwrap_err().to_string();
+        assert!(e.contains("agrees"), "{e}");
+        let u = s.check_with("http://TEI-C.org/a.rng#x", true).unwrap();
+        assert_eq!((u.port, u.secure), (80, false));
+        assert_eq!(u.url, "http://tei-c.org/a.rng");
+        assert_eq!(
+            s.check_with("http://tei-c.org:8080/a", true).unwrap().url,
+            "http://tei-c.org:8080/a"
+        );
+        assert!(s.check_with("https://tei-c.org/a", true).unwrap().secure);
+        // Agreeing allows plain http on listed sites, nothing else.
+        for bad in [
+            "http://example.org/a",
+            "ftp://tei-c.org/a",
+            "http://u@tei-c.org/a",
+        ] {
+            assert!(s.check_with(bad, true).is_err(), "{bad}");
+        }
+        assert!(is_plain_http("HTTP://x/y"));
+        assert!(!is_plain_http("https://x/y"));
     }
 
     #[test]

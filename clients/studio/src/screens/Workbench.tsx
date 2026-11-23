@@ -40,13 +40,13 @@ import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { documentExtensions, goToProblem, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { documentExtensions, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { fileKind, nameOf, onProjects as onProjectChange, readFile, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
@@ -305,6 +305,24 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
+  // Schemas on plain http: (decision `schema-sources`): the user is asked
+  // once per project, told the dangers, and the answer is kept in the
+  // project; without a project, for this visit. Until then nothing is
+  // downloaded over plain http.
+  const httpAnswer = useRef<"allowed" | "refused" | undefined>(project?.httpSchemas);
+  useEffect(() => {
+    if (project?.httpSchemas) httpAnswer.current = project.httpSchemas;
+  }, [project?.httpSchemas]);
+  const [httpAsk, setHttpAsk] = useState<string[]>();
+  const answerHttp = (answer: "allowed" | "refused") => {
+    httpAnswer.current = answer;
+    setHttpAsk(undefined);
+    if (project) void updateProject(project.id, { httpSchemas: answer });
+    if (answer === "allowed") {
+      outlines.current.clear();
+      if (view.current) recheck(view.current);
+    }
+  };
   /** A tab with an open transaction that the user asked to close. */
   const [closingTx, setClosingTx] = useState<number>();
   const [beginOpen, setBeginOpen] = useState(false);
@@ -1064,7 +1082,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       let problems: Problem[] = [];
       let languages: readonly string[] = [];
       try {
-        const report = await client.validate(ref.database, ref.path, text);
+        const report = await client.validate(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" });
+        if (report.httpSchemas.length > 0 && httpAnswer.current === undefined) setHttpAsk((asked) => asked ?? report.httpSchemas);
         schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
         languages = report.languages;
         problems = report.issues.map((i) => ({
@@ -1099,7 +1118,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const known = outlines.current.get(id);
     if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
     outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
-    client.describeSchema(ref.database, ref.path, text).then(
+    client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }).then(
       (outline) => outlines.current.set(id, { outline, key, at: Date.now(), asking: false }),
       // An older server, or a schema that does not load: suggest from the
       // document's own names, and ask again later.
@@ -1650,6 +1669,37 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           onConfirm={async () => closeTab(closingTx, true)}
         >
           Its transaction on {tabs.find((t) => t.id === closingTx)?.tx?.database} is still open. Closing the tab rolls it back, so none of its steps are saved. To keep them, commit first.
+        </ConfirmDialog>
+      )}
+      {httpAsk !== undefined && (
+        <ConfirmDialog
+          title="Download schemas over plain http?"
+          action={project ? "Allow for this project" : "Allow for this visit"}
+          cancel="Don't allow"
+          onClose={() => answerHttp("refused")}
+          onConfirm={async () => answerHttp("allowed")}
+        >
+          <p>
+            This document names {httpAsk.length === 1 ? "a schema" : "schemas"} on plain http:{" "}
+            {httpAsk.map((u, i) => (
+              <span key={u}>
+                {i > 0 && ", "}
+                <span className="mono" style={{ color: "var(--text)" }}>
+                  {u}
+                </span>
+              </span>
+            ))}
+            .
+          </p>
+          <p>
+            Plain http is not protected: anyone between the server and the site, such as a public network or a proxy, can read the schema and change it. A changed schema can let mistakes
+            through or report errors that are not there, and its Schematron rules run on your documents. The server keeps the first copy it downloads and uses it for everyone until an
+            administrator refreshes it in Admin › Schema sites.
+          </p>
+          <p>
+            {project ? "Studio asks once for this project; you can change the answer in the project's Edit dialog." : "Studio asks once for this visit."} If the site also offers https, changing the
+            document's address to https:// avoids the risk.
+          </p>
         </ConfirmDialog>
       )}
       {saver.dialogs}

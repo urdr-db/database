@@ -305,10 +305,12 @@ enum Then {
     /// `StoreDocument`, in this mode; `true` for a binary resource
     /// (protocol 1.6).
     Store(StoreMode, bool),
-    /// `Validate`, against this schema (empty: the one the document names).
-    Validate(String),
-    /// `DescribeSchema`, of this schema (empty: the one the document names).
-    Describe(String),
+    /// `Validate`, against this schema (empty: the one the document names);
+    /// `true` when the user agreed to plain `http:` downloads (1.8).
+    Validate(String, bool),
+    /// `DescribeSchema`, of this schema (empty: the one the document
+    /// names), and the same agreement.
+    Describe(String, bool),
 }
 
 type Requests = Arc<Mutex<HashMap<u32, InFlight>>>;
@@ -802,7 +804,7 @@ async fn dispatch<B: Backend>(
             let upload = Upload {
                 database: m.database,
                 path: m.path,
-                then: Then::Validate(m.schema),
+                then: Then::Validate(m.schema, m.allow_http),
                 data: m.data,
                 expected: None,
                 transaction: 0,
@@ -814,7 +816,7 @@ async fn dispatch<B: Backend>(
             let upload = Upload {
                 database: m.database,
                 path: m.path,
-                then: Then::Describe(m.schema),
+                then: Then::Describe(m.schema, m.allow_http),
                 data: m.data,
                 expected: None,
                 transaction: 0,
@@ -1208,13 +1210,27 @@ fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, tx
                 finish_versioned(rid, &ctx, result.map(|v| (started, Some(v)))).await;
             });
         }
-        Then::Validate(schema) => spawn_list(rid, started, ctx, move |b, u, budget| {
-            b.validate(u, &upload.database, &upload.path, &upload.data, &schema)
-                .map(|r| admin::validation_reports(&r, budget))
+        Then::Validate(schema, http) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.validate(
+                u,
+                &upload.database,
+                &upload.path,
+                &upload.data,
+                &schema,
+                http,
+            )
+            .map(|r| admin::validation_reports(&r, budget))
         }),
-        Then::Describe(schema) => spawn_list(rid, started, ctx, move |b, u, budget| {
-            b.describe_schema(u, &upload.database, &upload.path, &upload.data, &schema)
-                .map(|d| admin::schema_outlines(&d, budget))
+        Then::Describe(schema, http) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.describe_schema(
+                u,
+                &upload.database,
+                &upload.path,
+                &upload.data,
+                &schema,
+                http,
+            )
+            .map(|d| admin::schema_outlines(&d, budget))
         }),
     }
 }

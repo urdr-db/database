@@ -277,6 +277,13 @@ export interface ValidationReport {
    * something was checked.
    */
   languages: SchemaLanguage[];
+  /**
+   * Schemas on plain `http:` that were not downloaded, because
+   * `allowHttp` was not set and the server has no copy (protocol 1.8).
+   * Ask the user, telling them the dangers, and check again with
+   * `allowHttp` if they agree.
+   */
+  httpSchemas: string[];
 }
 
 /** An attribute a schema allows on an element (decision `describe-schema`). */
@@ -316,6 +323,8 @@ export interface SchemaOutline {
   schemas: string[];
   elements: OutlineElement[];
   note: string;
+  /** As {@link ValidationReport.httpSchemas} (protocol 1.8). */
+  httpSchemas: string[];
 }
 
 const VALIDATION_STATUS: Record<number, ValidationReport["status"]> = {
@@ -342,7 +351,7 @@ function validationReport(r: v1.ValidationReport, issues: ValidationIssue[]): Va
   let languages = r.languages.map((l) => SCHEMA_LANGUAGE[l] ?? "xsd");
   // A server before 1.7 does not say, and checks XML Schema only.
   if (languages.length === 0 && status !== "no-schema") languages = ["xsd"];
-  return { status, schemas: [...r.schemas], issues, note: r.note, languages };
+  return { status, schemas: [...r.schemas], issues, note: r.note, languages, httpSchemas: [...r.httpSchemas] };
 }
 
 export interface CollectionIndexes {
@@ -613,6 +622,11 @@ export interface SchemaCopy {
   bytes: number;
   /** When it was downloaded. */
   fetched: Date;
+  /**
+   * Downloaded over plain `http:`, which a user agreed to: it may have
+   * been changed on the way (protocol 1.8).
+   */
+  plainHttp: boolean;
 }
 
 /** Where the server may download schemas from, and what it keeps. */
@@ -1162,7 +1176,7 @@ export class Client {
     database: string,
     path: string,
     content: string | Uint8Array,
-    options: { schema?: string } = {},
+    options: { schema?: string; allowHttp?: boolean } = {},
   ): Promise<ValidationReport> {
     // Validate came with protocol 1.1; an older server would end the
     // connection over a frame type it does not know.
@@ -1179,6 +1193,7 @@ export class Client {
           database,
           path,
           schema: options.schema ?? "",
+          allowHttp: options.allowHttp ?? false,
           data: data.subarray(0, piece),
           continued: data.length > piece,
         },
@@ -1235,7 +1250,7 @@ export class Client {
     database: string,
     path: string,
     content: string | Uint8Array,
-    options: { schema?: string } = {},
+    options: { schema?: string; allowHttp?: boolean } = {},
   ): Promise<SchemaOutline> {
     if ((this.welcome?.version?.minor ?? 0) < DESCRIBE_SCHEMA_MINOR) {
       return Promise.reject(new Error("this server does not offer DescribeSchema (it needs protocol 1.5)"));
@@ -1250,6 +1265,7 @@ export class Client {
           database,
           path,
           schema: options.schema ?? "",
+          allowHttp: options.allowHttp ?? false,
           data: data.subarray(0, piece),
           continued: data.length > piece,
         },
@@ -1274,7 +1290,7 @@ export class Client {
                 anyAttributes: e.anyAttributes,
               }));
               if (outline) outline.elements.push(...elements);
-              else outline = { found: o.found, schemas: [...o.schemas], elements, note: o.note };
+              else outline = { found: o.found, schemas: [...o.schemas], elements, note: o.note, httpSchemas: [...o.httpSchemas] };
               return false;
             }
             if (f.type === v1.FrameType.RESOURCE_DONE) {
@@ -1694,6 +1710,7 @@ export class Client {
                   source: c.source,
                   bytes: Number(c.bytes),
                   fetched: new Date(Number(c.fetchedMillis)),
+                  plainHttp: c.plainHttp,
                 })),
               };
               return false;

@@ -90,15 +90,33 @@ max_file_size = "32MiB"                  # --max-schema-size
 The list is empty at first, so nothing is downloaded until a site is on
 it. Administrators can also add and remove sites while the server runs,
 in Studio under **Admin › Schema sites**; the server keeps those, and the
-sites of `urdr.toml` stay fixed. A schema is downloaded once, over `https:` only, and kept by the
-server; every later check, by any user and from any client, uses that
+sites of `urdr.toml` stay fixed. A schema is downloaded once, over `https:` (or plain `http:`, below),
+and kept by the server; every later check, by any user and from any client, uses that
 copy, so results do not change when the site does and checks still work
 when it is down. An administrator downloads a newer copy on purpose.
 Includes and imports inside a web schema are downloaded the same way,
 and each must also be on a listed site; so must every redirect.
 
+**Plain http.** Many documents, TEI's above all, still name their
+schema as `http://www.tei-c.org/...`. Plain `http:` is not protected:
+anyone between the server and the site (a public network, a proxy) can
+read the schema and change it, and a changed schema can let mistakes
+through, report errors that are not there, or run its Schematron rules
+on your documents. So the server downloads a schema over plain `http:`
+only when you agree. Studio asks once per project, explaining this, and
+keeps your answer in the project (change it in the project's **Edit**
+dialog); without a project, it asks once per visit. In the shell,
+`\http-schemas on` or `urdr shell --allow-http-schemas` agrees, and the
+clients have `set_allow_http_schemas` (Rust) and `allowHttp`
+(TypeScript). Until you agree, the check says which schemas it did not
+download. The site must still be listed. Once someone has downloaded a
+schema over plain `http:`, the server's copy is used by everyone, like
+any other copy; **Admin › Schema sites** marks it **plain http**, and an
+administrator can refresh it. Where the site also has `https:`, changing
+the document's address to `https://` avoids the question.
+
 A download is refused (`urdr:PERM0001`) when the site is not listed, the
-address is not `https:`, or the site's name leads to an address inside
+address is neither `https:` nor plain `http:` you agreed to, or the site's name leads to an address inside
 the server's own network, such as `127.0.0.1`, `10.0.0.5` or
 `169.254.169.254`, even when the site is listed. That keeps anyone from
 using schema checks to reach the server's own network. A download that
@@ -273,8 +291,6 @@ Schema only.
 
 ## Not yet
 
-- Schemas on the web over plain `http:` (most TEI documents still name
-  `http://www.tei-c.org/...`); for now, name the `https:` address.
 - Listing and refreshing downloaded schemas and the sites from the shell
   and the HTTP API (Studio and the protocol have them:
   [Schema sites](studio.md#schema-sites)).

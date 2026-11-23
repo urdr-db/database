@@ -29,6 +29,10 @@ pub(crate) struct Body {
     /// without it, the one the document's location hints name.
     #[serde(default)]
     schema: Option<String>,
+    /// Download schemas on plain `http:` from listed sites: only after the
+    /// user agreed, told the dangers (decision `schema-sources`).
+    #[serde(default)]
+    allow_http: bool,
 }
 
 pub(crate) async fn run(
@@ -56,11 +60,12 @@ pub(crate) async fn run(
                 .retrieve_document(&body.database, &body.path)?
                 .to_vec(),
         };
-        session.validate(
+        session.validate_with(
             &body.database,
             &body.path,
             &data,
             body.schema.as_deref().unwrap_or(""),
+            body.allow_http,
         )
     })
     .await?;
@@ -101,5 +106,6 @@ fn report_json(r: &ValidationReport) -> serde_json::Value {
         "issues": issues,
         "note": r.note,
         "languages": r.languages.iter().map(|l| l.name()).collect::<Vec<_>>(),
+        "http_schemas": r.http_schemas,
     })
 }

@@ -6,7 +6,9 @@
 //! checks sit in one short path:
 //!
 //! - every address, the first and each redirect, passes
-//!   [`SchemaSites::check`] (`https:` only, listed host);
+//!   [`SchemaSites::check`] (`https:` only, listed host), or
+//!   [`SchemaSites::check_with`] to allow plain `http:` too when the user
+//!   who asked agreed to it;
 //! - the host name is resolved once, every address it gives must pass
 //!   [`SchemaSites::check_address`] (no loopback, private, link-local or
 //!   other internal addresses), and the connection goes to one of those
@@ -107,9 +109,10 @@ impl Fetcher {
     }
 
     /// Checks `url` without downloading it: `urdr:PERM0001` if it is not
-    /// an `https:` address on a listed site.
-    pub(crate) fn check(&self, url: &str) -> Result<SchemaUrl, EngineError> {
-        self.sites().check(url).map_err(denied)
+    /// an `https:` address (or, with `plain_http`, an `http:` one) on a
+    /// listed site.
+    pub(crate) fn check(&self, url: &str, plain_http: bool) -> Result<SchemaUrl, EngineError> {
+        self.sites().check_with(url, plain_http).map_err(denied)
     }
 
     /// Downloads `url`, following up to [`MAX_REDIRECTS`] redirects.
@@ -117,12 +120,12 @@ impl Fetcher {
     /// # Errors
     /// `urdr:PERM0001` if an address on the way is not allowed;
     /// `urdr:SCHM0001` if the download fails, is too large or too slow.
-    pub(crate) fn get(&self, url: &str) -> Result<Fetched, EngineError> {
+    pub(crate) fn get(&self, url: &str, plain_http: bool) -> Result<Fetched, EngineError> {
         // One list for the whole download, redirects included.
         let sites = self.sites();
         let limits = sites.limits();
         let deadline = Instant::now() + limits.timeout;
-        let mut current = sites.check(url).map_err(denied)?;
+        let mut current = sites.check_with(url, plain_http).map_err(denied)?;
         for _ in 0..=MAX_REDIRECTS {
             match self.once(&sites, &current, deadline, limits.max_file_bytes)? {
                 Reply::Body(bytes) => {
@@ -134,7 +137,7 @@ impl Fetcher {
                 Reply::Redirect(location) => {
                     let next = resolve_reference(&location, &current.url)
                         .ok_or_else(|| failed(url, format!("bad redirect to {location:?}")))?;
-                    current = sites.check(&next).map_err(denied)?;
+                    current = sites.check_with(&next, plain_http).map_err(denied)?;
                 }
             }
         }
@@ -187,21 +190,27 @@ impl Fetcher {
             Some(t) => t,
             None => return Err(io(last.unwrap_or_else(timed_out))),
         };
-        let tls = self
-            .tls
-            .as_ref()
-            .ok_or_else(|| failed(url, "this program cannot make HTTPS connections"))?;
         let sock = tcp.try_clone().map_err(io)?;
-        let inner = tls.wrap(tcp, &target.host).map_err(|e| failed(url, e))?;
+        let inner: Box<dyn SchemaStream> = if target.secure {
+            let tls = self
+                .tls
+                .as_ref()
+                .ok_or_else(|| failed(url, "this program cannot make HTTPS connections"))?;
+            tls.wrap(tcp, &target.host).map_err(|e| failed(url, e))?
+        } else {
+            // Plain http:, which the user agreed to.
+            Box::new(tcp)
+        };
         let mut stream = Deadline {
             inner,
             sock,
             deadline,
         };
+        let default_port = if target.secure { 443 } else { 80 };
         let host_header = match (target.host.contains(':'), target.port) {
-            (true, 443) => format!("[{}]", target.host),
+            (true, p) if p == default_port => format!("[{}]", target.host),
             (true, p) => format!("[{}]:{p}", target.host),
-            (false, 443) => target.host.clone(),
+            (false, p) if p == default_port => target.host.clone(),
             (false, p) => format!("{}:{p}", target.host),
         };
         let request = format!(
@@ -284,7 +293,7 @@ fn remaining(deadline: Instant) -> Option<Duration> {
     (!left.is_zero()).then_some(left)
 }
 
-/// A TLS stream whose every read and write must end by `deadline`.
+/// A stream whose every read and write must end by `deadline`.
 struct Deadline {
     inner: Box<dyn SchemaStream>,
     /// The same socket, to set its timeouts.
