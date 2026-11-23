@@ -7,7 +7,7 @@ import type { DocumentRef } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { PanelHead } from "../components/PanelHead";
 import { Splitter } from "../components/Splitter";
-import { highlighted } from "../editor/highlight";
+import { codeKind, highlighted } from "../editor/highlight";
 import { GUIDE, ORDER, PAGES, resolve, type GuideItem } from "../guides/content";
 import { examples } from "../guides/examples";
 import { inline, parse, plain, render, type RenderOptions } from "../guides/markdown";
@@ -107,10 +107,9 @@ export function Guides({ goto, onQuery }: GuidesProps) {
     },
     code: (b, key) => {
       const example = runnable.get(b);
-      const kind = b.lang === "xquery" || b.lang === "xq" ? "xquery" : b.lang === "xml" ? "xml" : "plain";
       return (
         <div key={key} className="guide-code">
-          <pre>{highlighted(b.text, kind)}</pre>
+          <pre>{highlighted(b.text, codeKind(b.lang, b.text))}</pre>
           {example && (
             <button
               type="button"

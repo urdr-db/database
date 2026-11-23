@@ -1425,6 +1425,10 @@ button:disabled {
 .t-punct {
   color: var(--punct);
 }
+/* What a command printed, in a transcript. */
+.t-out {
+  color: var(--muted);
+}
 
 /* ---------- pages ---------- */
 .page {
