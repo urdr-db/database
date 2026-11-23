@@ -196,8 +196,12 @@ sees it; it only sees what you later choose to save into it.
   XML document and choose **Bookmark in** the open project. Bookmarks are
   listed under **In the database** in the project panel: a document's
   opens it, and a database's or collection's opens it in Browse.
-  Right-click one to remove it. A bookmark only points at the database;
-  nothing is copied.
+  While you are logged in, the arrow in front of a database or collection
+  bookmark shows what is in it right there: its collections, which open
+  the same way, and its documents, which open in tabs with a click (a
+  stored XQuery or XPath file opens in a query tab). The list is read from
+  the server each time you open it. Right-click a bookmark to remove it. A
+  bookmark only points at the database; nothing is copied.
 - **Copy into the project.** Right-click an XML document, or a stored
   XQuery or XPath file, in Browse and choose **Copy into** the open
   project. The copy is a project file
@@ -448,6 +452,12 @@ next to the data, in stylesheet tabs of the query workbench.
   **Preview**, which shows the page as a browser would, without running
   its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
   under **Messages**, and Esc cancels a long run.
+- A schema is not a stylesheet. When the tab holds an XML Schema
+  (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
+  not send it and **Messages** says so: a schema checks documents rather
+  than transforming them. Store it in the database and point documents to
+  it, or use **Check against schema…**
+  ([Checking documents against their schema](#checking-documents-against-their-schema)).
 
 ## Checking documents against their schema
 

@@ -3437,6 +3437,46 @@ textarea.input.mono {
   gap: 1px;
 }
 
+/* A bookmarked database or collection, and the places in it, open by the
+   chevron over their row's chevron space; the row itself shows the place
+   in Browse. */
+.place {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.place-toggle {
+  position: absolute;
+  top: 7px;
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.place-toggle:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.place-note {
+  padding-top: 4px;
+  padding-bottom: 4px;
+  font-size: var(--sm);
+}
+
+.row.more .name {
+  color: var(--faint);
+}
+
 /* ---------- pressed ---------- */
 /* A step darker than hover, as a desktop control is while held. Last in
    the file, so it wins over every hover. */
