@@ -179,3 +179,17 @@ fn xquery_1_0_imports_need_the_schema_components_of_the_interface() {
         assert_eq!(run(param, false, Version::V3_1), Ok(()), "{param}");
     }
 }
+
+#[test]
+fn functions_may_not_take_the_name_of_a_constructor_function() {
+    // XQST0034: t:small#1 is the constructor function of the type.
+    let q = "declare function t:small($a) { $a }; 1";
+    assert_eq!(xquery(&format!("{IMPORT}{q}")), Err("XQST0034"));
+    // Another arity, or a complex type's name, is free.
+    for q in [
+        "declare function t:small($a, $b) { $a }; 1",
+        "declare function t:pair($a) { $a }; 1",
+    ] {
+        assert_eq!(xquery(&format!("{IMPORT}{q}")), Ok(()), "{q}");
+    }
+}

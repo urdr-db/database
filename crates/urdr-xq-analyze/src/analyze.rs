@@ -896,6 +896,19 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                             self.sequence_type(t)?;
                         }
                     }
+                    // A simple type of the in-scope schemas has a
+                    // constructor function of the same name.
+                    if params.len() == 1
+                        && matches!(self.type_kind(&n), Some(TypeKind::Atomic | TypeKind::List))
+                    {
+                        return err(
+                            "XQST0034",
+                            name.span,
+                            format!(
+                                "the function {n}#1 has the name of the constructor function of a schema type"
+                            ),
+                        );
+                    }
                     let arities = self.functions.entry(n.clone()).or_default();
                     if arities.contains(&params.len()) {
                         return err(

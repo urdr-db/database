@@ -56,7 +56,7 @@ for example:
 | `XPST0080` | Cast to an abstract type (`xs:anyAtomicType`, `xs:NOTATION`, `xs:anySimpleType`) |
 | `XPST0081` | Undeclared namespace prefix |
 | `XQST0033`, `XQST0066`, `XQST0070` | Conflicting or forbidden namespace declarations |
-| `XQST0034`, `XQST0049` | Function or variable declared twice |
+| `XQST0034`, `XQST0049` | Function or variable declared twice, or a one-argument function named like a simple type of the in-scope schemas, whose constructor function has that name |
 | `XQST0039`, `XQST0089`, `XQST0103`, `XQST0094` | Clashing or unbound variable names in functions and FLWOR clauses |
 | `XQST0040`, `XQST0071`, `XQST0022`, `XQST0085` | Invalid direct element constructors |
 | `XQST0045`, `XQST0106`, `XQST0116`, `XQST0125` | Reserved namespaces and annotation misuse |
