@@ -24,7 +24,7 @@ layer, and `cargo xtask check-layers` enforces it.
 | 4 | **Database structures**: transactions, stored XML trees, indexes, the catalog | `urdr-txn`, `urdr-nodestore`, `urdr-index`, `urdr-index-vector`, `urdr-fulltext`, `urdr-catalog` | [storage/mvcc](../storage/mvcc.md), [storage/nodestore](../storage/nodestore.md), [storage/indexes](../storage/indexes.md), [storage/fulltext](../storage/fulltext.md) |
 | 5 | **Languages**: XQuery and XPath from text to results, updates, XSLT | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | [query/static-analysis](../query/static-analysis.md), [query/evaluation](../query/evaluation.md), [query/update](../query/update.md), [query/full-text](../query/full-text.md), [query/validation](../query/validation.md) |
 | 6 | **Engine and security**: databases, sessions and permissions as one embeddable library | `urdr-engine`, `urdr-security` | [engine](../engine.md), [security/authentication](../security/authentication.md), [security/permissions](../security/permissions.md) |
-| 7 | **Network and tools**: the protocol, the server, the HTTP API, the Rust client, the shell | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell` | [spec/protocol](../../spec/protocol/README.md), [server internals](../server-internals.md), [server](../server.md), [http-api](../http-api.md), [shell](../shell.md) |
+| 7 | **Network and tools**: the protocol, the server, the HTTP API, the Rust client, the shell | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-client`, `urdr-shell` | [spec/protocol](../../spec/protocol/README.md), [server internals](../server-internals.md), [HTTP API internals](../http-api-internals.md), [server](../server.md), [http-api](../http-api.md), [shell](../shell.md) |
 | 8 | **Editor support**: completions, formatting, test helpers | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | |
 | test | **Test harnesses**: conformance runners, crash tests, the simulator, benchmarks | `urdr-qt3-runner`, `urdr-crashtest`, `urdr-sim`, `urdr-difftest`, `urdr-bench`, `urdr-compare` | [testing/](../testing/qt3.md), [benchmarks](../benchmarks.md) |
 
@@ -111,8 +111,7 @@ one document get `urdr:TXN0001` rather than overwriting each other
 
 ## Not covered in depth yet
 
-These parts have rustdoc but no page here yet: the HTTP API's internals
-(`urdr-http-api`), XSLT (`urdr-xslt`), the vector index
+These parts have rustdoc but no page here yet: XSLT (`urdr-xslt`), the vector index
 (`urdr-index-vector`), editor support (`urdr-xq-lsp`, `urdr-xq-fmt`) and
 the clients. Until they have pages, `cargo doc --workspace --no-deps
 --open` shows each crate's own documentation.
