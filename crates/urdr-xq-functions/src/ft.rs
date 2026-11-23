@@ -18,7 +18,7 @@
 //! compared in search form (accents and case folded), as the full-text
 //! index files them.
 
-use urdr_fulltext::FtQuery;
+use urdr_fulltext_core::FtQuery;
 
 /// Reads a full-text query written in the search-box syntax.
 ///

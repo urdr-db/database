@@ -2,7 +2,7 @@
 //! `fulltext-functions`): full-text search over nodes.
 //!
 //! Each node `ft:search` is given is one *unit*, read as a full-text index
-//! reads its units (`urdr_fulltext::read_unit`, with the default
+//! reads its units (`urdr_fulltext_core::read_unit`, with the default
 //! definition: TEI inline elements join words, the language comes from
 //! `xml:lang`) and ranked on its own by BM25 among the nodes given. The
 //! query is in the search-box syntax of [`urdr_xq_functions::ft`].
@@ -11,7 +11,7 @@
 
 use std::sync::OnceLock;
 
-use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, UnitText, snippet};
+use urdr_fulltext_core::{FtQuery, FullTextDef, TextSearch, UnitText, snippet};
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Payload, QName, XdmMap};
 use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::Span;
@@ -23,9 +23,9 @@ use crate::eval::{Cx, R, atomize_all};
 const SNIPPET_WIDTH: usize = 160;
 
 /// The analyzers of a search that no index answers.
-fn unindexed() -> &'static FullTextHandle {
-    static HANDLE: OnceLock<FullTextHandle> = OnceLock::new();
-    HANDLE.get_or_init(|| FullTextHandle::unindexed(FullTextDef::new(Vec::new())))
+fn unindexed() -> &'static TextSearch {
+    static HANDLE: OnceLock<TextSearch> = OnceLock::new();
+    HANDLE.get_or_init(|| TextSearch::new(FullTextDef::new(Vec::new())))
 }
 
 fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
@@ -117,7 +117,7 @@ fn count_option(options: Option<&XdmMap>, key: &str, span: Span) -> R<Option<usi
     }
 }
 
-fn read(node: &NodeHandle, handle: &FullTextHandle) -> UnitText {
+fn read(node: &NodeHandle, handle: &TextSearch) -> UnitText {
     handle.read_tree(&**node.tree(), node.key())
 }
 

@@ -8,6 +8,7 @@ urdr-collation 1 safe
 urdr-xml-parse 2 safe
 urdr-xml-serialize 2 safe
 urdr-xml-validate 2 safe
+urdr-fulltext-core 2 safe
 urdr-storage-api 3 safe
 urdr-storage-mem 3 safe
 urdr-storage-page 3 unsafe
