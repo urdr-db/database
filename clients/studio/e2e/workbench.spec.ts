@@ -3,7 +3,7 @@
 // downloads JSON results as valid JSON (Studio after 0.1.0, ST-03).
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { choose } from "./controls";
+import { choose, newStylesheetTab } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
@@ -81,7 +81,7 @@ test("keeps a tab's results and plan until the tab closes", async ({ page }) => 
   await expect(page.locator(".plan")).toHaveText(plan!);
 
   // Another tab has its own; going back finds them again.
-  await page.getByRole("button", { name: "New query tab" }).click();
+  await page.getByRole("button", { name: "New tab" }).click();
   await expect(page.getByText("Run a query to see its results.")).toBeVisible();
   await queryTabs(page).first().click();
   await page.getByRole("tab", { name: "Results" }).click();
@@ -121,11 +121,41 @@ test("downloads several JSON items as one JSON array", async ({ page }) => {
 test("fits the window, with editors open, so the page never scrolls", async ({ page }) => {
   await login(page);
   await type(page, "1 + 1");
-  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await newStylesheetTab(page);
   // Each editor puts a box for its tooltips on <body>; it must take no room.
   const overflow = () =>
     page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight);
   expect(await overflow()).toBeLessThanOrEqual(0);
   await queryTabs(page).first().click();
   expect(await overflow()).toBeLessThanOrEqual(0);
+});
+
+test("one + opens a tab whose language follows its text or the status line", async ({ page }) => {
+  await login(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  await page.getByRole("button", { name: "New tab" }).click();
+  const language = page.locator(".statusline").getByRole("combobox", { name: "Language" });
+  await expect(language).toContainText("XQuery 3.1");
+
+  // A pasted stylesheet makes the tab XSLT, and the text stays as it was.
+  const xsl = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"><xsl:template match="/"><out/></xsl:template></xsl:stylesheet>`;
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.insertText(xsl);
+  await expect(language).toContainText("XSLT 3.0");
+  await expect(queryTabs(page).last()).toContainText("Stylesheet");
+  await expect(page.getByRole("textbox", { name: "Document" })).toHaveText(xsl);
+
+  // Picked in the status line, the language stays, whatever the text.
+  await choose(language, "XQuery 3.1");
+  await expect(page.getByRole("textbox", { name: "Query" })).toHaveText(xsl);
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.insertText(" ");
+  await page.waitForTimeout(600);
+  await expect(language).toContainText("XQuery 3.1");
+
+  // An empty tab picked as XSLT starts from the new-stylesheet text.
+  await page.getByRole("button", { name: "New tab" }).click();
+  await choose(language, "XSLT 3.0");
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("xsl:stylesheet");
 });

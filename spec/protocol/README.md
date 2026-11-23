@@ -32,6 +32,7 @@ After the upgrade:
 
 - Each binary WebSocket message carries exactly one frame, including its length prefix, byte for byte as on TCP. A message that holds less or more than one whole frame, and any text message, is malformed (`urdr:PROT0002`, fatal). The frame size limits of §2 apply to the frame in the message (`urdr:PROT0004`).
 - The session is the same as on TCP, starting with `Hello` (§3). A browser cannot reach TLS keying material, so it logs in with `SCRAM-SHA-256` without channel binding. The server MUST offer it on WebSocket connections.
+- Before `Ready`, the 64 KiB limit applies to the frame in each message as on TCP (§2), and the server stops reading once the client has sent more than the handshake can need.
 - `Goodbye` ends the session as on TCP. Closing the WebSocket ends it too, and cancels requests still in flight.
 - WebSocket ping and pong are answered by the transport and are not part of the protocol.
 
@@ -129,7 +130,7 @@ A receiver MUST treat these as protocol errors: a length below 6, an unknown typ
 
 ### Frame size limits
 
-Each side announces the largest payload it accepts (`Hello.max_frame_size`, `Welcome.max_frame_size`; 0 means 16 MiB). A sender MUST NOT exceed the peer's limit. Until `Welcome` has been received, both sides use 64 KiB. A receiver checks the limit as soon as it has read the length prefix, so it never buffers an oversized frame.
+Each side announces the largest payload it accepts (`Hello.max_frame_size`, `Welcome.max_frame_size`; 0 means 16 MiB). A sender MUST NOT exceed the peer's limit. Until `Welcome` has been received, both sides use 64 KiB. The client keeps to 64 KiB until it has received `Ready`: the limit the server announces in `Welcome` applies from login on, so a client that has not logged in cannot make the server buffer large frames. A receiver checks the limit as soon as it has read the length prefix, so it never buffers an oversized frame. On WebSocket, where the transport buffers a whole message first, the server reads at most a few hundred KiB before login, and treats more as a frame over the limit (`urdr:PROT0004`).
 
 ## 3. Connection lifecycle
 
@@ -151,7 +152,7 @@ client                                  server
 
 1. The client MUST send `Hello` as its first frame. The server MUST answer with `Welcome`, or with a fatal `Error` (`urdr:PROT0001`) if no protocol version is shared.
 2. The client then authenticates. Query messages before `Ready` are protocol errors.
-3. After `Ready`, the client may have many requests in flight on one connection.
+3. After `Ready`, the client may have many requests in flight on one connection, up to a limit the server sets (64 by default). A request beyond it fails at once with `urdr:LIMT0003`, which is not fatal: the client can send it again when another has finished. The server also limits how many connections it keeps open, in all and from one address; it closes one more before its TLS handshake.
 4. Either side may send `Goodbye` and then close. After sending or receiving `Goodbye`, a peer MUST NOT start new requests.
 
 ### Version negotiation
@@ -169,6 +170,8 @@ Authentication follows the SASL pattern: `AuthStart` carries the mechanism and i
 | `TOKEN` | From 1.9. `initial_response` is a login token (below) as UTF-8; the server answers `Ready` directly, with empty `final_data`. |
 
 The client MUST verify the SCRAM server signature in `Ready.final_data` before sending queries. A failed attempt ends with a fatal `Error` (`urdr:AUTH0001`), the same code for an unknown user, a wrong password and a token that is not valid.
+
+After 5 failed password logins from one address within 15 minutes, that address waits before its next one: 1 second, doubling with each further failure up to 60 seconds, until a login succeeds. The HTTP API on the same port counts the same failures. A SCRAM `AuthStart` from an address that must still wait ends with a fatal `Error` (`urdr:AUTH0004`) whose message says how long, and `Goodbye`. An IPv6 address counts by its `/64` network. `TOKEN` logins are neither counted nor held back, since a token cannot be guessed.
 
 ### Login tokens
 
@@ -188,6 +191,8 @@ From 1.9 (decision `login-tokens`), a logged-in client can ask for a **login tok
 ## 4. Queries
 
 `Execute` runs one query. Its frame's request id MUST be non-zero and MUST NOT match another request still in flight on the connection. The server answers with zero or more `ResultChunk` frames, then exactly one `ResultEnd` (success) or `Error` (failure), all with the same request id. Frames of different requests may interleave.
+
+- **Time limit.** `timeout_ms` limits how long the query may evaluate; 0 asks for none. The server has a limit of its own (5 minutes unless its administrator chose otherwise), which a request can shorten but not lengthen. A query that runs out fails with `urdr:TIME0001`. The server also runs only so many queries at once; one beyond that waits for its turn, and the wait counts against its time limit. Queries that are steps of a transaction (§4e) do not wait.
 
 - **Language and version.** `language` defaults to XQuery and `language_version` to the server default. A version declaration in the query prolog wins over `language_version`, so a query keeps its meaning however it is sent (architecture invariant 11).
 - **External variables.** Each variable is bound to a `Value`, a sequence of `ValueItem`s. Common atomic types have their own cases. Any other atomic type is sent as `TypedAtomic` (type name plus lexical form). `xml` is parsed into a document node under the same security limits as stored documents, and `json` is parsed as by `fn:parse-json`.
@@ -244,7 +249,8 @@ Each resource request runs in its own transaction, committed before the server a
 | `ListIndexes` | one or more `IndexList`, then `ResourceDone` |
 | `Validate` | one or more `ValidationReport`, then `ResourceDone` |
 
-- **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
+- **Storing.** `StoreDocument.data` carries the document's bytes exactly as they are to be stored. `mode` chooses between create only, replace only, and create-or-replace (the default). If the document does not fit in one frame, `StoreDocument` carries the first piece with `continued = true`, and `DocumentData` frames with the same request id carry the rest, the last one with `continued = false`. The client MUST NOT send other frames for that request id in between.
+- **Uploads in pieces.** The server holds the pieces of a `StoreDocument`, `Validate` or `DescribeSchema` in memory until the last one arrives, so it limits them. It refuses the first piece at once with `urdr:PERM0001` when the user may not write (for `Validate` and `DescribeSchema`, read) in the collection; with `urdr:LIMT0004` when the connection's unfinished uploads would hold more than the server allows (512 MiB by default), and the same for a later piece that would; and it drops an upload whose next piece does not arrive within its upload timeout (60 s by default) with `urdr:TIME0002`. Pieces of such an upload that are still on their way are ignored, so a client need not wait for them; it MUST NOT send further pieces once it has read the error. The server parses the whole document under the same security limits as any stored document (architecture invariant 16) and stores nothing if it is not well-formed.
 - **Retrieving.** The server sends the document exactly as stored (architecture invariant 21), in `DocumentData` pieces no larger than the client's frame limit, the last with `continued = false`.
 - **Binary resources** (protocol 1.6, decision `binary-store`). With `StoreDocument.kind = RESOURCE_KIND_BINARY` the server stores `data` as a binary resource: byte for byte, not parsed, in pieces as for a document. Unspecified or `RESOURCE_KIND_XML` stores an XML document as before. A document and a binary resource share one name space in a collection, so in `UPSERT` and `REPLACE` either replaces the other; `mode`, `expected_version` and `transaction` work as for a document, and `write` on the collection is needed. `RetrieveDocument` sends a binary resource exactly as stored, and `ResourceDone.kind` says whether it sent an XML document or a binary resource. Queries do not see binary resources. A server before 1.6 ignores `kind` and would parse the bytes as XML, so a client MUST NOT store a binary resource unless the negotiated version is 1.6 or later. On a connection that negotiated an earlier version, the server ignores `kind`, answers `RetrieveDocument` for a binary resource with `urdr:RES0001` as before, and leaves `ResourceDone.kind` unspecified.
 - **Versions** (protocol 1.1, decision `conditional-store`). Every stored document and binary resource has a version, an opaque string that changes with every store and is never given to another document of the database, not even after a delete. Clients compare versions for equality only. `ResourceDone.version` carries the new version after `StoreDocument` and the version of the document sent after `RetrieveDocument`, read in the same snapshot; `ResourceEntry.version` carries it in listings; it is empty in other answers. With `StoreDocument.expected_version` or `DeleteDocument.expected_version` set, the server stores or deletes only if the document is still at that version: nobody stored, deleted or created it since. Otherwise it fails with `urdr:RES0004` and changes nothing, also when the document no longer exists. A store's `mode` is checked first, so `CREATE` still fails with `urdr:RES0002` and `REPLACE` with `urdr:RES0001`. The check and the write are one step: no other request comes between them. A 1.0 server ignores these fields, so a client MUST NOT send an expected version unless the negotiated version is 1.1 or later.
@@ -391,10 +397,14 @@ A 1.1 server does not know these frame types and ends the connection over them (
 | `urdr:AUTH0001` | Authentication failed | yes |
 | `urdr:AUTH0002` | Mechanism not offered | yes |
 | `urdr:AUTH0003` | `CreateToken` after the user's credential changed or the user was dropped | no |
+| `urdr:AUTH0004` | Too many failed logins from this address; the message says how long to wait | yes |
 | `urdr:CANC0001` | Request cancelled by the client | no |
-| `urdr:TIME0001` | Request exceeded its time limit | no |
+| `urdr:TIME0001` | Request exceeded its time limit, its own or the server's, including any wait for its turn | no |
+| `urdr:TIME0002` | An upload sent in pieces was dropped: its next piece did not arrive in time | no |
 | `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
 | `urdr:LIMT0002` | Query results exceeded the server's result-size limit; results already sent stand | no |
+| `urdr:LIMT0003` | Too many requests in flight on this connection; nothing was done | no |
+| `urdr:LIMT0004` | The connection's unfinished uploads would hold more than the server allows; the upload was dropped | no |
 | `urdr:RES0001` | Database, collection, document, user, role, backup or full-text index not found | no |
 | `urdr:RES0002` | Database, collection, document, user, role or full-text index already exists | no |
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |

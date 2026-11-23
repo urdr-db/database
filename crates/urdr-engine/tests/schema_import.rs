@@ -266,6 +266,9 @@ fn explain_and_transactions_see_imported_schemas() {
         ..QueryRequest::default()
     };
     a.explain(&request).unwrap();
+    // The whole result as one document, as raw HTTP output asks.
+    let (doc, _) = a.execute_document(&request, &CancelToken::new()).unwrap();
+    assert_eq!(String::from_utf8_lossy(&doc.data), "3");
     let t = a.begin("d").unwrap();
     let items: Vec<String> = t
         .execute(&request, &CancelToken::new())
@@ -275,4 +278,43 @@ fn explain_and_transactions_see_imported_schemas() {
         .collect();
     assert_eq!(items, ["3"]);
     t.rollback().unwrap();
+}
+
+/// Two schema documents that import each other, as TEI's `tei_all.xsd`
+/// and `tei_all_teix.xsd` do.
+const CYCLE_A: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="urn:a" xmlns:b="urn:b" elementFormDefault="qualified">
+  <xs:import namespace="urn:b" schemaLocation="b.xsd"/>
+  <xs:element name="a"><xs:complexType><xs:sequence>
+    <xs:element ref="b:b" minOccurs="0"/></xs:sequence></xs:complexType></xs:element>
+  <xs:simpleType name="n"><xs:restriction base="xs:integer"/></xs:simpleType>
+</xs:schema>"#;
+const CYCLE_B: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="urn:b" xmlns:a="urn:a" elementFormDefault="qualified">
+  <xs:import namespace="urn:a" schemaLocation="a.xsd"/>
+  <xs:element name="b" type="a:n"/>
+</xs:schema>"#;
+
+#[test]
+fn schemas_that_import_each_other() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    for (p, s) in [("schemas/a.xsd", CYCLE_A), ("schemas/b.xsd", CYCLE_B)] {
+        a.store_document("d", p, StoreMode::Upsert, s.as_bytes().to_vec())
+            .unwrap();
+    }
+    let q = "import schema namespace a = 'urn:a' at '/d/schemas/a.xsd';
+             declare namespace b = 'urn:b';
+             data((validate { <a:a><b:b>7</b:b></a:a> })/b:b) + 1";
+    assert_eq!(run(&a, q).unwrap(), ["8"]);
+    // Validation reads them through the same sources.
+    let r = a
+        .validate(
+            "d",
+            "letters/c.xml",
+            br#"<a xmlns="urn:a"><b xmlns="urn:b">x</b></a>"#,
+            "/d/schemas/a.xsd",
+        )
+        .unwrap();
+    assert_eq!(r.status, urdr_engine::ValidationStatus::Invalid, "{r:?}");
 }

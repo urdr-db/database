@@ -35,6 +35,14 @@ pub(crate) const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instanc
 
 type R<T> = Result<T, SchemaError>;
 
+/// The most schema documents one schema is read from.
+pub const MAX_DOCUMENTS: usize = 1024;
+
+/// The longest chain of includes and imports, each document naming the
+/// next. They are followed recursively, so this keeps a long chain from
+/// exhausting the stack, even a test thread's 2 MiB in a debug build.
+pub const MAX_DEPTH: usize = 64;
+
 fn invalid(constraint: &'static str, message: impl Into<String>) -> SchemaError {
     SchemaError::new(SchemaErrorKind::Invalid(constraint), message)
 }
@@ -213,6 +221,8 @@ impl AttributeSet {
 
 #[derive(Default)]
 struct Reader {
+    /// How many documents deep the include or import being read is.
+    depth: usize,
     schema: Schema,
     /// Compiles assertions (SA-09); without one,
     /// a schema that has them is not supported.
@@ -913,6 +923,25 @@ impl Reader {
         including: Option<Arc<str>>,
         replace: &Replacements,
     ) -> R<()> {
+        if self.depth >= MAX_DEPTH {
+            return Err(unsupported(format!(
+                "includes and imports nested more than {MAX_DEPTH} documents deep"
+            )));
+        }
+        self.depth += 1;
+        let read = self.collect_document(doc, resolver, including, replace);
+        self.depth -= 1;
+        read
+    }
+
+    /// [`Reader::collect_as`] for one document, at the current depth.
+    fn collect_document(
+        &mut self,
+        doc: &NodeHandle,
+        resolver: &dyn SchemaResolver,
+        including: Option<Arc<str>>,
+        replace: &Replacements,
+    ) -> R<()> {
         let tree = doc.tree().tree_id();
         if !replace.is_empty() && !self.replaced_docs.insert(tree) {
             return Err(unsupported(
@@ -942,6 +971,11 @@ impl Reader {
                 ));
             }
             return Ok(());
+        }
+        if self.docs.len() >= MAX_DOCUMENTS {
+            return Err(unsupported(format!(
+                "a schema of more than {MAX_DOCUMENTS} schema documents"
+            )));
         }
         let root = doc
             .children()

@@ -38,13 +38,18 @@ async fn a_thousand_idle_connections_and_fifty_active_streams() {
         backend: Arc::new(Engine::open(dir.path().join("db"), users.clone()).unwrap()),
         users,
         login_secret: vec![7; 32],
-        // Small chunks, so every result takes many frames.
+        // Small chunks, so every result takes many frames, and no cap on
+        // connections: they all come from one address, far more than a
+        // real client opens.
         limits: Limits {
             chunk_size: 16 << 10,
+            max_connections: 0,
+            max_connections_per_address: 0,
             ..Limits::default()
         },
         http: None,
         tokens: Default::default(),
+        logins: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

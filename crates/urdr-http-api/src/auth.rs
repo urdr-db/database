@@ -163,9 +163,35 @@ struct Failures {
 
 /// Limits on password checks: how many run at once, and a growing wait
 /// for an address after repeated failures.
-pub(crate) struct Logins {
+///
+/// One `Logins` can serve the HTTP API and Ratatoskr's SCRAM logins
+/// together ([`crate::Api::with_logins`]), so that failures on either
+/// count for both (security report M3). IPv6 addresses count by their
+/// `/64` network, which one host usually holds whole.
+pub struct Logins {
     checks: Semaphore,
     failures: Mutex<HashMap<IpAddr, Failures>>,
+}
+
+impl std::fmt::Debug for Logins {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Logins")
+            .field("tracked", &lock(&self.failures).len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// The address failures are counted under: an IPv4 address as is (also
+/// when written as an IPv6-mapped one), an IPv6 address by its `/64`.
+#[must_use]
+pub fn address_key(ip: IpAddr) -> IpAddr {
+    match ip.to_canonical() {
+        IpAddr::V6(v6) => {
+            let bits = u128::from(v6) & !((1u128 << 64) - 1);
+            IpAddr::V6(std::net::Ipv6Addr::from(bits))
+        }
+        v4 => v4,
+    }
 }
 
 impl Default for Logins {
@@ -179,14 +205,21 @@ impl Default for Logins {
 
 impl Logins {
     /// How long `ip` must still wait before its next login.
-    fn blocked(&self, ip: IpAddr) -> Option<Duration> {
+    #[must_use]
+    pub fn blocked(&self, ip: IpAddr) -> Option<Duration> {
+        let ip = address_key(ip);
         let now = Instant::now();
         let map = lock(&self.failures);
         let f = map.get(&ip)?;
         (f.blocked_until > now).then(|| f.blocked_until - now)
     }
 
-    fn failed(&self, ip: IpAddr) {
+    /// Counts a failed login from `ip`. Returns the wait it now has before
+    /// its next login, if any: none for the first [`FREE_FAILURES`] - 1
+    /// failures within 15 minutes, then 1 s, doubling with each further
+    /// failure up to a minute.
+    pub fn failed(&self, ip: IpAddr) -> Option<Duration> {
+        let ip = address_key(ip);
         let now = Instant::now();
         let mut map = lock(&self.failures);
         if map.len() >= MAX_TRACKED && !map.contains_key(&ip) {
@@ -210,12 +243,16 @@ impl Logins {
         f.last = now;
         if f.count >= FREE_FAILURES {
             let doublings = (f.count - FREE_FAILURES).min(6);
-            f.blocked_until = now + Duration::from_secs(1 << doublings).min(MAX_BACKOFF);
+            let wait = Duration::from_secs(1 << doublings).min(MAX_BACKOFF);
+            f.blocked_until = now + wait;
+            return Some(wait);
         }
+        None
     }
 
-    fn succeeded(&self, ip: IpAddr) {
-        lock(&self.failures).remove(&ip);
+    /// Forgets the failures of `ip` after a successful login.
+    pub fn succeeded(&self, ip: IpAddr) {
+        lock(&self.failures).remove(&address_key(ip));
     }
 }
 
@@ -339,7 +376,7 @@ impl FromRequestParts<Arc<Api>> for Caller {
             }
             None => {
                 if let Some(ip) = peer {
-                    api.logins.failed(ip);
+                    let _ = api.logins.failed(ip);
                 }
                 Err(ApiError::unauthorized("wrong user name or password"))
             }
@@ -415,20 +452,47 @@ mod tests {
         let ip: IpAddr = "192.0.2.1".parse().unwrap();
         let other: IpAddr = "192.0.2.2".parse().unwrap();
         for _ in 1..FREE_FAILURES {
-            l.failed(ip);
+            let _ = l.failed(ip);
             assert_eq!(l.blocked(ip), None);
         }
-        l.failed(ip);
+        let _ = l.failed(ip);
         let wait = l.blocked(ip).unwrap();
         assert!(wait <= Duration::from_secs(1) && wait > Duration::ZERO);
-        l.failed(ip);
+        let _ = l.failed(ip);
         assert!(l.blocked(ip).unwrap() > Duration::from_secs(1));
         for _ in 0..20 {
-            l.failed(ip);
+            let _ = l.failed(ip);
         }
         assert!(l.blocked(ip).unwrap() <= MAX_BACKOFF);
         assert_eq!(l.blocked(other), None);
         l.succeeded(ip);
         assert_eq!(l.blocked(ip), None);
+    }
+
+    #[test]
+    fn failures_report_the_wait() {
+        let l = Logins::default();
+        let ip: IpAddr = "192.0.2.1".parse().unwrap();
+        for _ in 1..FREE_FAILURES {
+            assert_eq!(l.failed(ip), None);
+        }
+        assert_eq!(l.failed(ip), Some(Duration::from_secs(1)));
+        assert_eq!(l.failed(ip), Some(Duration::from_secs(2)));
+    }
+
+    #[test]
+    fn ipv6_counts_by_network() {
+        let l = Logins::default();
+        let a: IpAddr = "2001:db8:1:2::1".parse().unwrap();
+        let b: IpAddr = "2001:db8:1:2:ffff::9".parse().unwrap();
+        let other: IpAddr = "2001:db8:1:3::1".parse().unwrap();
+        for _ in 0..FREE_FAILURES {
+            let _ = l.failed(a);
+        }
+        assert!(l.blocked(b).is_some(), "same /64");
+        assert_eq!(l.blocked(other), None, "another /64");
+        let mapped: IpAddr = "::ffff:192.0.2.7".parse().unwrap();
+        let v4: IpAddr = "192.0.2.7".parse().unwrap();
+        assert_eq!(address_key(mapped), v4);
     }
 }

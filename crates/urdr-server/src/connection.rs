@@ -7,11 +7,11 @@
 //! bounded, a client that stops reading slows its own result streams down
 //! instead of making the server buffer without limit (back-pressure).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -26,17 +26,30 @@ use urdr_protocol::{
     BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
     PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR,
 };
-use urdr_security::access::{ADMIN_ROLE, AccessControl};
+use urdr_security::access::{ADMIN_ROLE, AccessControl, Action};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
 
 use crate::admin;
 use crate::backend::{Backend, TxnHandle};
 use crate::log::{Journal, Login, ServerLog};
 
-/// Server limits that apply to every connection.
+/// Default of [`Limits::max_connections`].
+pub const DEFAULT_MAX_CONNECTIONS: usize = 512;
+/// Default of [`Limits::max_connections_per_address`].
+pub const DEFAULT_MAX_CONNECTIONS_PER_ADDRESS: usize = 64;
+/// Default of [`Limits::max_requests`].
+pub const DEFAULT_MAX_REQUESTS: usize = 64;
+/// Default of [`Limits::max_upload_buffer`].
+pub const DEFAULT_MAX_UPLOAD_BUFFER: usize = 512 << 20;
+/// Default of [`Limits::upload_timeout`].
+pub const DEFAULT_UPLOAD_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Server limits that apply to every connection. For the counts and
+/// sizes below, 0 means no limit.
 #[derive(Clone, Debug)]
 pub struct Limits {
-    /// Largest frame payload the server accepts (announced in `Welcome`).
+    /// Largest frame payload the server accepts (announced in `Welcome`)
+    /// once the client has logged in; until then 64 KiB.
     pub max_frame_size: u32,
     /// Largest document accepted by `StoreDocument`, in bytes.
     pub max_document_size: usize,
@@ -46,6 +59,23 @@ pub struct Limits {
     pub chunk_size: usize,
     /// Frames queued for the writer before senders wait.
     pub write_queue: usize,
+    /// Most connections open at once, on all transports together
+    /// (security report M2). One more is closed before its TLS handshake.
+    pub max_connections: usize,
+    /// Most connections open at once from one address, an IPv6 address
+    /// counting by its `/64`.
+    pub max_connections_per_address: usize,
+    /// Most requests in flight on one connection; one more fails with
+    /// `urdr:LIMT0003` and the connection stays open.
+    pub max_requests: usize,
+    /// Most bytes one connection's unfinished uploads (`StoreDocument`,
+    /// `Validate` and `DescribeSchema` sent in pieces) hold together
+    /// (security report M1); the piece that would go over fails its
+    /// upload with `urdr:LIMT0004`.
+    pub max_upload_buffer: usize,
+    /// Longest an unfinished upload may wait for its next piece before it
+    /// is dropped with `urdr:TIME0002`; zero for no limit.
+    pub upload_timeout: Duration,
 }
 
 impl Default for Limits {
@@ -56,6 +86,11 @@ impl Default for Limits {
             handshake_timeout: Duration::from_secs(30),
             chunk_size: 256 << 10,
             write_queue: 32,
+            max_connections: DEFAULT_MAX_CONNECTIONS,
+            max_connections_per_address: DEFAULT_MAX_CONNECTIONS_PER_ADDRESS,
+            max_requests: DEFAULT_MAX_REQUESTS,
+            max_upload_buffer: DEFAULT_MAX_UPLOAD_BUFFER,
+            upload_timeout: DEFAULT_UPLOAD_TIMEOUT,
         }
     }
 }
@@ -77,6 +112,9 @@ pub struct Shared<B> {
     /// login; the same store as the HTTP API's bearer tokens (decision
     /// `login-tokens`).
     pub tokens: Arc<urdr_http_api::Tokens>,
+    /// Failed password logins by address, and the wait they impose; the
+    /// same counts as the HTTP API's (security report M3).
+    pub logins: Arc<urdr_http_api::Logins>,
     /// What browsers may do: the origins that may open a WebSocket, and
     /// Studio's files if the server serves them.
     pub web: crate::web::Web,
@@ -310,6 +348,8 @@ struct Upload {
     /// sent in pieces joins it when its last piece arrives.
     transaction: u64,
     started: Instant,
+    /// When its latest piece arrived.
+    last: Instant,
 }
 
 /// What an upload is for.
@@ -350,7 +390,7 @@ pub async fn serve_connection<S, B>(
     // Pinned, so the halves can be joined again to linger.
     let (read_half, write_half) = tokio::io::split(Box::pin(stream));
     if let Some((read_half, write_half)) =
-        serve_halves(read_half, write_half, binding, peer, shared).await
+        serve_halves(read_half, write_half, binding, peer, shared, None).await
         && read_half.is_pair_of(&write_half)
     {
         linger(&mut read_half.unsplit(write_half)).await;
@@ -394,13 +434,15 @@ pub(crate) async fn linger<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
 /// read error is a malformed stream (`urdr:PROT0002`). The writer receives
 /// whole frames, one `write_all` each, and is flushed when the queue runs
 /// empty. Returns both halves once the session is over, so that the
-/// caller can [`linger`]; `None` if the writer task failed.
+/// caller can [`linger`]; `None` if the writer task failed. `logged_in`,
+/// if given, is set once the client has logged in.
 pub(crate) async fn serve_halves<R, W, B>(
     read_half: R,
     write_half: W,
     binding: ChannelBinding,
     peer: Option<IpAddr>,
     shared: Arc<Shared<B>>,
+    logged_in: Option<Arc<AtomicBool>>,
 ) -> Option<(R, W)>
 where
     R: AsyncRead + Unpin + Send,
@@ -428,6 +470,7 @@ where
         &shared,
         &peer_max,
         &requests,
+        logged_in.as_deref(),
     )
     .await;
     if let Err(fatal) = result {
@@ -452,6 +495,7 @@ where
     Some((reader.inner, write_half))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run<R: AsyncRead + Unpin, B: Backend>(
     reader: &mut FrameReader<R>,
     out: &Outbox,
@@ -460,6 +504,7 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     shared: &Arc<Shared<B>>,
     peer_max: &Arc<AtomicU32>,
     requests: &Requests,
+    logged_in: Option<&AtomicBool>,
 ) -> Result<(), Fatal> {
     let handshake = handshake(reader, out, binding, peer, shared, peer_max);
     let (user, session, minor, login_key) =
@@ -474,6 +519,9 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
                 });
             }
         };
+    if let Some(flag) = logged_in {
+        flag.store(true, Ordering::Release);
+    }
     let _ = out
         .journal
         .set(Journal::new(&shared.log, &session, &user, peer));
@@ -489,13 +537,38 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
         minor,
         tokens: Arc::clone(&shared.tokens),
         login_key,
+        dropped: Arc::default(),
     };
     // The connection's open transactions; dropped, and so rolled back,
     // when the connection ends (spec/protocol §4e).
     let txns: Txns = Arc::default();
-    while let Some(frame) = reader.next(shared.limits.max_frame_size).await? {
-        if !dispatch(frame, &ctx, &shared.limits, &txns).await? {
-            break;
+    // Unfinished uploads are checked for stalls a few times per timeout.
+    let mut sweep = (!shared.limits.upload_timeout.is_zero()).then(|| {
+        let every = (shared.limits.upload_timeout / 4)
+            .clamp(Duration::from_millis(10), Duration::from_secs(5));
+        let mut sweep = tokio::time::interval(every);
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        sweep
+    });
+    loop {
+        let tick = async {
+            match &mut sweep {
+                Some(sweep) => {
+                    sweep.tick().await;
+                }
+                None => std::future::pending::<()>().await,
+            }
+        };
+        tokio::select! {
+            // Reading a frame can be cancelled between reads without
+            // losing bytes: what was read stays in the reader's buffer.
+            frame = reader.next(shared.limits.max_frame_size) => {
+                let Some(frame) = frame? else { break };
+                if !dispatch(frame, &ctx, &shared.limits, &txns).await? {
+                    break;
+                }
+            }
+            () = tick => drop_stalled_uploads(&ctx, &shared.limits).await,
         }
     }
     Ok(())
@@ -561,8 +634,10 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     out.send(0, Message::Welcome(welcome)).await;
     peer_max.store(client_max, Ordering::Relaxed);
 
-    // AuthStart.
-    let max = shared.limits.max_frame_size;
+    // AuthStart. The frames before `Ready` keep to the handshake limit, so
+    // that a client that has not logged in cannot make the server buffer
+    // more (security report L1).
+    let max = HANDSHAKE_MAX_FRAME_SIZE;
     let Some(frame) = reader.next(max).await? else {
         return Ok(None);
     };
@@ -572,9 +647,26 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
         _ => return Err(protocol_fatal("PROT0003", "expected AuthStart")),
     };
     let mut login = Login::start(&shared.log, peer, &start.mechanism);
+    let password = start.mechanism != TOKEN_MECHANISM;
     let result = async {
         if !mechanisms.contains(&start.mechanism) {
             return Err(auth_fatal("AUTH0002"));
+        }
+        // An address that has failed too often waits before its next
+        // password login, as on the HTTP API, whose counts it shares
+        // (security report M3). Tokens cannot be guessed.
+        if password && let Some(wait) = peer.and_then(|ip| shared.logins.blocked(ip)) {
+            return Err(Fatal {
+                error: Box::new(urdr_error(
+                    "AUTH0004",
+                    format!(
+                        "too many failed logins from this address; try again in {} s",
+                        wait.as_secs().max(1)
+                    ),
+                    true,
+                )),
+                reason: v1::GoodbyeReason::Normal,
+            });
         }
         let (user, final_data) = if start.mechanism == TOKEN_MECHANISM {
             // A token is valid while its user's credential is the one it
@@ -641,8 +733,31 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     }
     .await;
     match &result {
-        Ok(Some((_, session, _))) => login.succeeded(session),
-        Err(fatal) => login.failed(&fatal.error),
+        Ok(Some((_, session, _))) => {
+            if password && let Some(ip) = peer {
+                shared.logins.succeeded(ip);
+            }
+            login.succeeded(session);
+        }
+        Err(fatal) => {
+            if password
+                && fatal.error.local_name == "AUTH0001"
+                && let Some(ip) = peer
+                && let Some(wait) = shared.logins.failed(ip)
+            {
+                // Once when the waiting starts, then quietly: an attack
+                // would otherwise fill the log.
+                if wait <= Duration::from_secs(1) {
+                    tracing::warn!(
+                        "{} failed logins from {ip}; it now waits before each further attempt",
+                        urdr_http_api::FREE_FAILURES
+                    );
+                } else {
+                    tracing::debug!("failed login from {ip}; it waits {} s", wait.as_secs());
+                }
+            }
+            login.failed(&fatal.error);
+        }
         // The client left halfway: there is nothing to report.
         Ok(None) => {}
     }
@@ -668,6 +783,10 @@ struct RequestContext<B> {
     /// made only while it is still the user's, so a password change ends
     /// tokens for good, even on connections that stay open.
     login_key: [u8; 32],
+    /// Uploads the server ended before their last piece (too large,
+    /// refused, cancelled or stalled), whose remaining pieces may still be
+    /// on their way: those are dropped quietly.
+    dropped: Arc<Mutex<VecDeque<u32>>>,
 }
 
 impl<B> RequestContext<B> {
@@ -691,7 +810,7 @@ async fn dispatch<B: Backend>(
     match frame.message {
         Message::Goodbye(_) if rid == 0 => return Ok(false),
         Message::Cancel(_) => {
-            cancel(rid, ctx).await;
+            cancel(rid, ctx, limits).await;
             return Ok(true);
         }
         Message::DocumentData(piece) => {
@@ -707,10 +826,26 @@ async fn dispatch<B: Backend>(
         ));
     }
     let cancel_token = CancelToken::new();
-    let accepted = rid != 0 && {
+    let refused = if rid == 0 {
+        Some(urdr_error("PROT0005", "request id 0 is reserved", false))
+    } else {
         let mut map = lock(&ctx.requests);
-        let free = !map.contains_key(&rid);
-        if free {
+        if map.contains_key(&rid) {
+            Some(urdr_error(
+                "PROT0005",
+                format!("request id {rid} is already in use"),
+                false,
+            ))
+        } else if limits.max_requests > 0 && map.len() >= limits.max_requests {
+            Some(urdr_error(
+                "LIMT0003",
+                format!(
+                    "this connection already has {} requests in flight, the most the server allows; wait for one to finish",
+                    map.len()
+                ),
+                false,
+            ))
+        } else {
             map.insert(
                 rid,
                 InFlight {
@@ -718,18 +853,16 @@ async fn dispatch<B: Backend>(
                     upload: None,
                 },
             );
+            None
         }
-        free
     };
-    if !accepted {
-        let error = urdr_error(
-            "PROT0005",
-            format!("request id {rid} is 0 or already in use"),
-            false,
-        );
+    if let Some(error) = refused {
         ctx.out.send_unlogged(rid, Message::Error(error)).await;
         return Ok(true);
     }
+    // A new request with the id of an upload dropped earlier: its pieces
+    // are the new request's.
+    forget_dropped(ctx, rid);
     if let Some(journal) = ctx.out.journal.get() {
         journal.begin(rid, &frame.message);
     }
@@ -837,6 +970,7 @@ async fn dispatch<B: Backend>(
                 expected: expected(m.expected_version),
                 transaction: m.transaction,
                 started,
+                last: started,
             };
             start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
@@ -849,6 +983,7 @@ async fn dispatch<B: Backend>(
                 expected: None,
                 transaction: 0,
                 started,
+                last: started,
             };
             start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
@@ -861,6 +996,7 @@ async fn dispatch<B: Backend>(
                 expected: None,
                 transaction: 0,
                 started,
+                last: started,
             };
             start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
@@ -1045,12 +1181,13 @@ fn cancelled() -> EngineError {
     EngineError::new(ErrorCode::CANC0001, "request cancelled by the client")
 }
 
-async fn cancel<B>(rid: u32, ctx: &RequestContext<B>) {
+async fn cancel<B>(rid: u32, ctx: &RequestContext<B>, limits: &Limits) {
     let upload_cancelled = {
         let mut map = lock(&ctx.requests);
         match map.get(&rid) {
             Some(r) if r.upload.is_some() => {
                 map.remove(&rid);
+                remember_dropped(ctx, rid, limits.max_requests);
                 true
             }
             Some(r) => {
@@ -1076,11 +1213,17 @@ async fn continue_upload<B: Backend>(
     enum Next {
         Wait,
         Store(Upload),
-        TooLarge,
+        Fail(EngineError),
     }
     let next = {
         let mut map = lock(&ctx.requests);
+        let buffered = buffered(&map);
         let Some(upload) = map.get_mut(&rid).and_then(|r| r.upload.as_mut()) else {
+            drop(map);
+            // A piece of an upload the server already ended: dropped.
+            if was_dropped(ctx, rid, piece.continued) {
+                return Ok(());
+            }
             return Err(protocol_fatal(
                 "PROT0003",
                 format!("DocumentData for request {rid}, which is not storing a document"),
@@ -1088,9 +1231,15 @@ async fn continue_upload<B: Backend>(
         };
         if upload.data.len() + piece.data.len() > limits.max_document_size {
             map.remove(&rid);
-            Next::TooLarge
+            Next::Fail(too_large(limits))
+        } else if limits.max_upload_buffer > 0
+            && buffered + piece.data.len() > limits.max_upload_buffer
+        {
+            map.remove(&rid);
+            Next::Fail(upload_buffer_full(limits))
         } else {
             upload.data.extend_from_slice(&piece.data);
+            upload.last = Instant::now();
             if piece.continued {
                 Next::Wait
             } else {
@@ -1103,12 +1252,100 @@ async fn continue_upload<B: Backend>(
     match next {
         Next::Wait => {}
         Next::Store(upload) => spawn_store(rid, upload, ctx, txns),
-        Next::TooLarge => {
-            let error = engine_error(&too_large(limits));
-            ctx.out.send(rid, Message::Error(error)).await;
+        Next::Fail(error) => {
+            if piece.continued {
+                remember_dropped(ctx, rid, limits.max_requests);
+            }
+            ctx.out
+                .send(rid, Message::Error(engine_error(&error)))
+                .await;
         }
     }
     Ok(())
+}
+
+/// Bytes the connection's unfinished uploads hold.
+fn buffered(map: &HashMap<u32, InFlight>) -> usize {
+    map.values()
+        .filter_map(|r| r.upload.as_ref())
+        .map(|u| u.data.len())
+        .sum()
+}
+
+fn upload_buffer_full(limits: &Limits) -> EngineError {
+    EngineError::new(
+        ErrorCode::LIMT0004,
+        format!(
+            "this connection's unfinished uploads would hold more than {} bytes, the most the server allows; send fewer at once",
+            limits.max_upload_buffer
+        ),
+    )
+}
+
+fn lock_dropped<B>(ctx: &RequestContext<B>) -> std::sync::MutexGuard<'_, VecDeque<u32>> {
+    // A list of numbers, each change one step.
+    ctx.dropped.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Notes that the server ended upload `rid` before its last piece, so its
+/// remaining pieces are dropped quietly rather than ending the
+/// connection. Only the latest are kept: as many as requests may be in
+/// flight, and at least 64.
+fn remember_dropped<B>(ctx: &RequestContext<B>, rid: u32, max_requests: usize) {
+    let mut dropped = lock_dropped(ctx);
+    while dropped.len() >= max_requests.max(DEFAULT_MAX_REQUESTS) {
+        dropped.pop_front();
+    }
+    dropped.push_back(rid);
+}
+
+/// Whether `rid` is a dropped upload; forgets it at its last piece.
+fn was_dropped<B>(ctx: &RequestContext<B>, rid: u32, continued: bool) -> bool {
+    let mut dropped = lock_dropped(ctx);
+    let Some(i) = dropped.iter().position(|&r| r == rid) else {
+        return false;
+    };
+    if !continued {
+        dropped.remove(i);
+    }
+    true
+}
+
+fn forget_dropped<B>(ctx: &RequestContext<B>, rid: u32) {
+    lock_dropped(ctx).retain(|&r| r != rid);
+}
+
+/// Ends the uploads whose next piece is overdue, with `urdr:TIME0002`.
+async fn drop_stalled_uploads<B>(ctx: &RequestContext<B>, limits: &Limits) {
+    let stalled: Vec<u32> = {
+        let mut map = lock(&ctx.requests);
+        let stalled: Vec<u32> = map
+            .iter()
+            .filter(|(_, r)| {
+                r.upload
+                    .as_ref()
+                    .is_some_and(|u| u.last.elapsed() > limits.upload_timeout)
+            })
+            .map(|(rid, _)| *rid)
+            .collect();
+        for rid in &stalled {
+            map.remove(rid);
+        }
+        stalled
+    };
+    for rid in stalled {
+        remember_dropped(ctx, rid, limits.max_requests);
+        let error = EngineError::new(
+            ErrorCode::TIME0002,
+            format!(
+                "the upload was dropped: its next piece did not arrive within {} s",
+                limits.upload_timeout.as_secs_f64()
+            ),
+        );
+        ctx.out
+            .send(rid, Message::Error(engine_error(&error)))
+            .await;
+    }
 }
 
 /// The version a request expects; none if its field is empty.
@@ -1308,6 +1545,11 @@ fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, tx
 /// The first piece of a `StoreDocument`, `Validate` or `DescribeSchema`:
 /// the whole document,
 /// or the start of one whose other pieces follow as `DocumentData`.
+///
+/// An upload in pieces is held in memory until its last piece, so it is
+/// refused up front when its user may not store (or read, to validate)
+/// there, or when the connection's unfinished uploads would hold more
+/// than [`Limits::max_upload_buffer`] (security report M1).
 async fn start_upload<B: Backend>(
     rid: u32,
     upload: Upload,
@@ -1316,15 +1558,54 @@ async fn start_upload<B: Backend>(
     limits: &Limits,
     txns: &Txns,
 ) {
-    if upload.data.len() > limits.max_document_size {
-        finish(rid, ctx, Err(too_large(limits))).await;
+    let refused = if upload.data.len() > limits.max_document_size {
+        Some(too_large(limits))
     } else if continued {
-        if let Some(r) = lock(&ctx.requests).get_mut(&rid) {
-            r.upload = Some(upload);
-        }
+        upload_refused(&upload, ctx).or_else(|| {
+            let mut map = lock(&ctx.requests);
+            if limits.max_upload_buffer > 0
+                && buffered(&map) + upload.data.len() > limits.max_upload_buffer
+            {
+                return Some(upload_buffer_full(limits));
+            }
+            if let Some(r) = map.get_mut(&rid) {
+                r.upload = Some(upload);
+            }
+            None
+        })
     } else {
         spawn_store(rid, upload, ctx, txns);
+        return;
+    };
+    if let Some(error) = refused {
+        if continued {
+            remember_dropped(ctx, rid, limits.max_requests);
+        }
+        finish(rid, ctx, Err(error)).await;
     }
+}
+
+/// `urdr:PERM0001` if the user may not do what `upload` asks in its
+/// collection: checked before its pieces are buffered, and again when it
+/// runs. `None` also when the path names no collection, which the engine
+/// then reports.
+fn upload_refused<B>(upload: &Upload, ctx: &RequestContext<B>) -> Option<EngineError> {
+    let (collection, _) = upload.path.rsplit_once('/')?;
+    let database = upload.database.as_str();
+    let action = match upload.then {
+        Then::Store(..) => Action::Write {
+            database,
+            collection,
+        },
+        Then::Validate(..) | Then::Describe(..) => Action::Read {
+            database,
+            collection,
+        },
+    };
+    ctx.users
+        .check(&ctx.user, &action)
+        .err()
+        .map(|e| EngineError::new(ErrorCode::PERM0001, e.to_string()))
 }
 
 fn spawn_retrieve<B: Backend>(
@@ -1424,6 +1705,7 @@ impl<B> RequestContext<B> {
             minor: self.minor,
             tokens: Arc::clone(&self.tokens),
             login_key: self.login_key,
+            dropped: Arc::clone(&self.dropped),
         }
     }
 }

@@ -21,6 +21,7 @@ pub mod config;
 pub mod connection;
 pub mod datadir;
 pub mod diagnostics;
+pub mod gate;
 pub mod log;
 pub mod metrics;
 pub mod schema_tls;
@@ -66,11 +67,15 @@ impl fmt::Display for ServerError {
 
 impl std::error::Error for ServerError {}
 
+/// How often the server logs that it refuses connections, at most.
+const REFUSAL_WARNING_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A bound Ratatoskr listener.
 pub struct Server<B> {
     listener: TcpListener,
     acceptor: TlsAcceptor,
     shared: Arc<Shared<B>>,
+    gate: Arc<gate::Gate>,
 }
 
 impl<B> fmt::Debug for Server<B> {
@@ -98,10 +103,15 @@ impl<B: Backend> Server<B> {
             let log = Arc::clone(&shared.log);
             shared.http = Some(http.observed(Arc::new(move |r| log.record_http(r))));
         }
+        let gate = gate::Gate::new(
+            shared.limits.max_connections,
+            shared.limits.max_connections_per_address,
+        );
         Ok(Self {
             listener,
             acceptor: TlsAcceptor::from(tls),
             shared: Arc::new(shared),
+            gate,
         })
     }
 
@@ -113,7 +123,12 @@ impl<B: Backend> Server<B> {
     }
 
     /// Accepts connections until the task is dropped.
+    ///
+    /// A connection over [`Limits::max_connections`] or
+    /// [`Limits::max_connections_per_address`] is closed at once, before
+    /// the TLS handshake (see [`gate`]).
     pub async fn run(self) {
+        let mut warned: Option<std::time::Instant> = None;
         loop {
             let (tcp, peer) = match self.listener.accept().await {
                 Ok(accepted) => accepted,
@@ -124,10 +139,33 @@ impl<B: Backend> Server<B> {
                     continue;
                 }
             };
+            let pass = match self.gate.enter(peer.ip()) {
+                Ok(pass) => pass,
+                Err(refused) => {
+                    drop(tcp);
+                    if warned.is_none_or(|w| w.elapsed() >= REFUSAL_WARNING_EVERY) {
+                        warned = Some(std::time::Instant::now());
+                        match refused {
+                            gate::Refused::Full => tracing::warn!(
+                                "refusing connections: {} are open, the most allowed (max_connections)",
+                                self.gate.open()
+                            ),
+                            gate::Refused::Address => tracing::warn!(
+                                "refusing connections from {}: it has {} open, the most one address may (max_connections_per_address)",
+                                peer.ip(),
+                                self.shared.limits.max_connections_per_address
+                            ),
+                        }
+                    }
+                    continue;
+                }
+            };
             let _ = tcp.set_nodelay(true);
             let acceptor = self.acceptor.clone();
             let shared = Arc::clone(&self.shared);
             tokio::spawn(async move {
+                // Held until the connection ends.
+                let _pass = pass;
                 let handshake = acceptor.accept(tcp);
                 let Ok(Ok(stream)) =
                     tokio::time::timeout(shared.limits.handshake_timeout, handshake).await
