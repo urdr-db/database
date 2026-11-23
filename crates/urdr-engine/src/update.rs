@@ -159,7 +159,8 @@ impl Touched<'_> {
 /// two document operations name one document (`XUDY0031` for two
 /// `fn:put`); `urdr:TXN0002` for changes in more than one database
 /// (decision U-D3); `urdr:DOC0001` if a stored node breaks a parser
-/// limit.
+/// limit; `urdr:NIMP0001` for a change to a document the query read only
+/// in part, which the engine does not do.
 pub(crate) fn changes(
     pul: &PendingUpdates,
     available: Option<&Available>,
@@ -208,6 +209,20 @@ pub(crate) fn changes(
             continue;
         };
         touched.database(db)?;
+        // The new version is built from the tree the query read, so one
+        // read in part (decision `partial-reads`) would lose every node
+        // the read left out. The engine reads documents whole for
+        // queries that change nodes in place; this refuses the save, and
+        // changes nothing, should one ever slip through.
+        if doc.is_partial() {
+            return Err(EngineError::new(
+                ErrorCode::NIMP0001,
+                format!(
+                    "document {path:?} was read only in part, so this update cannot \
+                     change it; nothing was changed"
+                ),
+            ));
+        }
         let version = document_version(&edits).map_err(update_error)?;
         // A document the query replaces or deletes gets no new version
         // first; one it renames does, before it moves.

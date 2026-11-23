@@ -139,7 +139,11 @@ document (`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a
 document read only for scan hits is read in part: each hit's subtree
 and its ancestors with their attributes (`NodeStore::read_partial`,
 decision `partial-reads`). The bodies of the functions the query
-declares are part of its plan, so the same check covers them. A call that is not the start of such a scan, such as
+declares are part of its plan, so the same check covers them. A query
+that changes stored nodes in place (`insert`, `delete`, `replace`,
+`rename`, `invoke updating`, outside the `modify` clause of a copy)
+reads its documents whole, since the changed document is built from
+the tree the query read (`changes_nodes_in_place`). A call that is not the start of such a scan, such as
 `count(collection("dictdb/dict"))`, needs its documents whole: the
 engine reads them all before the query, and refuses with `urdr:LIMT0001`
 if they would not fit in the query's memory limit. `document_calls`
