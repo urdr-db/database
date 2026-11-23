@@ -19,6 +19,9 @@ import { highlighter, xqueryLanguage } from "./highlight";
 import { completion } from "./complete";
 import { editingKeys } from "./keys";
 import { xqueryCompletions, type Lister } from "./xqueryComplete";
+import { liveCheck, spanRange, type QueryChecker } from "./queryCheck";
+
+export { spanRange };
 
 export const editorTheme = EditorView.theme({
   // The theme's classes also go on the box CodeMirror adds to <body> for
@@ -74,6 +77,11 @@ export const editorTheme = EditorView.theme({
     boxShadow: "var(--float)",
     color: "var(--text)",
   },
+  ".cm-lintRange-warning": {
+    backgroundImage: "none",
+    textDecoration: "underline wavy var(--accent-2)",
+    textUnderlineOffset: "3px",
+  },
   // A problem's line gets a plain dot, centred in a gutter wide enough to
   // hold it whole; the default marker is a 1em circle with a coloured
   // ring, which the narrow gutter cut in half (design.md, "Lint dots").
@@ -103,6 +111,10 @@ export interface EditorHandlers {
   onCursor(line: number, column: number): void;
   /** Names on the server, for completion inside `collection("…")`. */
   lister?: Lister;
+  /** Who checks the query as the user types; none without a server. */
+  checker?(): QueryChecker | undefined;
+  /** The language of the tab being edited. */
+  language?(): "xquery" | "xpath";
 }
 
 /** The editor's extensions; handlers come through a ref so states stay valid. */
@@ -118,6 +130,14 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     lintGutter(),
     xqueryLanguage,
     completion([xqueryCompletions(() => handlers.current.lister)]),
+    liveCheck({
+      get current() {
+        return {
+          checker: () => handlers.current.checker?.(),
+          language: () => handlers.current.language?.() ?? "xquery",
+        };
+      },
+    }),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
@@ -132,9 +152,8 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     ]),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) {
+        // The marks move with the text until the next check replaces them.
         handlers.current.onChange(u.state.doc.toString());
-        // An edit makes the last error's mark stale.
-        u.view.dispatch(setDiagnostics(u.state, []));
       }
       if (u.docChanged || u.selectionSet) {
         const head = u.state.selection.main.head;
@@ -147,19 +166,6 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
 
 export function newState(text: string, extensions: Extension[]): EditorState {
   return EditorState.create({ doc: text, extensions });
-}
-
-/** Character offsets of a server span (lines and columns count from 1). */
-export function spanRange(state: EditorState, span: SourceSpan): { from: number; to: number } {
-  const doc = state.doc;
-  const at = (line: number, column: number) => {
-    const l = doc.line(Math.min(Math.max(line, 1), doc.lines));
-    return Math.min(l.from + Math.max(column, 1) - 1, l.to);
-  };
-  const from = at(span.startLine, span.startColumn);
-  let to = at(span.endLine || span.startLine, span.endColumn || span.startColumn);
-  if (to <= from) to = Math.min(from + 1, doc.length);
-  return { from, to };
 }
 
 /** Marks the error in the editor and moves the cursor to it. */

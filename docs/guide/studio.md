@@ -50,8 +50,11 @@ text stay in your browser between visits.
 - **Explain** (Shift+Ctrl+Enter) shows the plan the query would run with,
   without running it.
 - **Context** sets a stored document that the query starts from, so
-  that `//book` searches that document. Queries that name their documents
-  with `collection()` or `doc()` need no context.
+  that `//book` searches that document. As you type its database and
+  path, Studio lists the databases, then the collections and documents
+  one level at a time; the arrows pick one and Enter or Tab takes it.
+  Queries that name their documents with `collection()` or `doc()` need
+  no context.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 
@@ -69,6 +72,26 @@ Below the editor, **Results** lists the items, numbered. **Copy** and
 A step with steps under it folds when you click it. **Show as text**
 shows the plan as the server writes it. **Messages** shows errors; an
 error with a position is also marked in the editor.
+
+### Errors while you type
+
+When you stop typing for a moment, Studio has the server check the query
+without running it, and marks the first mistake it finds: a red wavy
+line under it and a red dot beside its line. Point at the line to read
+what is wrong, with a hint for common slips, such as `let $x = 1` where
+XQuery needs `:=`. The mark goes away once the query is fixed.
+
+A yellow wavy line is a hint from Studio about code that works but
+probably does not do what you meant. For example, `ft:search` takes its
+query as a string, such as `"vod*"`; an element such as
+`<query><wildcard>vod*</wildcard></query>`, the way eXist-db writes
+queries, is turned into its text and its structure is ignored (see
+[Full-text search](full-text.md)).
+
+The checks need a login, are light on the server (each takes a few
+milliseconds), wait longer between checks when the server answers
+slowly, and are not listed on the Logs page. Very long queries, over
+200,000 characters, are checked only when you run them.
 
 ### Suggestions while you type
 
@@ -469,7 +492,7 @@ project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since
-you opened the page: when, what it asked for, how long it took, and how
+you opened the page, except the checks made while you type: when, what it asked for, how long it took, and how
 it ended. A query shows how many items it returned; a failure shows its
 error code and message. **Failed** shows only the failures, **Download**
 saves the list as text, and **Clear** empties it. Right-click a logged
@@ -501,9 +524,18 @@ to a monitoring system such as Prometheus (see
 
 Studio's right-click menus replace the browser's own, everywhere in
 Studio. On a database, a document, a tab or a logged request the menu
-lists what you can do with it; in a text field or the query editor it
-has **Cut**, **Copy**, **Paste** and **Select all**; on selected text,
-**Copy**; elsewhere, **Search Studio** and **New query**. To reach the
+lists what you can do with it; in a text field it has **Cut**,
+**Copy**, **Paste** and **Select all**; on selected text, **Copy**;
+elsewhere, **Search Studio** and **New query**.
+
+In the editor the menu adds what the tab does (**Run**, **Explain**, or
+**Save** and **Format** for a document), **Copy query**, **Open a copy
+in a new tab**, **Comment line**, **Find and replace** and **Go to
+line**. Right-click the path inside `collection("…")` or `doc("…")` to
+show it in Browse, copy it, or make the document the query's context. A
+result item's menu copies that item or all of them. In Browse and on
+Home, a database, collection or document can also be copied as a ready
+`collection("…")` or `doc("…")` call, and a collection as a query. To reach the
 browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.

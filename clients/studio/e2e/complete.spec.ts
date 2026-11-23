@@ -254,3 +254,49 @@ test("suggests what the document's schema allows", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect.poll(() => text(page, "Document")).toContain('<l:letter status="sent"><');
 });
+
+test("the context form suggests databases, collections and documents as the user types", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("context-picks");
+  await c.createCollection("context-picks", "letters");
+  await c.storeDocument("context-picks", "letters/haller.xml", "<letter><to>Haller</to></letter>");
+  c.close();
+  await login(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  await page.getByRole("button", { name: /^Context/ }).click();
+  const form = page.getByRole("form", { name: "Context document" });
+  const database = form.getByRole("combobox", { name: "Database" });
+  await database.pressSequentially("context-p");
+  const databases = page.getByRole("listbox", { name: "Database" });
+  await expect(databases.getByRole("option", { name: "context-picks" })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(database).toHaveValue("context-picks");
+  await expect(databases).toBeHidden();
+
+  // One level at a time: taking a collection lists what is in it.
+  const path = form.getByRole("combobox", { name: "Document path" });
+  await path.click();
+  await page.keyboard.press("ArrowDown");
+  const paths = page.getByRole("listbox", { name: "Document path" });
+  await expect(paths.getByRole("option", { name: /letters\// })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(path).toHaveValue("letters/");
+  await expect(paths.getByRole("option", { name: /haller\.xml/ })).toBeVisible();
+  // Escape closes the list but not the form; a click takes an entry.
+  await page.keyboard.press("Escape");
+  await expect(paths).toBeHidden();
+  await expect(form).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  await paths.getByRole("option", { name: /haller\.xml/ }).click();
+  await expect(path).toHaveValue("letters/haller.xml");
+  await expect(paths).toBeHidden();
+  await page.keyboard.press("Enter");
+  await expect(form).toBeHidden();
+  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("context-picks / letters/haller.xml");
+
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText("string(//to)");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText("Haller");
+});

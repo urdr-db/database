@@ -305,6 +305,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       "-",
       !!project && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: p.path ? "collection" : "database", database: p.database, path: p.path }) },
       { label: "Copy path", hint: uri(p.database, p.path), onSelect: () => void navigator.clipboard?.writeText(uri(p.database, p.path)) },
+      { label: <>Copy as <span className="mono">collection()</span></>, onSelect: () => void navigator.clipboard?.writeText(`collection("${uri(p.database, p.path)}")`) },
+      { label: "Copy query", hint: "for $doc in collection(…)", onSelect: () => void navigator.clipboard?.writeText(collectionQuery(p)) },
       manage && { label: p.path ? "Drop collection…" : "Drop database…", onSelect: () => setModal({ kind: "drop", place: p }) },
     ];
     contextMenu.open(e, p.path ? last(p.path) : p.database, items);
@@ -345,6 +347,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       project && xml && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: "document", database: ref.database, path: ref.path }) },
       project && (xml || queryFile(r.name)) && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
+      xml && { label: <>Copy as <span className="mono">doc()</span></>, onSelect: () => void navigator.clipboard?.writeText(`doc("${uri(ref.database, ref.path)}")`) },
       { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
       perms.canWrite(p.database, p.path) && { label: "Delete…", onSelect: () => setModal({ kind: "delete", ref }) },
     ]);
