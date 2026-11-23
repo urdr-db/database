@@ -109,7 +109,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Do:** fetch scripts like `scripts/fetch-xmlconf.sh` that download each suite at a pinned commit into `testdata/` (ignored by git): `w3c/xsdtests`, the RELAX NG `spectest.xml`, the Schematron conformance suite if a pinned copy is reachable from CI, and a pinned TEI P5 release of `tei_all`; harnesses in `crates/urdr-xml-validate/tests/` that run each suite, plus the validity tests of the XML conformance suite, and print a report per suite and test group; a CI job runs them and uploads the reports. XSD cases run for version 1.1 and for both versions. The reports are the measure for SA-01 to SA-03 and SA-10 to SA-12. Can land one suite per pull request, XSD first; the XSD harness is described in `docs/testing/xsdtests.md`.
 - **Done when:** every harness runs its whole suite against the empty validator in CI and reports every case as failed or not applicable, all suites together in under five minutes on a CI runner.
 - **Must not:** edit, filter or special-case the suite's test cases; any case left out is left out by a rule in the harness that the report states.
-- **Status:** the XSD harness (`docs/testing/xsdtests.md`) and the RELAX NG harness for `spectest.xml` (`docs/testing/rngtests.md`) are in. `compacttest.xml` is fetched with it for SA-11's compact syntax.
+- **Status:** the XSD harness (`docs/testing/xsdtests.md`), the RELAX NG harnesses for `spectest.xml` and `compacttest.xml` (`docs/testing/rngtests.md`) and the TEI `tei_all` check (`docs/testing/tei.md`) are in.
 
 ### SA-01 Schema documents to components
 - **Crate:** `urdr-xml-validate` (module `xsd`; what it reads so far is in `docs/xml/validation.md`). **Depends on:** SA-00.
@@ -172,7 +172,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crate:** `urdr-xml-validate` (module `rng`). **Depends on:** SA-00; SA-02 for the XSD datatype library.
 - **Do:** RELAX NG in XML syntax and compact syntax (TEI publishes both); `include`, `externalRef` and `parentRef` through the resolver; the simplification of section 4 of the specification; the schema restrictions of section 7; matching by derivatives (the algorithm James Clark describes), with memoised patterns so large schemas such as `tei_all` stay fast; the built-in datatype library and the XSD datatype library with its facets. Annotations such as `a:defaultValue` are kept, not applied.
 - **Done when:** 95% or more of `spectest.xml` gives the expected verdict; `tei_all.rng` and `tei_all.rnc` load and validate the TEI fixture with the same verdict and errors; validating the TEI fixture takes under 100 ms after the schema is loaded.
-- **Status:** the XML syntax is in (`rng` module, `docs/xml/validation.md`): every case of `spectest.xml` gives the expected verdict, and `tei_all.rng` validates the TEI fixture in under 1 ms once loaded. Next: the compact syntax and the TEI check in CI.
+- **Status:** done (`rng` module, `docs/xml/validation.md`). Every case of `spectest.xml` gives the expected verdict and every case of `compacttest.xml` reads as its XML form; `tei_all.rng` and `tei_all.rnc` of TEI P5 4.12.0 give the TEI fixture the same verdict and errors, and validating it takes under 1 ms once loaded (`docs/testing/tei.md`). The TEI test skips when tei-c.org cannot be reached.
 
 ### SA-12 Schematron
 - **Crate:** `urdr-xml-validate` (module `schematron`). **Depends on:** SA-00, SA-09 (the XPath trait).

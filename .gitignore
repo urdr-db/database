@@ -9,6 +9,7 @@
 /testdata/xmlconf/
 /testdata/xsdtests/
 /testdata/rngtests/
+/testdata/tei/
 /testdata/xslt30/
 /testdata/xquts/
 **/build-test
