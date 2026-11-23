@@ -79,11 +79,11 @@ filled as the tools catch up. The shell reference
   `\validate`, the HTTP API and Studio's check as you type use XML
   Schema only so far. DTD validation is still being built.
 - **Schema-aware queries** (`import schema`, the `validate { }`
-  expression, casts to a schema's types, `schema-element()`) work in the
-  query engine, but only for programs that embed it and supply the
-  schemas themselves (Rust API only, `ModuleResolver::schema`). The
-  server does not offer schemas to queries yet, so `import schema` there
-  answers `err:XQST0009`.
+  expression, casts to a schema's types, `schema-element()`) work on the
+  server from every tool, with XML Schemas stored in a database or
+  downloaded from a listed schema site, named by their location
+  ([XML Schema in queries](validation.md#xml-schema-in-queries)).
+  Finding a schema by its namespace alone is not offered yet.
 
 ## Server and storage
 

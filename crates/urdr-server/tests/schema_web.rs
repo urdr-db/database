@@ -14,8 +14,8 @@ use std::time::Duration;
 use rustls::pki_types::pem::PemObject as _;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use urdr_engine::{
-    AccessControl, Engine, ErrorCode, Grant, Privilege, SchemaSites, SchemaSitesConfig,
-    ScramCredential, ValidationStatus,
+    AccessControl, CancelToken, Engine, ErrorCode, Grant, Privilege, QueryRequest, SchemaSites,
+    SchemaSitesConfig, ScramCredential, Session, StoreMode, ValidationStatus,
 };
 use urdr_server::schema_tls::RustlsSchemaTls;
 
@@ -659,4 +659,72 @@ fn an_added_site_still_never_reaches_internal_addresses() {
         "{}",
         e.message
     );
+}
+
+/// Runs `query`, giving its items or its error code.
+fn query(session: &Session, query: &str) -> Result<Vec<String>, String> {
+    let request = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    session
+        .execute(&request, &CancelToken::new())
+        .map_err(|e| format!("{} {}", e.code, e.message))?
+        .map(|i| {
+            i.map(|i| String::from_utf8(i.data).unwrap())
+                .map_err(|e| format!("{} {}", e.code, e.message))
+        })
+        .collect()
+}
+
+#[test]
+fn queries_import_schemas_from_listed_sites() {
+    let site = Site::start();
+    let plain = PlainSite::start();
+    let dir = tempfile::tempdir().unwrap();
+    let engine = engine(dir.path(), &site, local(&["localhost"]));
+    let admin = engine.session("admin");
+    admin
+        .store_document(
+            "db",
+            "c/1.xml",
+            StoreMode::Upsert,
+            br#"<letter n="12"/>"#.to_vec(),
+        )
+        .unwrap();
+    let reader = engine.session("reader");
+    let url = site.url("/s/main.xsd");
+    let q = format!(
+        "import schema '' at '{url}'; data((validate {{ doc('/db/c/1.xml') }})/letter/@n) + 1"
+    );
+    assert_eq!(query(&reader, &q).unwrap(), ["13"]);
+    assert_eq!(query(&reader, &q).unwrap(), ["13"]);
+    // Downloaded once, include too, and compiled once.
+    assert_eq!(
+        (site.hits("/s/main.xsd"), site.hits("/s/types.xsd")),
+        (1, 1)
+    );
+
+    // An unlisted site is refused.
+    let e = query(
+        &reader,
+        "import schema '' at 'https://example.org/s.xsd'; 1",
+    )
+    .unwrap_err();
+    assert!(e.starts_with("err:XQST0059"), "{e}");
+    assert!(e.contains("example.org"), "{e}");
+
+    // A query never agrees to plain http: until someone agreed while
+    // validating, the schema is not downloaded.
+    let http = plain.url("/s/main.xsd");
+    let q = format!("import schema '' at '{http}'; (validate {{ doc('/db/c/1.xml') }}) ! 1");
+    let e = query(&reader, &q).unwrap_err();
+    assert!(e.starts_with("err:XQST0059"), "{e}");
+    assert!(e.contains("plain http"), "{e}");
+    assert_eq!(plain.hits("/s/main.xsd"), 0);
+    reader
+        .validate_with("db", "c/2.xml", &letter(&http, "1"), "", true)
+        .unwrap();
+    assert_eq!(query(&reader, &q).unwrap(), ["1"]);
+    assert_eq!(plain.hits("/s/main.xsd"), 1);
 }

@@ -204,7 +204,8 @@ checked.
   host's (`StaticContext::schema`, how XPath gets a schema) and those an
   XQuery module imports. `import schema` asks the host's
   `ModuleResolver::schema` for the components of a target namespace: no
-  schema found is `XQST0059`, an invalid one `XQST0012`, the same
+  schema found is `XQST0059` (with the host's reason when it gives one,
+  `SchemaImportError::NotFound`), an invalid one `XQST0012`, the same
   namespace imported twice `XQST0058`, and a host that offers no schema
   import keeps raising `XQST0009` (the default). `import schema default
   element namespace` sets the default element namespace. Their types can
