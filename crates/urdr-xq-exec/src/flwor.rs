@@ -44,6 +44,7 @@ fn with_env<'a>(cx: &Cx<'a>, env: Env) -> Cx<'a> {
         focus: cx.focus.clone(),
         env,
         scope: cx.scope.clone(),
+        xpath1: cx.xpath1,
     }
 }
 
