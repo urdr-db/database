@@ -407,6 +407,7 @@ fn attribute_kind(element: &str, attr: &str) -> Kind {
             "sort" | "merge-key",
             "lang" | "order" | "collation" | "stable" | "case-order" | "data-type",
         )
+        | ("value-of" | "attribute", "separator")
         | ("analyze-string", "regex" | "flags")
         | ("for-each-group", "collation")
         | ("message" | "assert", "terminate" | "error-code")
