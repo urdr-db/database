@@ -23,6 +23,9 @@ const PATHS = {
   server: "M4.2 4h11.6A1.2 1.2 0 0 1 17 5.2v2.6A1.2 1.2 0 0 1 15.8 9H4.2A1.2 1.2 0 0 1 3 7.8V5.2A1.2 1.2 0 0 1 4.2 4zM4.2 11h11.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 14.8v-2.6A1.2 1.2 0 0 1 4.2 11zM6 6.5h.01M6 13.5h.01",
   history: "M3.5 10a6.5 6.5 0 1 0 2-4.7M3 3.5v3h3M10 7v3.5l2.5 1.5",
   stop: "M6 6h8v8H6z",
+  // A cog with six square teeth, so it never reads as the sun (theme).
+  settings:
+    "M15.06 11.19L16.82 12.62L15.67 14.59L13.56 13.79L11.50 14.98L11.14 17.21L8.86 17.21L8.50 14.98L6.44 13.79L4.33 14.59L3.18 12.62L4.94 11.19L4.94 8.81L3.18 7.38L4.33 5.41L6.44 6.21L8.50 5.02L8.86 2.79L11.14 2.79L11.50 5.02L13.56 6.21L15.67 5.41L16.82 7.38L15.06 8.81zM12.20 10a2.2 2.2 0 1 1-4.4 0 2.2 2.2 0 0 1 4.4 0z",
   sun: "M13 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM10 2.5v1.5M10 16v1.5M2.5 10H4M16 10h1.5M4.7 4.7l1 1M14.3 14.3l1 1M4.7 15.3l1-1M14.3 5.7l1-1",
   moon: "M16 12.5A6.5 6.5 0 0 1 7.5 4a6.5 6.5 0 1 0 8.5 8.5z",
   monitor: "M3.5 4h13a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1zM7 17h6M10 14v3",
@@ -68,15 +71,13 @@ const UNDER_BADGE: Partial<Record<keyof typeof PATHS, string>> = {
 };
 
 /** What happens to the thing: made (`plus`), saved into it (`down`), linked
- * to it (`link`), opened elsewhere (`out`), checked (`check`), set up
- * (`tune`, a pair of sliders). */
+ * to it (`link`), opened elsewhere (`out`), checked (`check`). */
 const BADGES = {
   plus: "M15.5 12.6v5.8M12.6 15.5h5.8",
   down: "M15.5 12.5v5.5M13.2 15.8l2.3 2.3 2.3-2.3",
   link: "M14.3 16.7l2.4-2.4M13.6 15.2l-.9.9a1.5 1.5 0 0 0 2.2 2.2l.9-.9M17.4 15.8l.9-.9a1.5 1.5 0 0 0-2.2-2.2l-.9.9",
   out: "M13.5 17.5l4-4M14.8 13.5h2.7v2.7",
   check: "M13 15.6l1.8 1.8 3.4-3.6",
-  tune: "M12.5 14h6M12.5 17.5h6M14.5 12.8v2.4M16.8 16.3v2.4",
 } as const;
 
 export type IconName = keyof typeof PATHS | "play";

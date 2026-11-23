@@ -130,7 +130,7 @@ export function App() {
   };
 
   const commands = useMemo((): Command[] => {
-    const go = (label: string, to: typeof page, icon: Command["icon"], words?: string, badge?: Command["badge"]): Command => ({ label, words, icon, badge, run: () => setPage(to) });
+    const go = (label: string, to: typeof page, icon: Command["icon"], words?: string): Command => ({ label, words, icon, run: () => setPage(to) });
     if (!session) {
       // The offline app before a login: what works without a server.
       return [
@@ -154,7 +154,7 @@ export function App() {
       go("Go to Projects", "projects", "project", "files folders own"),
       { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
       go("Go to Browse", "browse", "db", "databases collections documents"),
-      go("Go to Admin", "admin", "db", "settings users roles backups indexes account password", "tune"),
+      go("Go to Admin", "admin", "settings", "settings users roles backups indexes account password"),
       go("Go to Logs", "logs", "logs", "requests history"),
       go("Go to Guides", "guides", "book", "help documentation user guide"),
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
@@ -291,7 +291,7 @@ export function App() {
                 <Icon name="db" size={18} />
               </button>
               <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
-                <Icon name="db" badge="tune" size={18} />
+                <Icon name="settings" size={18} />
               </button>
               <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
                 <Icon name="logs" size={18} />
