@@ -136,6 +136,57 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "DB COLLECTION",
         "build the value indexes an import cut short left off",
     ),
+    (
+        "backup",
+        "DB",
+        "back up a database into the server's backups folder",
+    ),
+    (
+        "backups",
+        "[DB]",
+        "list the backups you may see, of DB or of every database",
+    ),
+    (
+        "restore",
+        "DB ID NAME",
+        "create database NAME from backup ID of DB (NAME must not exist)",
+    ),
+    ("delete-backup", "DB ID", "delete backup ID of DB"),
+    (
+        "log",
+        "[N | all | after ID]",
+        "show the newest N entries of the server log (20), all it keeps, or those after ID",
+    ),
+    (
+        "metrics",
+        "",
+        "show what the server has counted: connections, requests, sizes",
+    ),
+    (
+        "schemas",
+        "",
+        "list the sites schemas are downloaded from and the copies kept",
+    ),
+    (
+        "add-schema-site",
+        "SITE",
+        "let schemas be downloaded from SITE (tei-c.org, *.example.org[:PORT])",
+    ),
+    (
+        "remove-schema-site",
+        "SITE",
+        "remove a site added with add-schema-site",
+    ),
+    (
+        "refresh-schemas",
+        "[URL ...]",
+        "download the copies at URL again, or every copy",
+    ),
+    (
+        "forget-schemas",
+        "URL ...",
+        "remove the copies at URL; the next use downloads them again",
+    ),
     ("whoami", "", "show your user, roles and grants"),
     (
         "token",
@@ -467,6 +518,42 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("indexes", [d]) => print_indexes(&rt.block_on(client.list_indexes(d, ""))?, out)?,
         ("indexes", [d, c]) => print_indexes(&rt.block_on(client.list_indexes(d, c))?, out)?,
         ("reindex", [d, c]) => rt.block_on(client.build_value_indexes(d, c))?,
+        ("backup", [d]) => {
+            crate::admin::print_backed_up(&rt.block_on(client.backup_database(d))?, out)?;
+        }
+        ("backups", a) if a.len() <= 1 => {
+            let database = a.first().copied().unwrap_or_default();
+            crate::admin::print_backups(&rt.block_on(client.list_backups(database))?, out)?;
+        }
+        ("restore", [d, id, n]) => rt.block_on(client.restore_database(d, id, n))?,
+        ("delete-backup", [d, id]) => rt.block_on(client.delete_backup(d, id))?,
+        ("log", a) => {
+            let (after, limit) = match a {
+                [] => (0, crate::admin::LOG_DEFAULT),
+                ["all"] => (0, 0),
+                [n] => (0, n.parse().map_err(|_| usage("log"))?),
+                ["after", id] => (id.parse().map_err(|_| usage("log"))?, 0),
+                _ => return Err(usage("log")),
+            };
+            let (entries, _) = rt.block_on(client.read_server_log(after, limit))?;
+            crate::admin::print_log(&entries, out)?;
+        }
+        ("metrics", []) => crate::admin::print_metrics(&rt.block_on(client.read_metrics())?, out)?,
+        ("schemas", []) => crate::admin::print_schemas(&rt.block_on(client.list_schemas())?, out)?,
+        ("add-schema-site", [site]) => {
+            crate::admin::print_schemas(&rt.block_on(client.add_schema_site(site))?, out)?;
+        }
+        ("remove-schema-site", [site]) => {
+            crate::admin::print_schemas(&rt.block_on(client.remove_schema_site(site))?, out)?;
+        }
+        ("refresh-schemas", urls) => {
+            let urls: Vec<String> = urls.iter().map(|u| (*u).to_owned()).collect();
+            crate::admin::print_schemas(&rt.block_on(client.refresh_schemas(&urls))?, out)?;
+        }
+        ("forget-schemas", urls) if !urls.is_empty() => {
+            let urls: Vec<String> = urls.iter().map(|u| (*u).to_owned()).collect();
+            crate::admin::print_schemas(&rt.block_on(client.forget_schemas(&urls))?, out)?;
+        }
         ("whoami", []) => {
             let p = rt.block_on(client.privileges())?;
             let grants: Vec<String> = p.grants.iter().map(ToString::to_string).collect();

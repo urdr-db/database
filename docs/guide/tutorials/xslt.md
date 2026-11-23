@@ -254,9 +254,6 @@ are used. The answer is a map, and `?output` takes the main result.
 - A stylesheet reads only from the database: `xsl:import`, `doc()` and
   `collection()` resolve there, and files on disk or on the web are
   never read.
-- `xsl:value-of` with a `separator` that has spaces in it, such as
-  `separator=", "`, loses the spaces at the moment. The stylesheet above
-  uses `string-join` instead.
 - A mistake in a stylesheet answers with XSLT's own error code and the
   place, for example `err:XTSE0010` for an element XSLT does not know.
 

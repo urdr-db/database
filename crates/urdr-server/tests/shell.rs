@@ -607,3 +607,89 @@ fn login_tokens_in_the_shell() {
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("AUTH0001"), "{err}");
 }
+
+#[test]
+fn backups_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    stdout(&run(&[
+        "-c",
+        "\\create-database d",
+        "-c",
+        "\\create-collection d c",
+        "-c",
+        &format!("\\store d c/a.xml {FIXTURE}"),
+    ]));
+    let made = stdout(&run(&["-c", "\\backup d"]));
+    assert!(made.starts_with("backed up d as "), "{made}");
+    let id = made["backed up d as ".len()..]
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let listed = stdout(&run(&["-c", "\\backups"]));
+    assert!(listed.starts_with(&format!("d {id}  ")), "{listed}");
+    assert_eq!(stdout(&run(&["-c", "\\backups other"])), "no backups\n");
+
+    stdout(&run(&["-c", &format!("\\restore d {id} copy")]));
+    assert_eq!(stdout(&run(&["-c", "\\ls"])), "copy\nd\n");
+    stdout(&run(&["-c", &format!("\\delete-backup d {id}")]));
+    assert_eq!(stdout(&run(&["-c", "\\backups"])), "no backups\n");
+    let refused = run(&["-c", &format!("\\delete-backup d {id}")]);
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("RES0001"), "{err}");
+}
+
+#[test]
+fn log_metrics_and_schema_sites_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    stdout(&run(&["-c", "\\create-database d", "-c", "1 + 1"]));
+
+    // The newest entries, oldest first: this connection's login is last.
+    let log = stdout(&run(&["-c", "\\log 3"]));
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines[0].contains(" admin@127.0.0.1 CreateDatabase d: ok"),
+        "{log}"
+    );
+    assert!(lines[1].contains(" Execute: ok in "), "{log}");
+    assert!(lines[1].ends_with(", 1 items"), "{log}");
+    assert_eq!(lines[2], "    1 + 1", "{log}");
+    assert!(lines[3].contains(" login "), "{log}");
+    let first: u64 = lines[0].split(' ').next().unwrap().parse().unwrap();
+    let after = stdout(&run(&["-c", &format!("\\log after {first}")]));
+    assert!(
+        after.lines().next().unwrap().contains(" Execute: ok"),
+        "{after}"
+    );
+    let usage = run(&["-c", "\\log some"]);
+    assert!(!usage.status.success());
+
+    let metrics = stdout(&run(&["-c", "\\metrics"]));
+    assert!(metrics.starts_with("server "), "{metrics}");
+    assert!(metrics.contains("\nCreateDatabase "), "{metrics}");
+    assert!(metrics.contains("\ndatabase d: "), "{metrics}");
+
+    assert_eq!(
+        stdout(&run(&["-c", "\\schemas"])),
+        "sites from the configuration: none\nsites added: none\nno copies\n"
+    );
+    assert_eq!(
+        stdout(&run(&["-c", "\\add-schema-site tei-c.org"])),
+        "sites from the configuration: none\nsites added: tei-c.org\nno copies\n"
+    );
+    assert_eq!(
+        stdout(&run(&["-c", "\\refresh-schemas"])),
+        "sites from the configuration: none\nsites added: tei-c.org\nno copies\n"
+    );
+    let refused = run(&["-c", "\\forget-schemas https://tei-c.org/none.rng"]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        stdout(&run(&["-c", "\\remove-schema-site tei-c.org"])),
+        "sites from the configuration: none\nsites added: none\nno copies\n"
+    );
+}

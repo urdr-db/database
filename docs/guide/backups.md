@@ -59,16 +59,25 @@ name `urdr:RES0003`.
 
 ## How to use it
 
-Backups are available over the protocol, so from programs, but **not yet
-from `urdr shell` or a command of its own**:
+Backups are available from `urdr shell`, from programs over the
+protocol, and in Studio's Admin pages:
+
+```text
+urdr> \backup dict
+backed up dict as 20261121T054500Z: 48211 records, 41.3 MB
+urdr> \backups
+dict 20261121T054500Z  2026-11-21 05:45:00Z  48211 records, 41.3 MB
+urdr> \restore dict 20261121T054500Z dict-yesterday
+urdr> \delete-backup dict 20261121T054500Z
+```
 
 | Where | How |
 | --- | --- |
+| Shell | `\backup DB`, `\backups [DB]`, `\restore DB ID NAME`, `\delete-backup DB ID` ([`docs/shell.md`](../shell.md)) |
+| Rust client | `backup_database(name)`, `list_backups(database)` (`""` for every database), `restore_database(database, id, new_name)`, `delete_backup(database, id)` |
 | TypeScript client | `backupDatabase(name)`, `listBackups(database?)`, `restoreDatabase(database, id, newName)`, `deleteBackup(database, id)` ([`clients/typescript/README.md`](../../clients/typescript/README.md)) |
 | Protocol | `BackupDatabase`, `ListBackups`, `RestoreDatabase`, `DeleteBackup` |
 | Rust (embedding Urdr) | `Session::backup_database`, `list_backups`, `restore_database`, `delete_backup`, after `Engine::with_backups(folder)`. Without a backups folder these fail with `urdr:NIMP0001`. |
-
-The Rust client crate (`urdr-client`) does not send these requests yet.
 
 ## How much space it takes
 
