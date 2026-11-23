@@ -19,12 +19,17 @@
 //! default); without one, a reference to an external entity is reported as
 //! [`Event::SkippedEntity`].
 //!
+//! The parser does not validate, but it keeps the DTD's declarations as a
+//! [`doctype::DocumentType`] ([`Parser::document_type`],
+//! [`parse_document`]) for the validator in `urdr-xml-validate`.
+//!
 //! Documents are read as XML 1.0 unless [`ParseOptions::xml11`] is set;
 //! then one that declares `version="1.1"` is read by the XML 1.1 rules.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
 mod chars;
+pub mod doctype;
 mod dtd;
 mod encoding;
 mod error;
@@ -37,7 +42,7 @@ use std::path::{Path, PathBuf};
 
 pub use error::{ErrorKind, XmlError};
 pub use parser::Parser;
-pub use tree::{Tree, TreeBuilder, parse_tree};
+pub use tree::{Tree, TreeBuilder, parse_document, parse_tree};
 
 use error::{Result, limit, wf};
 

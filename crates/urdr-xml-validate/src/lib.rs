@@ -3,6 +3,7 @@
 //! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
 #![forbid(unsafe_code)]
 
+pub mod dtd;
 pub mod outline;
 pub mod rng;
 pub mod schematron;

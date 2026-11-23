@@ -98,12 +98,24 @@ fn older_argument_types() {
         xq(V3, "local-name-from-QName(xs:untypedAtomic('a'))"),
         "XPTY0117"
     );
+    // So could a user function's argument, with XPTY0004 as the error.
+    let f = "declare function local:f($q as xs:QName) { $q }; \
+             local:f(xs:untypedAtomic('a'))";
+    assert_eq!(xq(V1, f), "XPTY0004");
+    assert_eq!(xq(V3, f), "XPTY0117");
     // Exponents in pictures came with 3.1.
     assert_eq!(xq(V3, "format-number(12345.678, '9.9999e999')"), "FODF1310");
     assert_eq!(
         xq(V31, "format-number(12345.678, '9.9999e999')"),
         "1.2346e004"
     );
+}
+
+#[test]
+fn xquery_1_option_names_need_a_prefix() {
+    assert_eq!(xq(V1, "declare option opt 'value'; 1"), "XPST0081");
+    assert_eq!(xq(V3, "declare option opt 'value'; 1"), "1");
+    assert_eq!(xq(V1, "declare option local:opt 'value'; 1"), "1");
 }
 
 #[test]
