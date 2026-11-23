@@ -56,6 +56,10 @@ export interface Params {
   flowEvery: number;
   flowLength: number;
   flowWidth: number;
+  /** How bright drops and veins of their own get (a press is 1), and how
+   * long their light takes to swell in (s), so they arrive gently. */
+  autoLight: number;
+  swell: number;
 }
 
 export const DEFAULTS: Params = {
@@ -71,11 +75,13 @@ export const DEFAULTS: Params = {
   kickRadius: 110,
   kickOut: 0.35,
   glowTime: 2,
-  dropEvery: 9,
-  dropStrength: 0.45,
-  flowEvery: 6,
-  flowLength: 380,
-  flowWidth: 45,
+  dropEvery: 14,
+  dropStrength: 0.12,
+  flowEvery: 9,
+  flowLength: 520,
+  flowWidth: 70,
+  autoLight: 0.45,
+  swell: 1.6,
 };
 
 /** One travelling wave of a current. */
@@ -120,6 +126,8 @@ export class Sim {
   readonly energy: Float32Array;
   /** 0 to 1: particles fade in when added and out when dropped. */
   readonly fade: Float32Array;
+  /** Light still to swell in, from drops and veins of their own. */
+  readonly charge: Float32Array;
 
   private rnd: () => number;
   /** Seconds until the next drop and vein of their own. */
@@ -155,6 +163,7 @@ export class Sim {
     this.phase = floats();
     this.energy = floats();
     this.fade = floats();
+    this.charge = floats();
     this.ax = floats();
     this.ay = floats();
     this.order = new Int32Array(capacity);
@@ -193,6 +202,7 @@ export class Sim {
       this.vx[i] = 0;
       this.vy[i] = 0;
       this.energy[i] = 0;
+      this.charge[i] = 0;
     }
     this.target = count;
     this.live = Math.max(this.live, count);
@@ -267,7 +277,8 @@ export class Sim {
       const s = p.kick * f;
       this.vx[i]! += s * (p.kickOut * dx - (1 - p.kickOut) * dy);
       this.vy[i]! += s * (p.kickOut * dy + (1 - p.kickOut) * dx);
-      this.energy[i] = Math.min(1.5, this.energy[i]! + f);
+      if (press) this.energy[i] = Math.min(1.5, this.energy[i]! + f);
+      else this.charge[i]! += (f / Math.max(0.01, strength)) * p.autoLight;
     }
   }
 
@@ -307,7 +318,7 @@ export class Sim {
       const across = -dx * uy + dy * ux;
       if (Math.abs(along) > half || Math.abs(across) > 3 * w) continue;
       const f = Math.cos(((along / half) * Math.PI) / 2) ** 2 * Math.exp(-(across * across) / (2 * w * w));
-      this.energy[i] = Math.min(1.5, this.energy[i]! + 1.2 * f);
+      this.charge[i]! += f * p.autoLight;
     }
   }
 
@@ -408,6 +419,7 @@ export class Sim {
     const flow = { u: 0, v: 0 };
     const relax = 1 - Math.exp(-dt / Math.max(0.05, p.drag));
     const glow = Math.exp(-dt / Math.max(0.05, p.glowTime));
+    const swell = 1 - Math.exp(-dt / Math.max(0.05, p.swell));
     const fadeStep = dt / 0.8;
     for (let i = 0; i < n; i++) {
       this.current(x[i]!, y[i]!, flow);
@@ -431,7 +443,10 @@ export class Sim {
       else if (ny >= H) ny -= H;
       x[i] = nx;
       y[i] = ny;
-      this.energy[i]! *= glow;
+      // Light of their own swells in from the charge, then fades as any.
+      const add = this.charge[i]! * swell;
+      this.charge[i]! -= add;
+      this.energy[i] = Math.min(1.5, this.energy[i]! * glow + add);
       this.fade[i] = i < this.target ? Math.min(1, this.fade[i]! + fadeStep) : Math.max(0, this.fade[i]! - fadeStep);
     }
     // Drop the particles that have faded out.
