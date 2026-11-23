@@ -266,6 +266,9 @@ fn explain_and_transactions_see_imported_schemas() {
         ..QueryRequest::default()
     };
     a.explain(&request).unwrap();
+    // The whole result as one document, as raw HTTP output asks.
+    let (doc, _) = a.execute_document(&request, &CancelToken::new()).unwrap();
+    assert_eq!(String::from_utf8_lossy(&doc.data), "3");
     let t = a.begin("d").unwrap();
     let items: Vec<String> = t
         .execute(&request, &CancelToken::new())
