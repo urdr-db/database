@@ -287,10 +287,11 @@ fn messages_with_an_advisory_role_do_not_make_a_document_invalid() {
         &sch(r#"<pattern><rule context="chapter">
               <report test="@n = 'x'" role="Warning">odd number</report>
               <assert test="title" role="info">no title</assert>
+              <assert test="title" role="nonfatal">TEI's advice</assert>
             </rule></pattern>"#),
         None,
     );
-    assert_eq!(texts(&r), ["odd number", "no title"]);
+    assert_eq!(texts(&r), ["odd number", "no title", "TEI's advice"]);
     assert!(r.is_valid());
 }
 

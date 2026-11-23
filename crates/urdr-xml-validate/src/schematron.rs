@@ -1191,7 +1191,7 @@ impl Report {
 
     /// Whether the document passes: no failed assert and no successful
     /// report, except those whose role marks them as advice (`warning`,
-    /// `warn`, `info`, `information`, case ignored; decision
+    /// `warn`, `info`, `information`, `nonfatal`, case ignored; decision
     /// `schematron-validity`).
     #[must_use]
     pub fn is_valid(&self) -> bool {
@@ -1199,7 +1199,7 @@ impl Report {
             !m.role.as_deref().is_some_and(|r| {
                 matches!(
                     r.trim().to_ascii_lowercase().as_str(),
-                    "warning" | "warn" | "info" | "information"
+                    "warning" | "warn" | "info" | "information" | "nonfatal"
                 )
             })
         })
