@@ -138,7 +138,7 @@ fn too_large(max: u64) -> EngineError {
 /// Evaluates a query, saves what an updating query changed, and returns
 /// the result, the serialization parameters for it, and how
 /// many documents changed.
-#[allow(clippy::too_many_arguments)] // Shared by `execute` and `execute_document`.
+#[allow(clippy::too_many_arguments)] // Called by `execute` and `execute_document`.
 fn evaluate_and_save(
     resources: &Arc<Resources>,
     web: &Web,
