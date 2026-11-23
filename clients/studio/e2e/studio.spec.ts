@@ -248,9 +248,12 @@ test.describe("with motion", () => {
     await page.locator(".hero").click({ position: { x: 300, y: 400 } });
     await expect(ink).toHaveAttribute("data-ink", "moving");
 
-    // Not with reduced motion: the ink is drawn once and stays still.
+    // Not with reduced motion: the ink is drawn once and stays still. The
+    // moving page closes first, so it does not slow this one down.
+    const url = new URL("./", page.url()).href;
+    await page.close();
     const still = await browser.newPage({ reducedMotion: "reduce" });
-    await still.goto(new URL("./", page.url()).href);
+    await still.goto(url);
     await expect(still.locator(".hero canvas")).toHaveCSS("opacity", "1");
     await expect(still.locator(".hero canvas")).toHaveAttribute("data-motion", "still");
     await still.locator(".hero").click({ position: { x: 300, y: 400 } });

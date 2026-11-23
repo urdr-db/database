@@ -288,6 +288,13 @@ button:disabled {
   transition: opacity 0.4s ease;
 }
 
+/* With reduced motion the still frame appears at once. */
+@media (prefers-reduced-motion: reduce) {
+  .ink > canvas {
+    transition: none;
+  }
+}
+
 .hero > :not(.marble) {
   position: relative;
   z-index: 1;
