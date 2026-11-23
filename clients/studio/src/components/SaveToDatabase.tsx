@@ -34,12 +34,13 @@ export interface Saver {
   dialogs: ReactNode;
 }
 
-export function useSaveToDatabase(client: Client, canWrite: (database: string, path: string) => boolean, onStatus: (text: string) => void, onSaved?: (ref: FileRef, link: FileLink) => void): Saver {
+export function useSaveToDatabase(client: Client | undefined, canWrite: (database: string, path: string) => boolean, onStatus: (text: string) => void, onSaved?: (ref: FileRef, link: FileLink) => void): Saver {
   const [asking, setAsking] = useState<Pending & { link?: FileLink }>();
   const [conflict, setConflict] = useState<Pending & { target: FileLink; why: "changed" | "exists" }>();
 
   /** Stores and links; answers how it went, or throws what to show. */
   const store = async (p: Pending, target: FileLink, check: { expectedVersion?: string; mode?: "create" }): Promise<"saved" | "conflict"> => {
+    if (!client) throw new Error("Log in to a server to save to the database.");
     if (!canWrite(target.database, target.path)) throw new Error(`You may not write to ${target.database} / ${target.path}.`);
     onStatus("Saving to the database…");
     try {
@@ -64,6 +65,10 @@ export function useSaveToDatabase(client: Client, canWrite: (database: string, p
   };
 
   const save = async (ref: FileRef, text: string) => {
+    if (!client) {
+      onStatus("Log in to a server to save to the database");
+      return;
+    }
     const wrong = storedAsBinary(ref.path) ? [] : checkWellFormed(text);
     if (wrong.length) {
       onStatus("Not saved: the file is not well-formed XML");
@@ -84,7 +89,7 @@ export function useSaveToDatabase(client: Client, canWrite: (database: string, p
 
   const dialogs = (
     <>
-      {asking && (
+      {asking && client && (
         <TargetDialog
           client={client}
           path={asking.ref.path}

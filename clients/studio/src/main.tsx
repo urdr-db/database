@@ -9,11 +9,14 @@ import "./styles/tokens.css";
 import "./styles/app.css";
 import { App } from "./App";
 import { loadTheme } from "./lib/theme";
+import { keepOffline } from "./lib/app";
 
 // Set the theme before the first paint, so a dark page does not flash light.
 const t = loadTheme();
 document.documentElement.dataset.theme =
   t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+
+keepOffline();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

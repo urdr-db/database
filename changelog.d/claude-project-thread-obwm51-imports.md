@@ -1,0 +1,2 @@
+- `urdr-xq-analyze`: in XQuery 1.0, importing a library module whose public signatures use `schema-element()` or `schema-attribute()` needs those declarations in scope (`XQST0036`), as it already did for types (SA-06).
+- `urdr-xq-analyze`: a one-argument function declared with the name of a simple type of the in-scope schemas clashes with its constructor function (`XQST0034`) (SA-06).

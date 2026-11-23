@@ -21,7 +21,7 @@ Studio uses the TypeScript client from this repository, so build that first:
 (cd ../typescript && npm ci && npm run build)
 npm ci
 npm run dev          # http://localhost:5173
-npm run build        # type-checks and writes dist/
+npm run build        # type-checks and writes dist/, and the offline app to dist-app/
 ```
 
 `npm run dev` serves Studio from its own origin, so start the server with `--allow-origin http://localhost:5173` to let it connect (decision `websocket-origin`). Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
