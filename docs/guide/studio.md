@@ -50,8 +50,11 @@ text stay in your browser between visits.
 - **Explain** (Shift+Ctrl+Enter) shows the plan the query would run with,
   without running it.
 - **Context** sets a stored document that the query starts from, so
-  that `//book` searches that document. Queries that name their documents
-  with `collection()` or `doc()` need no context.
+  that `//book` searches that document. As you type its database and
+  path, Studio lists the databases, then the collections and documents
+  one level at a time; the arrows pick one and Enter or Tab takes it.
+  Queries that name their documents with `collection()` or `doc()` need
+  no context.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 

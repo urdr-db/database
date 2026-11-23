@@ -38,6 +38,8 @@ import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
+import { Combobox, rank, type Suggestion } from "../components/Combobox";
+import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
 import { documentExtensions, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
@@ -300,6 +302,19 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const extensions = useMemo(() => editorExtensions(handlers), []);
   // Checks the query tabs as the user types (decision `live-query-check`).
   const checker = useMemo(() => (client ? serverChecker(unlogged(client)) : undefined), [client]);
+  // Names on the server, for suggestions in the editor and the context form.
+  const lister = useMemo<Lister>(
+    () => ({
+      // Without a server there is nothing to suggest.
+      databases: async () => (client ? client.listDatabases() : []),
+      collection: async (database, path) => {
+        if (!client) return { collections: [], documents: [] };
+        const l = await client.listCollection(database, path);
+        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
+      },
+    }),
+    [client],
+  );
   const docState = (id: number, text: string) => newState(text, documentExtensions(docHandlers, id));
   const states = useRef(new Map<number, EditorState>());
   const aborts = useRef(new Map<number, AbortController>());
@@ -1187,15 +1202,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     checker: () => currentChecker(checker),
     language: () => (active.file && fileKind(active.file.path) === "xpath" ? "xpath" : "xquery"),
-    lister: {
-      // Without a server there is nothing to suggest.
-      databases: async () => (client ? client.listDatabases() : []),
-      collection: async (database, path) => {
-        if (!client) return { collections: [], documents: [] };
-        const l = await client.listCollection(database, path);
-        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
-      },
-    },
+    lister,
   };
 
   useEffect(() => {
@@ -1384,6 +1391,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                         <ContextForm
                           trigger={contextButton}
                           value={active.context}
+                          lister={lister}
                           title="Source document"
                           hint="The document the stylesheet transforms. Without one, name an initial template under Parameters."
                           onDone={(context) => {
@@ -1447,6 +1455,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 <ContextForm
                   trigger={contextButton}
                   value={active.context}
+                  lister={lister}
                   onDone={(context) => {
                     if (context !== undefined) patch(active.id, () => ({ context }));
                     setContextOpen(false);
@@ -1994,21 +2003,28 @@ function ContextForm({
   value,
   title = "Context document",
   hint = "Run queries against a stored document, so that // searches it.",
+  lister,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   value: StoredTab["context"];
   title?: string;
   hint?: string;
+  /** Names on the server, suggested as the user types. */
+  lister?: Lister;
   onDone: (v: StoredTab["context"] | undefined) => void;
 }) {
   const [database, setDatabase] = useState(value?.database ?? "");
   const [path, setPath] = useState(value?.path ?? "");
   const form = useRef<HTMLFormElement>(null);
-  // A press outside or Escape closes it unchanged.
-  useDismiss([form, trigger], () => onDone(undefined));
+  const databaseList = useRef<HTMLDivElement>(null);
+  const pathList = useRef<HTMLDivElement>(null);
+  // A press outside or Escape closes it unchanged; the suggestion lists
+  // float outside the form but belong to it.
+  useDismiss([form, trigger, databaseList, pathList], () => onDone(undefined));
   // Under its button, on the page's body so that its glass blurs.
   const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH) : undefined));
+  const suggestions = useMemo(() => contextSuggestions(lister), [lister]);
   return createPortal(
     <form
       ref={form}
@@ -2023,11 +2039,19 @@ function ContextForm({
       <span style={{ color: "var(--muted)" }}>{hint}</span>
       <label className="field">
         <span>Database</span>
-        <input className="input small" value={database} onChange={(e) => setDatabase(e.target.value)} autoFocus spellCheck={false} />
+        <Combobox label="Database" value={database} onChange={setDatabase} suggest={suggestions.databases} listRef={databaseList} autoFocus />
       </label>
       <label className="field">
         <span>Document path</span>
-        <input className="input small mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="collection/document.xml" spellCheck={false} />
+        <Combobox
+          label="Document path"
+          className="input small mono"
+          value={path}
+          onChange={setPath}
+          suggest={(typed) => suggestions.paths(database.trim(), typed)}
+          listRef={pathList}
+          placeholder="collection/document.xml"
+        />
       </label>
       <div className="buttons">
         <button type="button" className="btn ghost" onClick={() => onDone(null)}>
@@ -2040,6 +2064,37 @@ function ContextForm({
     </form>,
     document.body,
   );
+}
+
+/** What the context form suggests: the databases, then one collection
+ * level at a time and its XML documents. Listings are kept while the form
+ * is open. */
+function contextSuggestions(lister: Lister | undefined) {
+  const listings = new Map<string, Promise<{ collections: string[]; documents: string[] }>>();
+  let databases: Promise<string[]> | undefined;
+  return {
+    async databases(typed: string): Promise<Suggestion[]> {
+      if (!lister) return [];
+      databases ??= lister.databases().catch(() => []);
+      return rank((await databases).map((d) => ({ value: d })), typed.trim());
+    },
+    async paths(database: string, typed: string): Promise<Suggestion[]> {
+      if (!lister || !database) return [];
+      const cut = typed.lastIndexOf("/");
+      const dir = typed.slice(0, cut + 1).replace(/^\//, "");
+      const key = `${database}\n${dir}`;
+      if (!listings.has(key)) listings.set(key, lister.collection(database, dir.replace(/\/$/, "")).catch(() => ({ collections: [], documents: [] })));
+      const l = await listings.get(key)!;
+      const own = (full: string) => full.slice(full.lastIndexOf("/") + 1);
+      return rank(
+        [
+          ...l.collections.map((c) => ({ value: `${dir}${own(c)}/`, label: `${own(c)}/`, detail: "collection" })),
+          ...l.documents.map((d) => ({ value: `${dir}${d}`, label: d, detail: "document" })),
+        ],
+        typed.slice(cut + 1),
+      );
+    },
+  };
 }
 
 /** "2 set", "main", or "none": what the Parameters picker shows. */
