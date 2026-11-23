@@ -103,8 +103,11 @@ its own protocol (the shell, Studio, the Rust and TypeScript clients):
 when it came, the user and their address, what it asked for, the first
 4 KB of a query, how long it took and how it ended (decision
 `server-log`). It never writes down a document's contents, a password or
-the value of a query's variables. Requests to the HTTP API are not
-logged yet.
+the value of a query's variables. Requests to the HTTP API are logged
+too, each as the request that does the same (`POST /v1/query` as
+`Execute`), marked `http` with its method, path and status code; a
+failed HTTP login is logged with the name it gave. The health check
+(`GET /v1/health`) is not logged.
 
 It keeps the newest 10,000 entries in memory (`[log] keep` in
 `urdr.toml`, or `--log-keep`, changes how many) and forgets them when it

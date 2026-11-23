@@ -2542,7 +2542,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 12
+            minor: 13
         })
     );
     assert!(

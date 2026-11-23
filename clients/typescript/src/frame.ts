@@ -34,9 +34,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `CreateRangeIndex`, `DropRangeIndex`, `SetCollectionSettings` and range
  * indexes in `IndexList` (decision `index-admin`); minor 12 added
  * `TransformMessage` and `Transform.assertions` (decision
- * `transform-request`).
+ * `transform-request`); minor 13 added HTTP API requests in the server
+ * log: `ServerLogEntry.transport` and the `http_*` fields (decision
+ * `http-scope`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 12 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 13 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -108,6 +110,13 @@ export const INDEX_ADMIN_MINOR = 10;
  * `assertions` and sends no messages.
  */
 export const TRANSFORM_MESSAGES_MINOR = 12;
+
+/**
+ * The first minor version of major 1 whose servers write HTTP API requests
+ * to the server log, marked by `ServerLogEntry.transport` (decision
+ * `http-scope`).
+ */
+export const HTTP_LOG_MINOR = 13;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

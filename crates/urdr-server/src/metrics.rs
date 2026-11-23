@@ -162,6 +162,10 @@ impl Metrics {
     /// Counts an entry of the server log: a login or a Ratatoskr request
     /// that ended.
     pub fn record(&self, entry: &ServerLogEntry) {
+        // HTTP API requests are counted by status, in `record_http`.
+        if entry.transport == crate::log::HTTP_TRANSPORT {
+            return;
+        }
         let request = request_label(entry.request);
         let outcome = outcome_label(entry.outcome);
         let seconds = Duration::from_micros(entry.elapsed_micros).as_secs_f64();

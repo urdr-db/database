@@ -52,6 +52,9 @@ pub(crate) async fn run(
     }
     let body: Body = serde_json::from_slice(&body)
         .map_err(|e| ApiError::bad_request(format!("the request body: {e}")))?;
+    if let Some(note) = caller.note() {
+        note.target(&body.database, &body.path);
+    }
     let session = api.engine.session(&caller.user);
     let report = blocking(move || {
         let data = match body.text {

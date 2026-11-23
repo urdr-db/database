@@ -85,7 +85,7 @@ impl From<EngineError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = serde_json::json!({ "code": self.code, "message": self.message });
+        let body = serde_json::json!({ "code": &self.code, "message": &self.message });
         let mut response = (
             self.status,
             [(header::CONTENT_TYPE, "application/json")],
@@ -98,6 +98,10 @@ impl IntoResponse for ApiError {
                 HeaderValue::from_static("Basic realm=\"urdr\", charset=\"UTF-8\""),
             );
         }
+        response.extensions_mut().insert(crate::log::Answered {
+            code: self.code.clone(),
+            message: self.message.clone(),
+        });
         if let Some(wait) = self.retry_after {
             // Whole seconds, rounded up, so a client never retries early.
             let secs = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);

@@ -1316,7 +1316,7 @@ async fn the_health_check_is_not_counted() {
     let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
     let service = api.service().observed({
         let seen = Arc::clone(&seen);
-        Arc::new(move |status, _| seen.lock().unwrap().push(status))
+        Arc::new(move |r: &urdr_http_api::log::Record| seen.lock().unwrap().push(r.status))
     });
     let (mut client, server) = tokio::io::duplex(64 << 10);
     tokio::spawn(async move { service.serve(server, None, None).await });

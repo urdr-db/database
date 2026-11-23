@@ -96,6 +96,13 @@ impl<B: Backend> Server<B> {
         let listener = TcpListener::bind(addr)
             .await
             .map_err(|e| ServerError::Io(format!("cannot listen on {addr}: {e}")))?;
+        // HTTP API requests go to the request log and the metrics, as
+        // Ratatoskr requests do (decision `http-scope`).
+        let mut shared = shared;
+        if let Some(http) = shared.http.take() {
+            let log = Arc::clone(&shared.log);
+            shared.http = Some(http.observed(Arc::new(move |r| log.record_http(r))));
+        }
         let gate = gate::Gate::new(
             shared.limits.max_connections,
             shared.limits.max_connections_per_address,
