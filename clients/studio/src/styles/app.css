@@ -30,8 +30,36 @@ select {
   color: inherit;
 }
 
+/* Studio behaves as a desktop app, not a web page (docs/studio/design.md,
+   "Desktop, not web"): controls keep the arrow, and only a link that opens
+   a page shows the hand. The interface's own words cannot be selected;
+   what the user works with (fields, the editor, results, messages, tables
+   and guides) can. */
 button {
+  cursor: default;
+}
+
+a[href] {
   cursor: pointer;
+}
+
+body {
+  user-select: none;
+}
+
+input,
+textarea,
+.cm-content,
+.result,
+.plan,
+.message,
+.output,
+.guide-text,
+.table td,
+.notice,
+.check-results,
+.admin-text {
+  user-select: text;
 }
 
 button:disabled {
@@ -1289,7 +1317,7 @@ button:disabled {
   background: transparent;
   padding: 0;
   text-align: left;
-  text-decoration: underline;
+  color: var(--accent);
 }
 
 .placeholder {
@@ -1349,7 +1377,6 @@ button:disabled {
 .code .cm-foldGutter .cm-gutterElement {
   padding: 0 2px;
   color: var(--faint);
-  cursor: pointer;
 }
 
 .code .cm-foldPlaceholder {
@@ -1475,14 +1502,16 @@ button:disabled {
 
 .crumb {
   border: 0;
+  border-radius: 5px;
   background: transparent;
-  padding: 0;
+  padding: 1px 4px;
+  margin: 0 -4px;
   color: var(--muted);
 }
 
 .crumb:hover {
   color: var(--text);
-  text-decoration: underline;
+  background: var(--hover);
 }
 
 .crumbs .here {
@@ -1540,10 +1569,6 @@ button:disabled {
 .table .num {
   text-align: right;
   font-variant-numeric: tabular-nums;
-}
-
-.table tr.clickable {
-  cursor: pointer;
 }
 
 .table tr.clickable:hover td {
@@ -3186,4 +3211,24 @@ textarea.input.mono {
   display: flex;
   flex-direction: column;
   gap: 1px;
+}
+
+/* ---------- pressed ---------- */
+/* A step darker than hover, as a desktop control is while held. Last in
+   the file, so it wins over every hover. */
+.btn:active:not(:disabled),
+.btn.ghost:active:not(:disabled),
+.quiet:active,
+.pickers .quiet:active,
+.row:active,
+.saved-row:active,
+.home-row:active,
+.code-chip:active,
+.project-switch:active {
+  background: var(--pressed);
+}
+
+.btn.primary:active:not(:disabled) {
+  background: var(--accent);
+  filter: brightness(0.92);
 }

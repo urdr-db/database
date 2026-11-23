@@ -6,6 +6,8 @@
   --border: #dee4df;
   --strong: #c9d3cc;
   --hover: #e3e9e5;
+  /* A control held down: a step darker than hover. */
+  --pressed: #d6dfd9;
   --line: #f1f4f2;
   --text: #0e1915;
   --muted: #52605a;
@@ -56,6 +58,7 @@
   --border: #1b2823;
   --strong: #283832;
   --hover: #16221d;
+  --pressed: #1d2c26;
   --line: #131e1a;
   --text: #e4ede8;
   --muted: #9aada5;
