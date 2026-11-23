@@ -1,6 +1,9 @@
 /** Connecting from Node.js over TLS. */
+import { lstat, readdir, readFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import * as tls from "node:tls";
 import { Client, type Credentials, type Transport } from "./client.js";
+import { importKind, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
 
 /** ALPN protocol id of Ratatoskr 1. */
 export const ALPN = "ratatoskr/1";
@@ -68,4 +71,56 @@ export async function connect(options: ConnectOptions): Promise<Client> {
     throw new Error(`server chose ALPN protocol ${socket.alpnProtocol}, not ${ALPN}`);
   }
   return Client.open(new TlsTransport(socket), options, options.maxFrameSize);
+}
+
+/**
+ * The entries of a folder on disk, for {@link Client.importFiles}: its
+ * files and sub-folders, recursively, with paths inside it. Symbolic links
+ * are never followed; they are listed as entries of kind `"skip"`. A file
+ * gives one entry named after it.
+ */
+export async function readFolder(source: string): Promise<ImportEntry[]> {
+  const fileEntry = (path: string, full: string, size: number): ImportEntry => ({
+    path,
+    size,
+    read: async () => new Uint8Array(await readFile(full)),
+  });
+  const meta = await lstat(source);
+  if (meta.isFile()) return [fileEntry(basename(source), source, meta.size)];
+  if (!meta.isDirectory()) return [{ kind: "skip", path: basename(source) }];
+  const entries: ImportEntry[] = [];
+  const pending = [""];
+  while (pending.length > 0) {
+    const inside = pending.pop()!;
+    for (const d of await readdir(join(source, inside), { withFileTypes: true })) {
+      const path = inside ? `${inside}/${d.name}` : d.name;
+      const full = join(source, inside, d.name);
+      if (d.isDirectory()) {
+        entries.push({ kind: "folder", path });
+        pending.push(path);
+      } else if (d.isFile()) {
+        entries.push(fileEntry(path, full, importKind(d.name) === "skip" ? 0 : (await lstat(full)).size));
+      } else {
+        entries.push({ kind: "skip", path });
+      }
+    }
+  }
+  return entries;
+}
+
+/**
+ * Imports a file or a folder tree from disk into `collection` of
+ * `database`, as `urdr import` does: a file is stored as
+ * `collection/NAME`, a folder's files the same way, and each
+ * sub-folder becomes a sub-collection; see {@link Client.importFiles}.
+ * Rejects if `source` cannot be read at all.
+ */
+export async function importPath(
+  client: Client,
+  source: string,
+  database: string,
+  collection: string,
+  options: ImportOptions = {},
+): Promise<ImportReport> {
+  return client.importFiles(database, collection, await readFolder(source), options);
 }

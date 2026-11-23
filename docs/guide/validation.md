@@ -89,7 +89,9 @@ max_file_size = "32MiB"                  # --max-schema-size
 
 The list is empty at first, so nothing is downloaded until a site is on
 it. Administrators can also add and remove sites while the server runs,
-in Studio under **Admin › Schema sites**; the server keeps those, and the
+in Studio under **Admin › Schema sites**, in the shell with
+`\add-schema-site` and `\remove-schema-site`, or from the clients
+(`add_schema_site`, `addSchemaSite`); the server keeps those, and the
 sites of `urdr.toml` stay fixed. A schema is downloaded once, over `https:` (or plain `http:`, below),
 and kept by the server; every later check, by any user and from any client, uses that
 copy, so results do not change when the site does and checks still work
@@ -353,8 +355,9 @@ Schema only.
 
 ## Not yet
 
-- Listing and refreshing downloaded schemas and the sites from the shell
-  and the HTTP API (Studio and the protocol have them:
+- Listing and refreshing downloaded schemas and the sites from the HTTP
+  API (Studio, the shell's `\schemas`, `\refresh-schemas` and
+  `\forget-schemas`, the clients and the protocol have them:
   [Schema sites](studio.md#schema-sites)).
 - Suggestions from DTDs and RELAX NG compact syntax in `\describe-schema`
   and Studio.

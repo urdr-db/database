@@ -32,7 +32,7 @@ Urdr as a Rust library can use it.
 | Read the server's request log (administrators) | no | no | yes | yes |
 | Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | no |
 | Upgrade databases to a new data format ([guide](upgrading.md)) | `urdr upgrade` | no | no | no |
-| Import a folder tree | `urdr import`, `\import` | no | no | yes |
+| Import a folder tree | `urdr import`, `\import` | no | yes | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
 | Back up, list, restore and delete backups | no | no | yes | no |
@@ -96,7 +96,9 @@ These work from every tool, since they need no command:
   ([Users, security and limits](security.md)).
 - The path index and value index are always on and need no setup
   ([Indexes](indexes.md)).
-- Limits on query memory, result size and query time
+- Limits on query memory, result size, query time and document size,
+  how long an unused transaction stays open, how many threads index
+  builds use and how many requests the log keeps, all in `urdr.toml`
   ([Configuration reference](configuration.md)).
 
 Each database records its data-format version, and a build that changes

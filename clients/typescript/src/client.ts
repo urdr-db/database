@@ -27,6 +27,7 @@ import {
 } from "./frame.js";
 import { ConnectionClosedError, UrdrError } from "./errors.js";
 import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
+import { importEntries, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
 
 export const CLIENT_NAME = "@urdr/client";
 export const CLIENT_VERSION = "0.3.1";
@@ -1050,6 +1051,48 @@ export class Client {
    */
   buildValueIndexes(database: string, collection: string): Promise<void> {
     return this.resource(v1.FrameType.BUILD_VALUE_INDEXES, { database, collection });
+  }
+
+  /**
+   * Imports a folder tree into `collection` of `database`, as `urdr import`
+   * does. Each file entry is stored as `collection/PATH`; each folder
+   * becomes a sub-collection of the same name, recursively. XML
+   * documents, schemas and stylesheets are stored as XML, and XQuery and
+   * XPath files byte for byte (`importKind`); `options.kind` chooses
+   * otherwise. Other files are listed as skipped.
+   * `collection` is created if it does not exist (its parent must), and so
+   * are the sub-collections. Documents that exist are replaced, so
+   * importing again brings the database up to date with the folder.
+   *
+   * The entries come from wherever the caller has them: `importPath` reads
+   * a file or folder from disk in Node.js, and in a browser a folder picker
+   * (`<input type="file" webkitdirectory>`) gives `File`s whose
+   * `webkitRelativePath` is the path.
+   *
+   * A file the server refuses (not well-formed, a name it does not accept,
+   * no permission) is listed in {@link ImportReport.failed} and the import
+   * goes on. Two documents are in flight at a time: the next is sent, and
+   * parsed by the server, while the last one is stored.
+   *
+   * A big import stores its documents without value index entries and
+   * builds the value index once at its end (`bulk: "auto"`, decision
+   * `bulk-import`); each document is visible as soon as it is stored, and
+   * queries give the same answers meanwhile, more slowly. Building the
+   * index needs `manage` on the database: without it the server builds it
+   * once the database has been idle ({@link ImportReport.buildLeftToServer}).
+   * A big import also compacts the database at its end
+   * (`compaction: "auto"`).
+   *
+   * Rejects if the connection fails, `collection` cannot be created, or the
+   * build of the value indexes or the compaction fails.
+   */
+  importFiles(
+    database: string,
+    collection: string,
+    entries: Iterable<ImportEntry>,
+    options: ImportOptions = {},
+  ): Promise<ImportReport> {
+    return importEntries(this, database, collection, entries, options);
   }
 
   /**

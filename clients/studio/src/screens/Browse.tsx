@@ -1,11 +1,13 @@
 // The database browser (work package ST-04): the tree of databases and
 // collections, opened lazily with ListCollection; the collection listing;
 // the document preview with highlighting; creating and dropping databases
-// and collections, uploading and deleting documents, and "query this". A
+// and collections, uploading documents and folders, deleting documents,
+// and "query this". A
 // right-click on a database, collection or document lists what can be done
 // with it.
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
-import type { Client, DocumentRef, Listing, ResourceEntry } from "@urdr/client";
+import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS } from "@urdr/client";
+import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
@@ -35,9 +37,25 @@ function editable(r: ResourceEntry): boolean {
 }
 
 /** What Upload takes: XML documents, schemas and stylesheets, which are
- * stored as XML, and XQuery and XPath files, stored byte for byte. */
-const UPLOAD_EXTENSIONS = ["xml", "xsd", "rng", "sch", "xsl", "xslt", "xq", "xqy", "xquery", "xql", "xqm", "xpath", "xp"];
+ * stored as XML, and XQuery and XPath files, stored byte for byte. A
+ * folder import takes the same, as every tool's does. */
+const UPLOAD_EXTENSIONS: readonly string[] = [...IMPORT_XML_EXTENSIONS, ...IMPORT_BINARY_EXTENSIONS];
 const UPLOADS = new RegExp(`\\.(${UPLOAD_EXTENSIONS.join("|")})$`, "i");
+
+/** What a folder import did, in a sentence or two. */
+function importSummary(folder: string, r: ImportReport): string {
+  const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+  const parts = [`Imported ${folder}: stored ${n(r.stored, "document", "documents")} (${formatSize(r.bytes)})`];
+  if (r.collections > 0) parts.push(`created ${n(r.collections, "collection", "collections")}`);
+  if (r.skipped.length > 0) parts.push(`skipped ${n(r.skipped.length, "file", "files")} that ${r.skipped.length === 1 ? "is" : "are"} not XML, a schema, a stylesheet or a query`);
+  let text = `${parts.join(", ")}.`;
+  if (r.buildLeftToServer) text += " The server builds the value index once the database is idle; queries give the same answers meanwhile, more slowly.";
+  if (r.failed.length > 0) {
+    const shown = r.failed.slice(0, 5).map((f) => `${f.path || folder}: ${f.error.message}`);
+    text += ` ${n(r.failed.length, "file", "files")} failed. ${shown.join("; ")}${r.failed.length > 5 ? "; …" : ""}`;
+  }
+  return text;
+}
 
 /** Previews show at most this many bytes of a document. */
 export const PREVIEW_BYTES = 512 * 1024;
@@ -119,6 +137,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
   const upload = useRef<HTMLInputElement>(null);
   const uploadTo = useRef<Place | undefined>(undefined);
+  const folderUpload = useRef<HTMLInputElement | null>(null);
+  const [importing, setImporting] = useState<AbortController>();
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("browse"), EXPLORER, "explorer");
   const [previewWidth, setPreviewWidth] = useStoredSize("preview", PREVIEW);
   const contextMenu = useContextMenu();
@@ -260,6 +280,56 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     );
   };
 
+  /** Whether a folder can be uploaded into a place: a collection the user
+   * may write, as for Upload. */
+  const canUploadFolder = (p: Place) => !!p.path && perms.canWrite(p.database, p.path);
+
+  const startFolderUpload = (p: Place) => {
+    uploadTo.current = p;
+    if (!at || key(at) !== key(p)) void show(p);
+    folderUpload.current?.click();
+  };
+
+  /**
+   * Imports the contents of a folder the user picked into the collection,
+   * with a sub-collection for each sub-folder, as `urdr import` does
+   * (decision `folder-import`): the folder's own name is not used.
+   * It stores what Upload takes, and skips other files; documents that
+   * exist are replaced, so
+   * uploading the folder again brings the collection up to date.
+   */
+  const onFolderUpload = async (files: FileList | null) => {
+    const place = uploadTo.current ?? at;
+    uploadTo.current = undefined;
+    const picked = Array.from(files ?? []);
+    if (folderUpload.current) folderUpload.current.value = "";
+    if (!place || !place.path || picked.length === 0) return;
+    // Every path starts with the folder's own name: `letters/1750/a.xml`.
+    const root = picked[0]!.webkitRelativePath.split("/")[0] || "folder";
+    const entries: ImportEntry[] = picked.map((f) => ({
+      path: f.webkitRelativePath.slice(root.length + 1) || f.name,
+      size: f.size,
+      read: async () => new Uint8Array(await f.arrayBuffer()),
+    }));
+    const stop = new AbortController();
+    setImporting(stop);
+    setNotice({ kind: "ok", text: `Importing ${root}…` });
+    let report: ImportReport | undefined;
+    let error: string | undefined;
+    try {
+      report = await client.importFiles(place.database, place.path, entries, {
+        signal: stop.signal,
+        onProgress: (p) => setNotice({ kind: "ok", text: `Importing ${root}: ${p.stored + p.failed} of ${p.total}…` }),
+      });
+    } catch (e) {
+      error = stop.signal.aborted ? `Stopped importing ${root}. The documents stored so far stay.` : message(e);
+    } finally {
+      setImporting(undefined);
+    }
+    await refresh(place);
+    setNotice(error ? { kind: "error", text: error } : { kind: report!.failed.length ? "error" : "ok", text: importSummary(root, report!) });
+  };
+
   const backUp = async (database: string) => {
     setNotice({ kind: "ok", text: `Backing up ${database}…` });
     try {
@@ -316,6 +386,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       "-",
       canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
+      canUploadFolder(p) && { label: "Upload folder…", onSelect: () => startFolderUpload(p) },
       !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
       !p.path && manage && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
       "-",
@@ -431,6 +502,18 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
         aria-label="Upload documents"
         onChange={(e) => void onUpload(e.target.files)}
       />
+      <input
+        ref={(el) => {
+          // React has no prop for it: the picker chooses a folder, and
+          // each file carries its path inside it.
+          el?.setAttribute("webkitdirectory", "");
+          folderUpload.current = el;
+        }}
+        type="file"
+        hidden
+        aria-label="Upload a folder"
+        onChange={(e) => void onFolderUpload(e.target.files)}
+      />
       <main className="browse">
         <section className="panel listing" aria-label="Collection">
           {!at ? (
@@ -481,6 +564,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                       Upload
                     </button>
                   )}
+                  {canUploadFolder(at) && (
+                    <button type="button" className="btn" disabled={!!importing} onClick={() => startFolderUpload(at)}>
+                      <Icon name="folder" badge="down" size={14} />
+                      Upload folder
+                    </button>
+                  )}
                   {!at.path && perms.canManage(at.database) && (
                     <>
                       <button type="button" className="btn" onClick={() => void backUp(at.database)}>
@@ -509,6 +598,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
               {notice && (
                 <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
                   {notice.text}
+                  {importing && (
+                    <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={() => importing.abort()}>
+                      Stop
+                    </button>
+                  )}
                 </div>
               )}
               {listingError && (
@@ -552,10 +646,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                           className="clickable"
                           aria-selected={doc?.name === r.name}
                           onClick={() => setDoc(r)}
+                          // A double-click opens what the editor can open; a
+                          // file it cannot stays in the preview.
                           onDoubleClick={() => {
+                            if (!editable(r)) return;
                             const ref = { database: at.database, path: join(at.path, r.name) };
-                            if (r.kind === "xml") onQuery("/*\n", ref);
-                            else if (editable(r)) onEdit({ ...ref, binary: true });
+                            onEdit(r.kind === "xml" ? ref : { ...ref, binary: true });
                           }}
                           onContextMenu={(e) => {
                             setDoc(r);

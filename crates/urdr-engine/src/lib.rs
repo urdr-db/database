@@ -145,6 +145,31 @@ fn resource_of(found: resources::Found) -> Resource {
     }
 }
 
+/// Settings an [`Engine`] opens its databases with
+/// ([`Engine::open_with_options`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenOptions {
+    /// Bytes of pages each database keeps in memory at most (decision
+    /// `page-cache-size`); [`DEFAULT_CACHE_BYTES`] by default. Values
+    /// below 512 KiB count as 512 KiB.
+    pub cache_bytes: u64,
+    /// Threads a full-text index build or a value index rebuild uses, the
+    /// calling thread included; 0, the default, for as many as the
+    /// machine runs at once, up to 8. The indexes come out the same
+    /// whatever the number: fewer threads leave more CPU to queries while
+    /// an index is built, more finish the build sooner.
+    pub index_build_threads: usize,
+}
+
+impl Default for OpenOptions {
+    fn default() -> Self {
+        Self {
+            cache_bytes: DEFAULT_CACHE_BYTES,
+            index_build_threads: 0,
+        }
+    }
+}
+
 /// A database engine instance. Cheap to clone; clones share the data.
 ///
 /// Each open database has a thread of its own. The threads stop, and the
@@ -187,8 +212,29 @@ impl Engine {
         access: Arc<AccessControl>,
         cache_bytes: u64,
     ) -> Result<Self, EngineError> {
+        Self::open_with_options(
+            root,
+            access,
+            &OpenOptions {
+                cache_bytes,
+                ..OpenOptions::default()
+            },
+        )
+    }
+
+    /// [`open`](Self::open) with the settings in `options`, which apply to
+    /// every database from the moment it opens, including the value
+    /// indexes an open builds for an import a crash cut short.
+    ///
+    /// # Errors
+    /// As for [`open`](Self::open).
+    pub fn open_with_options(
+        root: impl AsRef<Path>,
+        access: Arc<AccessControl>,
+        options: &OpenOptions,
+    ) -> Result<Self, EngineError> {
         Ok(Self {
-            resources: Arc::new(Resources::open(root.as_ref(), access, cache_bytes)?),
+            resources: Arc::new(Resources::open(root.as_ref(), access, options)?),
             sandbox: Arc::new(Sandbox::deny_all()),
             web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
@@ -933,6 +979,37 @@ impl Session {
             items,
             documents_changed,
         })
+    }
+
+    /// Runs a query like [`Session::execute_update`], and serializes its
+    /// whole result as one document, as Serialization 3.1 serializes a
+    /// query's output (decision `http-scope`): with the output method and
+    /// parameters the query declares (`declare option output:method
+    /// "html"`), or the request's, which win. Unlike the items of
+    /// [`Session::execute`], adjacent atomic values are joined by a space
+    /// (or `item-separator`) and the document is encoded as `encoding`
+    /// says. The [`OutputDocument`] has an empty `href`, and the media
+    /// type from `output:media-type` or the method's usual one. Also
+    /// returns how many stored documents the query changed.
+    ///
+    /// # Errors
+    /// As for [`Session::execute_update`]; a serialization error such as
+    /// `err:SENR0001`; `urdr:LIMT0002` if the document is larger than the
+    /// engine's result-size limit.
+    pub fn execute_document(
+        &self,
+        request: &QueryRequest,
+        cancel: &CancelToken,
+    ) -> Result<(OutputDocument, u64), EngineError> {
+        run::execute_document(
+            &self.engine.resources,
+            &self.user,
+            request,
+            self.engine.limits,
+            self.engine.implicit_timezone,
+            cancel,
+            None,
+        )
     }
 
     /// Runs an XSLT stylesheet (decision `transform-request`): the stored
