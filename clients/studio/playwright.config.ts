@@ -19,6 +19,11 @@ export default defineConfig({
     // page reads a folder handle back from IndexedDB, which projects kept
     // in a folder on disk do (ST-13 part 3). Later Chromes do not.
     ...(process.env.CI ? { channel: "chrome" } : {}),
+    // The login screen's ink is drawn once and stays still, as for users
+    // who ask for reduced motion: animated, it costs a headless browser
+    // without a GPU enough to push long tests past their timeout on CI.
+    // The ink's own test asks for motion.
+    reducedMotion: "reduce",
     trace: "off",
   },
   webServer: [

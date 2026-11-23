@@ -20,7 +20,7 @@ async function login(page: Page, user = "admin", password = PASSWORD) {
 
 /** A page logged in as another user, in a browser context of its own. */
 async function loginAs(browser: Browser, user: string, password: string) {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, reducedMotion: "reduce" });
   const page = await context.newPage();
   await login(page, user, password);
   return page;
