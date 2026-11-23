@@ -74,6 +74,7 @@ impl StaticContext {
             ("array", ns::ARRAY),
             ("err", ns::ERR),
             ("ft", ns::FT),
+            ("validate", ns::VALIDATE),
             ("urdr", ns::URDR),
         ]
         .iter()
