@@ -74,6 +74,13 @@ them.
 well-formedness as you type, and the server's `Validate` request checks
 against the schema. The server parses again on save and refuses what is
 not well-formed, so the browser check only tells the user sooner.
+Once the text is well-formed, `xmlrefs.ts` checks its ids and references
+in the browser: duplicate and malformed `xml:id` and DTD `ID` values,
+`IDREF` and `IDREFS` targets declared in the internal subset, and TEI
+pointers (`#id`) within the document. It needs no server change. Its
+findings are merged with the server's, without the ones an XSD's
+`cvc-id` errors already report, and the same scan gives the ids that
+completion suggests in those attributes.
 
 ## What stays in the browser
 

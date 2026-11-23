@@ -229,6 +229,20 @@ your query tabs. If it is open already, Studio switches to its tab.
   state above the editor reads **Valid** when there are none. If no
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that it is not stored.
+- Studio also checks the document's ids and the references to them, with
+  no schema needed. An `xml:id`, or an attribute the document's own DTD
+  declares `ID`, must be a name (a letter or `_` first, no spaces or
+  `:`) and must not be used twice. Each id in an attribute the DTD
+  declares `IDREF` or `IDREFS` must belong to some element. In TEI, and
+  in documents without a namespace, each `#name` in a pointer attribute
+  such as `target`, `ref`, `corresp`, `who` or `ana` must be the
+  `xml:id` of an element in the same document. Pointers into other
+  documents (`persons.xml#p1`) and other forms are not checked. These
+  show in **Problems** as **References**. A missing pointer target is a
+  warning, since the document may still be valid against its schema;
+  the other findings are errors. Studio does not read an external DTD,
+  so if the document has one, a missing IDREF target is only a warning.
+  Stylesheet tabs are not checked this way.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and attribute values. When the document names its schema (as for
   the schema check above, in XML Schema or RELAX NG's XML syntax), the
@@ -239,7 +253,9 @@ your query tabs. If it is open already, Studio switches to its tab.
   schema, and for what a schema leaves open, the suggestions come from
   the names the document already uses: under an element, the children
   that other elements of that name have. Closing tags are offered after
-  `</`.
+  `</`. In an attribute that refers to ids, the suggestions are the ids
+  the document has, as `#id` in a TEI pointer, each with the element
+  that has it.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with

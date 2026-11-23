@@ -12,6 +12,7 @@ import { xml } from "@codemirror/lang-xml";
 import { highlighter } from "./highlight";
 import { editorTheme } from "./QueryEditor";
 import { checkWellFormed, type Problem } from "./xmlcheck";
+import { checkReferences, mergeProblems } from "./xmlrefs";
 import { completion } from "./complete";
 import { editingKeys } from "./keys";
 import { documentCompletions } from "./xmlComplete";
@@ -29,6 +30,10 @@ export interface DocumentHandlers {
   /** Further checks, such as the server's schema validation; called after
    * the well-formedness check passes. */
   validate?(tab: number, text: string): Promise<Problem[]>;
+  /** Whether the tab's ids and references are checked (`xmlrefs.ts`):
+   * on for documents, off for stylesheets, whose literal elements and
+   * attribute value templates are not the document's own references. */
+  checkReferences?(tab: number): boolean;
   /** The outline of the tab's schema, for suggestions, once the server
    * has described it. */
   outline?(tab: number): SchemaOutline | undefined;
@@ -39,6 +44,7 @@ export function problemRange(state: EditorState, p: Problem): { from: number; to
   const doc = state.doc;
   const line = doc.line(Math.min(Math.max(p.line, 1), doc.lines));
   const from = Math.min(line.from + Math.max(p.column, 1) - 1, line.to);
+  if (p.length) return { from, to: Math.min(from + p.length, doc.length) };
   // To the end of the word or tag the problem is at.
   const rest = doc.sliceString(from, line.to);
   const word = /^[^\s<>]+/.exec(rest)?.[0].length ?? 1;
@@ -102,15 +108,20 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
       async (view): Promise<Diagnostic[]> => {
         const text = view.state.doc.toString();
         let problems = checkWellFormed(text);
-        if (!problems.length && handlers.current.validate) {
-          try {
-            problems = await handlers.current.validate(tab, text);
-          } catch {
-            // The check is advisory; a failed request leaves no marks.
-            problems = [];
+        if (!problems.length) {
+          const references = handlers.current.checkReferences?.(tab) ? checkReferences(text) : [];
+          let schema: Problem[] = [];
+          if (handlers.current.validate) {
+            try {
+              schema = await handlers.current.validate(tab, text);
+            } catch {
+              // The check is advisory; a failed request leaves no marks.
+              schema = [];
+            }
+            // A newer edit has its own check coming.
+            if (view.state.doc.toString() !== text) return [];
           }
-          // A newer edit has its own check coming.
-          if (view.state.doc.toString() !== text) return [];
+          problems = mergeProblems(schema, references);
         }
         handlers.current.onProblems(tab, problems);
         return problems.map((p) => ({ ...problemRange(view.state, p), severity: p.severity, message: p.message, source: p.source }));
