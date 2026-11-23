@@ -57,7 +57,8 @@ use urdr_security::scram::{
 pub use error::{ClientError, ServerError};
 pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{
-    BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport,
+    BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS,
+    IMPORT_XML_EXTENSIONS, ImportKind, ImportOptions, ImportReport, import_kind,
 };
 pub use transaction::Transaction;
 pub use urdr_protocol::v1;
@@ -1514,7 +1515,7 @@ impl Client {
 
     /// Refuses a binary store a server before protocol 1.6 would take
     /// for XML.
-    fn check_binary(&self) -> Result<(), ClientError> {
+    pub(crate) fn check_binary(&self) -> Result<(), ClientError> {
         let negotiated = self.welcome.version.unwrap_or_default();
         if negotiated.major == 1 && negotiated.minor < BINARY_STORE_MINOR {
             return Err(ClientError::Config(format!(
