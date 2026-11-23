@@ -5,4 +5,6 @@
   metrics) and the HTTP API (`docs/http-api-internals.md`: the route
   table, Basic logins against SCRAM credentials, tokens, transactions
   without a connection) and XSLT (`docs/xslt.md`: how stylesheets
-  compile into the shared XQuery tree), linked from `docs/internals/README.md`.
+  compile into the shared XQuery tree) and Studio
+  (`docs/studio/architecture.md`: the editor, completions, what stays in
+  the browser, the bundled guide), linked from `docs/internals/README.md`.
