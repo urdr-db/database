@@ -62,8 +62,13 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `ValidationReport` and `SchemaOutline`, and `SchemaCopy.plain_http`
 /// (decision `schema-sources`). Minor 9 added login tokens: `CreateToken`,
 /// `Token` and `RevokeToken`, and the `TOKEN` login (decision
-/// `login-tokens`).
-pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion { major: 1, minor: 9 };
+/// `login-tokens`). Minor 10 added index administration:
+/// `CreateRangeIndex`, `DropRangeIndex`, `SetCollectionSettings` and
+/// `CollectionIndexes.range` (decision `index-admin`).
+pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
+    major: 1,
+    minor: 10,
+};
 
 /// The first minor version of major 1 whose servers honour
 /// `expected_version`. A server before it ignores the field, so a client
@@ -122,6 +127,12 @@ pub const HTTP_SCHEMAS_MINOR: u32 = 8;
 /// login and know `CreateToken`, `Token` and `RevokeToken` (decision
 /// `login-tokens`). A client must not send them to an older server.
 pub const TOKENS_MINOR: u32 = 9;
+
+/// The first minor version of major 1 whose servers know
+/// `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings`, and
+/// list range indexes (decision `index-admin`). A client must not send them
+/// to an older server.
+pub const INDEX_ADMIN_MINOR: u32 = 10;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -252,6 +263,12 @@ pub enum Message {
     Token(v1::Token),
     /// `FRAME_TYPE_REVOKE_TOKEN`
     RevokeToken(v1::RevokeToken),
+    /// `FRAME_TYPE_CREATE_RANGE_INDEX`
+    CreateRangeIndex(v1::CreateRangeIndex),
+    /// `FRAME_TYPE_DROP_RANGE_INDEX`
+    DropRangeIndex(v1::DropRangeIndex),
+    /// `FRAME_TYPE_SET_COLLECTION_SETTINGS`
+    SetCollectionSettings(v1::SetCollectionSettings),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -339,6 +356,9 @@ impl Message {
             Message::CreateToken(_) => FrameType::CreateToken,
             Message::Token(_) => FrameType::Token,
             Message::RevokeToken(_) => FrameType::RevokeToken,
+            Message::CreateRangeIndex(_) => FrameType::CreateRangeIndex,
+            Message::DropRangeIndex(_) => FrameType::DropRangeIndex,
+            Message::SetCollectionSettings(_) => FrameType::SetCollectionSettings,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -419,6 +439,9 @@ impl Message {
             Message::CreateToken(m) => m.encode_raw(buf),
             Message::Token(m) => m.encode_raw(buf),
             Message::RevokeToken(m) => m.encode_raw(buf),
+            Message::CreateRangeIndex(m) => m.encode_raw(buf),
+            Message::DropRangeIndex(m) => m.encode_raw(buf),
+            Message::SetCollectionSettings(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -497,6 +520,9 @@ impl Message {
             Message::CreateToken(m) => m.encoded_len(),
             Message::Token(m) => m.encoded_len(),
             Message::RevokeToken(m) => m.encoded_len(),
+            Message::CreateRangeIndex(m) => m.encoded_len(),
+            Message::DropRangeIndex(m) => m.encoded_len(),
+            Message::SetCollectionSettings(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -670,6 +696,15 @@ impl Message {
             FrameType::RevokeToken => {
                 Message::RevokeToken(v1::RevokeToken::decode(payload).map_err(bad)?)
             }
+            FrameType::CreateRangeIndex => {
+                Message::CreateRangeIndex(v1::CreateRangeIndex::decode(payload).map_err(bad)?)
+            }
+            FrameType::DropRangeIndex => {
+                Message::DropRangeIndex(v1::DropRangeIndex::decode(payload).map_err(bad)?)
+            }
+            FrameType::SetCollectionSettings => Message::SetCollectionSettings(
+                v1::SetCollectionSettings::decode(payload).map_err(bad)?,
+            ),
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
             }

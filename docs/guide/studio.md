@@ -534,6 +534,26 @@ allow**. It asks once per project and keeps the answer in the project,
 which you can change in the project's **Edit** dialog; without a
 project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-web)).
 
+## Indexes
+
+**Admin › Indexes** lists each collection of a database with its value
+index, full-text indexes and range indexes. Pick a collection to see
+their definitions. With `manage` on the collection you can:
+
+- **New full-text index** and **New range index**: declare one. A range
+  index names its target nodes (`//entry`) and one or more keys, each an
+  expression from the target node (`@date`), a type, and for text an
+  optional collation. The server builds it for the stored documents at
+  once; a definition it refuses shows its message in the dialog.
+- The bin icon on an index drops it.
+- **Turn off** and **Turn on** switch the collection's value index. Off
+  takes effect at once. On is built at once if you also manage the
+  database; otherwise the server builds it once the database has been
+  idle for five minutes, and the list shows it as **Deferred** until then.
+
+**Defer for an import** and **Build now** are for big imports. See
+[Indexes](indexes.md) for what each kind of index does.
+
 ## Logs
 
 The **Logs** page lists every request Studio sent to the server since

@@ -14,8 +14,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_engine::{
     BackupInfo, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError, Executed,
-    FullTextSpec, Grant, ItemKind, QueryRequest, Resource, ResourceInfo, SerializedItem, StoreMode,
-    TransformOutput, TransformRequest, UserInfo, Version,
+    FullTextSpec, Grant, ItemKind, KeyField, QueryRequest, Resource, ResourceInfo, SerializedItem,
+    StoreMode, TransformOutput, TransformRequest, UserInfo, Version,
 };
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
@@ -127,6 +127,29 @@ impl Backend for TestBackend {
     }
     fn drop_fulltext_index(&self, u: &str, d: &str, c: &str, n: &str) -> Result<(), EngineError> {
         self.0.drop_fulltext_index(u, d, c, n)
+    }
+    fn create_range_index(
+        &self,
+        u: &str,
+        d: &str,
+        c: &str,
+        n: &str,
+        target: &str,
+        fields: Vec<KeyField>,
+    ) -> Result<(), EngineError> {
+        self.0.create_range_index(u, d, c, n, target, fields)
+    }
+    fn drop_range_index(&self, u: &str, d: &str, c: &str, n: &str) -> Result<(), EngineError> {
+        self.0.drop_range_index(u, d, c, n)
+    }
+    fn set_collection_settings(
+        &self,
+        u: &str,
+        d: &str,
+        c: &str,
+        value_index: Option<bool>,
+    ) -> Result<(), EngineError> {
+        self.0.set_collection_settings(u, d, c, value_index)
     }
     fn defer_value_index(&self, u: &str, d: &str, c: &str) -> Result<(), EngineError> {
         self.0.defer_value_index(u, d, c)
@@ -1238,12 +1261,14 @@ async fn indexes_are_listed_as_declared() {
             language: "la".into(),
             no_latin_rules: true,
         }],
+        range: Vec::new(),
     };
     let b = v1::CollectionIndexes {
         collection: "b".into(),
         value_index: true,
         value_index_deferred: true,
         full_text: Vec::new(),
+        range: Vec::new(),
     };
     let all = index_listing(&mut admin, 6, "d", "").await.unwrap();
     assert_eq!(all, [a.clone(), b]);
@@ -1274,6 +1299,194 @@ async fn indexes_are_listed_as_declared() {
     assert_eq!(index_listing(&mut c, 1, "d", "").await.unwrap(), [a]);
     let denied = index_listing(&mut c, 2, "d", "b").await;
     assert_eq!(error_code(&denied.unwrap_err()), "urdr:PERM0001");
+}
+
+fn key(expr: &str, ty: v1::RangeKeyType, collation: &str) -> v1::RangeKeyField {
+    v1::RangeKeyField {
+        expr: expr.into(),
+        r#type: ty.into(),
+        collation: collation.into(),
+    }
+}
+
+/// Range indexes and the value index switch (decision `index-admin`):
+/// declared, listed, used by queries, dropped, and refused without
+/// `manage` on the collection.
+#[tokio::test]
+async fn range_indexes_and_collection_settings_are_managed() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let done = |m: Message| assert!(matches!(m, Message::ResourceDone(_)), "{m:?}");
+    let m = Message::CreateDatabase(v1::CreateDatabase { name: "d".into() });
+    done(admin.request(1, m).await);
+    let m = Message::CreateCollection(v1::CreateCollection {
+        database: "d".into(),
+        path: "c".into(),
+    });
+    done(admin.request(2, m).await);
+    let m = Message::StoreDocument(v1::StoreDocument {
+        database: "d".into(),
+        path: "c/1.xml".into(),
+        mode: v1::StoreMode::Create.into(),
+        data: br#"<r><entry date="1850-02-01"/><entry date="1870-01-01"/></r>"#.to_vec(),
+        ..Default::default()
+    });
+    done(admin.request(3, m).await);
+
+    let fields = vec![
+        key("@date", v1::RangeKeyType::Date, ""),
+        key(
+            ".",
+            v1::RangeKeyType::String,
+            "http://www.w3.org/2013/collation/UCA?lang=cs",
+        ),
+    ];
+    let create = |name: &str, target: &str, fields: Vec<v1::RangeKeyField>| {
+        Message::CreateRangeIndex(v1::CreateRangeIndex {
+            database: "d".into(),
+            collection: "c".into(),
+            name: name.into(),
+            target: target.into(),
+            fields,
+        })
+    };
+    done(
+        admin
+            .request(4, create("dates", "//entry", fields.clone()))
+            .await,
+    );
+    // A taken name, a bad target, no fields, no type, a collation on a
+    // date field.
+    let refused = [
+        (create("dates", "//entry", fields.clone()), "urdr:RES0002"),
+        (create("x", "//entry[1]", fields.clone()), "urdr:INDX0001"),
+        (create("x", "//entry", Vec::new()), "urdr:INDX0001"),
+        (
+            create(
+                "x",
+                "//entry",
+                vec![key("@date", v1::RangeKeyType::Unspecified, "")],
+            ),
+            "urdr:INDX0001",
+        ),
+        (
+            create(
+                "x",
+                "//entry",
+                vec![key("@date", v1::RangeKeyType::Date, "http://x")],
+            ),
+            "urdr:INDX0001",
+        ),
+    ];
+    for (rid, (m, code)) in (5..).zip(refused) {
+        assert_eq!(error_code(&admin.request(rid, m).await), code);
+    }
+
+    let plain = vec![key("@date", v1::RangeKeyType::String, "")];
+    done(
+        admin
+            .request(19, create("plain", "//entry", plain.clone()))
+            .await,
+    );
+    let listed = index_listing(&mut admin, 20, "d", "c").await.unwrap();
+    let info = |name: &str, fields: &[v1::RangeKeyField]| v1::RangeIndexInfo {
+        name: name.into(),
+        target: "//entry".into(),
+        fields: fields.to_vec(),
+    };
+    assert_eq!(
+        listed[0].range,
+        [info("dates", &fields), info("plain", &plain)]
+    );
+    let plan = admin
+        .request(
+            21,
+            Message::Execute(v1::Execute {
+                query: "//entry[@date = '1870-01-01']".into(),
+                context_database: "d".into(),
+                context_path: "c/1.xml".into(),
+                explain: true,
+                ..Default::default()
+            }),
+        )
+        .await;
+    let Message::ResultChunk(plan) = plan else {
+        panic!("{plan:?}")
+    };
+    let plan = String::from_utf8(plan.items[0].data.clone()).unwrap();
+    assert!(plan.contains("RangeScan"), "{plan}");
+    assert!(matches!(
+        admin.recv().await.unwrap().message,
+        Message::ResultEnd(_)
+    ));
+
+    // The value index switch: off, then on again (built at once for an
+    // administrator); nothing set changes nothing.
+    let settings = |collection: &str, value_index: Option<bool>| {
+        Message::SetCollectionSettings(v1::SetCollectionSettings {
+            database: "d".into(),
+            collection: collection.into(),
+            value_index,
+        })
+    };
+    done(admin.request(22, settings("c", Some(false))).await);
+    let c = &index_listing(&mut admin, 23, "d", "c").await.unwrap()[0];
+    assert!(!c.value_index && !c.value_index_deferred);
+    done(admin.request(24, settings("c", None)).await);
+    done(admin.request(25, settings("c", Some(true))).await);
+    let c = &index_listing(&mut admin, 26, "d", "c").await.unwrap()[0];
+    assert!(c.value_index && !c.value_index_deferred);
+    let missing = admin.request(27, settings("nope", Some(true))).await;
+    assert_eq!(error_code(&missing), "urdr:RES0001");
+
+    // A writer may not; a collection manager may.
+    let ada = "ada's long password";
+    let m = Message::CreateUser(v1::CreateUser {
+        name: "ada".into(),
+        credential: Some(wire_credential(ada)),
+    });
+    done(admin.request(28, m).await);
+    let grant = |privilege: v1::Privilege| {
+        Message::Grant(v1::Grant {
+            grant: Some(v1::PermissionGrant {
+                privilege: privilege.into(),
+                database: "d".into(),
+                collection: "c".into(),
+            }),
+            holder: Some(v1::grant::Holder::User("ada".into())),
+        })
+    };
+    done(admin.request(29, grant(v1::Privilege::Write)).await);
+    let empty = admin.request(31, settings("nope", None)).await;
+    assert_eq!(error_code(&empty), "urdr:RES0001");
+    let mut u = Client::connect(&server).await;
+    u.hello(0).await;
+    assert!(matches!(u.login("ada", ada, true).await, Message::Ready(_)));
+    let drop = |name: &str| {
+        Message::DropRangeIndex(v1::DropRangeIndex {
+            database: "d".into(),
+            collection: "c".into(),
+            name: name.into(),
+        })
+    };
+    for (rid, m) in [
+        (1, drop("dates")),
+        (2, create("y", "//entry", fields.clone())),
+        (3, settings("c", Some(false))),
+        (9, settings("c", None)),
+    ] {
+        assert_eq!(error_code(&u.request(rid, m).await), "urdr:PERM0001");
+    }
+    done(admin.request(30, grant(v1::Privilege::Manage)).await);
+    done(u.request(4, settings("c", Some(false))).await);
+    done(u.request(5, drop("dates")).await);
+    done(u.request(8, drop("plain")).await);
+    assert_eq!(
+        error_code(&u.request(6, drop("dates")).await),
+        "urdr:RES0001"
+    );
+    let c = &index_listing(&mut u, 7, "d", "c").await.unwrap()[0];
+    assert!(c.range.is_empty() && !c.value_index, "{c:?}");
 }
 
 #[tokio::test]
@@ -2324,7 +2537,13 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 9 }));
+    assert_eq!(
+        w.version,
+        Some(v1::ProtocolVersion {
+            major: 1,
+            minor: 10
+        })
+    );
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",

@@ -1,6 +1,7 @@
 //! Which indexes the collections of a database have, as `ListIndexes`
 //! reports them (decision `list-indexes`).
 
+use urdr_index::{KeyField, NameTest, NodeTest, Step, StepAxis};
 use urdr_security::access::Action;
 
 use crate::fulltext::FullTextSpec;
@@ -20,6 +21,48 @@ pub struct CollectionIndexes {
     pub value_index_deferred: bool,
     /// Its full-text indexes, by name, each with the spec that declares it.
     pub full_text: Vec<(String, FullTextSpec)>,
+    /// Its declared range indexes, by name.
+    pub range: Vec<RangeIndexInfo>,
+}
+
+/// A declared range index, in the terms [`Session::create_index`] takes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RangeIndexInfo {
+    /// Its name within the collection.
+    pub name: String,
+    /// The target path, such as `//entry` or `/TEI//Q{http://www.tei-c.org/ns/1.0}date`.
+    /// Names in no namespace are written bare, names in a namespace as
+    /// `Q{uri}local`, so the text declares the same index again.
+    pub target: String,
+    /// The key fields, most significant first.
+    pub fields: Vec<KeyField>,
+}
+
+/// Writes a range index target as a path that `create_index` reads back.
+pub(crate) fn target_text(steps: &[Step]) -> String {
+    let mut out = String::new();
+    for step in steps {
+        out.push_str(match step.axis {
+            StepAxis::Child => "/",
+            StepAxis::Descendant => "//",
+        });
+        if step.kind == NodeTest::Attribute {
+            out.push('@');
+        }
+        out.push_str(&name_text(&step.name));
+    }
+    out
+}
+
+fn name_text(name: &NameTest) -> String {
+    match (&name.uri, &name.local) {
+        (None, None) => "*".to_owned(),
+        (None, Some(local)) => format!("*:{local}"),
+        (Some(uri), None) if uri.is_empty() => "Q{}*".to_owned(),
+        (Some(uri), None) => format!("Q{{{uri}}}*"),
+        (Some(uri), Some(local)) if uri.is_empty() => local.clone(),
+        (Some(uri), Some(local)) => format!("Q{{{uri}}}{local}"),
+    }
 }
 
 impl Resources {
@@ -71,11 +114,27 @@ impl Resources {
                         .into_iter()
                         .map(|f| (f.name, FullTextSpec::from_def(&f.def)))
                         .collect();
+                    let range = ctx
+                        .catalog
+                        .indexes(&snapshot, &name)
+                        .await
+                        .map_err(catalog_error)?
+                        .into_iter()
+                        .map(|i| RangeIndexInfo {
+                            name: i.name,
+                            target: target_text(&i.def.target),
+                            fields: i.def.fields,
+                        })
+                        .collect();
                     out.push(CollectionIndexes {
                         collection: name,
                         value_index: info.settings.path_index,
-                        value_index_deferred: info.values_deferred,
+                        // A collection whose index was turned off keeps a
+                        // mark until the next build drops its entries; it
+                        // has no index to wait for.
+                        value_index_deferred: info.settings.path_index && info.values_deferred,
                         full_text,
+                        range,
                     });
                 }
                 Ok(out)
@@ -88,8 +147,8 @@ impl Session {
     /// The indexes of `collection` in `database`, or of every collection
     /// in it this user may read when `collection` is empty, in path
     /// order: whether each indexes values, whether a bulk import deferred
-    /// that index, and its full-text indexes with their definitions.
-    /// Range indexes are not listed. Needs `read` on each collection.
+    /// that index, its full-text indexes with their definitions, and its
+    /// range indexes with theirs. Needs `read` on each collection.
     ///
     /// # Errors
     /// `urdr:PERM0001` without `read` on `collection`, or, for the whole

@@ -68,7 +68,12 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | run the XSLT stylesheet stored at STYLESHEET over the document SOURCE of the same database and print the result; `NAME=VALUE` words set stylesheet parameters as strings. Result documents of `xsl:result-document` are listed, not printed. Uses `\timeout` (decision `transform-request`, guide page [Running XSLT stylesheets](guide/xslt.md)) |
 | `\transform-save FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | like `\transform`, and save each result document in FOLDER under its `href`, creating sub-folders; an `href` outside the folder (absolute, `..`, another scheme) is refused |
 | `\compact DB` | compact a database (see below) |
-| `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`) and its full-text indexes as they were declared: unit paths, then what differs from the defaults (decision `list-indexes`) |
+| `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`), its full-text indexes as they were declared (unit paths, then what differs from the defaults) and its range indexes (`range dates: //entry by date:@date`) (decisions `list-indexes`, `index-admin`) |
+| `\create-range-index DB COLLECTION NAME TARGET TYPE:EXPR ...` | declare a range index on the nodes of TARGET (`//entry`), keyed by each field in order; see [Indexes from the shell](#indexes-from-the-shell). Needs `manage` on the collection |
+| `\drop-range-index DB COLLECTION NAME` | drop a range index; needs `manage` on the collection |
+| `\create-fulltext-index DB COLLECTION NAME UNIT ... [OPTIONS]` | declare a full-text index whose search results are the UNIT paths (`//entry`); see [Indexes from the shell](#indexes-from-the-shell). Needs `manage` on the collection |
+| `\drop-fulltext-index DB COLLECTION NAME` | drop a full-text index; needs `manage` on the collection |
+| `\value-index DB COLLECTION on\|off` | turn a collection's value index on or off; needs `manage` on the collection (decision `index-admin`) |
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\backup DB` | back up a database into the server's backups folder; prints the backup's id, records and size. Needs `manage` on the database (decision `database-backup`, guide page [Backups and restore](guide/backups.md)) |
 | `\backups [DB]` | list the backups you may see, of DB or of every database: database, id, when it was taken (UTC), records and size |
@@ -145,6 +150,26 @@ An import that stored 16 MB of XML or more then compacts the database, if the us
 An import of 16 MB of XML or more also turns off the value index of each collection it fills while it stores the documents, and builds it in one step at the end (decision `bulk-import`). That stores the documents several times faster. Each document can be queried as soon as it is stored; until the index is built, lookups by value in those collections give the same answers, only more slowly. The report line then ends with `, value index built at the end`. `--no-bulk` keeps the index on throughout, as for a small import. Turning the index off needs `write` on the collection, as the import itself does. Building it at the end pauses every write to the database, so that needs `manage` on the database, as compacting does; without it the report line ends with `, value index built by the server once the database is idle` instead, and the server builds it after five minutes without requests to that database.
 
 If an import stops halfway, for example because the connection dropped, the index stays off until the server builds it: after five minutes without requests to that database, or when the database next opens. `\reindex DB COLLECTION` in the shell, or `Session::build_value_indexes`, builds it at once; both need `manage` on the database.
+
+
+## Indexes from the shell
+
+A key field of `\create-range-index` is written `TYPE:EXPR`: the type, a colon, then an XQuery expression from the target node, without spaces. The types are `string`, `integer`, `decimal`, `double`, `date`, `datetime` and `boolean`; `string[COLLATION]:EXPR` orders text by a collation. Several fields make a composite key, compared field by field:
+
+```text
+urdr> \create-range-index dict haller dates //entry date:@date
+urdr> \create-range-index dict haller headwords //entry string[http://www.w3.org/2013/collation/UCA?lang=cs]:form/orth integer:@n
+```
+
+An expression with spaces in it, such as `substring-before(form, ' ')`, needs a client or Studio.
+
+`\create-fulltext-index` takes the unit paths, then any of `skip=E,...` (elements whose text is left out), `inline=E,...` (elements whose text joins the words around it, added to the TEI defaults), `inline-only=E,...` (the same, replacing the defaults), `language=cs|la|en` and `no-latin-rules`:
+
+```text
+urdr> \create-fulltext-index dict haller entries //entry //sense/example skip=note language=cs
+```
+
+`\value-index DB COLLECTION off` makes lookups in the collection use the path index at once; the index's entries are dropped at the next value index build. `on` builds the index at once when you also have `manage` on the database, since writes to the whole database wait meanwhile; otherwise the server builds it once the database has been idle for five minutes, and `\indexes` shows it as deferred until then (decision `index-admin`). See [Indexes](guide/indexes.md) for what each kind of index does.
 
 ## Compacting a database
 
