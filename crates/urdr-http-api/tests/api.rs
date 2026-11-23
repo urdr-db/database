@@ -56,6 +56,7 @@ struct Answer {
     retry_after: Option<String>,
     etag: Option<String>,
     documents_changed: Option<String>,
+    headers: axum::http::HeaderMap,
     body: Vec<u8>,
 }
 
@@ -123,6 +124,7 @@ async fn call_from(
         .headers()
         .get("urdr-documents-changed")
         .map(|v| v.to_str().unwrap().to_owned());
+    let headers = response.headers().clone();
     let body = response
         .into_body()
         .collect()
@@ -136,6 +138,7 @@ async fn call_from(
         retry_after,
         etag,
         documents_changed,
+        headers,
         body,
     }
 }
@@ -1005,6 +1008,50 @@ async fn transactions_group_requests_until_they_commit() {
     );
 }
 
+/// A binary resource stored in a transaction is seen by the transaction
+/// alone, and by everyone once it commits; a rollback throws it away.
+#[tokio::test]
+async fn binary_resources_are_steps_of_a_transaction() {
+    let s = setup();
+    dict(&s).await;
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0, 1, 2, 0xff];
+    let put = |txn: String, name: &'static str| {
+        let s = &s;
+        async move {
+            let headers = [
+                ("urdr-transaction", txn.as_str()),
+                (header::CONTENT_TYPE.as_str(), "image/png"),
+            ];
+            call(s, "PUT", &doc_uri(name), &admin(), &headers, png.to_vec()).await
+        }
+    };
+    let t = begin(&s, &admin(), "dict").await;
+    let stored = put(t.clone(), "logo.png").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.text());
+    let inside = step(&s, "GET", &doc_uri("logo.png"), &t, b"").await;
+    assert_eq!(inside.status, StatusCode::OK);
+    assert_eq!(inside.content_type, "application/octet-stream");
+    assert_eq!(inside.body, png);
+    let outside = step(&s, "GET", &doc_uri("logo.png"), "", b"").await;
+    assert_eq!(outside.status, StatusCode::NOT_FOUND);
+    let commit = format!("/v1/transactions/{t}/commit");
+    let committed = call(&s, "POST", &commit, &admin(), &[], vec![]).await;
+    assert_eq!(committed.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        step(&s, "GET", &doc_uri("logo.png"), "", b"").await.body,
+        png
+    );
+
+    let t = begin(&s, &admin(), "dict").await;
+    let stored = put(t.clone(), "other.png").await;
+    assert_eq!(stored.status, StatusCode::NO_CONTENT, "{}", stored.text());
+    let rollback = format!("/v1/transactions/{t}");
+    let answer = call(&s, "DELETE", &rollback, &admin(), &[], vec![]).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT);
+    let gone = step(&s, "GET", &doc_uri("other.png"), "", b"").await;
+    assert_eq!(gone.status, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn rollback_throws_every_step_away() {
     let s = setup();
@@ -1105,4 +1152,152 @@ async fn a_transaction_belongs_to_its_user_and_database() {
     .await;
     assert_eq!(one_more.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(one_more.json()["code"], "urdr:HTTP0010");
+}
+
+#[tokio::test]
+async fn the_health_check_needs_no_login() {
+    let s = setup();
+    let a = call(&s, "GET", "/v1/health", "", &[], vec![]).await;
+    assert_eq!(a.status, StatusCode::OK);
+    assert_eq!(a.content_type, "application/json");
+    assert_eq!(a.json(), serde_json::json!({ "status": "ok" }));
+    // A wrong login does not matter either, and says nothing more.
+    let wrong = basic("admin", "not the password");
+    let a = call(&s, "GET", "/v1/health", &wrong, &[], vec![]).await;
+    assert_eq!(a.status, StatusCode::OK);
+    let head = call(&s, "HEAD", "/v1/health", "", &[], vec![]).await;
+    assert_eq!(head.status, StatusCode::OK);
+    assert!(head.body.is_empty());
+    // Other routes still need one.
+    let a = call(&s, "GET", "/v1/databases", "", &[], vec![]).await;
+    assert_eq!(a.status, StatusCode::UNAUTHORIZED);
+}
+
+/// `query` with `?output=raw`, in transaction `txn` unless it is empty.
+async fn raw(s: &Setup, txn: &str, query: &str) -> Answer {
+    let mut headers = vec![
+        ("content-type", "application/json"),
+        // Ignored: a raw answer has the query's media type.
+        ("accept", "application/json"),
+    ];
+    if !txn.is_empty() {
+        headers.push(("urdr-transaction", txn));
+    }
+    call(
+        s,
+        "POST",
+        "/v1/query?output=raw",
+        &admin(),
+        &headers,
+        query_body(query),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn raw_output_is_what_the_query_declares() {
+    let s = setup();
+    let page = raw(
+        &s,
+        "",
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "html";
+           declare option output:html-version "5";
+           <html><body><p>všemír</p></body></html>"#,
+    )
+    .await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.text());
+    assert_eq!(page.content_type, "text/html; charset=UTF-8");
+    assert!(
+        page.text().starts_with("<!DOCTYPE html>"),
+        "{}",
+        page.text()
+    );
+    assert!(page.text().contains("<p>všemír</p>"), "{}", page.text());
+    assert_eq!(page.headers["x-content-type-options"], "nosniff");
+    assert_eq!(page.headers["content-security-policy"], "sandbox");
+    assert_eq!(page.documents_changed.as_deref(), Some("0"));
+
+    let text = raw(
+        &s,
+        "",
+        r#"declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";
+           declare option output:method "text";
+           declare option output:item-separator "&#10;";
+           ("a", "b")"#,
+    )
+    .await;
+    assert_eq!(text.content_type, "text/plain; charset=UTF-8");
+    assert_eq!(text.text(), "a\nb");
+
+    // Without a declaration, XML; without `output`, JSON as before.
+    let xml = raw(&s, "", "<a/>, <b/>").await;
+    assert_eq!(xml.content_type, "application/xml; charset=UTF-8");
+    assert_eq!(xml.text(), "<a/><b/>");
+    let json = query(
+        &s,
+        "application/json",
+        serde_json::json!({ "query": "<a/>" }),
+    )
+    .await;
+    assert_eq!(json.json(), serde_json::json!([{ "a": "" }]));
+
+    // A serialization error, and an unknown output.
+    let lone = raw(&s, "", "<e a='1'/>/@a").await;
+    assert_eq!(lone.status, StatusCode::BAD_REQUEST, "{}", lone.text());
+    assert_eq!(lone.json()["code"], "err:SENR0001");
+    let a = call(
+        &s,
+        "POST",
+        "/v1/query?output=html",
+        &admin(),
+        &[("content-type", "application/json")],
+        query_body("1"),
+    )
+    .await;
+    assert_eq!(a.status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn raw_output_in_a_transaction() {
+    let s = setup();
+    dict(&s).await;
+    let t = begin(&s, &admin(), "dict").await;
+    let edited = raw(&s, &t, "insert node <x/> into doc('dict/c/a.xml')/a").await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text());
+    assert_eq!(edited.documents_changed.as_deref(), Some("1"));
+    let seen = raw(&s, &t, "doc('dict/c/a.xml')").await;
+    assert_eq!(seen.text(), "<a><x/></a>");
+}
+
+#[tokio::test]
+async fn the_health_check_is_not_counted() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let dir = tempfile::tempdir().unwrap();
+    let access = Arc::new(AccessControl::in_memory(
+        ScramCredential::new(PASSWORD, 4096).unwrap(),
+    ));
+    let engine = Engine::open(dir.path(), Arc::clone(&access)).unwrap();
+    let api = Api::new(engine, access, b"key".to_vec(), 1 << 20, Default::default());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let service = api.service().observed({
+        let seen = Arc::clone(&seen);
+        Arc::new(move |status, _| seen.lock().unwrap().push(status))
+    });
+    let (mut client, server) = tokio::io::duplex(64 << 10);
+    tokio::spawn(async move { service.serve(server, None, None).await });
+    client
+        .write_all(
+            b"GET /v1/health HTTP/1.1\r\nHost: x\r\n\r\n\
+              GET /v1/databases HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    let mut answer = String::new();
+    client.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert!(answer.contains(r#"{"status":"ok"}"#), "{answer}");
+    assert!(answer.contains("HTTP/1.1 401"), "{answer}");
+    // Only the second request was counted.
+    assert_eq!(*seen.lock().unwrap(), [401]);
 }

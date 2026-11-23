@@ -234,7 +234,7 @@ pub(crate) fn transform(
 }
 
 /// A result with its method and media type.
-fn output(href: String, data: Vec<u8>, params: &Params) -> OutputDocument {
+pub(crate) fn output(href: String, data: Vec<u8>, params: &Params) -> OutputDocument {
     let (method, usual) = match params.method {
         Method::Xml => ("xml", "application/xml"),
         Method::Html => ("html", "text/html"),

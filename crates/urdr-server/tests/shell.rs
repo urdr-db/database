@@ -409,6 +409,135 @@ fn urdr_toml_sets_the_limits() {
     assert!(err.contains("urdr:LIMT0002"), "{err}");
 }
 
+/// `urdr.toml` sets the largest document, the idle time of a transaction
+/// and how many requests the server log keeps.
+#[test]
+fn urdr_toml_sets_the_server_settings() {
+    let (_dir, data) = init();
+    std::fs::write(
+        data.join("urdr.toml"),
+        "[limits]\ndocument_size = \"1KiB\"\ntransaction_idle_time = 1\n\n\
+         [indexes]\nbuild_threads = 1\n\n[log]\nkeep = 2\n",
+    )
+    .unwrap();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\create-database d",
+            "-c",
+            r"\create-collection d c",
+            "-c",
+            &format!(r"\store d c/haller.xml {FIXTURE}"),
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(
+        err.contains("urdr:DOC0001") && err.contains("1024 bytes"),
+        "{err}"
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut client = rt
+        .block_on(urdr_client::Client::connect(&urdr_client::ConnectOptions {
+            ca_pem: Some(std::fs::read(data.join("tls").join("server.crt")).unwrap()),
+            ..urdr_client::ConnectOptions::new(
+                &format!("localhost:{}", live.port),
+                "admin",
+                PASSWORD,
+            )
+        }))
+        .unwrap();
+    // A small document still fits.
+    rt.block_on(client.store_document("d", "c/a.xml", urdr_client::v1::StoreMode::Upsert, b"<a/>"))
+        .unwrap();
+    // A transaction left unused for over a second is rolled back.
+    let mut tx = rt.block_on(client.begin("d")).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    let e = rt
+        .block_on(tx.store_document("c/b.xml", urdr_client::v1::StoreMode::Upsert, b"<b/>"))
+        .unwrap_err();
+    assert!(e.to_string().contains("idle"), "{e}");
+    drop(tx);
+    // The log keeps the newest two requests.
+    let (entries, last_id) = rt.block_on(client.read_server_log(0, 0)).unwrap();
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    assert!(last_id > 2, "{last_id}");
+}
+
+/// `\bind` gives external variables values, sent with every query until
+/// `\unbind`; the value never becomes query text.
+#[test]
+fn bound_variables_reach_the_query() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "--format",
+            "text",
+            "-c",
+            r"\bind word x') || 'injected",
+            "-c",
+            r"\bind $n as xs:integer 41",
+            "-c",
+            r"\bind Q{urn:d}day as xs:date 2026-11-23",
+            "-c",
+            r"\bind doc as xml <a><b>1</b></a>",
+            "-c",
+            r"\bind",
+            "-c",
+            "declare variable $word external; string-length($word)",
+            "-c",
+            "declare variable $n as xs:integer external; $n + 1",
+            "-c",
+            "declare namespace d = 'urn:d'; declare variable $d:day as xs:date external; \
+             month-from-date($d:day)",
+            "-c",
+            "declare variable $doc external; count($doc//b)",
+            // A query that declares none of them still runs.
+            "-c",
+            "1 + 1",
+            "-c",
+            r"\unbind n",
+            "-c",
+            "declare variable $n external := 'unset'; $n",
+            "-c",
+            r"\unbind",
+            "-c",
+            r"\bind",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "$word as xs:string = x') || 'injected\n\
+         $n as xs:integer = 41\n\
+         $Q{urn:d}day as xs:date = 2026-11-23\n\
+         $doc as xml = <a><b>1</b></a>\n\
+         16\n42\n11\n1\n2\nunset\nno variables bound\n"
+    );
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\bind n as xs:integer many",
+            "-c",
+            "declare variable $n external; $n",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("FORG0001"), "{err}");
+}
+
 #[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();
@@ -606,4 +735,90 @@ fn login_tokens_in_the_shell() {
     assert!(!refused.status.success());
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("AUTH0001"), "{err}");
+}
+
+#[test]
+fn backups_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    stdout(&run(&[
+        "-c",
+        "\\create-database d",
+        "-c",
+        "\\create-collection d c",
+        "-c",
+        &format!("\\store d c/a.xml {FIXTURE}"),
+    ]));
+    let made = stdout(&run(&["-c", "\\backup d"]));
+    assert!(made.starts_with("backed up d as "), "{made}");
+    let id = made["backed up d as ".len()..]
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let listed = stdout(&run(&["-c", "\\backups"]));
+    assert!(listed.starts_with(&format!("d {id}  ")), "{listed}");
+    assert_eq!(stdout(&run(&["-c", "\\backups other"])), "no backups\n");
+
+    stdout(&run(&["-c", &format!("\\restore d {id} copy")]));
+    assert_eq!(stdout(&run(&["-c", "\\ls"])), "copy\nd\n");
+    stdout(&run(&["-c", &format!("\\delete-backup d {id}")]));
+    assert_eq!(stdout(&run(&["-c", "\\backups"])), "no backups\n");
+    let refused = run(&["-c", &format!("\\delete-backup d {id}")]);
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("RES0001"), "{err}");
+}
+
+#[test]
+fn log_metrics_and_schema_sites_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    stdout(&run(&["-c", "\\create-database d", "-c", "1 + 1"]));
+
+    // The newest entries, oldest first: this connection's login is last.
+    let log = stdout(&run(&["-c", "\\log 3"]));
+    let lines: Vec<&str> = log.lines().collect();
+    assert!(
+        lines[0].contains(" admin@127.0.0.1 CreateDatabase d: ok"),
+        "{log}"
+    );
+    assert!(lines[1].contains(" Execute: ok in "), "{log}");
+    assert!(lines[1].ends_with(", 1 items"), "{log}");
+    assert_eq!(lines[2], "    1 + 1", "{log}");
+    assert!(lines[3].contains(" login "), "{log}");
+    let first: u64 = lines[0].split(' ').next().unwrap().parse().unwrap();
+    let after = stdout(&run(&["-c", &format!("\\log after {first}")]));
+    assert!(
+        after.lines().next().unwrap().contains(" Execute: ok"),
+        "{after}"
+    );
+    let usage = run(&["-c", "\\log some"]);
+    assert!(!usage.status.success());
+
+    let metrics = stdout(&run(&["-c", "\\metrics"]));
+    assert!(metrics.starts_with("server "), "{metrics}");
+    assert!(metrics.contains("\nCreateDatabase "), "{metrics}");
+    assert!(metrics.contains("\ndatabase d: "), "{metrics}");
+
+    assert_eq!(
+        stdout(&run(&["-c", "\\schemas"])),
+        "sites from the configuration: none\nsites added: none\nno copies\n"
+    );
+    assert_eq!(
+        stdout(&run(&["-c", "\\add-schema-site tei-c.org"])),
+        "sites from the configuration: none\nsites added: tei-c.org\nno copies\n"
+    );
+    assert_eq!(
+        stdout(&run(&["-c", "\\refresh-schemas"])),
+        "sites from the configuration: none\nsites added: tei-c.org\nno copies\n"
+    );
+    let refused = run(&["-c", "\\forget-schemas https://tei-c.org/none.rng"]);
+    assert!(!refused.status.success());
+    assert_eq!(
+        stdout(&run(&["-c", "\\remove-schema-site tei-c.org"])),
+        "sites from the configuration: none\nsites added: none\nno copies\n"
+    );
 }

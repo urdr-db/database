@@ -7,7 +7,7 @@
 // project with its icon and colour and switches to another; with none
 // open, the panel offers to create or open one. The Projects page lists
 // them all. Nothing here talks to the server.
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { Client, Listing } from "@urdr/client";
 import { createPortal } from "react-dom";
 import { ConfirmDialog, FormDialog, NameDialog } from "./Dialog";
@@ -220,8 +220,21 @@ function readOpen(): Set<string> {
   }
 }
 
-/** The open project's files, in the workbench's explorer. */
-export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps) {
+/** The open project's parts of the workbench's explorer, each shown as a
+ * section of it: the project's name, which switches projects, with New
+ * file and New folder; its files; its bookmarks to the database; and the
+ * dialogs and menus they open. */
+export interface ProjectParts {
+  /** The head of the files' section: the project switcher. */
+  title?: ReactNode;
+  tools?: ReactNode;
+  files: ReactNode;
+  /** The bookmarks, while a project is open. */
+  bookmarks?: ReactNode;
+  overlays: ReactNode;
+}
+
+export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps): ProjectParts {
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
   /** Why the files cannot be listed: the folder needs allowing, or failed. */
@@ -294,11 +307,9 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
     });
 
   if (!project) {
-    return (
-      <aside aria-label="Project" className="explorer-part">
-        <div className="head">
-          <span className="label">Project</span>
-        </div>
+    return {
+      overlays: null,
+      files: (
         <div className="empty project-empty">
           <span>No project is open. A project keeps your own XQuery, XPath and XML files in this browser, apart from the database.</span>
           <span className="buttons">
@@ -311,8 +322,8 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
             </button>
           </span>
         </div>
-      </aside>
-    );
+      ),
+    };
   }
 
   const links = new Map(files.flatMap((f) => (f.link ? [[f.path, f.link] as const] : [])));
@@ -380,9 +391,8 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
   const children = tree(folders, files);
   const where = project.folder ? `the folder ${project.folder.name} on disk` : "this browser";
 
-  return (
-    <aside aria-label="Project" className="explorer-part project-part">
-      <div className="head project-head">
+  return {
+    title: (
         <span style={{ position: "relative", minWidth: 0, display: "flex" }}>
           <button
             ref={switchButton}
@@ -410,11 +420,14 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
             />
           )}
         </span>
-        <span className="head-tools">
+    ),
+    tools: (
+      <>
           <HeadButton label="New file" icon="file" badge="plus" title="New file" onClick={() => setModal({ kind: "new-file", at })} />
           <HeadButton label="New folder" icon="folder" badge="plus" title="New folder" onClick={() => setModal({ kind: "new-folder", at })} />
-        </span>
-      </div>
+      </>
+    ),
+    files: (
       <div
         role="tree"
         aria-label="Project files"
@@ -445,11 +458,11 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           <div className="empty">No files yet. Add one with New file.</div>
         )}
       </div>
-      {project.bookmarks.length > 0 && (
-        <>
-          <div className="head">
-            <span className="label">In the database</span>
-          </div>
+    ),
+    bookmarks:
+      project.bookmarks.length === 0 ? (
+        <div className="empty">Bookmark a database, collection or document from its right-click menu in Browse, and it is listed here.</div>
+      ) : (
           <div role="list" aria-label="Bookmarks" className="bookmarks">
             {project.bookmarks.map((b) => {
               const k = placeKey(b.database, b.path);
@@ -494,8 +507,9 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
               );
             })}
           </div>
-        </>
-      )}
+      ),
+    overlays: (
+      <>
       {menu.menu}
       {modal?.kind === "new-file" && (
         <NewFileDialog
@@ -561,8 +575,9 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           {modal.folder ? "The folder and everything in it are" : "The file is"} deleted from {where}. Nothing in any database changes.
         </ConfirmDialog>
       )}
-    </aside>
-  );
+      </>
+    ),
+  };
 }
 
 /** The list under the project's name: the other projects, then Close and

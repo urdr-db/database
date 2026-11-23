@@ -42,6 +42,9 @@ declare variable $shelf external;
 collection($shelf)//entry[@key = "cafe"]
 ```
 
+In the shell, `\bind shelf library/books` gives it a value (see
+[the shell reference](../shell.md#passing-input-to-a-query)).
+
 A name built inside the query, such as `collection(concat("lib", "rary"))`,
 raises `FODC0002`, because Urdr reads the documents before the query
 starts (it never pauses a running query to wait for the disk).

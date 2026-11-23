@@ -1,7 +1,8 @@
 // The browser against a live server: create, browse, preview, upload and
 // delete through the UI, and a reader sees no actions they may not take
 // (work package ST-04).
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
@@ -108,7 +109,7 @@ test("a reader sees no actions they may not take", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Drop database" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New collection" })).toHaveCount(0);
   await page.getByRole("row", { name: /open Collection/ }).click();
-  await expect(page.getByRole("button", { name: "Upload" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^Upload/ })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Drop collection" })).toHaveCount(0);
   await page.getByRole("row", { name: /1\.xml/ }).click();
   await expect(page.getByRole("region", { name: "Preview" }).getByLabel("Source")).toHaveText("<book/>");
@@ -119,7 +120,66 @@ test("a reader sees no actions they may not take", async ({ page }) => {
   // but dropping it needs manage on the database.
   await page.getByRole("button", { name: "shelf", exact: true }).click();
   await page.getByRole("row", { name: /closed Collection/ }).click();
-  await expect(page.getByRole("button", { name: "Upload" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Upload folder" })).toBeVisible();
   await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Drop collection" })).toHaveCount(0);
+});
+
+test("uploads a folder into the open collection, and again to update it", async ({ page }) => {
+  const dir = mkdtempSync(join(tmpdir(), "urdr-folder-"));
+  const folder = join(dir, "letters");
+  try {
+    mkdirSync(join(folder, "1750"), { recursive: true });
+    writeFileSync(join(folder, "index.xml"), "<letters/>");
+    writeFileSync(join(folder, "letters.xsd"), '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"/>');
+    writeFileSync(join(folder, "count.xq"), "count(collection())");
+    writeFileSync(join(folder, "notes.txt"), "not stored");
+    writeFileSync(join(folder, "1750", "a.xml"), '<letter n="1"/>');
+    writeFileSync(join(folder, "1750", "broken.xml"), "<letter>");
+    const db = await admin();
+    try {
+      await db.createDatabase("folder-import");
+      await db.createCollection("folder-import", "corpus");
+    } finally {
+      db.close();
+    }
+
+    await login(page);
+    await tree(page).getByRole("button", { name: "folder-import" }).click();
+    // A folder goes into a collection, not a database's top level.
+    await expect(page.getByRole("button", { name: "Upload folder" })).toHaveCount(0);
+    await page.getByRole("row", { name: /corpus Collection/ }).click();
+    await page.getByLabel("Upload a folder").setInputFiles(folder);
+
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Imported letters: stored 4 documents");
+    await expect(alert).toContainText("created 1 collection");
+    await expect(alert).toContainText("skipped 1 file that is not XML, a schema, a stylesheet or a query");
+    await expect(alert).toContainText("1 file failed. 1750/broken.xml:");
+    // The folder's contents, not the folder, are in the collection.
+    const rows = page.getByRole("table").getByRole("row");
+    await expect(rows.filter({ hasText: "count.xq" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "letters.xsd" })).toHaveCount(1);
+    await expect(rows.filter({ hasText: "index.xml" })).toHaveCount(1);
+    await expect(page.getByRole("row", { name: /1750 Collection/ })).toBeVisible();
+
+    // Again, with the broken file fixed: nothing new is created.
+    writeFileSync(join(folder, "1750", "broken.xml"), '<letter n="2"/>');
+    await page.getByLabel("Upload a folder").setInputFiles(folder);
+    const done = page.getByRole("status").filter({ hasText: "Imported letters" });
+    await expect(done).toContainText("Imported letters: stored 5 documents");
+    await expect(done).not.toContainText("created");
+    const check = await admin();
+    try {
+      const listing = await check.listCollection("folder-import", "corpus");
+      expect(listing.resources.find((r) => r.name === "count.xq")?.kind).toBe("binary");
+      const n = await check.queryJson('collection("folder-import/corpus/1750")/letter/@n/string()');
+      expect([...n].sort()).toEqual(["1", "2"]);
+    } finally {
+      check.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

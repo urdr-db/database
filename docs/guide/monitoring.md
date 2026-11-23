@@ -41,8 +41,8 @@ are named as their folders are (decision `server-metrics`).
 
 **In Studio:** administrators see them on the **Logs** page under
 **Metrics**. The TypeScript client reads them with `readMetrics()`
-(protocol 1.3). The shell and the Rust client have no command for it
-yet.
+(protocol 1.3), the Rust client with `read_metrics()`, and the shell
+shows them with `\metrics`.
 
 **For Prometheus:** Prometheus is a widely used monitoring system that
 asks servers for numbers every few seconds, keeps their history, draws
@@ -72,5 +72,20 @@ start when the address is not a loopback one.
 | `urdr_http_requests_total` | counter | `status` |
 | `urdr_http_request_duration_seconds` | histogram | |
 | `urdr_database_size_bytes` | gauge | `database` |
+
+## Is the server up?
+
+A container platform or a load balancer in front of Urdr asks a server
+every few seconds whether it is still answering, and stops sending users
+to one that is not: a **health check**. Ask `GET /v1/health` on the
+server's port; it answers `200` with `{"status": "ok"}` while the server
+is up. It needs no login and tells nothing else, so it is safe to leave
+open, and it is neither written to the request log nor counted in the
+metrics, so frequent checks do not crowd them out
+([HTTP API](../http-api.md#health-check)).
+
+```sh
+curl --cacert urdr-data/tls/server.crt https://localhost:7878/v1/health
+```
 
 Settings: [Configuration reference](configuration.md).

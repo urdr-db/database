@@ -136,6 +136,9 @@ pub enum SchemaImportError {
     NotSupported,
     /// The schema found is not valid, and why (`XQST0012`).
     Invalid(String),
+    /// No schema could be found, and why: the location named nothing, the
+    /// caller may not read it, or it could not be downloaded (`XQST0059`).
+    NotFound(String),
 }
 
 /// A resolver that finds no modules.

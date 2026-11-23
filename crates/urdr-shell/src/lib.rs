@@ -11,6 +11,8 @@
 //! statements once and stops at the first error, for scripts.
 #![forbid(unsafe_code)]
 
+mod admin;
+mod bind;
 mod commands;
 mod pretty;
 mod repl;
@@ -121,6 +123,8 @@ pub(crate) struct Settings {
     /// The open transaction, from `\begin`: its id and database.
     /// Queries, `\store`, `\get` and `\delete` are its steps.
     pub(crate) txn: Option<(u64, String)>,
+    /// External variables from `\bind`, sent with every query.
+    pub(crate) variables: Vec<bind::Binding>,
 }
 
 /// What a statement asks the shell to do next.
@@ -182,7 +186,7 @@ impl Shell {
         if let Some((db, path)) = &self.settings.context {
             query = query.context(db, path);
         }
-        query
+        bind::apply(&self.settings.variables, query)
     }
 
     fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
@@ -312,6 +316,7 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
             timeout_ms: 0,
             raw: args.raw,
             txn: None,
+            variables: Vec::new(),
         },
     };
     if !one_shot {
@@ -346,8 +351,8 @@ pub struct ImportArgs {
     /// The server to import into.
     #[command(flatten)]
     pub connect: ConnectArgs,
-    /// A file, or a folder whose `.xml` files are imported, with each
-    /// sub-folder as a sub-collection.
+    /// A file, or a folder whose XML documents, schemas, stylesheets and
+    /// query files are imported, with each sub-folder as a sub-collection.
     pub source: PathBuf,
     /// The database.
     pub database: String,

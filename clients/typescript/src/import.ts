@@ -1,0 +1,335 @@
+/**
+ * Bulk import of a folder tree (`urdr import`, P1-20), as the Rust client
+ * has it (`Client::import`). The client takes the files as a list, so the
+ * same code serves Node.js, which reads a folder from disk (`importFolder`
+ * in `node.ts`), and browsers, which get one from a folder picker or a drop.
+ */
+import { ConnectionClosedError, UrdrError } from "./errors.js";
+import type { v1 } from "./frame.js";
+
+/**
+ * An import compacts the database at its end once it stored at least this
+ * much XML, in `"auto"` mode (decision 78).
+ */
+export const COMPACT_AFTER_IMPORT_BYTES = 16 * 1024 * 1024;
+
+/**
+ * An import defers the value index once the XML files it is given hold at
+ * least this much, in `"auto"` mode (decision `bulk-import`).
+ */
+export const BULK_IMPORT_BYTES = 16 * 1024 * 1024;
+
+/** Stores an import keeps unanswered: while the server stores one document,
+ * the next is on its way and being parsed. */
+const IN_FLIGHT = 2;
+
+/** One entry of a folder tree to import. */
+export type ImportEntry =
+  | {
+      kind?: "file";
+      /** Path inside the folder, with `/` between its parts: `1750/a.xml`. */
+      path: string;
+      /** Size in bytes, read before the import starts to choose bulk mode. */
+      size: number;
+      /** The file's bytes, read when it is its turn. */
+      read(): Promise<Uint8Array>;
+    }
+  | {
+      /** A folder, which becomes a collection even if it holds no files.
+       * Folders that hold files need no entry of their own. */
+      kind: "folder";
+      path: string;
+    }
+  | {
+      /** Something the import does not follow, such as a symbolic link:
+       * listed in {@link ImportReport.skipped}. */
+      kind: "skip";
+      path: string;
+    };
+
+/** How an import runs. */
+export interface ImportOptions {
+  /**
+   * Whether to compact the database at the end: `"auto"` (the default)
+   * when the import stored at least {@link COMPACT_AFTER_IMPORT_BYTES}, and
+   * not at all if the user may not; `"always"`, an error if the user may
+   * not; or `"never"`.
+   */
+  compaction?: "auto" | "always" | "never";
+  /**
+   * Whether to defer the value index of the collections the import fills
+   * and build it once at the end: `"auto"` (the default) when the XML files
+   * hold at least {@link BULK_IMPORT_BYTES}, `"always"` or `"never"`.
+   */
+  bulk?: "auto" | "always" | "never";
+  /**
+   * How a file is stored, by its path inside the folder: `"xml"` as an XML
+   * document, `"binary"` byte for byte (decision `binary-store`), or
+   * `"skip"` to leave it out and list it in {@link ImportReport.skipped}.
+   * By default {@link importKind}, as `urdr import` does.
+   */
+  kind?(path: string): "xml" | "binary" | "skip";
+  /** Told after each file is stored or fails. */
+  onProgress?(progress: ImportProgress): void;
+  /** Stops the import before the next file; the promise rejects with the
+   * signal's reason. Documents already stored stay. */
+  signal?: AbortSignal;
+}
+
+/** How far an import has come. */
+export interface ImportProgress {
+  /** Files to store in all. */
+  total: number;
+  /** Documents stored so far. */
+  stored: number;
+  /** Files that failed so far. */
+  failed: number;
+  /** The file just stored or failed. */
+  path: string;
+}
+
+/** What an import did. */
+export interface ImportReport {
+  /** Documents stored. */
+  stored: number;
+  /** Bytes stored. */
+  bytes: number;
+  /** Collections created for folders (ones that existed are reused). */
+  collections: number;
+  /** Files left out because {@link ImportOptions.kind} said so (by default,
+   * files of other types than XML, schemas, stylesheets and query files),
+   * and entries of kind `"skip"`, such as symbolic links. */
+  skipped: string[];
+  /** Files and folders that could not be imported, and why. The import
+   * goes on after each of these. Paths are inside the folder; the
+   * collection imported into is `""`. */
+  failed: { path: string; error: Error }[];
+  /** Whether it deferred the value index of the collections it filled and
+   * built it at the end (bulk import mode). */
+  bulk: boolean;
+  /**
+   * Whether, in bulk import mode, the build at the end was left to the
+   * server because the user may not build it: that needs `manage` on the
+   * database. The server builds it once the database has been idle for
+   * five minutes, or when it next opens; queries give the same answers
+   * meanwhile, more slowly.
+   */
+  buildLeftToServer: boolean;
+  /** What the compaction at the end did, if one ran. */
+  compacted?: v1.DatabaseCompacted;
+}
+
+/** What the import needs of a client. */
+export interface ImportTarget {
+  createCollection(database: string, path: string): Promise<void>;
+  deferValueIndex(database: string, collection: string): Promise<void>;
+  storeDocument(database: string, path: string, content: Uint8Array, options: { mode: "upsert" }): Promise<string>;
+  storeBinary(database: string, path: string, content: Uint8Array, options: { mode: "upsert" }): Promise<string>;
+  buildValueIndexes(database: string, collection: string): Promise<void>;
+  compactDatabase(name: string): Promise<v1.DatabaseCompacted>;
+}
+
+/** Whether an error ends the import: the connection is unusable, rather
+ * than one file or folder being refused. */
+function endsImport(e: unknown): boolean {
+  if (e instanceof UrdrError) return e.fatal;
+  return e instanceof ConnectionClosedError;
+}
+
+/**
+ * Files an import stores as XML documents, by extension: XML documents,
+ * schemas (XSD, RELAX NG, Schematron) and XSLT stylesheets.
+ */
+export const IMPORT_XML_EXTENSIONS = ["xml", "xsd", "rng", "sch", "xsl", "xslt"] as const;
+
+/**
+ * Files an import stores byte for byte as binary resources, by extension:
+ * XQuery and XPath files (decision `binary-store`; needs protocol 1.6).
+ */
+export const IMPORT_BINARY_EXTENSIONS = ["xq", "xqy", "xquery", "xql", "xqm", "xpath", "xp"] as const;
+
+/**
+ * How an import stores a file by default, by its name's extension, case
+ * ignored: see {@link IMPORT_XML_EXTENSIONS} and
+ * {@link IMPORT_BINARY_EXTENSIONS}. Other files are skipped.
+ */
+export function importKind(path: string): "xml" | "binary" | "skip" {
+  const dot = path.lastIndexOf(".");
+  const ext = dot > path.lastIndexOf("/") ? path.slice(dot + 1).toLowerCase() : "";
+  if ((IMPORT_XML_EXTENSIONS as readonly string[]).includes(ext)) return "xml";
+  if ((IMPORT_BINARY_EXTENSIONS as readonly string[]).includes(ext)) return "binary";
+  return "skip";
+}
+const code = (e: unknown) => (e instanceof UrdrError ? e.code : undefined);
+const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
+
+/** A folder of the tree: its files and sub-folders by name. */
+interface Folder {
+  files: Map<string, { path: string; size: number; binary: boolean; read(): Promise<Uint8Array> }>;
+  folders: Map<string, Folder>;
+}
+
+const folder = (): Folder => ({ files: new Map(), folders: new Map() });
+
+/**
+ * Imports `entries` into `collection` of `database`: see
+ * {@link Client.importFiles}.
+ */
+export async function importEntries(
+  client: ImportTarget,
+  database: string,
+  collection: string,
+  entries: Iterable<ImportEntry>,
+  options: ImportOptions = {},
+): Promise<ImportReport> {
+  const { compaction = "auto", bulk = "auto", kind = importKind, onProgress, signal } = options;
+  collection = collection.replace(/^\/+|\/+$/g, "");
+  const report: ImportReport = {
+    stored: 0,
+    bytes: 0,
+    collections: 0,
+    skipped: [],
+    failed: [],
+    bulk: false,
+    buildLeftToServer: false,
+  };
+
+  // The tree, from the entries' paths.
+  const root = folder();
+  let xmlBytes = 0;
+  let total = 0;
+  for (const entry of entries) {
+    const parts = entry.path.split("/").filter((p) => p !== "");
+    if (parts.length === 0 || parts.some((p) => p === "." || p === "..")) {
+      report.failed.push({ path: entry.path, error: new Error("not a path inside the folder") });
+      continue;
+    }
+    if (entry.kind === "skip") {
+      report.skipped.push(parts.join("/"));
+      continue;
+    }
+    const name = entry.kind === "folder" ? undefined : parts.pop()!;
+    let at = root;
+    for (const part of parts) {
+      let next = at.folders.get(part);
+      if (!next) at.folders.set(part, (next = folder()));
+      at = next;
+    }
+    if (name === undefined || entry.kind === "folder") continue;
+    const path = [...parts, name].join("/");
+    const as = kind(path);
+    if (as === "skip") {
+      report.skipped.push(path);
+      continue;
+    }
+    at.files.set(name, { path, size: entry.size, binary: as === "binary", read: entry.read });
+    if (as === "xml") xmlBytes += entry.size;
+    total++;
+  }
+  report.bulk = bulk === "always" || (bulk === "auto" && xmlBytes >= BULK_IMPORT_BYTES);
+
+  const progress = (path: string) =>
+    onProgress?.({ total, stored: report.stored, failed: report.failed.length, path });
+
+  /** Creates a collection unless it exists, and in bulk mode defers its
+   * value index; false (with the error in the report) if the server
+   * refused. */
+  const ensure = async (path: string, shown: string): Promise<boolean> => {
+    try {
+      try {
+        await client.createCollection(database, path);
+        report.collections++;
+      } catch (e) {
+        if (code(e) !== "urdr:RES0002") throw e;
+      }
+      if (report.bulk) await client.deferValueIndex(database, path);
+      return true;
+    } catch (e) {
+      if (endsImport(e)) throw e;
+      report.failed.push({ path: shown, error: asError(e) });
+      return false;
+    }
+  };
+
+  if (!(await ensure(collection, ""))) throw report.failed.pop()!.error;
+
+  // Files of a folder are stored before its sub-folders are entered, in
+  // name order, as the Rust client does.
+  const byName = <T>(m: Map<string, T>) => [...m].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const pending: [Folder, string, string][] = [[root, collection, ""]];
+  while (pending.length > 0) {
+    const [dir, into, inside] = pending.pop()!;
+    // Stores in flight never reject: an error that ends the import is kept
+    // in `fatal` and thrown once they are all answered.
+    const flight = new Set<Promise<void>>();
+    let fatal: unknown;
+    const settle = async () => {
+      await Promise.all(flight);
+      if (fatal !== undefined) throw fatal;
+    };
+    for (const [name, file] of byName(dir.files)) {
+      if (signal?.aborted) {
+        await Promise.all(flight);
+        signal.throwIfAborted();
+      }
+      let data: Uint8Array;
+      try {
+        data = await file.read();
+      } catch (e) {
+        report.failed.push({ path: file.path, error: asError(e) });
+        progress(file.path);
+        continue;
+      }
+      const send = file.binary ? client.storeBinary.bind(client) : client.storeDocument.bind(client);
+      const store: Promise<void> = send(database, `${into}/${name}`, data, { mode: "upsert" })
+        .then(
+          () => {
+            report.stored++;
+            report.bytes += data.byteLength;
+          },
+          (e: unknown) => {
+            if (endsImport(e)) fatal ??= e;
+            else report.failed.push({ path: file.path, error: asError(e) });
+          },
+        )
+        .then(() => {
+          flight.delete(store);
+          progress(file.path);
+        });
+      flight.add(store);
+      while (flight.size >= IN_FLIGHT) await Promise.race(flight);
+      if (fatal !== undefined) await settle();
+    }
+    await settle();
+    // Created in name order, and pushed in reverse so they are visited in
+    // name order too.
+    const next: [Folder, string, string][] = [];
+    for (const [name, sub] of byName(dir.folders)) {
+      const shown = inside ? `${inside}/${name}` : name;
+      if (await ensure(`${into}/${name}`, shown)) next.push([sub, `${into}/${name}`, shown]);
+    }
+    pending.push(...next.reverse());
+  }
+
+  if (report.bulk) {
+    try {
+      await client.buildValueIndexes(database, collection);
+    } catch (e) {
+      // Building needs `manage` on the database; an import that chose bulk
+      // mode itself leaves the build to the server.
+      if (bulk !== "auto" || code(e) !== "urdr:PERM0001") throw e;
+      report.buildLeftToServer = true;
+    }
+  }
+  const compact = compaction === "always" || (compaction === "auto" && report.bytes >= COMPACT_AFTER_IMPORT_BYTES);
+  if (compact) {
+    try {
+      report.compacted = await client.compactDatabase(database);
+    } catch (e) {
+      // Compacting needs `manage` on the database; an import that was not
+      // asked to compact leaves that to a manager.
+      if (compaction !== "auto" || code(e) !== "urdr:PERM0001") throw e;
+    }
+  }
+  return report;
+}
