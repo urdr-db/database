@@ -33,6 +33,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("timing", "[on | off]", "show how long each query took"),
     (
+        "http-schemas",
+        "[on | off]",
+        "let the server download schemas on plain http: (read the warning first)",
+    ),
+    (
         "timeout",
         "[MS]",
         "stop queries after MS milliseconds; 0 means no limit",
@@ -336,6 +341,22 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             s.timing = on_off("timing", a.first().copied(), s.timing)?;
             writeln!(out, "timing is {}", if s.timing { "on" } else { "off" })?;
         }
+        ("http-schemas", a) if a.len() <= 1 => {
+            let on = on_off(
+                "http-schemas",
+                a.first().copied(),
+                client.allows_http_schemas(),
+            )?;
+            client.set_allow_http_schemas(on);
+            if on {
+                writeln!(out, "{HTTP_WARNING}")?;
+            }
+            writeln!(
+                out,
+                "plain http schema downloads are {}",
+                if on { "on" } else { "off" }
+            )?;
+        }
         ("timeout", []) => writeln!(out, "{} ms", s.timeout_ms)?,
         ("timeout", [ms]) => s.timeout_ms = ms.parse().map_err(|_| usage("timeout"))?,
         ("ls", []) => {
@@ -501,6 +522,27 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
     Ok(Next::Continue)
 }
 
+/// What turning on plain `http:` schema downloads means.
+const HTTP_WARNING: &str = "warning: a schema downloaded over plain http: can be read and changed \
+by anyone between the server and the site (a public network, a proxy). A changed schema can let \
+bad documents pass or good ones fail, and its Schematron rules run on your documents. The server \
+keeps the first copy it downloads and uses it for everyone until an administrator refreshes it.";
+
+/// The schemas a report could not check because they are on plain
+/// `http:`, and how to allow them.
+fn print_http_schemas(urls: &[String], out: &mut dyn Write) -> Result<(), ClientError> {
+    for u in urls {
+        writeln!(out, "not downloaded (plain http): {u}")?;
+    }
+    if !urls.is_empty() {
+        writeln!(
+            out,
+            "\\http-schemas on (or --allow-http-schemas) downloads them; read its warning first"
+        )?;
+    }
+    Ok(())
+}
+
 /// A validation report: `valid` or `invalid` with one line per issue, or
 /// `not checked` with the reason; then the languages checked (protocol
 /// 1.7), what was left out, and the schemas read. Issues that are only
@@ -569,7 +611,7 @@ fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), Cli
     if !r.schemas.is_empty() {
         writeln!(out, "schemas: {}", r.schemas.join(", "))?;
     }
-    Ok(())
+    print_http_schemas(&r.http_schemas, out)
 }
 
 fn language_name(l: v1::SchemaLanguage) -> &'static str {
@@ -588,7 +630,7 @@ fn language_name(l: v1::SchemaLanguage) -> &'static str {
 fn print_outline(o: &v1::SchemaOutline, out: &mut dyn Write) -> Result<(), ClientError> {
     if !o.found {
         writeln!(out, "no outline: {}", o.note)?;
-        return Ok(());
+        return print_http_schemas(&o.http_schemas, out);
     }
     writeln!(out, "schemas: {}", o.schemas.join(", "))?;
     let full = |n: Option<&v1::OutlineName>| {
@@ -881,6 +923,7 @@ mod tests {
             local: local.into(),
         };
         let o = v1::SchemaOutline {
+            http_schemas: Vec::new(),
             found: true,
             schemas: vec!["/d/s/letters.xsd".into()],
             elements: vec![
@@ -1026,6 +1069,18 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(print(none), "not checked: the document names no schema\n");
+        let http = v1::ValidationReport {
+            status: v1::ValidationStatus::NoSchema.into(),
+            note: "the schema http://tei-c.org/t.rng is on plain http:".into(),
+            http_schemas: vec!["http://tei-c.org/t.rng".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            print(http),
+            "not checked: the schema http://tei-c.org/t.rng is on plain http:\n\
+             not downloaded (plain http): http://tei-c.org/t.rng\n\
+             \\http-schemas on (or --allow-http-schemas) downloads them; read its warning first\n"
+        );
         let tei = v1::ValidationReport {
             status: v1::ValidationStatus::Valid.into(),
             languages: vec![

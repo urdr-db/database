@@ -25,7 +25,8 @@ export interface Command {
 }
 
 export interface SearchProps {
-  client: Client;
+  /** None in the offline app before a login: only commands and guides are found. */
+  client?: Client;
   commands: Command[];
   /** Shows a database, a collection or (with `document`) a document in Browse. */
   onBrowse(database: string, path: string, document?: string): void;
@@ -122,7 +123,7 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
 
   // On opening, the databases and the collections and documents at their top.
   useEffect(() => {
-    if (!open) return;
+    if (!open || !client) return;
     let stop = false;
     void (async () => {
       try {
@@ -155,7 +156,7 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
   const slash = text.trim().lastIndexOf("/");
   const dir = slash > 0 ? text.trim().slice(0, slash) : undefined;
   useEffect(() => {
-    if (!open || !dir || listed.has(dir)) return;
+    if (!open || !client || !dir || listed.has(dir)) return;
     const [database, ...rest] = dir.split("/");
     if (!database) return;
     const path = rest.join("/");
@@ -229,7 +230,7 @@ export function Search({ client, commands, onBrowse, onGuide }: SearchProps) {
           aria-controls="search-results"
           aria-autocomplete="list"
           aria-activedescendant={open && results[active] ? `search-${active}` : undefined}
-          placeholder="Search databases, documents and commands"
+          placeholder={client ? "Search databases, documents and commands" : "Search commands and guides"}
           value={text}
           onFocus={(e) => {
             if (!returnTo.current && e.relatedTarget instanceof Element) returnTo.current = e.relatedTarget;

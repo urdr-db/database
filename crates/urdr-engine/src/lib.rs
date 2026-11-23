@@ -602,10 +602,29 @@ impl Session {
         data: &[u8],
         schema: &str,
     ) -> Result<ValidationReport, EngineError> {
+        self.validate_with(database, path, data, schema, false)
+    }
+
+    /// [`Session::validate`], downloading schemas on plain `http:` from
+    /// listed sites when `plain_http` (decision `schema-sources`). Pass it
+    /// only when the user agreed after being told that such a download
+    /// can be read and changed on the way, and that the copy is then used
+    /// by everyone. Without it, a plain `http:` schema nobody downloaded
+    /// before is listed in [`ValidationReport::http_schemas`] instead.
+    ///
+    /// # Errors
+    /// As [`Session::validate`].
+    pub fn validate_with(
+        &self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+        plain_http: bool,
+    ) -> Result<ValidationReport, EngineError> {
         validation::validate(
-            &self.engine.resources,
-            &self.engine.web,
-            &self.user,
+            schemas::Sources::new(&self.engine.resources, &self.engine.web, &self.user)
+                .allowing_http(plain_http),
             database,
             path,
             data,
@@ -634,10 +653,25 @@ impl Session {
         data: &[u8],
         schema: &str,
     ) -> Result<SchemaDescription, EngineError> {
+        self.describe_schema_with(database, path, data, schema, false)
+    }
+
+    /// [`Session::describe_schema`], downloading schemas on plain `http:`
+    /// when the user agreed, as for [`Session::validate_with`].
+    ///
+    /// # Errors
+    /// As [`Session::describe_schema`].
+    pub fn describe_schema_with(
+        &self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+        plain_http: bool,
+    ) -> Result<SchemaDescription, EngineError> {
         outline::describe(
-            &self.engine.resources,
-            &self.engine.web,
-            &self.user,
+            schemas::Sources::new(&self.engine.resources, &self.engine.web, &self.user)
+                .allowing_http(plain_http),
             database,
             path,
             data,

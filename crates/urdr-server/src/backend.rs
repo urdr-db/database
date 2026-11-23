@@ -182,6 +182,7 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
         data: &[u8],
         schema: &str,
+        plain_http: bool,
     ) -> Result<ValidationReport, EngineError>;
     /// The schema of `data`, as the document `path` would be stored, as an
     /// outline for an editor's suggestions (decision `describe-schema`).
@@ -192,6 +193,7 @@ pub trait Backend: Send + Sync + 'static {
         path: &str,
         data: &[u8],
         schema: &str,
+        plain_http: bool,
     ) -> Result<SchemaDescription, EngineError>;
     /// Stores a binary resource, byte for byte; with `expected`, only if
     /// what is there is at that version (decision `binary-store`).
@@ -402,8 +404,10 @@ impl Backend for Engine {
         path: &str,
         data: &[u8],
         schema: &str,
+        plain_http: bool,
     ) -> Result<ValidationReport, EngineError> {
-        self.session(user).validate(database, path, data, schema)
+        self.session(user)
+            .validate_with(database, path, data, schema, plain_http)
     }
 
     fn describe_schema(
@@ -413,9 +417,10 @@ impl Backend for Engine {
         path: &str,
         data: &[u8],
         schema: &str,
+        plain_http: bool,
     ) -> Result<SchemaDescription, EngineError> {
         self.session(user)
-            .describe_schema(database, path, data, schema)
+            .describe_schema_with(database, path, data, schema, plain_http)
     }
 
     fn store_binary(

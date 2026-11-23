@@ -55,6 +55,9 @@ pub struct CachedSchema {
     pub bytes: u64,
     /// When it was downloaded.
     pub fetched: SystemTime,
+    /// Downloaded over plain `http:`, which a user agreed to: the copy
+    /// may have been changed on the way.
+    pub plain_http: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -63,6 +66,7 @@ struct Entry {
     source: String,
     bytes: u64,
     fetched: u64,
+    plain_http: bool,
 }
 
 #[derive(Debug, Default)]
@@ -87,6 +91,7 @@ impl Index {
                     "source": e.source,
                     "bytes": e.bytes,
                     "fetched": e.fetched,
+                    "plain_http": e.plain_http,
                 })
             })
             .collect();
@@ -112,6 +117,11 @@ impl Index {
                     source: e.get("source")?.as_str()?.to_owned(),
                     bytes: e.get("bytes")?.as_u64()?,
                     fetched: e.get("fetched")?.as_u64()?,
+                    // Kept before plain http: was possible: https.
+                    plain_http: e
+                        .get("plain_http")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
                 },
             );
         }
@@ -229,18 +239,28 @@ impl SchemaStore {
     /// # Errors
     /// What [`Fetcher::get`] fails with; `urdr:SCHM0001` if keeping the
     /// copy would pass the store's limits on files or bytes.
+    ///
+    /// A plain `http:` address is downloaded only with `plain_http`, when
+    /// the user who asks agreed to it; a copy kept before is used by
+    /// everyone (decision `schema-sources`). Without a copy or agreement,
+    /// the answer is [`needs_agreement`].
     pub(crate) fn get(
         &self,
         fetcher: &Fetcher,
         url: &str,
+        plain_http: bool,
     ) -> Result<(Vec<u8>, String), EngineError> {
         // Allowed at all? Checked first, so an unlisted site is refused
         // even when a copy was kept before the administrator removed it.
         // Kept under the address as checked, so spellings that differ in
         // the host's case or a `#fragment` share one copy.
-        let url = fetcher.check(url)?.url;
+        let checked = fetcher.check(url, true)?;
+        let url = checked.url;
         if let Some(found) = self.read(&url)? {
             return Ok(found);
+        }
+        if !checked.secure && !plain_http {
+            return Err(needs_agreement(&url));
         }
         let _one_at_a_time = lock(&self.downloads);
         // Someone else may have downloaded it while this call waited.
@@ -248,6 +268,18 @@ impl SchemaStore {
             return Ok(found);
         }
         self.download(fetcher, &url, false)
+    }
+
+    /// The copy kept of `url`, an address on a listed site, `https:` or
+    /// plain `http:`, without downloading anything; and the address as
+    /// checked, which copies are kept under.
+    pub(crate) fn kept(
+        &self,
+        fetcher: &Fetcher,
+        url: &str,
+    ) -> Result<(Option<Copy>, String), EngineError> {
+        let url = fetcher.check(url, true)?.url;
+        Ok((self.read(&url)?, url))
     }
 
     /// Downloads `url` and keeps the copy, replacing any older one with
@@ -270,7 +302,8 @@ impl SchemaStore {
                 )));
             }
         }
-        let fetched = fetcher.get(url)?;
+        let plain_http = urdr_security::schema_sites::is_plain_http(url);
+        let fetched = fetcher.get(url, plain_http)?;
         let mut guard = self.index()?;
         let index = guard.as_mut().ok_or_else(|| storage_error("no index"))?;
         let old = index.entries.get(url).map_or(0, |e| e.bytes);
@@ -291,6 +324,7 @@ impl SchemaStore {
                 source: fetched.url.clone(),
                 bytes,
                 fetched: now(),
+                plain_http,
             },
         );
         index.next += 1;
@@ -312,6 +346,7 @@ impl SchemaStore {
                 source: e.source.clone(),
                 bytes: e.bytes,
                 fetched: UNIX_EPOCH + Duration::from_secs(e.fetched),
+                plain_http: e.plain_http,
             })
             .collect())
     }
@@ -329,7 +364,9 @@ impl SchemaStore {
             self.list()?.into_iter().map(|c| c.url).collect()
         } else {
             urls.iter()
-                .map(|u| fetcher.check(u).map(|c| c.url))
+                // An administrator refreshing a copy agrees to how it
+                // was downloaded.
+                .map(|u| fetcher.check(u, true).map(|c| c.url))
                 .collect::<Result<_, _>>()?
         };
         for url in &urls {
@@ -357,6 +394,22 @@ impl SchemaStore {
         let _ = fs::remove_file(self.dir.join(entry.file));
         Ok(())
     }
+}
+
+/// A kept copy's bytes and the address it came from.
+pub(crate) type Copy = (Vec<u8>, String);
+
+/// The answer for a plain `http:` schema nobody downloaded yet, when the
+/// user has not agreed to plain downloads. The message is the one the
+/// report's note carries.
+pub(crate) fn needs_agreement(url: &str) -> EngineError {
+    EngineError::new(
+        ErrorCode::PERM0001,
+        format!(
+            "the schema {url} is on plain http:, which anyone on the way can read and change; \
+             it is downloaded only when you agree to plain http"
+        ),
+    )
 }
 
 fn full(why: String) -> EngineError {

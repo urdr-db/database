@@ -891,6 +891,11 @@ function SchemaSites({
                 <span className="cell-name">
                   <Icon name="file" size={15} />
                   <span>{c.url}</span>
+                  {c.plainHttp && (
+                    <span className="chip" title="Downloaded over plain http, which a user agreed to; it may have been changed on the way. Refresh it to download it again.">
+                      plain http
+                    </span>
+                  )}
                 </span>
               </td>
               <td>{formatDate(c.fetched)}</td>

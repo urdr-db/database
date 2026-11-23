@@ -53,4 +53,6 @@ urdr serve --data-dir ./urdr-data --allow-origin http://localhost:5173
 origins = ["https://studio.example.org"]
 ```
 
+The offline app (`npm run build` in `clients/studio` writes it to `dist-app`; see "The offline app" in the user guide) is such a page: list the address it is installed from, such as `https://studio.example.org`, on each server it logs in to.
+
 An origin is `scheme://host[:port]`, with no path. Behind a reverse proxy that rewrites the `Host` header, list the address people type, such as `https://urdr.example.org`, since the server's own origin is taken from `Host`. Programs that are not browser pages, such as the shell and the clients, send no origin and are not affected.

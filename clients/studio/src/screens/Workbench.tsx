@@ -40,13 +40,13 @@ import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { documentExtensions, goToProblem, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { documentExtensions, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { fileKind, nameOf, onProjects as onProjectChange, readFile, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
@@ -265,7 +265,8 @@ export interface OpenRequest {
 }
 
 export interface WorkbenchProps {
-  client: Client;
+  /** The connection; none in the offline app before a login (ST-D22). */
+  client?: Client;
   /** The open project: the explorer shows its files, and its tabs are
    * its own (ST-D23). Without one, the tabs are the scratch space's. */
   project?: Project;
@@ -305,6 +306,24 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
+  // Schemas on plain http: (decision `schema-sources`): the user is asked
+  // once per project, told the dangers, and the answer is kept in the
+  // project; without a project, for this visit. Until then nothing is
+  // downloaded over plain http.
+  const httpAnswer = useRef<"allowed" | "refused" | undefined>(project?.httpSchemas);
+  useEffect(() => {
+    if (project?.httpSchemas) httpAnswer.current = project.httpSchemas;
+  }, [project?.httpSchemas]);
+  const [httpAsk, setHttpAsk] = useState<string[]>();
+  const answerHttp = (answer: "allowed" | "refused") => {
+    httpAnswer.current = answer;
+    setHttpAsk(undefined);
+    if (project) void updateProject(project.id, { httpSchemas: answer });
+    if (answer === "allowed") {
+      outlines.current.clear();
+      if (view.current) recheck(view.current);
+    }
+  };
   /** A tab with an open transaction that the user asked to close. */
   const [closingTx, setClosingTx] = useState<number>();
   const [beginOpen, setBeginOpen] = useState(false);
@@ -433,10 +452,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     setEditorState(states.current.get(id)!);
   };
 
+  /** Document tabs that wait for a login to read their document. */
+  const waiting = useRef(new Set<number>());
   /** Reads a document tab's document from the server. With `keep`, the
    * tab's unsaved text stays and only the stored copy is read, to tell
    * what changed. */
   const load = async (id: number, ref: DocumentRef, keep = false) => {
+    if (!client) {
+      // The offline app: the document is read once the user logs in.
+      if (!waiting.current.has(id)) {
+        waiting.current.add(id);
+        patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "info", text: `Log in to a server to open ${ref.database} / ${ref.path}.` }, ...t.messages] }));
+      }
+      return;
+    }
+    waiting.current.delete(id);
     patch(id, () => ({ loading: "loading", problems: undefined }));
     try {
       const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
@@ -733,7 +763,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const saveDocument = async (force = false) => {
     const tab = active;
     const ref = tab.document;
-    if (!ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
+    if (!client || !ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
     const id = tab.id;
     const text = tabText(id);
     const wrong = checkWellFormed(text);
@@ -793,11 +823,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     patch(id, (t) => ({ document: { ...t.document!, dirty: false } }));
   };
 
+  /** Says that running needs a server, in the offline app before a login. */
+  const offline = (id: number) => {
+    note(id, { kind: "info", text: "Log in to a server to run queries and stylesheets. Editing works without one." }, true);
+    onStatus("Log in to run");
+  };
+
   const execute = async (mode: "run" | "explain") => {
     const tab = active;
     const id = tab.id;
     const text = (view.current?.state ?? states.current.get(id)!).doc.toString();
     if (!text.trim()) return;
+    if (!client) {
+      offline(id);
+      return;
+    }
     if (tab.stylesheet) {
       if (mode === "run") await transform(tab, text);
       return;
@@ -908,6 +948,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
    * that its imports and relative `doc()` calls resolve there. */
   const transform = async (tab: Tab, text: string) => {
     const id = tab.id;
+    if (!client) return offline(id);
     const { parameters, error } = parseParameters(tab.parameters);
     if (error) {
       note(id, { kind: "error", text: error }, true);
@@ -957,6 +998,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** Opens a transaction on `database` for the active query tab. */
   const begin = async (database: string) => {
     const id = active.id;
+    if (!client) return offline(id);
     onStatus("Beginning a transaction…");
     try {
       const tx = await client.begin(database);
@@ -1007,6 +1049,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   useEffect(() => {
     if (client === firstClient.current) return;
     firstClient.current = client;
+    // Documents that waited for a login are read now.
+    if (client) for (const t of tabsRef.current) if (t.document && waiting.current.has(t.id)) void load(t.id, t.document, !!t.document.dirty);
     setTabs((all) =>
       all.map((t) =>
         t.tx
@@ -1059,12 +1103,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
     validate: async (id, text) => {
       const ref = tabs.find((t) => t.id === id)?.document;
-      if (!ref) return { problems: [], languages: [] };
+      if (!ref || !client) return { problems: [], languages: [] };
       let schema: SchemaCheck;
       let problems: Problem[] = [];
       let languages: readonly string[] = [];
       try {
-        const report = await client.validate(ref.database, ref.path, text);
+        const report = await client.validate(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" });
+        if (report.httpSchemas.length > 0 && httpAnswer.current === undefined) setHttpAsk((asked) => asked ?? report.httpSchemas);
         schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
         languages = report.languages;
         problems = report.issues.map((i) => ({
@@ -1097,9 +1142,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
    * change without the document's hints changing. */
   function refreshOutline(id: number, ref: DocumentRef, text: string, key: string) {
     const known = outlines.current.get(id);
+    if (!client) return;
     if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
     outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
-    client.describeSchema(ref.database, ref.path, text).then(
+    client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }).then(
       (outline) => outlines.current.set(id, { outline, key, at: Date.now(), asking: false }),
       // An older server, or a schema that does not load: suggest from the
       // document's own names, and ask again later.
@@ -1136,8 +1182,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     lister: {
-      databases: () => client.listDatabases(),
+      // Without a server there is nothing to suggest.
+      databases: async () => (client ? client.listDatabases() : []),
       collection: async (database, path) => {
+        if (!client) return { collections: [], documents: [] };
         const l = await client.listCollection(database, path);
         return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
       },
@@ -1375,7 +1423,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                     Cancel <span className="kbd">Esc</span>
                   </button>
                 ) : (
-                  <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                  <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                     <Icon name="play" size={14} />
                     Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
                   </button>
@@ -1410,7 +1458,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
-              {client.supportsUpdates && !active.tx && (
+              {client?.supportsUpdates && !active.tx && (
                 <span style={{ position: "relative" }}>
                   <button
                     ref={beginButton}
@@ -1441,7 +1489,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   Save to database
                 </button>
               )}
-              <button type="button" className="btn" title="Explain (Shift+Ctrl+Enter)" disabled={running} onClick={() => void execute("explain")}>
+              <button type="button" className="btn" title={client ? "Explain (Shift+Ctrl+Enter)" : "Log in to a server to explain"} disabled={running || !client} onClick={() => void execute("explain")}>
                 Explain
               </button>
               {running ? (
@@ -1450,7 +1498,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   Cancel <span className="kbd">Esc</span>
                 </button>
               ) : (
-                <button type="button" className="btn primary" onClick={() => void execute("run")}>
+                <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                   <Icon name="play" size={14} />
                   Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
                 </button>
@@ -1650,6 +1698,37 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           onConfirm={async () => closeTab(closingTx, true)}
         >
           Its transaction on {tabs.find((t) => t.id === closingTx)?.tx?.database} is still open. Closing the tab rolls it back, so none of its steps are saved. To keep them, commit first.
+        </ConfirmDialog>
+      )}
+      {httpAsk !== undefined && (
+        <ConfirmDialog
+          title="Download schemas over plain http?"
+          action={project ? "Allow for this project" : "Allow for this visit"}
+          cancel="Don't allow"
+          onClose={() => answerHttp("refused")}
+          onConfirm={async () => answerHttp("allowed")}
+        >
+          <p>
+            This document names {httpAsk.length === 1 ? "a schema" : "schemas"} on plain http:{" "}
+            {httpAsk.map((u, i) => (
+              <span key={u}>
+                {i > 0 && ", "}
+                <span className="mono" style={{ color: "var(--text)" }}>
+                  {u}
+                </span>
+              </span>
+            ))}
+            .
+          </p>
+          <p>
+            Plain http is not protected: anyone between the server and the site, such as a public network or a proxy, can read the schema and change it. A changed schema can let mistakes
+            through or report errors that are not there, and its Schematron rules run on your documents. The server keeps the first copy it downloads and uses it for everyone until an
+            administrator refreshes it in Admin › Schema sites.
+          </p>
+          <p>
+            {project ? "Studio asks once for this project; you can change the answer in the project's Edit dialog." : "Studio asks once for this visit."} If the site also offers https, changing the
+            document's address to https:// avoids the risk.
+          </p>
         </ConfirmDialog>
       )}
       {saver.dialogs}

@@ -56,7 +56,7 @@ for example:
 | `XPST0080` | Cast to an abstract type (`xs:anyAtomicType`, `xs:NOTATION`, `xs:anySimpleType`) |
 | `XPST0081` | Undeclared namespace prefix |
 | `XQST0033`, `XQST0066`, `XQST0070` | Conflicting or forbidden namespace declarations |
-| `XQST0034`, `XQST0049` | Function or variable declared twice |
+| `XQST0034`, `XQST0049` | Function or variable declared twice, or a one-argument function named like a simple type of the in-scope schemas, whose constructor function has that name |
 | `XQST0039`, `XQST0089`, `XQST0103`, `XQST0094` | Clashing or unbound variable names in functions and FLWOR clauses |
 | `XQST0040`, `XQST0071`, `XQST0022`, `XQST0085` | Invalid direct element constructors |
 | `XQST0045`, `XQST0106`, `XQST0116`, `XQST0125` | Reserved namespaces and annotation misuse |
@@ -218,8 +218,10 @@ checked.
   same namespace imported twice is reported before either import is
   looked for. A union type counts as atomic only when it is pure: no
   facets, and only atomic or pure union members. A module that imports
-  a library module must have in scope every schema type the library's
-  public function signatures and variable types name (`XQST0036`).
+  a library module must have in scope every schema type, and every
+  element and attribute declaration of `schema-element()` and
+  `schema-attribute()`, that the library's public function signatures
+  and variable types name (`XQST0036`, XQuery 1.0 only).
   `validate type T` needs `T` in scope (`XQST0104`).
 - **Static typing** is optional (below); by default type errors are
   raised at run time.

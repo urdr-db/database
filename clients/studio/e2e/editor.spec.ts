@@ -191,3 +191,32 @@ test("checks a document against the schema it names", async ({ page }) => {
   await expect(state).toHaveText("Well-formed");
   await expect(checks).toContainText("Not checked against a schema");
 });
+
+test("asks once before schemas are downloaded over plain http", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("plainhttp");
+  await c.createCollection("plainhttp", "box");
+  // tei-c.org is a listed site (e2e/server.ts); the address is plain http.
+  const hinted = '<?xml-model href="http://tei-c.org/release/tei_all.rng" schematypens="http://relaxng.org/ns/structure/1.0"?><TEI/>';
+  await c.storeDocument("plainhttp", "box/tei.xml", hinted);
+
+  await login(page);
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "plainhttp" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+  await page.getByRole("row", { name: /tei\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+
+  // Nothing is downloaded until the user answers, told the dangers.
+  const ask = page.getByRole("dialog", { name: "Download schemas over plain http?" });
+  await expect(ask).toBeVisible();
+  await expect(ask).toContainText("http://tei-c.org/release/tei_all.rng");
+  await expect(ask).toContainText("anyone between the server and the site");
+  await ask.getByRole("button", { name: "Don't allow" }).click();
+  await expect(ask).toBeHidden();
+
+  // Answered: not asked again as the text changes.
+  await typeAll(page, hinted.replace("<TEI/>", "<TEI><x/></TEI>"));
+  await expect(page.getByRole("button", { name: "Problems", exact: true })).toHaveText(/Well-formed/);
+  await page.waitForTimeout(1500);
+  await expect(ask).toBeHidden();
+});

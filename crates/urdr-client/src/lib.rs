@@ -331,6 +331,8 @@ pub struct Client {
     timeout: Duration,
     user: String,
     welcome: v1::Welcome,
+    /// Whether the user agreed to schemas downloaded over plain `http:`.
+    allow_http: bool,
 }
 
 impl Client {
@@ -389,6 +391,7 @@ impl Client {
             timeout,
             user: String::new(),
             welcome: v1::Welcome::default(),
+            allow_http: false,
         };
         client
             .handshake(options, binding.to_vec())
@@ -926,6 +929,24 @@ impl Client {
         }
     }
 
+    /// Whether [`validate`](Self::validate) and
+    /// [`describe_schema`](Self::describe_schema) let the server download
+    /// schemas on plain `http:` from listed sites (protocol 1.8, decision
+    /// `schema-sources`). Off by default. Turn it on only after the user
+    /// agreed, told that such a download can be read and changed on the
+    /// way and that the server's copy is then used by everyone. While it
+    /// is off, reports list such schemas in `http_schemas`.
+    pub fn set_allow_http_schemas(&mut self, agreed: bool) {
+        self.allow_http = agreed;
+    }
+
+    /// Whether plain `http:` schema downloads are allowed; see
+    /// [`set_allow_http_schemas`](Self::set_allow_http_schemas).
+    #[must_use]
+    pub fn allows_http_schemas(&self) -> bool {
+        self.allow_http
+    }
+
     /// Checks `data` against XML Schema as the document `path` of
     /// `database` would be stored, without storing it (decision
     /// `validate-request`). `schema` names the schema, as a path such as
@@ -958,6 +979,7 @@ impl Client {
                 data: first.to_vec(),
                 continued: pieces.peek().is_some(),
                 schema: schema.into(),
+                allow_http: self.allow_http,
             }),
         )
         .await?;
@@ -1023,6 +1045,7 @@ impl Client {
                 data: first.to_vec(),
                 continued: pieces.peek().is_some(),
                 schema: schema.into(),
+                allow_http: self.allow_http,
             }),
         )
         .await?;

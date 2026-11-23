@@ -19,6 +19,11 @@ struct TestServer {
 }
 
 async fn start() -> TestServer {
+    start_with(|e| e).await
+}
+
+/// [`start`], with the engine changed by `setup` first.
+async fn start_with(setup: impl FnOnce(Engine) -> Engine) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let (cert, key) = tls::generate_self_signed(&["localhost".into()]).unwrap();
     let cert_path = dir.path().join("c.pem");
@@ -30,7 +35,9 @@ async fn start() -> TestServer {
         ScramCredential::new(PASSWORD, 4096).unwrap(),
     ));
     let shared = Shared {
-        backend: Arc::new(Engine::open(dir.path().join("db"), users.clone()).unwrap()),
+        backend: Arc::new(setup(
+            Engine::open(dir.path().join("db"), users.clone()).unwrap(),
+        )),
         users,
         login_secret: vec![7; 32],
         limits: Limits {
@@ -757,6 +764,36 @@ async fn validating_against_schematron_and_a_dtd() {
     assert_eq!(dtd.status(), v1::ValidationStatus::Invalid, "{dtd:?}");
     assert_eq!(dtd.issues[0].language(), v1::SchemaLanguage::Dtd);
     assert_eq!(dtd.schemas, ["/arch/c/e.dtd"]);
+}
+
+#[tokio::test]
+async fn plain_http_schemas_wait_for_the_users_agreement() {
+    // tei-c.org is listed; nothing is downloaded in this test.
+    let server = start_with(|e| {
+        let sites = urdr_engine::SchemaSites::new(&urdr_engine::SchemaSitesConfig {
+            hosts: vec!["tei-c.org".into()],
+            ..Default::default()
+        })
+        .unwrap();
+        let tls = urdr_server::schema_tls::RustlsSchemaTls::new(None).unwrap();
+        e.with_schema_sites(sites, Arc::new(tls))
+    })
+    .await;
+    let mut db = admin(&server).await;
+    db.create_database("arch").await.unwrap();
+    db.create_collection("arch", "c").await.unwrap();
+    assert!(!db.allows_http_schemas());
+    let text = br#"<?xml-model href="http://tei-c.org/t.rng" schematypens="http://relaxng.org/ns/structure/1.0"?><TEI/>"#;
+    let r = db.validate("arch", "c/t.xml", text, "").await.unwrap();
+    assert_eq!(r.status(), v1::ValidationStatus::NoSchema, "{r:?}");
+    assert_eq!(r.http_schemas, ["http://tei-c.org/t.rng"]);
+    let o = db
+        .describe_schema("arch", "c/t.xml", text, "")
+        .await
+        .unwrap();
+    assert_eq!(o.http_schemas, ["http://tei-c.org/t.rng"]);
+    db.set_allow_http_schemas(true);
+    assert!(db.allows_http_schemas());
 }
 
 #[tokio::test]

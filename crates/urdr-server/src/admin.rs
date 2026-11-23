@@ -232,6 +232,7 @@ pub(crate) fn schema_state(
                 source: c.source.clone(),
                 bytes: c.bytes,
                 fetched_millis: millis(c.fetched),
+                plain_http: c.plain_http,
             })
             .collect(),
     })
@@ -364,6 +365,7 @@ pub(crate) fn validation_reports(report: &ValidationReport, budget: usize) -> Ve
             .iter()
             .map(|l| schema_language(*l) as i32)
             .collect();
+        first.http_schemas.clone_from(&report.http_schemas);
     }
     frames
 }
@@ -423,6 +425,7 @@ pub(crate) fn schema_outlines(d: &SchemaDescription, budget: usize) -> Vec<Messa
         first.found = d.found;
         first.schemas.clone_from(&d.schemas);
         first.note.clone_from(&d.note);
+        first.http_schemas.clone_from(&d.http_schemas);
     }
     frames
 }

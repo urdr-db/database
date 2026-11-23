@@ -46,6 +46,12 @@ exist.
   without logging in is for a separate offline build of Studio only
   (installable, ST-13 part 4), where Run, schema checks and database
   suggestions wait until the user logs in.
+- **Installing the offline build** (ST-D24, 23 Nov 2026). It is an
+  installable web app from its own site, or from a release zip served
+  anywhere, and one app connects to many servers: each server lists the
+  app's address with `--allow-origin`. Serving it from each server (one
+  app and one set of projects per server) and a desktop wrapper were
+  turned down for now; the desktop app is ST-15, after v0.3.0.
 - **Staying out of the core.** Projects are Studio code only
   (`clients/studio`). They add no protocol request and no change to the
   server, engine or storage. Martin's standing rule: extending the server
