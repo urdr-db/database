@@ -400,6 +400,67 @@ fn a_kept_stylesheet_still_needs_read_on_its_modules() {
     assert!(e.to_string().contains("PERM0001"), "{e}");
 }
 
+const MESSAGES: &str = r#"<xsl:stylesheet version="3.0"
+    xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:param name="stop" select="false()"/>
+  <xsl:template name="xsl:initial-template">
+    <xsl:message>starting</xsl:message>
+    <xsl:message><checked n="{1 + 1}"/></xsl:message>
+    <xsl:assert test="1 = 2">one is not two</xsl:assert>
+    <xsl:message terminate="{if ($stop) then 'yes' else 'no'}" error-code="Q{{urn:x}}STOP">stopping</xsl:message>
+    <done/>
+  </xsl:template>
+</xsl:stylesheet>"#;
+
+fn run_messages(
+    engine: &Engine,
+    r: &TransformRequest,
+) -> (Result<TransformOutput, EngineError>, Vec<String>) {
+    let mut messages = Vec::new();
+    let result =
+        engine
+            .session("admin")
+            .transform_with_messages(r, &CancelToken::new(), &mut messages);
+    (result, messages)
+}
+
+#[test]
+fn messages_come_back_in_order_and_assertions_are_off_by_default() {
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/messages.xsl", MESSAGES);
+    let r = request("xsl/messages.xsl", None);
+    let (result, messages) = run_messages(&engine, &r);
+    assert!(text(&result.unwrap()).contains("<done/>"));
+    assert_eq!(messages, ["starting", r#"<checked n="2"/>"#, "stopping"]);
+}
+
+#[test]
+fn a_terminating_message_comes_back_with_the_error() {
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/messages.xsl", MESSAGES);
+    let mut r = request("xsl/messages.xsl", None);
+    r.parameters = vec![(String::new(), "stop".into(), vec![Value::Boolean(true)])];
+    let (result, messages) = run_messages(&engine, &r);
+    let e = result.unwrap_err();
+    assert!(e.to_string().contains("STOP"), "{e}");
+    assert_eq!(messages.last().map(String::as_str), Some("stopping"));
+}
+
+#[test]
+fn assertions_are_checked_when_asked() {
+    let (_dir, engine) = engine();
+    store(&engine, "xsl/messages.xsl", MESSAGES);
+    let mut r = request("xsl/messages.xsl", None);
+    r.assertions = true;
+    let (result, messages) = run_messages(&engine, &r);
+    let e = result.unwrap_err();
+    assert!(e.to_string().contains("XTMM9001"), "{e}");
+    assert_eq!(
+        messages,
+        ["starting", r#"<checked n="2"/>"#, "one is not two"]
+    );
+}
+
 fn labels_package(version: &str, label: &str) -> String {
     format!(
         r#"<xsl:package name="http://example.org/labels" package-version="{version}" version="3.0"

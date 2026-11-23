@@ -188,12 +188,20 @@ stored. A changed package is picked up on the next run. This works for
 
 ## Messages and assertions
 
-`xsl:message` with `terminate="yes"` stops the run with its error code
-(`err:XTMM9000` unless `error-code` names another), as it should. The
-text of other messages is not returned yet: the server drops it until it
-is decided where messages go. `xsl:assert` checks are off when a
-stylesheet runs in the server, as most XSLT processors leave them off
-unless asked.
+The text of each `xsl:message` comes back with the result, in the order
+the stylesheet made it: the shell prints a `message:` line for each
+before the result, `?results=all` over HTTP lists them under
+`"messages"`, and the clients hand them over (`transform_with_messages`
+in Rust, `onMessage` in TypeScript). A message with markup comes as XML.
+Messages arrive also when the run fails, so `xsl:message` with
+`terminate="yes"`, which stops the run with its error code
+(`err:XTMM9000` unless `error-code` names another), says why.
+
+`xsl:assert` checks are off unless the request asks for them, as most
+XSLT processors leave them off: `\assertions on` in the shell,
+`"assertions": true` over HTTP, and `assertions` in the clients. A
+failed assertion stops the run with `err:XTMM9001`, or the code it
+names, and its message comes back like the others.
 
 ## Not yet
 

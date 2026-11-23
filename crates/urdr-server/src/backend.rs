@@ -303,12 +303,14 @@ pub trait Backend: Send + Sync + 'static {
     /// Opens a transaction on `database` that stays open across requests
     /// (spec/protocol §4e). Dropping the handle rolls it back.
     fn begin(&self, user: &str, database: &str) -> Result<Box<dyn TxnHandle>, EngineError>;
-    /// Runs an XSLT stylesheet (decision `transform-request`).
+    /// Runs an XSLT stylesheet (decision `transform-request`), adding the
+    /// texts of its messages to `messages`, also when it fails.
     fn transform(
         &self,
         user: &str,
         request: &TransformRequest,
         cancel: &CancelToken,
+        messages: &mut Vec<String>,
     ) -> Result<TransformOutput, EngineError>;
     /// The query's plan as text, without running it (decision 58).
     fn explain(&self, user: &str, request: &QueryRequest) -> Result<String, EngineError>;
@@ -598,8 +600,10 @@ impl Backend for Engine {
         user: &str,
         request: &TransformRequest,
         cancel: &CancelToken,
+        messages: &mut Vec<String>,
     ) -> Result<TransformOutput, EngineError> {
-        self.session(user).transform(request, cancel)
+        self.session(user)
+            .transform_with_messages(request, cancel, messages)
     }
 
     fn manage_users(&self, user: &str, command: UserCommand) -> Result<(), EngineError> {

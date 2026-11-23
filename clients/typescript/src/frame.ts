@@ -32,9 +32,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * minor 9 added login tokens: `CreateToken`, `RevokeToken` and the `TOKEN`
  * login (decision `login-tokens`); minor 10 added index administration:
  * `CreateRangeIndex`, `DropRangeIndex`, `SetCollectionSettings` and range
- * indexes in `IndexList` (decision `index-admin`).
+ * indexes in `IndexList` (decision `index-admin`); minor 12 added
+ * `TransformMessage` and `Transform.assertions` (decision
+ * `transform-request`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 10 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 12 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -100,6 +102,12 @@ export const TOKENS_MINOR = 9;
  * older server ends the connection over a frame type it does not know.
  */
 export const INDEX_ADMIN_MINOR = 10;
+/**
+ * The first minor version of major 1 whose servers send `TransformMessage`
+ * frames and honour `Transform.assertions`. An older server ignores
+ * `assertions` and sends no messages.
+ */
+export const TRANSFORM_MESSAGES_MINOR = 12;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -116,6 +124,7 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.CANCEL]: v1.CancelSchema,
   [v1.FrameType.TRANSFORM]: v1.TransformSchema,
   [v1.FrameType.TRANSFORM_OUTPUT]: v1.TransformOutputSchema,
+  [v1.FrameType.TRANSFORM_MESSAGE]: v1.TransformMessageSchema,
   [v1.FrameType.BEGIN]: v1.BeginSchema,
   [v1.FrameType.TRANSACTION_BEGUN]: v1.TransactionBegunSchema,
   [v1.FrameType.COMMIT]: v1.CommitSchema,

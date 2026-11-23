@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.8
+# Ratatoskr wire protocol, version 1.12
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -67,6 +67,7 @@ Frame types:
 | 19 | `Cancel` | client → server | that of the request to cancel |
 | 20 | `Transform` | client → server | client-chosen, non-zero |
 | 21 | `TransformOutput` | server → client | that of the `Transform` |
+| 22 | `TransformMessage` | server → client, from 1.12 | that of the `Transform` |
 | 32 | `Begin` | client → server, from 1.2 | client-chosen, non-zero |
 | 33 | `TransactionBegun` | server → client, from 1.2 | that of the `Begin` |
 | 34 | `Commit` | client → server, from 1.2 | client-chosen, non-zero |
@@ -229,8 +230,11 @@ From 1.2 the server lists `XQUF30` in `Welcome.languages`: XQuery queries may us
 - **Parameters.** `parameters` binds the stylesheet's top-level `xsl:param`s, with values as for external variables. A required parameter that is missing fails with `err:XTDE0050`.
 - **Permissions and limits.** The server needs `read` on the stylesheet, its modules and the source document; a document named in `fn:doc` that the user may not read is not available (`FODC0002`). `timeout_ms` and the server's limits apply as for queries.
 - **Size.** The whole request travels in one frame, so sent texts must fit the server's frame limit.
+- **Assertions.** From 1.12, `assertions` asks the server to check `xsl:assert` instructions. Without it they are not evaluated, as the XSLT specification asks. A failed assertion stops the run with its error code, `err:XTMM9001` unless the instruction names another. A server before 1.12 ignores the field.
 
-The server answers with one or more `TransformOutput` frames, then `ResultEnd`, whose `item_count` is the number of results; or with `Error`. The principal result comes first, with an empty `href`, then the result of each `xsl:result-document`, in the order the stylesheet made them, with its `href` as written. Nothing is stored. Each result is serialized as its output definition says and carries its output method, media type and encoding. A result larger than the frame limit is split: every piece but the last has `continued = true`, the next `TransformOutput` carries the next piece, and only the first piece carries `href`, `method`, `media_type` and `encoding`. Errors carry XSLT's W3C codes (`err:XTSE0010`, `err:XTDE0050`), with the place in the stylesheet in the message.
+From 1.12 the server first sends one `TransformMessage` frame for each message the stylesheet made: the output of each `xsl:message`, and of each failed `xsl:assert`, in the order they were made. Its `text` is the message's document serialized as XML without an XML declaration, so a message of plain text is that text; one larger than the frame limit is cut short. The messages come before the results, and also before `Error` when the transformation fails, so the message of an `xsl:message` with `terminate="yes"` arrives too. They count toward the result size limit, and those past it are left out. A connection that negotiated an earlier version gets no `TransformMessage` frames.
+
+The server then answers with one or more `TransformOutput` frames, then `ResultEnd`, whose `item_count` is the number of results; or with `Error`. The principal result comes first, with an empty `href`, then the result of each `xsl:result-document`, in the order the stylesheet made them, with its `href` as written. Nothing is stored. Each result is serialized as its output definition says and carries its output method, media type and encoding. A result larger than the frame limit is split: every piece but the last has `continued = true`, the next `TransformOutput` carries the next piece, and only the first piece carries `href`, `method`, `media_type` and `encoding`. Errors carry XSLT's W3C codes (`err:XTSE0010`, `err:XTDE0050`), with the place in the stylesheet in the message.
 
 A 1.0 server does not know these frame types and ends the connection over them (§7), so a client MUST NOT send `Transform` unless the negotiated version is 1.1 or later.
 
@@ -454,3 +458,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.8 | Schemas on plain `http:` after the user agrees (§4, decision `schema-sources`): `Validate.allow_http`, `DescribeSchema.allow_http`, `ValidationReport.http_schemas`, `SchemaOutline.http_schemas` and `SchemaCopy.plain_http` |
 | 1.9 | Login tokens (§3, decision `login-tokens`): `CreateToken`, `Token` and `RevokeToken` (frame types 115 to 117), the `TOKEN` login and the error `urdr:AUTH0003` |
 | 1.10 | Index administration (§4, decision `index-admin`): `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (frame types 118 to 120), the enum `RangeKeyType`, and `CollectionIndexes.range` in `IndexList` |
+| 1.12 | Stylesheet messages and assertions (§4, decision `transform-request`): `TransformMessage` (frame type 22) and `Transform.assertions` |

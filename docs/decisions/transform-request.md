@@ -38,6 +38,16 @@ returns them all in JSON. The shell prints the principal result and
 `\transform-save` writes the others into a folder, refusing an `href`
 that would leave it.
 
+**Messages and assertions.** Added on 23 Nov 2026, as Martin chose: the
+text of each `xsl:message` comes back with the result, in
+`TransformMessage` frames (Ratatoskr 1.12) sent before the results or the
+error, in `"messages"` of the `?results=all` answer over HTTP, printed as
+`message:` lines by the shell and handed to the clients. `xsl:assert` is
+checked only when the request asks (`assertions`), as XSLT processors
+usually leave it off. The alternatives were dropping messages, or writing
+them to the server's log, where the person running the stylesheet cannot
+see them.
+
 **Known gaps.** Stylesheets are compiled on every run (no cache yet); a
 whole `Transform` travels in one frame, so a sent text must fit the
 frame limit (16 MiB by default); Studio has no transform screen yet.

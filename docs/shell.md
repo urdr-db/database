@@ -48,6 +48,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\raw on\|off` | indenting on or off |
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
+| `\assertions on\|off` | check `xsl:assert` instructions when `\transform` runs a stylesheet; off by default, as the XSLT specification asks |
 | `\timeout MS` | stop queries after MS milliseconds (0: no limit) |
 | `\bind NAME VALUE`, `\bind NAME as TYPE VALUE` | give the external variable NAME a value, sent with every query and `\explain` until `\unbind` (see [Passing input to a query](#passing-input-to-a-query)); without arguments, list the bound variables |
 | `\unbind [NAME]` | forget NAME's value, or every value |
@@ -65,7 +66,7 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\validate-file FILE DB PATH [SCHEMA]` | the same for a local file, checked as if stored at PATH; nothing is stored |
 | `\describe-schema DB PATH [SCHEMA]` | list what a stored document's schema allows (XML Schema, or RELAX NG in XML syntax): one block per element, `Q{ns}local` with `(root)` where it may be the document element, then its children, its attributes (`(required)`, `= a \| b` for listed values; `*` where a wildcard allows more) and its text. The schema is found as for `\validate` (decision `describe-schema`) |
 | `\describe-schema-file FILE DB PATH [SCHEMA]` | the same for a local file, read as if stored at PATH; nothing is stored |
-| `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | run the XSLT stylesheet stored at STYLESHEET over the document SOURCE of the same database and print the result; `NAME=VALUE` words set stylesheet parameters as strings. Result documents of `xsl:result-document` are listed, not printed. Uses `\timeout` (decision `transform-request`, guide page [Running XSLT stylesheets](guide/xslt.md)) |
+| `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | run the XSLT stylesheet stored at STYLESHEET over the document SOURCE of the same database and print the result; `NAME=VALUE` words set stylesheet parameters as strings. Result documents of `xsl:result-document` are listed, not printed. Messages of `xsl:message` print first, one `message:` line each, also when the run fails. Uses `\timeout` and `\assertions` (decision `transform-request`, guide page [Running XSLT stylesheets](guide/xslt.md)) |
 | `\transform-save FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]` | like `\transform`, and save each result document in FOLDER under its `href`, creating sub-folders; an `href` outside the folder (absolute, `..`, another scheme) is refused |
 | `\compact DB` | compact a database (see below) |
 | `\indexes DB [COLLECTION]` | list each collection you may read, or COLLECTION, with its value index (on, off, or deferred until `\reindex`), its full-text indexes as they were declared (unit paths, then what differs from the defaults) and its range indexes (`range dates: //entry by date:@date`) (decisions `list-indexes`, `index-admin`) |

@@ -727,6 +727,13 @@
                       "items": {
                         "$ref": "#/components/schemas/TransformResult"
                       }
+                    },
+                    "messages": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "The text of each xsl:message, and of each failed xsl:assert, as XML, in the order the stylesheet made them. With results=all, an error answer carries them too."
                     }
                   }
                 },
@@ -746,6 +753,9 @@
                       "encoding": "UTF-8",
                       "data": "<p>water</p>"
                     }
+                  ],
+                  "messages": [
+                    "checked 12 entries"
                   ]
                 }
               }
@@ -1255,6 +1265,11 @@
             "type": "integer",
             "minimum": 0,
             "description": "0 for no limit."
+          },
+          "assertions": {
+            "type": "boolean",
+            "default": false,
+            "description": "Check xsl:assert instructions; off by default, as the XSLT specification asks. A failed assertion answers 400 with err:XTMM9001 or the code it names."
           }
         }
       },
