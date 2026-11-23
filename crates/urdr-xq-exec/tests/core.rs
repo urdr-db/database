@@ -121,6 +121,25 @@ fn flwor_group_by() {
         error("for $x in (1, 2) group by $k := ($x, $x) return $k"),
         "err:XPTY0004"
     );
+    // Keys equal across types share a group: numbers by value, a string
+    // and an untyped value by text, NaN with NaN and 0 with -0.
+    assert_eq!(
+        eval(
+            "for $x in (1, 1.0, 1e0, xs:float(1), 2, xs:double('NaN'), xs:float('NaN'), \
+             0, -0e0, 'a', xs:untypedAtomic('a'), xs:anyURI('a'), 'b') \
+             group by $k := $x return count($x)"
+        ),
+        "4 1 2 2 3 1"
+    );
+    // Many distinct keys, in order of first appearance.
+    assert_eq!(
+        eval(
+            "let $g := for $i in 1 to 20000 group by $k := $i mod 15000 \
+             return count($i) \
+             return (count($g), $g[1], $g[5000], $g[15000])"
+        ),
+        "15000 2 2 1"
+    );
 }
 
 #[test]
