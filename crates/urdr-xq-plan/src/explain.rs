@@ -60,6 +60,18 @@ fn test_text(test: &NodeTest) -> String {
             test_text(test),
             if *nillable { "?" } else { "" }
         ),
+        NodeTest::Schema { kind, decls } => format!(
+            "schema-{}({})",
+            if *kind == NodeKind::Attribute {
+                "attribute"
+            } else {
+                "element"
+            },
+            decls
+                .first()
+                .map(|d| format!("Q{{{}}}{}", d.namespace, d.local))
+                .unwrap_or_default()
+        ),
     }
 }
 
@@ -363,6 +375,21 @@ fn label(kind: &OpKind) -> String {
             "{} {target}{}{}",
             if *castable { "Castable" } else { "Cast" },
             if *list { "+" } else { "" },
+            if *optional { "?" } else { "" }
+        ),
+        OpKind::Validate { mode, .. } => match mode {
+            crate::ValidateMode::Strict => "Validate".into(),
+            crate::ValidateMode::Lax => "Validate lax".into(),
+            crate::ValidateMode::Type(t) => format!("Validate type {t}"),
+        },
+        OpKind::CastSchema {
+            target,
+            castable,
+            optional,
+            ..
+        } => format!(
+            "{} {target}{}",
+            if *castable { "Castable" } else { "Cast" },
             if *optional { "?" } else { "" }
         ),
         OpKind::CastNumeric {

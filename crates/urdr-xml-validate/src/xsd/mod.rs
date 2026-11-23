@@ -18,10 +18,10 @@ mod validate;
 pub use components::{
     Assertion, AttributeDecl, AttributeId, AttributeUse, Category, ComplexType, ConstraintId,
     Content, Derivation, ElementDecl, ElementId, IdentityConstraint, Name, Namespaces, OpenContent,
-    Particle, Process, Schema, SimpleType, Term, TypeDef, TypeId, TypeKind, TypeRef,
-    ValueConstraint, Variety, Wildcard, WildcardId,
+    Particle, Process, Schema, SimpleType, Term, TypeAlternative, TypeDef, TypeId, TypeKind,
+    TypeRef, ValueConstraint, Variety, Wildcard, WildcardId,
 };
 pub use error::{SchemaError, SchemaErrorKind, ValidationError, ValidationErrorKind};
 pub use identity::{NameTest, Path, Paths, Step};
 pub use read::{NoDocuments, SchemaResolver, load, load_with, load_with_xpath};
-pub use validate::validate;
+pub use validate::{ValidationMode, validate, validate_with};

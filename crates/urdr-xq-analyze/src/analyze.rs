@@ -3,11 +3,16 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use urdr_xml_validate::xsd;
 
 use urdr_xq_syntax::ast::*;
 use urdr_xq_syntax::{Language, ParseOptions, Span, Version, parse};
 
-use crate::context::{BUILTIN_COLLATIONS, ModuleResolver, StaticContext, UCA_COLLATION};
+use crate::context::{
+    BUILTIN_COLLATIONS, ModuleResolver, SchemaImportError, StaticContext, UCA_COLLATION,
+};
 use crate::error::StaticError;
 use crate::names::{ExpandedName, collapse, ns};
 use crate::types::{TypeKind, ZERO_DIGITS, xs_type};
@@ -38,6 +43,9 @@ pub struct Program {
     pub main: Module,
     /// Each library module file once, in the order they were loaded.
     pub libraries: Vec<Module>,
+    /// The in-scope schema definitions (SA-05): the host's, then each
+    /// schema a module imports, once each.
+    pub schemas: Vec<Arc<xsd::Schema>>,
 }
 
 /// Parses and analyzes a query and keeps the library modules it imports,
@@ -59,8 +67,12 @@ pub fn analyze_program(
             update: ctx.update,
         },
     )?;
-    let libraries = analyze_with_libraries(&mut main, ctx, resolver)?;
-    Ok(Program { main, libraries })
+    let (libraries, schemas) = analyze_all(&mut main, ctx, resolver)?;
+    Ok(Program {
+        main,
+        libraries,
+        schemas,
+    })
 }
 
 /// Analyzes a parsed main module in `ctx`, resolving names in place.
@@ -90,6 +102,15 @@ pub fn analyze_with_libraries(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<Vec<Module>, StaticError> {
+    analyze_all(module, ctx, resolver).map(|(libraries, _)| libraries)
+}
+
+/// [`analyze_with_libraries`], also giving the in-scope schemas.
+fn analyze_all(
+    module: &mut Module,
+    ctx: &StaticContext,
+    resolver: &dyn ModuleResolver,
+) -> Result<(Vec<Module>, Vec<Arc<xsd::Schema>>), StaticError> {
     let mut global = Global {
         ctx,
         resolver,
@@ -97,6 +118,7 @@ pub fn analyze_with_libraries(
         files: 0,
         libraries: Vec::new(),
         declarations: Vec::new(),
+        schemas: ctx.schema.iter().cloned().collect(),
     };
     ModuleAnalyzer::new(&mut global, None, 0).run(module)?;
     if ctx.language == Language::XQuery && ctx.version < Version::V3_0 {
@@ -113,7 +135,7 @@ pub fn analyze_with_libraries(
         }
         crate::update::check_module(module, &updating)?;
     }
-    Ok(global.libraries)
+    Ok((global.libraries, global.schemas))
 }
 
 /// What a library module makes visible to modules that import it.
@@ -123,6 +145,9 @@ struct Exports {
     functions: Vec<(ExpandedName, usize, Span, usize)>,
     /// Name, declaration span and file.
     variables: Vec<(ExpandedName, Span, usize)>,
+    /// The schema types its public function and variable declarations
+    /// name, which an importing module must have in scope (`XQST0036`).
+    types: Vec<ExpandedName>,
 }
 
 /// State shared by all modules of one query.
@@ -140,6 +165,8 @@ struct Global<'c> {
     /// XQuery 1.0 only: each variable and function declaration with the
     /// file it is in, what it refers to and where it is.
     declarations: Vec<DeclRefs>,
+    /// The in-scope schema definitions of all modules together.
+    schemas: Vec<Arc<xsd::Schema>>,
 }
 
 /// A declaration, the file it is in, the declarations it refers to and its
@@ -242,6 +269,9 @@ struct ModuleAnalyzer<'g, 'c> {
     decimal_formats: HashSet<Option<ExpandedName>>,
     /// Which module file this is (see [`Global::files`]).
     file: usize,
+    /// In-scope schema definitions: the host's, then those the module
+    /// imports (SA-05).
+    schemas: Vec<Arc<xsd::Schema>>,
 }
 
 impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
@@ -271,6 +301,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             xquery10: ctx.language == Language::XQuery && ctx.version < Version::V3_0,
             decimal_formats,
             file,
+            schemas: ctx.schema.iter().cloned().collect(),
         }
     }
 
@@ -407,6 +438,25 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     prefix, uri, span, ..
                 } => (prefix.as_ref(), uri, *span),
                 PrologDecl::SchemaImport {
+                    default_element: true,
+                    uri,
+                    span,
+                    ..
+                } => {
+                    // `import schema default element namespace "uri"`.
+                    if std::mem::replace(&mut default_element, true) {
+                        return err(
+                            "XQST0066",
+                            *span,
+                            "the default element namespace is declared more than once",
+                        );
+                    }
+                    if let Some(last) = self.default_element.last_mut() {
+                        last.clone_from(&collapse(uri));
+                    }
+                    continue;
+                }
+                PrologDecl::SchemaImport {
                     prefix, uri, span, ..
                 } => (prefix.as_ref(), uri, *span),
                 PrologDecl::DefaultNamespace { element, uri, span } => {
@@ -533,6 +583,21 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
         };
         let mut outputs: HashSet<String> = HashSet::new();
+        let mut schema_imports: HashSet<String> = HashSet::new();
+        // A namespace imported twice is an error before either import is
+        // looked for.
+        let mut seen = HashSet::new();
+        for d in &module.prolog {
+            if let PrologDecl::SchemaImport { uri, span, .. } = d
+                && !seen.insert(collapse(uri))
+            {
+                return err(
+                    "XQST0058",
+                    *span,
+                    format!("the schema for '{}' is imported twice", collapse(uri)),
+                );
+            }
+        }
         let library = self.library.is_some();
         // The base URI first: collations are resolved against it.
         for d in &module.prolog {
@@ -629,8 +694,45 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         }
                     }
                 }
-                PrologDecl::SchemaImport { span, .. } => {
-                    return err("XQST0009", *span, "schema import is not supported");
+                PrologDecl::SchemaImport {
+                    uri,
+                    locations,
+                    span,
+                    ..
+                } => {
+                    let uri = collapse(uri);
+                    if !schema_imports.insert(uri.clone()) {
+                        return err(
+                            "XQST0058",
+                            *span,
+                            format!("the schema for '{uri}' is imported twice"),
+                        );
+                    }
+                    match self.g.resolver.schema(&uri, locations) {
+                        Ok(Some(schema)) => {
+                            if !self.g.schemas.iter().any(|s| Arc::ptr_eq(s, &schema)) {
+                                self.g.schemas.push(Arc::clone(&schema));
+                            }
+                            self.schemas.push(schema);
+                        }
+                        Ok(None) => {
+                            return err(
+                                "XQST0059",
+                                *span,
+                                format!("no schema for '{uri}' was found"),
+                            );
+                        }
+                        Err(SchemaImportError::NotSupported) => {
+                            return err("XQST0009", *span, "schema import is not supported");
+                        }
+                        Err(SchemaImportError::Invalid(e)) => {
+                            return err(
+                                "XQST0012",
+                                *span,
+                                format!("the schema for '{uri}' is not valid: {e}"),
+                            );
+                        }
+                    }
                 }
                 PrologDecl::Revalidation { mode, span } => {
                     once("revalidation", "XUST0003", *span)?;
@@ -834,6 +936,17 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 );
             }
             let exports = load_library(self.g, uri, locations, *span)?;
+            // In XQuery 1.0, the types its interface names must be in this
+            // module's in-scope schema definitions (dropped in 3.0).
+            if self.xquery10
+                && let Some(t) = exports.types.iter().find(|t| self.type_kind(t).is_none())
+            {
+                return err(
+                    "XQST0036",
+                    *span,
+                    format!("the module '{uri}' uses the type {t}, which is not imported here"),
+                );
+            }
             // A module may import its own namespace; its own declarations
             // are already known.
             for (n, arity, s, _) in exports.functions.into_iter().filter(|f| f.3 != self.file) {
@@ -945,13 +1058,44 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         }
     }
 
+    /// What kind of type `n` names: a built-in type, or a type of the
+    /// in-scope schema definitions.
+    fn type_kind(&self, n: &ExpandedName) -> Option<TypeKind> {
+        if n.ns == ns::XS {
+            return xs_type(&n.local);
+        }
+        let v10 = self.ctx().version < Version::V3_0;
+        self.schemas.iter().find_map(|s| {
+            let t = s.type_named(&n.ns, &n.local)?;
+            Some(match simple_variety(s, t) {
+                None => TypeKind::Complex,
+                Some(Variety::Atomic) => TypeKind::Atomic,
+                // A union of atomic types is a generalized atomic type
+                // from version 3.0; version 1.0 had none.
+                Some(Variety::AtomicUnion) if !v10 => TypeKind::Atomic,
+                Some(_) => TypeKind::List,
+            })
+        })
+    }
+
+    /// Whether a declaration of element `n` (`element`) or attribute `n`
+    /// is in the in-scope schema definitions.
+    fn declared(&self, n: &ExpandedName, element: bool) -> bool {
+        self.schemas.iter().any(|s| {
+            if element {
+                s.element(&n.ns, &n.local).is_some()
+            } else {
+                s.attribute(&n.ns, &n.local).is_some()
+            }
+        })
+    }
+
     fn atomic_type(&self, name: &mut Name) -> R {
         let n = self.element_name(name)?;
-        let ok = n.ns == ns::XS
-            && matches!(
-                xs_type(&n.local),
-                Some(TypeKind::Atomic | TypeKind::AbstractAtomic)
-            );
+        let ok = matches!(
+            self.type_kind(&n),
+            Some(TypeKind::Atomic | TypeKind::AbstractAtomic)
+        );
         if ok {
             Ok(())
         } else {
@@ -992,7 +1136,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
 
     fn type_name(&self, name: &mut Name) -> R {
         let n = self.element_name(name)?;
-        if n.ns == ns::XS && xs_type(&n.local).is_some() {
+        if self.type_kind(&n).is_some() {
             Ok(())
         } else {
             err("XPST0008", name.span, format!("{n} is not a known type"))
@@ -1047,6 +1191,9 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             KindTest::SchemaElement(n) => {
                 let e = self.element_name(n)?;
+                if self.declared(&e, true) {
+                    return Ok(());
+                }
                 err(
                     "XPST0008",
                     n.span,
@@ -1055,6 +1202,9 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             KindTest::SchemaAttribute(n) => {
                 let e = self.plain_name(n)?;
+                if self.declared(&e, false) {
+                    return Ok(());
+                }
                 err(
                     "XPST0008",
                     n.span,
@@ -1067,11 +1217,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
 
     fn cast_target(&self, t: &mut SingleType) -> R {
         let n = self.element_name(&mut t.name)?;
-        let kind = if n.ns == ns::XS {
-            xs_type(&n.local)
-        } else {
-            None
-        };
+        let kind = self.type_kind(&n);
         // Version 1.0 cast only to atomic types, and reported every other
         // simple type as unknown.
         let v10 = self.ctx().version < Version::V3_0;
@@ -1103,6 +1249,14 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     // ---- functions and variables ----
 
     fn check_function(&self, n: &ExpandedName, arity: usize, span: Span) -> R {
+        // The constructor function of a simple type of the in-scope schema
+        // definitions.
+        if n.ns != ns::XS
+            && arity == 1
+            && matches!(self.type_kind(n), Some(TypeKind::Atomic | TypeKind::List))
+        {
+            return Ok(());
+        }
         if n.ns == ns::XS {
             let constructor = matches!(xs_type(&n.local), Some(TypeKind::Atomic | TypeKind::List));
             if constructor && arity == 1 {
@@ -1440,7 +1594,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             }
             ExprKind::Validate { mode, body } => {
                 if let ValidationMode::Type(n) = mode {
-                    self.element_name(n)?;
+                    let span = n.span;
+                    let t = self.element_name(n)?;
+                    if self.type_kind(&t).is_none() {
+                        return err(
+                            "XQST0104",
+                            span,
+                            format!("{t} is not a type of the in-scope schema definitions"),
+                        );
+                    }
                 }
                 self.expr(body)
             }
@@ -1896,6 +2058,47 @@ fn name_of(name: &Name) -> ExpandedName {
     ExpandedName::new(name.uri.clone().unwrap_or_default(), name.local.clone())
 }
 
+/// The variety of a simple type of a schema, as static analysis sees it.
+enum Variety {
+    Atomic,
+    /// A union whose members are all atomic or such unions.
+    AtomicUnion,
+    /// A list type, or a union with a list member.
+    Other,
+}
+
+/// The variety of `t` in `schema`, `None` for a complex type.
+fn simple_variety(schema: &xsd::Schema, t: xsd::TypeRef) -> Option<Variety> {
+    match t {
+        xsd::TypeRef::AnyType => None,
+        xsd::TypeRef::AnySimpleType => Some(Variety::Other),
+        xsd::TypeRef::Builtin(_) => Some(Variety::Atomic),
+        xsd::TypeRef::Defined(id) => match &schema.type_def(id).kind {
+            xsd::TypeKind::Complex(_) => None,
+            xsd::TypeKind::Simple(st) => Some(match &st.variety {
+                xsd::Variety::Atomic(_) => Variety::Atomic,
+                xsd::Variety::List(_) => Variety::Other,
+                xsd::Variety::Union(members) => {
+                    // A pure union: no facets, and only atomic members or
+                    // pure unions.
+                    if !st.has_facets()
+                        && members.iter().all(|m| {
+                            matches!(
+                                simple_variety(schema, *m),
+                                Some(Variety::Atomic | Variety::AtomicUnion)
+                            )
+                        })
+                    {
+                        Variety::AtomicUnion
+                    } else {
+                        Variety::Other
+                    }
+                }
+            }),
+        },
+    }
+}
+
 /// Loads, parses and analyzes the library modules for `namespace`.
 fn load_library(
     g: &mut Global<'_>,
@@ -1961,6 +2164,34 @@ fn load_library(
         a.declare(module).map_err(|e| e.in_module(declared))?;
         a.finish(module).map_err(|e| e.in_module(declared))?;
     }
+    for (module, declared, _) in &modules {
+        let mut types = Vec::new();
+        for d in &module.prolog {
+            match d {
+                PrologDecl::Function {
+                    annotations,
+                    params,
+                    ret,
+                    ..
+                } if !is_private(annotations) => {
+                    for t in params.iter().filter_map(|p| p.ty.as_ref()).chain(ret) {
+                        schema_type_names(t, &mut types);
+                    }
+                }
+                PrologDecl::Variable {
+                    annotations,
+                    ty: Some(t),
+                    ..
+                } if !is_private(annotations) => schema_type_names(t, &mut types),
+                _ => {}
+            }
+        }
+        g.modules
+            .entry(declared.clone())
+            .or_default()
+            .types
+            .extend(types);
+    }
     // Errors inside a module are reported before a namespace mismatch.
     if let Some((_, declared, _)) = modules.iter().find(|(_, d, _)| d != namespace) {
         return err(
@@ -1971,6 +2202,44 @@ fn load_library(
     }
     g.libraries.extend(modules.into_iter().map(|(m, _, _)| m));
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
+}
+
+/// The names of schema-defined types (outside the XML Schema namespace)
+/// that the sequence type `t` uses.
+fn schema_type_names(t: &SequenceType, out: &mut Vec<ExpandedName>) {
+    let SequenceType::Item(item, _) = t else {
+        return;
+    };
+    let mut push = |n: &Name| {
+        let uri = n.uri.as_deref().unwrap_or("");
+        if uri != ns::XS {
+            out.push(ExpandedName::new(uri, &n.local));
+        }
+    };
+    match item {
+        ItemType::Atomic(n) => push(n),
+        ItemType::Kind(k) => kind_type_names(k, &mut push),
+        ItemType::Map(_, v) | ItemType::Array(v) => schema_type_names(v, out),
+        ItemType::Function { params, ret, .. } => {
+            for p in params.iter().chain([&**ret]) {
+                schema_type_names(p, out);
+            }
+        }
+        ItemType::AnyItem | ItemType::AnyFunction(_) | ItemType::AnyMap | ItemType::AnyArray => {}
+    }
+}
+
+fn kind_type_names(k: &KindTest, push: &mut dyn FnMut(&Name)) {
+    match k {
+        KindTest::Element {
+            ty: Some((n, _)), ..
+        }
+        | KindTest::Attribute { ty: Some(n), .. } => {
+            push(n);
+        }
+        KindTest::Document(Some(inner)) => kind_type_names(inner, push),
+        _ => {}
+    }
 }
 
 /// Checks the properties of one decimal-format declaration.

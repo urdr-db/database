@@ -242,6 +242,29 @@ fn convert(value: Vec<Item>, ty: Option<&SeqType>, what: &str, span: Span) -> R<
             .into_iter()
             .map(|a| promote(a, *t, span).map(Item::Atomic))
             .collect::<R<Vec<_>>>()?,
+        // An untyped value is cast to a schema-defined type, except to a
+        // namespace-sensitive one (XPTY0117).
+        Some(ItemTest::Schema(t)) => atomize_all(Box::new(value.into_iter().map(Ok)), span)?
+            .into_iter()
+            .map(|a| {
+                if a.type_annotation() != AtomicType::UntypedAtomic {
+                    return Ok(vec![a]);
+                }
+                if matches!(t.builtin(), AtomicType::QName | AtomicType::Notation) {
+                    return Err(DynamicError::w3c(
+                        "XPTY0117",
+                        format!("an untyped value cannot become a value of {t}"),
+                        span,
+                    ));
+                }
+                t.cast(&a, &urdr_xsd_types::NoPrefixes)
+                    .map_err(|(code, message)| DynamicError::w3c(code, message, span))
+            })
+            .collect::<R<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .map(Item::Atomic)
+            .collect(),
         // An untyped value becomes the first member type, xs:double.
         Some(ItemTest::Numeric) => atomize_all(Box::new(value.into_iter().map(Ok)), span)?
             .into_iter()

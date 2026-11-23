@@ -14,7 +14,7 @@ use urdr_xdm::{AtomicType, AtomicValue, QName, SchemaType, SchemaTypeId, TypeAnn
 use urdr_xsd_types::restriction::Facets;
 
 use super::identity::Paths;
-use crate::xpath::CompiledXPath;
+use crate::xpath::{CompiledXPath, XPathStaticContext};
 
 /// An expanded name: namespace URI (empty for none) and local name.
 pub type Name = (Arc<str>, Arc<str>);
@@ -99,7 +99,29 @@ pub struct SimpleType {
 pub struct Assertion {
     /// The XPath expression, as written.
     pub test: Arc<str>,
+    /// The static context it was compiled in, for comparing type tables.
+    pub(crate) context: Arc<XPathStaticContext>,
     pub(crate) compiled: Arc<dyn CompiledXPath>,
+}
+
+impl TypeAlternative {
+    /// Whether two type alternatives are equivalent (§3.12.6, Type
+    /// Alternatives Equivalent): the same type, and tests written the same
+    /// in the same static context, or both defaults.
+    pub(crate) fn equivalent(&self, other: &Self) -> bool {
+        self.type_def == other.type_def
+            && match (&self.test, &other.test) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.test == b.test && a.context == b.context,
+                _ => false,
+            }
+    }
+}
+
+/// Whether two type tables are equivalent: both empty, or alternative by
+/// alternative.
+pub(crate) fn same_type_tables(a: &[TypeAlternative], b: &[TypeAlternative]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.equivalent(y))
 }
 
 /// The variety of a simple type.
@@ -271,6 +293,9 @@ pub struct AttributeUse {
     pub declaration: AttributeId,
     /// The use's default or fixed value: its own, else the declaration's.
     pub value: Option<ValueConstraint>,
+    /// Whether the attribute is inherited (`inheritable`): its own, else
+    /// the declaration's. Type alternatives of descendants see it.
+    pub inheritable: bool,
 }
 
 /// A default or fixed value (`@default`, `@fixed`).
@@ -309,6 +334,22 @@ pub struct ElementDecl {
     /// The heads of the substitution groups it belongs to
     /// (`substitutionGroup`).
     pub heads: Vec<ElementId>,
+    /// Its type table (`xs:alternative`, §3.12): the first alternative
+    /// whose test holds gives an element its type; one without a test
+    /// (the last) is the default. Empty for none: the element has
+    /// `type_def`.
+    pub alternatives: Vec<TypeAlternative>,
+}
+
+/// A type alternative (`xs:alternative`): a type and the XPath test, run
+/// on the element and its attributes, that selects it. A default
+/// alternative has no test.
+#[derive(Debug, Clone)]
+pub struct TypeAlternative {
+    /// The test; `None` for the default alternative.
+    pub test: Option<Assertion>,
+    /// The type it selects.
+    pub type_def: TypeRef,
 }
 
 /// An identity constraint: the elements its selector selects, below an
@@ -347,6 +388,8 @@ pub struct AttributeDecl {
     pub type_def: TypeRef,
     /// Its default or fixed value.
     pub value: Option<ValueConstraint>,
+    /// Whether it is inherited by default (`inheritable`).
+    pub inheritable: bool,
 }
 
 /// A schema: the components built from one or more schema documents.
@@ -360,6 +403,9 @@ pub struct Schema {
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
+    /// The notation declarations (`xs:notation`), by name: their public
+    /// and system identifiers. Values of `xs:NOTATION` types name them.
+    pub(crate) notations: HashMap<Name, (Option<String>, Option<String>)>,
     /// For each global element declaration that is abstract or the head
     /// of a substitution group: the declarations an element particle
     /// naming it matches (itself unless abstract, and the members of its
@@ -376,6 +422,13 @@ impl Schema {
     /// The global element declaration named `name`.
     pub fn element(&self, namespace: &str, local: &str) -> Option<ElementId> {
         self.global_elements
+            .get(&(Arc::from(namespace), Arc::from(local)))
+            .copied()
+    }
+
+    /// The global attribute declaration named `name`.
+    pub fn attribute(&self, namespace: &str, local: &str) -> Option<AttributeId> {
+        self.global_attributes
             .get(&(Arc::from(namespace), Arc::from(local)))
             .copied()
     }
@@ -410,7 +463,7 @@ impl Schema {
 
     /// Every declaration in the substitution group of `particle`, itself
     /// included.
-    pub(crate) fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
+    pub fn whole_group(&self, particle: ElementId) -> Vec<ElementId> {
         match self.groups.get(&particle) {
             Some(members) => {
                 let mut v: Vec<ElementId> = members.values().copied().collect();
@@ -570,6 +623,14 @@ impl Schema {
             kind,
         });
         TypeId(self.types.len() - 1)
+    }
+}
+
+impl SimpleType {
+    /// Whether the type restricts its base by any facet or assertion, as
+    /// a pure union type may not (XPath 3.1, section 2.5.4.2).
+    pub fn has_facets(&self) -> bool {
+        !no_facets(&self.facets) || !self.assertions.is_empty()
     }
 }
 

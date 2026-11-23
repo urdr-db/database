@@ -274,6 +274,7 @@ pub fn evaluate(
             base_uri,
             default_collation: None,
             libraries: &[],
+            schemas: &[],
             collations: &[],
         },
     )

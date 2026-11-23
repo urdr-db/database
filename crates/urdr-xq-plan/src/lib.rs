@@ -51,6 +51,7 @@ mod fulltext;
 mod index;
 mod lower;
 mod range;
+mod schema;
 mod typecheck;
 mod types;
 mod visit;
@@ -70,6 +71,9 @@ pub use lower::{LowerOptions, lower, lower_in, lower_with, lower_with_base};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
     same_expression, use_range_indexes,
+};
+pub use schema::{
+    SchemaDecl, SchemaTypeRef, Schemas, ValidateMode, attribute_decl, element_decls, type_named,
 };
 pub use typecheck::check_static_types;
 pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse_seq_type};
@@ -189,6 +193,15 @@ pub enum NodeTest {
         local: Arc<str>,
         /// `element(name, type?)`: also a nilled element.
         nillable: bool,
+    },
+    /// `schema-element(N)` or `schema-attribute(N)`: a node of `kind`
+    /// that one of `decls` accepts by name and type (SA-06).
+    Schema {
+        /// `Element` or `Attribute`.
+        kind: NodeKind,
+        /// The declarations: `N` and the members of its substitution
+        /// group.
+        decls: Vec<SchemaDecl>,
     },
 }
 
@@ -466,6 +479,31 @@ pub enum OpKind {
         /// uri)`, innermost last, which resolve its prefix; `None`
         /// otherwise.
         namespaces: Option<Namespaces>,
+    },
+    /// `e cast as T` and `e castable as T` for a simple type `T` of the
+    /// in-scope schema definitions, and its constructor function (SA-06).
+    CastSchema {
+        /// The operand.
+        input: Box<Op>,
+        /// The target type.
+        target: SchemaTypeRef,
+        /// `T?`: the empty sequence is allowed.
+        optional: bool,
+        /// `castable as` rather than `cast as`.
+        castable: bool,
+        /// The statically known namespaces, which resolve prefixes in
+        /// `xs:QName` values.
+        namespaces: Namespaces,
+    },
+    /// `validate { e }`: a validated copy of the document or element `e`
+    /// (SA-06).
+    Validate {
+        /// The operand.
+        input: Box<Op>,
+        /// Strict, lax or against a type.
+        mode: ValidateMode,
+        /// The in-scope schema definitions.
+        schemas: Schemas,
     },
     /// `cast as xs:numeric` and `castable as xs:numeric`: a numeric value
     /// stays as it is, anything else is cast to `xs:double`, the first
@@ -1184,6 +1222,9 @@ pub enum ItemTest {
     /// `xs:error`, the XSD 1.1 union type with no members: no item has
     /// it, so `xs:error?` holds only the empty sequence.
     Error,
+    /// A generalized atomic type of the in-scope schema definitions: an
+    /// atomic type, or a union of atomic types (SA-06).
+    Schema(SchemaTypeRef),
     /// `function(T1, ..., Tn) as R`: a function of that arity whose
     /// parameter types accept `T1` to `Tn` and whose result type is
     /// within `R` (XPath 3.1, section 2.5.6.2).

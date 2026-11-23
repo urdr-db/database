@@ -32,6 +32,7 @@ fn run_with(language: Language, version: Version, q: &str, libraries: &Libraries
         &program.main,
         &LowerOptions {
             libraries: &program.libraries,
+            schemas: &program.schemas,
             ..LowerOptions::default()
         },
     ) {

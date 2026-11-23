@@ -140,6 +140,7 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             base_uri: Some(&base),
             default_collation: None,
             libraries: &[],
+            schemas: &[],
             collations: &[],
         },
     )
@@ -342,6 +343,7 @@ fn document(value: Sequence) -> Result<Sequence> {
             base_uri: None,
             default_collation: None,
             libraries: &[],
+            schemas: &[],
             collations: &[],
         },
     )

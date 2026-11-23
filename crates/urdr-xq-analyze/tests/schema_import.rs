@@ -1,0 +1,135 @@
+//! SA-05: in-scope schema definitions, from the host and from
+//! `import schema`.
+#![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+use std::sync::Arc;
+
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_validate::xsd::{self, Schema};
+use urdr_xq_analyze::{ModuleResolver, NoModules, SchemaImportError, StaticContext, analyze_query};
+use urdr_xq_syntax::{Language, Version};
+
+const SCHEMA: &str = r#"
+<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="urn:t" xmlns:t="urn:t">
+  <xs:simpleType name="small">
+    <xs:restriction base="xs:integer"><xs:maxInclusive value="9"/></xs:restriction>
+  </xs:simpleType>
+  <xs:simpleType name="smalls"><xs:list itemType="t:small"/></xs:simpleType>
+  <xs:simpleType name="either"><xs:union memberTypes="xs:date t:small"/></xs:simpleType>
+  <xs:complexType name="pair">
+    <xs:sequence><xs:element name="a"/><xs:element name="b"/></xs:sequence>
+  </xs:complexType>
+  <xs:element name="e" type="t:pair"/>
+  <xs:attribute name="at" type="t:small"/>
+</xs:schema>"#;
+
+fn schema() -> Arc<Schema> {
+    let doc = parse_tree(SCHEMA.as_bytes(), ParseOptions::default())
+        .unwrap()
+        .root_handle();
+    Arc::new(xsd::load(&[doc]).unwrap())
+}
+
+/// Finds the test schema for `urn:t`, and an invalid one for `urn:bad`.
+struct Schemas;
+
+impl ModuleResolver for Schemas {
+    fn resolve(&self, _: &str, _: &[String]) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn schema(
+        &self,
+        namespace: &str,
+        _: &[String],
+    ) -> Result<Option<Arc<Schema>>, SchemaImportError> {
+        match namespace {
+            "urn:t" => Ok(Some(schema())),
+            "urn:bad" => Err(SchemaImportError::Invalid("it breaks a rule".into())),
+            _ => Ok(None),
+        }
+    }
+}
+
+fn xquery(q: &str) -> Result<(), &'static str> {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    analyze_query(q, &ctx, &Schemas)
+        .map(drop)
+        .map_err(|e| e.code())
+}
+
+fn xpath(q: &str, version: Version) -> Result<(), &'static str> {
+    let mut ctx = StaticContext::new(Language::XPath, version);
+    ctx.namespaces.push(("t".into(), "urn:t".into()));
+    ctx.schema = Some(schema());
+    analyze_query(q, &ctx, &Schemas)
+        .map(drop)
+        .map_err(|e| e.code())
+}
+
+const IMPORT: &str = "import schema namespace t = 'urn:t'; ";
+
+#[test]
+fn imported_types_and_declarations_can_be_named() {
+    for q in [
+        "3 instance of t:small",
+        "t:small('3')",
+        "'1 2' cast as t:smalls",
+        "'1' cast as t:either",
+        "() instance of t:either?",
+        "() instance of element(*, t:pair)?",
+        "() instance of schema-element(t:e)?",
+        "() instance of schema-attribute(t:at)?",
+        "t:small#1",
+    ] {
+        assert_eq!(xquery(&format!("{IMPORT}{q}")), Ok(()), "{q}");
+        assert_eq!(xpath(q, Version::V3_1), Ok(()), "{q}");
+    }
+}
+
+#[test]
+fn names_outside_the_schemas_are_static_errors() {
+    assert_eq!(xquery("3 instance of t:small"), Err("XPST0081"));
+    let unknown = |q: &str| xquery(&format!("{IMPORT}{q}"));
+    assert_eq!(unknown("3 instance of t:big"), Err("XPST0051"));
+    assert_eq!(
+        unknown("() instance of schema-element(t:f)?"),
+        Err("XPST0008")
+    );
+    assert_eq!(
+        unknown("() instance of element(*, t:none)?"),
+        Err("XPST0008")
+    );
+    // A complex type is no cast target, nor an atomic type.
+    assert_eq!(unknown("1 cast as t:pair"), Err("XQST0052"));
+    assert_eq!(unknown("1 instance of t:pair"), Err("XPST0051"));
+    // A list type is a cast target but no item type.
+    assert_eq!(unknown("1 instance of t:smalls"), Err("XPST0051"));
+    // XPath 2.0 has no union item types.
+    assert_eq!(
+        xpath("1 instance of t:either", Version::V1_0),
+        Err("XPST0051")
+    );
+}
+
+#[test]
+fn schema_imports_must_be_found_valid_and_distinct() {
+    assert_eq!(xquery("import schema 'urn:none'; 1"), Err("XQST0059"));
+    // A host without schema import.
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let e = analyze_query("import schema 'urn:t'; 1", &ctx, &NoModules).unwrap_err();
+    assert_eq!(e.code(), "XQST0009");
+    assert_eq!(xquery("import schema 'urn:bad'; 1"), Err("XQST0012"));
+    assert_eq!(
+        xquery("import schema 'urn:t'; import schema namespace u = 'urn:t'; 1"),
+        Err("XQST0058")
+    );
+    // A schema may give the default element namespace.
+    assert_eq!(
+        xquery(
+            "import schema default element namespace 'urn:t'; () instance of schema-element(e)?"
+        ),
+        Ok(())
+    );
+}

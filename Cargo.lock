@@ -3057,6 +3057,8 @@ name = "urdr-xq-analyze"
 version = "0.1.2"
 dependencies = [
  "urdr-qt3-runner",
+ "urdr-xml-parse",
+ "urdr-xml-validate",
  "urdr-xq-functions",
  "urdr-xq-syntax",
 ]
@@ -3110,6 +3112,7 @@ version = "0.1.2"
 dependencies = [
  "urdr-collation",
  "urdr-xdm",
+ "urdr-xml-validate",
  "urdr-xq-analyze",
  "urdr-xq-functions",
  "urdr-xq-syntax",

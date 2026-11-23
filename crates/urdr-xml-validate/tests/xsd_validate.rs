@@ -822,3 +822,53 @@ fn open_content_admits_elements_its_wildcard_allows() {
     assert!(!ok(r#"<suffix><a/><x:e xmlns:x="urn:x"/><b/></suffix>"#));
     assert!(!ok(r#"<interleave><a/><e/><b/></interleave>"#));
 }
+
+#[test]
+fn notation_values_name_declared_notations() {
+    let schema = schema(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:notation name="jpeg" public="image/jpeg"/>
+             <xs:notation name="png" system="viewer.exe"/>
+             <xs:simpleType name="image">
+               <xs:restriction base="xs:NOTATION">
+                 <xs:enumeration value="jpeg"/>
+                 <xs:enumeration value="png"/>
+               </xs:restriction>
+             </xs:simpleType>
+             <xs:element name="picture">
+               <xs:complexType><xs:attribute name="format" type="image"/></xs:complexType>
+             </xs:element>
+           </xs:schema>"#,
+    );
+    let ok = |text: &str| xsd::validate(&schema, &doc(text)).is_ok();
+    assert!(ok(r#"<picture format="png"/>"#));
+    assert!(!ok(r#"<picture format="gif"/>"#));
+    let load = |body: &str| {
+        xsd::load(&[doc(&format!(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                 <xs:notation name="jpeg" public="image/jpeg"/>{body}</xs:schema>"#
+        ))])
+        .map(|_| ())
+        .map_err(|e| e.kind)
+    };
+    // An enumeration value must name a declared notation.
+    assert!(
+        load(
+            r#"<xs:simpleType name="t"><xs:restriction base="xs:NOTATION">
+                 <xs:enumeration value="gif"/></xs:restriction></xs:simpleType>"#
+        )
+        .is_err()
+    );
+    // xs:NOTATION itself cannot be the type of an attribute or element.
+    assert_eq!(
+        load(r#"<xs:attribute name="a" type="xs:NOTATION"/>"#),
+        Err(xsd::SchemaErrorKind::Invalid(
+            "enumeration-required-notation"
+        ))
+    );
+    // A notation needs a public or a system identifier.
+    assert_eq!(
+        load(r#"<xs:notation name="n"/>"#),
+        Err(xsd::SchemaErrorKind::Invalid("src-notation"))
+    );
+}

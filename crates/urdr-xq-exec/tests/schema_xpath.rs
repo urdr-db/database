@@ -100,3 +100,16 @@ fn errors_carry_their_w3c_codes() {
         .unwrap();
     assert_eq!(div.evaluate(None, &[]).unwrap_err().code, "FOAR0001");
 }
+
+#[test]
+fn schema_xpath_reads_no_documents() {
+    let ctx = XPathStaticContext::default();
+    let empty = SchemaXPath
+        .compile("empty(collection())", XPathLanguage::Xsd11, &ctx)
+        .unwrap();
+    assert!(empty.evaluate_boolean(None, &[]).unwrap());
+    let doc = SchemaXPath
+        .compile("doc('a.xml')", XPathLanguage::Xsd11, &ctx)
+        .unwrap();
+    assert_eq!(doc.evaluate(None, &[]).unwrap_err().code, "FODC0002");
+}
