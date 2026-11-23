@@ -1,3 +1,0 @@
-- `urdr-engine`: every database records its data-format version; opening one of another version fails with `urdr:STOR0002`, and `Engine::upgrade` backs old databases up and copies them into the current format, one step at a time (PR-01, decision `format-upgrade`).
-- `urdr-txn`: `Database::compact_into_mapped` passes every record through a function on its way into the copy, for upgrade steps (PR-01).
-- `urdr-server`: `urdr upgrade` (with `--check`) and `urdr serve --upgrade` bring databases to the current data format (PR-01).

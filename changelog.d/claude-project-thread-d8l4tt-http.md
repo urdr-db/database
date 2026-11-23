@@ -1,2 +1,0 @@
-- `urdr-http-api`: transactions across requests. `POST /v1/databases/{database}/transactions` begins one. Document requests and queries that send its id as `Urdr-Transaction` are its steps. `POST /v1/transactions/{id}/commit` saves them all at once and `DELETE /v1/transactions/{id}` throws them away. Write conflicts answer `409` with `urdr:TXN0001`. Query answers carry `Urdr-Documents-Changed` (U-06).
-- `urdr-engine`: `Engine::transaction_timeout` (U-06).

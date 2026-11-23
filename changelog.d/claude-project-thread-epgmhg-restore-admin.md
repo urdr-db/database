@@ -1,1 +1,0 @@
-- `urdr-engine`: restoring and deleting backups, and listing every backup, now need the `admin` role instead of `manage-users`, so a user manager cannot read a database by restoring its backup (security review finding M5, decision `database-backup`). Studio shows the restore and delete buttons to administrators only.

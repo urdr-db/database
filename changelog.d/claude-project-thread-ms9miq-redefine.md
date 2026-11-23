@@ -1,1 +1,0 @@
-- `urdr-xml-validate`: read `xs:redefine` and `xs:override`, with the constraints on redefinitions; W3C XSD suite at 96.7% of schema tests and 97.1% of instance tests (SA-01).

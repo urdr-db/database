@@ -4,6 +4,182 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.2.0
+
+- `urdr-protocol`: protocol 1.3 adds `ReadMetrics` and `Metrics` (frame types 93 and 94), which give administrators the server's counters (PR-03, decision `server-metrics`).
+- `urdr-server`: answer `ReadMetrics` for administrators, and leave successful reads out of the request log (PR-03).
+- `@urdr/client`: `readMetrics()` (PR-03).
+- `urdr-studio`: the Logs page shows the server's metrics to administrators under Metrics (PR-03).
+- `urdr-engine`: every database records its data-format version; opening one of another version fails with `urdr:STOR0002`, and `Engine::upgrade` backs old databases up and copies them into the current format, one step at a time (PR-01, decision `format-upgrade`).
+- `urdr-txn`: `Database::compact_into_mapped` passes every record through a function on its way into the copy, for upgrade steps (PR-01).
+- `urdr-server`: `urdr upgrade` (with `--check`) and `urdr serve --upgrade` bring databases to the current data format (PR-01).
+- `urdr-server`: write the server's own events to standard error as text or, with `--log-format json`, JSON lines, filtered by `--log-level` (PR-02, decision `diagnostic-log`).
+- `urdr-server`: count connections, requests, logins and HTTP API requests with their durations, and serve them with database sizes to Prometheus on an opt-in `--metrics-listen` address (PR-03, decision `server-metrics`).
+- `urdr-engine`: queries can call `fn:transform`; stored stylesheets, their imports and the documents they name are read from the databases when the call runs, with the caller's permissions and the query's limits (X-03, decision `fn-transform`). `urdr-xslt` gains `call_transform` for hosts, and `urdr-xq-exec` a `Transformer` hook.
+- `urdr-engine`: run XSLT stylesheets on the server with `Session::transform`: a stored or sent stylesheet over a stored or sent document, with imports and `fn:doc` resolved in the database and every `xsl:result-document` returned (X-03, decision `transform-request`).
+- `urdr-protocol`: `Transform` and `TransformOutput` in protocol 1.1; `urdr-server` answers them, and `urdr-client` and `@urdr/client` gain `transform`.
+- `urdr-http-api`: `POST /v1/transform` answers with the principal result and its media type, or every result with `?results=all`.
+- `urdr-shell`: `\transform` and `\transform-save`.
+- `urdr-shell`: `\validate` and `\validate-file` check documents against XML Schema; `urdr-http-api`: `POST /v1/validate` (decision `validate-request`).
+- `clients/studio`: run update queries in the workbench and see how many documents each run changed; begin a transaction in a query tab, then commit or roll back its runs; write conflicts and other transaction errors explained in plain words (ST-09).
+- `clients/typescript`: `Client.stream` returns the run's summary when it ends, with `documentsChanged`; `Transaction.stream` streams a step; `Client.supportsUpdates` says whether the server runs update queries (ST-09).
+- `urdr-studio`: stylesheet tabs run XSLT on the server, with a source document, parameters, every `xsl:result-document` output and an HTML preview; Browse's "Check against schema…" checks a document, collection or database against its schemas (ST-10, decision `studio-transform-check`).
+- `urdr-client`: `Client::begin` opens a `Transaction` (protocol 1.2). Its queries, stores, retrievals and deletes see each other's changes until `commit` saves them all at once or `rollback` throws them away. `QueryResult::documents_changed` says what an update query changed (U-06).
+- `urdr-shell`: `\begin DB`, `\commit` and `\rollback`. While a transaction is open, queries, `\store`, `\get` and `\delete` run in it, and the prompt shows `[txn DB]`. Update queries print how many documents they changed (U-06).
+- `docs`: record Martin's decisions on update query conflicts, failed transaction steps, wire transaction scope, the HTTP transaction header and client transaction objects (U-D6 to U-D10).
+- `urdr-engine`: update queries create, replace, delete and move whole stored documents with `fn:put`, `urdr:delete-document` and `urdr:rename-document`, in the same transaction as their other changes; naming one document in two of them fails with `urdr:UPD0001` (U-04, decisions U-D4 and U-D6).
+- `urdr-catalog`: `Catalog::move_document` moves a document to another name or collection, keeping its ID and moving its index entries (U-04).
+- `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-update`: the updating functions `urdr:delete-document` and `urdr:rename-document` in namespace `urn:urdr`, prefix `urdr`; without a static base URI, `fn:put` keeps its URI as written (U-04).
+- `urdr-catalog`: a crash test cuts the transaction of an update query (new version, move, deletion, new document) off at random moments and finds it all there or all absent, index entries included (U-04).
+- `urdr-http-api`: transactions across requests. `POST /v1/databases/{database}/transactions` begins one. Document requests and queries that send its id as `Urdr-Transaction` are its steps. `POST /v1/transactions/{id}/commit` saves them all at once and `DELETE /v1/transactions/{id}` throws them away. Write conflicts answer `409` with `urdr:TXN0001`. Query answers carry `Urdr-Documents-Changed` (U-06).
+- `urdr-engine`: `Engine::transaction_timeout` (U-06).
+- `urdr-nodestore`: store an edited document as a new version whose surviving nodes keep their labels; inserted nodes get careted labels stamped with the version, so no label is ever reused (U-03).
+- `urdr-nodestore`: unchanged nodes of a new version keep their entity references, CDATA sections and written forms, and the document keeps its declarations and outer whitespace (U-03, invariant 21).
+- Protocol 1.2 (spec): transactions over Ratatoskr. `Begin`, `TransactionBegun`, `Commit` and `Rollback` (frame types 32 to 35), a `transaction` field on `Execute`, `StoreDocument`, `RetrieveDocument` and `DeleteDocument`, `ResultEnd.documents_changed`, `XQUF30` in `Welcome.languages`, and the errors `urdr:TXN0001` to `urdr:TXN0003` and `urdr:UPD0001`. A transaction belongs to its connection and is rolled back when it closes (U-06, decision U-D8). `urdr-protocol` and the TypeScript client encode and decode the new messages; servers keep offering 1.1 until they implement them.
+- `urdr-xq-update`: pending update lists, their checks and applying them to in-memory trees; `urdr-xq-exec` runs XQuery Update expressions, `copy … modify … return`, `transform with`, updating functions and `invoke updating`, and returns the list from `evaluate_updating` (U-02).
+- `urdr-xq-exec`: `fn:put` (XQuery Update), copies that follow `copy-namespaces`, and `XUDY0021` for elements the updates detach; `urdr-xq-update` follows stored nodes into the new tree (U-02). 692 of 712 applicable XQUTS tests pass.
+- `urdr-engine`: XQuery Update queries change stored documents: each changed document is saved as a new version in one transaction, with its indexes, after a check that nobody changed it since the query read it (`urdr:TXN0001`); `Session::execute_update` reports how many documents changed (U-04).
+- `urdr-catalog`: `Catalog::update_xml` stores a new version of a document and replaces its index entries (U-04).
+- `urdr-xq-update`: `document_version` gives the next version of a document as events, with the node each node comes from (U-04).
+- `urdr-xq-syntax`, `urdr-xq-analyze`: parse the XQuery Update Facility 3.0 syntax (`insert`, `delete`, `replace`, `rename`, `copy … modify … return`, `transform with`, `invoke updating`, `%updating`, `declare revalidation`) when the Update feature is on, and check its static rules (`XUST0001`, `XUST0002`, `XUST0003`, `XUST0026`, `XUST0028`, `XUST0032`, `XUST0033`) (U-01).
+- TypeScript client: speaks protocol 1.2. `begin(database)` gives a `Transaction` with `query`, `queryJson`, `storeDocument`, `retrieveDocument` and `deleteDocument` steps, which `commit()` saves together and `rollback()` throws away. `UrdrError.isWriteConflict` marks `urdr:TXN0001`, and `QueryResult.documentsChanged` says what an update query changed (U-06).
+- `urdr-engine`: `Session::begin` gives a `Transaction` that stays open across calls: stores, deletions, retrievals and queries (updating ones too) see each other's changes and commit together or not at all. Write conflicts with open transactions fail with `urdr:TXN0001`; a transaction idle for longer than `Engine::with_transaction_timeout` (default five minutes) is rolled back, and later calls get `urdr:TXN0003` (U-05, decisions U-D1 and U-D7).
+- `urdr-catalog`: a crash test takes the steps of two open transactions in turns and finds each wholly there or wholly gone after a crash (U-05).
+- `urdr-server`: speaks protocol 1.2. Clients open a transaction with `Begin`, send queries (update queries too), stores, retrievals and deletes as its steps, and end it with `Commit` or `Rollback`. Steps run in the order they arrive. A transaction belongs to its connection and is rolled back when the connection closes. `ResultEnd` reports how many documents a query changed, and `Welcome` lists `XQUF30` (U-06).
+- `urdr-engine`: `Transaction::delete_document_if` deletes only a document still at the expected version (U-06).
+- `urdr-qt3-runner`: CI fetches the XQuery Update Test Suite and fails a pull request that drops the engine below 85% of its applicable tests (U-00, U-02).
+- `urdr-qt3-runner`: run the XQuery Update Test Suite (`urdr-xquts`, `scripts/fetch-xquts.sh`), with states that share documents and reports per test group (U-00).
+- `docs`: plan the XQuery Update and multi-step transactions track (U-00 to U-06).
+- `urdr-engine`: restoring and deleting backups, and listing every backup, now need the `admin` role instead of `manage-users`, so a user manager cannot read a database by restoring its backup (security review finding M5, decision `database-backup`). Studio shows the restore and delete buttons to administrators only.
+- `urdr-xslt`: serialize transformation results with their output
+  definitions: `transform` returns serialization parameters for the
+  principal result and each `xsl:result-document`, built from
+  `xsl:output` declarations (named and unnamed, by import precedence),
+  `xsl:character-map` and the attributes of `xsl:result-document`. The
+  method defaults to `html` for an `html` root element, and `build-tree`
+  decides whether a result becomes a document node; a map in a result
+  tree is `SENR0001` (X-02).
+- `urdr-qt3-runner`: the XSLT 3.0 runner grades serialization assertions
+  with the transformation's own output settings (X-02).
+- `urdr-xml-validate`: read RELAX NG schemas in compact syntax (`rng::load_compact`); all of James Clark's compact syntax tests pass, and TEI's `tei_all.rng` and `tei_all.rnc`, fetched at a pinned release, give the TEI fixture the same results (SA-11).
+- `urdr-xml-validate`: validate documents against RELAX NG schemas in XML syntax, with the built-in and XML Schema datatype libraries, `include` and `externalRef` through a resolver, and errors with paths; every case of James Clark's test suite passes (SA-11).
+- `urdr-xml-validate`: fetch James Clark's RELAX NG test suite (`spectest.xml`, `compacttest.xml`) at a pinned commit and run `spectest.xml` in a harness that reports per section (SA-00).
+- `urdr-xml-validate`: ISO Schematron (`schematron::load`, `load_embedded` for rules inside RELAX NG such as TEI's, `validate`): patterns, rules, phases, variables, abstract patterns and rules, includes, diagnostics, properties and SVRL reports, with XPath through the schema XPath trait; 45 of the 50 cases of the Schematron conformance suite pass, and TEI's own rules run (SA-12).
+- `urdr-xq-exec`: `validate:rng`, `validate:schematron` and their `-report` forms in `urn:urdr:validate` check documents against RELAX NG and Schematron schemas given as nodes (SA-13).
+- `urdr-engine`: every document and binary resource has an opaque version, and stores and deletes may require
+  the version they read, failing with the new `urdr:RES0004` if someone changed the document meanwhile
+  (decision `conditional-store`). Ratatoskr 1.1 carries it as `expected_version`, `ResourceDone.version` and
+  `ResourceEntry.version`; the HTTP API as `ETag`, `If-Match` and `If-None-Match: *`, answering `412`; the Rust
+  and TypeScript clients as `store_document_if` / `expectedVersion`, `retrieve_document_versioned` /
+  `retrieveDocumentVersioned` and `delete_document_if`; the shell as `\store DB PATH FILE VERSION` and
+  `\delete DB PATH VERSION`, with versions shown by `\ls`. Stores now return the new version.
+- `docs`: refresh the user guide against `main` at `1fb86af`: Studio,
+  WebSocket origin and request log settings (`--studio`, `--allow-origin`,
+  `--log-file` and their `urdr.toml` keys), `init --exists-ok`,
+  `import --no-bulk`, `\ls`, `\indexes` and `\whoami`, the entry size
+  limits, HTTP JSON options, parallel index builds, and the 22 Nov 2026
+  QT3 and dictionary benchmark numbers.
+- `urdr-studio`: saving a document tab checks the document's version on the
+  server, so a save never overwrites changes stored or a delete made since
+  the tab read it, even at the same instant (ST-08, decision
+  `conditional-store`).
+- `urdr-protocol`: protocol 1.1 adds `Validate` and `ValidationReport`, which
+  check a text against its XML Schema without storing it, and the error
+  code `urdr:SCHM0001` (ST-08, decision `validate-request`).
+- `urdr-engine`: `Session::validate` finds the schema a text names through
+  its location hints or `xml-model` instruction among stored documents and
+  reports each issue with its constraint and node path (ST-08).
+- `urdr-xml-validate`: validation error paths give each step's position
+  among same-named siblings, such as `/letters[1]/letter[2]/@n` (ST-08).
+- `urdr-server`: answers `Validate`, with the text in pieces like
+  `StoreDocument` (ST-08).
+- `urdr-client`: `Client::validate`, sent only to servers that speak 1.1
+  (ST-08).
+- `@urdr/client`: `Client.validate`, sent only to servers that speak 1.1
+  (ST-08).
+- `urdr-studio`: the XML editor checks a well-formed document against the
+  schema it names and lists schema errors in Problems at their line; the
+  state reads Valid when there are none (ST-08).
+- `urdr-studio`: edit stored XML documents in document tabs of the workbench, opened
+  from Browse's "Edit as XML", with well-formedness checked as you type,
+  Format, and Save that asks first when someone else saved meanwhile (ST-08).
+- `urdr-xml-validate`: read and check XSD 1.1 assertions (`xs:assert` and the `xs:assertion` facet) through `xsd::load_with_xpath` and the query engine's XPath (SA-09).
+- `urdr-xq-exec`: add `SchemaXPath`, the query engine's implementation of the XPath-in-schemas trait, so validators can run XSD assertions, type alternatives and Schematron rules with full XPath (SA-09).
+- `urdr-xml-validate`: read notation declarations (`xs:notation`) and check `xs:NOTATION` values and uses (SA-01).
+- `urdr-xml-validate`: open content (`xs:openContent`, `xs:defaultOpenContent`) in reading and validation; W3C XSD suite at 97.2% of schema tests and 97.5% of instance tests (SA-01, SA-03).
+- `urdr-xml-validate`: read `xs:redefine` and `xs:override`, with the constraints on redefinitions; W3C XSD suite at 96.7% of schema tests and 97.1% of instance tests (SA-01).
+- `urdr-xq-analyze`: in-scope schema definitions from the host and from `import schema` (through `ModuleResolver::schema`), whose types, element and attribute declarations queries can now name (SA-05, first part).
+- `urdr-xq-plan`, `urdr-xq-exec`: queries can cast to the simple types of imported schemas, call their constructor functions, test values and nodes against schema types with `instance of`, `element(N, T)`, `schema-element()` and `schema-attribute()`, and validate documents and elements with the `validate` expression (SA-06).
+- `urdr-qt3-runner`: offers the `schemaImport`, `schemaValidation` and `typedData` features; XQuery modules import an environment's schema by its namespace (SA-07).
+- `urdr-xml-validate`: read and check substitution groups, abstract elements, `block` and `final` on elements and complex types, and validate with `xsi:type`; W3C XSD suite at 95.8% of schema tests and 96.7% of instance tests (SA-01, SA-03).
+- `urdr-xml-validate`: read XSD 1.1 type alternatives (`xs:alternative`), inheritable attributes and `xs:error`, and select an element's type by its type table when validating (SA-09).
+- `urdr-xml-validate`: add the `xpath::XPathCompiler` trait that validators use to run XPath in schemas, for XSD assertions and Schematron (SA-09).
+- `urdr-engine`: compacting a database writes the copy with a page cache
+  of at most 128 MiB, as a backup does, instead of one as large as the
+  database's own. With the default 1 GiB cache, compacting the 1 GB
+  dictionary held 2.2 GB of pages; it now holds 1.15 GB (performance
+  lane after P1-33).
+- `urdr-txn`: a compaction or backup writes its copy's pages back in
+  runs whenever half of the copy's cache holds unwritten pages, instead
+  of one page at a time as the cache evicts them. With the smaller cache
+  above, compacting the 1 GB dictionary takes 47 s instead of 53 s.
+- `urdr-bufmgr`: dropping a page from the cache no longer searches every
+  cached page for it: the clock looks just behind its hand first. That
+  search took a third of the database thread's time while compacting
+  the 1 GB dictionary; compaction now takes 52 s instead of 64 s, and
+  the whole load 164 s instead of 179 s (performance lane after P1-33).
+- `urdr-txn`: a transaction that writes a lot no longer keeps its whole
+  write-ahead log in memory until it commits: a write, and each step of
+  an abort, makes the log durable once more than two segments of it
+  wait (32 MiB by default). Building the full-text index of the 1 GB
+  dictionary held about 0.8 GB of log on top of the page cache
+  (performance lane after P1-33).
+- `urdr-fulltext`: a phrase decodes its smallest word's postings in
+  full and each other word's only for the units the word before it has,
+  skipping records without them and stepping over unwanted positions;
+  `search_best_by` takes the caller's document order and reads the
+  labels of only the `n` hits it returns, however many tie; and a unit's label
+  is found without reading its whole document's units. In the 1 GB
+  dictionary, phrase lookups take 45 ms at p99 instead of 59 ms, and
+  `a i` 66 ms instead of 89 ms (performance lane after P1-33).
+- `urdr-engine`: full-text hits for a query that needs only the best
+  few are picked in document path order inside the index.
+- `urdr-engine`: a top-N prefix lookup in ascending root, Czech, Slovak
+  or English order, such as the first 50 lemmas starting with `str`,
+  stops reading the value index once nothing later can be among the
+  first 50. In the 1 GB dictionary, prefix lookups take 9 ms at p99
+  instead of 68 ms (decision `prefix-early-stop`, performance lane
+  after P1-33).
+- `urdr-index`: the value index files the few values that sort before
+  what their folded keys say (a combining letter such as `uͦ`, an
+  isolated Arabic vowel mark, a `čh`) apart, under their own key byte,
+  and adds `ValueIndex::starts_with_until`. The entry layout is version
+  4; an index of an earlier layout is rebuilt when its database opens
+  (60 s for the 1 GB dictionary).
+- `urdr-collation`: `Collation::folded_bound` and `FoldedBound`, which
+  bound where strings sort from their folded keys.
+- `urdr-xq-exec`: `fn:collection` resolves a relative URI against the static base URI, raises `FODC0004` for one that cannot be resolved, and returns collections of any items through the new `AvailableDocuments::collection_items` (P1-05).
+- `urdr-qt3-runner`: build test collections from queries (P1-05).
+- `urdr-xq-functions`: the document `fn:json-to-xml` builds has the static base URI of the call as its base URI (P1-05).
+- `urdr-qt3-runner`: the schema the catalog names only by the functions namespace, for the XML form of JSON, is loaded from the suite's `fn/json-to-xml/schema-for-json.xsd` (P1-05).
+- `urdr-xdm`: maps of more than 32 entries are persistent tries, so `map:put` and `map:remove` on a large map that is still in use no longer copy the whole map (P1-05).
+- `urdr-xml-serialize`: `doctype-system` and `standalone` with a result that is not one element raise `SEPM0004`, and unprefixed element names in a parameter document use its default namespace (P1-05).
+- `urdr-xml-parse`: `xml:id` values are whitespace-collapsed (P1-05).
+- `urdr-qt3-runner`: a result that cannot be serialized fails `serialization-matches` instead of stopping the check, so an `any-of` can still accept the serialization error (P1-05).
+- `urdr-xq-exec`: a path step that mixes nodes and other items on the left of another `/` raises `XPTY0019` rather than `XPTY0018` (P1-05).
+- `urdr-xq-functions`: the `$place` argument of `fn:format-dateTime`, `fn:format-date` and `fn:format-time` names timezones for a country code and moves a value to the local time of an IANA timezone, from a short built-in table of zones (P1-05).
+- `urdr-xq-plan`: a library module given as the query raises `XPST0003` instead of `urdr:NIMP0001` (P1-05).
+- `docs`: refresh the user guide against `main` at `9dc863b`: new pages
+  on changing documents (update queries and transactions), monitoring
+  (`--log-format`, `--log-level`, `--metrics-listen`) and upgrading
+  (`urdr upgrade`, `serve --upgrade`), the transaction limits, what
+  works today, and the 23 Nov 2026 QT3 and dictionary benchmark numbers.
+- `urdr-xml-validate`: identity constraints (`xs:unique`, `xs:key`,
+  `xs:keyref`), with selectors and fields in XSD 1.1's subset of XPath,
+  read and checked when documents are validated, keyrefs against keys of
+  the same element or of elements below it (SA-01, SA-03).
+
+
 ## 0.1.2
 
 - `urdr-xslt`: run stylesheets on the shared query engine: `transform`

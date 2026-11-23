@@ -1,3 +1,0 @@
-- `urdr-engine`: XQuery Update queries change stored documents: each changed document is saved as a new version in one transaction, with its indexes, after a check that nobody changed it since the query read it (`urdr:TXN0001`); `Session::execute_update` reports how many documents changed (U-04).
-- `urdr-catalog`: `Catalog::update_xml` stores a new version of a document and replaces its index entries (U-04).
-- `urdr-xq-update`: `document_version` gives the next version of a document as events, with the node each node comes from (U-04).

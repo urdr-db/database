@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: run the XQuery Update Test Suite (`urdr-xquts`, `scripts/fetch-xquts.sh`), with states that share documents and reports per test group (U-00).

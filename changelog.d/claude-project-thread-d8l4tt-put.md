@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: `fn:put` (XQuery Update), copies that follow `copy-namespaces`, and `XUDY0021` for elements the updates detach; `urdr-xq-update` follows stored nodes into the new tree (U-02). 692 of 712 applicable XQUTS tests pass.
