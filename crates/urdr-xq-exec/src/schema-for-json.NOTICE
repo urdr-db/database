@@ -1,0 +1,15 @@
+schema-for-json.xsd
+
+The schema for the XML representation of JSON, from W3C's XPath and
+XQuery Functions and Operators 3.1, appendix C.2
+(https://www.w3.org/TR/xpath-functions-31/#schema-for-json), as
+published with the QT3 test suite.
+
+Copyright (c) World Wide Web Consortium (MIT, ERCIM, Keio, Beihang).
+It is made available under the W3C Software Notice and License:
+https://www.w3.org/Consortium/Legal/2015/copyright-software-and-document
+(the schema's own comment cites the earlier version,
+http://www.w3.org/Consortium/Legal/copyright-software-19980720).
+
+Urdr builds it into the evaluator unchanged, so that fn:json-to-xml
+can validate its result when no copy of the schema is in scope.

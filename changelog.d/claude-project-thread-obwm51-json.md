@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: `fn:json-to-xml` with `validate: true()` validates the result against the schema for the XML representation of JSON, the in-scope one when the query imports it and otherwise W3C's schema built in, rejecting duplicate keys by default. It no longer raises `FOJS0004` (SA-06).

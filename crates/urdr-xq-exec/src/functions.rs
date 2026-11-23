@@ -1071,8 +1071,10 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
 }
 
 /// `fn:parse-json` or `fn:json-to-xml` with a `fallback` function in its
-/// options, which is called for each escape that XML cannot hold. `None`
-/// when there is no fallback, so the library handles the call.
+/// options, which is called for each escape that XML cannot hold, or
+/// `fn:json-to-xml` with `validate: true()`, which validates the result
+/// against the in-scope schema for the `fn` namespace. `None` when there
+/// is neither, so the library handles the call.
 fn json_with_fallback(
     local: &str,
     args: &[Vec<Item>],
@@ -1082,11 +1084,23 @@ fn json_with_fallback(
     let [Item::Map(options)] = args.get(1)?.as_slice() else {
         return None;
     };
-    let fallback = options.get(&AtomicValue::string("fallback"))?;
-    let f = match (fallback.get(0), fallback.len()) {
-        (Some(f @ Item::Function(_)), 1) => f.clone(),
-        _ => return None,
-    };
+    let f = options
+        .get(&AtomicValue::string("fallback"))
+        .and_then(|fallback| match (fallback.get(0), fallback.len()) {
+            (Some(f @ Item::Function(_)), 1) => Some(f.clone()),
+            _ => None,
+        });
+    let validating = local == "json-to-xml"
+        && options
+            .get(&AtomicValue::string("validate"))
+            .is_some_and(|v| match (v.get(0), v.len()) {
+                (Some(Item::Atomic(a)), 1) => *a == AtomicValue::boolean(true),
+                _ => false,
+            });
+    let schema = if validating { json_schema(cx) } else { None };
+    if f.is_none() && schema.is_none() {
+        return None;
+    }
     let text = match atomize_all(Box::new(args[0].iter().cloned().map(Ok)), span) {
         Ok(t) => t,
         Err(e) => return Some(Err(e)),
@@ -1098,8 +1112,11 @@ fn json_with_fallback(
     };
     let mut failure: Option<DynamicError> = None;
     let mut call = |escape: &str| -> urdr_xdm::XdmResult<String> {
+        let Some(f) = &f else {
+            return Ok(escape.to_owned());
+        };
         let arg = vec![Item::Atomic(AtomicValue::string(escape))];
-        let out = apply(&f, vec![arg], cx, span)
+        let out = apply(f, vec![arg], cx, span)
             .and_then(|v| atomize_all(Box::new(v.into_iter().map(Ok)), span));
         let out = out.and_then(|v| match v.as_slice() {
             [a] if a.as_str().is_some() => Ok(a.as_str().unwrap_or_default().to_owned()),
@@ -1119,21 +1136,81 @@ fn json_with_fallback(
             }
         }
     };
+    let fallback: Option<&mut urdr_xq_functions::builtins::Fallback<'_>> =
+        if f.is_some() { Some(&mut call) } else { None };
     let r = if local == "parse-json" {
-        urdr_xq_functions::builtins::parse_json(&text, Some(options), Some(&mut call))
+        urdr_xq_functions::builtins::parse_json(&text, Some(options), fallback)
     } else {
         urdr_xq_functions::builtins::json_to_xml(
             &text,
             Some(options),
-            Some(&mut call),
+            fallback,
             cx.base_uri().map(|b| &**b),
+            schema.is_some(),
         )
     };
     Some(match (r, failure) {
         (_, Some(e)) => Err(e),
-        (Ok(v), None) => Ok(v.iter().cloned().collect()),
+        (Ok(v), None) => match &schema {
+            Some(schema) => v
+                .iter()
+                .map(|item| match item {
+                    Item::Node(doc) => urdr_xml_validate::xsd::validate(schema, doc)
+                        .map(Item::Node)
+                        .map_err(|errors| {
+                            let first = errors.first().map(ToString::to_string);
+                            DynamicError::w3c(
+                                "XQDY0027",
+                                format!(
+                                    "the result of json-to-xml is not valid: {}",
+                                    first.unwrap_or_default()
+                                ),
+                                span,
+                            )
+                        }),
+                    other => Ok(other.clone()),
+                })
+                .collect(),
+            None => Ok(v.iter().cloned().collect()),
+        },
         (Err(e), None) => Err(xdm_error(&e, span)),
     })
+}
+
+/// The schema for the XML representation of JSON (Functions and
+/// Operators 3.1, section C.2) that `fn:json-to-xml` validates against:
+/// the in-scope schema that declares `fn:map`, so that its types are the
+/// ones the query names, or else the copy built into Urdr.
+fn json_schema(cx: &Cx<'_>) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+    let fn_ns = urdr_xq_functions::builtins::FN_NAMESPACE;
+    cx.scope()
+        .schemas
+        .0
+        .iter()
+        .find(|s| s.element(fn_ns, "map").is_some())
+        .cloned()
+        .or_else(builtin_json_schema)
+}
+
+/// W3C's schema for JSON, built in (see `schema-for-json.NOTICE`). `None`
+/// only if it failed to load, which would make `validate: true()` raise
+/// `FOJS0004` again.
+fn builtin_json_schema() -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+    static SCHEMA: std::sync::OnceLock<Option<Arc<urdr_xml_validate::xsd::Schema>>> =
+        std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            let text = include_str!("schema-for-json.xsd");
+            let doc = urdr_xml_parse::parse_tree(
+                text.as_bytes(),
+                urdr_xml_parse::ParseOptions::default(),
+            )
+            .ok()?;
+            urdr_xml_validate::xsd::load(&[doc.root_handle()])
+                .ok()
+                .map(Arc::new)
+        })
+        .clone()
 }
 
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by

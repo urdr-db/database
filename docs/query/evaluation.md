@@ -634,8 +634,19 @@ item. Option values are atomized, so `<d>use-last</d>` is accepted.
 (`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
 parser. `json-to-xml` builds a document in the
 `http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
-written, whose base URI is the static base URI of the call; `validate: true()` raises `FOJS0004`, since Urdr is not
-schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
+written, whose base URI is the static base URI of the call. With
+`validate: true()` the evaluator validates the document against the
+schema for the XML representation of JSON (Functions and Operators 3.1,
+section C.2), so its nodes get the schema's types: the in-scope schema
+that declares `fn:map` when the query imports one (`import schema
+"http://www.w3.org/2005/xpath-functions"`), so that `schema-element(fn:map)`
+names the same declaration, and otherwise W3C's schema built into
+`urdr-xq-exec` (`src/schema-for-json.xsd`, under the W3C Software
+Notice and License, see `schema-for-json.NOTICE`). Duplicate keys are
+then rejected (`FOJS0003`) unless `duplicates` says otherwise, and
+`duplicates: 'retain'` with it is `FOJS0005`. The library function
+alone (`builtins::json_to_xml` with `can_validate` false) still raises
+`FOJS0004`. `xml-to-json` checks the representation (`FOJS0006`) and
 the escapes of `escaped` strings and keys (`FOJS0007`); with
 `indent: true()` it starts each member on a new line, indented by two
 spaces.
