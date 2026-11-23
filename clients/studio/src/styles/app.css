@@ -224,9 +224,12 @@ button:disabled {
   flex-direction: column;
   justify-content: space-between;
   padding: 40px 44px;
+  /* Dragging across the half stirs the ink rather than selecting words. */
+  user-select: none;
 }
 
-.hero > svg {
+.hero > .marble,
+.hero > .marble > * {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -234,7 +237,11 @@ button:disabled {
   display: block;
 }
 
-.hero > :not(svg) {
+.hero > .marble > canvas {
+  transition: opacity 0.4s ease;
+}
+
+.hero > :not(.marble) {
   position: relative;
   z-index: 1;
 }
