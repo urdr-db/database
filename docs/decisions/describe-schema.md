@@ -22,6 +22,9 @@ values its text and attributes may take.
   says no more than reading the schema itself would.
 - **XML Schema and RELAX NG in XML syntax.** RELAX NG compact syntax and
   DTDs are answered with `found` false and a note, for now.
+- **Every tool** (decision `tool-parity`): the Rust client's
+  `describe_schema`, `urdr shell`'s `\describe-schema` and
+  `\describe-schema-file`, and the TypeScript client's `describeSchema`.
 - **Nothing is kept** between requests, so an answer is always that of the
   schema as stored at the time.
 - **Bounded answers.** The outline is split over frames within the
