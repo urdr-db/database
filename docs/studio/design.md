@@ -98,6 +98,7 @@ Stroke icons on a 20 px grid, 1.5 px lines (`clients/studio/src/components/Icon.
 | Thing | Icon |
 | --- | --- |
 | Database; Browse in the rail | `db` (a cylinder) |
+| Admin in the rail: the whole server's settings | `db` + `tune` (a cylinder with sliders) |
 | Collection, project folder | `folder` |
 | Stored document, XML file | `xml` (a page with angle brackets) |
 | Project; Projects in the rail | `project` (a case) |
@@ -107,7 +108,9 @@ Stroke icons on a 20 px grid, 1.5 px lines (`clients/studio/src/components/Icon.
 | Schema site | `globe` |
 | Index | `index` |
 
-**Combined icons.** An action shows the thing it acts on with a badge in its bottom-right corner for what happens to it: `plus` makes one (New database is `db` + `plus`, New folder `folder` + `plus`, Add grant `key` + `plus`), `down` saves into it (Save to database), `link` ties to it (a project file linked to a stored document), `out` opens it elsewhere (Open in a new query), `check` says it passed (a document valid against its schema). The badge sits in a cut-out of the icon, so it reads at 14 px and needs no outline. A bare `plus` is never used.
+**Combined icons.** An action shows the thing it acts on with a badge in its bottom-right corner for what happens to it: `plus` makes one (New database is `db` + `plus`, New folder `folder` + `plus`, Add grant `key` + `plus`), `down` saves into it (Save to database), `link` ties to it (a project file linked to a stored document), `out` opens it elsewhere (Open in a new query), `check` says it passed (a document valid against its schema), `tune` sets it up (Admin, the settings of the whole database server, is `db` + `tune`). There is no gear: at 18 px a gear's teeth blur into a sun, which is the theme icon. The badge sits in a cut-out of the icon, so it reads at 14 px and needs no outline. A bare `plus` is never used.
+
+**Lint dots.** A line with a problem gets a plain 7 px dot in the gutter, centred and never cut: `--danger` for an error, `--accent-2` for a warning, `--muted` for a note. It is a filled dot, with no coloured ring.
 
 **Removing.** `trash` means data is destroyed (drop a database, delete a document, a backup, a downloaded schema); `x` removes something from a list or closes it (close a tab, forget a server, remove a role or a schema site, revoke a grant).
 

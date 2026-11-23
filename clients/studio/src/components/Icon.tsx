@@ -20,8 +20,6 @@ const PATHS = {
   copy: "M8.5 7h6A1.5 1.5 0 0 1 16 8.5v6a1.5 1.5 0 0 1-1.5 1.5h-6A1.5 1.5 0 0 1 7 14.5v-6A1.5 1.5 0 0 1 8.5 7zM4 13V5a1 1 0 0 1 1-1h8",
   download: "M10 3v10M6 9l4 4 4-4M4 17h12",
   x: "M5 5l10 10M15 5L5 15",
-  settings:
-    "M12.5 10a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M4.7 15.3l1.4-1.4M13.9 6.1l1.4-1.4",
   server: "M4.2 4h11.6A1.2 1.2 0 0 1 17 5.2v2.6A1.2 1.2 0 0 1 15.8 9H4.2A1.2 1.2 0 0 1 3 7.8V5.2A1.2 1.2 0 0 1 4.2 4zM4.2 11h11.6a1.2 1.2 0 0 1 1.2 1.2v2.6a1.2 1.2 0 0 1-1.2 1.2H4.2A1.2 1.2 0 0 1 3 14.8v-2.6A1.2 1.2 0 0 1 4.2 11zM6 6.5h.01M6 13.5h.01",
   history: "M3.5 10a6.5 6.5 0 1 0 2-4.7M3 3.5v3h3M10 7v3.5l2.5 1.5",
   stop: "M6 6h8v8H6z",
@@ -70,13 +68,15 @@ const UNDER_BADGE: Partial<Record<keyof typeof PATHS, string>> = {
 };
 
 /** What happens to the thing: made (`plus`), saved into it (`down`), linked
- * to it (`link`), opened elsewhere (`out`), checked (`check`). */
+ * to it (`link`), opened elsewhere (`out`), checked (`check`), set up
+ * (`tune`, a pair of sliders). */
 const BADGES = {
   plus: "M15.5 12.6v5.8M12.6 15.5h5.8",
   down: "M15.5 12.5v5.5M13.2 15.8l2.3 2.3 2.3-2.3",
   link: "M14.3 16.7l2.4-2.4M13.6 15.2l-.9.9a1.5 1.5 0 0 0 2.2 2.2l.9-.9M17.4 15.8l.9-.9a1.5 1.5 0 0 0-2.2-2.2l-.9.9",
   out: "M13.5 17.5l4-4M14.8 13.5h2.7v2.7",
   check: "M13 15.6l1.8 1.8 3.4-3.6",
+  tune: "M12.5 14h6M12.5 17.5h6M14.5 12.8v2.4M16.8 16.3v2.4",
 } as const;
 
 export type IconName = keyof typeof PATHS | "play";
