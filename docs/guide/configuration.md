@@ -34,6 +34,10 @@ the file's folder.
 | `--studio DIR` | `[studio] dir` | none (no Studio) | Serve Urðr Studio, the web app, under `/studio/` from this folder of a built Studio (`clients/studio/dist`, or the `urdr-studio-VERSION.zip` of a release). The files are read once, at start. The Docker image sets it. See [Using Studio](studio.md). |
 | `--allow-origin ORIGIN` | `[websocket] origins` | none | A web site, such as `https://studio.example.org`, whose pages may connect over WebSocket besides the server's own. Written `scheme://host[:port]` with nothing after it. Repeatable. See [Users, security and limits](security.md#which-web-pages-may-connect). |
 | `--log-file FILE` | `[log] file` | none (memory only) | Also append every login and request the server logs to this file, one JSON object per line. See [the request log](security.md#the-request-log). |
+| `--log-format FORMAT` | `[log] format` | `text` | How the server writes its own events (start, databases opened, listen address, failures) to standard error: `text`, one line per event for people, or `json`, one JSON object per line for log collectors. See [Monitoring](monitoring.md). |
+| `--log-level LEVEL` | `[log] level` | `info` | The least severe of those events written: `error`, `warn`, `info`, `debug` or `trace`. |
+| `--metrics-listen ADDR` | `[metrics] listen` | none (off) | Also answer `GET /metrics` for Prometheus on this address, such as `127.0.0.1:9187`, in plain HTTP and without a login. The server warns at start if the address is not a loopback one. See [Monitoring](monitoring.md). |
+| `--upgrade` | (flag only) | off | Before serving, upgrade databases written in an older data format, as `urdr upgrade` does, instead of refusing to open them. See [Upgrading Urdr](upgrading.md). |
 
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
 1024). The sandbox settings and the query limits are explained in
@@ -67,6 +71,11 @@ origins = ["https://studio.example.org"]
 
 [log]
 file = "/var/log/urdr/requests.jsonl"
+format = "json"
+level = "info"
+
+[metrics]
+listen = "127.0.0.1:9187"
 ```
 
 ## `urdr init`
@@ -77,6 +86,16 @@ file = "/var/log/urdr/requests.jsonl"
 | `--self-signed` | off | Also make a self-signed TLS certificate in `<data-dir>/tls/`. |
 | `--hostname NAME` | `localhost` | Name the self-signed certificate is valid for. Repeatable. |
 | `--exists-ok` | off | Do nothing, and succeed, if the data directory is already initialized. For scripts and containers that run `init` on every start. |
+
+## `urdr upgrade`
+
+Brings every database in the data directory to this build's data format;
+see [Upgrading Urdr](upgrading.md). Stop the server first.
+
+| Flag | Default | What it does |
+| --- | --- | --- |
+| `--data-dir DIR` | `urdr-data` | The data directory. |
+| `--check` | off | Only report which databases need an upgrade; change nothing. |
 
 ## Client commands (`urdr shell`, `urdr import`, `urdr compact`)
 
@@ -131,6 +150,12 @@ The last two come from how storage cuts data into entries of about 1 KB
 to fit into one entry whole. Real documents stay far below them (TEI
 editions nest about 10 to 40 levels). A document over them is refused
 with `urdr:STOR0001` rather than stored damaged.
+
+An open transaction (see [Changing documents](updates.md)) that no step
+has used for **five minutes** is rolled back. The server always uses five
+minutes; only programs that embed Urdr can change it, with
+`Engine::with_transaction_timeout` (Rust API only). Over HTTP, one user
+may hold at most **16** open transactions at once.
 
 A query has no time limit unless the client sets one (`Execute.timeout_ms`
 in the protocol, `\timeout MS` in the shell). Over it: `urdr:TIME0001`.

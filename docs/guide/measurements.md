@@ -17,30 +17,31 @@ bigger than its files: they are extra copies of your data, sorted for fast
 lookup. 3× buys automatic indexing of every path and value plus a
 full-text index.
 
-The last nightly run, 100 MB of dictionary XML (night of 22 Nov 2026,
-commit `1fb86af`), measured **3.13×** after compaction (313.0 MB for
-100.0 MB of XML), against 3.08× the night before (commit `4a4cd5f`).
-The small rise is the full-text index, which now stores each unit's
-word count with its postings so it can rank and match phrases faster
-(decision `fulltext-unit-lengths`). Before compaction the same database
+The last nightly run, 100 MB of dictionary XML (night of 23 Nov 2026,
+commit `9dc863b`), measured **3.13×** after compaction (313.0 MB for
+100.0 MB of XML), the same to the byte as the night before (commit
+`1fb86af`): nothing merged in between changed how data is stored. The
+first weekly 1 GB run (22 Nov 2026, commit `1fb86af`) measured **2.90×**
+(2,903 MB for 1,000 MB of XML). Before compaction the 100 MB database
 was 6.0×.
 
 Where the space goes, per part, as a multiple of the XML size:
 
-| Part | 100 MB, 22 Nov 2026 (`1fb86af`) | 21 Nov 2026 (`4a4cd5f`) | Decision |
-| --- | --- | --- | --- |
-| Documents | 0.57× | 0.57× | |
-| Path index | 0.13× | 0.13× | `path-index-lists` |
-| Value index | 1.19× | 1.19× | |
-| Range index | 0.61× | 0.61× | |
-| Full-text index | 0.31× | 0.27× | `fulltext-shared-records`, `fulltext-unit-lengths` |
-| Page slack and old versions | 0.14× | 0.14× | |
-| Log file | 0.17× | 0.17× | |
-| Catalog | under 0.01× | under 0.01× | |
-| **Whole database** | **3.13×** | **3.08×** | |
+| Part | 100 MB, 23 Nov 2026 (`9dc863b`) | 100 MB, 22 Nov 2026 (`1fb86af`) | 1 GB, 22 Nov 2026 (`1fb86af`) | Decision |
+| --- | --- | --- | --- | --- |
+| Documents | 0.57× | 0.57× | 0.57× | |
+| Path index | 0.13× | 0.13× | 0.13× | `path-index-lists` |
+| Value index | 1.19× | 1.19× | 1.20× | |
+| Range index | 0.61× | 0.61× | 0.61× | |
+| Full-text index | 0.31× | 0.31× | 0.31× | `fulltext-shared-records`, `fulltext-unit-lengths` |
+| Page slack and old versions | 0.14× | 0.14× | 0.07× | |
+| Log file | 0.17× | 0.17× | 0.02× | |
+| Catalog | under 0.01× | under 0.01× | under 0.01× | |
+| **Whole database** | **3.13×** | **3.13×** | **2.90×** | |
 
-The value index is the largest part. The whole database is just above
-the 3× target.
+The log file has a fixed size (about 17 MB), so it weighs less in a
+bigger database, and the 1 GB run lands under the 3× target. The value index is the largest part. At 100 MB the whole database is
+just above the 3× target.
 
 **Where to see it:** chart `dict-size-ratio` and `dict-size-parts` in the
 maintainer's chart notebook, and the JSON on the `bench-results` branch.
@@ -66,27 +67,32 @@ hides.
 Also: on the real najdislovo.cz queries, Urdr's median and p95 must be no
 worse than the current MySQL site's.
 
-Last nightly (100 MB, night of 22 Nov 2026, commit `1fb86af`, shared CI
-runner, 1,000 samples each):
+Last nightly (100 MB, night of 23 Nov 2026, commit `9dc863b`, shared CI
+runner, 1,000 samples each), with the night before and the first 1 GB
+run:
 
-| Lookup | p99, 22 Nov (`1fb86af`) | p99, 21 Nov (`4a4cd5f`) | Target |
-| --- | --- | --- | --- |
-| Exact lemma | 0.19 ms | 0.28 ms | 5 ms |
-| Lemma prefix, first 50 | 7.3 ms | 9.4 ms | 20 ms |
-| Undeclared path | 0.19 ms | 0.28 ms | 50 ms |
-| Full-text phrase, top 20 with snippets | 4.5 ms | 20.9 ms | 50 ms |
+| Lookup | p99, 100 MB, 23 Nov (`9dc863b`) | p99, 100 MB, 22 Nov (`1fb86af`) | p99, 1 GB, 22 Nov (`1fb86af`) | Target |
+| --- | --- | --- | --- | --- |
+| Exact lemma | 0.16 ms | 0.19 ms | 0.14 ms | 5 ms |
+| Lemma prefix, first 50 | 4.2 ms | 7.3 ms | 3.8 ms | 20 ms |
+| Undeclared path | 0.17 ms | 0.19 ms | 0.15 ms | 50 ms |
+| Full-text phrase, top 20 with snippets | 3.6 ms | 4.5 ms | 17.6 ms | 50 ms |
 
-All four meet their targets at 100 MB. The phrase search got much faster
-because it now starts from the phrase's rarest word and reads the common
-words only where the rare one occurs, and picks the best hits inside the
-index (decisions `best-hits-first`, `fulltext-unit-lengths`). The same
-run loaded the 100 MB in 86 s (160 s the night before), plus 26 s of
-compaction (35 s). The server used 337 MB of memory at the end of the
-run and 1,032 MB at its peak; the peak was not measured before. The load
-target is for 1 GB in under 3 minutes, so a 100 MB load that takes 86 s
-is still about 3× too slow; the bulk import mode on the
-[Indexes](indexes.md#bulk-imports-building-the-value-index-at-the-end)
-page and the multi-threaded index builds are the work aimed at it.
+All four meet their targets at both sizes. The 23 Nov run loaded the
+100 MB in 136 s (86 s the night before) plus 34 s of compaction (26 s).
+No change merged that night touched loading, and shared CI runners are
+noisy, so the slower load is likely the runner; the next nights will
+show whether it holds. The server used 338 MB of memory at the end of
+the run and 1,030 MB at its peak.
+
+The 1 GB run took 68 minutes to load (4,088 s) plus 7.4 minutes to
+compact, against a target of 3 minutes, and peaked at 2.5 GB of memory
+against a target of 2 GB. Both are still far off. Faster bulk imports
+(the [bulk import mode](indexes.md#bulk-imports-building-the-value-index-at-the-end)
+and multi-threaded index builds) and a smaller memory footprint during
+compaction (at most 128 MiB for the copy's page cache; see
+[Compaction](compaction.md)) are the work aimed at them; the 1 GB run
+predates the compaction changes.
 
 **How it runs:** `urdr-dictbench` every night at 100 MB and every Sunday
 at 1 GB, plus parse benchmarks on XMark data. Shared CI runners are
@@ -101,8 +107,8 @@ Full list: [`docs/benchmarks.md`](../benchmarks.md); how to run them:
 **QT3** is the W3C's official test suite for XPath and XQuery, about
 30,000 small queries, each with its expected answer. The pass rate is the
 share of the tests that apply to Urdr that it answers correctly. Tests
-for optional features Urdr does not offer yet (importing schemas into a
-query, XSLT) count as "n/a" and are left out. Since 21 Nov 2026, tests
+for optional features Urdr does not offer yet count as "n/a" and are
+left out. Since 21 Nov 2026, tests
 written for older language versions (XQuery 1.0 and 3.0, XPath 2.0 and
 3.0) run in that version and count as applicable, and static-typing
 tests run with static typing on, so more tests apply than before.
@@ -113,14 +119,17 @@ improvements and not tuned to particular tests.
 
 **Phase 1 target: 80%** for both XQuery 3.1 and XPath 3.1.
 
-| Suite | 19 Nov 2026 baseline | 20 Nov 2026 (`0519b9a`) | 21 Nov 2026 (`4a4cd5f`) | 22 Nov 2026 (`1fb86af`) | Holdout, 22 Nov 2026 |
+| Suite | 20 Nov 2026 (`0519b9a`) | 21 Nov 2026 (`4a4cd5f`) | 22 Nov 2026 (`1fb86af`) | 23 Nov 2026 (`9dc863b`) | Holdout, 23 Nov 2026 |
 | --- | --- | --- | --- | --- | --- |
-| XQuery 3.1 | 7.4% | 62.4% (16,996 of 27,226) | 94.7% (25,770 of 27,226) | 99.9% (27,559 of 27,596) | 99.6% (3,072 of 3,084) |
-| XPath 3.1 | 6.0% | 72.9% (14,392 of 19,738) | 95.7% (18,890 of 19,738) | 99.96% (19,976 of 19,984) | 99.96% (2,247 of 2,248) |
+| XQuery 3.1 | 62.4% (16,996 of 27,226) | 94.7% (25,770 of 27,226) | 99.9% (27,559 of 27,596) | 99.7% (28,251 of 28,338) | 99.5% (3,145 of 3,162) |
+| XPath 3.1 | 72.9% (14,392 of 19,738) | 95.7% (18,890 of 19,738) | 99.96% (19,976 of 19,984) | 99.9% (20,057 of 20,076) | 99.8% (2,255 of 2,259) |
 
-Both suites are far past the 80% target, and the holdout keeps pace.
-The 22 Nov numbers are from the `QT3 report` job of CI run 719 on
-`main`.
+The 19 Nov baseline was 7.4% for XQuery and 6.0% for XPath. Both suites
+are far past the 80% target, and the holdout keeps pace. The small dip
+on 23 Nov is not a step back: the query engine now offers schema import,
+schema validation and typed data to the test suite, so about 740 XQuery
+and 90 XPath tests that were "n/a" now count, and most of them pass. The
+23 Nov numbers are from the `QT3 report` job of CI run 824 on `main`.
 
 **Where to see it:** the `QT3 report` job on every pull request and push
 to `main` uploads an HTML report; the chart `qt3-pass-rate` tracks it.
