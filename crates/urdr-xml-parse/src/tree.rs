@@ -754,6 +754,25 @@ pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, 
     builder.finish()
 }
 
+/// Parses a document into a [`Tree`], and gives the declarations of its
+/// DTD as well (`None` without a document type declaration), for DTD
+/// validation.
+///
+/// # Errors
+/// As [`parse_tree`].
+pub fn parse_document(
+    input: &[u8],
+    options: ParseOptions<'_>,
+) -> Result<(Arc<Tree>, Option<crate::doctype::DocumentType>), XmlError> {
+    let mut parser = Parser::new(input, options)?;
+    let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
+    while let Some(e) = parser.next_event()? {
+        builder.event(e)?;
+    }
+    let dtd = parser.document_type().cloned();
+    Ok((builder.finish()?, dtd))
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]

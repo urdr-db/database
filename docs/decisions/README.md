@@ -23,6 +23,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
+| [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
