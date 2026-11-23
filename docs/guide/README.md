@@ -21,6 +21,20 @@ you want the full detail, but you should not need to.
   documents, query them, search the text, add a user, use HTTP.
 - [Using Studio](studio.md): the web app: the query workbench, browsing
   data, right-click menus, and opening the guide's examples as queries.
+- Tutorials
+  - [Load a TEI corpus](tutorials/tei-corpus.md): import a small corpus
+    of letters, get past the namespace trap, and ask first questions:
+    who wrote to whom, when, and how many letters per year.
+  - [Search the text](tutorials/full-text-search.md): `ft:search`,
+    `ft:score` and `ft:snippet` on the letters, a full-text index, and
+    notes for people coming from eXist-db.
+  - [Check a corpus with RELAX NG and Schematron](tutorials/validation.md):
+    two small schemas and one query that lists every problem.
+  - [Turn the letters into web pages](tutorials/xslt.md): an XSLT
+    stylesheet for one letter, a static site, and `fn:transform`.
+  - [Keep an edition's files in a Studio project](tutorials/studio-projects.md):
+    queries and stylesheets kept together, linked to the database, and
+    shared as a zip or a folder.
 - [What works today](what-works.md): which features you can use, and from
   which tool (shell, HTTP, TypeScript or Rust client).
 - Querying

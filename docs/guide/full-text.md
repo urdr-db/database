@@ -187,6 +187,17 @@ searches the nodes one by one: same results, but slow, and a big
 collection may not fit in the query's memory limit. `EXPLAIN` shows
 `FullTextScan ... fulltext-index <name>` when the index is used.
 
+Two more things keep the index out of a search. A collection that has
+sub-collections is searched without its index, so keep a corpus you
+search as a whole in one collection, or search each sub-collection on
+its own. And the filter form, `//example[ft:search(., 'sea')]`, gives
+the same answer as `ft:search(collection(...)//example, 'sea')` but
+checks each node one by one. In a TEI corpus, write the units with
+their namespace, as `//Q{http://www.tei-c.org/ns/1.0}p`: a plain `//p`
+covers only `p` in no namespace. The
+[full-text tutorial](tutorials/full-text-search.md#5-make-it-fast-with-an-index)
+shows all of this on a small corpus.
+
 ## Disk space
 
 Each new document's words are first stored in records of its own, so
