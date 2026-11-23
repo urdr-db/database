@@ -180,7 +180,7 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
   the same element or of elements below it (SA-01, SA-03).
 - `urdr-xml-validate`: Schematron messages with `role="nonfatal"`, as TEI marks its advice, no longer make a document invalid (SA-12, decision `schematron-validity`).
 - `urdr-xml-validate`: check TEI's Schematron rules against golden SVRL reports from SchXslt on Saxon, with `scripts/tei-schematron-golden.sh` to regenerate them (SA-12).
-- `urdr-studio`: the login screen's marbled ink now mixes continuously instead of breathing on a loop, a little faster than before, and a press or a drag stirs it through a small fluid simulation that spreads and settles naturally. It stays still with reduced motion and costs little: WebGL at reduced resolution, about 30 frames a second while only drifting.
+- `urdr-studio`: the login screen's marbled ink now mixes continuously instead of breathing on a loop, a little faster than before, and a press or a drag stirs it through a small fluid simulation that spreads and settles naturally. It stays still with reduced motion and costs little: WebGL at reduced resolution, about 30 frames a second while only drifting. The water follows the clock rather than the frame rate, so a stir settles in the same time on a slow machine.
 
 ## 0.1.2
 
