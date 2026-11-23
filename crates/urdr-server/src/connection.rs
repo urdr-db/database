@@ -306,6 +306,8 @@ enum Then {
     Store(StoreMode),
     /// `Validate`, against this schema (empty: the one the document names).
     Validate(String),
+    /// `DescribeSchema`, of this schema (empty: the one the document names).
+    Describe(String),
 }
 
 type Requests = Arc<Mutex<HashMap<u32, InFlight>>>;
@@ -800,6 +802,18 @@ async fn dispatch<B: Backend>(
             };
             start_upload(rid, upload, m.continued, ctx, limits, txns).await;
         }
+        Message::DescribeSchema(m) => {
+            let upload = Upload {
+                database: m.database,
+                path: m.path,
+                then: Then::Describe(m.schema),
+                data: m.data,
+                expected: None,
+                transaction: 0,
+                started,
+            };
+            start_upload(rid, upload, m.continued, ctx, limits, txns).await;
+        }
         Message::ListDatabases(_) => spawn_list(rid, started, ctx, |b, u, budget| {
             b.list_databases(u)
                 .map(|l| admin::database_lists(l, budget))
@@ -896,6 +910,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::DropCollection
             | FrameType::StoreDocument
             | FrameType::Validate
+            | FrameType::DescribeSchema
             | FrameType::RetrieveDocument
             | FrameType::DeleteDocument
             | FrameType::CompactDatabase
@@ -1184,10 +1199,15 @@ fn spawn_store<B: Backend>(rid: u32, upload: Upload, ctx: &RequestContext<B>, tx
             b.validate(u, &upload.database, &upload.path, &upload.data, &schema)
                 .map(|r| admin::validation_reports(&r, budget))
         }),
+        Then::Describe(schema) => spawn_list(rid, started, ctx, move |b, u, budget| {
+            b.describe_schema(u, &upload.database, &upload.path, &upload.data, &schema)
+                .map(|d| admin::schema_outlines(&d, budget))
+        }),
     }
 }
 
-/// The first piece of a `StoreDocument` or `Validate`: the whole document,
+/// The first piece of a `StoreDocument`, `Validate` or `DescribeSchema`:
+/// the whole document,
 /// or the start of one whose other pieces follow as `DocumentData`.
 async fn start_upload<B: Backend>(
     rid: u32,

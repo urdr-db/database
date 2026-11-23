@@ -70,6 +70,16 @@ impl Backend for TestBackend {
     ) -> Result<urdr_engine::ValidationReport, EngineError> {
         self.0.validate(u, d, p, data, schema)
     }
+    fn describe_schema(
+        &self,
+        u: &str,
+        d: &str,
+        p: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<urdr_engine::SchemaDescription, EngineError> {
+        self.0.describe_schema(u, d, p, data, schema)
+    }
     fn retrieve_document(
         &self,
         u: &str,
@@ -1823,6 +1833,133 @@ async fn validate_checks_a_text_against_its_schema() {
     assert_eq!(e.local_name, "DOC0001");
 }
 
+/// `DescribeSchema` answers the schema a text names as an outline, split
+/// over frames under the client's limit (decision `describe-schema`).
+#[tokio::test]
+async fn describe_schema_outlines_the_schema_a_text_names() {
+    let server = start().await;
+    // The smallest frame limit, so a long outline arrives in several frames.
+    let mut c = Client::ready(&server, 64 << 10).await;
+    let mut schema = String::from(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="root"><xs:complexType><xs:choice maxOccurs="unbounded">"#,
+    );
+    for i in 0..3000 {
+        schema.push_str(&format!(
+            r#"<xs:element name="an-item-with-a-long-name-{i:04}" type="xs:string"/>"#
+        ));
+    }
+    schema.push_str("</xs:choice></xs:complexType></xs:element></xs:schema>");
+    for (rid, m) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "archive".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "archive".into(),
+                path: "letters".into(),
+            }),
+        ),
+    ] {
+        let done = c.request(rid, m).await;
+        assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
+    }
+    // The schema is bigger than a frame, so it goes in pieces.
+    let bytes = schema.into_bytes();
+    let (first, rest) = bytes.split_at(30_000);
+    c.send(
+        3,
+        Message::StoreDocument(v1::StoreDocument {
+            database: "archive".into(),
+            path: "letters/items.xsd".into(),
+            data: first.to_vec(),
+            continued: true,
+            ..v1::StoreDocument::default()
+        }),
+    )
+    .await;
+    for (i, piece) in rest.chunks(30_000).enumerate() {
+        c.send(
+            3,
+            Message::DocumentData(v1::DocumentData {
+                data: piece.to_vec(),
+                continued: (i + 1) * 30_000 < rest.len(),
+            }),
+        )
+        .await;
+    }
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+
+    let text = br#"<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+        xsi:noNamespaceSchemaLocation="items.xsd"/>"#;
+    c.send(
+        4,
+        Message::DescribeSchema(v1::DescribeSchema {
+            database: "archive".into(),
+            path: "letters/new.xml".into(),
+            data: text.to_vec(),
+            ..v1::DescribeSchema::default()
+        }),
+    )
+    .await;
+    let mut frames = Vec::new();
+    loop {
+        let f = c.recv().await.unwrap();
+        assert_eq!(f.request_id, 4);
+        match f.message {
+            Message::SchemaOutline(o) => frames.push(o),
+            Message::ResourceDone(_) => break,
+            other => panic!("expected SchemaOutline, got {other:?}"),
+        }
+    }
+    assert!(frames.len() > 1, "a long outline is split");
+    assert!(frames[0].found);
+    assert_eq!(frames[0].schemas, ["/archive/letters/items.xsd"]);
+    let elements: Vec<v1::OutlineElement> = frames.into_iter().flat_map(|f| f.elements).collect();
+    assert_eq!(elements.len(), 3001);
+    let root = elements
+        .iter()
+        .find(|e| e.name.as_ref().is_some_and(|n| n.local == "root"))
+        .unwrap();
+    assert!(root.top);
+    // More children than fit in a frame: as many as fit, and the rest
+    // allowed as any.
+    assert!(
+        root.children.len() > 100 && root.children.len() < 3000,
+        "{}",
+        root.children.len()
+    );
+    assert!(root.any_children);
+
+    // A text that names no schema gets an empty outline that says why.
+    let none = c
+        .request(
+            5,
+            Message::DescribeSchema(v1::DescribeSchema {
+                database: "archive".into(),
+                path: "letters/new.xml".into(),
+                data: b"<root/>".to_vec(),
+                ..v1::DescribeSchema::default()
+            }),
+        )
+        .await;
+    let Message::SchemaOutline(o) = none else {
+        panic!("expected SchemaOutline, got {none:?}");
+    };
+    assert!(!o.found);
+    assert!(o.note.contains("names no schema"), "{}", o.note);
+    assert!(matches!(
+        c.recv().await.unwrap().message,
+        Message::ResourceDone(_)
+    ));
+}
+
 #[tokio::test]
 async fn stores_and_deletes_check_the_expected_version() {
     let server = start().await;
@@ -2157,7 +2294,7 @@ async fn welcome_offers_protocol_1_4_and_update_queries() {
     let Message::Welcome(w) = c.recv().await.unwrap().message else {
         panic!("expected Welcome");
     };
-    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 4 }));
+    assert_eq!(w.version, Some(v1::ProtocolVersion { major: 1, minor: 5 }));
     assert!(
         w.languages.iter().any(|l| l == "XQUF30"),
         "{:?}",

@@ -2,8 +2,9 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, Privilege, ResourceInfo,
-    ResourceKind, ScramCredential, ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
+    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, OutlineName, Privilege,
+    ResourceInfo, ResourceKind, SchemaDescription, ScramCredential, ServerPrivilege, UserInfo,
+    ValidationReport, ValidationStatus,
 };
 use urdr_protocol::{Message, v1};
 
@@ -352,6 +353,56 @@ pub(crate) fn validation_reports(report: &ValidationReport, budget: usize) -> Ve
         first.status = status as i32;
         first.schemas.clone_from(&report.schemas);
         first.note.clone_from(&report.note);
+    }
+    frames
+}
+
+/// `SchemaOutline` frames for `d`, each at most about `budget` bytes: the
+/// first has `found`, the schemas and the note, and every frame some of
+/// the elements (decision `describe-schema`).
+pub(crate) fn schema_outlines(d: &SchemaDescription, budget: usize) -> Vec<Message> {
+    let name = |n: &OutlineName| v1::OutlineName {
+        namespace: n.0.clone(),
+        local: n.1.clone(),
+    };
+    let elements = d.outline.elements.iter().map(|e| v1::OutlineElement {
+        name: Some(name(&e.name)),
+        top: e.top,
+        children: e.children.iter().map(name).collect(),
+        any_children: e.any_children,
+        text: e.text,
+        text_values: e.text_values.clone(),
+        attributes: e
+            .attributes
+            .iter()
+            .map(|a| v1::OutlineAttribute {
+                name: Some(name(&a.name)),
+                required: a.required,
+                values: a.values.clone(),
+            })
+            .collect(),
+        any_attributes: e.any_attributes,
+    });
+    // One element must fit in a frame: an element with more children
+    // than fit lists as many as do and allows any others.
+    let elements = elements.map(|mut e| {
+        while prost::Message::encoded_len(&e) > budget / 2 && !e.children.is_empty() {
+            let keep = e.children.len() / 2;
+            e.children.truncate(keep);
+            e.any_children = true;
+        }
+        e
+    });
+    let mut frames = split(elements, budget, |elements| {
+        Message::SchemaOutline(v1::SchemaOutline {
+            elements,
+            ..v1::SchemaOutline::default()
+        })
+    });
+    if let Some(Message::SchemaOutline(first)) = frames.first_mut() {
+        first.found = d.found;
+        first.schemas.clone_from(&d.schemas);
+        first.note.clone_from(&d.note);
     }
     frames
 }

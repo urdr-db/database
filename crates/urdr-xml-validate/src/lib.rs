@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod dtd;
+pub mod outline;
 pub mod rng;
 pub mod schematron;
 pub mod xpath;

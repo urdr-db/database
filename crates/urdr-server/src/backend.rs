@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 use urdr_engine::{
     BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError,
-    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, ResourceInfo, SchemaSiteList,
-    ScramCredential, SerializedItem, StoreMode, Transaction, TransformOutput, TransformRequest,
-    UserInfo, ValidationReport, Version,
+    ErrorCode, Executed, FullTextSpec, Grant, QueryRequest, ResourceInfo, SchemaDescription,
+    SchemaSiteList, ScramCredential, SerializedItem, StoreMode, Transaction, TransformOutput,
+    TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -167,6 +167,16 @@ pub trait Backend: Send + Sync + 'static {
         data: &[u8],
         schema: &str,
     ) -> Result<ValidationReport, EngineError>;
+    /// The schema of `data`, as the document `path` would be stored, as an
+    /// outline for an editor's suggestions (decision `describe-schema`).
+    fn describe_schema(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<SchemaDescription, EngineError>;
     /// A document with its version.
     fn retrieve_document(
         &self,
@@ -367,6 +377,18 @@ impl Backend for Engine {
         schema: &str,
     ) -> Result<ValidationReport, EngineError> {
         self.session(user).validate(database, path, data, schema)
+    }
+
+    fn describe_schema(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<SchemaDescription, EngineError> {
+        self.session(user)
+            .describe_schema(database, path, data, schema)
     }
 
     fn retrieve_document(

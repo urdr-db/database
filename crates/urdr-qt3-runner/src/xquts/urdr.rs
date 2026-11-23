@@ -32,7 +32,7 @@ use crate::urdr::{
     parse_fragment,
 };
 
-use super::catalog::{XqutsCatalog, XqutsOutput, XqutsState};
+use super::catalog::{Compare, XqutsCatalog, XqutsOutput, XqutsState};
 use super::run::{XQUTS_FEATURES, XqutsProcessor, XqutsRequest};
 
 /// The engine's XQUTS processor.
@@ -225,10 +225,26 @@ impl XqutsProcessor for UrdrXqutsProcessor {
         let want = std::fs::read_to_string(&expected.file)
             .map_err(|e| format!("cannot read {}: {e}", expected.file.display()))?;
         let got = value.serialize()?;
+        // An `XML` result is a whole document: whitespace outside its
+        // document element is layout, not content, so both sides are read
+        // as documents when they are well-formed ones.
+        if expected.compare == Compare::Xml
+            && let (Some(want), Some(got)) = (parse_document(&want), parse_document(&got))
+        {
+            return Ok(xml_equal(&got, &want));
+        }
         let want = parse_fragment(&want).map_err(|e| format!("expected result {e}"))?;
         let Ok(got) = parse_fragment(&got) else {
             return Ok(false);
         };
         Ok(xml_equal(&got, &want))
     }
+}
+
+/// `text` read as an XML document, if it is a well-formed one.
+fn parse_document(text: &str) -> Option<NodeHandle> {
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    parse_tree(text.as_bytes(), ParseOptions::default())
+        .ok()
+        .map(|t| t.root_handle())
 }

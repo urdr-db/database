@@ -8,12 +8,29 @@
 // `queries/report.xq`. A folder exists if it is listed or holds a file,
 // so empty folders are kept too.
 
+import { SERVER_COLOURS } from "./servers";
+
 /** What a file holds, and so how its tab edits and runs it. */
 export type FileKind = "xquery" | "xpath" | "xml" | "xslt";
+
+/** The icons a project can have, drawn in Studio's icon set. */
+export const PROJECT_ICONS = ["book", "scroll", "letter", "map", "seal", "quill", "globe", "flask", "tree", "star", "flag", "archive"] as const;
+export type ProjectIcon = (typeof PROJECT_ICONS)[number];
+
+/** The colours a project can have: the server colours (lib/servers),
+ * which read on both themes, and two more. */
+export const PROJECT_COLOURS: readonly { name: string; value: string }[] = [
+  ...SERVER_COLOURS,
+  { name: "Rose", value: "#a63d5a" },
+  { name: "Slate", value: "#4f5d63" },
+];
 
 export interface Project {
   id: string;
   name: string;
+  icon: ProjectIcon;
+  /** One of {@link PROJECT_COLOURS}. */
+  color: string;
   /** Folders, as paths without a trailing slash, such as `queries/old`. */
   folders: string[];
   created: number;
@@ -172,10 +189,31 @@ function persist() {
   void navigator.storage?.persist?.().catch(() => {});
 }
 
+/** A project as stored, with an icon and colour it may lack. */
+function clean(p: Project): Project {
+  return {
+    ...p,
+    icon: PROJECT_ICONS.includes(p.icon) ? p.icon : "book",
+    color: PROJECT_COLOURS.some((c) => c.value === p.color) ? p.color : PROJECT_COLOURS[0]!.value,
+    folders: Array.isArray(p.folders) ? p.folders : [],
+  };
+}
+
 export async function listProjects(): Promise<Project[]> {
   const db = await open();
   const all = await done(db.transaction(PROJECTS).objectStore(PROJECTS).getAll() as IDBRequest<Project[]>);
-  return all.sort((a, b) => a.name.localeCompare(b.name));
+  return all.map(clean).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function getProject(id: string): Promise<Project | undefined> {
+  const db = await open();
+  const p = await done(db.transaction(PROJECTS).objectStore(PROJECTS).get(id) as IDBRequest<Project | undefined>);
+  return p && clean(p);
+}
+
+/** The first colour no project uses yet, or the first one. */
+export function freeProjectColour(list: Project[]): string {
+  return (PROJECT_COLOURS.find((c) => !list.some((p) => p.color === c.value)) ?? PROJECT_COLOURS[0]!).value;
 }
 
 export async function listFiles(project: string): Promise<ProjectFile[]> {
@@ -189,20 +227,45 @@ export async function readFile(ref: FileRef): Promise<ProjectFile | undefined> {
   return done(db.transaction(FILES).objectStore(FILES).get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
 }
 
-export async function createProject(name: string): Promise<Project> {
+export async function createProject(name: string, icon: ProjectIcon, color: string): Promise<Project> {
   persist();
   const now = Date.now();
   const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
-  const project: Project = { id, name, folders: [], created: now, updated: now };
+  const project: Project = { id, name, icon, color, folders: [], created: now, updated: now };
   await write((projects) => void projects.add(project));
   return project;
 }
 
-export async function renameProject(id: string, name: string): Promise<void> {
+/** Changes a project's name, icon or colour. */
+export async function updateProject(id: string, change: Partial<Pick<Project, "name" | "icon" | "color">>): Promise<void> {
   await write(async (projects) => {
     const p = await done(projects.get(id) as IDBRequest<Project | undefined>);
-    if (p) projects.put({ ...p, name, updated: Date.now() });
+    if (p) projects.put({ ...p, ...change, updated: Date.now() });
   });
+}
+
+/** How many files each project holds. */
+export async function countFiles(): Promise<Map<string, number>> {
+  const db = await open();
+  const keys = await done(db.transaction(FILES).objectStore(FILES).getAllKeys());
+  const n = new Map<string, number>();
+  for (const k of keys) {
+    const project = (k as [string, string])[0];
+    n.set(project, (n.get(project) ?? 0) + 1);
+  }
+  return n;
+}
+
+const OPEN = "urdr-studio.open-project";
+
+/** The project open in the query workbench, if any. */
+export function openProjectId(): string | undefined {
+  return localStorage.getItem(OPEN) ?? undefined;
+}
+
+export function setOpenProjectId(id: string | undefined): void {
+  if (id) localStorage.setItem(OPEN, id);
+  else localStorage.removeItem(OPEN);
 }
 
 /** Deletes a project and every file in it. */

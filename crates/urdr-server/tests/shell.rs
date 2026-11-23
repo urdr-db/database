@@ -477,3 +477,67 @@ fn transactions_in_the_shell() {
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("the open transaction is on d"), "{err}");
 }
+
+#[test]
+fn describe_schema_in_the_shell() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let xsd = dir.path().join("letters.xsd");
+    std::fs::write(
+        &xsd,
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="letter">
+    <xs:complexType>
+      <xs:sequence><xs:element name="p" type="xs:string"/></xs:sequence>
+      <xs:attribute name="status" use="required">
+        <xs:simpleType><xs:restriction base="xs:token">
+          <xs:enumeration value="draft"/><xs:enumeration value="sent"/>
+        </xs:restriction></xs:simpleType>
+      </xs:attribute>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#,
+    )
+    .unwrap();
+    let doc = dir.path().join("one.xml");
+    std::fs::write(
+        &doc,
+        r#"<letter xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="letters.xsd" status="sent"/>"#,
+    )
+    .unwrap();
+    let run = |statements: &[String]| {
+        let args: Vec<&str> = statements.iter().flat_map(|s| ["-c", s.as_str()]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&[
+        "\\create-database d".into(),
+        "\\create-collection d c".into(),
+        format!("\\store d c/letters.xsd {}", xsd.display()),
+        format!("\\store d c/one.xml {}", doc.display()),
+    ]));
+    let expected = "schemas: /d/c/letters.xsd\n\
+                    letter (root)\n  \
+                    children: p\n  \
+                    attributes: status (required) = draft | sent\n\
+                    p\n  \
+                    text\n";
+    assert_eq!(
+        stdout(&run(&["\\describe-schema d c/one.xml".into()])),
+        expected
+    );
+    // A local file, read as if stored at the path; nothing is stored.
+    assert_eq!(
+        stdout(&run(&[format!(
+            "\\describe-schema-file {} d c/two.xml",
+            doc.display()
+        )])),
+        expected
+    );
+    assert_eq!(
+        stdout(&run(&[format!(
+            "\\describe-schema-file {} d c/two.xml gone.xsd",
+            doc.display()
+        )])),
+        "no outline: the schema /d/c/gone.xsd is not stored\n"
+    );
+}

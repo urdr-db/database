@@ -140,7 +140,9 @@ fn grade(
                 }
             }
             Execution::Value(value) => {
-                if !state.errors.is_empty() {
+                // A state's expected results and errors are alternatives:
+                // one with both passes with a matching result or error.
+                if !state.errors.is_empty() && state.outputs.is_empty() {
                     return Ok(Err(format!(
                         "state {i}: expected {}, got a result",
                         state.errors.join(" or ")
