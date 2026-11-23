@@ -1,0 +1,1 @@
+- `urdr-engine`: checking a document keeps compiled XML Schemas and RELAX NG grammars server-wide, like `import schema` in queries, so `tei_all.rng` and other large schemas are compiled once, not on every check; kept schemas are checked against their stored documents' versions without reading them, so an edit takes effect at the next check (SA-08, decision `query-schema-import`).

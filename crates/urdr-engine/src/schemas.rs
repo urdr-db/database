@@ -36,7 +36,9 @@ pub(crate) struct Web {
     pub(crate) editing: std::sync::Mutex<()>,
     /// Compiled XML Schemas, kept by content (decision
     /// `query-schema-import`).
-    pub(crate) compiled: crate::schema_cache::SchemaCache,
+    pub(crate) compiled: crate::schema_cache::SchemaCache<urdr_xml_validate::xsd::Schema>,
+    /// Compiled RELAX NG grammars, for validation, likewise.
+    pub(crate) grammars: crate::schema_cache::SchemaCache<crate::validation::Grammar>,
 }
 
 impl Web {
@@ -60,6 +62,7 @@ impl Web {
             store,
             editing: std::sync::Mutex::default(),
             compiled: crate::schema_cache::SchemaCache::default(),
+            grammars: crate::schema_cache::SchemaCache::default(),
         }
     }
 
@@ -167,6 +170,14 @@ pub(crate) fn split(path: &str) -> Option<(&str, &str)> {
     (!database.is_empty() && !rest.is_empty()).then_some((database, rest))
 }
 
+/// A schema tree [`Sources`] built, with what reading it again records.
+struct Memo {
+    tree: NodeHandle,
+    /// As it is listed in [`Sources::used`].
+    used: String,
+    print: Print,
+}
+
 /// Where a schema document came from, for its fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PrintSource {
@@ -210,7 +221,7 @@ pub(crate) struct Sources<'a> {
     /// by the tree, so without this a cycle (`tei_all.xsd` and
     /// `tei_all_teix.xsd` import each other) never ends.
     /// Each with what it is listed as in `used`.
-    trees: RefCell<std::collections::HashMap<String, (NodeHandle, String)>>,
+    trees: RefCell<std::collections::HashMap<String, Memo>>,
 }
 
 impl<'a> Sources<'a> {
@@ -240,6 +251,27 @@ impl<'a> Sources<'a> {
         }
     }
 
+    /// The tree built before for `key`, if any, recorded as read again.
+    fn remembered(&self, key: &str) -> Option<NodeHandle> {
+        let trees = self.trees.borrow();
+        let memo = trees.get(key)?;
+        self.used.borrow_mut().push(memo.used.clone());
+        if self.prints.is_some() {
+            self.print(memo.print.source.clone(), memo.print.print);
+        }
+        Some(memo.tree.clone())
+    }
+
+    /// The fingerprint of the stored document at `path` as this user may
+    /// see it now, from its stamp ([`Resources::stamp`]) rather than its
+    /// content, so checking it reads nothing: `None` if it is not there
+    /// or may not be read.
+    fn stamp(&self, path: &str) -> Option<u64> {
+        let (database, doc_path) = split(path)?;
+        let (incarnation, id) = self.resources.stamp(self.user, database, doc_path).ok()?;
+        Some(crate::schema_cache::print_stamp(incarnation, id))
+    }
+
     /// The fingerprints kept since [`Sources::fingerprinting`].
     pub(crate) fn take_prints(&self) -> Vec<Print> {
         self.prints.as_ref().map(RefCell::take).unwrap_or_default()
@@ -249,14 +281,7 @@ impl<'a> Sources<'a> {
     /// it is not there or may not be read.
     pub(crate) fn print_now(&self, source: &PrintSource) -> Option<u64> {
         match source {
-            PrintSource::Stored(path) => {
-                let (database, doc_path) = split(path)?;
-                let doc = self
-                    .resources
-                    .document(self.user, database, doc_path)
-                    .ok()?;
-                Some(crate::schema_cache::print_events(&doc.events()))
-            }
+            PrintSource::Stored(path) => self.stamp(path),
             PrintSource::Web(url) => {
                 let saved = self.prints.as_ref().map(RefCell::take);
                 let now = self.web_bytes(url).ok().map(|(bytes, _)| {
@@ -288,9 +313,8 @@ impl<'a> Sources<'a> {
     /// resolves references against a URI with a scheme, so its schemas
     /// are read as `urdr:/database/…`.
     pub(crate) fn stored_as(&self, path: &str, base: &str) -> Result<NodeHandle, EngineError> {
-        if let Some((tree, used)) = self.trees.borrow().get(base) {
-            self.used.borrow_mut().push(used.clone());
-            return Ok(tree.clone());
+        if let Some(tree) = self.remembered(base) {
+            return Ok(tree);
         }
         let Some((database, doc_path)) = split(path) else {
             return Err(EngineError::new(
@@ -298,18 +322,22 @@ impl<'a> Sources<'a> {
                 format!("{path} names no document"),
             ));
         };
-        let doc = match self.resources.document(self.user, database, doc_path) {
-            Ok(doc) => doc,
-            Err(e) => {
-                self.print(PrintSource::Stored(path.to_owned()), None);
-                return Err(e);
-            }
+        // The stamp is taken before the content is read: if the document
+        // changes in between, the stamp kept is older than the content,
+        // and the next use only compiles again.
+        let print = Print {
+            source: PrintSource::Stored(path.to_owned()),
+            print: if self.prints.is_some() {
+                self.stamp(path)
+            } else {
+                None
+            },
         };
-        let events = doc.events();
         if self.prints.is_some() {
-            let print = crate::schema_cache::print_events(&events);
-            self.print(PrintSource::Stored(path.to_owned()), Some(print));
+            self.print(print.source.clone(), print.print);
         }
+        let doc = self.resources.document(self.user, database, doc_path)?;
+        let events = doc.events();
         let mut builder = TreeBuilder::new().with_document_uri(Some(base));
         for e in events {
             builder
@@ -321,9 +349,14 @@ impl<'a> Sources<'a> {
             .map_err(|e| EngineError::new(ErrorCode::DOC0001, e.message().to_owned()))?;
         self.used.borrow_mut().push(path.to_owned());
         let root = tree.root_handle();
-        self.trees
-            .borrow_mut()
-            .insert(base.to_owned(), (root.clone(), path.to_owned()));
+        self.trees.borrow_mut().insert(
+            base.to_owned(),
+            Memo {
+                tree: root.clone(),
+                used: path.to_owned(),
+                print,
+            },
+        );
         Ok(root)
     }
 
@@ -341,6 +374,10 @@ impl<'a> Sources<'a> {
                 format!("{path} names no document"),
             ));
         };
+        if self.prints.is_some() {
+            let stamp = self.stamp(path);
+            self.print(PrintSource::Stored(path.to_owned()), stamp);
+        }
         match self.resources.resource(self.user, database, doc_path)?.0 {
             Found::Binary(bytes) => {
                 self.used.borrow_mut().push(path.to_owned());
@@ -397,11 +434,14 @@ impl<'a> Sources<'a> {
     /// The schema at `url` as a tree whose base URI is the address it
     /// came from, so its own relative references resolve there.
     pub(crate) fn web(&self, url: &str) -> Result<NodeHandle, EngineError> {
-        if let Some((tree, used)) = self.trees.borrow().get(url) {
-            self.used.borrow_mut().push(used.clone());
-            return Ok(tree.clone());
+        if let Some(tree) = self.remembered(url) {
+            return Ok(tree);
         }
         let (bytes, source) = self.web_bytes(url)?;
+        let print = Print {
+            source: PrintSource::Web(url.to_owned()),
+            print: Some(crate::schema_cache::print_bytes(&bytes)),
+        };
         let options = ParseOptions {
             base_uri: Some(&source),
             ..ParseOptions::default()
@@ -413,9 +453,14 @@ impl<'a> Sources<'a> {
             )
         })?;
         let root = tree.root_handle();
-        self.trees
-            .borrow_mut()
-            .insert(url.to_owned(), (root.clone(), source));
+        self.trees.borrow_mut().insert(
+            url.to_owned(),
+            Memo {
+                tree: root.clone(),
+                used: source,
+                print,
+            },
+        );
         Ok(root)
     }
 
