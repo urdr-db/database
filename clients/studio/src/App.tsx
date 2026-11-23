@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MouseEvent } from "react";
 import type { DocumentRef } from "@urdr/client";
 import { Icon } from "./components/Icon";
 import { Mark } from "./components/Mark";
@@ -20,6 +20,11 @@ import { ProjectMark, useProjects } from "./components/Projects";
 import { openProjectId, setOpenProjectId } from "./lib/projects";
 import { forgetTabs } from "./lib/storage";
 import { OFFLINE_APP } from "./lib/app";
+import { fromHash, sameExceptDocument, toHash, type Route } from "./lib/route";
+
+/** The place the address named when Studio opened, shown after the
+ * first login. */
+let start = fromHash(window.location.hash);
 
 /**
  * The cursor's line and column for the status line. It changes on every
@@ -60,7 +65,7 @@ export function App() {
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [language, setLanguage] = useState("XQuery 3.1");
-  const [page, setPage] = useState<"home" | "query" | "projects" | "browse" | "admin" | "logs" | "guides">("home");
+  const [page, setPage] = useState<Route["page"]>("home");
   // The project open in Query (ST-13): one at a time. Each project keeps
   // its own tabs, so every project opened this visit keeps its workbench
   // mounted, with its runs and transactions; "" is the scratch space.
@@ -100,6 +105,9 @@ export function App() {
   // Guides keep their place once opened.
   const [read, setRead] = useState(false);
   const [goto, setGoto] = useState<{ database: string; path?: string; document?: string; n: number }>();
+  // Where Browse and Guides are, for the address.
+  const [browseAt, setBrowseAt] = useState<{ database: string; path: string; document?: string }>();
+  const [guideAt, setGuideAt] = useState<string>();
   // The browser loads on its first visit and then keeps its place.
   const [browsed, setBrowsed] = useState(false);
   useEffect(() => {
@@ -114,9 +122,13 @@ export function App() {
   const [open, setOpen] = useState<OpenRequest & { to: string }>();
 
   useEffect(() => {
-    setBrowsed(false);
+    // A new login starts Browse afresh, unless it opens on Browse (an
+    // address that named a place there).
+    setBrowsed(page === "browse");
     setPerms(UNKNOWN);
     if (session) void loadPermissions(session.client).then(setPerms);
+    // Only a new session resets Browse; `page` is read as it is now.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
   const openQuery = (text: string, context: DocumentRef | null) => {
@@ -210,13 +222,81 @@ export function App() {
     </button>
   );
 
+  // Back and Forward (decision `studio-history`): each page, Browse's
+  // database and collection, and the guide page shown are kept in the
+  // address's hash. A new place adds a history entry; one that only adds
+  // detail to the last (the document previewed, the guide page a bare
+  // Guides opened on) replaces it.
+  const hash = toHash({
+    page,
+    ...(page === "browse" && browseAt ? browseAt : {}),
+    ...(page === "guides" && guideAt ? { guide: guideAt } : {}),
+  });
+  // While Studio gets to the place Back or Forward chose, it passes through
+  // others (a collection before its previewed document), so the address
+  // is left alone until the user does something, or for a few seconds.
+  const restoring = useRef<number | undefined>(undefined);
+  // Bumped when restoring ends, so that the address is brought up to date;
+  // `gaveUp` when Studio could not get there in time.
+  const [settled, setSettled] = useState({ n: 0, gaveUp: false });
+  const settle = useCallback((gaveUp: boolean) => {
+    if (restoring.current === undefined) return;
+    window.clearTimeout(restoring.current);
+    restoring.current = undefined;
+    setSettled((s) => ({ n: s.n + 1, gaveUp }));
+  }, []);
+  const inStudio = !!session || offline;
+  useEffect(() => {
+    // The login screen leaves the address alone, to open it afterwards.
+    if (!inStudio || restoring.current !== undefined) return;
+    const now = window.location.hash;
+    if (hash === now) return;
+    // A bare page ("#/guides") that now names its place, another document
+    // previewed in the same collection, or a place Studio could not get
+    // back to replaces the entry.
+    const refines = !now || settled.gaveUp || (/^#\/[a-z]+$/.test(now) && hash.startsWith(`${now}/`)) || sameExceptDocument(now, hash);
+    if (refines) window.history.replaceState(null, "", hash);
+    else window.history.pushState(null, "", hash);
+  }, [hash, inStudio, settled]);
+  useEffect(() => {
+    const onInput = () => settle(false);
+    window.addEventListener("pointerdown", onInput, true);
+    window.addEventListener("keydown", onInput, true);
+    return () => {
+      window.removeEventListener("pointerdown", onInput, true);
+      window.removeEventListener("keydown", onInput, true);
+    };
+  }, [settle]);
+  /** Goes to `r`, which the address already names. */
+  const go = (r: Route) => {
+    window.clearTimeout(restoring.current);
+    restoring.current = window.setTimeout(() => settle(true), 3000);
+    setPage(r.page);
+    if (r.page === "browse" && r.database) setGoto((g) => ({ database: r.database!, path: r.path ?? "", document: r.document, n: (g?.n ?? 0) + 1 }));
+    if (r.page === "guides" && r.guide) setGuide((g) => ({ file: r.guide!, n: (g?.n ?? 0) + 1 }));
+  };
+  const goRef = useRef(go);
+  goRef.current = go;
+  useEffect(() => {
+    const onPop = () => {
+      const r = fromHash(window.location.hash);
+      if (!r) return;
+      goRef.current(r);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
   const login = (
     <Connect
       onConnected={(s) => {
         setSession(s);
         setLoggingIn(false);
-        // Logging in from the offline app keeps the page that was open.
-        if (!offline) setPage("home");
+        // Logging in from the offline app keeps the page that was open; a
+        // login from an address that names a place goes there.
+        if (start && !offline) go(start);
+        else if (!offline) setPage("home");
+        start = undefined;
         setConnected(true);
         setStatus("Ready");
       }}
@@ -402,6 +482,7 @@ export function App() {
                 setPage("query");
               }}
               goto={goto}
+              onLocation={setBrowseAt}
               project={project}
               onOpenFile={(file) => {
                 setOpen((o) => ({ file, context: null, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
@@ -417,7 +498,7 @@ export function App() {
         )}
         {read && (
           <div className="page" hidden={shown !== "guides"}>
-            <Guides goto={guide} onQuery={openQuery} />
+            <Guides goto={guide} onQuery={openQuery} onPage={setGuideAt} />
           </div>
         )}
         {session && page === "admin" && (

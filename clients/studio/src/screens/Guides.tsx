@@ -18,13 +18,18 @@ export interface GuidesProps {
   /** A page to show, such as Home asks for. */
   goto?: { file: string; n: number };
   onQuery(text: string, context: DocumentRef | null): void;
+  /** Told the page's file whenever another page shows. */
+  onPage?(file: string): void;
 }
 
 /** A group is known by its name, and remembered open by its path of names. */
 const itemKey = (i: GuideItem) => ("page" in i ? i.page.file : i.folder.name);
 
-export function Guides({ goto, onQuery }: GuidesProps) {
+export function Guides({ goto, onQuery, onPage }: GuidesProps) {
   const [file, setFile] = useState(ORDER[0]?.file ?? "README.md");
+  const paged = useRef(onPage);
+  paged.current = onPage;
+  useEffect(() => paged.current?.(file), [file]);
   const [anchor, setAnchor] = useState<string>();
   const [search, setSearch] = useState("");
   // Groups stay folded until the user opens one, and stay as they left them.

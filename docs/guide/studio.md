@@ -550,6 +550,16 @@ browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.
 
+## Back and Forward
+
+The browser's **Back** and **Forward** buttons (and their keys and mouse
+buttons) move through Studio: between its pages, the databases and
+collections you opened in Browse, and the guide pages you read.
+Previewing documents in one collection counts as one step. Studio keeps
+where you are in the address, so a reload or a bookmark opens the same
+place again after you log in. Query tabs are not steps: switch them with
+the tab strip.
+
 ## Panels
 
 Drag the gap between two panels to resize them: the list on the left,

@@ -100,6 +100,17 @@ in flight, and very long texts are not checked. The checks go through
 the unlogged client (`unlogged` in `lib/requests.ts`), so they stay out
 of the Logs page.
 
+## Where the user is
+
+`lib/route.ts` turns Studio's place (the page, Browse's database,
+collection and previewed document, the guide page) into the address's
+hash and back (decision `studio-history`). App writes the hash as the
+place changes, adding a history entry for a new place and replacing it
+when only the previewed document changes, and on `popstate` goes to the
+place the entry names. Browse and Guides report their place through
+`onLocation` and `onPage`. While a Back or Forward is being followed, the
+address is left alone until the user acts or three seconds pass.
+
 ## What stays in the browser
 
 Studio stores nothing on the server that the user did not store on
