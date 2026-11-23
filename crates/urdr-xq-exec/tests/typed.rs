@@ -97,6 +97,29 @@ fn element_only_content_has_no_typed_value() {
 }
 
 #[test]
+fn string_functions_with_an_argument_atomize_it() {
+    // With an argument, the argument is atomized, so element-only content
+    // is an error; without one, they take `fn:string(.)`.
+    for f in ["string-length", "normalize-space"] {
+        let e = run(&format!("{f}(/root)")).unwrap_err();
+        assert_eq!(e.code, "FOTY0012", "{f}");
+        assert!(boolean(&format!("exists(/root/{f}())")), "{f}");
+        assert!(boolean(&format!("exists(/root/{f}#0())")), "{f}#0");
+    }
+    assert!(boolean("string-length(/root/n) eq 1"));
+}
+
+#[test]
+fn whitespace_in_element_only_content_is_not_in_the_tree() {
+    // Construction from a PSVI leaves out the whitespace between the
+    // children of element-only content (XDM 3.1, section 6.2.4).
+    assert!(boolean("empty(/root/text())"));
+    assert!(boolean("/root/node()[1] is /root/date"));
+    assert!(boolean("string(/root/item[1]) eq 'x'"));
+    assert!(boolean("starts-with(string(/root), '2026-11-212a b c')"));
+}
+
+#[test]
 fn nilled_and_ids_come_from_validation() {
     assert!(boolean("nilled(/root/empty)"));
     assert!(boolean("not(nilled(/root/date))"));

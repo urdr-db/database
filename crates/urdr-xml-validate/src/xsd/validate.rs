@@ -79,6 +79,7 @@ pub fn validate_with(
             ValidationMode::Type(t) => Some(t),
             ValidationMode::Strict | ValidationMode::Lax => None,
         },
+        element_only: HashSet::new(),
         referenced: schema
             .identity_constraints
             .iter()
@@ -145,6 +146,7 @@ pub fn validate_with(
         inner,
         info: std::mem::take(&mut v.info),
         added,
+        element_only: std::mem::take(&mut v.element_only),
     });
     v.assertions(&tree);
     if !v.errors.is_empty() {
@@ -356,6 +358,10 @@ struct Validator<'s> {
     /// The type the root element is validated against
     /// ([`ValidationMode::Type`]), until it is used.
     root_type: Option<TypeRef>,
+    /// Elements validated against a type with element-only content: the
+    /// validated tree leaves out their text children, which can only be
+    /// whitespace.
+    element_only: HashSet<NodeKey>,
 }
 
 /// How [`validate_with`] starts: the validation modes of XQuery's
@@ -520,6 +526,13 @@ impl Validator<'_> {
                 }
             }
         }
+    }
+
+    /// The string value `node` has in the validated tree, which leaves
+    /// out the whitespace between the children of element-only content
+    /// already validated below it.
+    fn content_string(&self, node: &NodeHandle) -> String {
+        stripped_string_value(node.tree().as_ref(), node.key(), &self.element_only)
     }
 
     fn error(&mut self, node: &NodeHandle, constraint: &'static str, message: impl Into<String>) {
@@ -861,7 +874,7 @@ impl Validator<'_> {
                 self.any_content(node);
                 Some(match default {
                     Some(d) => d.values.clone(),
-                    None => vec![AtomicValue::untyped(node.string_value())],
+                    None => vec![AtomicValue::untyped(self.content_string(node))],
                 })
             }
             TypeRef::AnySimpleType | TypeRef::Builtin(_) => {
@@ -1263,7 +1276,7 @@ impl Validator<'_> {
                     show(node)
                 ),
             );
-        } else if node.string_value() != fixed.lexical {
+        } else if self.content_string(node) != fixed.lexical {
             self.error(
                 node,
                 "cvc-elt.5.2.2.2.1",
@@ -1379,6 +1392,9 @@ impl Validator<'_> {
                 Some(self.simple_value(node, *t, &node.string_value(), scope))
             }
             Content::Elements { particle, mixed } => {
+                if !mixed {
+                    self.element_only.insert(node.key());
+                }
                 if !mixed
                     && let Some(t) = node.children().find(|c| {
                         c.kind() == NodeKind::Text
@@ -1397,14 +1413,14 @@ impl Validator<'_> {
                 self.children(node, particle, ct);
                 match default {
                     Some(d) if *mixed => Some(d.values.clone()),
-                    _ => mixed.then(|| vec![AtomicValue::untyped(node.string_value())]),
+                    _ => mixed.then(|| vec![AtomicValue::untyped(self.content_string(node))]),
                 }
             }
             Content::Any => {
                 self.any_content(node);
                 Some(match default {
                     Some(d) => d.values.clone(),
-                    None => vec![AtomicValue::untyped(node.string_value())],
+                    None => vec![AtomicValue::untyped(self.content_string(node))],
                 })
             }
         }
@@ -1537,7 +1553,7 @@ impl Validator<'_> {
             node.key(),
             NodeInfo {
                 annotation: TypeAnnotation::AnyType,
-                typed: Some(vec![AtomicValue::untyped(node.string_value())]),
+                typed: Some(vec![AtomicValue::untyped(self.content_string(node))]),
                 nilled: false,
                 is_id: false,
                 is_idrefs: false,
@@ -1578,7 +1594,7 @@ impl Validator<'_> {
             node.key(),
             NodeInfo {
                 annotation: TypeAnnotation::AnyType,
-                typed: Some(vec![AtomicValue::untyped(node.string_value())]),
+                typed: Some(vec![AtomicValue::untyped(self.content_string(node))]),
                 nilled: false,
                 is_id: false,
                 is_idrefs: false,
@@ -1801,6 +1817,50 @@ fn id_kinds(schema: &Schema, t: TypeRef, typed: &Option<Vec<AtomicValue>>) -> (b
     (false, false)
 }
 
+/// The string value of `node` in `tree` with the text children of the
+/// elements in `element_only` left out. Construction from a PSVI ignores
+/// the whitespace in element-only content (XDM 3.1, section 6.2.4), so
+/// such text is not part of the validated tree.
+fn stripped_string_value(
+    tree: &dyn TreeSource,
+    node: NodeKey,
+    element_only: &HashSet<NodeKey>,
+) -> String {
+    if element_only.is_empty() || !matches!(tree.kind(node), NodeKind::Element | NodeKind::Document)
+    {
+        return tree.string_value(node);
+    }
+    let mut out = String::new();
+    // Depth-first over the descendants, without recursion.
+    let mut stack: Vec<NodeKey> = Vec::new();
+    let mut next = tree.first_child(node);
+    loop {
+        let Some(n) = next else {
+            match stack.pop() {
+                Some(parent) => {
+                    next = tree.next_sibling(parent);
+                    continue;
+                }
+                None => break,
+            }
+        };
+        match tree.kind(n) {
+            NodeKind::Text => {
+                if !tree.parent(n).is_some_and(|p| element_only.contains(&p)) {
+                    out.push_str(&tree.string_value(n));
+                }
+                next = tree.next_sibling(n);
+            }
+            NodeKind::Element => {
+                stack.push(n);
+                next = tree.first_child(n);
+            }
+            _ => next = tree.next_sibling(n),
+        }
+    }
+    out
+}
+
 /// A tree that validation produced: the input's nodes with what
 /// validation found about each.
 struct ValidatedTree {
@@ -1808,6 +1868,9 @@ struct ValidatedTree {
     inner: Arc<dyn TreeSource>,
     info: HashMap<NodeKey, NodeInfo>,
     added: Added,
+    /// Elements of element-only content, whose text children (whitespace)
+    /// the tree leaves out.
+    element_only: HashSet<NodeKey>,
 }
 
 /// The attribute nodes validation adds from defaults. They come after an
@@ -1872,6 +1935,26 @@ impl Added {
 }
 
 impl ValidatedTree {
+    /// `node` or, when it is a text child of element-only content, the
+    /// first following sibling that is not.
+    fn kept(&self, mut node: Option<NodeKey>) -> Option<NodeKey> {
+        if self.element_only.is_empty() {
+            return node;
+        }
+        while let Some(n) = node {
+            let hidden = self.inner.kind(n) == NodeKind::Text
+                && self
+                    .inner
+                    .parent(n)
+                    .is_some_and(|p| self.element_only.contains(&p));
+            if !hidden {
+                return Some(n);
+            }
+            node = self.inner.next_sibling(n);
+        }
+        None
+    }
+
     /// Document order between an added attribute (`element`'s, at
     /// `index`) and a node of the input tree: after the element and its
     /// own attributes, before its children.
@@ -1937,14 +2020,14 @@ impl TreeSource for ValidatedTree {
         if self.added.nodes.contains_key(&node) {
             return None;
         }
-        self.inner.first_child(node)
+        self.kept(self.inner.first_child(node))
     }
 
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
         if self.added.nodes.contains_key(&node) {
             return None;
         }
-        self.inner.next_sibling(node)
+        self.kept(self.inner.next_sibling(node))
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
@@ -1978,7 +2061,7 @@ impl TreeSource for ValidatedTree {
         if let Some((_, d)) = self.added.nodes.get(&node) {
             return d.value.clone();
         }
-        self.inner.string_value(node)
+        stripped_string_value(self.inner.as_ref(), node, &self.element_only)
     }
 
     fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {

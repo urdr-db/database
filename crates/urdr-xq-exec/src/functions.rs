@@ -572,6 +572,23 @@ fn focused(
                 span,
             )),
         },
+        // As in a static call, `string-length#0` and `normalize-space#0`
+        // take `fn:string(.)`, the string value, not the item itself.
+        ("string-length" | "normalize-space", 0) => {
+            let value = match &focus.item {
+                Item::Node(n) => n.string_value(),
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                Item::Map(_) | Item::Array(_) | Item::Function(_) => {
+                    return Err(DynamicError::w3c(
+                        "FOTY0014",
+                        "a function item has no string value",
+                        span,
+                    ));
+                }
+            };
+            args.push(vec![Item::Atomic(AtomicValue::string(value))]);
+            builtin(f, args, cx, span)
+        }
         _ => {
             args.push(vec![focus.item.clone()]);
             builtin(f, args, cx, span)
