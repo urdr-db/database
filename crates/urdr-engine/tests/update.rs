@@ -519,3 +519,76 @@ fn index_keys_cannot_update() {
         "urdr:INDX0001"
     );
 }
+
+/// An update whose targets an index scan finds still changes the whole
+/// stored document: the document is read whole for it, not just the
+/// scan's hits and their ancestors (decision `partial-reads`), which
+/// would save a version without the rest of the document.
+#[test]
+fn updates_through_index_scans_keep_the_whole_document() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let xml = "<r><a>one</a><b><c>two</c><d>three</d></b><e>four</e></r>";
+    let cases = [
+        (
+            "replace value of node doc('d/c/t.xml')//c with 'X'",
+            "<r><a>one</a><b><c>X</c><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "replace node doc('d/c/t.xml')//c with <x>X</x>",
+            "<r><a>one</a><b><x>X</x><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "insert node <x/> after doc('d/c/t.xml')//c",
+            "<r><a>one</a><b><c>two</c><x/><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "insert node <x/> into doc('d/c/t.xml')//c",
+            "<r><a>one</a><b><c>two<x/></c><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "delete node doc('d/c/t.xml')//c",
+            "<r><a>one</a><b><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "rename node doc('d/c/t.xml')//c as 'x'",
+            "<r><a>one</a><b><x>two</x><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "for $c in collection('d/c')//c return replace value of node $c with 'X'",
+            "<r><a>one</a><b><c>X</c><d>three</d></b><e>four</e></r>",
+        ),
+        (
+            "declare updating function local:f($n) { delete node $n };
+             local:f(doc('d/c/t.xml')//c)",
+            "<r><a>one</a><b><d>three</d></b><e>four</e></r>",
+        ),
+    ];
+    for (query, want) in cases {
+        store(&s, "c/t.xml", xml);
+        let (_, changed) = run(&s, query, None).unwrap();
+        assert_eq!(changed, 1, "{query}");
+        assert_eq!(text(&s, "c/t.xml"), want, "{query}");
+    }
+}
+
+/// A copy of a node an index scan finds is changed and returned whole,
+/// and the stored document stays as it was.
+#[test]
+fn copies_of_index_scan_hits_change_nothing_stored() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    let xml = "<r><a>one</a><b><c>two<y/></c><d>three</d></b><e>four</e></r>";
+    store(&s, "c/t.xml", xml);
+    let v = version(&s, "c/t.xml");
+    let (items, changed) = run(
+        &s,
+        "copy $c := doc('d/c/t.xml')//c modify delete node $c/y return $c",
+        None,
+    )
+    .unwrap();
+    assert_eq!(items, vec!["<c>two</c>".to_owned()]);
+    assert_eq!(changed, 0);
+    assert_eq!(text(&s, "c/t.xml"), xml);
+    assert_eq!(version(&s, "c/t.xml"), v);
+}

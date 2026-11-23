@@ -152,6 +152,99 @@ const LETTERS_XSD = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   </xs:element>
 </xs:schema>`;
 
+// A query file stored as a binary resource (decision `binary-store`)
+// opens again from Browse, runs, and saves back byte for byte.
+test("opens, runs and saves a stored query file", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("saved-scripts");
+  await c.createCollection("saved-scripts", "lib");
+  await c.storeBinary("saved-scripts", "lib/sum.xq", "1 + 1");
+  // A schema is XML, so it opens as XML.
+  await c.storeDocument("saved-scripts", "lib/letters.xsd", LETTERS_XSD);
+
+  await login(page);
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "saved-scripts" }).click();
+  await page.getByRole("row", { name: /lib Collection/ }).click();
+  await expect(page.getByRole("row", { name: /sum\.xq/ })).toContainText("XQuery");
+
+  // Upload takes query files too, stored as binary resources.
+  await page.getByLabel("Upload documents").setInputFiles([{ name: "three.xq", mimeType: "text/plain", buffer: Buffer.from("3") }]);
+  await expect(page.getByText("Stored 1 document.")).toBeVisible();
+  expect((await c.retrieve("saved-scripts", "lib/three.xq")).kind).toBe("binary");
+
+  // The preview shows the query; its menu opens it in the editor.
+  await page.getByRole("row", { name: /sum\.xq/ }).click();
+  await expect(page.getByRole("region", { name: "Preview" }).getByLabel("Source")).toHaveText("1 + 1");
+  await page.getByRole("row", { name: /sum\.xq/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open in editor" }).click();
+
+  const tab = page.getByRole("tab", { name: /sum\.xq/ });
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+  const query = page.getByRole("textbox", { name: "Query" });
+  await expect(query).toHaveText("1 + 1");
+  await page.getByRole("button", { name: /^Run/ }).click();
+  await expect(page.locator(".result pre")).toHaveText(["2"]);
+
+  // Changed, it is unsaved until Save stores it back as a binary resource.
+  await query.click();
+  await page.keyboard.press(`${mod}+A`);
+  await page.keyboard.insertText("2 + 2");
+  await expect(tab.getByLabel("Unsaved changes")).toBeVisible();
+  await page.keyboard.press(`${mod}+S`);
+  await expect(page.locator(".statusline")).toContainText("Saved");
+  await expect(tab.getByLabel("Unsaved changes")).toHaveCount(0);
+  let stored = await c.retrieve("saved-scripts", "lib/sum.xq");
+  expect(stored.kind).toBe("binary");
+  expect(new TextDecoder().decode(stored.data)).toBe("2 + 2");
+
+  // Someone else saves it meanwhile: Studio asks before replacing it.
+  await c.storeBinary("saved-scripts", "lib/sum.xq", "5");
+  await query.click();
+  await page.keyboard.press(`${mod}+A`);
+  await page.keyboard.insertText("3 + 3");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "The stored document has changed" });
+  await dialog.getByRole("button", { name: "Replace it" }).click();
+  await expect(page.locator(".statusline")).toContainText("Saved");
+  stored = await c.retrieve("saved-scripts", "lib/sum.xq");
+  expect(new TextDecoder().decode(stored.data)).toBe("3 + 3");
+
+  // A double-click opens it too, in the same tab.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("row", { name: /sum\.xq/ }).dblclick();
+  await expect(page.getByRole("tab", { name: /sum\.xq/ })).toHaveCount(1);
+  await expect(tab).toHaveAttribute("aria-selected", "true");
+
+  // The schema opens as XML.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("row", { name: /letters\.xsd/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(page.getByRole("tab", { name: /letters\.xsd/ })).toHaveAttribute("aria-selected", "true");
+  await expect(editor(page)).toContainText("xs:schema");
+  c.close();
+});
+
+test("a reader can open a stored query file but not change it", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("locked-scripts");
+  await c.createCollection("locked-scripts", "c");
+  await c.storeBinary("locked-scripts", "c/q.xq", "42");
+  await c.createUser("reader-q", "reader password");
+  await c.grant({ user: "reader-q" }, { privilege: "read", database: "locked-scripts" });
+  c.close();
+
+  await login(page, "reader-q", "reader password");
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "locked-scripts" }).click();
+  await page.getByRole("row", { name: /c Collection/ }).click();
+  await page.getByRole("row", { name: /q\.xq/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open in editor" }).click();
+  const query = page.getByRole("textbox", { name: "Query" });
+  await expect(query).toHaveText("42");
+  await expect(query).toHaveAttribute("aria-readonly", "true");
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+});
+
+
 test("checks a document against the schema it names", async ({ page }) => {
   const c = await admin();
   await c.createDatabase("schemas");

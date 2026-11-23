@@ -80,7 +80,7 @@ pub use types::{any_sequence, empty_sequence, is_item_subtype, is_subtype, parse
 pub use urdr_xq_functions::ops::ArithOp;
 pub use urdr_xq_syntax::Span;
 pub use urdr_xsd_types::Comparison;
-pub use visit::any_operator;
+pub use visit::{any_operator, changes_nodes_in_place};
 
 use urdr_xdm::{AtomicType, AtomicValue, NodeKind};
 
@@ -898,6 +898,10 @@ pub struct StaticScope {
     /// makes constructed elements `xs:anyType` and copies keep their type
     /// annotations (XQuery 3.1, sections 3.9.1.3 and 4.6).
     pub construction_strip: bool,
+    /// Whether the evaluator may use the schemas Urdr builds in for the
+    /// results of `fn:json-to-xml` and `fn:analyze-string`: false for a
+    /// host that is not schema-aware ([`LowerOptions::no_builtin_schemas`]).
+    pub builtin_schemas: bool,
 }
 
 impl StaticScope {
@@ -915,6 +919,7 @@ impl StaticScope {
             base_uri: None,
             schemas: Schemas::default(),
             construction_strip: false,
+            builtin_schemas: true,
         }
     }
 }

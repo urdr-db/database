@@ -675,3 +675,27 @@ fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
 pub fn any_operator(op: &Op, pred: &impl Fn(&Op) -> bool) -> bool {
     pred(op) || children(op).into_iter().any(|c| any_operator(c, pred))
 }
+
+/// Whether the query may change existing nodes in place (XQuery Update):
+/// an `insert`, `delete`, `replace`, `rename` or `invoke updating`
+/// anywhere but in the `modify` clause of a `copy … modify` or
+/// `transform with`, whose targets can only be the fresh copies
+/// (`XUDY0014`). The bodies of declared functions count wherever they
+/// are called from. A host that gives the query only part of a stored
+/// document must give it the whole document when this holds, since the
+/// changed document is built from the tree the query saw.
+pub fn changes_nodes_in_place(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::Insert { .. }
+        | OpKind::Delete(_)
+        | OpKind::ReplaceNode { .. }
+        | OpKind::ReplaceValue { .. }
+        | OpKind::Rename { .. }
+        | OpKind::InvokeUpdating { .. } => true,
+        OpKind::CopyModify { copies, ret, .. } => {
+            copies.iter().any(|(_, e)| changes_nodes_in_place(e)) || changes_nodes_in_place(ret)
+        }
+        OpKind::TransformWith { base, .. } => changes_nodes_in_place(base),
+        _ => children(op).into_iter().any(changes_nodes_in_place),
+    }
+}

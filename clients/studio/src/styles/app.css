@@ -607,11 +607,13 @@ button:disabled {
   box-shadow: var(--focus-glow);
 }
 
+/* The field around it shows focus, so the input itself does not. */
 .search-field input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: 0;
+  box-shadow: none;
   background: transparent;
   color: var(--text);
   font-size: var(--sm);
@@ -1428,6 +1430,133 @@ button:disabled {
   font-size: var(--sm);
 }
 
+/* ---------- find and replace (CodeMirror's search panel) ---------- */
+/* Drawn as a Studio toolbar: the fields are small inputs (.input.small),
+   the buttons are .btn, the options are .check, the close button is a
+   ghost icon button (docs/studio/design.md, "Find and replace"). */
+.cm-editor .cm-panels {
+  background: var(--surface);
+  color: var(--text);
+}
+
+.cm-editor .cm-panels.cm-panels-top {
+  border-bottom: 1px solid var(--line);
+}
+
+.cm-editor .cm-panel.cm-search {
+  display: grid;
+  grid-template-columns: 240px auto;
+  justify-content: start;
+  align-items: center;
+  gap: 6px 8px;
+  padding: 8px 44px 8px 10px;
+  font-family: var(--font-ui);
+  font-size: var(--md);
+}
+
+.cm-search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.cm-editor .cm-panel.cm-search input,
+.cm-editor .cm-panel.cm-search button,
+.cm-editor .cm-panel.cm-search label {
+  margin: 0;
+}
+
+.cm-editor .cm-panel.cm-search .cm-textfield {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--sm);
+  outline: 0;
+}
+
+.cm-editor .cm-panel.cm-search .cm-textfield::placeholder {
+  color: var(--muted);
+}
+
+.cm-editor .cm-panel.cm-search .cm-button {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  background-image: none;
+  color: var(--text);
+  font: inherit;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.cm-editor .cm-panel.cm-search .cm-button:hover {
+  background: var(--hover);
+}
+
+.cm-editor .cm-panel.cm-search .cm-button:active {
+  background: var(--pressed);
+  background-image: none;
+}
+
+.cm-editor .cm-panel.cm-search .cm-search-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 6px;
+  color: var(--muted);
+  font-size: var(--sm);
+  white-space: nowrap;
+}
+
+.cm-editor .cm-panel.cm-search input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--accent);
+}
+
+.cm-editor .cm-panel.cm-search .cm-search-close {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+
+.cm-editor .cm-panel.cm-search .cm-search-close:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.cm-editor .cm-panel.cm-search .cm-search-close:active {
+  background: var(--pressed);
+}
+
+/* Matches are filled like the editor's other matches, with no outline. */
+.cm-editor .cm-searchMatch {
+  background: color-mix(in srgb, var(--accent-2) 22%, transparent);
+  outline: none;
+  border-radius: 2px;
+}
+
+.cm-editor .cm-searchMatch.cm-searchMatch-selected {
+  background: color-mix(in srgb, var(--accent-2) 45%, transparent);
+}
+
 /* ---------- syntax colours (static highlighting and CodeMirror) ---------- */
 .t-kw {
   color: var(--kw);
@@ -1735,6 +1864,12 @@ button:disabled {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.dialog-note {
+  margin-top: -6px;
+  color: var(--muted);
+  font-size: var(--sm);
 }
 
 .dialog .buttons {
@@ -2625,11 +2760,13 @@ body[data-resizing="y"] {
   box-shadow: var(--focus-glow);
 }
 
+/* The field around it shows focus, so the input itself does not. */
 .guides-list .search input {
   flex: 1;
   min-width: 0;
   border: 0;
   outline: 0;
+  box-shadow: none;
   background: transparent;
   color: var(--text);
   font-size: var(--sm);
@@ -3070,6 +3207,26 @@ textarea.input.mono {
   color: var(--text);
 }
 
+/* A project file whose text does not fit the kind its name gives it, as
+   a schema renamed to .xq: a copper strip over the editor, until the text
+   or the name fits. */
+.kind-warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-2-tint);
+  color: var(--text);
+  font-size: var(--sm);
+}
+
+.kind-warning svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--accent-2);
+}
+
 /* ---------- projects (ST-13) ---------- */
 /* A project's icon on a tint of its colour. */
 .project-mark {
@@ -3166,11 +3323,13 @@ textarea.input.mono {
   gap: 16px;
 }
 
+/* A card in three rows: the mark and name, what is in it and when it
+   changed, and its buttons last. */
 .project-card {
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  padding: 12px 10px 12px 14px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 14px 14px 8px;
 }
 
 /* The open project: tinted in its colour, not a bar along its edge. */
@@ -3179,11 +3338,11 @@ textarea.input.mono {
 }
 
 .project-open {
-  flex: 1;
   min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -3191,14 +3350,15 @@ textarea.input.mono {
   padding: 0;
 }
 
-.project-open .text {
+.project-open .title {
   min-width: 0;
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  align-items: center;
+  gap: 10px;
 }
 
 .project-open .name {
+  min-width: 0;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -3213,14 +3373,46 @@ textarea.input.mono {
 .project-card .actions {
   display: flex;
   gap: 2px;
+  margin: 0 -8px;
 }
 
+.project-card .actions .btn {
+  gap: 6px;
+}
 
 /* The open project fills the explorer down to History; right-click on its
    empty space adds at the project's top. */
 .explorer-part.project-part {
-  flex: 1 0 auto;
+  flex: 1 1 0;
   min-height: 140px;
+  overflow: auto;
+}
+
+/* History under the files, at the height dragged to (it gives way when
+   the window is short), or minimized to its head. Its list scrolls. */
+.explorer-part.history-part {
+  flex: 0 1 auto;
+  min-height: 72px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.explorer-part.history-part.minimized {
+  min-height: 0;
+}
+
+.history-list {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* The splitter above History sits in the explorer's gap. */
+.explorer > .splitter.y {
+  margin: -4px 0;
 }
 
 .project-tree {
@@ -3263,4 +3455,12 @@ textarea.input.mono {
 .btn.primary:active:not(:disabled) {
   background: var(--accent);
   filter: brightness(0.92);
+}
+
+/* A suggestion's kind, after its name (Combobox). */
+.listbox .option .detail {
+  margin-left: auto;
+  padding-left: 16px;
+  font-size: var(--xs);
+  opacity: 0.6;
 }

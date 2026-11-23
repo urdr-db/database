@@ -139,7 +139,11 @@ document (`fn:root`, `fn:id`, `fn:lang`, `fn:path` and a few more), a
 document read only for scan hits is read in part: each hit's subtree
 and its ancestors with their attributes (`NodeStore::read_partial`,
 decision `partial-reads`). The bodies of the functions the query
-declares are part of its plan, so the same check covers them. A call that is not the start of such a scan, such as
+declares are part of its plan, so the same check covers them. A query
+that changes stored nodes in place (`insert`, `delete`, `replace`,
+`rename`, `invoke updating`, outside the `modify` clause of a copy)
+reads its documents whole, since the changed document is built from
+the tree the query read (`changes_nodes_in_place`). A call that is not the start of such a scan, such as
 `count(collection("dictdb/dict"))`, needs its documents whole: the
 engine reads them all before the query, and refuses with `urdr:LIMT0001`
 if they would not fit in the query's memory limit. `document_calls`
@@ -594,7 +598,15 @@ at its root (`FODC0001` otherwise).
 
 `analyze-string` splits a string into `fn:match` and `fn:non-match`
 elements, with `fn:group nr="N"` elements nested as the pattern's
-parentheses are (`urdr_xsd_regex::Regex::parent_group`). `parse-xml` and
+parentheses are (`urdr_xsd_regex::Regex::parent_group`). The evaluator
+validates the result against the schema of Functions and Operators 3.1,
+section C.1 (the in-scope one that declares `fn:analyze-string-result`,
+else W3C's built into `urdr-xq-exec`, see `fn-schemas.NOTICE`), so the
+elements are of types such as `fn:match-type` and `@nr` is an
+`xs:positiveInteger`. Stylesheets are not schema-aware
+(`LowerOptions::no_builtin_schemas`): there the built-in schemas are not
+used, so `fn:json-to-xml` with `validate: true()` raises `FOJS0004` and
+`fn:analyze-string` results are untyped. `parse-xml` and
 `parse-xml-fragment` parse a string into a new document whose base URI is
 the static base URI; the parser loads no external entities and no
 external DTD subset, so a query cannot make the server read a file or
@@ -634,8 +646,19 @@ item. Option values are atomized, so `<d>use-last</d>` is accepted.
 (`builtins::json_to_xml`, `builtins::xml_to_json`) and use the same
 parser. `json-to-xml` builds a document in the
 `http://www.w3.org/2005/xpath-functions` namespace, keeping numbers as
-written, whose base URI is the static base URI of the call; `validate: true()` raises `FOJS0004`, since Urdr is not
-schema-aware. `xml-to-json` checks the representation (`FOJS0006`) and
+written, whose base URI is the static base URI of the call. With
+`validate: true()` the evaluator validates the document against the
+schema for the XML representation of JSON (Functions and Operators 3.1,
+section C.2), so its nodes get the schema's types: the in-scope schema
+that declares `fn:map` when the query imports one (`import schema
+"http://www.w3.org/2005/xpath-functions"`), so that `schema-element(fn:map)`
+names the same declaration, and otherwise W3C's schema built into
+`urdr-xq-exec` (`src/schema-for-json.xsd`, under the W3C Software
+Notice and License, see `fn-schemas.NOTICE`). Duplicate keys are
+then rejected (`FOJS0003`) unless `duplicates` says otherwise, and
+`duplicates: 'retain'` with it is `FOJS0005`. The library function
+alone (`builtins::json_to_xml` with `can_validate` false) still raises
+`FOJS0004`. `xml-to-json` checks the representation (`FOJS0006`) and
 the escapes of `escaped` strings and keys (`FOJS0007`); with
 `indent: true()` it starts each member on a new line, indented by two
 spaces.

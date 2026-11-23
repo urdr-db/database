@@ -19,35 +19,48 @@
 // Results, where an HTML page can be previewed. A stylesheet opened from
 // Browse is a document tab that also runs, so it can be saved too.
 //
+// A stored query file (Browse's "Open in editor": an XQuery or XPath file
+// kept as a binary resource, decision `binary-store`) opens in a query tab
+// that is also a document tab: it runs like a query, and Save stores the
+// text back byte for byte, checked against the version Studio read.
+//
 // A file tab edits a file of one of the user's projects (ST-13, decision
 // `studio-projects`), kept in the browser: an XQuery or XPath file runs
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { ChangedOnDiskError, FolderAccessError } from "../lib/folderStore";
-import { iconFor, ProjectTree } from "../components/Projects";
+import { iconFor, ProjectTree, SaveToProjectDialog } from "../components/Projects";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
+import { Combobox, rank, type Suggestion } from "../components/Combobox";
+import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { documentExtensions, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { documentExtensions, editableSwitch, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
-import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
+import { EDITOR, EXPLORER, explorerName, HISTORY, MINIMIZED, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { createFile, fileKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
+import { textActions } from "../lib/editmenu";
+import { pathAt } from "../editor/pathAt";
+import { toggleComment } from "@codemirror/commands";
+import { gotoLine, openSearchPanel } from "@codemirror/search";
+import { unlogged } from "../lib/requests";
+import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** Items shown before the user asks for all of them. */
@@ -136,6 +149,8 @@ interface Tab extends Omit<StoredTab, "text"> {
   /** A stylesheet tab's outputs from its last run. */
   outputs?: Output[];
   tx?: OpenTransaction;
+  /** A file tab whose text does not fit the kind its name gives it. */
+  kindWarning?: string;
 }
 
 /** The server's schema check (decision `validate-request`): valid or
@@ -156,9 +171,9 @@ function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
 
 
 /** Whether a tab edits XML that is not a stylesheet: a stored document,
- * or an XML file of a project. */
+ * or an XML file of a project. A stored query file is not XML. */
 function isXml(t: Pick<StoredTab, "document" | "file" | "stylesheet">): boolean {
-  return !t.stylesheet && (!!t.document || (!!t.file && fileKind(t.file.path) === "xml"));
+  return !t.stylesheet && ((!!t.document && !t.document.binary) || (!!t.file && fileKind(t.file.path) === "xml"));
 }
 
 /** Whether a tab edits XML: a document, a stylesheet or an XML file. */
@@ -254,8 +269,9 @@ function spanText(s: SourceSpan): string {
 export interface OpenRequest {
   text?: string;
   context: StoredTab["context"];
-  /** A document to open in a document tab, or to switch to if open. */
-  edit?: DocumentRef;
+  /** A document to open in a document tab, or to switch to if open; a
+   * stored query file (`binary`) opens in a query tab that can save it. */
+  edit?: StoredDocument;
   /** A new stylesheet tab, over `context` as its source document. */
   stylesheet?: boolean;
   /** A file of the open project to open, or to switch to if open. */
@@ -296,7 +312,25 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const handlers = useRef<EditorHandlers>({ onRun() {}, onExplain() {}, onChange() {}, onCursor() {} });
   const docHandlers = useRef<DocumentHandlers>({ onSave() {}, onFormat() {}, onChange() {}, onCursor() {}, onProblems() {} });
   const extensions = useMemo(() => editorExtensions(handlers), []);
+  // Checks the query tabs as the user types (decision `live-query-check`).
+  const checker = useMemo(() => (client ? serverChecker(unlogged(client)) : undefined), [client]);
+  // Names on the server, for suggestions in the editor and the context form.
+  const lister = useMemo<Lister>(
+    () => ({
+      // Without a server there is nothing to suggest.
+      databases: async () => (client ? client.listDatabases() : []),
+      collection: async (database, path) => {
+        if (!client) return { collections: [], documents: [] };
+        const l = await client.listCollection(database, path);
+        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
+      },
+    }),
+    [client],
+  );
   const docState = (id: number, text: string) => newState(text, documentExtensions(docHandlers, id));
+  /** A stored query file's editor: a query's, which turns read-only
+   * without write permission. */
+  const storedQuery = useMemo(() => [...extensions, editableSwitch()], [extensions]);
   const states = useRef(new Map<number, EditorState>());
   const aborts = useRef(new Map<number, AbortController>());
   /** Each document tab's text as the server has it. */
@@ -331,7 +365,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs(scope).map((t) => {
-      states.current.set(t.id, editsXml(t) ? docState(t.id, t.text) : newState(t.text, extensions));
+      states.current.set(t.id, editsXml(t) ? docState(t.id, t.text) : newState(t.text, t.document ? storedQuery : extensions));
       const view = isXml(t) ? ("problems" as const) : ("results" as const);
       return { ...t, run: IDLE, explained: UNEXPLAINED, view, messages: [], loading: t.document || t.file ? "loading" : undefined };
     }),
@@ -348,6 +382,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
   const [editorHeight, setEditorHeight] = useStoredSize("editor", EDITOR);
+  const [historyHeight, setHistoryHeight] = useStoredSize("history", HISTORY);
+  const [historyFolded, setHistoryFolded] = useStoredSize("history.minimized", MINIMIZED);
+  const historyMinimized = historyFolded === 1;
   const contextMenu = useContextMenu();
   const contextButton = useRef<HTMLButtonElement>(null);
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
@@ -469,17 +506,18 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     waiting.current.delete(id);
     patch(id, () => ({ loading: "loading", problems: undefined }));
     try {
-      const { text, version } = await client.retrieveDocumentTextVersioned(ref.database, ref.path);
+      const binary = !!tabsRef.current.find((t) => t.id === id)?.document?.binary;
+      const { text, version } = binary ? await retrieveText(client, ref) : await client.retrieveDocumentTextVersioned(ref.database, ref.path);
       saved.current.set(id, text);
       const current = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString();
       if (!keep || current === undefined) {
-        const state = docState(id, text);
+        const state = binary ? newState(text, storedQuery) : docState(id, text);
         states.current.set(id, state);
         if (id === activeRef.current) setEditorState(state);
       }
       const dirty = keep && current !== undefined && current !== text;
       // A stored stylesheet can also be run from its tab.
-      const stylesheet = isStylesheet(keep && current !== undefined ? current : text) || undefined;
+      const stylesheet = (!binary && isStylesheet(keep && current !== undefined ? current : text)) || undefined;
       patch(id, (t) => ({ loading: undefined, document: { ...t.document!, version, dirty }, stylesheet, view: stylesheet && !t.stylesheet ? "results" : t.view }));
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
@@ -505,7 +543,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const state = tab && editsXml(tab) ? docState(id, f.text) : newState(f.text, extensions);
       states.current.set(id, state);
       if (id === activeRef.current) setEditorState(state);
-      patch(id, () => ({ loading: undefined }));
+      patch(id, () => ({ loading: undefined, kindWarning: kindMismatch(ref.path, f.text) }));
       locked.current.delete(id);
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
@@ -531,6 +569,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** File tabs whose file changed on disk under them: nothing is written
    * for them until the user picks which text to keep. */
   const [onDisk, setOnDisk] = useState<number>();
+  /** The tab being saved to the open project as a new file. */
+  const [savingTo, setSavingTo] = useState<number>();
   const paused = useRef(new Set<number>());
   const writeNow = (id: number) => {
     window.clearTimeout(writes.current.get(id));
@@ -538,7 +578,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const tab = tabsRef.current.find((t) => t.id === id);
     if (!tab?.file || tab.loading || paused.current.has(id)) return Promise.resolve();
     const ref = tab.file;
-    return writeFile(ref, tabText(id)).catch((e: unknown) => {
+    const text = tabText(id);
+    const warning = kindMismatch(ref.path, text);
+    if (warning !== tab.kindWarning) patch(id, () => ({ kindWarning: warning }));
+    return writeFile(ref, text).catch((e: unknown) => {
       if (e instanceof ChangedOnDiskError) {
         paused.current.add(id);
         setOnDisk(id);
@@ -619,19 +662,81 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   };
 
   /** Tabs follow a file or folder that moved in its project; changes not
-   * written yet go to the new place. */
+   * written yet go to the new place. A file renamed to another kind, as a
+   * schema from .xsd to .xq, is edited and run as its new kind from then
+   * on (decision ST-D25), its text unchanged. */
   const fileMoved = (project: string, from: string, to: string) => {
     const moves = (t: Tab) => t.file?.project === project && within(t.file.path, from);
     const pending = tabsRef.current.filter((t) => moves(t) && writes.current.has(t.id)).map((t) => t.id);
     for (const id of pending) window.clearTimeout(writes.current.get(id));
-    const next = tabsRef.current.map((t) => {
+    if (view.current) states.current.set(activeRef.current, view.current.state);
+    const rebuilt = new Set<number>();
+    const next = tabsRef.current.map((t): Tab => {
       if (!moves(t)) return t;
       const path = to + t.file!.path.slice(from.length);
-      return { ...t, file: { project, path }, title: nameOf(path) };
+      const moved: Tab = { ...t, file: { project, path }, title: nameOf(path) };
+      const kind = fileKind(path);
+      if (kind === fileKind(t.file!.path)) return moved;
+      const text = states.current.get(t.id)?.doc.toString() ?? "";
+      const changed: Tab = {
+        ...moved,
+        stylesheet: kind === "xslt" || undefined,
+        context: kind === "xml" ? null : t.context,
+        view: kind === "xml" ? "problems" : t.view === "problems" ? "results" : t.view,
+        problems: undefined,
+        schema: undefined,
+        outputs: undefined,
+        run: IDLE,
+        explained: UNEXPLAINED,
+        kindWarning: t.loading ? t.kindWarning : kindMismatch(path, text),
+      };
+      if (editsXml(changed) !== editsXml(t)) {
+        // Another editor: XML's, with its checks, or a query's.
+        aborts.current.get(t.id)?.abort();
+        if (t.tx) {
+          void t.tx.tx.rollback().catch(() => {});
+          changed.tx = undefined;
+          changed.messages = [{ kind: "error", text: `The transaction on ${t.tx.database} is rolled back.`, hint: "The file is no longer a query, so its runs were not saved." }, ...t.messages];
+        }
+        states.current.set(t.id, editsXml(changed) ? docState(t.id, text) : newState(text, extensions));
+        rebuilt.add(t.id);
+      }
+      return changed;
     });
     tabsRef.current = next;
     setTabs(next);
+    if (rebuilt.has(activeRef.current)) setEditorState(states.current.get(activeRef.current)!);
     for (const id of pending) void writeNow(id);
+  };
+
+  /** Keeps a tab's text as a new file of the open project. A query or
+   * stylesheet tab becomes the file's tab; a stored document's tab stays,
+   * and the copy opens in a tab of its own. */
+  const saveToProject = async (id: number, ref: FileRef) => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    if (!tab) return;
+    const text = tabText(id);
+    await createFile(ref, text);
+    onStatus(`Saved to the project as ${ref.path}`);
+    if (tab.document) {
+      openFile(ref);
+      return;
+    }
+    if (view.current && id === activeRef.current) states.current.set(id, view.current.state);
+    const kind = fileKind(ref.path);
+    const next: Tab = { ...tab, file: ref, title: nameOf(ref.path), named: true, stylesheet: kind === "xslt" || undefined, kindWarning: kindMismatch(ref.path, text) };
+    if (kind === "xml") Object.assign(next, { context: null, view: "problems", run: IDLE, explained: UNEXPLAINED });
+    if (editsXml(next) !== editsXml(tab)) {
+      aborts.current.get(id)?.abort();
+      if (tab.tx) {
+        void tab.tx.tx.rollback().catch(() => {});
+        next.tx = undefined;
+      }
+      states.current.set(id, editsXml(next) ? docState(id, text) : newState(text, extensions));
+      if (id === activeRef.current) setEditorState(states.current.get(id)!);
+    }
+    tabsRef.current = tabsRef.current.map((t) => (t.id === id ? next : t));
+    setTabs(tabsRef.current);
   };
 
   /** Tabs of deleted files close. */
@@ -667,7 +772,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     }
   };
 
-  const openDocument = (ref: DocumentRef) => {
+  const openDocument = (ref: StoredDocument) => {
     const there = tabs.find((t) => t.document && sameDocument(t.document, ref));
     if (there) {
       switchTo(there.id);
@@ -675,12 +780,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     }
     leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
-    states.current.set(id, docState(id, ""));
-    const document: StoredDocument = { database: ref.database, path: ref.path };
-    setTabs((all) => [
-      ...all,
-      { id, title: basename(ref.path), context: null, output: "auto", timeoutMs: 0, document, run: IDLE, explained: UNEXPLAINED, view: "problems", messages: [], loading: "loading" },
-    ]);
+    const binary = ref.binary || undefined;
+    states.current.set(id, binary ? newState("", storedQuery) : docState(id, ""));
+    const document: StoredDocument = { database: ref.database, path: ref.path, binary };
+    const tab: Tab = binary
+      ? { id, title: basename(ref.path), named: true, context: active.context, output: "auto", timeoutMs: active.timeoutMs, document, run: IDLE, explained: UNEXPLAINED, view: "results", messages: [], loading: "loading" }
+      : { id, title: basename(ref.path), context: null, output: "auto", timeoutMs: 0, document, run: IDLE, explained: UNEXPLAINED, view: "problems", messages: [], loading: "loading" };
+    // load() reads the tab's kind from here before the next render.
+    tabsRef.current = [...tabsRef.current, tab];
+    setTabs((all) => [...all, tab]);
     setActiveId(id);
     setEditorState(states.current.get(id)!);
     void load(id, ref);
@@ -766,7 +874,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (!client || !ref || tab.loading || tab.saving || !canWrite(ref.database, ref.path)) return;
     const id = tab.id;
     const text = tabText(id);
-    const wrong = checkWellFormed(text);
+    const wrong = ref.binary ? [] : checkWellFormed(text);
     if (wrong.length) {
       patch(id, () => ({ view: "problems" }));
       onStatus("Not saved: the document is not well-formed");
@@ -778,7 +886,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       // The server stores it only if nobody stored or deleted it since
       // Studio read it; a server without versions stores it regardless.
       const check = !force && ref.version ? { expectedVersion: ref.version } : {};
-      const version = await client.storeDocument(ref.database, ref.path, text, check);
+      const version = ref.binary ? await client.storeBinary(ref.database, ref.path, text, check) : await client.storeDocument(ref.database, ref.path, text, check);
       saved.current.set(id, text);
       const dirty = tabText(id) !== text;
       patch(id, (t) => ({ saving: false, document: { ...t.document!, version, dirty } }));
@@ -819,7 +927,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const tab = tabs.find((t) => t.id === id);
     if (text === undefined || !tab?.document) return;
     if (id === activeId && view.current) view.current.dispatch({ changes: { from: 0, to: view.current.state.doc.length, insert: text } });
-    else states.current.set(id, docState(id, text));
+    else states.current.set(id, tab.document.binary ? newState(text, storedQuery) : docState(id, text));
     patch(id, (t) => ({ document: { ...t.document!, dirty: false } }));
   };
 
@@ -1087,7 +1195,11 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   };
 
   docHandlers.current = {
-    onSave: () => void (active.file ? keepFile() : saveDocument()),
+    onSave: () => {
+      if (active.file) void keepFile();
+      else if (active.document) void saveDocument();
+      else if (project) setSavingTo(active.id);
+    },
     onFormat: formatDocument,
     onRun: () => {
       if (active.stylesheet) void execute("run");
@@ -1153,15 +1265,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     );
   }
 
-  const language = active.stylesheet ? "XSLT" : isXml(active) ? "XML" : active.file && fileKind(active.file.path) === "xpath" ? "XPath 3.1" : "XQuery 3.1";
+  const language = active.stylesheet
+    ? "XSLT"
+    : isXml(active)
+      ? "XML"
+      : fileKind(active.file?.path ?? active.document?.path ?? "") === "xpath"
+        ? "XPath 3.1"
+        : "XQuery 3.1";
   useEffect(() => onLanguage?.(language), [language, onLanguage]);
 
   // Permissions can arrive after a document opens.
   const readOnly = active.document ? !!active.loading || !canWrite(active.document.database, active.document.path) : !!active.file && !!active.loading;
   const xmlEditor = editsXml(active);
   useEffect(() => {
-    if (view.current && xmlEditor) setReadOnly(view.current, readOnly);
-  }, [readOnly, editorState, xmlEditor]);
+    if (view.current && (xmlEditor || active.document)) setReadOnly(view.current, readOnly);
+  }, [readOnly, editorState, xmlEditor, active.document]);
 
   // Leaving the page with unsaved text Studio cannot keep asks first.
   useEffect(() => {
@@ -1176,20 +1294,18 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   handlers.current = {
     onRun: () => void execute("run"),
     onExplain: () => void execute("explain"),
-    onChange: () => {
+    onChange: (text) => {
       if (active.file) writeSoon(active.id);
+      // A stored query file is unsaved while its text differs from the
+      // stored one.
+      const dirty = text !== saved.current.get(active.id);
+      if (active.document && !active.loading && !!active.document.dirty !== dirty) patch(active.id, (t) => ({ document: { ...t.document!, dirty } }));
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
-    lister: {
-      // Without a server there is nothing to suggest.
-      databases: async () => (client ? client.listDatabases() : []),
-      collection: async (database, path) => {
-        if (!client) return { collections: [], documents: [] };
-        const l = await client.listCollection(database, path);
-        return { collections: l.collections, documents: l.resources.filter((r) => r.kind === "xml").map((r) => r.name) };
-      },
-    },
+    checker: () => currentChecker(checker),
+    language: () => (active.file && fileKind(active.file.path) === "xpath" ? "xpath" : "xquery"),
+    lister,
   };
 
   useEffect(() => {
@@ -1198,7 +1314,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       // Ctrl/⌘S saves a document tab wherever the focus is on the page,
       // not only in the editor, while the workbench is showing.
       const shown = !!view.current && view.current.dom.offsetParent !== null;
-      if (shown && active.document && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !view.current!.hasFocus) {
+      // A stored query file's editor has no key for it, so this saves it
+      // from there too.
+      if (shown && active.document && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && (!view.current!.hasFocus || active.document.binary)) {
         e.preventDefault();
         void saveDocument();
       }
@@ -1207,6 +1325,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       if (shown && active.file && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !(editsXml(active) && view.current!.hasFocus)) {
         e.preventDefault();
         void keepFile();
+      }
+      // A query or stylesheet kept only in Studio: Ctrl/⌘S asks for a name
+      // to save it under in the open project.
+      if (shown && project && !active.file && !active.document && savingTo === undefined && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s" && !(editsXml(active) && view.current!.hasFocus)) {
+        e.preventDefault();
+        setSavingTo(active.id);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -1253,10 +1377,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           onBrowse={onBrowse}
           onSaveToDatabase={(ref) => void saveFileToDatabase(ref)}
         />
-        <aside aria-label="History" className="explorer-part">
-        <PanelHead label="History">{history.length > 0 && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}</PanelHead>
-        {history.length === 0 && <div className="empty">Queries you run appear here.</div>}
-        <div style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        {/* The history under the files: dragged to any height, or
+            minimized to its head so the files take the room. */}
+        {!historyMinimized && <Splitter axis="y" after label="Resize the history" value={historyHeight} size={HISTORY} onChange={setHistoryHeight} />}
+        <aside aria-label="History" className={historyMinimized ? "explorer-part history-part minimized" : "explorer-part history-part"} style={historyMinimized ? undefined : { height: historyHeight }}>
+        <PanelHead label="History">
+          {history.length > 0 && !historyMinimized && <HeadButton label="Clear" onClick={() => setHistory(clearHistory())} />}
+          <HeadButton
+            label={historyMinimized ? "Show the history" : "Minimize the history"}
+            icon={historyMinimized ? "chev" : "chevd"}
+            onClick={() => setHistoryFolded(historyMinimized ? 0 : 1)}
+          />
+        </PanelHead>
+        {!historyMinimized && history.length === 0 && <div className="empty">Queries you run appear here.</div>}
+        {!historyMinimized && (
+        <div className="history-list">
           {history.map((q, i) => (
             <button
               key={i}
@@ -1278,9 +1413,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             </button>
           ))}
         </div>
+        )}
         </aside>
       </div>
-      <Splitter axis="x" label="Resize the history" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
+      <Splitter axis="x" label="Resize the explorer" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       <main className="workbench">
         <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
           <div className="tabstrip">
@@ -1301,6 +1437,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                       { label: "Rename", onSelect: () => setRenaming(t.id) },
                       { label: "Duplicate", onSelect: () => addTab(tabText(t.id), t.context) },
                       { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+                      !!project && { label: "Save to project…", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => setSavingTo(t.id) },
                       "-",
                       { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
                       tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
@@ -1308,7 +1445,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   }
                 >
                   <span className="flare left" />
-                  <Icon name={t.file ? iconFor(fileKind(t.file.path)) : t.stylesheet ? "transform" : t.document ? "xml" : "query"} size={14} />
+                  <Icon name={t.file ? iconFor(fileKind(t.file.path)) : t.stylesheet ? "transform" : t.document && !t.document.binary ? "xml" : "query"} size={14} />
                   {renaming === t.id ? (
                     <input
                       className="title rename"
@@ -1361,6 +1498,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               document={active.document}
               file={active.file}
               onSaveToDatabase={active.file ? () => void saveFileToDatabase(active.file!) : undefined}
+              onSaveToProject={project && active.stylesheet && !active.file && !active.document ? () => setSavingTo(active.id) : undefined}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
               onFormat={formatDocument}
@@ -1378,6 +1516,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                         <ContextForm
                           trigger={contextButton}
                           value={active.context}
+                          lister={lister}
                           title="Source document"
                           hint="The document the stylesheet transforms. Without one, name an initial template under Parameters."
                           onDone={(context) => {
@@ -1441,6 +1580,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 <ContextForm
                   trigger={contextButton}
                   value={active.context}
+                  lister={lister}
                   onDone={(context) => {
                     if (context !== undefined) patch(active.id, () => ({ context }));
                     setContextOpen(false);
@@ -1483,6 +1623,24 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   )}
                 </span>
               )}
+              {active.document && (
+                <button
+                  type="button"
+                  className="btn"
+                  title={readOnly ? "You may not write this file" : `Save to ${active.document.database} / ${active.document.path}`}
+                  disabled={readOnly || !!active.saving || !client}
+                  onClick={() => void saveDocument()}
+                >
+                  <Icon name="save" size={14} />
+                  Save
+                </button>
+              )}
+              {project && !active.file && !active.document && (
+                <button type="button" className="btn" title={`Save this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`} onClick={() => setSavingTo(active.id)}>
+                  <Icon name="save" size={14} />
+                  Save to project
+                </button>
+              )}
               {active.file && (
                 <button type="button" className="btn" title="Save this file to the database" onClick={() => void saveFileToDatabase(active.file!)}>
                   <Icon name="db" badge="down" size={14} />
@@ -1514,7 +1672,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onRollback={() => void endTransaction(active.id, false)}
             />
           )}
-          <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          {active.kindWarning && (
+            <div className="kind-warning" role="note" aria-label="Kind">
+              <Icon name="alert" size={14} />
+              <span>{active.kindWarning}</span>
+            </div>
+          )}
+          <div style={{ display: "contents" }} onContextMenu={editorMenu}>
+            <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          </div>
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
         <section className="panel results" aria-label={isXml(active) ? "Checks" : "Results"}>
@@ -1634,7 +1800,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
                   {shown.map((item, i) => (
-                    <li key={i} className="result">
+                    <li key={i} className="result" onContextMenu={(e) => resultMenu(e, item, i)}>
                       <span className="n">{i + 1}</span>
                       <pre>{highlighted(item.text, item.kind)}</pre>
                     </li>
@@ -1732,6 +1898,19 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         </ConfirmDialog>
       )}
       {saver.dialogs}
+      {project && savingTo !== undefined && tabs.some((t) => t.id === savingTo) && (() => {
+        const t = tabs.find((t) => t.id === savingTo)!;
+        return (
+          <SaveToProjectDialog
+            project={project}
+            initial={t.document ? basename(t.document.path) : t.title}
+            kind={t.document ? "xml" : t.stylesheet ? "xslt" : "xquery"}
+            copy={!!t.document}
+            onClose={() => setSavingTo(undefined)}
+            onSubmit={(ref) => saveToProject(t.id, ref)}
+          />
+        );
+      })()}
       {onDisk !== undefined && (
         <Dialog title={`${tabs.find((t) => t.id === onDisk)?.title ?? "The file"} changed on disk`} onClose={() => setOnDisk(undefined)}>
           <div className="dialog-form">
@@ -1768,11 +1947,63 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     </>
   );
 
+  /** The editor's right-click menu: the text actions, then what the tab
+   * does, then editing helpers, and for a path in collection("…") or
+   * doc("…") under the pointer, where it leads. */
+  function editorMenu(e: MouseEvent) {
+    const v = view.current;
+    if (!v) return;
+    const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    const text = v.state.doc.toString();
+    const xml = editsXml(active);
+    const at = v.posAtCoords({ x: e.clientX, y: e.clientY });
+    const path = !xml && at !== null ? pathAt(text, at) : undefined;
+    const writable = active.document ? canWrite(active.document.database, active.document.path) : false;
+    const where = path && (path.path ? `${path.database}/${path.path}` : path.database);
+    const command = (run: (view: EditorView) => boolean) => () => {
+      v.focus();
+      run(v);
+    };
+    contextMenu.open(e, active.title, [
+      ...textActions(e.target),
+      "-",
+      !xml && { label: "Run", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !xml && { label: "Explain", hint: `Shift+${mod}Enter`, onSelect: () => void execute("explain") },
+      !!active.stylesheet && { label: "Run stylesheet", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !!active.document && writable && { label: "Save", hint: `${mod}S`, onSelect: () => void saveDocument() },
+      xml && !readOnly && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(text) },
+      !xml && { label: "Open a copy in a new tab", onSelect: () => addTab(text, active.context) },
+      "-",
+      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
+      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      !!path && "-",
+      !!path && { label: <>Show <span className="mono">{where}</span> in Browse</>, onSelect: () => (path.kind === "document" ? onReveal({ database: path.database, path: path.path }) : onBrowse(path.database, path.path)) },
+      !!path && path.kind === "document" && !!path.path && { label: "Use as the query's context", onSelect: () => patch(active.id, () => ({ context: { database: path.database, path: path.path } })) },
+      !!path && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where!) },
+    ]);
+  }
+
+  /** A result item's right-click menu. */
+  function resultMenu(e: MouseEvent, item: Item, i: number) {
+    // Selected text keeps the plain Copy of the text actions.
+    const text = textActions(e.target);
+    contextMenu.open(e, `Item ${i + 1}`, [
+      ...text,
+      "-",
+      { label: "Copy item", onSelect: () => void navigator.clipboard?.writeText(item.text) },
+      { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      { label: "Download results", onSelect: download },
+    ]);
+  }
+
   function stylesheetTabMenu(t: Tab) {
     return [
       { label: "Rename", onSelect: () => setRenaming(t.id) },
       { label: "Duplicate", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate) },
       { label: "Copy stylesheet", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+      !!project && { label: "Save to project…", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => setSavingTo(t.id) },
       "-" as const,
       { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
       tabs.length > 1 && { label: "Close other tabs", onSelect: () => closeOthers(t.id) },
@@ -1797,10 +2028,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const writable = canWrite(ref.database, ref.path);
     return [
       t.id === activeId && writable && { label: "Save", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void saveDocument() },
-      t.id === activeId && writable && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
-      !!ref.dirty && { label: "Revert to the stored document", onSelect: () => revert(t.id) },
-      { label: "Query this document", onSelect: () => addTab("/*\n", { database: ref.database, path: ref.path }) },
+      t.id === activeId && writable && !ref.binary && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      !!ref.dirty && { label: ref.binary ? "Revert to the stored file" : "Revert to the stored document", onSelect: () => revert(t.id) },
+      !ref.binary && { label: "Query this document", onSelect: () => addTab("/*\n", { database: ref.database, path: ref.path }) },
+      ref.binary && { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Show in Browse", onSelect: () => onReveal(ref) },
+      !!project && { label: "Save a copy to project…", onSelect: () => setSavingTo(t.id) },
       { label: "Copy path", hint: `${ref.database}/${ref.path}`, onSelect: () => void navigator.clipboard?.writeText(`${ref.database}/${ref.path}`) },
       "-" as const,
       { label: "Close", hint: "Middle-click", onSelect: () => closeTab(t.id) },
@@ -1818,6 +2051,7 @@ function DocumentBar({
   document: ref,
   file,
   onSaveToDatabase,
+  onSaveToProject,
   readOnly,
   onReveal,
   onFormat,
@@ -1836,6 +2070,8 @@ function DocumentBar({
   onSave(): void;
   /** A project file's Save to database, where its kind can be stored. */
   onSaveToDatabase?(): void;
+  /** A stylesheet kept only in Studio: Save to project, when one is open. */
+  onSaveToProject?(): void;
   onProblems(): void;
   /** A stylesheet's pickers. */
   transform?: ReactNode;
@@ -1888,6 +2124,12 @@ function DocumentBar({
           <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
             <Icon name="save" size={14} />
             {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+          </button>
+        )}
+        {onSaveToProject && (
+          <button type="button" className="btn" title={`Save this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`} onClick={onSaveToProject}>
+            <Icon name="save" size={14} />
+            Save to project
           </button>
         )}
         {file && onSaveToDatabase && (
@@ -1988,21 +2230,28 @@ function ContextForm({
   value,
   title = "Context document",
   hint = "Run queries against a stored document, so that // searches it.",
+  lister,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   value: StoredTab["context"];
   title?: string;
   hint?: string;
+  /** Names on the server, suggested as the user types. */
+  lister?: Lister;
   onDone: (v: StoredTab["context"] | undefined) => void;
 }) {
   const [database, setDatabase] = useState(value?.database ?? "");
   const [path, setPath] = useState(value?.path ?? "");
   const form = useRef<HTMLFormElement>(null);
-  // A press outside or Escape closes it unchanged.
-  useDismiss([form, trigger], () => onDone(undefined));
+  const databaseList = useRef<HTMLDivElement>(null);
+  const pathList = useRef<HTMLDivElement>(null);
+  // A press outside or Escape closes it unchanged; the suggestion lists
+  // float outside the form but belong to it.
+  useDismiss([form, trigger, databaseList, pathList], () => onDone(undefined));
   // Under its button, on the page's body so that its glass blurs.
   const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH) : undefined));
+  const suggestions = useMemo(() => contextSuggestions(lister), [lister]);
   return createPortal(
     <form
       ref={form}
@@ -2017,11 +2266,19 @@ function ContextForm({
       <span style={{ color: "var(--muted)" }}>{hint}</span>
       <label className="field">
         <span>Database</span>
-        <input className="input small" value={database} onChange={(e) => setDatabase(e.target.value)} autoFocus spellCheck={false} />
+        <Combobox label="Database" value={database} onChange={setDatabase} suggest={suggestions.databases} listRef={databaseList} autoFocus />
       </label>
       <label className="field">
         <span>Document path</span>
-        <input className="input small mono" value={path} onChange={(e) => setPath(e.target.value)} placeholder="collection/document.xml" spellCheck={false} />
+        <Combobox
+          label="Document path"
+          className="input small mono"
+          value={path}
+          onChange={setPath}
+          suggest={(typed) => suggestions.paths(database.trim(), typed)}
+          listRef={pathList}
+          placeholder="collection/document.xml"
+        />
       </label>
       <div className="buttons">
         <button type="button" className="btn ghost" onClick={() => onDone(null)}>
@@ -2034,6 +2291,37 @@ function ContextForm({
     </form>,
     document.body,
   );
+}
+
+/** What the context form suggests: the databases, then one collection
+ * level at a time and its XML documents. Listings are kept while the form
+ * is open. */
+function contextSuggestions(lister: Lister | undefined) {
+  const listings = new Map<string, Promise<{ collections: string[]; documents: string[] }>>();
+  let databases: Promise<string[]> | undefined;
+  return {
+    async databases(typed: string): Promise<Suggestion[]> {
+      if (!lister) return [];
+      databases ??= lister.databases().catch(() => []);
+      return rank((await databases).map((d) => ({ value: d })), typed.trim());
+    },
+    async paths(database: string, typed: string): Promise<Suggestion[]> {
+      if (!lister || !database) return [];
+      const cut = typed.lastIndexOf("/");
+      const dir = typed.slice(0, cut + 1).replace(/^\//, "");
+      const key = `${database}\n${dir}`;
+      if (!listings.has(key)) listings.set(key, lister.collection(database, dir.replace(/\/$/, "")).catch(() => ({ collections: [], documents: [] })));
+      const l = await listings.get(key)!;
+      const own = (full: string) => full.slice(full.lastIndexOf("/") + 1);
+      return rank(
+        [
+          ...l.collections.map((c) => ({ value: `${dir}${own(c)}/`, label: `${own(c)}/`, detail: "collection" })),
+          ...l.documents.map((d) => ({ value: `${dir}${d}`, label: d, detail: "document" })),
+        ],
+        typed.slice(cut + 1),
+      );
+    },
+  };
 }
 
 /** "2 set", "main", or "none": what the Parameters picker shows. */
@@ -2182,4 +2470,15 @@ function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; stat
 
 function formatBytes(n: number): string {
   return n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(1)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+/** Reads a stored query file's text and version. Its bytes must be UTF-8
+ * text: anything else is not shown, so that a save cannot garble it. */
+async function retrieveText(client: Client, ref: DocumentRef): Promise<{ text: string; version: string }> {
+  const { data, version } = await client.retrieve(ref.database, ref.path);
+  try {
+    return { text: new TextDecoder("utf-8", { fatal: true }).decode(data), version };
+  } catch {
+    throw new Error(`${ref.database} / ${ref.path} is not UTF-8 text, so it cannot be edited. Download it instead.`);
+  }
 }

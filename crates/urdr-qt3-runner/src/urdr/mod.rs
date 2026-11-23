@@ -492,6 +492,7 @@ impl UrdrProcessor {
                     libraries: &program.libraries,
                     schemas: &program.schemas,
                     collations: &host_collations(&static_context.collations),
+                    no_builtin_schemas: false,
                 },
             )
             .map_err(plan_error)?,

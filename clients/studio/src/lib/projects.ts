@@ -127,6 +127,54 @@ export function starter(kind: FileKind): string {
   }
 }
 
+/** How the guides and messages name each kind. */
+export const KIND_NAME: Record<FileKind, string> = { xquery: "XQuery", xpath: "XPath", xml: "XML", xslt: "XSLT" };
+
+const XSLT_NS = "http://www.w3.org/1999/XSL/Transform";
+const XSD_NS = "http://www.w3.org/2001/XMLSchema";
+
+/** What a file's text plainly is, from how it starts: XML (a stylesheet,
+ * a schema or any other document), a query, or undefined when it could be
+ * either, as a query that is an element constructor could. */
+function looksLike(text: string): { kind: FileKind; what: string; ext: string } | undefined {
+  const t = text.replace(/^﻿/, "");
+  if (!t.trim()) return undefined;
+  // The root element's name, after any declaration, comments, processing
+  // instructions and doctype.
+  const root = /^\s*(?:(?:<\?[\s\S]*?\?>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<([A-Za-z_][\w.:-]*)/i.exec(t)?.[1];
+  const local = root?.slice(root.indexOf(":") + 1);
+  if (root && (local === "stylesheet" || local === "transform") && t.includes(XSLT_NS)) return { kind: "xslt", what: "an XSLT stylesheet", ext: "xsl" };
+  if (root && local === "schema" && t.includes(XSD_NS)) return { kind: "xml", what: "an XML Schema", ext: "xsd" };
+  // A query cannot start with an XML declaration or a doctype.
+  if (/^\s*(?:<\?xml\s|<!DOCTYPE\s)/i.test(t)) return { kind: "xml", what: "an XML document", ext: "xml" };
+  if (!t.trimStart().startsWith("<")) return { kind: "xquery", what: "a query", ext: "xq" };
+  return undefined;
+}
+
+/**
+ * Why a file's text does not fit the kind its name gives it, or undefined
+ * when it does or could. Studio edits and runs a file by its extension
+ * (decision ST-D25), so a schema renamed from .xsd to .xq opens as XQuery;
+ * this is what says so.
+ */
+export function kindMismatch(path: string, text: string): string | undefined {
+  const kind = fileKind(path);
+  const seen = looksLike(text);
+  const ending = path.lastIndexOf(".") > path.lastIndexOf("/") ? `.${path.slice(path.lastIndexOf(".") + 1)}` : "";
+  const treated = `Studio treats it as ${KIND_NAME[kind]} by its name${ending ? `, which ends in ${ending}` : ""}`;
+  if (kind === "xquery" || kind === "xpath") {
+    if (!seen || seen.kind === "xquery") return undefined;
+    return `This text looks like ${seen.what}, but ${treated}. Rename it to end in .${seen.ext} to edit it as ${seen.kind === "xslt" ? "a stylesheet" : "XML"}.`;
+  }
+  if (kind === "xslt") {
+    if (seen?.kind === "xquery") return `This text looks like a query, not a stylesheet, but ${treated}. Rename it to end in .xq to run it as XQuery.`;
+    if (text.trim() && !text.includes(XSLT_NS)) return `This text does not look like an XSLT stylesheet, but ${treated}. A stylesheet's root is xsl:stylesheet, in the XSLT namespace.`;
+    return undefined;
+  }
+  if (seen?.kind === "xquery") return `This text looks like a query, not XML, but ${treated}. Rename it to end in .xq to run it as XQuery.`;
+  return undefined;
+}
+
 /** The file a project's settings travel in, in a zip or a folder on disk:
  * its icon, colour, bookmarks and links. */
 export const MANIFEST = ".urdr-project.json";
