@@ -879,6 +879,11 @@ pub struct StaticScope {
     /// The in-scope schema definitions, whose simple types
     /// `fn:function-lookup` finds the constructor functions of.
     pub schemas: Schemas,
+    /// `declare construction strip`: constructed elements are
+    /// `xs:untyped` and copies lose their types. The default, `preserve`,
+    /// makes constructed elements `xs:anyType` and copies keep their type
+    /// annotations (XQuery 3.1, sections 3.9.1.3 and 4.6).
+    pub construction_strip: bool,
 }
 
 impl StaticScope {
@@ -895,6 +900,7 @@ impl StaticScope {
             decimal_formats: Arc::from(Vec::new()),
             base_uri: None,
             schemas: Schemas::default(),
+            construction_strip: false,
         }
     }
 }

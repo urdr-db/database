@@ -30,11 +30,12 @@ const SCHEMA: &str = r#"
           </xs:complexType>
         </xs:element>
       </xs:sequence>
+      <xs:attribute name="kind" type="xs:QName"/>
     </xs:complexType>
   </xs:element>
 </xs:schema>"#;
 
-const DOC: &str = r#"<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+const DOC: &str = r#"<root xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" kind="xsi:nil">
   <date>2026-11-21</date>
   <n>2</n>
   <nums>a b c</nums>
@@ -129,4 +130,58 @@ fn nilled_and_ids_come_from_validation() {
     assert!(boolean("id('x') is /root/item[1]/key"));
     assert!(boolean("element-with-id('x') is /root/item[1]"));
     assert!(boolean("idref('y') is /root/item[1]/@ref"));
+}
+
+#[test]
+fn construction_preserve_keeps_the_types_of_copies() {
+    // The default construction mode is preserve (XQuery 3.1, section C.1).
+    assert!(boolean(
+        "<e>{/root/n}</e>/n instance of element(*, xs:integer)"
+    ));
+    assert!(boolean("<e>{/root/n}</e>/n + 1 eq 3"));
+    assert!(boolean(
+        "<e>{/root/item[1]/@ref}</e>/@ref instance of attribute(*, xs:IDREFS)"
+    ));
+    assert!(boolean("nilled(<e>{/root/empty}</e>/empty)"));
+    assert!(boolean("document { /root/item } ! exists(id('y'))"));
+    // A constructed element is xs:anyType, not xs:untyped.
+    assert!(boolean("<e/> instance of element(*, xs:anyType)"));
+    assert!(boolean("not(<e/> instance of element(*, xs:untyped))"));
+    assert!(boolean(
+        "data(<e>{/root/n}</e>) instance of xs:untypedAtomic"
+    ));
+}
+
+#[test]
+fn construction_strip_makes_untyped_copies() {
+    let strip = "declare construction strip; ";
+    for q in [
+        "<e/> instance of element(*, xs:untyped)",
+        "<e>{/root/n}</e>/n instance of element(*, xs:untyped)",
+        "<e>{/root/item[1]/@ref}</e>/@ref instance of attribute(*, xs:untypedAtomic)",
+        "not(nilled(<e>{/root/empty}</e>/empty))",
+        "document { /root/item } ! empty(id('y'))",
+        "exists(<e>{/root/@kind}</e>)",
+    ] {
+        assert!(boolean(&format!("{strip}{q}")), "{q}");
+    }
+}
+
+#[test]
+fn copies_that_would_lose_the_namespaces_of_a_qname_are_errors() {
+    // XQTY0086: under construction preserve, a copied attribute on its
+    // own, or any copy under copy-namespaces no-preserve, whose typed
+    // value holds a QName.
+    let e = run("<e>{/root/@kind}</e>").unwrap_err();
+    assert_eq!(e.code, "XQTY0086");
+    let e = run("declare copy-namespaces no-preserve, inherit; <e>{/root}</e>").unwrap_err();
+    assert_eq!(e.code, "XQTY0086");
+    // Copied with its element, under copy-namespaces preserve, the QName
+    // keeps its namespaces.
+    assert!(boolean(
+        "<e>{/root}</e>/root/@kind instance of attribute(*, xs:QName)"
+    ));
+    assert!(boolean(
+        "declare copy-namespaces no-preserve, inherit; exists(<e>{/root/n}</e>)"
+    ));
 }

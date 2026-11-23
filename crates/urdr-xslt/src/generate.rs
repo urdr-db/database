@@ -706,6 +706,12 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
     g.collect()?;
     let mut prolog = Vec::new();
     let mut params = Vec::new();
+    // XSLT builds untyped result trees: copies lose their types unless a
+    // `validation` attribute asks otherwise (XSLT 3.0, section 25.4.1).
+    prolog.push(PrologDecl::Construction {
+        preserve: false,
+        span: sp(),
+    });
     prolog.push(PrologDecl::ContextItem {
         ty: None,
         external: true,
