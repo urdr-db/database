@@ -585,17 +585,21 @@ message DeleteDocument {
   uint64 transaction = 4;
 }
 
-// Checks `data` against XML Schema as the document `path` of `database`
+// Checks `data` against its schemas as the document `path` of `database`
 // would be stored, without storing it (decision `validate-request`). An
 // editor sends it as the user types. The schema is `schema`, a path such
 // as "/archive/schemas/letters.xsd" or one relative to `path`; or, when
-// it is empty, the one the document's location hints name:
-// `xml-model` processing instructions, `xsi:schemaLocation` and
-// `xsi:noNamespaceSchemaLocation`, resolved against "/database/path".
-// Includes and imports resolve the same way. Schemas are read from the
-// server's databases, or downloaded once over https: from a site the
-// administrator lists and kept (decision `schema-sources`). A long text is sent in pieces as for StoreDocument:
-// `continued = true`, then DocumentData frames.
+// it is empty, the ones the document's location hints name:
+// `xml-model` processing instructions, `xsi:schemaLocation`,
+// `xsi:noNamespaceSchemaLocation` and, from protocol 1.7, the DOCTYPE,
+// resolved against "/database/path". Before 1.7 only XML Schema is
+// checked; from 1.7 each hint is checked in its own language: XML Schema,
+// RELAX NG (XML or compact syntax, with the Schematron rules a grammar
+// embeds), ISO Schematron and DTD. Includes, imports and external subsets
+// resolve the same way. Schemas are read from the server's databases, or
+// downloaded once over https: from a site the administrator lists and
+// kept (decision `schema-sources`). A long text is sent in pieces as for
+// StoreDocument: `continued = true`, then DocumentData frames.
 //
 // Needs `read` on the collection of `path` and on each schema document.
 // The server answers with one or more ValidationReport frames, then
@@ -620,28 +624,68 @@ enum ValidationStatus {
   VALIDATION_STATUS_NO_SCHEMA = 3;
 }
 
+// The language of a schema (protocol 1.7).
+enum SchemaLanguage {
+  // Not said: a server before 1.7, which checks XML Schema only.
+  SCHEMA_LANGUAGE_UNSPECIFIED = 0;
+  SCHEMA_LANGUAGE_XSD = 1;
+  // RELAX NG, in XML or compact syntax.
+  SCHEMA_LANGUAGE_RELAX_NG = 2;
+  // ISO Schematron, standalone or embedded in a RELAX NG grammar.
+  SCHEMA_LANGUAGE_SCHEMATRON = 3;
+  SCHEMA_LANGUAGE_DTD = 4;
+}
+
+// How much an issue matters (protocol 1.7).
+enum ValidationSeverity {
+  // Not said: a server before 1.7, where every issue is an error.
+  VALIDATION_SEVERITY_UNSPECIFIED = 0;
+  // The document breaks the schema.
+  VALIDATION_SEVERITY_ERROR = 1;
+  // Advice: a Schematron check whose role is `warning`, `warn` or
+  // `nonfatal`. It does not make the document invalid.
+  VALIDATION_SEVERITY_WARNING = 2;
+  // Information: a Schematron check whose role is `info` or
+  // `information`. It does not make the document invalid.
+  VALIDATION_SEVERITY_INFO = 3;
+}
+
 // One way the document breaks its schema.
 message ValidationIssue {
-  // The XSD constraint broken, such as "cvc-complex-type.2.4"; empty for
-  // what the validator cannot check yet.
+  // The constraint broken: for XML Schema the constraint's name, such as
+  // "cvc-complex-type.2.4", empty for what the validator cannot check
+  // yet; for Schematron the check's `id`, if it has one; empty for
+  // RELAX NG and DTD.
   string constraint = 1;
   // The element or attribute, as a path with each element's position
   // among its siblings of the same name: "/letters[1]/letter[2]/@n".
   // Names in a namespace without a prefix are written "Q{uri}local".
+  // Every language gives paths in this form. Empty for an error in a
+  // DTD's declarations.
   string path = 2;
   // What is wrong, for people.
   string message = 3;
+  // The language of the schema that found it (protocol 1.7).
+  SchemaLanguage language = 4;
+  // How much it matters (protocol 1.7).
+  ValidationSeverity severity = 5;
 }
 
 // The answer to Validate. A long list of issues may be split over several
-// frames: the first carries `status`, `schemas` and `note`, and the client
-// concatenates `issues`.
+// frames: the first carries `status`, `schemas`, `note` and `languages`,
+// and the client concatenates `issues`. The status is INVALID when an
+// issue is an error; warnings and information alone leave it VALID.
 message ValidationReport {
   ValidationStatus status = 1;
   // The schema documents used, as paths such as "/archive/letters.xsd".
   repeated string schemas = 2;
   repeated ValidationIssue issues = 3;
+  // Why nothing was checked with NO_SCHEMA; otherwise what was left out,
+  // such as a hint whose schema is not stored, or empty.
   string note = 4;
+  // The languages the document was checked in, in the order checked
+  // (protocol 1.7).
+  repeated SchemaLanguage languages = 5;
 }
 
 // Describes the schema of a document's text as an outline, for an editor's
