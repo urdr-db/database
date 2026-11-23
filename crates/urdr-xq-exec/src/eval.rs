@@ -777,7 +777,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 .collect::<R<Vec<_>>>()
                 .and_then(|args| crate::functions::call_user(*function, args, &cx, span)),
         ),
-        OpKind::FunctionRef(r) => one(crate::functions::reference(*r, &cx)),
+        OpKind::FunctionRef(r) => one(crate::functions::reference(r.clone(), &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
         OpKind::MapConstructor(entries) => result(crate::functions::map_constructor(entries, &cx)),
         OpKind::ArrayConstructor { members, curly } => {
@@ -1351,7 +1351,7 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
                     &*d.namespace == ns
                         && &*d.local == local
                         && (d.nillable || node.nilled() != Some(true))
-                        && node.type_annotation().is_some_and(|a| d.ty.admits(&a))
+                        && node.type_annotation().is_some_and(|a| d.ty.derives(&a))
                 })
             }
         }

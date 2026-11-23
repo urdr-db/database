@@ -942,6 +942,13 @@ impl Checker {
                     occurrence: Occurrence::Optional,
                 }),
             }),
+            FunctionRef::SchemaConstructor(t, _) => {
+                let (params, ret) = t.constructor_signature();
+                Some(ItemTest::Function {
+                    params,
+                    ret: Box::new(ret),
+                })
+            }
             FunctionRef::Focused(..)
             | FunctionRef::ErrorConstructor
             | FunctionRef::ListConstructor(_) => None,

@@ -36,6 +36,29 @@ impl SchemaTypeRef {
         admits(&self.annotation(), a)
     }
 
+    /// `derives-from(a, this type)` (XPath 3.1, section 2.5.6.1): `a` is
+    /// this type or derived from it, or this is a pure union type (one
+    /// without facets) and `a` is one of its member types or derived from
+    /// one. Used for the type of a node in `element(N, T)` and
+    /// `schema-element(N)`.
+    #[must_use]
+    pub fn derives(&self, a: &TypeAnnotation) -> bool {
+        self.admits(a)
+            || (matches!(self.simple(), Some(Variety::Union(_)))
+                && !self.simple_type().is_some_and(xsd::SimpleType::has_facets)
+                && self.admits_atomic(a))
+    }
+
+    fn simple_type(&self) -> Option<&xsd::SimpleType> {
+        match self.ty {
+            TypeRef::Defined(id) => match &self.schema.type_def(id).kind {
+                TypeKind::Simple(st) => Some(st),
+                TypeKind::Complex(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Whether `v` is a value of this simple type: its type is this type,
     /// derived from it, or (for a union) from one of its members.
     #[must_use]
@@ -51,6 +74,124 @@ impl SchemaTypeRef {
             .atomic_members(self.ty)
             .into_iter()
             .any(|m| admits(&self.schema.annotation(m), a))
+    }
+
+    /// Whether every value of this simple type is a value of `other`
+    /// (XPath 3.1, section 2.5.6.2): this type is `other` or derived from
+    /// it, or it is a union whose atomic members all are.
+    #[must_use]
+    pub fn is_subtype_of(&self, other: &SchemaTypeRef) -> bool {
+        if other.admits(&self.annotation()) || other.admits_atomic(&self.annotation()) {
+            return true;
+        }
+        let members = self.union_members();
+        !members.is_empty() && members.iter().all(|m| other.admits_atomic(&m.annotation()))
+    }
+
+    /// Whether every value of this simple type is of the built-in atomic
+    /// type `other`.
+    #[must_use]
+    pub fn is_subtype_of_atomic(&self, other: AtomicType) -> bool {
+        let members = self.union_members();
+        if members.is_empty() {
+            return self.builtin().is_subtype_of(other);
+        }
+        members.iter().all(|m| m.builtin().is_subtype_of(other))
+    }
+
+    /// For a union type without list members, its atomic members; empty
+    /// for any other type.
+    fn union_members(&self) -> Vec<SchemaTypeRef> {
+        if !matches!(self.simple(), Some(Variety::Union(_))) || self.may_be_list() {
+            return Vec::new();
+        }
+        self.schema
+            .atomic_members(self.ty)
+            .into_iter()
+            .map(|ty| SchemaTypeRef {
+                schema: Arc::clone(&self.schema),
+                ty,
+            })
+            .collect()
+    }
+
+    /// Whether a value of this type may be several atomic values: a list
+    /// type, or a union with a list among its members.
+    #[must_use]
+    pub fn may_be_list(&self) -> bool {
+        match self.simple() {
+            Some(Variety::List(_)) => true,
+            Some(Variety::Union(members)) => members.iter().any(|m| {
+                SchemaTypeRef {
+                    schema: Arc::clone(&self.schema),
+                    ty: *m,
+                }
+                .may_be_list()
+            }),
+            _ => false,
+        }
+    }
+
+    /// The signature of this type's constructor function:
+    /// `function(xs:anyAtomicType?) as T?`, or `as xs:anyAtomicType*` when
+    /// a value of the type may be several values.
+    #[must_use]
+    pub fn constructor_signature(&self) -> (Vec<crate::SeqType>, crate::SeqType) {
+        use crate::{ItemTest, Occurrence, SeqType};
+        let param = SeqType {
+            item: Some(ItemTest::Atomic(AtomicType::AnyAtomicType)),
+            occurrence: Occurrence::Optional,
+        };
+        let ret = if let Some(Variety::List(item)) = self.simple() {
+            let item = match *item {
+                TypeRef::Builtin(a) => ItemTest::Atomic(a),
+                ty => ItemTest::Schema(SchemaTypeRef {
+                    schema: Arc::clone(&self.schema),
+                    ty,
+                }),
+            };
+            SeqType {
+                item: Some(item),
+                occurrence: Occurrence::ZeroOrMore,
+            }
+        } else if self.may_be_list() {
+            SeqType {
+                item: Some(ItemTest::Atomic(AtomicType::AnyAtomicType)),
+                occurrence: Occurrence::ZeroOrMore,
+            }
+        } else {
+            SeqType {
+                item: Some(ItemTest::Schema(self.clone())),
+                occurrence: Occurrence::Optional,
+            }
+        };
+        (vec![param], ret)
+    }
+
+    /// Whether this type is namespace-sensitive (XPath 3.1, section
+    /// 3.1.5.2): `xs:QName`, `xs:NOTATION` or a type derived from them, or
+    /// a list or union with such an item or member type. An untyped value
+    /// cannot be converted to it (`XPTY0117`).
+    #[must_use]
+    pub fn is_namespace_sensitive(&self) -> bool {
+        let sensitive = |t: AtomicType| {
+            t.is_subtype_of(AtomicType::QName) || t.is_subtype_of(AtomicType::Notation)
+        };
+        match self.simple() {
+            Some(Variety::List(item)) => SchemaTypeRef {
+                schema: Arc::clone(&self.schema),
+                ty: *item,
+            }
+            .is_namespace_sensitive(),
+            Some(Variety::Union(members)) => members.iter().any(|m| {
+                SchemaTypeRef {
+                    schema: Arc::clone(&self.schema),
+                    ty: *m,
+                }
+                .is_namespace_sensitive()
+            }),
+            _ => sensitive(self.builtin()),
+        }
     }
 
     /// Whether this is a list type.
@@ -110,6 +251,18 @@ impl SchemaTypeRef {
                 format!("a value of type xs:{from} cannot be cast to a list type"),
             ));
         }
+        // A value of one of a union's member types is returned unchanged,
+        // provided it meets the facets of the type (Functions and
+        // Operators 3.1, section 19.3.5).
+        if !matches!(self.ty, TypeRef::Builtin(_)) && self.admits_atomic(&v.annotation()) {
+            let own = OwnPrefix::of(v, prefixes);
+            let resolver: &dyn PrefixResolver = own.as_ref().map_or(prefixes, |o| o);
+            return self
+                .schema
+                .simple_value(self.ty, &xsd_canonical(v), resolver)
+                .map(|_| vec![v.clone()])
+                .map_err(|e| ("FORG0001", e));
+        }
         let mut error = (
             "XPTY0004",
             format!("a value of type xs:{from} cannot be cast to {self}"),
@@ -120,8 +273,8 @@ impl SchemaTypeRef {
                 ty: m,
             }
             .builtin();
-            let lexical = match urdr_xsd_types::cast(v, builtin, prefixes) {
-                Ok(c) => xsd_canonical(&c),
+            let cast = match urdr_xsd_types::cast(v, builtin, prefixes) {
+                Ok(c) => c,
                 Err(e) => {
                     if e.code() != "XPTY0004" {
                         error = (e.code(), e.message().to_owned());
@@ -129,6 +282,12 @@ impl SchemaTypeRef {
                     continue;
                 }
             };
+            let lexical = xsd_canonical(&cast);
+            // A QName or NOTATION keeps its own namespace: its prefix in
+            // the canonical form resolves to it, whatever the static
+            // context binds the prefix to.
+            let own = OwnPrefix::of(&cast, prefixes);
+            let prefixes: &dyn PrefixResolver = own.as_ref().map_or(prefixes, |o| o);
             // The member's value, which must also meet the facets of the
             // type itself when that restricts a union.
             let whole = |values| {
@@ -149,6 +308,37 @@ impl SchemaTypeRef {
             }
         }
         Err(error)
+    }
+}
+
+/// Resolves the prefix of one QName value to its namespace, and every
+/// other prefix as `outer` does.
+struct OwnPrefix<'a> {
+    prefix: String,
+    namespace: String,
+    outer: &'a dyn PrefixResolver,
+}
+
+impl<'a> OwnPrefix<'a> {
+    fn of(v: &AtomicValue, outer: &'a dyn PrefixResolver) -> Option<Self> {
+        match v.payload() {
+            urdr_xdm::Payload::QName(q) => Some(OwnPrefix {
+                prefix: q.prefix().unwrap_or("").to_owned(),
+                namespace: q.namespace().unwrap_or("").to_owned(),
+                outer,
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl PrefixResolver for OwnPrefix<'_> {
+    fn resolve(&self, prefix: &str) -> Option<String> {
+        if prefix == self.prefix {
+            Some(self.namespace.clone())
+        } else {
+            self.outer.resolve(prefix)
+        }
     }
 }
 
@@ -318,13 +508,19 @@ pub fn type_named(schemas: &[Arc<xsd::Schema>], ns: &str, local: &str) -> Option
 }
 
 /// The in-scope schema definitions a `validate` expression validates
-/// against, compared by identity.
+/// against, compared by identity (any two empty lists are equal).
 #[derive(Clone)]
 pub struct Schemas(pub Arc<[Arc<xsd::Schema>]>);
 
 impl PartialEq for Schemas {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Arc::ptr_eq(&self.0, &other.0) || (self.0.is_empty() && other.0.is_empty())
+    }
+}
+
+impl Default for Schemas {
+    fn default() -> Self {
+        Schemas(Arc::from(Vec::new()))
     }
 }
 
