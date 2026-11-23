@@ -1,5 +1,6 @@
 // Query tabs and history, kept in the browser between visits.
 import type { DocumentRef, OutputMethod } from "@urdr/client";
+import type { FileRef } from "./projects";
 
 export interface StoredTab {
   id: number;
@@ -21,6 +22,10 @@ export interface StoredTab {
   parameters?: string;
   /** A stylesheet tab's initial template, such as `main`. */
   initialTemplate?: string;
+  /** Set on a tab that edits a file of a project (decision
+   * `studio-projects`): its text is kept in the project, not here, and
+   * the file's extension says how the tab runs it. */
+  file?: FileRef;
 }
 
 export interface StoredDocument extends DocumentRef {

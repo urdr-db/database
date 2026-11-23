@@ -1,0 +1,315 @@
+// Projects (work package ST-13, decision `studio-projects`): a user's own
+// working files, kept in the browser's IndexedDB, apart from the database.
+// The server never sees a project; it sees only what the user later
+// chooses to store in a database, as an ordinary store.
+//
+// A project is a name and a list of folders; each file is one record,
+// keyed by its project and its path in the project, such as
+// `queries/report.xq`. A folder exists if it is listed or holds a file,
+// so empty folders are kept too.
+
+/** What a file holds, and so how its tab edits and runs it. */
+export type FileKind = "xquery" | "xpath" | "xml" | "xslt";
+
+export interface Project {
+  id: string;
+  name: string;
+  /** Folders, as paths without a trailing slash, such as `queries/old`. */
+  folders: string[];
+  created: number;
+  updated: number;
+}
+
+export interface ProjectFile {
+  project: string;
+  path: string;
+  text: string;
+  updated: number;
+}
+
+/** A project file as a workbench tab names it. */
+export interface FileRef {
+  project: string;
+  path: string;
+}
+
+const DB = "urdr-studio";
+const VERSION = 1;
+const PROJECTS = "projects";
+const FILES = "files";
+
+/** The extensions Studio gives a new file of each kind. */
+export const EXTENSION: Record<FileKind, string> = { xquery: "xq", xpath: "xpath", xml: "xml", xslt: "xsl" };
+
+/** The kind of a file, by its name's extension; XML for any other. */
+export function fileKind(path: string): FileKind {
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  if (["xq", "xqy", "xquery", "xql", "xqm"].includes(ext)) return "xquery";
+  if (["xpath", "xp"].includes(ext)) return "xpath";
+  if (["xsl", "xslt"].includes(ext)) return "xslt";
+  return "xml";
+}
+
+/** What a new file of each kind starts with. */
+export function starter(kind: FileKind): string {
+  switch (kind) {
+    case "xquery":
+      return 'xquery version "3.1";\n\n';
+    case "xpath":
+      return "";
+    case "xml":
+      return '<?xml version="1.0" encoding="UTF-8"?>\n<root/>\n';
+    case "xslt":
+      return [
+        '<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">',
+        '  <xsl:mode on-no-match="shallow-copy"/>',
+        "</xsl:stylesheet>",
+        "",
+      ].join("\n");
+  }
+}
+
+/** Why a name cannot be a file or folder name, or undefined if it can. */
+export function badName(name: string): string | undefined {
+  if (!name.trim()) return "Give it a name.";
+  if (name !== name.trim()) return "A name cannot start or end with a space.";
+  if (/[/\\]/.test(name)) return "A name cannot hold / or \\.";
+  if (name === "." || name === "..") return "That name is taken by the folder itself.";
+  return undefined;
+}
+
+/** `parent/name`, or `name` at the top. */
+export function join(parent: string, name: string): string {
+  return parent ? `${parent}/${name}` : name;
+}
+
+export function parentOf(path: string): string {
+  const cut = path.lastIndexOf("/");
+  return cut < 0 ? "" : path.slice(0, cut);
+}
+
+export function nameOf(path: string): string {
+  return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** Whether `path` is `folder` or inside it. */
+export function within(path: string, folder: string): boolean {
+  return path === folder || path.startsWith(`${folder}/`);
+}
+
+let opened: Promise<IDBDatabase> | undefined;
+
+function open(): Promise<IDBDatabase> {
+  opened ??= new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB, VERSION);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(PROJECTS)) db.createObjectStore(PROJECTS, { keyPath: "id" });
+      if (!db.objectStoreNames.contains(FILES)) db.createObjectStore(FILES, { keyPath: ["project", "path"] }).createIndex("project", "project");
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => {
+      opened = undefined;
+      reject(req.error ?? new Error("The browser refused Studio's project storage."));
+    };
+  });
+  return opened;
+}
+
+function done<T>(req: IDBRequest<T>): Promise<T> {
+  return new Promise((resolve, reject) => {
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+function finished(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error("The change to the project was not kept."));
+  });
+}
+
+/** Runs `f` in one read-write transaction over both stores. */
+async function write(f: (projects: IDBObjectStore, files: IDBObjectStore) => void | Promise<void>): Promise<void> {
+  const db = await open();
+  const tx = db.transaction([PROJECTS, FILES], "readwrite");
+  const end = finished(tx);
+  try {
+    await f(tx.objectStore(PROJECTS), tx.objectStore(FILES));
+  } catch (e) {
+    // Nothing of a refused change is kept.
+    end.catch(() => {});
+    try {
+      tx.abort();
+    } catch {
+      // Already over.
+    }
+    throw e;
+  }
+  await end;
+  changed();
+}
+
+const listeners = new Set<() => void>();
+
+/** Calls `f` after every change to any project; returns the unsubscribe. */
+export function onProjects(f: () => void): () => void {
+  listeners.add(f);
+  return () => listeners.delete(f);
+}
+
+function changed() {
+  for (const f of listeners) f();
+}
+
+/** Asks the browser to keep Studio's storage when space runs low, once. */
+let persisted = false;
+function persist() {
+  if (persisted) return;
+  persisted = true;
+  void navigator.storage?.persist?.().catch(() => {});
+}
+
+export async function listProjects(): Promise<Project[]> {
+  const db = await open();
+  const all = await done(db.transaction(PROJECTS).objectStore(PROJECTS).getAll() as IDBRequest<Project[]>);
+  return all.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function listFiles(project: string): Promise<ProjectFile[]> {
+  const db = await open();
+  const all = await done(db.transaction(FILES).objectStore(FILES).index("project").getAll(project) as IDBRequest<ProjectFile[]>);
+  return all.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export async function readFile(ref: FileRef): Promise<ProjectFile | undefined> {
+  const db = await open();
+  return done(db.transaction(FILES).objectStore(FILES).get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
+}
+
+export async function createProject(name: string): Promise<Project> {
+  persist();
+  const now = Date.now();
+  const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
+  const project: Project = { id, name, folders: [], created: now, updated: now };
+  await write((projects) => void projects.add(project));
+  return project;
+}
+
+export async function renameProject(id: string, name: string): Promise<void> {
+  await write(async (projects) => {
+    const p = await done(projects.get(id) as IDBRequest<Project | undefined>);
+    if (p) projects.put({ ...p, name, updated: Date.now() });
+  });
+}
+
+/** Deletes a project and every file in it. */
+export async function deleteProject(id: string): Promise<void> {
+  await write(async (projects, files) => {
+    projects.delete(id);
+    const keys = await done(files.index("project").getAllKeys(id));
+    for (const k of keys) files.delete(k);
+  });
+}
+
+async function touch(projects: IDBObjectStore, id: string, f: (p: Project) => Project = (p) => p) {
+  const p = await done(projects.get(id) as IDBRequest<Project | undefined>);
+  if (!p) throw new Error("The project is gone.");
+  projects.put({ ...f(p), updated: Date.now() });
+}
+
+/** Writes a file's text, creating the file if it is new. */
+export async function writeFile(ref: FileRef, text: string): Promise<void> {
+  persist();
+  await write(async (projects, files) => {
+    await touch(projects, ref.project);
+    files.put({ project: ref.project, path: ref.path, text, updated: Date.now() } satisfies ProjectFile);
+  });
+}
+
+/** Creates a file; fails if a file or folder of that path exists. */
+export async function createFile(ref: FileRef, text: string): Promise<void> {
+  persist();
+  await write(async (projects, files) => {
+    const p = await done(projects.get(ref.project) as IDBRequest<Project | undefined>);
+    if (p?.folders.includes(ref.path)) throw new Error(`There is a folder named ${nameOf(ref.path)} there.`);
+    if (await done(files.getKey([ref.project, ref.path]))) throw new Error(`There is a file named ${nameOf(ref.path)} there.`);
+    await touch(projects, ref.project);
+    files.add({ project: ref.project, path: ref.path, text, updated: Date.now() } satisfies ProjectFile);
+  });
+}
+
+export async function createFolder(project: string, path: string): Promise<void> {
+  await write(async (projects, files) => {
+    if (await done(files.getKey([project, path]))) throw new Error(`There is a file named ${nameOf(path)} there.`);
+    await touch(projects, project, (p) => {
+      if (p.folders.includes(path)) throw new Error(`There is a folder named ${nameOf(path)} there.`);
+      return { ...p, folders: [...p.folders, path].sort() };
+    });
+  });
+}
+
+/** Moves or renames a file or folder, with everything in a folder. */
+export async function move(project: string, from: string, to: string): Promise<void> {
+  if (from === to) return;
+  if (within(to, from)) throw new Error("A folder cannot move into itself.");
+  await write(async (projects, files) => {
+    const all = await done(files.index("project").getAll(project) as IDBRequest<ProjectFile[]>);
+    const p = await done(projects.get(project) as IDBRequest<Project | undefined>);
+    if (!p) throw new Error("The project is gone.");
+    const taken = (path: string) => all.some((f) => f.path === path && !within(f.path, from)) || p.folders.some((f) => f === path && !within(f, from));
+    const moved = (path: string) => to + path.slice(from.length);
+    for (const f of all) {
+      if (!within(f.path, from)) continue;
+      if (taken(moved(f.path))) throw new Error(`${nameOf(moved(f.path))} is there already.`);
+    }
+    if (taken(to)) throw new Error(`${nameOf(to)} is there already.`);
+    for (const f of all) {
+      if (!within(f.path, from)) continue;
+      files.delete([project, f.path]);
+      files.put({ ...f, path: moved(f.path) });
+    }
+    projects.put({ ...p, folders: p.folders.map((f) => (within(f, from) ? moved(f) : f)).sort(), updated: Date.now() });
+  });
+}
+
+/** Deletes a file, or a folder with everything in it. */
+export async function remove(project: string, path: string): Promise<void> {
+  await write(async (projects, files) => {
+    const all = await done(files.index("project").getAll(project) as IDBRequest<ProjectFile[]>);
+    for (const f of all) if (within(f.path, path)) files.delete([project, f.path]);
+    await touch(projects, project, (p) => ({ ...p, folders: p.folders.filter((f) => !within(f, path)) }));
+  });
+}
+
+/** A project's folders and files as a tree, folders first, by name. */
+export interface TreeNode {
+  name: string;
+  path: string;
+  folder: boolean;
+  children: TreeNode[];
+}
+
+export function tree(project: Project, files: ProjectFile[]): TreeNode[] {
+  const root: TreeNode = { name: "", path: "", folder: true, children: [] };
+  const folders = new Map<string, TreeNode>([["", root]]);
+  const folder = (path: string): TreeNode => {
+    let node = folders.get(path);
+    if (!node) {
+      node = { name: nameOf(path), path, folder: true, children: [] };
+      folders.set(path, node);
+      folder(parentOf(path)).children.push(node);
+    }
+    return node;
+  };
+  for (const f of project.folders) folder(f);
+  for (const f of files) folder(parentOf(f.path)).children.push({ name: nameOf(f.path), path: f.path, folder: false, children: [] });
+  const sort = (n: TreeNode) => {
+    n.children.sort((a, b) => (a.folder === b.folder ? a.name.localeCompare(b.name) : a.folder ? -1 : 1));
+    n.children.forEach(sort);
+  };
+  sort(root);
+  return root.children;
+}
