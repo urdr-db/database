@@ -22,6 +22,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs the `admin` role |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
+| [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |

@@ -2,7 +2,8 @@
 // cursor, with the highlighted entry previewed as ghost text. Query tabs
 // suggest the server's functions, the query's own variables and
 // functions, and names on the server inside collection("…"); document
-// tabs suggest the element and attribute names the document uses.
+// tabs suggest what the document's schema allows, as the server outlines
+// it, and the element and attribute names the document uses.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
@@ -176,4 +177,80 @@ test("suggests the names a document already uses", async ({ page }) => {
   await take(page);
   await page.keyboard.press("Escape");
   await expect.poll(() => text(page, "Document")).toContain('</letter><letter type="draft"');
+});
+
+test("suggests what the document's schema allows", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("completing-schema");
+  await c.createCollection("completing-schema", "box");
+  await c.storeDocument(
+    "completing-schema",
+    "box/letters.xsd",
+    `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:letters" xmlns="urn:letters" elementFormDefault="qualified">
+  <xs:element name="letters"><xs:complexType><xs:sequence>
+    <xs:element ref="letter" maxOccurs="unbounded"/>
+  </xs:sequence></xs:complexType></xs:element>
+  <xs:element name="letter"><xs:complexType><xs:sequence>
+    <xs:element name="opener" type="xs:string" minOccurs="0"/>
+    <xs:element name="closer" type="xs:string" minOccurs="0"/>
+  </xs:sequence>
+    <xs:attribute name="status" use="required"><xs:simpleType><xs:restriction base="xs:token">
+      <xs:enumeration value="draft"/><xs:enumeration value="sent"/>
+    </xs:restriction></xs:simpleType></xs:attribute>
+  </xs:complexType></xs:element>
+</xs:schema>`,
+  );
+  await c.storeDocument(
+    "completing-schema",
+    "box/one.xml",
+    `<l:letters xmlns:l="urn:letters" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="urn:letters letters.xsd">
+</l:letters>`,
+  );
+  await c.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "completing-schema" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  const editor = page.getByRole("textbox", { name: "Document" });
+  await expect(editor).toContainText("l:letters");
+
+  // The document uses no <letter> yet; the schema names it, with the
+  // prefix the document binds to its namespace.
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("ArrowDown");
+  await expect.poll(async () => {
+    // The outline comes after the first check of the text.
+    await page.keyboard.type("<");
+    await page.waitForTimeout(300);
+    const shown = await option(page, "l:letter").isVisible();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Backspace");
+    return shown;
+  }).toBe(true);
+  await page.keyboard.type("<");
+  await take(page);
+
+  // Its required attribute, and the values the schema lists.
+  await page.keyboard.type(" ");
+  await page.keyboard.press("ControlOrMeta+Space");
+  await expect(option(page, "status")).toBeVisible();
+  await take(page);
+  await expect(option(page, "draft")).toBeVisible();
+  await expect(option(page, "sent")).toBeVisible();
+  await page.keyboard.type("se");
+  await take(page);
+  await page.keyboard.press("Escape");
+  // Past the closing quote.
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.type("><");
+  // Inside <letter>, the children the schema allows there.
+  await expect(option(page, "l:opener")).toBeVisible();
+  await expect(option(page, "l:closer")).toBeVisible();
+  await expect(option(page, "l:letters")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => text(page, "Document")).toContain('<l:letter status="sent"><');
 });

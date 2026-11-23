@@ -174,9 +174,16 @@ your query tabs. If it is open already, Studio switches to its tab.
   schema was checked, it reads **Well-formed** and says why, for example
   that the document names no schema or that it is not stored.
 - As you type, Studio suggests element names after `<`, attributes in a
-  tag and the values an attribute already has, from the names the
-  document already uses: under an element, the children that other
-  elements of that name have. Closing tags are offered after `</`.
+  tag and attribute values. When the document names its schema (as for
+  the schema check above, in XML Schema or RELAX NG's XML syntax), the
+  suggestions are what the schema allows: under an element, the children
+  it may have, written with the prefixes the document declares; on it,
+  its attributes, the required ones marked; and the values the schema
+  lists. Studio reads the schema again when it changes. Without a
+  schema, and for what a schema leaves open, the suggestions come from
+  the names the document already uses: under an element, the children
+  that other elements of that name have. Closing tags are offered after
+  `</`.
 - **Format** (Shift+Alt+F) puts each element of element-only content on
   its own line, indented. Text, mixed content such as
   `<p>Dear <name>Ada</name>,</p>` and elements with

@@ -15,6 +15,7 @@ import { checkWellFormed, type Problem } from "./xmlcheck";
 import { completion } from "./complete";
 import { editingKeys } from "./keys";
 import { documentCompletions } from "./xmlComplete";
+import type { SchemaOutline } from "@urdr/client";
 
 export interface DocumentHandlers {
   onSave(): void;
@@ -28,6 +29,9 @@ export interface DocumentHandlers {
   /** Further checks, such as the server's schema validation; called after
    * the well-formedness check passes. */
   validate?(tab: number, text: string): Promise<Problem[]>;
+  /** The outline of the tab's schema, for suggestions, once the server
+   * has described it. */
+  outline?(tab: number): SchemaOutline | undefined;
 }
 
 /** Character offsets of a problem in `state`. */
@@ -78,7 +82,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     lintGutter(),
     xml(),
     // Overrides the XML support's own source, which knows no names.
-    completion([documentCompletions()]),
+    completion([documentCompletions(() => handlers.current.outline?.(tab))]),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),

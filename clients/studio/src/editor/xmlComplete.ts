@@ -1,9 +1,13 @@
-// What a document tab suggests, until the schema can tell: the names the
-// document already uses. Under an element, the children already seen
-// under an element of that name (or every name when there are none yet);
-// on it, the attributes already seen on it, with the values they had.
-// Closing tags come from the syntax tree, as CodeMirror's XML support does.
+// What a document tab suggests. When the server can describe the
+// document's schema (DescribeSchema, decision `describe-schema`), the
+// names, children, attributes and values the schema allows; besides
+// them, and where there is no schema, the names the document already
+// uses. Under an element, the children already seen under an element of
+// that name (or every name when there are none yet); on it, the
+// attributes already seen on it, with the values they had. Closing tags
+// come from the syntax tree, as CodeMirror's XML support does.
 import type { Text } from "@codemirror/state";
+import type { OutlineElement, SchemaOutline } from "@urdr/client";
 import { startCompletion, type Completion, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
 import { withGhost } from "./complete";
 import { completeFromSchema, type AttrSpec, type ElementSpec } from "@codemirror/lang-xml";
@@ -67,16 +71,115 @@ export function namesIn(text: string): ElementSpec[] {
   }));
 }
 
-/** The completion source of document tabs. */
-export function documentCompletions(): CompletionSource {
-  const sources = new WeakMap<Text, { elements: ElementSpec[]; source: CompletionSource }>();
-  return (ctx) => {
-    let known = sources.get(ctx.state.doc);
+/** The outline element each schema spec was made from. */
+const described = new WeakMap<ElementSpec, OutlineElement>();
+
+const XML_NS = "http://www.w3.org/XML/1998/namespace";
+const XMLNS = /\sxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+
+/** The prefixes `text` binds, by namespace; `""` stands for the default
+ * namespace. The first binding of a namespace wins. */
+function prefixesIn(text: string): { prefixes: Map<string, string>; defaultNs: string | undefined } {
+  const prefixes = new Map<string, string>([[XML_NS, "xml"]]);
+  let defaultNs: string | undefined;
+  for (const m of text.slice(0, SCAN_LIMIT).matchAll(XMLNS)) {
+    const ns = m[2] ?? m[3] ?? "";
+    if (m[1] === undefined) {
+      defaultNs ??= ns;
+      if (ns && !prefixes.has(ns)) prefixes.set(ns, "");
+    } else if (ns && !prefixes.has(ns)) prefixes.set(ns, m[1]);
+  }
+  return { prefixes, defaultNs };
+}
+
+/**
+ * The outline's elements as the names `text` would write them: in the
+ * default namespace without a prefix, in another with the prefix the text
+ * binds to it. A namespace the text does not bind yet is written without
+ * a prefix, and its top elements offer the `xmlns` that binds it.
+ */
+export function outlineNames(outline: SchemaOutline, text: string): ElementSpec[] {
+  const { prefixes, defaultNs } = prefixesIn(text);
+  const elementName = (ns: string, local: string): string | undefined => {
+    if (!ns) return defaultNs ? undefined : local;
+    const p = prefixes.get(ns);
+    if (p === undefined) return defaultNs === undefined ? local : undefined;
+    return p ? `${p}:${local}` : local;
+  };
+  const attributeName = (ns: string, local: string): string | undefined => {
+    if (!ns) return local;
+    const p = prefixes.get(ns);
+    return p ? `${p}:${local}` : undefined;
+  };
+  const out: ElementSpec[] = [];
+  for (const e of outline.elements) {
+    const name = elementName(e.namespace, e.local);
+    if (!name) continue;
+    const attributes: AttrSpec[] = [];
+    for (const a of e.attributes) {
+      const attr = attributeName(a.namespace, a.local);
+      if (!attr) continue;
+      attributes.push({
+        name: attr,
+        values: a.values.length ? a.values.filter((v) => v).sort() : undefined,
+        completion: a.required ? { detail: "required", boost: 1 } : undefined,
+      });
+    }
+    if (e.top && e.namespace && !prefixes.has(e.namespace)) attributes.push({ name: "xmlns", values: [e.namespace] });
+    const children = e.children.map(([ns, local]) => elementName(ns, local)).filter((n): n is string => !!n);
+    const spec: ElementSpec = {
+      name,
+      top: e.top,
+      // A wildcard with nothing listed allows any child.
+      children: e.anyChildren && !children.length ? undefined : children,
+      textContent: e.textValues.length ? e.textValues.filter((v) => v) : undefined,
+      attributes,
+      completion: { detail: schemaDetail(e) },
+    };
+    described.set(spec, e);
+    out.push(spec);
+  }
+  return out;
+}
+
+function schemaDetail(e: OutlineElement): string {
+  return e.text && !e.children.length && !e.anyChildren ? "text" : "element";
+}
+
+/** The schema's names, with the document's own where the schema allows
+ * names it cannot list or does not know the element. */
+function merge(schema: ElementSpec[], seen: ElementSpec[]): ElementSpec[] {
+  const byName = new Map(schema.map((e) => [e.name, e]));
+  for (const s of seen) {
+    const known = byName.get(s.name);
     if (!known) {
-      const elements = namesIn(ctx.state.doc.toString());
+      byName.set(s.name, { ...s, top: s.top && !schema.some((e) => e.top) });
+      continue;
+    }
+    const o = described.get(known);
+    if (o?.anyChildren && s.children && known.children) known.children = [...new Set([...(known.children ?? []), ...s.children])];
+    if (o?.anyAttributes && s.attributes) {
+      const have = new Set(known.attributes?.map((a) => (typeof a === "string" ? a : a.name)));
+      known.attributes = [...(known.attributes ?? []), ...s.attributes.filter((a) => !have.has(typeof a === "string" ? a : a.name))];
+    }
+  }
+  return [...byName.values()];
+}
+
+/** The completion source of document tabs; `outline` gives the schema's
+ * outline when the server has described it. */
+export function documentCompletions(outline: () => SchemaOutline | undefined = () => undefined): CompletionSource {
+  const sources = new WeakMap<Text, { outline: SchemaOutline | undefined; elements: ElementSpec[]; source: CompletionSource }>();
+  return (ctx) => {
+    const schema = outline();
+    let known = sources.get(ctx.state.doc);
+    if (!known || known.outline !== schema) {
+      const text = ctx.state.doc.toString();
+      let elements = namesIn(text);
       // Without a root yet, any name may start the document.
       if (!elements.some((e) => e.top)) for (const e of elements) (e as { top?: boolean }).top = true;
-      known = { elements, source: completeFromSchema(elements, []) };
+      if (schema?.found) elements = merge(outlineNames(schema, text), elements);
+      known = { outline: schema, elements, source: completeFromSchema(elements, []) };
       sources.set(ctx.state.doc, known);
     }
     // An attribute's value, read from the text: the syntax tree does not

@@ -61,6 +61,7 @@ mod import;
 mod index_list;
 mod keys;
 mod names;
+mod outline;
 mod query;
 mod resources;
 mod run;
@@ -90,6 +91,7 @@ pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
 pub use import::{COMPACT_AFTER_IMPORT_BYTES, Compaction, ImportOptions, ImportReport};
 pub use index_list::CollectionIndexes;
+pub use outline::SchemaDescription;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
     SerializedItem, Value, parse_timezone,
@@ -108,6 +110,7 @@ pub use urdr_security::scram::ScramCredential;
 /// The namespace of Urdr's own serialization parameters, which a request
 /// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
 pub use urdr_xml_serialize::URDR_SERIALIZATION_NAMESPACE;
+pub use urdr_xml_validate::outline::{Outline, OutlineAttribute, OutlineElement, OutlineName};
 pub use validation::{ValidationIssue, ValidationReport, ValidationStatus};
 
 use std::path::{Path, PathBuf};
@@ -586,6 +589,38 @@ impl Session {
         schema: &str,
     ) -> Result<ValidationReport, EngineError> {
         validation::validate(
+            &self.engine.resources,
+            &self.engine.web,
+            &self.user,
+            database,
+            path,
+            data,
+            schema,
+        )
+    }
+
+    /// The schema of `data`, the document at `path` of `database` as it
+    /// would be stored, as an outline for an editor's suggestions (ST-11,
+    /// decision `describe-schema`): `schema` names it (a path, relative to
+    /// the document or `/database/…`, or an `https:` address), or, when
+    /// empty, the text's location hints do, as for [`Session::validate`].
+    /// XML Schema and RELAX NG in XML syntax are read.
+    ///
+    /// # Errors
+    /// `urdr:DOC0001` if `data` is not well-formed; `urdr:SCHM0001` if the
+    /// schema is not a usable schema; `urdr:PERM0001` without `read` on
+    /// the document's collection or a schema, or for a web schema on a
+    /// site the administrator does not list; `urdr:RES0003` for a path
+    /// that names no collection. A schema that is not named or not found
+    /// is not an error: the description says so.
+    pub fn describe_schema(
+        &self,
+        database: &str,
+        path: &str,
+        data: &[u8],
+        schema: &str,
+    ) -> Result<SchemaDescription, EngineError> {
+        outline::describe(
             &self.engine.resources,
             &self.engine.web,
             &self.user,

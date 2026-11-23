@@ -22,7 +22,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
+import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
 import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
@@ -42,6 +42,9 @@ import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParamete
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
+/** How long a document tab's schema outline is used before it is asked
+ * for again while the text is checked. */
+const OUTLINE_AGE = 30_000;
 
 const OUTPUTS: { value: OutputMethod | "auto"; label: string }[] = [
   { value: "auto", label: "Auto" },
@@ -258,6 +261,9 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
   const aborts = useRef(new Map<number, AbortController>());
   /** Each document tab's text as the server has it. */
   const saved = useRef(new Map<number, string>());
+  /** Each document tab's schema outline for suggestions (ST-11 part 2):
+   * the schemas validation named when it was asked, and when. */
+  const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
   /** A tab with an open transaction that the user asked to close. */
@@ -453,6 +459,7 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
     // after its idle timeout, but other work should not wait for that.
     if (tab?.tx) void tab.tx.tx.rollback().catch(() => {});
     saved.current.delete(id);
+    outlines.current.delete(id);
     aborts.current.get(id)?.abort();
     if (tabs.length === 1) {
       // The last tab is emptied, not closed; a document tab becomes a query.
@@ -816,9 +823,27 @@ export function Workbench({ client, open, canWrite, onReveal, onStatus, onCursor
         schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
       }
       patch(id, () => ({ schema }));
+      refreshOutline(id, ref, text, schema.schemas.join("\n"));
       return problems;
     },
+    outline: (id) => outlines.current.get(id)?.outline,
   };
+
+  /** Asks the server for the outline of a document tab's schema when there
+   * is none yet, when validation names other schemas than it did, or when
+   * the outline is older than {@link OUTLINE_AGE}: a stored schema can
+   * change without the document's hints changing. */
+  function refreshOutline(id: number, ref: DocumentRef, text: string, key: string) {
+    const known = outlines.current.get(id);
+    if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
+    outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
+    client.describeSchema(ref.database, ref.path, text).then(
+      (outline) => outlines.current.set(id, { outline, key, at: Date.now(), asking: false }),
+      // An older server, or a schema that does not load: suggest from the
+      // document's own names, and ask again later.
+      () => outlines.current.set(id, { outline: undefined, key, at: Date.now(), asking: false }),
+    );
+  }
 
   const language = active.stylesheet ? "XSLT" : active.document ? "XML" : "XQuery 3.1";
   useEffect(() => onLanguage?.(language), [language, onLanguage]);
