@@ -28,7 +28,7 @@ the file's folder.
 | `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
 | `--max-query-time TIME` | `[limits] query_time` | `5m` | Longest one query or transformation may run, its wait for a turn included. A client may ask for less, never more. `0` turns it off. Over it: `urdr:TIME0001`. Raise it for long batch jobs. |
-| `--max-running-queries N` | `[limits] running_queries` | 2 per processor core | Most queries and transformations running at once, for all users together; more wait for their turn. `0` turns it off. |
+| `--max-running-queries N` | `[limits] running_queries` | 4 per processor core | Most queries and transformations running at once, for all users together; more wait for their turn. `0` turns it off. |
 | `--max-connections N` | `[limits] connections` | `512` | Most connections open at once; more are closed straight away. `0` turns it off. |
 | `--max-connections-per-address N` | `[limits] connections_per_address` | `64` | Most connections open at once from one address (IPv6: one `/64`). Raise or turn it off behind a proxy, where everyone has the proxy's address. |
 | `--max-requests-per-connection N` | `[limits] requests_per_connection` | `64` | Most requests one connection may have running; more fail with `urdr:LIMT0003`. |

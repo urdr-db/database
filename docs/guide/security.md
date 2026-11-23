@@ -129,7 +129,7 @@ write fails, the server says so once on standard error and carries on.
 | Memory one query may hold | 1 GiB | `--max-query-memory`, `[limits] query_memory` |
 | Results one query may return | 256 MiB | `--max-result-size`, `[limits] result_size` |
 | Time one query may run | 5 minutes | `--max-query-time`, `[limits] query_time` |
-| Queries running at once, all users | 2 per processor core | `--max-running-queries`, `[limits] running_queries` |
+| Queries running at once, all users | 4 per processor core | `--max-running-queries`, `[limits] running_queries` |
 
 Clients cannot raise these limits; a client may ask for a shorter time
 (`\timeout MS` in the shell). A query beyond the running cap waits for
