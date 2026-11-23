@@ -16,6 +16,7 @@
 //! cannot pass a test that expects "any error".
 
 pub(crate) mod available;
+mod transform;
 pub mod compare;
 
 use std::cell::RefCell;
@@ -68,6 +69,10 @@ pub const FEATURES: &[&str] = &[
     "schemaImport",
     "schemaValidation",
     "typedData",
+    // `fn:transform` with Urdr's XSLT 3.0 processor, as the engine offers
+    // it.
+    "fn-transform-XSLT",
+    "fn-transform-XSLT30",
 ];
 
 /// The namespace of the functions, and of the XML form of JSON.
@@ -97,7 +102,7 @@ pub(crate) const CALL_DEPTH: usize = 20_000;
 #[derive(Debug, Default)]
 pub struct UrdrProcessor {
     /// Parsed source documents by file.
-    documents: HashMap<PathBuf, Result<Arc<Tree>, String>>,
+    documents: HashMap<(PathBuf, Option<String>), Result<Arc<Tree>, String>>,
     /// Schemas built from environments' schema documents, by files.
     schemas: HashMap<Vec<PathBuf>, Result<Arc<xsd::Schema>, String>>,
     /// Validated source documents, by file and schema files, so that a
@@ -340,13 +345,19 @@ impl UrdrProcessor {
     }
 
     fn document(&mut self, file: &Path) -> Result<NodeHandle, String> {
+        self.document_at(file, None)
+    }
+
+    /// The document in `file`, with `uri` as its base and document URI
+    /// (its `file:` URI if `None`).
+    fn document_at(&mut self, file: &Path, uri: Option<&str>) -> Result<NodeHandle, String> {
         let tree = self
             .documents
-            .entry(file.to_path_buf())
+            .entry((file.to_path_buf(), uri.map(str::to_owned)))
             .or_insert_with(|| {
                 let bytes = std::fs::read(file)
                     .map_err(|e| format!("cannot read {}: {e}", file.display()))?;
-                let uri = available::file_uri(file);
+                let uri = uri.map_or_else(|| available::file_uri(file), str::to_owned);
                 parse_tree(
                     &bytes,
                     ParseOptions {
@@ -630,7 +641,11 @@ impl UrdrProcessor {
         if let Some(env) = env {
             self.environment(env, &mut sc, &mut dc, &mut available)?;
         }
-        dc.documents = Some(Arc::new(available));
+        let available = Arc::new(available);
+        dc.transformer = Some(Arc::new(transform::SuiteTransformer {
+            available: Arc::clone(&available),
+        }));
+        dc.documents = Some(available);
         let modules = Modules(
             request
                 .test_case
@@ -789,13 +804,26 @@ impl UrdrProcessor {
             let Some(file) = &s.file else {
                 return Err(Failure::Unsupported("a source without a file".into()));
             };
-            let doc = self.source(file, s.validation.as_deref(), schema.as_ref())?;
+            let resolved = s.uri.as_ref().map(|uri| {
+                sc.base_uri
+                    .as_ref()
+                    .and_then(|b| urdr_xq_functions::builtins::resolve_uri(uri, b).ok())
+                    .unwrap_or_else(|| uri.clone())
+            });
+            let doc = match (&resolved, s.validation.as_deref()) {
+                (Some(u), None | Some("skip")) => self
+                    .document_at(file, Some(u))
+                    .map_err(|e| Failure::Error("err:FODC0002".into(), e))?,
+                _ => self.source(file, s.validation.as_deref(), schema.as_ref())?,
+            };
             if let Some(uri) = &s.uri {
                 if let Some(base) = &sc.base_uri
                     && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)
                 {
+                    available.files.insert(u.clone(), file.clone());
                     available.documents.insert(u, doc.clone());
                 }
+                available.files.insert(uri.clone(), file.clone());
                 available.documents.insert(uri.clone(), doc.clone());
             }
             available

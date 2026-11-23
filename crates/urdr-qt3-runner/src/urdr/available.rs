@@ -42,6 +42,9 @@ pub struct Available {
     /// For XSLT: the stylesheet's whitespace stripping rules, applied to
     /// every document read through `fn:doc`.
     pub space: Option<Arc<urdr_xslt::SpaceRules>>,
+    /// The suite file behind each environment source's URI, for reading
+    /// a source as a stylesheet module (`fn:transform`).
+    pub files: HashMap<String, PathBuf>,
 }
 
 fn error(code: &'static str, message: String) -> DynamicError {
@@ -57,7 +60,7 @@ pub fn file_uri(path: &Path) -> String {
 
 impl Available {
     /// The suite file a `file:` URI names, if it is inside the suite.
-    fn suite_file(&self, uri: &str) -> Option<PathBuf> {
+    pub(crate) fn suite_file(&self, uri: &str) -> Option<PathBuf> {
         let path = uri.strip_prefix("file://")?;
         let path = percent_decode(path)?;
         let path = Path::new(&path).canonicalize().ok()?;
@@ -87,6 +90,21 @@ impl AvailableDocuments for Available {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         if let Some(d) = self.documents.get(uri) {
             return Ok(d.clone());
+        }
+        // A document of a collection is the one `fn:doc` gives for its
+        // document URI, so `doc(document-uri($d)) is $d` holds.
+        let in_collection = self.collections.values().flatten().find_map(|i| match i {
+            Item::Node(n)
+                if n.tree()
+                    .document_uri(n.key())
+                    .is_some_and(|d| &*d == uri) =>
+            {
+                Some(n.clone())
+            }
+            _ => None,
+        });
+        if let Some(d) = in_collection {
+            return Ok(d);
         }
         let not_found = || error("FODC0002", format!("there is no document '{uri}'"));
         let file = self.suite_file(uri).ok_or_else(not_found)?;

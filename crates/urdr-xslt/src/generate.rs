@@ -56,6 +56,10 @@ pub enum Entry {
     Mode(Option<QName>),
     /// Call a named template with the global context item as its context.
     Template(QName),
+    /// Call a public stylesheet function with this many arguments, the
+    /// values of the external variables `Q{urn:urdr:xslt}arg1` to
+    /// `argN`.
+    Function(QName, usize),
 }
 
 /// What [`generate`] made: the module and what the host must supply.
@@ -219,7 +223,7 @@ fn instance_of(e: Expr, k: KindTest) -> Expr {
 }
 
 /// A key of the parameter maps: `Q{uri}local`.
-fn param_key(n: &QName) -> String {
+pub(crate) fn param_key(n: &QName) -> String {
     format!("Q{{{}}}{}", n.0, n.1)
 }
 
@@ -405,6 +409,18 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                 }
             }
             ("unparsed-entity-uri" | "unparsed-entity-public-id", 1 | 2) => string(""),
+            // The base URI of the stylesheet element the expression is
+            // in, which differs between modules (section 5.1.1).
+            ("static-base-uri", 0) if !base_uri.is_empty() => {
+                let text = format!(
+                    "Q{{http://www.w3.org/2001/XMLSchema}}anyURI('{}')",
+                    base_uri.replace('\'', "''")
+                );
+                match parse_template(&text, Vec::new()) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
             // A parentless deep copy of each node (`fn:snapshot` copies the
             // ancestors too; here it is the same as `fn:copy-of`).
             ("copy-of" | "snapshot", 0 | 1) => {
@@ -741,6 +757,22 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             functions.push((key.0, key.1, &d.element));
         }
     }
+    if let Entry::Function(n, arity) = entry {
+        let public = functions.iter().any(|(fname, a, f)| {
+            fname.as_ref() == Some(n)
+                && a == arity
+                && matches!(f.text("visibility").map(str::trim), Some("public" | "final"))
+        });
+        if !public {
+            return Err(err(
+                "XTDE0041",
+                format!(
+                    "there is no public stylesheet function Q{{{}}}{}#{arity}",
+                    n.0, n.1
+                ),
+            ));
+        }
+    }
     for (_, _, f) in functions {
         prolog.push(g.function(f)?);
     }
@@ -774,7 +806,36 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         value: Some(empty()),
         span: sp(),
     });
+    // The parameters `template-params` and `tunnel-params` give the
+    // initial template or mode.
+    for v in ["entry-params", "entry-tunnel"] {
+        prolog.push(PrologDecl::Variable {
+            annotations: Vec::new(),
+            name: gname(v),
+            ty: None,
+            external: true,
+            value: Some(map_of(Vec::new())),
+            span: sp(),
+        });
+    }
+    if let Entry::Function(_, arity) = entry {
+        for i in 1..=*arity {
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: gname(&format!("arg{i}")),
+                ty: None,
+                external: true,
+                value: None,
+                span: sp(),
+            });
+        }
+    }
     let body = match entry {
+        Entry::Function(n, arity) => call(
+            &n.0,
+            &n.1,
+            (1..=*arity).map(|i| gvar(&format!("arg{i}"))).collect(),
+        ),
         Entry::Mode(m) => {
             let m = m.clone().or_else(|| {
                 s.settings
@@ -790,7 +851,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             call(
                 GEN_NS,
                 &format!("m{i}"),
-                vec![gvar("select"), map_of(Vec::new()), map_of(Vec::new())],
+                vec![gvar("select"), gvar("entry-params"), gvar("entry-tunnel")],
             )
         }
         Entry::Template(n) => {
@@ -807,8 +868,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
                     try_(ex(ExprKind::ContextItem), empty()),
                     integer(1),
                     integer(1),
-                    map_of(Vec::new()),
-                    map_of(Vec::new()),
+                    gvar("entry-params"),
+                    gvar("entry-tunnel"),
                 ],
             )
         }

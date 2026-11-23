@@ -32,6 +32,8 @@ mod parse;
 mod picture;
 mod sequences;
 mod serialize;
+
+pub use serialize::apply_options as apply_serialization_options;
 mod strings;
 mod time_zones;
 mod tree;

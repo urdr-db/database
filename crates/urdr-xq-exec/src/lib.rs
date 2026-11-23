@@ -147,6 +147,26 @@ impl DynamicError {
         }
     }
 
+    /// An error whose code may be any QName, as `fn:error` raises: the
+    /// static code is `err:FOER0000` and [`DynamicError::code_name`] gives
+    /// `code`.
+    #[must_use]
+    pub fn raised(
+        code: urdr_xdm::QName,
+        value: Sequence,
+        message: impl Into<String>,
+        span: Span,
+    ) -> Self {
+        Self {
+            namespace: ERR_NAMESPACE,
+            code: "FOER0000",
+            message: message.into(),
+            span,
+            raised: Some(Box::new(RaisedError { code, value })),
+            global: false,
+        }
+    }
+
     /// Wraps a data model error raised by the expression at `span`.
     #[must_use]
     pub fn from_xdm(e: &XdmError, span: Span) -> Self {

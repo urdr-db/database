@@ -23,13 +23,7 @@ fn run(input: &Sequence, options: Option<&Sequence>) -> XdmResult<Sequence> {
     match options.map(Sequence::as_slice) {
         None | Some([]) => {}
         Some([Item::Node(n)]) if is_parameter_document(n) => params.apply_document(n)?,
-        Some([Item::Map(m)]) => {
-            for (key, value) in m.iter() {
-                if let Payload::String(name) = key.payload() {
-                    option(&mut params, name, value)?;
-                }
-            }
-        }
+        Some([Item::Map(m)]) => apply_options(&mut params, m)?,
         Some(_) => {
             return Err(type_error(
                 "the options of fn:serialize must be a map or an output:serialization-parameters element",
@@ -37,6 +31,23 @@ fn run(input: &Sequence, options: Option<&Sequence>) -> XdmResult<Sequence> {
         }
     }
     Ok(string(serialize(input, &params)?))
+}
+
+/// Sets the serialization parameters an options map of `fn:serialize`
+/// gives (section 14.6.4), such as `map { "indent": true() }`, over
+/// `params`. Keys that are not strings are ignored, as are parameters the
+/// map does not name.
+///
+/// # Errors
+/// `XPTY0004` for a value of the wrong type, and the serializer's errors
+/// (`SEPM0016`) for a value it does not accept.
+pub fn apply_options(params: &mut Params, options: &urdr_xdm::XdmMap) -> XdmResult<()> {
+    for (key, value) in options.iter() {
+        if let Payload::String(name) = key.payload() {
+            option(params, name, value)?;
+        }
+    }
+    Ok(())
 }
 
 const BOOLEANS: &[&str] = &[

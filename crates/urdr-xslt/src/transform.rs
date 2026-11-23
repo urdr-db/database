@@ -28,6 +28,16 @@ pub struct TransformOptions {
     pub select: Option<Sequence>,
     /// Values of stylesheet parameters, by expanded name.
     pub params: HashMap<QName, Sequence>,
+    /// Parameters of the initial template or of the templates the
+    /// initial mode applies, by expanded name.
+    pub template_params: HashMap<QName, Sequence>,
+    /// Tunnel parameters of the initial template or mode.
+    pub tunnel_params: HashMap<QName, Sequence>,
+    /// The arguments of the initial function ([`Entry::Function`]).
+    pub function_params: Vec<Sequence>,
+    /// Return the results as they are (raw results, XSLT 3.0 section
+    /// 2.3.6) instead of building result trees.
+    pub raw: bool,
     /// Documents `fn:doc` and `fn:collection` may read.
     pub documents: Option<Arc<dyn AvailableDocuments>>,
     /// How deeply template and function calls may nest before the
@@ -92,6 +102,17 @@ pub struct Prepared {
     params: Vec<(QName, bool)>,
     /// The namespace contexts of the `xsl:result-document` instructions.
     result_document_names: Vec<crate::xpath::NameContext>,
+    /// Where the transformation starts.
+    entry: Entry,
+}
+
+impl Prepared {
+    /// Where the transformation starts: the entry asked for, or the one
+    /// chosen when none was.
+    #[must_use]
+    pub fn entry(&self) -> &Entry {
+        &self.entry
+    }
 }
 
 /// Runs `stylesheet` and returns its principal and secondary results.
@@ -149,6 +170,7 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
         plan,
         params: generated.params.into_iter().collect(),
         result_document_names: generated.result_document_names,
+        entry,
     })
 }
 
@@ -185,6 +207,27 @@ pub fn run(
             .unwrap_or_default()
     });
     variables.insert(var_name(GEN_NS, "select"), select);
+    let param_map = |params: &HashMap<QName, Sequence>| {
+        let mut map = urdr_xdm::XdmMap::new();
+        for (k, v) in params {
+            map.insert(
+                urdr_xdm::AtomicValue::string(crate::generate::param_key(k)),
+                v.clone(),
+            );
+        }
+        Sequence::one(Item::Map(map))
+    };
+    variables.insert(
+        var_name(GEN_NS, "entry-params"),
+        param_map(&options.template_params),
+    );
+    variables.insert(
+        var_name(GEN_NS, "entry-tunnel"),
+        param_map(&options.tunnel_params),
+    );
+    for (i, arg) in options.function_params.iter().enumerate() {
+        variables.insert(var_name(GEN_NS, &format!("arg{}", i + 1)), arg.clone());
+    }
     let dc = DynamicContext {
         context_item: options.context_item.clone(),
         variables,
@@ -201,7 +244,12 @@ pub fn run(
         let (_, code) = e.code_name();
         XsltError::new(code.to_owned(), e.message.clone())
     })?;
-    split_result_documents(stylesheet, &prepared.result_document_names, raw)
+    split_result_documents(
+        stylesheet,
+        &prepared.result_document_names,
+        raw,
+        options.raw,
+    )
 }
 
 /// Takes the `xsl:result-document` markers out of a result. A document
@@ -211,6 +259,7 @@ fn split_result_documents(
     stylesheet: &Stylesheet,
     generated_names: &[crate::xpath::NameContext],
     raw: Sequence,
+    raw_results: bool,
 ) -> Result<TransformResult> {
     let get = |m: &urdr_xdm::XdmMap, k: &str| m.get(&urdr_xdm::AtomicValue::string(k)).cloned();
     let text = |v: Option<Sequence>| {
@@ -263,7 +312,7 @@ fn split_result_documents(
         })();
         let (value, output) = match output {
             Ok(settings) => {
-                let value = if settings.build_tree() {
+                let value = if settings.build_tree() && !raw_results {
                     document(value)?
                 } else {
                     value
@@ -301,7 +350,7 @@ fn split_result_documents(
             let principal: Sequence = principal.into_iter().collect();
             match output_settings(stylesheet, None) {
                 Ok(settings) => {
-                    let principal = if settings.build_tree() {
+                    let principal = if settings.build_tree() && !raw_results {
                         document(principal)?
                     } else {
                         principal

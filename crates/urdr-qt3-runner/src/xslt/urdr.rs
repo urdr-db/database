@@ -523,6 +523,7 @@ impl UrdrXsltProcessor {
                     Some(std::time::Instant::now() + std::time::Duration::from_secs(CASE_SECONDS)),
                     None,
                 ),
+                ..TransformOptions::default()
             },
         )?;
         // The principal is already a result tree unless `build-tree`
