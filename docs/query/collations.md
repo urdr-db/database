@@ -85,6 +85,17 @@ and in function arguments. A host can set the default collation for a
 query without a prolog (an XPath expression) with
 `StaticContext::default_collation` and `LowerOptions::default_collation`.
 
+The pragma `urdr:default-collation` sets the default collation of one
+expression: `(# urdr:default-collation
+http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive
+#) { $a eq $b }`. Value and general comparisons, the string functions
+called without a collation, `order by`, `group by` and
+`default-collation()` inside it use that collation; a function called
+inside it keeps the default collation of its own body. A URI Urdr does not
+know is `XQST0038`. XSLT uses it for an element whose
+`[xsl:]default-collation` is not the codepoint collation (XSLT 3.0, section
+3.7.2).
+
 ### Collations a host defines
 
 A host can offer a collation under its own URI: it lists the URI in

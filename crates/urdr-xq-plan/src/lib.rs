@@ -605,6 +605,16 @@ pub enum OpKind {
         /// The expression.
         body: Box<Op>,
     },
+    /// `body`, evaluated with another default collation than the query's:
+    /// the pragma `(# urdr:default-collation URI #)`, which XSLT uses for
+    /// an element with its own `[xsl:]default-collation`. `None` is the
+    /// codepoint collation. Functions called inside it keep their own.
+    Collation {
+        /// The collation URI, which the planner checked.
+        uri: Option<Arc<str>>,
+        /// The expression.
+        body: Box<Op>,
+    },
     /// A static call of a declared function.
     UserCall {
         /// Index into the program's functions.

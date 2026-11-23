@@ -294,6 +294,10 @@ fn label(kind: &OpKind) -> String {
         OpKind::If { .. } => "If".into(),
         OpKind::Program { functions, .. } => format!("Program ({} functions)", functions.len()),
         OpKind::Scope { .. } => "Scope".into(),
+        OpKind::Collation { uri, .. } => format!(
+            "Default collation {}",
+            uri.as_deref().unwrap_or("codepoint")
+        ),
         OpKind::Compat { xpath1, .. } => format!(
             "XPath 1.0 compatibility {}",
             if *xpath1 { "on" } else { "off" }

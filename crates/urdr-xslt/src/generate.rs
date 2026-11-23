@@ -953,6 +953,9 @@ struct Gen<'s> {
     /// The namespaces of the element being generated, for the QName
     /// arguments of `system-property` and its relatives.
     names: crate::xpath::NameContext,
+    /// The `[xsl:]default-collation` in effect where expressions are
+    /// generated, set with `names`.
+    collation: Option<String>,
     /// The static base URI of the element being generated.
     base_uri: String,
     /// Rule chains `m{mode}-r{k}` that `xsl:next-match` or
@@ -988,6 +991,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         iterations: Vec::new(),
         result_document_names: Vec::new(),
         names: crate::xpath::NameContext::default(),
+        collation: None,
         base_uri: s.settings.base_uri.clone(),
         chains: Vec::new(),
         fresh: 0,
@@ -1471,12 +1475,15 @@ fn namespace_aliases(s: &Stylesheet) -> Result<Vec<(String, String, Option<Strin
     Ok(found.into_iter().map(|(_, f, t, p)| (f, t, p)).collect())
 }
 
+/// The URI of the codepoint collation.
+const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+
 /// Gives the functions in `e` that compare strings and are called
-/// without a collation the element's `[xsl:]default-collation`, which the
-/// engine, with one default collation per module, does not know. The
-/// comparison operators still use the codepoint collation.
+/// without a collation the element's `[xsl:]default-collation`, and
+/// `fn:default-collation()` its URI. [`Gen::with_collation`] sets it for
+/// the rest of the expression (comparison operators included).
 fn default_collation(e: &mut Expr, collation: &str) {
-    if collation == "http://www.w3.org/2005/xpath-functions/collation/codepoint" {
+    if collation == CODEPOINT_COLLATION {
         return;
     }
     let _ = walk_exprs(e, &mut |x| {
@@ -1543,6 +1550,7 @@ impl<'s> Gen<'s> {
             for r in 0..self.modes[m].1.rules.len() {
                 let t = self.templates[self.modes[m].1.rules[r].template];
                 self.names = t.settings.names.clone();
+                self.collation = t.settings.default_collation.clone();
                 self.base_uri.clone_from(&t.settings.base_uri);
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
                 let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
@@ -1898,11 +1906,32 @@ impl<'s> Gen<'s> {
     /// it is: `current()` bound to the context item.
     fn prepare(&mut self, e: Expr) -> Expr {
         let mut e = self.prepare_pattern(e);
+        if let Some(c) = self.collation.clone() {
+            default_collation(&mut e, &c);
+        }
         let v = self.fresh("current");
-        if bind_current(&mut e, &v) {
+        let e = if bind_current(&mut e, &v) {
             let_(v, try_(ex(ExprKind::ContextItem), empty()), e)
         } else {
             e
+        };
+        self.with_collation(e)
+    }
+
+    /// `e` with the `[xsl:]default-collation` in effect (section 3.7.2),
+    /// which may differ from one element to the next: the engine's default
+    /// collation is the codepoint collation, so any other is set with the
+    /// `urdr:default-collation` pragma.
+    fn with_collation(&self, e: Expr) -> Expr {
+        match self.collation.as_deref() {
+            Some(c) if c != CODEPOINT_COLLATION => ex(ExprKind::Extension {
+                pragmas: vec![urdr_xq_syntax::ast::Pragma {
+                    name: name(urdr_xq_functions::URDR_NAMESPACE, "default-collation"),
+                    contents: c.to_owned(),
+                }],
+                body: Some(Box::new(e)),
+            }),
+            _ => e,
         }
     }
 
@@ -2642,12 +2671,10 @@ impl Gen<'_> {
     /// An attribute holding an expression, prepared to run.
     fn x(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         self.names = e.settings.names.clone();
+        self.collation = e.settings.default_collation.clone();
         self.base_uri.clone_from(&e.settings.base_uri);
         Ok(expr_attr(e, attr)?.map(|x| {
-            let mut x = self.prepare(x);
-            if let Some(c) = &e.settings.default_collation {
-                default_collation(&mut x, c);
-            }
+            let x = self.prepare(x);
             self.compat(&e.settings, x)
         }))
     }
@@ -2881,6 +2908,7 @@ impl Gen<'_> {
 
     fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
         self.names = l.settings.names.clone();
+        self.collation = l.settings.default_collation.clone();
         self.base_uri.clone_from(&l.settings.base_uri);
         let mut content = Vec::new();
         let excluded = &l.settings.excluded_namespaces;
@@ -3368,6 +3396,7 @@ impl Gen<'_> {
         let mut parts = Vec::new();
         for d in decls {
             self.names = d.settings.names.clone();
+            self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
             parts.push(self.use_attribute_sets(d, d.text("use-attribute-sets"))?);
             parts.push(self.constructor(&body(d))?);
@@ -3499,6 +3528,7 @@ impl Gen<'_> {
         let mut tests = Vec::new();
         for d in decls {
             self.names = d.settings.names.clone();
+            self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
             let Some(Value::Pattern(pattern)) = d.attr("match").map(|a| &a.value) else {
                 continue;
@@ -3620,6 +3650,7 @@ impl Gen<'_> {
 
     fn xsl(&mut self, x: &XslElement) -> Result<Expr> {
         self.names = x.settings.names.clone();
+        self.collation = x.settings.default_collation.clone();
         self.base_uri.clone_from(&x.settings.base_uri);
         let content = |g: &mut Self| g.constructor(&body(x));
         Ok(match x.name {
@@ -4309,6 +4340,7 @@ impl Gen<'_> {
             let mut chain = gvar("v");
             for (_, _, pattern, r) in rules.into_iter().rev() {
                 self.names = r.settings.names.clone();
+                self.collation = r.settings.default_collation.clone();
                 self.base_uri.clone_from(&r.settings.base_uri);
                 let test = self.matches(&pattern, gvar("n"));
                 let value = match self.x(r, "select")? {
@@ -4372,6 +4404,7 @@ impl Gen<'_> {
             span: sp(),
         });
         self.names = a.settings.names.clone();
+        self.collation = a.settings.default_collation.clone();
         self.base_uri.clone_from(&a.settings.base_uri);
         let initial = self.x(a, "initial-value")?.unwrap_or_else(empty);
         let initial = coerce(map_op(gvar("root"), initial), ty.as_ref(), "XTTE0570");

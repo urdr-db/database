@@ -414,6 +414,7 @@ fn invoke_body(
         env,
         scope: None,
         xpath1: None,
+        collation: None,
     };
     let out = values(body, &inner)?;
     convert(out, ret, "the function result", span)
@@ -838,7 +839,7 @@ pub(crate) fn builtin(
     let out = urdr_xq_functions::builtins::call(
         f,
         &args,
-        &FunctionContext(&cx.q, cx.base_uri().cloned()),
+        &FunctionContext(&cx.q, cx.base_uri().cloned(), cx.default_collation()),
     )
     .map_err(|e| xdm_error(&e, span))?;
     let out: Vec<Item> = out.iter().cloned().collect();
@@ -1467,7 +1468,7 @@ fn sort_collation(
             cx.q.find_collation(u)
                 .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span))
         }
-        None => Ok(cx.q.collation.clone()),
+        None => Ok(cx.default_collation().clone()),
     }
 }
 

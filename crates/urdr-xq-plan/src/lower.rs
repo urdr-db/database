@@ -1392,7 +1392,48 @@ impl<'m> Lower<'m> {
                 return self.optional(body.as_deref(), e.span);
             }
             ExprKind::Extension { pragmas, body } => {
-                // `urdr:xpath1-compatibility` is the one pragma
+                // `urdr:default-collation URI` lowers its body with that
+                // default collation (XQST0038 for one Urdr does not know).
+                if let Some(p) = pragmas.iter().rev().find(|p| {
+                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
+                        && p.name.local == "default-collation"
+                }) {
+                    let uri = p.contents.trim();
+                    let uri: Option<Arc<str>> = match uri {
+                        CODEPOINT => None,
+                        u if self.knows_collation(u) => Some(Arc::from(u)),
+                        u => {
+                            return Err(PlanError::w3c(
+                                "XQST0038",
+                                format!("the default collation {u} is not a collation Urdr knows"),
+                                e.span,
+                            ));
+                        }
+                    };
+                    let rest: Vec<_> = pragmas
+                        .iter()
+                        .filter(|q| !std::ptr::eq(*q, p))
+                        .cloned()
+                        .collect();
+                    let inner = Expr::new(
+                        ExprKind::Extension {
+                            pragmas: rest,
+                            body: body.clone(),
+                        },
+                        e.span,
+                    );
+                    let outer = std::mem::replace(&mut self.default_collation, uri.clone());
+                    let body = self.expr(&inner);
+                    self.default_collation = outer;
+                    return Ok(Op::new(
+                        OpKind::Collation {
+                            uri,
+                            body: Box::new(body?),
+                        },
+                        e.span,
+                    ));
+                }
+                // `urdr:xpath1-compatibility` is the other pragma
                 // recognized; others leave the body as written.
                 let body = self.optional(body.as_deref(), e.span)?;
                 let compat = pragmas.iter().rev().find(|p| {

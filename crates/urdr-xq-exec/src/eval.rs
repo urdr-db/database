@@ -374,7 +374,12 @@ type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
 /// The base URI is the static base URI of the module whose code runs.
-pub(crate) struct FunctionContext<'a>(pub(crate) &'a Query<'a>, pub(crate) Option<Arc<str>>);
+/// The third field is the default collation where the call is made.
+pub(crate) struct FunctionContext<'a>(
+    pub(crate) &'a Query<'a>,
+    pub(crate) Option<Arc<str>>,
+    pub(crate) &'a Collation,
+);
 
 impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn implicit_timezone(&self) -> i16 {
@@ -386,7 +391,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     }
 
     fn default_collation(&self) -> Collation {
-        self.0.collation.clone()
+        self.2.clone()
     }
 
     fn static_base_uri(&self) -> Option<Arc<str>> {
@@ -456,6 +461,9 @@ pub(crate) struct Cx<'a> {
     /// XPath 1.0 compatibility mode inside an [`OpKind::Compat`]; `None`
     /// follows [`DynamicContext::xpath1_compatibility`].
     pub(crate) xpath1: Option<bool>,
+    /// The default collation inside an [`OpKind::Collation`]; `None`
+    /// follows the query's.
+    pub(crate) collation: Option<Collation>,
 }
 
 impl<'a> Cx<'a> {
@@ -466,6 +474,11 @@ impl<'a> Cx<'a> {
     /// Whether XPath 1.0 compatibility mode is on where the code runs.
     pub(crate) fn xpath1(&self) -> bool {
         self.xpath1.unwrap_or(self.q.ctx.xpath1_compatibility)
+    }
+
+    /// The default collation where the code runs.
+    pub(crate) fn default_collation(&self) -> &Collation {
+        self.collation.as_ref().unwrap_or(&self.q.collation)
     }
 
     /// The static context of the module whose code runs.
@@ -494,6 +507,7 @@ impl<'a> Cx<'a> {
             env: self.env.clone(),
             scope: self.scope.clone(),
             xpath1: self.xpath1,
+            collation: self.collation.clone(),
         }
     }
 
@@ -504,6 +518,7 @@ impl<'a> Cx<'a> {
             env,
             scope: self.scope.clone(),
             xpath1: self.xpath1,
+            collation: self.collation.clone(),
         }
     }
 
@@ -521,6 +536,7 @@ impl<'a> Cx<'a> {
             env: Env::default(),
             scope: None,
             xpath1: None,
+            collation: None,
         }
     }
 }
@@ -562,6 +578,7 @@ pub(crate) fn run_updating<'a>(
         env: Env::default(),
         scope: None,
         xpath1: None,
+        collation: None,
     };
     if let Err(e) = set_context_item(parts.context_item, &cx, parts.body.span) {
         return fail(e);
@@ -604,6 +621,7 @@ pub(crate) fn start_program<'a>(
         env: Env::default(),
         scope: None,
         xpath1: None,
+        collation: None,
     };
     set_context_item(parts.context_item, &inner, span)?;
     Ok(inner.initial())
@@ -627,6 +645,7 @@ pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
         env: Env::default(),
         scope: None,
         xpath1: None,
+        collation: None,
     })
 }
 
@@ -798,6 +817,22 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 ..cx
             },
         ),
+        OpKind::Collation { uri, body } => {
+            let collation = match uri {
+                None => Collation::codepoint(),
+                Some(u) => match cx.q.find_collation(u) {
+                    Ok(c) => c,
+                    Err(e) => return fail(DynamicError::w3c("FOCH0002", e.to_string(), span)),
+                },
+            };
+            eval(
+                body,
+                Cx {
+                    collation: Some(collation),
+                    ..cx
+                },
+            )
+        }
         OpKind::UserCall { function, args } => result(
             args.iter()
                 .map(|a| values(a, &cx))
@@ -1749,8 +1784,14 @@ fn convert_untyped(
 /// A value comparison of two atomic values, with strings compared under
 /// the default collation.
 fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: Span) -> R<bool> {
-    urdr_xq_functions::builtins::compare_with(a, b, c, cx.ctx().implicit_timezone, &cx.q.collation)
-        .map_err(|e| DynamicError::from_xdm(&e, span))
+    urdr_xq_functions::builtins::compare_with(
+        a,
+        b,
+        c,
+        cx.ctx().implicit_timezone,
+        cx.default_collation(),
+    )
+    .map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
