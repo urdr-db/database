@@ -184,8 +184,8 @@ changes. For the index to be used, three things must hold:
   computed inside the query.
 
 `language: "en"` sets the language of text without an `xml:lang`. It
-decides stop words and, for Latin, spelling rules. The
-[full-text page](../full-text.md#options-of-a-full-text-index) lists
+decides which common words are left out and, for Latin, spelling rules.
+The [full-text page](../full-text.md#options-of-a-full-text-index) lists
 every option: which elements to skip (notes, apparatus), which count as
 part of the surrounding word, and more.
 
