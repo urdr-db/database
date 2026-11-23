@@ -161,7 +161,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Do:** the trait in `urdr-xml-validate` that compiles an XPath expression with a schema's namespaces and default namespace and runs it on a node, with `$value` bound for assertion facets; its implementation on the query engine's parser and evaluator, with the XPath 2.0 rules XSD 1.1 asks for (no context outside the subtree, no `fn:doc`, implicit timezone from the caller); `xs:assert`, the `xs:assertion` facet and full-XPath `xs:alternative` tests; static errors in schema XPath reported as schema errors when the schema loads. The QT3 runner and the W3C suite harness use the implementation, so their reports count assertions.
 - **Done when:** 85% or more of the W3C suite's assertion and type alternative cases give the expected verdict; a property test shows that an assertion's result does not depend on anything outside the element's subtree.
 - **Must not:** make `urdr-xml-validate` depend on any layer 5 crate.
-- **Status:** the trait is in (`urdr_xml_validate::xpath`); its implementation in the query engine is next.
+- **Status:** the trait is in (`urdr_xml_validate::xpath`), and `urdr_xq_exec::SchemaXPath` implements it on the query engine; assertions and type alternatives in the reader and validator are next.
 
 ### SA-10 DTD validation
 - **Crates:** `urdr-xml-parse` (keep element declarations, which the parser reads and drops today), `urdr-xml-validate` (module `dtd`). **Depends on:** SA-00.
