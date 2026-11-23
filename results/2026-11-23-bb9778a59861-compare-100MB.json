@@ -1,0 +1,345 @@
+{
+  "commit": "bb9778a598617e94f5651d0d5e72455563cf7f29",
+  "corpus_bytes": 100000941,
+  "disagreements": [
+    {
+      "examples": [],
+      "id": "exact",
+      "lookups": 0
+    },
+    {
+      "examples": [],
+      "id": "prefix",
+      "lookups": 0
+    },
+    {
+      "examples": [],
+      "id": "path",
+      "lookups": 0
+    },
+    {
+      "examples": [],
+      "id": "phrase",
+      "lookups": 0
+    },
+    {
+      "examples": [],
+      "id": "fetch",
+      "lookups": 0
+    }
+  ],
+  "files": 584,
+  "samples": 200,
+  "servers": [
+    {
+      "database_bytes": 271192064,
+      "kind": "xml",
+      "load_parts": [],
+      "load_seconds": 21.705971528,
+      "name": "Urdr",
+      "queries": [
+        {
+          "bytes_per_query": 42.375,
+          "errors": 0,
+          "id": "exact",
+          "name": "exact lemma, accent- and case-insensitive",
+          "p50_ms": 0.294115,
+          "p95_ms": 0.352381,
+          "p99_ms": 0.383847,
+          "results_per_query": 0.56,
+          "samples": 200,
+          "server_p99_ms": 0.318,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 4042.9,
+          "errors": 0,
+          "id": "prefix",
+          "name": "lemma prefix, first 50 in Czech order",
+          "p50_ms": 4.84943,
+          "p95_ms": 5.535389,
+          "p99_ms": 6.139913,
+          "results_per_query": 48.295,
+          "samples": 200,
+          "server_p99_ms": 5.804,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 3384.45,
+          "errors": 0,
+          "id": "path",
+          "name": "//subEntry[@search = value]",
+          "p50_ms": 0.392541,
+          "p95_ms": 0.842666,
+          "p99_ms": 1.1056840000000001,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": 1.01,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 292.045,
+          "errors": 0,
+          "id": "phrase",
+          "name": "phrase in lemmas and examples, top 20 marked",
+          "p50_ms": 0.6941459999999999,
+          "p95_ms": 2.579212,
+          "p99_ms": 10.976723000000002,
+          "results_per_query": 2.625,
+          "samples": 200,
+          "server_p99_ms": 10.883000000000001,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 9937.04,
+          "errors": 0,
+          "id": "fetch",
+          "name": "one entry from a named document",
+          "p50_ms": 0.6159899999999999,
+          "p95_ms": 1.403173,
+          "p99_ms": 1.835593,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": 1.719,
+          "supported": true
+        }
+      ],
+      "size_ratio": 2.711895121066911
+    },
+    {
+      "database_bytes": 213000042,
+      "kind": "xml",
+      "load_parts": [],
+      "load_seconds": 11.546335208,
+      "name": "BaseX",
+      "queries": [
+        {
+          "bytes_per_query": 42.375,
+          "errors": 0,
+          "id": "exact",
+          "name": "exact lemma, accent- and case-insensitive",
+          "p50_ms": 2.519253,
+          "p95_ms": 7.326168,
+          "p99_ms": 16.133784000000002,
+          "results_per_query": 0.56,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 3911.09,
+          "errors": 0,
+          "id": "prefix",
+          "name": "lemma prefix, first 50 in Czech order",
+          "p50_ms": 60.922605,
+          "p95_ms": 125.269251,
+          "p99_ms": 223.423678,
+          "results_per_query": 48.295,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 3384.45,
+          "errors": 0,
+          "id": "path",
+          "name": "//subEntry[@search = value]",
+          "p50_ms": 1.28502,
+          "p95_ms": 3.653711,
+          "p99_ms": 4.792635,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 471.975,
+          "errors": 0,
+          "id": "phrase",
+          "name": "phrase in lemmas and examples, top 20 marked",
+          "p50_ms": 2.17178,
+          "p95_ms": 16.65095,
+          "p99_ms": 33.199838,
+          "results_per_query": 2.625,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 9937.04,
+          "errors": 0,
+          "id": "fetch",
+          "name": "one entry from a named document",
+          "p50_ms": 1.481209,
+          "p95_ms": 2.651168,
+          "p99_ms": 3.7371040000000004,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        }
+      ],
+      "size_ratio": 2.1299803768846535
+    },
+    {
+      "database_bytes": 359933947,
+      "kind": "xml",
+      "load_parts": [],
+      "load_seconds": 52.36703848,
+      "name": "eXist-db",
+      "queries": [
+        {
+          "bytes_per_query": 12.135,
+          "errors": 0,
+          "id": "exact",
+          "name": "exact lemma, accent- and case-insensitive",
+          "p50_ms": 19.866667,
+          "p95_ms": 32.760192,
+          "p99_ms": 54.747491000000004,
+          "results_per_query": 0.56,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 1482.58,
+          "errors": 0,
+          "id": "prefix",
+          "name": "lemma prefix, first 50 in Czech order",
+          "p50_ms": 281.258093,
+          "p95_ms": 541.307898,
+          "p99_ms": 1050.792773,
+          "results_per_query": 48.295,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 3469.76,
+          "errors": 0,
+          "id": "path",
+          "name": "//subEntry[@search = value]",
+          "p50_ms": 2.929058,
+          "p95_ms": 5.961319,
+          "p99_ms": 8.272204,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 442.68,
+          "errors": 0,
+          "id": "phrase",
+          "name": "phrase in lemmas and examples, top 20 marked",
+          "p50_ms": 659.172122,
+          "p95_ms": 921.59512,
+          "p99_ms": 1358.3420259999998,
+          "results_per_query": 2.625,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 10417.925,
+          "errors": 0,
+          "id": "fetch",
+          "name": "one entry from a named document",
+          "p50_ms": 2.534706,
+          "p95_ms": 5.6084380000000005,
+          "p99_ms": 6.829833000000001,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        }
+      ],
+      "size_ratio": 3.599305600534299
+    },
+    {
+      "database_bytes": 281018368,
+      "kind": "relational",
+      "load_parts": [
+        {
+          "name": "shred",
+          "seconds": 1.020329763
+        },
+        {
+          "name": "load",
+          "seconds": 16.153285614
+        }
+      ],
+      "load_seconds": 17.200605694,
+      "name": "MySQL",
+      "queries": [
+        {
+          "bytes_per_query": 12.135,
+          "errors": 0,
+          "id": "exact",
+          "name": "exact lemma, accent- and case-insensitive",
+          "p50_ms": 0.132596,
+          "p95_ms": 0.144253,
+          "p99_ms": 0.149561,
+          "results_per_query": 0.56,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": 1435.01,
+          "errors": 0,
+          "id": "prefix",
+          "name": "lemma prefix, first 50 in Czech order",
+          "p50_ms": 3.431281,
+          "p95_ms": 9.500711,
+          "p99_ms": 27.314676,
+          "results_per_query": 48.295,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        },
+        {
+          "bytes_per_query": null,
+          "errors": 0,
+          "id": "path",
+          "name": "//subEntry[@search = value]",
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "results_per_query": null,
+          "samples": 0,
+          "server_p99_ms": null,
+          "supported": false
+        },
+        {
+          "bytes_per_query": null,
+          "errors": 0,
+          "id": "phrase",
+          "name": "phrase in lemmas and examples, top 20 marked",
+          "p50_ms": null,
+          "p95_ms": null,
+          "p99_ms": null,
+          "results_per_query": null,
+          "samples": 0,
+          "server_p99_ms": null,
+          "supported": false
+        },
+        {
+          "bytes_per_query": 9883.46,
+          "errors": 0,
+          "id": "fetch",
+          "name": "one entry from a named document",
+          "p50_ms": 0.156691,
+          "p95_ms": 0.193626,
+          "p99_ms": 0.21405600000000002,
+          "results_per_query": 1.0,
+          "samples": 200,
+          "server_p99_ms": null,
+          "supported": true
+        }
+      ],
+      "size_ratio": 2.8101572364204053
+    }
+  ],
+  "size": "100MB"
+}
