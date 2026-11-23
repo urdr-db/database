@@ -297,6 +297,30 @@ do with it. For a document:
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
 
+**Upload** in a collection stores files from your computer: XML
+documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
+`.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
+`.xpath` and the like) exactly as written, as binary resources.
+
+### Stored XQuery and XPath files
+
+A binary resource has no content type, so Studio goes by two things.
+How it was stored decides whether it is XML: a schema or stylesheet
+stored as XML always opens as XML, whatever its name. For a binary
+resource, the name decides: one ending in an XQuery or XPath extension
+is shown as **XQuery** or **XPath** in the listing, previewed, and
+opened by **Open in editor** (in its right-click menu, as the pencil
+above its preview, or with a double-click). It opens in a query tab
+that runs it like any query and has a **Save** button (Ctrl+S or ⌘S)
+that stores the text back as it is. As for documents, a copper dot
+marks unsaved changes, Studio asks before replacing someone else's
+newer version, and the tab is read only if you may only read it. A file
+whose bytes are not UTF-8 text does not open; download it instead.
+
+Renaming a file does not change how it was stored. A schema saved as
+`letters.xq` from a project is an XQuery file, and is stored as a binary
+resource; a schema uploaded as XML stays XML.
+
 ## Editing documents
 
 **Edit as XML**, in a document's right-click menu or as the pencil above
