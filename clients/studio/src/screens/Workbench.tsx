@@ -29,7 +29,8 @@ import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
-import { ConfirmDialog } from "../components/Dialog";
+import { ConfirmDialog, Dialog } from "../components/Dialog";
+import { ChangedOnDiskError, FolderAccessError } from "../lib/folderStore";
 import { iconFor, ProjectTree } from "../components/Projects";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
@@ -45,7 +46,7 @@ import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { fileKind, nameOf, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
@@ -482,6 +483,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   }, []);
 
   /** Reads a file tab's text from its project. */
+  /** File tabs that wait for a folder on disk to be allowed. */
+  const locked = useRef(new Set<number>());
   const loadFile = async (id: number, ref: FileRef) => {
     try {
       const f = await readFile(ref);
@@ -491,8 +494,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       states.current.set(id, state);
       if (id === activeRef.current) setEditorState(state);
       patch(id, () => ({ loading: undefined }));
+      locked.current.delete(id);
     } catch (e) {
       const err = e instanceof Error ? e : new Error(String(e));
+      // Read again once the folder is allowed; say so once.
+      if (e instanceof FolderAccessError) {
+        if (locked.current.has(id)) return;
+        locked.current.add(id);
+      }
       patch(id, (t) => ({ loading: "failed", view: "messages", messages: [{ kind: "error", text: err.message }, ...t.messages] }));
     }
   };
@@ -507,17 +516,58 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** A file tab's text is written to its project a moment after the last
    * change, and at once on Ctrl/⌘S or when the tab closes. */
   const writes = useRef(new Map<number, number>());
+  /** File tabs whose file changed on disk under them: nothing is written
+   * for them until the user picks which text to keep. */
+  const [onDisk, setOnDisk] = useState<number>();
+  const paused = useRef(new Set<number>());
   const writeNow = (id: number) => {
     window.clearTimeout(writes.current.get(id));
     writes.current.delete(id);
     const tab = tabsRef.current.find((t) => t.id === id);
-    if (!tab?.file || tab.loading) return Promise.resolve();
+    if (!tab?.file || tab.loading || paused.current.has(id)) return Promise.resolve();
     const ref = tab.file;
     return writeFile(ref, tabText(id)).catch((e: unknown) => {
+      if (e instanceof ChangedOnDiskError) {
+        paused.current.add(id);
+        setOnDisk(id);
+        onStatus("Not kept: the file changed on disk");
+        return;
+      }
       note(id, { kind: "error", text: `Not kept in the project: ${e instanceof Error ? e.message : String(e)}` }, true);
       onStatus("Not kept");
     });
   };
+
+  /** Settles a file that changed on disk: keeps the tab's text over it,
+   * or reads the file's into the tab. */
+  const settleOnDisk = async (id: number, keep: "mine" | "disk") => {
+    const tab = tabsRef.current.find((t) => t.id === id);
+    paused.current.delete(id);
+    setOnDisk(undefined);
+    if (!tab?.file) return;
+    if (keep === "disk") {
+      await loadFile(id, tab.file);
+      onStatus(`Read ${nameOf(tab.file.path)} from disk`);
+      return;
+    }
+    try {
+      await writeFile(tab.file, tabText(id), { force: true });
+      onStatus(`Kept in the project at ${clock()}`);
+    } catch (e) {
+      note(id, { kind: "error", text: `Not kept in the project: ${e instanceof Error ? e.message : String(e)}` }, true);
+    }
+  };
+
+  // A file tab that could not be read, as when a folder on disk needs
+  // allowing again, is read once the project changes.
+  useEffect(
+    () =>
+      onProjectChange(() => {
+        for (const t of tabsRef.current) if (t.file && t.loading === "failed" && locked.current.has(t.id)) void loadFile(t.id, t.file);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
   const writeSoon = (id: number) => {
     window.clearTimeout(writes.current.get(id));
     writes.current.set(id, window.setTimeout(() => void writeNow(id), 400));
@@ -1651,6 +1701,23 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         </ConfirmDialog>
       )}
       {saver.dialogs}
+      {onDisk !== undefined && (
+        <Dialog title={`${tabs.find((t) => t.id === onDisk)?.title ?? "The file"} changed on disk`} onClose={() => setOnDisk(undefined)}>
+          <div className="dialog-form">
+            <div style={{ color: "var(--muted)" }}>
+              Another program changed the file since Studio read it. Keep your text to replace the file, or read the file into the tab, dropping your changes. Until you choose, nothing more is written to it.
+            </div>
+            <div className="buttons">
+              <button type="button" className="btn" onClick={() => void settleOnDisk(onDisk, "disk")}>
+                Use the file on disk
+              </button>
+              <button type="button" className="btn primary" onClick={() => void settleOnDisk(onDisk, "mine")}>
+                Keep mine
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
       {conflict !== undefined && (
         <ConfirmDialog
           title="The stored document has changed"

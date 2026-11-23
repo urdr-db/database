@@ -1,6 +1,7 @@
 // Projects in the query workbench (work package ST-13, decision
 // `studio-projects`). The workbench shows one project at a time: its
-// folders and XQuery, XPath, XML and XSLT files, kept in the browser. A
+// folders and XQuery, XPath, XML and XSLT files, kept in the browser or
+// in a folder on disk (which may need allowing again after a reload). A
 // click opens a file in a tab; right-click, or the panel head's buttons,
 // make, rename and delete folders and files. The head names the open
 // project with its icon and colour and switches to another; with none
@@ -15,14 +16,16 @@ import { useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
+import { FolderAccessError } from "../lib/folderStore";
 import {
   badName,
   createFile,
   createFolder,
   EXTENSION,
   fileKind,
+  allowFolder,
   join,
-  listFiles,
+  listEntries,
   listProjects,
   move,
   nameOf,
@@ -37,8 +40,8 @@ import {
   tree,
   type FileKind,
   type FileRef,
+  type FileInfo,
   type Project,
-  type ProjectFile,
   type ProjectIcon,
   type TreeNode,
   type Bookmark,
@@ -212,7 +215,10 @@ function readOpen(): Set<string> {
 
 /** The open project's files, in the workbench's explorer. */
 export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase }: ProjectTreeProps) {
-  const [files, setFiles] = useState<ProjectFile[]>([]);
+  const [files, setFiles] = useState<FileInfo[]>([]);
+  const [folders, setFolders] = useState<string[]>([]);
+  /** Why the files cannot be listed: the folder needs allowing, or failed. */
+  const [blocked, setBlocked] = useState<{ access: boolean; text: string }>();
   const [open, setOpen] = useState(readOpen);
   const [at, setAt] = useState("");
   const [modal, setModal] = useState<Modal>();
@@ -221,16 +227,46 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
   const menu = useContextMenu();
   const id = project?.id;
 
+  const projectRef = useRef(project);
+  projectRef.current = project;
+  const inFolder = !!project?.folder;
   useEffect(() => {
     setAt("");
+    setBlocked(undefined);
     if (!id) {
       setFiles([]);
+      setFolders([]);
       return;
     }
-    const load = () => void listFiles(id).then(setFiles, () => setFiles([]));
+    let live = true;
+    const load = () => {
+      const p = projectRef.current;
+      if (!p) return;
+      listEntries(p).then(
+        (e) => {
+          if (!live) return;
+          setFiles(e.files);
+          setFolders(e.folders);
+          setBlocked(undefined);
+        },
+        (e: unknown) => {
+          if (!live) return;
+          setFiles([]);
+          setFolders([]);
+          setBlocked({ access: e instanceof FolderAccessError, text: e instanceof Error ? e.message : String(e) });
+        },
+      );
+    };
     load();
-    return onProjects(load);
-  }, [id]);
+    const off = onProjects(load);
+    // Other programs change a folder on disk; look again on coming back.
+    if (inFolder) window.addEventListener("focus", load);
+    return () => {
+      live = false;
+      off();
+      window.removeEventListener("focus", load);
+    };
+  }, [id, inFolder]);
 
   const key = (path: string) => `${id}\n${path}`;
   const toggle = (path: string, to?: boolean) =>
@@ -326,7 +362,8 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
     );
   };
 
-  const children = tree(project, files);
+  const children = tree(folders, files);
+  const where = project.folder ? `the folder ${project.folder.name} on disk` : "this browser";
 
   return (
     <aside aria-label="Project" className="explorer-part project-part">
@@ -369,7 +406,29 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
         className="project-tree"
         onContextMenu={(e) => e.target === e.currentTarget && menu.open(e, project.name, placeMenu(""))}
       >
-        {children.length > 0 ? children.map((c) => node(c, 0)) : <div className="empty">No files yet. Add one with New file.</div>}
+        {blocked ? (
+          <div className="empty project-blocked">
+            <span>{blocked.text}</span>
+            {blocked.access && project.folder && (
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  void allowFolder(project).then(
+                    (ok) => !ok && setBlocked({ access: true, text: `Studio was not allowed to open ${project.folder!.name}.` }),
+                    () => {},
+                  )
+                }
+              >
+                Allow access to {project.folder.name}
+              </button>
+            )}
+          </div>
+        ) : children.length > 0 ? (
+          children.map((c) => node(c, 0))
+        ) : (
+          <div className="empty">No files yet. Add one with New file.</div>
+        )}
       </div>
       {project.bookmarks.length > 0 && (
         <>
@@ -457,7 +516,7 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
             onDeleted(project.id, modal.path);
           }}
         >
-          {modal.folder ? "The folder and everything in it are" : "The file is"} deleted from this browser. Nothing in any database changes.
+          {modal.folder ? "The folder and everything in it are" : "The file is"} deleted from {where}. Nothing in any database changes.
         </ConfirmDialog>
       )}
     </aside>

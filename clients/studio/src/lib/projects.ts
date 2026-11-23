@@ -7,7 +7,12 @@
 // keyed by its project and its path in the project, such as
 // `queries/report.xq`. A folder exists if it is listed or holds a file,
 // so empty folders are kept too.
+//
+// A project can instead live in a folder on disk (lib/folderStore): then
+// IndexedDB keeps only its record, with the folder's handle, and every
+// file operation below goes to the folder.
 
+import * as disk from "./folderStore";
 import { SERVER_COLOURS } from "./servers";
 
 /** What a file holds, and so how its tab edits and runs it. */
@@ -43,6 +48,16 @@ export interface Project {
   httpSchemas?: "allowed" | "refused";
   created: number;
   updated: number;
+  /** The folder on disk the project lives in, if it lives in one; its
+   * folders are then the folder's, and {@link folders} is empty. */
+  folder?: { handle: FileSystemDirectoryHandle; name: string };
+}
+
+/** A project file without its text, as a listing gives it. */
+export interface FileInfo {
+  path: string;
+  updated: number;
+  link?: FileLink;
 }
 
 /** A shortcut from a project to a place in a database. Only its place is
@@ -248,13 +263,63 @@ export function freeProjectColour(list: Project[]): string {
   return (PROJECT_COLOURS.find((c) => !list.some((p) => p.color === c.value)) ?? PROJECT_COLOURS[0]!).value;
 }
 
+/** Each folder project's handle, read once: Studio remembers per handle
+ * when it last read each file (lib/folderStore), and every read from
+ * IndexedDB gives a new handle object. */
+const handles = new Map<string, FileSystemDirectoryHandle>();
+
+/** The project's folder on disk, if it lives in one. */
+async function folderOf(id: string): Promise<FileSystemDirectoryHandle | undefined> {
+  const known = handles.get(id);
+  if (known) return known;
+  const handle = (await getProject(id))?.folder?.handle;
+  if (handle) handles.set(id, handle);
+  return handle;
+}
+
+async function linksIn(handle: FileSystemDirectoryHandle): Promise<Record<string, FileLink>> {
+  const links = (await disk.readManifest(handle))?.links;
+  return links && typeof links === "object" ? links : {};
+}
+
+/** A project's files without their text, and its folders. */
+export async function listEntries(project: Project): Promise<{ files: FileInfo[]; folders: string[] }> {
+  if (project.folder) {
+    const handle = (await folderOf(project.id)) ?? project.folder.handle;
+    const [{ files, folders }, links] = await Promise.all([disk.walk(handle), linksIn(handle)]);
+    return { files: files.map((f) => (links[f.path] ? { ...f, link: links[f.path] } : f)), folders };
+  }
+  const files = await listFiles(project.id);
+  return { files: files.map(({ path, updated, link }) => (link ? { path, updated, link } : { path, updated })), folders: project.folders };
+}
+
 export async function listFiles(project: string): Promise<ProjectFile[]> {
+  const handle = await folderOf(project);
+  if (handle) {
+    const [{ files }, links] = await Promise.all([disk.walk(handle), linksIn(handle)]);
+    const out: ProjectFile[] = [];
+    for (const f of files) {
+      const read = await disk.read(handle, f.path);
+      if (!read) continue;
+      const file: ProjectFile = { project, path: f.path, text: read.text, updated: read.updated };
+      if (links[f.path]) file.link = links[f.path];
+      out.push(file);
+    }
+    return out;
+  }
   const db = await open();
   const all = await done(db.transaction(FILES).objectStore(FILES).index("project").getAll(project) as IDBRequest<ProjectFile[]>);
   return all.sort((a, b) => a.path.localeCompare(b.path));
 }
 
 export async function readFile(ref: FileRef): Promise<ProjectFile | undefined> {
+  const handle = await folderOf(ref.project);
+  if (handle) {
+    const read = await disk.read(handle, ref.path);
+    if (!read) return undefined;
+    const link = (await linksIn(handle))[ref.path];
+    return { project: ref.project, path: ref.path, text: read.text, updated: read.updated, ...(link ? { link } : {}) };
+  }
   const db = await open();
   return done(db.transaction(FILES).objectStore(FILES).get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
 }
@@ -311,6 +376,85 @@ export async function updateProject(id: string, change: Partial<Pick<Project, "n
     const p = await done(projects.get(id) as IDBRequest<Project | undefined>);
     if (p) projects.put({ ...p, ...change, updated: Date.now() });
   });
+  await mirror(id);
+}
+
+/** Writes a folder project's settings into its `.urdr-project.json`, so
+ * they travel with the folder. A folder Studio may not open now gets them
+ * at its next change. */
+async function mirror(id: string): Promise<void> {
+  const p = await getProject(id);
+  if (!p?.folder || !(await disk.allowed(p.folder.handle))) return;
+  await disk.writeManifest(p.folder.handle, (m) => ({ ...m, name: p.name, icon: p.icon, color: p.color, bookmarks: p.bookmarks }));
+}
+
+async function relink(handle: FileSystemDirectoryHandle, f: (links: Record<string, FileLink>) => Record<string, FileLink>): Promise<void> {
+  await disk.writeManifest(handle, (m) => ({ ...m, links: f(m.links && typeof m.links === "object" ? m.links : {}) }));
+}
+
+/** After a change in a folder project: it counts as changed now. */
+async function touched(id: string): Promise<void> {
+  await write(async (projects) => {
+    await touch(projects, id);
+  });
+}
+
+/** Opens a folder on disk as a project, or finds the project it is
+ * already. Its `.urdr-project.json`, if any, gives its settings. */
+export async function openFolderProject(handle: FileSystemDirectoryHandle): Promise<Project> {
+  for (const p of await listProjects()) if (p.folder && (await p.folder.handle.isSameEntry(handle))) return p;
+  persist();
+  const m = await disk.readManifest(handle);
+  const now = Date.now();
+  const id = typeof crypto.randomUUID === "function" ? crypto.randomUUID() : `${now}-${Math.random().toString(36).slice(2)}`;
+  const project = clean({
+    id,
+    name: (typeof m?.name === "string" && m.name.trim()) || handle.name,
+    icon: (m?.icon ?? "book") as ProjectIcon,
+    color: m?.color ?? PROJECT_COLOURS[0]!.value,
+    folders: [],
+    bookmarks: Array.isArray(m?.bookmarks) ? m.bookmarks.filter((b) => b && typeof b.database === "string" && typeof b.path === "string") : [],
+    created: now,
+    updated: now,
+    folder: { handle, name: handle.name },
+  });
+  await write((projects) => void projects.add(project));
+  handles.set(id, handle);
+  return project;
+}
+
+/** Moves a project kept in the browser into an empty folder on disk: its
+ * files are written there first, and only then dropped from the browser,
+ * so a failure halfway loses nothing. */
+export async function moveToFolder(id: string, handle: FileSystemDirectoryHandle): Promise<void> {
+  const p = await getProject(id);
+  if (!p) throw new Error("The project is gone.");
+  if (p.folder) throw new Error(`${p.name} is in a folder already.`);
+  if (await disk.holdsProject(handle)) throw new Error(`The folder ${handle.name} holds project files already. Pick an empty folder, or open this one as a project.`);
+  const files = await listFiles(id);
+  const odd = files.filter((f) => !disk.shownInFolder(f.path));
+  if (odd.length) throw new Error(`A project in a folder holds XQuery, XPath, XML and XSLT files only; rename ${odd.map((f) => f.path).join(", ")} first.`);
+  for (const d of p.folders) await disk.makeFolder(handle, d).catch(() => {});
+  for (const f of files) await disk.write(handle, f.path, f.text, { create: true });
+  const links: Record<string, FileLink> = {};
+  for (const f of files) if (f.link) links[f.path] = f.link;
+  await disk.writeManifest(handle, () => ({ urdrProject: 1, name: p.name, icon: p.icon, color: p.color, bookmarks: p.bookmarks, links }));
+  await write(async (projects, store) => {
+    const now = await done(projects.get(id) as IDBRequest<Project | undefined>);
+    if (!now) throw new Error("The project is gone.");
+    projects.put({ ...now, folders: [], folder: { handle, name: handle.name }, updated: Date.now() });
+    handles.set(id, handle);
+    const keys = await done(store.index("project").getAllKeys(id));
+    for (const k of keys) store.delete(k);
+  });
+}
+
+/** Asks again for a folder project's folder, from a click; true if allowed. */
+export async function allowFolder(project: Project): Promise<boolean> {
+  if (!project.folder) return true;
+  const ok = await disk.allow((await folderOf(project.id)) ?? project.folder.handle);
+  if (ok) changed();
+  return ok;
 }
 
 /** How many files each project holds. */
@@ -339,6 +483,7 @@ export function setOpenProjectId(id: string | undefined): void {
 
 /** Deletes a project and every file in it. */
 export async function deleteProject(id: string): Promise<void> {
+  handles.delete(id);
   await write(async (projects, files) => {
     projects.delete(id);
     const keys = await done(files.index("project").getAllKeys(id));
@@ -352,9 +497,17 @@ async function touch(projects: IDBObjectStore, id: string, f: (p: Project) => Pr
   projects.put({ ...f(p), updated: Date.now() });
 }
 
-/** Writes a file's text, creating the file if it is new. */
-export async function writeFile(ref: FileRef, text: string): Promise<void> {
+/** Writes a file's text, creating the file if it is new. In a folder, a
+ * file changed on disk since Studio read it is not overwritten unless
+ * `force` ({@link disk.ChangedOnDiskError}). */
+export async function writeFile(ref: FileRef, text: string, how: { force?: boolean } = {}): Promise<void> {
   persist();
+  const handle = await folderOf(ref.project);
+  if (handle) {
+    await disk.write(handle, ref.path, text, how);
+    await touched(ref.project);
+    return;
+  }
   await write(async (projects, files) => {
     await touch(projects, ref.project);
     // A file keeps its link to a stored document.
@@ -367,6 +520,18 @@ export async function writeFile(ref: FileRef, text: string): Promise<void> {
  * `text`, the file's text changes in the same step, such as to the stored
  * document's when it is copied in. */
 export async function setLink(ref: FileRef, link: FileLink | undefined, text?: string): Promise<void> {
+  const handle = await folderOf(ref.project);
+  if (handle) {
+    if (text !== undefined) await disk.write(handle, ref.path, text, { force: true });
+    await relink(handle, (links) => {
+      const next = { ...links };
+      if (link) next[ref.path] = link;
+      else delete next[ref.path];
+      return next;
+    });
+    await touched(ref.project);
+    return;
+  }
   await write(async (projects, files) => {
     const old = await done(files.get([ref.project, ref.path]) as IDBRequest<ProjectFile | undefined>);
     if (!old && text === undefined) throw new Error(`${nameOf(ref.path)} is no longer in the project.`);
@@ -385,12 +550,14 @@ export async function addBookmark(project: string, b: Bookmark): Promise<void> {
       return list.some((x) => sameBookmark(x, b)) ? p : { ...p, bookmarks: [...list, b] };
     });
   });
+  await mirror(project);
 }
 
 export async function removeBookmark(project: string, b: Bookmark): Promise<void> {
   await write(async (projects) => {
     await touch(projects, project, (p) => ({ ...p, bookmarks: (p.bookmarks ?? []).filter((x) => !sameBookmark(x, b)) }));
   });
+  await mirror(project);
 }
 
 export function sameBookmark(a: Bookmark, b: Bookmark): boolean {
@@ -400,6 +567,13 @@ export function sameBookmark(a: Bookmark, b: Bookmark): boolean {
 /** Creates a file; fails if a file or folder of that path exists. */
 export async function createFile(ref: FileRef, text: string): Promise<void> {
   persist();
+  const handle = await folderOf(ref.project);
+  if (handle) {
+    if (!disk.shownInFolder(ref.path)) throw new Error("A project in a folder holds XQuery, XPath, XML and XSLT files only. Give the file one of their extensions.");
+    await disk.write(handle, ref.path, text, { create: true });
+    await touched(ref.project);
+    return;
+  }
   await write(async (projects, files) => {
     const p = await done(projects.get(ref.project) as IDBRequest<Project | undefined>);
     if (p?.folders.includes(ref.path)) throw new Error(`There is a folder named ${nameOf(ref.path)} there.`);
@@ -410,6 +584,12 @@ export async function createFile(ref: FileRef, text: string): Promise<void> {
 }
 
 export async function createFolder(project: string, path: string): Promise<void> {
+  const handle = await folderOf(project);
+  if (handle) {
+    await disk.makeFolder(handle, path);
+    await touched(project);
+    return;
+  }
   await write(async (projects, files) => {
     if (await done(files.getKey([project, path]))) throw new Error(`There is a file named ${nameOf(path)} there.`);
     await touch(projects, project, (p) => {
@@ -423,6 +603,13 @@ export async function createFolder(project: string, path: string): Promise<void>
 export async function move(project: string, from: string, to: string): Promise<void> {
   if (from === to) return;
   if (within(to, from)) throw new Error("A folder cannot move into itself.");
+  const handle = await folderOf(project);
+  if (handle) {
+    await disk.moveEntry(handle, from, to);
+    await relink(handle, (links) => Object.fromEntries(Object.entries(links).map(([k, v]) => [within(k, from) ? to + k.slice(from.length) : k, v])));
+    await touched(project);
+    return;
+  }
   await write(async (projects, files) => {
     const all = await done(files.index("project").getAll(project) as IDBRequest<ProjectFile[]>);
     const p = await done(projects.get(project) as IDBRequest<Project | undefined>);
@@ -445,6 +632,13 @@ export async function move(project: string, from: string, to: string): Promise<v
 
 /** Deletes a file, or a folder with everything in it. */
 export async function remove(project: string, path: string): Promise<void> {
+  const handle = await folderOf(project);
+  if (handle) {
+    await disk.removeEntry(handle, path);
+    await relink(handle, (links) => Object.fromEntries(Object.entries(links).filter(([k]) => !within(k, path))));
+    await touched(project);
+    return;
+  }
   await write(async (projects, files) => {
     const all = await done(files.index("project").getAll(project) as IDBRequest<ProjectFile[]>);
     for (const f of all) if (within(f.path, path)) files.delete([project, f.path]);
@@ -460,7 +654,7 @@ export interface TreeNode {
   children: TreeNode[];
 }
 
-export function tree(project: Project, files: ProjectFile[]): TreeNode[] {
+export function tree(listed: string[], files: { path: string }[]): TreeNode[] {
   const root: TreeNode = { name: "", path: "", folder: true, children: [] };
   const folders = new Map<string, TreeNode>([["", root]]);
   const folder = (path: string): TreeNode => {
@@ -472,7 +666,7 @@ export function tree(project: Project, files: ProjectFile[]): TreeNode[] {
     }
     return node;
   };
-  for (const f of project.folders) folder(f);
+  for (const f of listed) folder(f);
   for (const f of files) folder(parentOf(f.path)).children.push({ name: nameOf(f.path), path: f.path, folder: false, children: [] });
   const sort = (n: TreeNode) => {
     n.children.sort((a, b) => (a.folder === b.folder ? a.name.localeCompare(b.name) : a.folder ? -1 : 1));
