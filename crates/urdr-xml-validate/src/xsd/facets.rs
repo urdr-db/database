@@ -195,11 +195,6 @@ pub(super) fn restrict(
     final_derivations: Vec<&'static str>,
 ) -> R<SimpleType> {
     let (variety, base_facets, base_fixed) = inherited(schema, base);
-    if let Variety::Atomic(AtomicType::Notation) = variety {
-        return Err(unsupported(
-            "restrictions of xs:NOTATION are not supported yet",
-        ));
-    }
     let mut facets = base_facets.clone();
     let mut fixed = base_fixed.clone();
     let mut seen: Vec<String> = Vec::new();

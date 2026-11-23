@@ -403,6 +403,9 @@ pub struct Schema {
     pub(crate) global_elements: HashMap<Name, ElementId>,
     pub(crate) global_attributes: HashMap<Name, AttributeId>,
     pub(crate) global_types: HashMap<Name, TypeRef>,
+    /// The notation declarations (`xs:notation`), by name: their public
+    /// and system identifiers. Values of `xs:NOTATION` types name them.
+    pub(crate) notations: HashMap<Name, (Option<String>, Option<String>)>,
     /// For each global element declaration that is abstract or the head
     /// of a substitution group: the declarations an element particle
     /// naming it matches (itself unless abstract, and the members of its

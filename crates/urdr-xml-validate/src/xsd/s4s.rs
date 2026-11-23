@@ -408,6 +408,10 @@ fn model(node: &NodeHandle, scope: Scope) -> Option<(Vec<&'static str>, Vec<Slot
             attributes = vec!["id", "schemaLocation"];
             slots = vec![ANNOTATION];
         }
+        "notation" => {
+            attributes = vec!["id", "name", "public", "system"];
+            slots = vec![ANNOTATION];
+        }
         "import" => {
             attributes = vec!["id", "namespace", "schemaLocation"];
             slots = vec![ANNOTATION];

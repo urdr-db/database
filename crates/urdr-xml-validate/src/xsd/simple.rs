@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, QName, Sequence};
+use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Payload, QName, Sequence};
 use urdr_xsd_types::PrefixResolver;
 use urdr_xsd_types::restriction::WhiteSpace;
 
@@ -63,6 +63,9 @@ pub(super) fn normalized_value(
         TypeRef::Builtin(a) => {
             let lexical = WhiteSpace::of(a).apply(text).into_owned();
             let v = atomic(a, &lexical, prefixes)?;
+            if a == AtomicType::Notation {
+                declared_notation(schema, &v)?;
+            }
             Ok((lexical, vec![v]))
         }
         TypeRef::Defined(id) => {
@@ -74,6 +77,9 @@ pub(super) fn normalized_value(
                     let ws = st.facets.white_space.unwrap_or_else(|| WhiteSpace::of(*a));
                     let lexical = ws.apply(text).into_owned();
                     let mut v = atomic(*a, &lexical, prefixes)?;
+                    if *a == AtomicType::Notation {
+                        declared_notation(schema, &v)?;
+                    }
                     if let Some(t) = st.value_type {
                         v = v.with_schema_type(t);
                     }
@@ -125,6 +131,26 @@ pub(super) fn assertion_holds(a: &Assertion, context: Option<&Item>, value: Sequ
     a.compiled
         .evaluate_boolean(context, &[(QName::local("value"), value)])
         .unwrap_or(false)
+}
+
+/// A value of `xs:NOTATION` must name a notation the schema declares
+/// (Part 2, §3.3.19).
+fn declared_notation(schema: &Schema, v: &AtomicValue) -> Result<(), Invalid> {
+    let declared = match v.payload() {
+        Payload::QName(q) => schema.notations.contains_key(&(
+            Arc::from(q.namespace().unwrap_or("")),
+            Arc::from(q.local_name()),
+        )),
+        _ => false,
+    };
+    if declared {
+        Ok(())
+    } else {
+        Err((
+            "cvc-datatype-valid.1",
+            "the value does not name a declared notation".to_owned(),
+        ))
+    }
 }
 
 fn atomic(
