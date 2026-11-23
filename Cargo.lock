@@ -2744,9 +2744,6 @@ version = "0.2.0"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
- "rcgen",
- "rustls",
- "rustls-native-certs",
  "serde_json",
  "tempfile",
  "urdr-catalog",
@@ -2921,6 +2918,7 @@ dependencies = [
  "prost",
  "rcgen",
  "rustls",
+ "rustls-native-certs",
  "serde",
  "serde_json",
  "tempfile",

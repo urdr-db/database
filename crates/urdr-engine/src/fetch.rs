@@ -11,8 +11,10 @@
 //!   [`SchemaSites::check_address`] (no loopback, private, link-local or
 //!   other internal addresses), and the connection goes to one of those
 //!   checked addresses, never to the name again;
-//! - certificates are checked against the system's roots (and any the
-//!   embedder adds), with the host name;
+//! - TLS, with the certificate checked for the host name, comes from the
+//!   program that embeds the engine through [`SchemaTls`] (the server's
+//!   is rustls with the system's roots), so the engine links no TLS
+//!   library; without one, nothing is downloaded;
 //! - the whole download, redirects included, must finish within the time
 //!   limit, and the body may not grow past the size limit, whether the
 //!   server announces its length, sends it in chunks or just closes.
@@ -22,12 +24,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use rustls::pki_types::pem::PemObject as _;
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 use urdr_security::schema_sites::{MAX_REDIRECTS, SchemaSites, SchemaUrl};
 use urdr_xml_parse::uri::resolve_reference;
 
@@ -46,13 +45,31 @@ pub(crate) struct Fetched {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// The schema sites, and the TLS setup built on first use.
+/// A byte stream in both directions, such as a TLS connection.
+pub trait SchemaStream: Read + Write + Send {}
+
+impl<T: Read + Write + Send> SchemaStream for T {}
+
+/// TLS for schema downloads: wraps a TCP connection the engine opened to
+/// an address it checked. The implementation must check the server's
+/// certificate for `host`. The engine sets the socket's timeouts itself,
+/// on its own handle to the same socket.
+pub trait SchemaTls: Send + Sync + std::fmt::Debug {
+    /// The TLS connection over `tcp` to `host`, a name or an IP address
+    /// (IPv6 without brackets).
+    ///
+    /// # Errors
+    /// What setting up the connection fails with; the handshake itself
+    /// may run on the first read or write.
+    fn wrap(&self, tcp: TcpStream, host: &str) -> std::io::Result<Box<dyn SchemaStream>>;
+}
+
+/// The schema sites and the TLS to download over.
 #[derive(Debug)]
 pub(crate) struct Fetcher {
     /// Replaced whole when an administrator changes the list.
     sites: RwLock<SchemaSites>,
-    extra_roots: Vec<CertificateDer<'static>>,
-    tls: OnceLock<Result<Arc<ClientConfig>, String>>,
+    tls: Option<Arc<dyn SchemaTls>>,
 }
 
 enum Reply {
@@ -72,27 +89,11 @@ fn failed(url: &str, why: impl std::fmt::Display) -> EngineError {
 }
 
 impl Fetcher {
-    pub(crate) fn new(sites: SchemaSites) -> Self {
+    pub(crate) fn new(sites: SchemaSites, tls: Option<Arc<dyn SchemaTls>>) -> Self {
         Self {
             sites: RwLock::new(sites),
-            extra_roots: Vec::new(),
-            tls: OnceLock::new(),
+            tls,
         }
-    }
-
-    /// Also trusts the certificates in `pem` as roots.
-    pub(crate) fn with_roots_pem(mut self, pem: &[u8]) -> Result<Self, EngineError> {
-        let certs = CertificateDer::pem_slice_iter(pem)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| EngineError::new(ErrorCode::SCHM0001, format!("bad certificate: {e}")))?;
-        if certs.is_empty() {
-            return Err(EngineError::new(
-                ErrorCode::SCHM0001,
-                "no certificate in the PEM text",
-            ));
-        }
-        self.extra_roots.extend(certs);
-        Ok(self)
     }
 
     /// The sites as they are now.
@@ -103,35 +104,6 @@ impl Fetcher {
     /// Puts `sites` in place of the list.
     pub(crate) fn set_sites(&self, sites: SchemaSites) {
         *self.sites.write().unwrap_or_else(|e| e.into_inner()) = sites;
-    }
-
-    fn tls(&self) -> Result<Arc<ClientConfig>, String> {
-        self.tls
-            .get_or_init(|| {
-                let mut roots = RootCertStore::empty();
-                let native = rustls_native_certs::load_native_certs();
-                for cert in native.certs {
-                    // A system certificate rustls cannot read is skipped,
-                    // as browsers do.
-                    let _ = roots.add(cert);
-                }
-                for cert in &self.extra_roots {
-                    roots
-                        .add(cert.clone())
-                        .map_err(|e| format!("bad extra root certificate: {e}"))?;
-                }
-                if roots.is_empty() {
-                    return Err("the system has no trusted root certificates".to_owned());
-                }
-                let provider = Arc::new(rustls::crypto::ring::default_provider());
-                let config = ClientConfig::builder_with_provider(provider)
-                    .with_safe_default_protocol_versions()
-                    .map_err(|e| e.to_string())?
-                    .with_root_certificates(roots)
-                    .with_no_client_auth();
-                Ok(Arc::new(config))
-            })
-            .clone()
     }
 
     /// Checks `url` without downloading it: `urdr:PERM0001` if it is not
@@ -215,12 +187,15 @@ impl Fetcher {
             Some(t) => t,
             None => return Err(io(last.unwrap_or_else(timed_out))),
         };
-        let config = self.tls().map_err(|e| failed(url, e))?;
-        let name = ServerName::try_from(target.host.clone())
-            .map_err(|e| failed(url, format!("bad host name: {e}")))?;
-        let conn = ClientConnection::new(config, name).map_err(|e| failed(url, e))?;
+        let tls = self
+            .tls
+            .as_ref()
+            .ok_or_else(|| failed(url, "this program cannot make HTTPS connections"))?;
+        let sock = tcp.try_clone().map_err(io)?;
+        let inner = tls.wrap(tcp, &target.host).map_err(|e| failed(url, e))?;
         let mut stream = Deadline {
-            inner: StreamOwned::new(conn, tcp),
+            inner,
+            sock,
             deadline,
         };
         let host_header = match (target.host.contains(':'), target.port) {
@@ -311,15 +286,17 @@ fn remaining(deadline: Instant) -> Option<Duration> {
 
 /// A TLS stream whose every read and write must end by `deadline`.
 struct Deadline {
-    inner: StreamOwned<ClientConnection, TcpStream>,
+    inner: Box<dyn SchemaStream>,
+    /// The same socket, to set its timeouts.
+    sock: TcpStream,
     deadline: Instant,
 }
 
 impl Deadline {
     fn arm(&mut self) -> std::io::Result<()> {
         let left = remaining(self.deadline).ok_or_else(timed_out)?;
-        self.inner.sock.set_read_timeout(Some(left))?;
-        self.inner.sock.set_write_timeout(Some(left))
+        self.sock.set_read_timeout(Some(left))?;
+        self.sock.set_write_timeout(Some(left))
     }
 }
 

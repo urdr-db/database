@@ -17,6 +17,7 @@ use urdr_engine::{
     AccessControl, Engine, ErrorCode, Grant, Privilege, SchemaSites, SchemaSitesConfig,
     ScramCredential, ValidationStatus,
 };
+use urdr_server::schema_tls::RustlsSchemaTls;
 
 const PASSWORD: &str = "a long enough password";
 
@@ -173,11 +174,10 @@ fn engine(root: &Path, site: &Site, schema_sites: SchemaSites) -> Engine {
             },
         )
         .unwrap();
+    let tls = RustlsSchemaTls::new(Some(site.cert_pem.as_bytes())).unwrap();
     let engine = Engine::open(root, Arc::new(access))
         .unwrap()
-        .with_schema_sites(schema_sites)
-        .with_schema_roots_pem(site.cert_pem.as_bytes())
-        .unwrap();
+        .with_schema_sites(schema_sites, Arc::new(tls));
     let admin = engine.session("admin");
     if admin.create_database("db").is_ok() {
         admin.create_collection("db", "c").unwrap();

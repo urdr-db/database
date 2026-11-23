@@ -78,6 +78,7 @@ mod worker;
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
 pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+pub use fetch::{SchemaStream, SchemaTls};
 pub use format::{DATA_FORMAT_VERSION, RecordStep, UpgradeReport, UpgradeStep};
 /// How much of each database's pages the engine keeps in memory unless
 /// told otherwise: 1 GiB (decision `page-cache-size`). A bulk load builds
@@ -170,7 +171,7 @@ impl Engine {
         Ok(Self {
             resources: Arc::new(Resources::open(root.as_ref(), access, cache_bytes)?),
             sandbox: Arc::new(Sandbox::deny_all()),
-            web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none())),
+            web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
             implicit_timezone: 0,
             txn_idle: txns::DEFAULT_IDLE_TIMEOUT,
@@ -246,33 +247,16 @@ impl Engine {
     }
 
     /// Sets the sites schemas may be downloaded from, and the download
-    /// limits (package SA-08, decision `schema-sources`). Without this
-    /// call no schema is ever fetched. Downloaded copies are kept in the
-    /// folder `#schemas` under the engine's root and reused until an
+    /// limits (package SA-08, decision `schema-sources`), and the TLS to
+    /// download over, which must check certificates ([`SchemaTls`]; the
+    /// server's is rustls with the system's roots). Without this call no
+    /// schema is ever fetched. Downloaded copies are kept in the folder
+    /// `#schemas` under the engine's root and reused until an
     /// administrator refreshes them ([`Session::refresh_schemas`]).
     #[must_use]
-    pub fn with_schema_sites(mut self, sites: SchemaSites) -> Self {
-        self.web = Arc::new(schemas::Web::new(self.resources.root(), sites));
+    pub fn with_schema_sites(mut self, sites: SchemaSites, tls: Arc<dyn SchemaTls>) -> Self {
+        self.web = Arc::new(schemas::Web::new(self.resources.root(), sites, Some(tls)));
         self
-    }
-
-    /// Also trusts the certificates in `pem` (PEM text) as roots when
-    /// downloading schemas, next to the system's own: for a site whose
-    /// certificate an organisation's own authority signed. Call it after
-    /// [`with_schema_sites`](Self::with_schema_sites).
-    ///
-    /// # Errors
-    /// `urdr:SCHM0001` if `pem` holds no certificate or a bad one.
-    pub fn with_schema_roots_pem(mut self, pem: &[u8]) -> Result<Self, EngineError> {
-        let root = self.resources.root().to_path_buf();
-        let web = Arc::try_unwrap(self.web)
-            .unwrap_or_else(|shared| schemas::Web::new(&root, shared.fetcher.sites()));
-        self.web = Arc::new(schemas::Web {
-            fetcher: web.fetcher.with_roots_pem(pem)?,
-            store: web.store,
-            editing: web.editing,
-        });
-        Ok(self)
     }
 
     /// Keeps backups in `dir` (decision `database-backup`), creating it if

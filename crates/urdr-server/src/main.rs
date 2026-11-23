@@ -343,7 +343,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             )?
             .with_backups(datadir::backups_dir(&data_dir))?
             .with_sandbox(sandbox)
-            .with_schema_sites(schema_sites)
+            .with_schema_sites(
+                schema_sites,
+                std::sync::Arc::new(urdr_server::schema_tls::RustlsSchemaTls::new(None)?),
+            )
             .with_limits(QueryLimits {
                 memory: (max_query_memory > 0)
                     .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),

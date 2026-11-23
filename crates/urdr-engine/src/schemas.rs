@@ -37,7 +37,11 @@ pub(crate) struct Web {
 impl Web {
     /// The sites `sites` allows, with those administrators added before,
     /// as the store kept them.
-    pub(crate) fn new(root: &Path, sites: SchemaSites) -> Self {
+    pub(crate) fn new(
+        root: &Path,
+        sites: SchemaSites,
+        tls: Option<std::sync::Arc<dyn crate::fetch::SchemaTls>>,
+    ) -> Self {
         let store = SchemaStore::new(root);
         let added = store.added_sites();
         // Patterns that no longer read add nothing.
@@ -47,7 +51,7 @@ impl Web {
             .collect();
         let sites = sites.with_added(&added).unwrap_or(sites);
         Self {
-            fetcher: Fetcher::new(sites),
+            fetcher: Fetcher::new(sites, tls),
             store,
             editing: std::sync::Mutex::default(),
         }
