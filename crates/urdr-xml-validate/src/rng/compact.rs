@@ -941,11 +941,11 @@ impl Parser {
     }
 
     fn particle(&mut self) -> R<(X, Kind, bool)> {
-        let has_elements = self.annotations()?;
+        // Annotation elements before a value, such as the `## comments`
+        // trang writes before each value of a choice, are dropped like any
+        // other annotation.
+        self.annotations()?;
         let (mut p, kind) = self.primary()?;
-        if has_elements && kind == Kind::Value {
-            return Err(self.err("a value cannot hold annotation elements"));
-        }
         if kind == Kind::DataExcept {
             let follow = self.follow_annotations()?;
             return Ok((p, kind, follow));
@@ -1096,11 +1096,8 @@ impl Parser {
             let mut kind = Kind::Other;
             if self.is_punct("-") {
                 self.next();
-                let has_elements = self.annotations()?;
+                self.annotations()?;
                 let (e, k) = self.primary()?;
-                if has_elements && k == Kind::Value {
-                    return Err(self.err("a value cannot hold annotation elements"));
-                }
                 if k == Kind::DataExcept {
                     return Err(self.err("an except cannot itself have an except"));
                 }
@@ -1131,6 +1128,13 @@ impl Parser {
             Tok::Punct("(") => {
                 let (p, kind, _) = self.pattern_top()?;
                 self.expect(")")?;
+                // In parentheses a data pattern with except is a primary
+                // like any other and may be combined.
+                let kind = if kind == Kind::DataExcept {
+                    Kind::Other
+                } else {
+                    kind
+                };
                 return Ok((p, kind));
             }
             Tok::Id(n, false) => match n.as_str() {
@@ -1218,5 +1222,17 @@ mod tests {
         );
         assert!(translate("element foo { \"x\ny\" }", None).is_err());
         assert!(translate("element foo { \"\\x{D800}\" }", None).is_err());
+    }
+
+    #[test]
+    fn documentation_before_values_is_dropped() {
+        // As trang writes TEI's choices of values.
+        let x = translate(
+            "namespace a = \"urn:x\"\nelement x { attribute t {\n  ## the first\n  \"a\"\n  | ## the second\n    \"b\"\n  | (string - [ a:x [] ] \"c\") } }",
+            None,
+        );
+        let x = x.unwrap();
+        assert!(x.contains("<value>a</value>"), "{x}");
+        assert!(!x.contains("first"), "{x}");
     }
 }
