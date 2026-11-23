@@ -41,6 +41,23 @@ test("a wrong password is refused", async () => {
   );
 });
 
+test("a login token logs in again without the password until revoked", async () => {
+  const { token, expiresInSeconds } = await db.createToken();
+  assert.equal(expiresInSeconds, 3600);
+  const again = await connect({ port: server.port, ca: server.ca, username: "admin", password: "", token });
+  assert.equal(again.user, "admin");
+  assert.equal(again.welcome?.authMechanisms.at(-1), "TOKEN");
+  const fresh = await again.createToken();
+  await again.revokeToken(token);
+  await again.revokeToken(token);
+  again.close();
+  await assert.rejects(
+    connect({ port: server.port, ca: server.ca, username: "admin", password: "", token }),
+    (e: unknown) => e instanceof UrdrError && e.code === "urdr:AUTH0001",
+  );
+  await db.revokeToken(fresh.token);
+});
+
 test("an untrusted certificate is refused", async () => {
   await assert.rejects(connect({ port: server.port, username: "admin", password: PASSWORD }));
 });

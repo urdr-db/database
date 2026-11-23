@@ -166,9 +166,24 @@ Authentication follows the SASL pattern: `AuthStart` carries the mechanism and i
 | --- | --- |
 | `SCRAM-SHA-256-PLUS` | RFC 5802 / RFC 7677 with `tls-exporter` channel binding (RFC 9266). Preferred over TLS. |
 | `SCRAM-SHA-256` | Same without channel binding. For WebSocket clients that cannot reach TLS keying material. |
-| `TOKEN` | `initial_response` is a bearer token; the server answers `Ready` directly. |
+| `TOKEN` | From 1.9. `initial_response` is a login token (below) as UTF-8; the server answers `Ready` directly, with empty `final_data`. |
 
-The client MUST verify the SCRAM server signature in `Ready.final_data` before sending queries. A failed attempt ends with a fatal `Error` (`urdr:AUTH0001`), the same code for an unknown user and a wrong password.
+The client MUST verify the SCRAM server signature in `Ready.final_data` before sending queries. A failed attempt ends with a fatal `Error` (`urdr:AUTH0001`), the same code for an unknown user, a wrong password and a token that is not valid.
+
+### Login tokens
+
+From 1.9 (decision `login-tokens`), a logged-in client can ask for a **login token**: a random secret that logs its user in again with the `TOKEN` mechanism, without the password, for example after a browser page reloads. Servers that speak 1.9 list `TOKEN` in `Welcome.auth_mechanisms`, after the SCRAM mechanisms; a client MUST NOT use it before 1.9 is negotiated.
+
+| Request | Answer on success |
+| --- | --- |
+| `CreateToken` | `Token` |
+| `RevokeToken` | `ResourceDone` |
+
+- **Whose token.** `CreateToken` makes a token for the connection's own user; any user may send it, whichever mechanism the connection logged in with, so a client can swap its token for a fresh one before it runs out. It is refused with `urdr:AUTH0003` if the user's credential changed, or the user was dropped, since the connection logged in.
+- **How long.** `Token.expires_in_seconds` says how long the token is valid, one hour on this server. A token ends sooner when the server restarts, when the user's credential changes or the user is dropped, when `RevokeToken` names it, or when its user holds too many: a user has at most 20 tokens at once, and a new one ends their oldest. Ending a token does not close connections that already logged in with it.
+- **The same tokens as the HTTP API.** A token from `CreateToken` is also an HTTP bearer token (`docs/http-api.md`), and a token from `POST /v1/tokens` logs in with `TOKEN`.
+- **Ending one.** `RevokeToken` ends the token it names and answers `ResourceDone`, also when the token had already ended, so a client can always send it when its user logs out.
+- **Keeping one.** A token is as good as the password until it ends. The server keeps only a hash of it. Clients SHOULD keep it no longer than they need it, for example for one browser tab, and send `RevokeToken` when the user logs out. The `TOKEN` login has no server signature, so the client relies on TLS to know it reached the right server.
 
 ## 4. Queries
 
@@ -374,6 +389,7 @@ A 1.1 server does not know these frame types and ends the connection over them (
 | `urdr:PROT0005` | Request id 0 or already in use | no |
 | `urdr:AUTH0001` | Authentication failed | yes |
 | `urdr:AUTH0002` | Mechanism not offered | yes |
+| `urdr:AUTH0003` | `CreateToken` after the user's credential changed or the user was dropped | no |
 | `urdr:CANC0001` | Request cancelled by the client | no |
 | `urdr:TIME0001` | Request exceeded its time limit | no |
 | `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
@@ -421,3 +437,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.6 | Binary resources (§4, decision `binary-store`): `StoreDocument.kind` and `ResourceDone.kind`; `RetrieveDocument` sends binary resources |
 | 1.7 | Validation in every schema language (§4, decision `validate-request`): `Validate` checks RELAX NG, Schematron and DTD hints too; `ValidationIssue.language`, `ValidationIssue.severity`, `ValidationReport.languages` and the enums `SchemaLanguage` and `ValidationSeverity` |
 | 1.8 | Schemas on plain `http:` after the user agrees (§4, decision `schema-sources`): `Validate.allow_http`, `DescribeSchema.allow_http`, `ValidationReport.http_schemas`, `SchemaOutline.http_schemas` and `SchemaCopy.plain_http` |
+| 1.9 | Login tokens (§3, decision `login-tokens`): `CreateToken`, `Token` and `RevokeToken` (frame types 115 to 117), the `TOKEN` login and the error `urdr:AUTH0003` |

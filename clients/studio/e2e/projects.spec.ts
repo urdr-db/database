@@ -139,7 +139,7 @@ test("keeps a project's folders and files in the browser and runs them as their 
   // their text read back from the project.
   await page.waitForTimeout(600);
   await page.reload();
-  await connect(page);
+  // A reload stays logged in (decision `login-tokens`).
   await rail(page, "Query").click();
   await expect(tree(page).getByRole("button", { name: "queries" })).toBeVisible();
   await queryTabs(page).filter({ hasText: "hello.xq" }).click();
@@ -549,7 +549,7 @@ test("keeps a project in a folder on disk, and asks before overwriting what chan
     proto.requestPermission = async () => ((w.folderAllowed = true), "granted");
   });
   await page.reload();
-  await connect(page);
+  // A reload stays logged in (decision `login-tokens`).
   await rail(page, "Query").click();
   await expect(panel(page)).toContainText("Studio may not open the folder letters yet.");
   await page.getByRole("tab", { name: /count\.xq/ }).click();

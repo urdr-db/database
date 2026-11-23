@@ -15,6 +15,7 @@ import {
   TRANSACTIONS_MINOR,
   METRICS_MINOR,
   SCHEMAS_MINOR,
+  TOKENS_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -40,10 +41,27 @@ export interface Transport {
   start(onData: (bytes: Uint8Array) => void, onClose: (error?: Error) => void): void;
 }
 
+/**
+ * How to log in: with the password (SCRAM), or with a login token from
+ * {@link Client.createToken} or the HTTP API (decision `login-tokens`).
+ * With `token` set, `password` is not used.
+ */
 export interface Credentials {
   username: string;
   password: string;
+  /** A login token to log in with instead of the password (protocol 1.9). */
+  token?: string;
 }
+
+/** A login token and how long it stays valid. */
+export interface LoginToken {
+  token: string;
+  /** Seconds from when it was made; an hour on Urdr's server. */
+  expiresInSeconds: number;
+}
+
+/** The login with a login token (spec/protocol §3). */
+const TOKEN_MECHANISM = "TOKEN";
 
 /** Output methods of Serialization 3.1. */
 export type OutputMethod = "xml" | "json" | "adaptive" | "text" | "html" | "xhtml";
@@ -748,6 +766,7 @@ export class Client {
     this.welcome = welcome.message as v1.Welcome;
     this.serverMaxFrame = this.welcome.maxFrameSize || DEFAULT_MAX_FRAME_SIZE;
 
+    if (credentials.token !== undefined) return this.tokenLogin(credentials.token);
     const binding = this.transport.channelBinding;
     const plus = binding !== undefined && this.welcome.authMechanisms.includes(SCRAM_SHA_256_PLUS);
     if (!plus && !this.welcome.authMechanisms.includes(SCRAM_SHA_256)) {
@@ -760,6 +779,23 @@ export class Client {
     this.send(0, v1.FrameType.AUTH_RESPONSE, { data: final });
     const ready = (await this.expect(v1.FrameType.READY)).message as v1.Ready;
     scram.verifyServerFinal(ready.finalData);
+    this.user = ready.user;
+    this.sessionId = ready.sessionId;
+    this.ready = true;
+    for (const f of this.early.splice(0)) this.route(f);
+  }
+
+  /** Logs in with a login token. The server sends no proof of its own:
+   * TLS, with the certificate checked, says who it is. */
+  private async tokenLogin(token: string): Promise<void> {
+    if (!this.welcome!.authMechanisms.includes(TOKEN_MECHANISM)) {
+      throw new Error(`the server does not take login tokens; they need protocol 1.${TOKENS_MINOR}`);
+    }
+    this.send(0, v1.FrameType.AUTH_START, {
+      mechanism: TOKEN_MECHANISM,
+      initialResponse: new TextEncoder().encode(token),
+    });
+    const ready = (await this.expect(v1.FrameType.READY)).message as v1.Ready;
     this.user = ready.user;
     this.sessionId = ready.sessionId;
     this.ready = true;
@@ -1614,6 +1650,50 @@ export class Client {
    * with their durations, HTTP API requests, database sizes. Only
    * administrators may; a successful read is not logged, so polling is fine.
    */
+  /** Rejects unless the server knows login tokens (protocol 1.9). */
+  private tokensOffered(): Promise<void> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < TOKENS_MINOR) {
+      return Promise.reject(
+        new Error(`the server speaks protocol ${v.major}.${v.minor}, which has no login tokens; they need 1.${TOKENS_MINOR}`),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  /**
+   * A login token for this connection's user (decision `login-tokens`): it
+   * logs in again without the password, as `token` in the credentials,
+   * until it expires, the password changes or it is revoked. It is an HTTP
+   * API bearer token too. Keep it secret, and end it with
+   * {@link revokeToken} when it is no longer needed. Asking again on a
+   * connection that logged in with a token renews it.
+   */
+  async createToken(): Promise<LoginToken> {
+    await this.tokensOffered();
+    return new Promise((resolve, reject) => {
+      this.request(
+        v1.FrameType.CREATE_TOKEN,
+        {},
+        {
+          onFrame: (f) => {
+            if (f.type !== v1.FrameType.TOKEN) return false;
+            const t = f.message as v1.Token;
+            resolve({ token: t.token, expiresInSeconds: t.expiresInSeconds });
+            return true;
+          },
+          onError: reject,
+        },
+      );
+    });
+  }
+
+  /** Ends a login token; resolves also when it had already ended. */
+  async revokeToken(token: string): Promise<void> {
+    await this.tokensOffered();
+    return this.resource(v1.FrameType.REVOKE_TOKEN, { token });
+  }
+
   readMetrics(): Promise<ServerMetrics> {
     const v = this.welcome?.version;
     if (v && v.major === 1 && v.minor < METRICS_MINOR) {

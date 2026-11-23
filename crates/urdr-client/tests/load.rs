@@ -44,6 +44,7 @@ async fn a_thousand_idle_connections_and_fifty_active_streams() {
             ..Limits::default()
         },
         http: None,
+        tokens: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };

@@ -1456,6 +1456,32 @@
         ]
       },
       "frame": "000000bb72000000001f080112182f6c6574746572732f736368656d61732f7465692e726e671a680a220a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e3012036469761a200a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e3012017020013a1e0a0612047479706510011a066c65747465721a0a706f73747363726970741a2d0a220a1b687474703a2f2f7777772e7465692d632e6f72672f6e732f312e301203544549100128013201784001"
+    },
+    {
+      "name": "create-token",
+      "requestId": 43,
+      "type": "FRAME_TYPE_CREATE_TOKEN",
+      "message": {},
+      "frame": "0000000673000000002b"
+    },
+    {
+      "name": "token",
+      "requestId": 43,
+      "type": "FRAME_TYPE_TOKEN",
+      "message": {
+        "token": "tok-0001",
+        "expiresInSeconds": 3600
+      },
+      "frame": "0000001374000000002b0a08746f6b2d3030303110901c"
+    },
+    {
+      "name": "revoke-token",
+      "requestId": 44,
+      "type": "FRAME_TYPE_REVOKE_TOKEN",
+      "message": {
+        "token": "tok-0001"
+      },
+      "frame": "0000001075000000002c0a08746f6b2d30303031"
     }
   ]
 }

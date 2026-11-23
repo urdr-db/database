@@ -38,7 +38,8 @@ use urdr_engine::{
     AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Version,
 };
 
-use crate::auth::{Caller, Logins, Peer, TOKEN_LIFETIME, Tokens, stored_key};
+use crate::auth::{Caller, Logins, Peer, stored_key};
+pub use crate::auth::{MAX_TOKENS_PER_USER, TOKEN_LIFETIME, Tokens};
 use crate::error::ApiError;
 use crate::format::{Format, escape, timestamp};
 
@@ -70,7 +71,7 @@ pub struct Api {
     engine: Engine,
     access: Arc<AccessControl>,
     fake_key: Arc<[u8]>,
-    tokens: Tokens,
+    tokens: Arc<Tokens>,
     logins: Logins,
     txns: txn::Txns,
     max_body: usize,
@@ -86,18 +87,20 @@ impl Api {
     /// The API over `engine`, logging users in against `access`.
     /// `fake_key` is the server secret that keeps unknown users' fake
     /// credentials stable, as for SCRAM logins; `max_body` is the largest
-    /// request body accepted, in bytes.
+    /// request body accepted, in bytes. `tokens` are the bearer tokens,
+    /// shared with Ratatoskr's `TOKEN` login (decision `login-tokens`).
     pub fn new(
         engine: Engine,
         access: Arc<AccessControl>,
         fake_key: Vec<u8>,
         max_body: usize,
+        tokens: Arc<Tokens>,
     ) -> Arc<Self> {
         Arc::new(Self {
             engine,
             access,
             fake_key: fake_key.into(),
-            tokens: Tokens::default(),
+            tokens,
             logins: Logins::default(),
             txns: txn::Txns::default(),
             max_body,
@@ -345,7 +348,10 @@ async fn create_token(State(api): State<Arc<Api>>, caller: Caller) -> Result<Res
     // Bound to the credential that logged in: a new password ends it.
     let key = stored_key(&api.access, &caller.user)
         .ok_or_else(|| ApiError::unauthorized("the user no longer exists"))?;
-    let token = api.tokens.issue(&caller.user, key)?;
+    let token = api
+        .tokens
+        .issue(&caller.user, key)
+        .map_err(|_| ApiError::internal("no random token"))?;
     let body = serde_json::json!({
         "token": token,
         "expires_in": TOKEN_LIFETIME.as_secs(),

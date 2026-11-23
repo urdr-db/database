@@ -115,7 +115,6 @@ test("switches themes and keeps the choice", async ({ page }) => {
   await expect(html).toHaveAttribute("data-theme", "dark");
   // Following the system again.
   await page.emulateMedia({ colorScheme: "dark" });
-  await login(page);
   await page.getByRole("button", { name: "Theme: Dark" }).click();
   await expect(html).toHaveAttribute("data-theme", "dark");
   await page.emulateMedia({ colorScheme: "light" });
@@ -261,4 +260,31 @@ test.describe("with motion", () => {
     await expect(still.locator(".hero canvas")).toHaveAttribute("data-ink", "still");
     await still.close();
   });
+});
+
+test("a reload stays logged in with a token, and Log out ends it", async ({ page }) => {
+  await login(page);
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  const kept = () => page.evaluate(() => sessionStorage.getItem("urdr-studio.session"));
+  await expect.poll(kept).toContain("token");
+  const first = JSON.parse((await kept())!) as { token: string };
+  expect(await kept()).not.toContain(PASSWORD);
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain(first.token);
+
+  // The reload logs in again, with no login screen, and swaps the token.
+  await page.reload();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Password", { exact: true })).toHaveCount(0);
+  await expect.poll(async () => (JSON.parse((await kept()) ?? "{}") as { token?: string }).token).not.toBe(first.token);
+  const second = JSON.parse((await kept())!) as { token: string };
+  // The swapped-out token was revoked on the server.
+  await expect(connect({ port: Number(process.env.URDR_PORT), ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"), username: "admin", password: "", token: first.token })).rejects.toThrow();
+
+  // Log out forgets the token here and ends it on the server.
+  await page.getByRole("button", { name: "Disconnect", exact: true }).click();
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+  expect(await kept()).toBeNull();
+  await page.reload();
+  await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
+  await expect(connect({ port: Number(process.env.URDR_PORT), ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"), username: "admin", password: "", token: second.token })).rejects.toThrow();
 });

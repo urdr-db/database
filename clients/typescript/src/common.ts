@@ -19,6 +19,7 @@ export {
   type CollectionIndexes,
   ResultItem,
   type Credentials,
+  type LoginToken,
   type DocumentRef,
   type FullTextIndex,
   type Grant,

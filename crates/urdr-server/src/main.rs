@@ -362,11 +362,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let limits = Limits::default();
             // The HTTP API takes request bodies up to the size of a stored
             // document (decision 75).
+            // One token store for HTTP bearer tokens and Ratatoskr's TOKEN
+            // login (decision `login-tokens`).
+            let tokens = std::sync::Arc::new(urdr_http_api::Tokens::default());
             let http = Api::new(
                 engine.clone(),
                 loaded.users.clone(),
                 loaded.login_secret.clone(),
                 limits.max_document_size,
+                std::sync::Arc::clone(&tokens),
             )
             .service()
             .observed({
@@ -379,6 +383,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 login_secret: loaded.login_secret,
                 limits,
                 http: Some(http),
+                tokens,
                 web: Web {
                     origins: settings.origins.clone(),
                     studio,

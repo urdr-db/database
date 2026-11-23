@@ -45,6 +45,7 @@ async fn start_with(setup: impl FnOnce(Engine) -> Engine) -> TestServer {
             ..Limits::default()
         },
         http: None,
+        tokens: Default::default(),
         web: Default::default(),
         log: Default::default(),
     };
@@ -1053,4 +1054,34 @@ async fn transactions_commit_roll_back_and_conflict() {
         other.retrieve_document("dict", "c/a.xml").await.unwrap(),
         b"<one/>"
     );
+}
+
+#[tokio::test]
+async fn login_tokens() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    let token = db.create_token().await.unwrap();
+    assert_eq!(token.expires_in_seconds, 3600);
+
+    // A token logs in without the password, and renews itself.
+    let mut again = Client::connect(&ConnectOptions {
+        token: Some(token.token.clone()),
+        ..options(&server, "admin", "")
+    })
+    .await
+    .unwrap();
+    assert_eq!(again.user(), "admin");
+    let fresh = again.create_token().await.unwrap();
+    again.revoke_token(&token.token).await.unwrap();
+    again.revoke_token(&token.token).await.unwrap();
+
+    let e = Client::connect(&ConnectOptions {
+        token: Some(token.token),
+        ..options(&server, "admin", "")
+    })
+    .await
+    .map(drop)
+    .expect_err("a revoked token logs in no more");
+    assert!(e.to_string().contains("AUTH0001"), "{e}");
+    db.revoke_token(&fresh.token).await.unwrap();
 }

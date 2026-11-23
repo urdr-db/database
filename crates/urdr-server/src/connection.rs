@@ -24,7 +24,7 @@ use urdr_engine::{
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
     BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
-    PROTOCOL_VERSION, ProtocolError,
+    PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR,
 };
 use urdr_security::access::{ADMIN_ROLE, AccessControl};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
@@ -73,6 +73,10 @@ pub struct Shared<B> {
     /// The HTTP API, answered on every path but the WebSocket one
     /// (decision 75); `None` answers those with `404`.
     pub http: Option<urdr_http_api::HttpService>,
+    /// Login tokens, for `CreateToken`, `RevokeToken` and the `TOKEN`
+    /// login; the same store as the HTTP API's bearer tokens (decision
+    /// `login-tokens`).
+    pub tokens: Arc<urdr_http_api::Tokens>,
     /// What browsers may do: the origins that may open a WebSocket, and
     /// Studio's files if the server serves them.
     pub web: crate::web::Web,
@@ -89,6 +93,14 @@ impl<B> std::fmt::Debug for Shared<B> {
 }
 
 const SERVER_NAME: &str = "urdr";
+/// The login with a token from `CreateToken` or the HTTP API (spec/protocol
+/// §3, decision `login-tokens`).
+const TOKEN_MECHANISM: &str = "TOKEN";
+
+/// A user's `StoredKey` now: what a token is bound to.
+fn stored_key(users: &AccessControl, user: &str) -> Option<[u8; 32]> {
+    users.credential(user).map(|c| *c.stored_key())
+}
 const LANGUAGES: &[&str] = &["XQ31", "XP31", "XQUF30"];
 
 /// A fatal problem that ends the connection.
@@ -450,7 +462,7 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     requests: &Requests,
 ) -> Result<(), Fatal> {
     let handshake = handshake(reader, out, binding, peer, shared, peer_max);
-    let (user, session, minor) =
+    let (user, session, minor, login_key) =
         match tokio::time::timeout(shared.limits.handshake_timeout, handshake).await {
             Ok(Ok(Some(login))) => login,
             Ok(Ok(None)) => return Ok(()),
@@ -475,6 +487,8 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
         requests: Arc::clone(requests),
         chunk_size: shared.limits.chunk_size,
         minor,
+        tokens: Arc::clone(&shared.tokens),
+        login_key,
     };
     // The connection's open transactions; dropped, and so rolled back,
     // when the connection ends (spec/protocol §4e).
@@ -487,8 +501,8 @@ async fn run<R: AsyncRead + Unpin, B: Backend>(
     Ok(())
 }
 
-/// Runs the handshake and login; returns the user name, the session id
-/// and the negotiated minor version, or
+/// Runs the handshake and login; returns the user name, the session id,
+/// the negotiated minor version and the user's `StoredKey` at login, or
 /// `None` if the client said goodbye or closed the connection. Each login
 /// attempt, from `AuthStart` on, goes to the server log.
 async fn handshake<R: AsyncRead + Unpin, B: Backend>(
@@ -498,7 +512,7 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
     peer: Option<IpAddr>,
     shared: &Shared<B>,
     peer_max: &AtomicU32,
-) -> Result<Option<(String, String, u32)>, Fatal> {
+) -> Result<Option<(String, String, u32, [u8; 32])>, Fatal> {
     // Hello.
     let Some(frame) = reader.next(HANDSHAKE_MAX_FRAME_SIZE).await? else {
         return Ok(None);
@@ -529,6 +543,9 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
         mechanisms.push(SCRAM_SHA_256_PLUS.to_owned());
     }
     mechanisms.push(SCRAM_SHA_256.to_owned());
+    if minor >= TOKENS_MINOR {
+        mechanisms.push(TOKEN_MECHANISM.to_owned());
+    }
     let welcome = v1::Welcome {
         version: Some(v1::ProtocolVersion {
             major: PROTOCOL_VERSION.major,
@@ -559,38 +576,55 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
         if !mechanisms.contains(&start.mechanism) {
             return Err(auth_fatal("AUTH0002"));
         }
-        let (state, server_first) = ScramServer::start(
-            &start.mechanism,
-            &start.initial_response,
-            binding,
-            mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
-            &shared.login_secret,
-            |u| shared.users.credential(u),
-        )
-        .map_err(|e| match e {
-            scram::ScramError::Random => protocol_fatal("PROT0002", "server random source failed"),
-            _ => auth_fatal("AUTH0001"),
-        })?;
-        login.user(state.user());
-        out.send(
-            0,
-            Message::AuthChallenge(v1::AuthChallenge { data: server_first }),
-        )
-        .await;
+        let (user, final_data) = if start.mechanism == TOKEN_MECHANISM {
+            // A token is valid while its user's credential is the one it
+            // was made with; there is no challenge and no server proof.
+            let user = std::str::from_utf8(&start.initial_response)
+                .ok()
+                .and_then(|t| shared.tokens.user(t, |u| stored_key(&shared.users, u)))
+                .ok_or_else(|| auth_fatal("AUTH0001"))?;
+            login.user(&user);
+            (user, Vec::new())
+        } else {
+            let (state, server_first) = ScramServer::start(
+                &start.mechanism,
+                &start.initial_response,
+                binding,
+                mechanisms.iter().any(|m| m == SCRAM_SHA_256_PLUS),
+                &shared.login_secret,
+                |u| shared.users.credential(u),
+            )
+            .map_err(|e| match e {
+                scram::ScramError::Random => {
+                    protocol_fatal("PROT0002", "server random source failed")
+                }
+                _ => auth_fatal("AUTH0001"),
+            })?;
+            login.user(state.user());
+            out.send(
+                0,
+                Message::AuthChallenge(v1::AuthChallenge { data: server_first }),
+            )
+            .await;
 
-        // AuthResponse.
-        let Some(frame) = reader.next(max).await? else {
-            return Ok(None);
+            // AuthResponse.
+            let Some(frame) = reader.next(max).await? else {
+                return Ok(None);
+            };
+            let response = match frame.message {
+                Message::AuthResponse(r) if frame.request_id == 0 => r,
+                Message::Goodbye(_) => return Ok(None),
+                _ => return Err(protocol_fatal("PROT0003", "expected AuthResponse")),
+            };
+            let user = state.user().to_owned();
+            let final_data = state
+                .finish(&response.data)
+                .map_err(|_| auth_fatal("AUTH0001"))?;
+            (user, final_data)
         };
-        let response = match frame.message {
-            Message::AuthResponse(r) if frame.request_id == 0 => r,
-            Message::Goodbye(_) => return Ok(None),
-            _ => return Err(protocol_fatal("PROT0003", "expected AuthResponse")),
-        };
-        let user = state.user().to_owned();
-        let final_data = state
-            .finish(&response.data)
-            .map_err(|_| auth_fatal("AUTH0001"))?;
+        // What a token made on this connection is bound to; a user dropped
+        // in the meantime cannot log in.
+        let key = stored_key(&shared.users, &user).ok_or_else(|| auth_fatal("AUTH0001"))?;
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(|_| protocol_fatal("PROT0002", "random source failed"))?;
         let session_id: String = id.iter().map(|b| format!("{b:02x}")).collect();
@@ -603,16 +637,16 @@ async fn handshake<R: AsyncRead + Unpin, B: Backend>(
             }),
         )
         .await;
-        Ok(Some((user, session_id)))
+        Ok(Some((user, session_id, key)))
     }
     .await;
     match &result {
-        Ok(Some((_, session))) => login.succeeded(session),
+        Ok(Some((_, session, _))) => login.succeeded(session),
         Err(fatal) => login.failed(&fatal.error),
         // The client left halfway: there is nothing to report.
         Ok(None) => {}
     }
-    result.map(|r| r.map(|(user, session)| (user, session, minor)))
+    result.map(|r| r.map(|(user, session, key)| (user, session, minor, key)))
 }
 
 /// What a request task needs.
@@ -628,6 +662,12 @@ struct RequestContext<B> {
     chunk_size: usize,
     /// The negotiated minor version of protocol 1.
     minor: u32,
+    /// Login tokens (decision `login-tokens`).
+    tokens: Arc<urdr_http_api::Tokens>,
+    /// The user's `StoredKey` when the connection logged in. A token is
+    /// made only while it is still the user's, so a password change ends
+    /// tokens for good, even on connections that stay open.
+    login_key: [u8; 32],
 }
 
 impl<B> RequestContext<B> {
@@ -868,6 +908,34 @@ async fn dispatch<B: Backend>(
                 finish(rid, ctx, Err(error)).await;
             }
         }
+        Message::CreateToken(_) => {
+            let message = if stored_key(&ctx.users, &ctx.user) != Some(ctx.login_key) {
+                Message::Error(urdr_error(
+                    "AUTH0003",
+                    format!(
+                        "the credential of user {} changed, or the user was dropped, since this connection logged in; log in again",
+                        ctx.user
+                    ),
+                    false,
+                ))
+            } else {
+                match ctx.tokens.issue(&ctx.user, ctx.login_key) {
+                    Ok(token) => Message::Token(v1::Token {
+                        token,
+                        expires_in_seconds: u32::try_from(urdr_http_api::TOKEN_LIFETIME.as_secs())
+                            .unwrap_or(u32::MAX),
+                    }),
+                    Err(_) => Message::Error(engine_error(&internal())),
+                }
+            };
+            lock(&ctx.requests).remove(&rid);
+            ctx.out.send(rid, message).await;
+        }
+        Message::RevokeToken(m) => {
+            // Also when it had ended: logging out always succeeds.
+            ctx.tokens.revoke(&m.token);
+            finish(rid, ctx, Ok(started)).await;
+        }
         Message::ManageSchemas(m) => {
             use crate::backend::SchemaCommand;
             use v1::SchemaAction;
@@ -950,6 +1018,8 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ReadServerLog
             | FrameType::ReadMetrics
             | FrameType::ManageSchemas
+            | FrameType::CreateToken
+            | FrameType::RevokeToken
     )
 }
 
@@ -1352,6 +1422,8 @@ impl<B> RequestContext<B> {
             requests: Arc::clone(&self.requests),
             chunk_size: self.chunk_size,
             minor: self.minor,
+            tokens: Arc::clone(&self.tokens),
+            login_key: self.login_key,
         }
     }
 }

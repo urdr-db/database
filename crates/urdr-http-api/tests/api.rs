@@ -32,7 +32,13 @@ fn setup() -> Setup {
         .session("admin")
         .create_user("reader", PASSWORD)
         .unwrap();
-    let api = Api::new(engine.clone(), access, b"fake key".to_vec(), 1 << 20);
+    let api = Api::new(
+        engine.clone(),
+        access,
+        b"fake key".to_vec(),
+        1 << 20,
+        Default::default(),
+    );
     Setup {
         _dir: dir,
         engine,

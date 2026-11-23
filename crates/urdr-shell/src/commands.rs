@@ -137,6 +137,12 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "build the value indexes an import cut short left off",
     ),
     ("whoami", "", "show your user, roles and grants"),
+    (
+        "token",
+        "",
+        "make a login token: set URDR_TOKEN to it to log in without the password",
+    ),
+    ("revoke-token", "TOKEN", "end a login token"),
     ("users", "", "list users with their roles and own grants"),
     ("roles", "", "list roles with their grants"),
     (
@@ -488,6 +494,16 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                 writeln!(out, "{}: {}", r.name, list(&grants))?;
             }
         }
+        ("token", []) => {
+            let t = rt.block_on(client.create_token())?;
+            writeln!(out, "{}", t.token)?;
+            writeln!(
+                out,
+                "valid for {} minutes; keep it secret, end it with \\revoke-token",
+                t.expires_in_seconds / 60
+            )?;
+        }
+        ("revoke-token", [t]) => rt.block_on(client.revoke_token(t))?,
         ("create-user", [n]) => {
             let password = new_password(n)?;
             rt.block_on(client.create_user(n, &password))?;

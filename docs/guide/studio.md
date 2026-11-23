@@ -15,6 +15,14 @@ The server label and the colour are for you: the colour marks the title
 bar, so you can tell your servers apart. Studio remembers the servers you
 used, but never a password; your browser's password manager can.
 
+Reloading the page keeps you logged in. After you log in, Studio asks the
+server for a login token, valid for an hour and swapped for a fresh one
+every half hour while the tab is open, and keeps it in that tab only: a
+new tab, or the same tab once closed, asks for the password again.
+**Disconnect** ends the token on the server. Changing your password ends
+every token, so other tabs ask for it on their next reload. An older server
+without tokens (protocol before 1.9) logs you out on a reload, as before.
+
 If the server uses a self-signed certificate, the browser refuses the
 connection without saying why. Studio then links to the server's own
 page: open it once, accept the certificate, and connect again.
