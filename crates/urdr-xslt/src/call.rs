@@ -42,28 +42,25 @@ enum Delivery {
 }
 
 /// Options the specification defines that this processor does not
-/// support yet; asking for one is `FOXT0002`.
+/// support (packages); asking for one is `FOXT0002`. `post-process` is
+/// applied by the evaluator, which can call function items.
 const UNSUPPORTED: &[&str] = &[
-    "initial-function",
-    "function-params",
-    "template-params",
-    "tunnel-params",
     "package-name",
     "package-location",
     "package-node",
     "package-text",
     "package-version",
-    "post-process",
-    "serialization-params",
 ];
 
 /// Runs `fn:transform($options)`. `caller_base` is the static base URI of
 /// the call, against which a relative `stylesheet-location` resolves.
 ///
 /// # Errors
+/// `FOXT0001` for a requested property this processor does not have,
 /// `FOXT0002` for options that are wrong or not supported, `FOXT0003`
-/// when the stylesheet cannot be read or the transformation fails, and
-/// the query's stop errors when `interrupt` stops it.
+/// when the stylesheet cannot be read, the XSLT error code when the
+/// stylesheet is wrong or the transformation fails, and the query's stop
+/// errors when `interrupt` stops it.
 pub fn call_transform(
     options: &XdmMap,
     caller_base: Option<&str>,
@@ -78,6 +75,8 @@ pub fn call_transform(
             )));
         }
     }
+    requested_properties(get("requested-properties"))?;
+    xslt_version(get("xslt-version"))?;
     let delivery = match string(get("delivery-format"), "delivery-format")?.as_deref() {
         None | Some("document") => Delivery::Document,
         Some("serialized") => Delivery::Serialized,
@@ -94,12 +93,30 @@ pub fn call_transform(
         }
     };
     let base_output = string(get("base-output-uri"), "base-output-uri")?;
+    // Serialization parameters over the stylesheet's own for the
+    // principal result.
+    let serialization = match get("serialization-params").map(Sequence::as_slice) {
+        None | Some([]) => None,
+        Some([Item::Map(m)]) => Some(m.clone()),
+        Some(_) => {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                "the fn:transform option 'serialization-params' must be a map",
+                Span::default(),
+            ));
+        }
+    };
 
     // The stylesheet: exactly one of location, node and text.
     let location = string(get("stylesheet-location"), "stylesheet-location")?;
     let sheet_node = node(get("stylesheet-node"), "stylesheet-node")?;
     let text = string(get("stylesheet-text"), "stylesheet-text")?;
-    let given_base = string(get("stylesheet-base-uri"), "stylesheet-base-uri")?;
+    // A relative `stylesheet-base-uri` resolves against the call's base.
+    let given_base =
+        string(get("stylesheet-base-uri"), "stylesheet-base-uri")?.map(|b| match caller_base {
+            Some(c) => urdr_xml_parse::uri::resolve_reference(&b, c).unwrap_or(b),
+            None => b,
+        });
     let (bytes, base) = match (location, sheet_node, text) {
         (Some(l), None, None) => {
             let uri = match caller_base {
@@ -123,12 +140,10 @@ pub fn call_transform(
             .map_err(|e| failed(format!("cannot read the stylesheet node: {}", e.message())))?;
             (text, base)
         }
-        (None, None, Some(t)) => (
-            t.into_bytes(),
-            given_base
-                .or_else(|| caller_base.map(str::to_owned))
-                .unwrap_or_default(),
-        ),
+        // Text has no base URI of its own, and the call's is not used:
+        // without `stylesheet-base-uri`, a relative `xsl:include` or
+        // `xsl:import` cannot be resolved (XTSE0165).
+        (None, None, Some(t)) => (t.into_bytes(), given_base.unwrap_or_default()),
         _ => {
             return Err(invalid(
                 "give exactly one of stylesheet-location, stylesheet-node and stylesheet-text",
@@ -147,19 +162,27 @@ pub fn call_transform(
     )
     .map_err(xslt_error)?;
 
+    let function_params = function_params(get("function-params"))?;
+    if get("initial-function").is_some_and(|v| !v.is_empty()) && get("function-params").is_none() {
+        return Err(invalid("initial-function needs function-params"));
+    }
     let entry = match (
         qname(get("initial-template"), "initial-template")?,
         qname(get("initial-mode"), "initial-mode")?,
+        qname(get("initial-function"), "initial-function")?,
     ) {
-        (Some(_), Some(_)) => {
+        (Some(t), None, None) => Some(Entry::Template(t)),
+        (None, Some(m), None) => Some(Entry::Mode(Some(m))),
+        (None, None, Some(f)) => Some(Entry::Function(f, function_params.len())),
+        (None, None, None) => None,
+        _ => {
             return Err(invalid(
-                "give an initial-template or an initial-mode, not both",
+                "give at most one of initial-template, initial-mode and initial-function",
             ));
         }
-        (Some(t), None) => Some(Entry::Template(t)),
-        (None, Some(m)) => Some(Entry::Mode(Some(m))),
-        (None, None) => None,
     };
+    let template_params = qname_map(get("template-params"), "template-params")?;
+    let tunnel_params = qname_map(get("tunnel-params"), "tunnel-params")?;
     let prepared = prepare(&stylesheet, entry.as_ref()).map_err(xslt_error)?;
     let documents = host.documents(&prepared, &stylesheet.settings.base_uri)?;
 
@@ -172,9 +195,26 @@ pub fn call_transform(
             other => Ok(other),
         }
     };
-    let source = node(get("source-node"), "source-node")?
-        .map(|n| strip(Item::Node(n)))
-        .transpose()?;
+    // The global context item is the root of the source node's tree,
+    // and the initial match selection the node itself.
+    let (source_root, source) = match node(get("source-node"), "source-node")? {
+        None => (None, None),
+        Some(n) if space.is_empty() => (Some(Item::Node(n.root())), Some(Item::Node(n))),
+        Some(n) => {
+            let root = n.parent().is_none();
+            let Item::Node(d) = stripped(&n, &space)? else {
+                return Err(failed("cannot read the source node"));
+            };
+            // Only the node itself is built again: below a document node
+            // of its own.
+            let selected = if root {
+                d.clone()
+            } else {
+                d.children().next().unwrap_or_else(|| d.clone())
+            };
+            (Some(Item::Node(d)), Some(Item::Node(selected)))
+        }
+    };
     let global = match get("global-context-item").map(Sequence::iter) {
         None => None,
         Some(mut items) => match (items.next(), items.next()) {
@@ -186,8 +226,18 @@ pub fn call_transform(
         },
     };
     let select = get("initial-match-selection").cloned();
-    let context_item = global.or_else(|| source.clone());
+    if source.is_some() && select.is_some() {
+        return Err(invalid(
+            "give a source-node or an initial-match-selection, not both",
+        ));
+    }
+    let context_item = global.or(source_root);
     let select = select.or_else(|| source.map(Sequence::one));
+    if matches!(prepared.entry(), Entry::Mode(_)) && select.is_none() {
+        return Err(invalid(
+            "applying templates needs a source-node or an initial-match-selection",
+        ));
+    }
     let mut params = qname_map(get("stylesheet-params"), "stylesheet-params")?;
     // Static parameters are also global parameters.
     for (k, v) in static_params {
@@ -202,6 +252,10 @@ pub fn call_transform(
             context_item,
             select,
             params,
+            template_params,
+            tunnel_params,
+            function_params,
+            raw: delivery == Delivery::Raw,
             documents,
             max_call_depth: None,
             interrupt: interrupt.clone(),
@@ -232,10 +286,12 @@ pub fn call_transform(
     });
     if !(principal_empty && !result.result_documents.is_empty()) {
         let key = base_output.clone().unwrap_or_else(|| "output".to_owned());
-        out.insert(
-            AtomicValue::string(key),
-            deliver(result.principal, result.output)?,
-        );
+        let output = match &serialization {
+            Some(options) => result.output.map(|p| with_serialization(p, options)),
+            None => result.output.map(Ok),
+        };
+        let output = output.and_then(|r| r);
+        out.insert(AtomicValue::string(key), deliver(result.principal, output)?);
     }
     for d in result.result_documents {
         let key = match &base_output {
@@ -245,6 +301,29 @@ pub fn call_transform(
         out.insert(AtomicValue::string(key), deliver(d.value, d.output)?);
     }
     Ok(out)
+}
+
+/// The stylesheet's serialization parameters with `serialization-params`
+/// over them. The element lists and character maps are merged, the given
+/// map's characters taking precedence (XSLT 3.0, section 26.2).
+fn with_serialization(stylesheet: Params, options: &XdmMap) -> Result<Params, XsltError> {
+    let mut p = stylesheet.clone();
+    urdr_xq_functions::builtins::apply_serialization_options(&mut p, options)
+        .map_err(|e| XsltError::new(e.code(), e.message().to_owned()))?;
+    for n in stylesheet.cdata_section_elements {
+        if !p.cdata_section_elements.contains(&n) {
+            p.cdata_section_elements.push(n);
+        }
+    }
+    for n in stylesheet.suppress_indentation {
+        if !p.suppress_indentation.contains(&n) {
+            p.suppress_indentation.push(n);
+        }
+    }
+    for (c, s) in stylesheet.character_maps {
+        p.character_maps.entry(c).or_insert(s);
+    }
+    Ok(p)
 }
 
 /// The source node again, built with `xsl:strip-space` applied.
@@ -267,6 +346,77 @@ fn stripped(n: &NodeHandle, space: &SpaceRules) -> Result<Item, DynamicError> {
     Ok(Item::Node(tree.root_handle()))
 }
 
+/// Checks `requested-properties`: each key names a system property and
+/// its value the one the processor must have. This processor cannot
+/// switch its properties, so one it does not have is `FOXT0001`.
+fn requested_properties(value: Option<&Sequence>) -> Result<(), DynamicError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let wrong = || {
+        DynamicError::w3c(
+            "XPTY0004",
+            "the fn:transform option 'requested-properties' must be a map with xs:QName keys",
+            Span::default(),
+        )
+    };
+    let mut items = value.iter();
+    let map = match (items.next(), items.next()) {
+        (None, _) => return Ok(()),
+        (Some(Item::Map(m)), None) => m,
+        _ => return Err(wrong()),
+    };
+    for (k, v) in map.iter() {
+        let (namespace, local) = as_qname(k).ok_or_else(wrong)?;
+        let have = if namespace == crate::names::XSLT_NS {
+            crate::static_eval::system_property(&local)
+        } else {
+            ""
+        };
+        let wanted = match v.iter().next() {
+            Some(Item::Atomic(a)) => match a.payload() {
+                Payload::Boolean(b) => Some(if *b { "yes" } else { "no" }.to_owned()),
+                Payload::String(s) => Some(s.to_string()),
+                Payload::Decimal(d) => Some(d.to_string()),
+                Payload::Integer(i) => Some(i.to_string()),
+                _ => None,
+            },
+            _ => None,
+        };
+        let satisfied = v.len() == 1 && wanted.is_some_and(|w| w.trim() == have);
+        if !satisfied {
+            return Err(DynamicError::w3c(
+                "FOXT0001",
+                format!("this processor cannot provide the requested property {namespace}#{local}"),
+                Span::default(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Checks that `xslt-version` is one `xs:decimal`. Every version runs
+/// as XSLT 3.0, which reads stylesheets of earlier versions.
+fn xslt_version(value: Option<&Sequence>) -> Result<(), DynamicError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(()),
+        (Some(Item::Atomic(a)), None)
+            if matches!(a.payload(), Payload::Decimal(_) | Payload::Integer(_)) =>
+        {
+            Ok(())
+        }
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            "the fn:transform option 'xslt-version' must be one xs:decimal",
+            Span::default(),
+        )),
+    }
+}
+
 /// `FOXT0002`: an option is wrong or not supported.
 fn invalid(message: impl Into<String>) -> DynamicError {
     DynamicError::w3c("FOXT0002", message, Span::default())
@@ -277,15 +427,27 @@ fn failed(message: impl Into<String>) -> DynamicError {
     DynamicError::w3c("FOXT0003", message, Span::default())
 }
 
-/// An XSLT error as `FOXT0003`, with its own code and place in the
-/// message.
+/// An XSLT error with its own code, as Functions and Operators asks
+/// (`FOXT0003` is only for failures without a more specific code), and
+/// its place in the stylesheet in the message.
 fn xslt_error(e: XsltError) -> DynamicError {
-    let mut message = format!("{}: {}", e.code(), e.message());
+    let code = urdr_xq_exec::static_code(e.code());
+    let mut message = e.message().to_owned();
+    if code != e.code() {
+        message = format!("{}: {message}", e.code());
+    }
     if let Some(l) = e.location() {
         message = format!("{message} (at {l})");
     }
-    failed(message)
+    if URDR_CODES.contains(&code) {
+        DynamicError::urdr(code, message, Span::default())
+    } else {
+        DynamicError::w3c(code, message, Span::default())
+    }
 }
+
+/// Codes the evaluator raises in Urdr's own namespace.
+const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
 
 /// A single string option.
 fn string(value: Option<&Sequence>, name: &str) -> Result<Option<String>, DynamicError> {
@@ -299,6 +461,23 @@ fn string(value: Option<&Sequence>, name: &str) -> Result<Option<String>, Dynami
         _ => Err(DynamicError::w3c(
             "XPTY0004",
             format!("the fn:transform option '{name}' must be one string"),
+            Span::default(),
+        )),
+    }
+}
+
+/// The `function-params` option: an array, one member per argument.
+fn function_params(value: Option<&Sequence>) -> Result<Vec<Sequence>, DynamicError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(Vec::new()),
+        (Some(Item::Array(a)), None) => Ok(a.members().to_vec()),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            "the fn:transform option 'function-params' must be an array",
             Span::default(),
         )),
     }
@@ -355,11 +534,9 @@ fn qname_map(
     name: &str,
 ) -> Result<HashMap<QName, Sequence>, DynamicError> {
     let wrong = || {
-        DynamicError::w3c(
-            "XPTY0004",
-            format!("the fn:transform option '{name}' must be a map with xs:QName keys"),
-            Span::default(),
-        )
+        invalid(format!(
+            "the fn:transform option '{name}' must be a map with xs:QName keys"
+        ))
     };
     let Some(value) = value else {
         return Ok(HashMap::new());
@@ -371,6 +548,10 @@ fn qname_map(
             .iter()
             .map(|(k, v)| as_qname(k).map(|q| (q, v.clone())).ok_or_else(wrong))
             .collect(),
-        _ => Err(wrong()),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            format!("the fn:transform option '{name}' must be a map"),
+            Span::default(),
+        )),
     }
 }

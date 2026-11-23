@@ -1725,5 +1725,28 @@ fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
             e.span = span;
             e
         })?;
-    Ok(vec![Item::Map(result)])
+    // `post-process` is applied here, where function items can be
+    // called: each result goes through it with its key.
+    let post = options.get(&urdr_xdm::AtomicValue::string("post-process"));
+    let post = match post.map(Sequence::as_slice) {
+        None | Some([]) => return Ok(vec![Item::Map(result)]),
+        Some([f @ Item::Function(_)]) => f.clone(),
+        Some(_) => {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                "the fn:transform option 'post-process' must be a function",
+                span,
+            ));
+        }
+    };
+    let mut processed = urdr_xdm::XdmMap::new();
+    for (key, value) in result.iter() {
+        let args = vec![
+            vec![Item::Atomic(key.clone())],
+            value.iter().cloned().collect(),
+        ];
+        let out = apply(&post, args, cx, span)?;
+        processed.insert(key.clone(), out.into_iter().collect());
+    }
+    Ok(vec![Item::Map(processed)])
 }

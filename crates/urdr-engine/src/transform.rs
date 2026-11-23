@@ -13,8 +13,8 @@
 //! `fn:uri-collection` (literal arguments) are read before it runs, in one
 //! snapshot per database.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
@@ -430,7 +430,7 @@ const ROOT_URI: &str = "urdr:/";
 /// The engine error for an XSLT error, with its place in the stylesheet
 /// in the message.
 fn xslt_error(e: XsltError) -> EngineError {
-    let code = intern(e.code());
+    let code = urdr_xq_exec::static_code(e.code());
     let namespace = if URDR_CODES.contains(&code) {
         URDR_ERRORS
     } else {
@@ -448,34 +448,8 @@ fn xslt_error(e: XsltError) -> EngineError {
     out
 }
 
-/// The most distinct error codes [`intern`] keeps.
-const MAX_CODES: usize = 1024;
-
 /// Codes the evaluator raises in Urdr's own namespace.
 const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
-
-/// Error codes as `'static` strings, as [`ErrorCode`] holds them. XSLT
-/// error codes are a small fixed set, so each is kept once. `fn:error`
-/// and `xsl:message terminate="yes"` may raise any code; past
-/// [`MAX_CODES`] distinct ones, such a code is reported as `FOER0000`,
-/// with the real one still in the message, so that a stylesheet cannot
-/// make the server keep ever more of them.
-fn intern(code: &str) -> &'static str {
-    static CODES: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
-    let mut codes = CODES
-        .get_or_init(Mutex::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(c) = codes.get(code) {
-        return c;
-    }
-    if codes.len() >= MAX_CODES {
-        return "FOER0000";
-    }
-    let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
-    codes.insert(leaked);
-    leaked
-}
 
 #[cfg(test)]
 mod tests {

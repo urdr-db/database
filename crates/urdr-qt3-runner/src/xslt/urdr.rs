@@ -524,6 +524,7 @@ impl UrdrXsltProcessor {
                     None,
                 ),
                 current_datetime: None,
+                ..TransformOptions::default()
             },
         )?;
         // The principal is already a result tree unless `build-tree`

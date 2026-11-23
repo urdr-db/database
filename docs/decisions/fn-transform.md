@@ -29,10 +29,15 @@ URI, or `urdr:/`, so `/database/path` names a stored stylesheet),
 `source-node`, `global-context-item`, `initial-match-selection`,
 `initial-template`, `initial-mode`, `stylesheet-params`, `static-params`,
 `base-output-uri` and `delivery-format` `document`, `serialized` or
-`raw`. The others the specification defines (`initial-function`,
-packages, `post-process`, `serialization-params`, template and tunnel
-parameters, and delivery `saved`) answer `FOXT0002`; unknown options are
-ignored. Every failure inside the transformation is `FOXT0003`, with the
-XSLT error code and place in the message. Without a host `Transformer`,
-the evaluator answers `urdr:NIMP0001`, as for any feature not
-implemented.
+`raw`; since 23 Nov 2026 also `initial-function` and `function-params`,
+`template-params`, `tunnel-params`, `serialization-params`,
+`requested-properties` (a property Urdr does not have is `FOXT0001`) and
+`post-process`, which the evaluator applies since it calls function
+items. Packages and delivery `saved` answer `FOXT0002`; unknown options
+are ignored. A stylesheet given as `stylesheet-text` has the base URI
+`stylesheet-base-uri` gives, resolved against the query's, and none
+without it. A failure inside the transformation raises the XSLT error
+code (Functions and Operators: `FOXT0003` only when there is no more
+specific code), with its place in the message; until 23 Nov 2026 every
+such failure was `FOXT0003`. Without a host `Transformer`, the evaluator
+answers `urdr:NIMP0001`, as for any feature not implemented.

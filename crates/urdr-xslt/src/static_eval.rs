@@ -32,11 +32,9 @@ pub fn system_property(local: &str) -> &'static str {
         "vendor-url" => "https://github.com/silencesys/dh--urdr",
         "product-name" => "Urdr",
         "product-version" => env!("CARGO_PKG_VERSION"),
-        "is-schema-aware"
-        | "supports-namespace-axis"
-        | "supports-streaming"
-        | "supports-dynamic-evaluation" => "no",
+        "is-schema-aware" | "supports-streaming" | "supports-dynamic-evaluation" => "no",
         "supports-serialization"
+        | "supports-namespace-axis"
         | "supports-backwards-compatibility"
         | "supports-higher-order-functions" => "yes",
         "xpath-version" => "3.1",

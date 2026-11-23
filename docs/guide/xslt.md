@@ -134,13 +134,20 @@ stylesheet and the documents it names are read when `fn:transform` runs
 (decision `fn-transform`), so a stylesheet address computed in the query
 works. The query's time and memory limits cover the transformation.
 
-Other options you can use: `"initial-template"`, `"initial-mode"`,
-`"initial-match-selection"`, `"global-context-item"` and
-`"static-params"`. Asking for an option Urdr does not support yet, such
-as `"initial-function"` or `"package-name"`, fails with `err:FOXT0002`.
-Any failure inside the stylesheet, including a document it may not read,
-is `err:FOXT0003`, with the stylesheet's own error code and place in the
-message; a query can catch it with `try`/`catch`.
+Other options you can use: `"initial-template"`, `"initial-mode"` or
+`"initial-function"` with `"function-params"`, `"template-params"`,
+`"tunnel-params"`, `"initial-match-selection"`, `"global-context-item"`,
+`"static-params"`, `"serialization-params"` (over the stylesheet's
+`xsl:output`), `"requested-properties"` and `"post-process"`, a function
+each result goes through with its key. A stylesheet given as text has
+no address of its own: give `"stylesheet-base-uri"` if it includes or
+imports other modules by relative address. Packages (`"package-name"`
+and the like) are not supported and fail with `err:FOXT0002`; a
+requested property Urdr does not have fails with `err:FOXT0001`. A
+failure inside the stylesheet raises the stylesheet's own error code,
+such as `err:XTDE0700`, with its place in the message, and a document it
+may not read is `err:FOXT0003`; a query can catch either with
+`try`/`catch`.
 
 ## Not yet
 
