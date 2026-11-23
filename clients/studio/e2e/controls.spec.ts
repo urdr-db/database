@@ -268,21 +268,25 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await page.keyboard.press("ArrowUp");
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
 
-  // The history under the project's files: dragged taller, then minimized
-  // to its head, and shown again at the height it had.
+  // The explorer's sections: History under the project's files, dragged
+  // taller, then collapsed to its head, and moved above the files.
+  const sections = page.locator(".page:not([hidden]) .sections > aside");
   const historyPart = page.getByRole("complementary", { name: "History" });
   const low = (await historyPart.boundingBox())!.height;
-  const handle = (await page.getByRole("separator", { name: "Resize the history" }).boundingBox())!;
+  const handle = (await page.getByRole("separator", { name: "Resize History" }).boundingBox())!;
   await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
   await page.mouse.down();
   await page.mouse.move(handle.x + handle.width / 2, handle.y - 100, { steps: 5 });
   await page.mouse.up();
   const high = (await historyPart.boundingBox())!.height;
   expect(high).toBeGreaterThan(low + 80);
-  await historyPart.getByRole("button", { name: "Minimize the history" }).click();
+  await historyPart.getByRole("button", { name: "Collapse History" }).click();
   await expect(historyPart.getByText("Queries you run appear here.")).toHaveCount(0);
-  await expect(page.getByRole("separator", { name: "Resize the history" })).toHaveCount(0);
-  expect((await historyPart.boundingBox())!.height).toBeLessThan(60);
+  await expect(page.getByRole("separator", { name: "Resize History" })).toHaveCount(0);
+  expect((await historyPart.boundingBox())!.height).toBeLessThan(40);
+  await expect(sections.first()).toHaveAttribute("aria-label", "Project");
+  await historyPart.locator(".section-head").dragTo(page.getByRole("complementary", { name: "Project" }).locator(".section-head"), { targetPosition: { x: 40, y: 4 } });
+  await expect(sections.first()).toHaveAttribute("aria-label", "History");
 
   // Each page keeps its own explorer width, and it survives a reload.
   await rail(page, "Browse").click();
@@ -293,8 +297,13 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await rail(page, "Query").click();
   expect((await history.boundingBox())!.width).toBeCloseTo(after, 0);
   expect((await editor.boundingBox())!.height).toBe(tall - 32);
-  // So do the history's height and whether it is minimized.
-  expect((await historyPart.boundingBox())!.height).toBeLessThan(60);
-  await historyPart.getByRole("button", { name: "Show the history" }).click();
-  expect((await historyPart.boundingBox())!.height).toBeCloseTo(high, 0);
+  // So do the sections' order, sizes and what is collapsed; the head's
+  // menu moves a section back.
+  await expect(sections.first()).toHaveAttribute("aria-label", "History");
+  expect((await historyPart.boundingBox())!.height).toBeLessThan(40);
+  await historyPart.getByRole("button", { name: "Expand History" }).click();
+  expect(Math.abs((await historyPart.boundingBox())!.height - high)).toBeLessThan(3);
+  await historyPart.locator(".section-head").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Move down" }).click();
+  await expect(sections.first()).toHaveAttribute("aria-label", "Project");
 });
