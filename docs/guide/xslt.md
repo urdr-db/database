@@ -158,6 +158,15 @@ such as `err:XTDE0700`, with its place in the message, and a document it
 may not read is `err:FOXT0003`; a query can catch either with
 `try`/`catch`.
 
+## Messages and assertions
+
+`xsl:message` with `terminate="yes"` stops the run with its error code
+(`err:XTMM9000` unless `error-code` names another), as it should. The
+text of other messages is not returned yet: the server drops it until it
+is decided where messages go. `xsl:assert` checks are off when a
+stylesheet runs in the server, as most XSLT processors leave them off
+unless asked.
+
 ## Not yet
 
 - Running a stylesheet from Studio.

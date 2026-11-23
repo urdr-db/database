@@ -463,6 +463,7 @@ pub const TARGET_FEATURES: &[&str] = &[
     "built_in_derived_types",
     "dtd",
     "higher_order_functions",
+    "namespace_axis",
     "serialization",
     "streaming-fallback",
     "XPath_3.1",

@@ -269,6 +269,8 @@ pub fn call_transform(
             max_call_depth: None,
             interrupt: interrupt.clone(),
             current_datetime: None,
+            messages: None,
+            assertions: false,
         },
     )
     .map_err(|e| match interrupt.reason() {
