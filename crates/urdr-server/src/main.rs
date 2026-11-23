@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use urdr_engine::{Engine, QueryLimits, Sandbox, SandboxConfig, SchemaSites, SchemaSitesConfig};
+use urdr_engine::{
+    Engine, OpenOptions, QueryLimits, Sandbox, SandboxConfig, SchemaSites, SchemaSitesConfig,
+};
 use urdr_http_api::Api;
 use urdr_security::users::ADMIN_PASSWORD_ENV;
 use urdr_server::config::{self, LogFormat, LogLevel, Overrides, parse_size};
@@ -145,6 +147,25 @@ enum Command {
         /// makes big loads and lookups faster [default: 1GiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         cache_size: Option<u64>,
+        /// Largest document that may be stored, over Ratatoskr or HTTP,
+        /// and largest HTTP request body: bytes, or with KiB, MiB or GiB;
+        /// 0 for no limit. The whole document is held in memory while it
+        /// is stored [default: 512MiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_document_size: Option<u64>,
+        /// How long an open transaction may go unused before the server
+        /// rolls it back, so a client that went away cannot hold up
+        /// backups and compaction: seconds, or with ms, s, m or h; at
+        /// least 1s
+        /// [default: 5m].
+        #[arg(long, value_name = "TIME", value_parser = config::parse_duration)]
+        transaction_idle_time: Option<std::time::Duration>,
+        /// Threads a full-text index build or a value index rebuild uses,
+        /// up to 64; 0 for as many as the machine runs at once, up to 8.
+        /// Fewer leave more CPU to queries while an index is built
+        /// [default: 0].
+        #[arg(long, value_name = "N")]
+        index_build_threads: Option<usize>,
         /// The timezone queries assume for dates and times written without
         /// one, and report from current-dateTime(): an offset such as
         /// +01:00, -05:00 or Z [default: Z, that is UTC].
@@ -162,10 +183,15 @@ enum Command {
         allow_origins: Vec<String>,
         /// Also append every login and request the server logs to this
         /// file, one JSON object per line. The server keeps its newest
-        /// 10,000 in memory either way; administrators read them with
-        /// ReadServerLog, as Studio's Logs page does.
+        /// entries in memory either way (see --log-keep); administrators
+        /// read them with ReadServerLog, as Studio's Logs page does.
         #[arg(long, value_name = "FILE")]
         log_file: Option<PathBuf>,
+        /// How many of the newest logins and requests the server keeps in
+        /// memory for ReadServerLog; 0 keeps none, though --log-file still
+        /// gets every one [default: 10000].
+        #[arg(long, value_name = "N")]
+        log_keep: Option<usize>,
         /// How the server writes its own diagnostic log (start, stop,
         /// failures) to standard error: text, or json for log collectors
         /// [default: text].
@@ -309,10 +335,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_upload_buffer,
             upload_timeout,
             cache_size,
+            max_document_size,
+            transaction_idle_time,
+            index_build_threads,
             timezone,
             studio,
             allow_origins,
             log_file,
+            log_keep,
             log_format,
             log_level,
             metrics_listen,
@@ -336,6 +366,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     upload_buffer: max_upload_buffer,
                     upload_timeout,
                     cache: cache_size,
+                    document_size: max_document_size,
+                    transaction_idle_time,
+                    build_threads: index_build_threads,
+                    log_keep,
                     folders: allow_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
@@ -383,10 +417,13 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             let databases = datadir::databases_dir(&data_dir);
             let opening = std::time::Instant::now();
-            let engine = Engine::open_with_cache(
+            let engine = Engine::open_with_options(
                 datadir::databases_dir(&data_dir),
                 loaded.users.clone(),
-                settings.cache,
+                &OpenOptions {
+                    cache_bytes: settings.cache,
+                    index_build_threads: settings.build_threads,
+                },
             )?
             .with_backups(datadir::backups_dir(&data_dir))?
             .with_sandbox(sandbox)
@@ -401,7 +438,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 time: (!settings.query_time.is_zero()).then_some(settings.query_time),
             })
             .with_max_running(settings.running_queries)
-            .with_implicit_timezone(settings.timezone)?;
+            .with_implicit_timezone(settings.timezone)?
+            .with_transaction_timeout(settings.transaction_idle_time);
             tracing::info!(
                 "opened the databases in {} in {:.1} s",
                 databases.display(),
@@ -414,6 +452,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 max_requests: settings.requests_per_connection,
                 max_upload_buffer: usize::try_from(settings.upload_buffer).unwrap_or(usize::MAX),
                 upload_timeout: settings.upload_timeout,
+                // 0 for no limit; `config::load` checked that it fits.
+                max_document_size: match settings.document_size {
+                    0 => usize::MAX,
+                    n => usize::try_from(n).unwrap_or(usize::MAX),
+                },
                 ..Limits::default()
             };
             // The HTTP API takes request bodies up to the size of a stored
@@ -452,14 +495,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 log: std::sync::Arc::new(
                     match &settings.log_file {
                         Some(file) => {
-                            ServerLog::with_file(urdr_server::log::KEEP, file).map_err(|e| {
+                            ServerLog::with_file(settings.log_keep, file).map_err(|e| {
                                 urdr_server::ServerError::Io(format!(
                                     "cannot open the log file {}: {e}",
                                     file.display()
                                 ))
                             })?
                         }
-                        None => ServerLog::default(),
+                        None => ServerLog::new(settings.log_keep),
                     }
                     .with_metrics(std::sync::Arc::clone(&metrics)),
                 ),
@@ -509,6 +552,16 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     shown_count(settings.requests_per_connection),
                     shown(settings.upload_buffer),
                     shown_time(settings.upload_timeout),
+                );
+                tracing::info!(
+                    "documents up to {}; unused transactions rolled back after {:?}; index build threads {}; {} log entries kept in memory",
+                    shown(settings.document_size),
+                    settings.transaction_idle_time,
+                    match settings.build_threads {
+                        0 => "automatic".to_owned(),
+                        n => n.to_string(),
+                    },
+                    settings.log_keep
                 );
                 let metrics_task = match settings.metrics_listen {
                     Some(addr) => {

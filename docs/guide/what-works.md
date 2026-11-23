@@ -32,7 +32,7 @@ Urdr as a Rust library can use it.
 | Read the server's request log (administrators) | no | no | yes | yes |
 | Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | no |
 | Upgrade databases to a new data format ([guide](upgrading.md)) | `urdr upgrade` | no | no | no |
-| Import a folder tree | `urdr import`, `\import` | no | no | yes |
+| Import a folder tree | `urdr import`, `\import` | no | yes | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
 | Back up, list, restore and delete backups | no | no | yes | no |
@@ -79,11 +79,11 @@ filled as the tools catch up. The shell reference
   `\validate`, the HTTP API and Studio's check as you type use XML
   Schema only so far. DTD validation is still being built.
 - **Schema-aware queries** (`import schema`, the `validate { }`
-  expression, casts to a schema's types, `schema-element()`) work in the
-  query engine, but only for programs that embed it and supply the
-  schemas themselves (Rust API only, `ModuleResolver::schema`). The
-  server does not offer schemas to queries yet, so `import schema` there
-  answers `err:XQST0009`.
+  expression, casts to a schema's types, `schema-element()`) work on the
+  server from every tool, with XML Schemas stored in a database or
+  downloaded from a listed schema site, named by their location
+  ([XML Schema in queries](validation.md#xml-schema-in-queries)).
+  Finding a schema by its namespace alone is not offered yet.
 
 ## Server and storage
 
@@ -96,7 +96,9 @@ These work from every tool, since they need no command:
   ([Users, security and limits](security.md)).
 - The path index and value index are always on and need no setup
   ([Indexes](indexes.md)).
-- Limits on query memory, result size and query time
+- Limits on query memory, result size, query time and document size,
+  how long an unused transaction stays open, how many threads index
+  builds use and how many requests the log keeps, all in `urdr.toml`
   ([Configuration reference](configuration.md)).
 
 Each database records its data-format version, and a build that changes

@@ -34,7 +34,10 @@ the file's folder.
 | `--max-requests-per-connection N` | `[limits] requests_per_connection` | `64` | Most requests one connection may have running; more fail with `urdr:LIMT0003`. |
 | `--max-upload-buffer SIZE` | `[limits] upload_buffer` | `512MiB` | Most bytes one connection's unfinished uploads may hold while their pieces arrive. Over it: `urdr:LIMT0004`. |
 | `--upload-timeout TIME` | `[limits] upload_timeout` | `60s` | Longest an upload sent in pieces may wait for its next piece. Over it: `urdr:TIME0002`. |
+| `--max-document-size SIZE` | `[limits] document_size` | `512MiB` | Largest document or binary resource that may be stored, through Ratatoskr or HTTP, and largest HTTP request body. The whole document is held in memory while it is stored. `0` turns the limit off. Over it: `urdr:DOC0001`, or over HTTP `413` with `urdr:HTTP0009`. |
+| `--transaction-idle-time TIME` | `[limits] transaction_idle_time` | `5m` | How long an open transaction may go unused before the server rolls it back, so a client that went away cannot hold up backups and compaction. At least `1s`; `0` is refused for that reason. |
 | `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
+| `--index-build-threads N` | `[indexes] build_threads` | `0` (automatic) | Threads that building a full-text index, or rebuilding a value index after a bulk import, may use. `0` uses as many as the machine runs at once, up to 8; at most 64. Fewer leave more of the CPU to queries while an index is built; more finish the build sooner. The index comes out the same either way. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read and write. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may connect to: `example.org`, `*.example.org`, optionally `:PORT`. Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
@@ -43,14 +46,15 @@ the file's folder.
 | `--studio DIR` | `[studio] dir` | none (no Studio) | Serve Urðr Studio, the web app, under `/studio/` from this folder of a built Studio (`clients/studio/dist`, or the `urdr-studio-VERSION.zip` of a release). The files are read once, at start. The Docker image sets it. See [Using Studio](studio.md). |
 | `--allow-origin ORIGIN` | `[websocket] origins` | none | A web site, such as `https://studio.example.org`, whose pages may connect over WebSocket besides the server's own. Written `scheme://host[:port]` with nothing after it. Repeatable. See [Users, security and limits](security.md#which-web-pages-may-connect). |
 | `--log-file FILE` | `[log] file` | none (memory only) | Also append every login and request the server logs to this file, one JSON object per line. See [the request log](security.md#the-request-log). |
+| `--log-keep N` | `[log] keep` | `10000` | How many of the newest logins and requests the server keeps in memory for administrators to read (`ReadServerLog`, Studio's Logs page). Each takes up to about 5 KB. `0` keeps none; the log file still gets every one. |
 | `--log-format FORMAT` | `[log] format` | `text` | How the server writes its own events (start, databases opened, listen address, failures) to standard error: `text`, one line per event for people, or `json`, one JSON object per line for log collectors. See [Monitoring](monitoring.md). |
 | `--log-level LEVEL` | `[log] level` | `info` | The least severe of those events written: `error`, `warn`, `info`, `debug` or `trace`. |
 | `--metrics-listen ADDR` | `[metrics] listen` | none (off) | Also answer `GET /metrics` for Prometheus on this address, such as `127.0.0.1:9187`, in plain HTTP and without a login. The server warns at start if the address is not a loopback one. See [Monitoring](monitoring.md). |
 | `--upgrade` | (flag only) | off | Before serving, upgrade databases written in an older data format, as `urdr upgrade` does, instead of refusing to open them. See [Upgrading Urdr](upgrading.md). |
 
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
-1024). Times are seconds, or a string ending in `ms`, `s`, `m` or `h`,
-such as `"90s"` or `"5m"`. The sandbox settings and the query limits are explained in
+1024). Times are seconds, or a string ending in `ms`, `s`, `m` (or `min`)
+or `h`, such as `"90s"` or `"5m"`. The sandbox settings and the query limits are explained in
 [Users, security and limits](security.md).
 
 A complete example file:
@@ -67,9 +71,14 @@ result_size = "256MiB"
 query_time = "5m"
 connections = 512
 connections_per_address = 64
+document_size = "512MiB"
+transaction_idle_time = "5m"
 
 [storage]
 cache = "1GiB"
+
+[indexes]
+build_threads = 0
 
 [sandbox]
 folders = ["/srv/urdr/import"]
@@ -90,6 +99,7 @@ origins = ["https://studio.example.org"]
 file = "/var/log/urdr/requests.jsonl"
 format = "json"
 level = "info"
+keep = 10000
 
 [metrics]
 listen = "127.0.0.1:9187"
@@ -154,11 +164,9 @@ These cannot be changed yet:
 | Limit | Value |
 | --- | --- |
 | Largest message (frame) a client may send | 16 MiB |
-| Largest stored document | 512 MiB |
 | Time from connecting to logging in | 30 s |
 | Size of each result frame sent | 256 KiB, or the client's own limit if smaller |
 | Outgoing frames queued per connection | 32 |
-| Requests kept in the server's in-memory log | the newest 10,000 |
 | Length of a document or element name | about 950 bytes |
 | How deeply elements may nest | about 120 to 400 levels, depending on how many siblings each level has |
 
@@ -169,10 +177,9 @@ editions nest about 10 to 40 levels). A document over them is refused
 with `urdr:STOR0001` rather than stored damaged.
 
 An open transaction (see [Changing documents](updates.md)) that no step
-has used for **five minutes** is rolled back. The server always uses five
-minutes; only programs that embed Urdr can change it, with
-`Engine::with_transaction_timeout` (Rust API only). Over HTTP, one user
-may hold at most **16** open transactions at once.
+has used for **five minutes** is rolled back; `transaction_idle_time`
+above changes that. Over HTTP, one user may hold at most **16** open
+transactions at once.
 
 A query may run for at most five minutes (`--max-query-time`); a client
 can ask for less (`Execute.timeout_ms` in the protocol, `\timeout MS` in

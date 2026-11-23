@@ -35,6 +35,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
 | [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |
 | [`format-upgrade`](format-upgrade.md) | 2026-11-22 | Each database records a data-format version; old ones are refused until `urdr upgrade` backs them up and copies them into the new format |
+| [`folder-import`](folder-import.md) | 2026-11-23 | A folder import stores the folder's contents in the given collection, sub-folders as sub-collections, and takes XML, schemas, stylesheets and query files; Studio's Upload folder does the same in the open collection |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
@@ -57,6 +58,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`prefix-early-stop`](prefix-early-stop.md) | 2026-11-21 | Top-N prefix lookups stop reading the value index once nothing later can come first; values that would break that are filed apart (entry layout 4) |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
+| [`query-schema-import`](query-schema-import.md) | 2026-11-23 | Server queries import XML Schemas by their `at` locations, read with the caller's rights as validation does, never agreeing to plain http; compiled schemas are cached server-wide by content |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |

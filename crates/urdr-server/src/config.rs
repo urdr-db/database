@@ -22,9 +22,14 @@
 //! requests_per_connection = 64
 //! upload_buffer = "512MiB"
 //! upload_timeout = "60s"
+//! document_size = "512MiB"      # largest document stored or HTTP body
+//! transaction_idle_time = "5m"  # an unused open transaction is rolled back
 //!
 //! [storage]
 //! cache = "1GiB"
+//!
+//! [indexes]
+//! build_threads = 0    # 0: as many as the machine runs at once, up to 8
 //!
 //! [sandbox]
 //! folders = ["/srv/urdr/import"]
@@ -45,6 +50,7 @@
 //! file = "/var/log/urdr/requests.jsonl"
 //! format = "text"      # the server's own diagnostic log: "text" or "json"
 //! level = "info"       # "error", "warn", "info", "debug" or "trace"
+//! keep = 10000         # requests kept in memory for ReadServerLog
 //!
 //! [metrics]
 //! listen = "127.0.0.1:9187"
@@ -70,6 +76,11 @@ pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
 pub const DEFAULT_QUERY_MEMORY: u64 = 1 << 30;
 /// Default result-size limit of a query.
 pub const DEFAULT_RESULT_SIZE: u64 = 256 << 20;
+/// Default size of the largest document stored, and of an HTTP body.
+pub const DEFAULT_DOCUMENT_SIZE: u64 = 512 << 20;
+/// Most threads `indexes.build_threads` may ask for.
+pub const MAX_BUILD_THREADS: usize = 64;
+
 /// Default longest time a query may evaluate (security report M2).
 pub const DEFAULT_QUERY_TIME: Duration = Duration::from_secs(5 * 60);
 
@@ -93,6 +104,8 @@ struct File {
     #[serde(default)]
     storage: FileStorage,
     #[serde(default)]
+    indexes: FileIndexes,
+    #[serde(default)]
     sandbox: FileSandbox,
     #[serde(default)]
     schemas: FileSchemas,
@@ -112,6 +125,13 @@ struct FileLog {
     file: Option<PathBuf>,
     format: Option<String>,
     level: Option<String>,
+    keep: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileIndexes {
+    build_threads: Option<usize>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -206,6 +226,8 @@ struct FileLimits {
     requests_per_connection: Option<usize>,
     upload_buffer: Option<Size>,
     upload_timeout: Option<Time>,
+    document_size: Option<Size>,
+    transaction_idle_time: Option<Time>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -240,7 +262,8 @@ impl Size {
     }
 }
 
-/// A time written as a number of seconds or a string such as `"90s"`.
+/// A length of time written as a number of seconds or a string such as
+/// `"90s"`, `"5m"` or `"1h"`.
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 enum Time {
@@ -288,6 +311,14 @@ pub struct Overrides {
     pub upload_timeout: Option<Duration>,
     /// `--cache-size`.
     pub cache: Option<u64>,
+    /// `--max-document-size`.
+    pub document_size: Option<u64>,
+    /// `--transaction-idle-time`.
+    pub transaction_idle_time: Option<Duration>,
+    /// `--index-build-threads`.
+    pub build_threads: Option<usize>,
+    /// `--log-keep`.
+    pub log_keep: Option<usize>,
     /// `--allow-folder`.
     pub folders: Vec<PathBuf>,
     /// `--allow-host`.
@@ -346,6 +377,15 @@ pub struct Config {
     pub upload_timeout: Duration,
     /// Bytes of pages each database keeps in memory at most.
     pub cache: u64,
+    /// Largest document stored, over Ratatoskr or HTTP, and largest HTTP
+    /// request body, in bytes; 0 for no limit.
+    pub document_size: u64,
+    /// How long an open transaction may go unused before it is rolled
+    /// back; at least a second.
+    pub transaction_idle_time: Duration,
+    /// Threads an index build uses; 0 for as many as the machine runs at
+    /// once, up to 8.
+    pub build_threads: usize,
     /// Folders open to queries.
     pub folders: Vec<PathBuf>,
     /// Hosts open to queries.
@@ -370,6 +410,8 @@ pub struct Config {
     pub log_format: LogFormat,
     /// The least severe events the diagnostic log keeps.
     pub log_level: LogLevel,
+    /// Requests the server log keeps in memory for `ReadServerLog`.
+    pub log_keep: usize,
     /// Address of the metrics listener (decision `server-metrics`);
     /// `None`, the default, serves no metrics.
     pub metrics_listen: Option<SocketAddr>,
@@ -504,6 +546,50 @@ pub fn load(
         urdr_engine::DEFAULT_CACHE_BYTES,
         "storage.cache",
     )?;
+    let document_size = size(
+        overrides.document_size,
+        file.limits.document_size.as_ref(),
+        DEFAULT_DOCUMENT_SIZE,
+        "limits.document_size",
+    )?;
+    if document_size != 0 && usize::try_from(document_size).is_err() {
+        return Err(bad(
+            "limits.document_size",
+            "is larger than this machine can address".into(),
+        ));
+    }
+    let transaction_idle_time = match (
+        overrides.transaction_idle_time,
+        &file.limits.transaction_idle_time,
+    ) {
+        (Some(t), _) => t,
+        (None, Some(t)) => t
+            .duration()
+            .map_err(|e| bad("limits.transaction_idle_time", e))?,
+        (None, None) => urdr_engine::DEFAULT_IDLE_TIMEOUT,
+    };
+    if transaction_idle_time < Duration::from_secs(1) {
+        return Err(bad(
+            "limits.transaction_idle_time",
+            "must be at least 1s; 0 is refused because an open transaction left by a client \
+             that went away would hold up backups and compaction for good"
+                .into(),
+        ));
+    }
+    let build_threads = overrides
+        .build_threads
+        .or(file.indexes.build_threads)
+        .unwrap_or(0);
+    if build_threads > MAX_BUILD_THREADS {
+        return Err(bad(
+            "indexes.build_threads",
+            format!("{build_threads} is more than {MAX_BUILD_THREADS}"),
+        ));
+    }
+    let log_keep = overrides
+        .log_keep
+        .or(file.log.keep)
+        .unwrap_or(crate::log::KEEP);
     let list = |flag: Vec<PathBuf>, written: Option<Vec<PathBuf>>| {
         if flag.is_empty() {
             written
@@ -578,6 +664,9 @@ pub fn load(
         upload_buffer,
         upload_timeout,
         cache,
+        document_size,
+        transaction_idle_time,
+        build_threads,
         folders,
         hosts,
         programs,
@@ -588,6 +677,7 @@ pub fn load(
         log_file,
         log_format,
         log_level,
+        log_keep,
         metrics_listen,
         file: path,
     })
@@ -618,8 +708,8 @@ pub fn parse_size(text: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{text:?} is too large"))
 }
 
-/// A time such as `90` (seconds), `500ms`, `90s`, `5m` or `1h`; `0` for
-/// none.
+/// A length of time such as `300` (seconds), `500ms`, `90s`, `5m` (or
+/// `5min`) or `1h`.
 ///
 /// # Errors
 /// The text is not a whole number with one of those units, or too large.
@@ -629,17 +719,18 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(text.len());
     let (number, unit) = text.split_at(split);
-    let number: u64 = number
-        .parse()
-        .map_err(|_| format!("{text:?} is not a time"))?;
-    let millis = match unit.trim() {
-        "ms" => Some(number),
-        "" | "s" => number.checked_mul(1000),
-        "m" | "min" => number.checked_mul(60_000),
-        "h" => number.checked_mul(3_600_000),
+    let millis: u64 = match unit.trim() {
+        "ms" => 1,
+        "" | "s" => 1000,
+        "m" | "min" => 60_000,
+        "h" => 3_600_000,
         other => return Err(format!("unknown unit {other:?}; use ms, s, m or h")),
     };
-    millis
+    let number: u64 = number
+        .parse()
+        .map_err(|_| format!("{text:?} is not a length of time"))?;
+    number
+        .checked_mul(millis)
         .map(Duration::from_millis)
         .ok_or_else(|| format!("{text:?} is too long"))
 }
@@ -658,19 +749,6 @@ mod tests {
         assert_eq!(parse_size("1GiB"), Ok(1 << 30));
         for bad in ["", "MiB", "1GB", "1.5GiB", "-1", "99999999999GiB"] {
             assert!(parse_size(bad).is_err(), "{bad}");
-        }
-    }
-
-    #[test]
-    fn durations() {
-        assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
-        assert_eq!(parse_duration("90"), Ok(Duration::from_secs(90)));
-        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
-        assert_eq!(parse_duration("90 s"), Ok(Duration::from_secs(90)));
-        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
-        assert_eq!(parse_duration("2h"), Ok(Duration::from_secs(7200)));
-        for bad in ["", "s", "1.5m", "-1", "1d", "99999999999999999999h"] {
-            assert!(parse_duration(bad).is_err(), "{bad}");
         }
     }
 
@@ -705,6 +783,32 @@ mod tests {
             (LogFormat::Text, LogLevel::Info)
         );
         assert!(c.metrics_listen.is_none());
+        assert_eq!(c.document_size, DEFAULT_DOCUMENT_SIZE);
+        assert_eq!(c.transaction_idle_time, urdr_engine::DEFAULT_IDLE_TIMEOUT);
+        assert_eq!(c.build_threads, 0);
+        assert_eq!(c.log_keep, crate::log::KEEP);
+    }
+
+    #[test]
+    fn durations() {
+        assert_eq!(parse_duration("0"), Ok(Duration::ZERO));
+        assert_eq!(parse_duration("300"), Ok(Duration::from_secs(300)));
+        assert_eq!(parse_duration("90s"), Ok(Duration::from_secs(90)));
+        assert_eq!(parse_duration("5m"), Ok(Duration::from_secs(300)));
+        assert_eq!(parse_duration("2 h"), Ok(Duration::from_secs(7200)));
+        assert_eq!(parse_duration("5min"), Ok(Duration::from_secs(300)));
+        assert_eq!(parse_duration("500ms"), Ok(Duration::from_millis(500)));
+        for bad in [
+            "",
+            "m",
+            "5 minutes",
+            "1.5h",
+            "-1",
+            "1d",
+            "99999999999999999h",
+        ] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -732,9 +836,14 @@ connections_per_address = 0
 requests_per_connection = 8
 upload_buffer = "64MiB"
 upload_timeout = 30
+document_size = "64MiB"
+transaction_idle_time = "30m"
 
 [storage]
 cache = "256MiB"
+
+[indexes]
+build_threads = 2
 
 [sandbox]
 folders = ["import"]
@@ -750,6 +859,7 @@ origins = ["https://Studio.Example.org"]
 file = "logs/requests.jsonl"
 format = "json"
 level = "warn"
+keep = 500
 
 [metrics]
 listen = "127.0.0.1:9187"
@@ -788,6 +898,9 @@ listen = "127.0.0.1:9187"
             (LogFormat::Json, LogLevel::Warn)
         );
         assert_eq!(c.metrics_listen, Some("127.0.0.1:9187".parse().unwrap()));
+        assert_eq!(c.document_size, 64 << 20);
+        assert_eq!(c.transaction_idle_time, Duration::from_secs(1800));
+        assert_eq!((c.build_threads, c.log_keep), (2, 500));
 
         let c = load(
             dir.path(),
@@ -804,6 +917,10 @@ listen = "127.0.0.1:9187"
                 log_file: Some("/tmp/requests.jsonl".into()),
                 log_level: Some(LogLevel::Debug),
                 metrics_listen: Some("127.0.0.1:1234".parse().unwrap()),
+                document_size: Some(1 << 20),
+                transaction_idle_time: Some(Duration::from_secs(60)),
+                build_threads: Some(1),
+                log_keep: Some(0),
                 ..Overrides::default()
             },
         )
@@ -821,6 +938,9 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.log_level, LogLevel::Debug);
         assert_eq!(c.metrics_listen, Some("127.0.0.1:1234".parse().unwrap()));
         assert_eq!(c.log_format, LogFormat::Json);
+        assert_eq!(c.document_size, 1 << 20);
+        assert_eq!(c.transaction_idle_time, Duration::from_secs(60));
+        assert_eq!((c.build_threads, c.log_keep), (1, 0));
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
@@ -851,6 +971,22 @@ listen = "127.0.0.1:9187"
             ("[log]\nformat = \"xml\"", "log.format"),
             ("[log]\nlevel = \"loud\"", "log.level"),
             ("[metrics]\nlisten = \"here\"", "metrics.listen"),
+            ("[limits]\ndocument_size = \"big\"", "limits.document_size"),
+            (
+                "[limits]\ntransaction_idle_time = 0",
+                "limits.transaction_idle_time",
+            ),
+            (
+                "[limits]\ntransaction_idle_time = \"500ms\"",
+                "limits.transaction_idle_time",
+            ),
+            (
+                "[limits]\ntransaction_idle_time = \"5 minutes\"",
+                "limits.transaction_idle_time",
+            ),
+            ("[indexes]\nbuild_threads = 1000", "indexes.build_threads"),
+            ("[indexes]\nthreads = 2", "unknown field"),
+            ("[log]\nkeep = -1", "c.toml"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load(dir.path(), Some(&path), Overrides::default())

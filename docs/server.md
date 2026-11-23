@@ -80,7 +80,7 @@ A database directory is named after the database, with capitals and any characte
 
 Each request is one transaction: it is durable when the server answers, and a crash never leaves half of it behind. Disk errors and damaged files answer `urdr:STOR0001`.
 
-A client can also group steps into one transaction that stays open across requests (protocol 1.2, spec/protocol §4e): `Begin` opens it on a database, queries (update queries too), stores, retrievals and deletes name it, and `Commit` makes all of it durable at once, while `Rollback` throws it away. The server runs a transaction's steps one at a time in the order they arrive, and rolls back every transaction still open when its connection closes, or when it has been idle for five minutes. The second transaction to write a document gets `urdr:TXN0001`, and its transaction is rolled back. The server's `Welcome` lists `XQUF30`, for update queries.
+A client can also group steps into one transaction that stays open across requests (protocol 1.2, spec/protocol §4e): `Begin` opens it on a database, queries (update queries too), stores, retrievals and deletes name it, and `Commit` makes all of it durable at once, while `Rollback` throws it away. The server runs a transaction's steps one at a time in the order they arrive, and rolls back every transaction still open when its connection closes, or when it has been idle for five minutes (`[limits] transaction_idle_time`). The second transaction to write a document gets `urdr:TXN0001`, and its transaction is rolled back. The server's `Welcome` lists `XQUF30`, for update queries.
 
 A document comes back as stored in the sense of architecture invariant 21: canonical-equal, with the XML declaration, comments, processing instructions, named entity references, CDATA sections and the document type declaration as written. Character references such as `&#233;` come back as the character, and whitespace inside tags and between top-level nodes may differ.
 
@@ -107,7 +107,7 @@ Containers that start the server unattended can use `urdr serve --upgrade`, whic
 
 ## Request log
 
-The server logs every login attempt and every request of a Ratatoskr session, over TCP or WebSocket: when it came, the user and their address, what it asked for, a query's first 4 KB, how long it took and how it ended (decision `server-log`). It never logs a document's contents, a password or the value of a query's variables. It keeps the newest 10,000 entries in memory, which administrators read with `ReadServerLog` (spec/protocol §4d) or on Studio's Logs page, and loses them when it stops.
+The server logs every login attempt and every request of a Ratatoskr session, over TCP or WebSocket: when it came, the user and their address, what it asked for, a query's first 4 KB, how long it took and how it ended (decision `server-log`). It never logs a document's contents, a password or the value of a query's variables. It keeps the newest 10,000 entries in memory (`[log] keep`, `--log-keep`), which administrators read with `ReadServerLog` (spec/protocol §4d) or on Studio's Logs page, and loses them when it stops.
 
 With `--log-file` or `[log] file`, the server also appends every entry to that file, one JSON object per line, as `ServerLogEntry` appears in the protocol's JSON mapping. A thread of its own writes it, so a slow disk does not slow requests. The file only grows, so rotate it by copying and then truncating it (logrotate's `copytruncate`); the server keeps appending at its end. If a write fails, the server says so once on standard error and goes on. Requests to the HTTP API are not logged yet.
 
@@ -161,9 +161,14 @@ connections_per_address = 64       # --max-connections-per-address
 requests_per_connection = 64       # --max-requests-per-connection
 upload_buffer = "512MiB"           # --max-upload-buffer
 upload_timeout = "60s"             # --upload-timeout
+document_size = "512MiB"           # --max-document-size; 0 for no limit
+transaction_idle_time = "5m"       # --transaction-idle-time; at least 1s
 
 [storage]
 cache = "1GiB"                     # --cache-size; per database
+
+[indexes]
+build_threads = 0                  # --index-build-threads; 0 for automatic
 
 [sandbox]
 folders = ["/srv/urdr/import"]     # --allow-folder
@@ -182,9 +187,10 @@ origins = ["https://studio.example.org"]   # --allow-origin
 
 [log]
 file = "/var/log/urdr/requests.jsonl"      # --log-file; memory only by default
+keep = 10000                               # --log-keep; entries kept in memory
 ```
 
-`[schemas] hosts` lists the sites schemas may be downloaded from, with the same patterns as `[sandbox] hosts`, for every user who validates and with no grant needed (decision `schema-sources`); a schema is downloaded once over HTTPS, kept in `databases/#schemas` in the data directory and reused until an administrator refreshes it. Downloads never go to addresses inside the server's own network, even for a listed site, and redirects are checked the same way. See [Schemas on the web](guide/validation.md#schemas-on-the-web). `studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
+`[schemas] hosts` lists the sites schemas may be downloaded from, with the same patterns as `[sandbox] hosts`, for every user who validates and with no grant needed (decision `schema-sources`); a schema is downloaded once over HTTPS, kept in `databases/#schemas` in the data directory and reused until an administrator refreshes it. Downloads never go to addresses inside the server's own network, even for a listed site, and redirects are checked the same way. See [Schemas on the web](guide/validation.md#schemas-on-the-web). `studio` names the folder of a built Urðr Studio, served under `/studio/`; the files are read when the server starts. `origins` lists the origins, `scheme://host[:port]` with nothing after it, whose web pages may connect over WebSocket besides the server's own. Sizes are bytes, or a string with `KiB`, `MiB` or `GiB`; times are seconds, or a string with `ms`, `s`, `m` (or `min`) or `h`. `build_threads` is how many threads building a full-text index or rebuilding a value index uses, the server's own included; `0` means as many as the machine runs at once, up to 8, and at most 64 may be asked for. The index is the same whatever the number. `keep` is how many of the newest log entries the server keeps in memory for `ReadServerLog`. `timezone` is the implicit timezone of queries, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it (decision `implicit-timezone`). It is a fixed offset, so a server that should follow daylight saving needs it changed twice a year. A query sent over HTTP can ask for its own with `"timezone"`. The data directory itself is chosen with `--data-dir` only, since the file lives in it.
 
 `cache` is how much memory each database may keep its pages in (decision `page-cache-size`). The memory is taken only as pages are read, so a small database uses little of it, but every large open database can grow to the full amount. A cache smaller than a database slows bulk loads most: each new document adds value-index entries all over the index, and an entry whose page is not in memory waits for the disk. At 100 MB of dictionary XML, a 128 MiB cache made the load take 92 s and 1 GiB took 56 s. Values below 512 KiB count as 512 KiB. While a database is compacted, its copy keeps up to 128 MiB of pages besides (or the cache size, if smaller).
 
@@ -193,7 +199,8 @@ file = "/var/log/urdr/requests.jsonl"      # --log-file; memory only by default
 | Limit | Default |
 | --- | --- |
 | Largest frame payload accepted | 16 MiB, and 64 KiB until login |
-| Largest stored document | 512 MiB |
+| Largest stored document, and HTTP body (`--max-document-size`) | 512 MiB |
+| Time an open transaction may go unused (`--transaction-idle-time`) | 5 minutes |
 | Time from connect to login | 30 s |
 | Time a query may run (`--max-query-time`) | 5 minutes, or less if the client asks (decision `server-limits`) |
 | Queries running at once, all users together (`--max-running-queries`) | 2 per processor core |

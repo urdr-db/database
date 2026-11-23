@@ -2,10 +2,12 @@
 // documents, queries and errors.
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { request as httpsRequest } from "node:https";
 import { fileURLToPath } from "node:url";
-import { connect, UrdrError, type Client } from "../src/index.js";
+import { connect, importPath, UrdrError, type Client } from "../src/index.js";
 import { PASSWORD, cleanup, init, serve, type LiveServer } from "./server.js";
 import { sameMarkup } from "./xml.js";
 
@@ -313,6 +315,57 @@ test("lists databases and collections", async () => {
     a.resources.map((r) => [r.name, r.kind, r.size]),
   );
   assert.deepEqual(await httpJson("/v1/databases"), dbs);
+});
+
+test("imports a folder tree, and again to bring it up to date", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "urdr-import-"));
+  try {
+    mkdirSync(join(dir, "1750"));
+    mkdirSync(join(dir, "empty"));
+    writeFileSync(join(dir, "index.xml"), "<letters/>");
+    writeFileSync(join(dir, "1750", "a.xml"), '<letter n="1"/>');
+    writeFileSync(join(dir, "1750", "broken.xml"), "<letter>");
+    writeFileSync(join(dir, "README.md"), "not XML");
+    writeFileSync(join(dir, "count.xq"), "count(collection())");
+    await db.createDatabase("imported");
+    await db.createCollection("imported", "corpus");
+
+    const report = await importPath(db, dir, "imported", "corpus/letters");
+    assert.equal(report.stored, 3);
+    assert.equal(report.collections, 3);
+    assert.deepEqual(report.skipped, ["README.md"]);
+    assert.deepEqual(
+      report.failed.map((f) => [f.path, (f.error as UrdrError).code]),
+      [["1750/broken.xml", "urdr:DOC0001"]],
+    );
+    assert.equal(report.bulk, false);
+    assert.deepEqual((await db.listCollection("imported", "corpus/letters")).collections, [
+      "corpus/letters/1750",
+      "corpus/letters/empty",
+    ]);
+    assert.deepEqual(await db.queryJson('collection("imported/corpus/letters/1750")/letter/@n/string()'), ["1"]);
+    const top = await db.listCollection("imported", "corpus/letters");
+    assert.deepEqual(
+      top.resources.map((r) => [r.name, r.kind]),
+      [
+        ["count.xq", "binary"],
+        ["index.xml", "xml"],
+      ],
+    );
+
+    // Again, with a file changed: it is replaced, nothing is created.
+    writeFileSync(join(dir, "1750", "a.xml"), '<letter n="2"/>');
+    const again = await importPath(db, dir, "imported", "corpus/letters", { bulk: "always" });
+    assert.equal(again.collections, 0);
+    assert.equal(again.bulk, true);
+    assert.equal(again.buildLeftToServer, false);
+    assert.deepEqual(await db.queryJson('collection("imported/corpus/letters/1750")/letter/@n/string()'), ["2"]);
+
+    // A folder needs the collection's parent to exist.
+    await assert.rejects(importPath(db, dir, "imported", "none/letters"), (e: unknown) => e instanceof UrdrError);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 /** A GET on the HTTP API as admin, answered in JSON. */
