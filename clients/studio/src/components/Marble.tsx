@@ -105,7 +105,7 @@ void main() {
   vec2 q = at() / 500.0;
   float t = uTime;
   vec2 w = vec2(fbm(vec3(q, t * 0.02), 3), fbm(vec3(q + 7.0, t * 0.02), 3));
-  o = vec4(smoothstep(-0.3, 0.3, fbm(vec3(q + 0.6 * w, t * 0.025), 4)), 0.0, 0.0, 1.0);
+  o = vec4(smoothstep(-0.18, 0.28, fbm(vec3(q + 0.6 * w, t * 0.025), 4)), 0.0, 0.0, 1.0);
 }`;
 
 /** The picture pass: the glow, through two layers of twinkling grain. */
@@ -113,19 +113,21 @@ const FRAGMENT = `${COMMON}
 uniform sampler2D uGlow;
 uniform vec2 uSize;   // target size in pixels
 
-const vec3 BG = vec3(0.024, 0.063, 0.051);
-const vec3 PHTHALO = vec3(0.05, 0.62, 0.46);
-const vec3 TEAL = vec3(0.10, 0.70, 0.72);
-const vec3 DEEP = vec3(0.04, 0.18, 0.36);
+// Viridian, from the design references: a near-black teal ground, deep teal
+// shadows, viridian glow and rare jade highlights; never mint or cyan.
+const vec3 BG = vec3(0.008, 0.035, 0.032);
+const vec3 SHADOW = vec3(0.02, 0.16, 0.16);
+const vec3 VIRIDIAN = vec3(0.05, 0.50, 0.38);
+const vec3 JADE = vec3(0.12, 0.62, 0.48);
 
 void main() {
   vec2 p = at();
   float t = uTime;
   float glow = texture(uGlow, gl_FragCoord.xy / uSize).r;
   float grain = 0.5 + 0.5 * (noise(vec3(p / 5.5, t * 0.6)) * 0.6 + noise(vec3(p / 2.7 + 31.0, t * 0.9)) * 0.4);
-  float sparkle = smoothstep(0.6, 0.88, grain) * glow;
-  vec3 col = BG + mix(DEEP, PHTHALO, glow) * glow * 1.15 * (0.6 + 0.8 * grain);
-  col += TEAL * sparkle;
+  float sparkle = smoothstep(0.62, 0.9, grain) * glow * glow;
+  vec3 col = BG + mix(SHADOW, VIRIDIAN, glow) * glow * (0.95 + 0.6 * grain);
+  col += JADE * sparkle * 0.45;
   o = vec4(col, 1.0);
 }`;
 
@@ -490,10 +492,10 @@ export function Marble() {
           {/* Without WebGL2: a still, grain-less glow of the same colours. */}
           <filter id="ink" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
             <feTurbulence type="fractalNoise" baseFrequency="0.0022" numOctaves={4} seed={7} />
-            <feColorMatrix type="matrix" values="0.03 0 0 0 0  1.6 0 0 0 -0.66  1.3 0 0 0 -0.53  0 0 0 0 1" />
+            <feColorMatrix type="matrix" values="0.05 0 0 0 -0.02  1.1 0 0 0 -0.42  0.85 0 0 0 -0.32  0 0 0 0 1" />
           </filter>
         </defs>
-        <rect width="800" height="900" fill="#06100D" />
+        <rect width="800" height="900" fill="#020908" />
         {/* The still picture, until (or unless) the shader draws the light. */}
         {!live && <rect x="-120" y="-120" width="1040" height="1140" filter="url(#ink)" />}
       </svg>
