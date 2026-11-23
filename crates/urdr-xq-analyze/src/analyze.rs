@@ -145,9 +145,29 @@ struct Exports {
     functions: Vec<(ExpandedName, usize, Span, usize)>,
     /// Name, declaration span and file.
     variables: Vec<(ExpandedName, Span, usize)>,
-    /// The schema types its public function and variable declarations
-    /// name, which an importing module must have in scope (`XQST0036`).
-    types: Vec<ExpandedName>,
+    /// The schema types, and the element and attribute declarations of
+    /// `schema-element()` and `schema-attribute()`, that its public
+    /// function and variable declarations name, which an importing module
+    /// must have in scope (`XQST0036`).
+    types: Vec<SchemaName>,
+}
+
+/// A schema component that a sequence type names.
+#[derive(Debug, Clone)]
+enum SchemaName {
+    Type(ExpandedName),
+    Element(ExpandedName),
+    Attribute(ExpandedName),
+}
+
+impl std::fmt::Display for SchemaName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SchemaName::Type(n) => write!(f, "the type {n}"),
+            SchemaName::Element(n) => write!(f, "the element declaration {n}"),
+            SchemaName::Attribute(n) => write!(f, "the attribute declaration {n}"),
+        }
+    }
 }
 
 /// State shared by all modules of one query.
@@ -945,15 +965,20 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 );
             }
             let exports = load_library(self.g, uri, locations, *span)?;
-            // In XQuery 1.0, the types its interface names must be in this
-            // module's in-scope schema definitions (dropped in 3.0).
+            // In XQuery 1.0, the types and declarations its interface names
+            // must be in this module's in-scope schema definitions (dropped
+            // in 3.0).
             if self.xquery10
-                && let Some(t) = exports.types.iter().find(|t| self.type_kind(t).is_none())
+                && let Some(t) = exports.types.iter().find(|t| match t {
+                    SchemaName::Type(n) => self.type_kind(n).is_none(),
+                    SchemaName::Element(n) => !self.declared(n, true),
+                    SchemaName::Attribute(n) => !self.declared(n, false),
+                })
             {
                 return err(
                     "XQST0036",
                     *span,
-                    format!("the module '{uri}' uses the type {t}, which is not imported here"),
+                    format!("the module '{uri}' uses {t}, which is not imported here"),
                 );
             }
             // A module may import its own namespace; its own declarations
@@ -2214,19 +2239,22 @@ fn load_library(
 }
 
 /// The names of schema-defined types (outside the XML Schema namespace)
-/// that the sequence type `t` uses.
-fn schema_type_names(t: &SequenceType, out: &mut Vec<ExpandedName>) {
+/// and of the element and attribute declarations that the sequence type
+/// `t` uses.
+fn schema_type_names(t: &SequenceType, out: &mut Vec<SchemaName>) {
     let SequenceType::Item(item, _) = t else {
         return;
     };
-    let mut push = |n: &Name| {
-        let uri = n.uri.as_deref().unwrap_or("");
-        if uri != ns::XS {
-            out.push(ExpandedName::new(uri, &n.local));
+    let mut push = |n: SchemaName| {
+        if !matches!(&n, SchemaName::Type(t) if t.ns == ns::XS) {
+            out.push(n);
         }
     };
     match item {
-        ItemType::Atomic(n) => push(n),
+        ItemType::Atomic(n) => push(SchemaName::Type(ExpandedName::new(
+            n.uri.as_deref().unwrap_or(""),
+            &n.local,
+        ))),
         ItemType::Kind(k) => kind_type_names(k, &mut push),
         ItemType::Map(_, v) | ItemType::Array(v) => schema_type_names(v, out),
         ItemType::Function { params, ret, .. } => {
@@ -2238,14 +2266,15 @@ fn schema_type_names(t: &SequenceType, out: &mut Vec<ExpandedName>) {
     }
 }
 
-fn kind_type_names(k: &KindTest, push: &mut dyn FnMut(&Name)) {
+fn kind_type_names(k: &KindTest, push: &mut dyn FnMut(SchemaName)) {
+    let expanded = |n: &Name| ExpandedName::new(n.uri.as_deref().unwrap_or(""), &n.local);
     match k {
         KindTest::Element {
             ty: Some((n, _)), ..
         }
-        | KindTest::Attribute { ty: Some(n), .. } => {
-            push(n);
-        }
+        | KindTest::Attribute { ty: Some(n), .. } => push(SchemaName::Type(expanded(n))),
+        KindTest::SchemaElement(n) => push(SchemaName::Element(expanded(n))),
+        KindTest::SchemaAttribute(n) => push(SchemaName::Attribute(expanded(n))),
         KindTest::Document(Some(inner)) => kind_type_names(inner, push),
         _ => {}
     }

@@ -133,3 +133,49 @@ fn schema_imports_must_be_found_valid_and_distinct() {
         Ok(())
     );
 }
+
+/// The test schemas, and a library module `urn:lib` whose functions name
+/// the schema's components.
+struct WithLibrary(&'static str);
+
+impl ModuleResolver for WithLibrary {
+    fn resolve(&self, namespace: &str, _: &[String]) -> Vec<String> {
+        if namespace == "urn:lib" {
+            vec![format!(
+                "module namespace lib = 'urn:lib'; {IMPORT}declare function lib:f($a as {}) {{ $a }};",
+                self.0
+            )]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn schema(
+        &self,
+        namespace: &str,
+        locations: &[String],
+    ) -> Result<Option<Arc<Schema>>, SchemaImportError> {
+        Schemas.schema(namespace, locations)
+    }
+}
+
+#[test]
+fn xquery_1_0_imports_need_the_schema_components_of_the_interface() {
+    // XQST0036 (XQuery 1.0 only): an importing module must have the types
+    // and declarations that the library's function signatures name.
+    let run = |param: &'static str, import: bool, version: Version| {
+        let ctx = StaticContext::new(Language::XQuery, version);
+        let q = format!(
+            "{}import module namespace lib = 'urn:lib'; 1",
+            if import { IMPORT } else { "" }
+        );
+        analyze_query(&q, &ctx, &WithLibrary(param))
+            .map(drop)
+            .map_err(|e| e.code())
+    };
+    for param in ["t:small", "schema-element(t:e)", "schema-attribute(t:at)?"] {
+        assert_eq!(run(param, false, Version::V1_0), Err("XQST0036"), "{param}");
+        assert_eq!(run(param, true, Version::V1_0), Ok(()), "{param}");
+        assert_eq!(run(param, false, Version::V3_1), Ok(()), "{param}");
+    }
+}

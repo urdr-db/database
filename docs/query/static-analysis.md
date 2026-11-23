@@ -210,8 +210,10 @@ checked.
   same namespace imported twice is reported before either import is
   looked for. A union type counts as atomic only when it is pure: no
   facets, and only atomic or pure union members. A module that imports
-  a library module must have in scope every schema type the library's
-  public function signatures and variable types name (`XQST0036`).
+  a library module must have in scope every schema type, and every
+  element and attribute declaration of `schema-element()` and
+  `schema-attribute()`, that the library's public function signatures
+  and variable types name (`XQST0036`, XQuery 1.0 only).
   `validate type T` needs `T` in scope (`XQST0104`).
 - **Static typing** is optional (below); by default type errors are
   raised at run time.
