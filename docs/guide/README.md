@@ -32,6 +32,9 @@ you want the full detail, but you should not need to.
     two small schemas and one query that lists every problem.
   - [Turn the letters into web pages](tutorials/xslt.md): an XSLT
     stylesheet for one letter, a static site, and `fn:transform`.
+  - [Correct the letters with XQuery Update](tutorials/updates.md):
+    fix stored documents in place, try changes in a transaction, and
+    see what happens when two people change the same letter.
   - [Keep an edition's files in a Studio project](tutorials/studio-projects.md):
     queries and stylesheets kept together, linked to the database, and
     shared as a zip or a folder.
