@@ -188,8 +188,21 @@ checked.
 
 ## Not covered
 
-- **Schemas.** Urdr is not schema-aware yet: `import schema` raises
-  `XQST0009`, and only built-in types are known.
+- **Schemas, in part (SA-05).** The in-scope schema definitions are the
+  host's (`StaticContext::schema`, how XPath gets a schema) and those an
+  XQuery module imports. `import schema` asks the host's
+  `ModuleResolver::schema` for the components of a target namespace: no
+  schema found is `XQST0059`, an invalid one `XQST0012`, the same
+  namespace imported twice `XQST0058`, and a host that offers no schema
+  import keeps raising `XQST0009` (the default). `import schema default
+  element namespace` sets the default element namespace. Their types can
+  then be named wherever a built-in type can: atomic types (and unions of
+  them, from version 3.0) in sequence types and as cast targets, list
+  types as cast targets, any type in `element(N, T)` and
+  `attribute(N, T)`, and simple types as constructor functions;
+  `schema-element(N)` and `schema-attribute(N)` need a global
+  declaration of `N`. Planning and evaluating them come with SA-06: until
+  then such a query fails with `urdr:NIMP0001`.
 - **Static typing** is optional (below); by default type errors are
   raised at run time.
 - **`fn:error`.** Static error codes a query raises itself at run time are

@@ -3056,6 +3056,8 @@ name = "urdr-xq-analyze"
 version = "0.1.2"
 dependencies = [
  "urdr-qt3-runner",
+ "urdr-xml-parse",
+ "urdr-xml-validate",
  "urdr-xq-functions",
  "urdr-xq-syntax",
 ]
