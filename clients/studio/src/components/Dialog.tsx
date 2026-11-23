@@ -31,6 +31,7 @@ export function NameDialog({
   action,
   prefix,
   initial = "",
+  note,
   onSubmit,
   onClose,
 }: {
@@ -39,6 +40,8 @@ export function NameDialog({
   action: string;
   prefix?: string;
   initial?: string;
+  /** A line under the field about the name typed so far, if any. */
+  note?: (name: string) => ReactNode;
   onSubmit: (name: string) => Promise<void>;
   onClose: () => void;
 }) {
@@ -70,6 +73,7 @@ export function NameDialog({
             <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
           </span>
         </label>
+        {note?.(name.trim()) && <div className="dialog-note">{note(name.trim())}</div>}
         {error && (
           <div className="notice error" role="alert">
             {error}

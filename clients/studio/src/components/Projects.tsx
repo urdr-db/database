@@ -22,6 +22,7 @@ import {
   createFile,
   createFolder,
   EXTENSION,
+  KIND_NAME,
   fileKind,
   allowFolder,
   join,
@@ -496,6 +497,13 @@ export function ProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwi
           label="Name"
           action="Rename"
           initial={nameOf(modal.path)}
+          note={(name) => {
+            // The kind follows the extension (decision ST-D25).
+            if (modal.folder || !name) return undefined;
+            const from = fileKind(modal.path);
+            const to = fileKind(name);
+            return from === to ? undefined : `Studio will open it as ${KIND_NAME[to]}, not ${KIND_NAME[from]}: a file's kind follows its extension. Its text stays as it is.`;
+          }}
           onClose={() => setModal(undefined)}
           onSubmit={async (name) => {
             const wrong = badName(name);
@@ -610,6 +618,85 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
         </label>
       </FieldRow>
       {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
+    </FormDialog>
+  );
+}
+
+/** Saves an editor tab's text as a new file of the open project: a query
+ * as .xq, a stylesheet as .xsl, a document by its own name, in the folder
+ * picked. A name without an extension gets the tab's. */
+export function SaveToProjectDialog({
+  project,
+  initial,
+  kind,
+  copy,
+  onClose,
+  onSubmit,
+}: {
+  project: Project;
+  /** The tab's title, as the name to start from. */
+  initial: string;
+  /** What the tab holds. */
+  kind: FileKind;
+  /** A stored document's tab: a copy is kept, and opens in its own tab. */
+  copy?: boolean;
+  onClose(): void;
+  onSubmit(ref: FileRef): Promise<void>;
+}) {
+  const [name, setName] = useState(initial);
+  const [folder, setFolder] = useState("");
+  const [folders, setFolders] = useState<string[]>([]);
+  useEffect(() => {
+    let live = true;
+    void listEntries(project)
+      .then(({ files, folders }) => {
+        const all = new Set(folders);
+        for (const f of files) for (let p = parentOf(f.path); p; p = parentOf(p)) all.add(p);
+        if (live) setFolders([...all].sort());
+      })
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [project]);
+  const full = name.trim() && !name.trim().includes(".") ? `${name.trim()}.${EXTENSION[kind]}` : name.trim();
+  // A query kept as .xml, say, opens as XML from then on.
+  const fits = (k: FileKind) => k === kind || (kind === "xquery" && k === "xpath");
+  return (
+    <FormDialog
+      title="Save to project"
+      action="Save"
+      valid={!!name.trim()}
+      onClose={onClose}
+      onSubmit={async () => {
+        const wrong = badName(full);
+        if (wrong) throw new Error(wrong);
+        await onSubmit({ project: project.id, path: join(folder, full) });
+      }}
+    >
+      <div style={{ color: "var(--muted)" }}>
+        {copy
+          ? `A copy in ${project.name}, opened in a tab of its own. The stored document does not change.`
+          : `A new file in ${project.name}. From then on the tab edits the file, and its changes are kept there.`}
+      </div>
+      <FieldRow>
+        <label className="field">
+          <span>Name</span>
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
+        </label>
+        {folders.length > 0 && (
+          <label className="field">
+            <span>Folder</span>
+            <Select label="Folder" value={folder} options={[{ value: "", label: project.name }, ...folders.map((f) => ({ value: f, label: f }))]} onChange={setFolder} />
+          </label>
+        )}
+      </FieldRow>
+      {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
+      {full && !fits(fileKind(full)) && (
+        <div className="dialog-note">
+          Studio will open it as {KIND_NAME[fileKind(full)]}, not {KIND_NAME[kind]}: a file's kind follows its extension.
+        </div>
+      )}
     </FormDialog>
   );
 }

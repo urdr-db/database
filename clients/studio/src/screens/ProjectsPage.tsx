@@ -178,24 +178,27 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             }
           >
             <button type="button" className="project-open" aria-label={`Open ${p.name}`} onClick={() => onOpen(p.id)}>
-              <ProjectMark project={p} size={22} />
-              <span className="text">
+              <span className="title">
+                <ProjectMark project={p} size={22} />
                 <span className="name">{p.name}</span>
-                <span className="meta">
-                  {p.folder ? `folder ${p.folder.name}` : files(p.id)} · changed {ago(p.updated)}
-                  {p.id === open && " · open"}
-                </span>
+              </span>
+              <span className="meta">
+                {p.folder ? `folder ${p.folder.name}` : files(p.id)} · changed {ago(p.updated)}
+                {p.id === open && " · open"}
               </span>
             </button>
             <span className="actions">
-              <button type="button" className="btn ghost icon" aria-label={`Edit ${p.name}`} title="Edit" onClick={() => setModal({ kind: "edit", project: p })}>
+              <button type="button" className="btn ghost small" aria-label={`Edit ${p.name}`} onClick={() => setModal({ kind: "edit", project: p })}>
                 <Icon name="edit" size={14} />
+                Edit
               </button>
-              <button type="button" className="btn ghost icon" aria-label={`Export ${p.name}`} title="Export as zip" onClick={() => void exportZip(p)}>
+              <button type="button" className="btn ghost small" aria-label={`Export ${p.name}`} title="Export as zip" onClick={() => void exportZip(p)}>
                 <Icon name="download" size={14} />
+                Export
               </button>
-              <button type="button" className="btn ghost icon" aria-label={`Delete ${p.name}`} title="Delete" onClick={() => setModal({ kind: "delete", project: p })}>
+              <button type="button" className="btn ghost small" aria-label={`Delete ${p.name}`} onClick={() => setModal({ kind: "delete", project: p })}>
                 <Icon name="trash" size={14} />
+                Delete
               </button>
             </span>
           </div>

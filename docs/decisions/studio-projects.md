@@ -52,6 +52,17 @@ exist.
   app's address with `--allow-origin`. Serving it from each server (one
   app and one set of projects per server) and a desktop wrapper were
   turned down for now; the desktop app is ST-15, after v0.3.0.
+- **A file's kind follows its extension** (ST-D25, 23 Nov 2026). A file
+  is edited and run as the kind its name gives it, also after a rename:
+  `order.xsd` renamed to `order.xq` opens as XQuery, its text unchanged,
+  and its open tab switches editor. Studio never guesses the kind from
+  the text, since a query can be a single element constructor, but it
+  warns while the text plainly does not fit: XML (a declaration, a
+  doctype, a schema or a stylesheet) named as a query, a query named as
+  XML, or a `.xsl` file without the XSLT namespace. The rename dialog
+  says beforehand when the kind changes. Sniffing the kind from the text,
+  and refusing renames across kinds, were turned down: the first is
+  unreliable and surprising, the second blocks a deliberate change.
 - **Staying out of the core.** Projects are Studio code only
   (`clients/studio`). They add no protocol request and no change to the
   server, engine or storage. Martin's standing rule: extending the server
