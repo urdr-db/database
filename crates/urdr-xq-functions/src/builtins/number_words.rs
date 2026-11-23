@@ -125,12 +125,23 @@ pub(super) fn italian(n: u128, ordinal: Option<&str>) -> String {
     let Some(variant) = ordinal else {
         return italian_cardinal(n);
     };
-    let ending = variant
-        .trim_start_matches('-')
-        .chars()
-        .next()
-        .filter(|c| matches!(c, 'o' | 'a' | 'i' | 'e'))
-        .unwrap_or('o');
+    // The variant is an ending (`-a`) or a CLDR rule set name
+    // (`%spellout-ordinal-feminine`).
+    let ending = if let Some(rule) = variant.strip_prefix('%') {
+        match (rule.contains("feminine"), rule.contains("plural")) {
+            (true, true) => 'e',
+            (true, false) => 'a',
+            (false, true) => 'i',
+            (false, false) => 'o',
+        }
+    } else {
+        variant
+            .trim_start_matches('-')
+            .chars()
+            .next()
+            .filter(|c| matches!(c, 'o' | 'a' | 'i' | 'e'))
+            .unwrap_or('o')
+    };
     let masculine = if (1..=10).contains(&n) {
         IT_ORDINALS[(n - 1) as usize].to_owned()
     } else {
@@ -365,6 +376,8 @@ mod tests {
         assert_eq!(italian(23, Some("")), "ventitreesimo");
         assert_eq!(italian(26, Some("")), "ventiseiesimo");
         assert_eq!(italian(1000, Some("-a")), "millesima");
+        assert_eq!(italian(2, Some("%spellout-ordinal-feminine")), "seconda");
+        assert_eq!(italian(2, Some("%spellout-ordinal-masculine")), "secondo");
     }
 
     #[test]

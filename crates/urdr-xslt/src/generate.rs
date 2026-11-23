@@ -1166,9 +1166,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
     for i in 0..g.accumulators.len() {
         prolog.extend(g.accumulator_functions(i)?);
     }
-    if !g.accumulators.is_empty() {
-        prolog.push(g.accumulator_dispatcher()?);
-    }
+    // Also without accumulators, so a call names none (XTDE3340).
+    prolog.push(g.accumulator_dispatcher()?);
     for i in 0..g.attribute_sets.len() {
         prolog.push(g.attribute_set_function(i)?);
     }
@@ -1897,18 +1896,26 @@ impl<'s> Gen<'s> {
 
     /// An XPath expression from the stylesheet, made ready to run where
     /// it is: `current()` bound to the context item.
-    fn prepare(&mut self, mut e: Expr) -> Expr {
-        let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
-        dynamic_xslt_functions(&mut e, &self.names);
-        xslt_functions(&mut e, &self.base_uri);
-        self.bind_keys(&mut e);
-        self.bind_accumulators(&mut e);
+    fn prepare(&mut self, e: Expr) -> Expr {
+        let mut e = self.prepare_pattern(e);
         let v = self.fresh("current");
         if bind_current(&mut e, &v) {
             let_(v, try_(ex(ExprKind::ContextItem), empty()), e)
         } else {
             e
         }
+    }
+
+    /// [`Gen::prepare`] for a pattern, which [`Gen::matches`] then tests:
+    /// `current()` stays, since in a pattern it is the item being matched
+    /// (section 5.5.4), which `matches` binds.
+    fn prepare_pattern(&mut self, mut e: Expr) -> Expr {
+        let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
+        dynamic_xslt_functions(&mut e, &self.names);
+        xslt_functions(&mut e, &self.base_uri);
+        self.bind_keys(&mut e);
+        self.bind_accumulators(&mut e);
+        e
     }
 
     fn function(&mut self, e: &XslElement) -> Result<PrologDecl> {
@@ -2013,6 +2020,19 @@ impl<'s> Gen<'s> {
         );
         if let Some(ty) = type_attr(e) {
             result = coerce(result, Some(&ty), "XTTE0505");
+        }
+        // `xsl:context-item as="..."`: a context item of another type is a
+        // type error (section 10.1.1).
+        if let Some(ty) = children(e, "context-item").find_map(type_attr) {
+            result = let_(
+                gname("node"),
+                if_(
+                    fn_("exists", vec![gvar("node")]),
+                    coerce(gvar("node"), Some(&ty), "XTTE0590"),
+                    gvar("node"),
+                ),
+                result,
+            );
         }
         // `xsl:context-item use="required"`: called without one is a
         // type error.
@@ -2370,6 +2390,20 @@ impl Gen<'_> {
             return tests.fold(first, |a, b| binary(BinaryOp::Or, a, b));
         }
         match &p.kind {
+            // A node matches `p | q` when it matches either (section
+            // 5.5.2). Testing the operands one by one avoids selecting
+            // every match in the document. `intersect` and `except` do not
+            // split this way: their operands are evaluated from the same
+            // context node.
+            ExprKind::Binary {
+                op: BinaryOp::Union,
+                lhs,
+                rhs,
+            } => {
+                let l = self.match_expr(lhs, x.clone());
+                let r = self.match_expr(rhs, x);
+                binary(BinaryOp::Or, l, r)
+            }
             ExprKind::ContextItem => fn_("exists", vec![x]),
             ExprKind::Filter { .. } if filter_on_context(p) => {
                 fn_("exists", vec![replace_context(p.clone(), x)])
@@ -3165,12 +3199,12 @@ impl Gen<'_> {
                 keyed(self, "group-adjacent", true)?;
                 format!("not(deep-equal({klv}[$p], {klv}[$p - 1]{coll}))")
             } else if let Some(pattern) = pattern_attr(x, "group-starting-with") {
-                let pattern = self.prepare(pattern.clone());
+                let pattern = self.prepare_pattern(pattern.clone());
                 let m = self.matches(&pattern, var(gname("_item")));
                 holes.push(("_match", m));
                 format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p] return $Q{{{GEN_NS}}}_match)")
             } else if let Some(pattern) = pattern_attr(x, "group-ending-with") {
-                let pattern = self.prepare(pattern.clone());
+                let pattern = self.prepare_pattern(pattern.clone());
                 let m = self.matches(&pattern, var(gname("_item")));
                 holes.push(("_match", m));
                 format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p - 1] return $Q{{{GEN_NS}}}_match)")
@@ -3469,7 +3503,7 @@ impl Gen<'_> {
             let Some(Value::Pattern(pattern)) = d.attr("match").map(|a| &a.value) else {
                 continue;
             };
-            let pattern = self.prepare(pattern.clone());
+            let pattern = self.prepare_pattern(pattern.clone());
             let matches = self.matches(&pattern, var(node.clone()));
             let use_ = match self.x(d, "use")? {
                 Some(u) => u,
@@ -5090,7 +5124,15 @@ impl Gen<'_> {
     fn number(&mut self, x: &XslElement) -> Result<Expr> {
         let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
         let mut holes: Vec<(&str, Expr)> = Vec::new();
-        let raw = if let Some(value) = self.x(x, "value")? {
+        // With XSLT 1.0 behaviour (section 12.6) only the first value
+        // counts, as a number; NaN, an infinity or a negative number is
+        // written as its string value, unformatted.
+        let compat_value = x.attr("value").is_some() && x.settings.backwards_compatible();
+        let raw = if compat_value {
+            let value = self.x(x, "value")?.unwrap_or_else(empty);
+            holes.push(("_value", value));
+            format!("xs:integer(round({d}))", d = g("nd1"))
+        } else if let Some(value) = self.x(x, "value")? {
             holes.push(("_value", value));
             format!(
                 "for {v} in data({value}) return let {d} := number({v}) return \
@@ -5103,16 +5145,29 @@ impl Gen<'_> {
                 err = crate::names::ERR_NS
             )
         } else {
-            let node = self
-                .x(x, "select")?
-                .unwrap_or_else(|| ex(ExprKind::ContextItem));
-            holes.push(("_node", try_(node, empty())));
+            // `select` must give exactly one node (XTTE1000); without it
+            // the context item must be a node (XTTE0990).
             let (n, c) = (g("nn"), g("nc"));
+            let (node, test, code, message) = match self.x(x, "select")? {
+                Some(sel) => (
+                    sel,
+                    format!("count({n}) ne 1 or not({n} instance of node())"),
+                    "XTTE1000",
+                    "the select attribute of xsl:number must give one node",
+                ),
+                None => (
+                    try_(ex(ExprKind::ContextItem), empty()),
+                    format!("not({n} instance of node())"),
+                    "XTTE0990",
+                    "xsl:number needs a node to number",
+                ),
+            };
+            holes.push(("_node", node));
             // The count pattern, by default nodes of the same kind and
             // name as the node numbered.
             let count = match pattern_attr(x, "count") {
                 Some(p) => {
-                    let p = self.prepare(p.clone());
+                    let p = self.prepare_pattern(p.clone());
                     self.matches(&p, gvar("nc"))
                 }
                 None => {
@@ -5138,7 +5193,7 @@ impl Gen<'_> {
             holes.push(("_count", count));
             let from = match pattern_attr(x, "from") {
                 Some(p) => {
-                    let p = self.prepare(p.clone());
+                    let p = self.prepare_pattern(p.clone());
                     self.matches(&p, gvar("nc"))
                 }
                 None => false_(),
@@ -5168,15 +5223,15 @@ impl Gen<'_> {
             };
             format!(
                 "let {n} := {node} return \
-                 if (not({n} instance of node())) \
-                 then error(QName('{err}', 'err:XTTE0990'), 'xsl:number needs a node to number') \
+                 if ({test}) \
+                 then error(QName('{err}', 'err:{code}'), '{message}') \
                  else ({numbers})",
                 node = g("_node"),
                 err = crate::names::ERR_NS
             )
         };
         let raw = match self.avt_attr(x, "start-at")? {
-            Some(sa) if x.attr("value").is_none() => {
+            Some(sa) => {
                 holes.push(("_start", sa));
                 format!(
                     "let {sa} := tokenize(normalize-space({start}), ' ') ! xs:integer(.) \
@@ -5228,6 +5283,9 @@ impl Gen<'_> {
              let {ord} := if ({ord} = ('', 'no', 'false', '0')) then '' else if ({ord} = ('yes', 'true', '1')) then ';o' else ';o(' || {ord} || ')' \
              let {sep} := string({gsep}), {size} := normalize-space(string({gsize})) \
              let {size} := if ({size} eq '') then 0 else xs:integer({size}) \
+             let {lg} := string({lang}) \
+             let {lg} := if ({lg} eq '') then () else if ({lg} castable as xs:language) then {lg} \
+               else error(QName('{err}', 'err:XTDE0030'), 'xsl:number lang ' || {lg} || ' is not a language code') \
              let {nums} := ({raw}) \
              return text {{ {prefix} || string-join(for {num} at {pos} in {nums} return \
                let {tok} := ({toks}[{pos}], {toks}[last()])[1] \
@@ -5238,7 +5296,9 @@ impl Gen<'_> {
                    || (if ({i} gt 1 and ({i} - 1) mod {size} eq 0) then {sep} else ''), '') \
                  else {tok} \
                return (if ({pos} eq 1) then '' else ({seps}[{pos} - 1], {seps}[last()], '.')[1]) \
-                 || (try {{ format-integer({num}, {pic} || {ord}, {lang}) }} catch * {{ format-integer({num}, '1') }}), '') || {suffix} }}",
+                 || (try {{ format-integer({num}, {pic} || {ord}, {lg}) }} catch * {{ format-integer({num}, '1') }}), '') || {suffix} }}",
+            lg = g("flang"),
+            err = crate::names::ERR_NS,
             format = g("_format"),
             ordinal = g("_ordinal"),
             gsep = g("_gsep"),
@@ -5246,6 +5306,16 @@ impl Gen<'_> {
             lang = g("_lang"),
         )
         .replace("$parts_m", &format!("{parts}[. instance of element(fn:match)]"));
+        let text = if compat_value {
+            format!(
+                "let {d} := number(data({value})[1]) return \
+                 if ({d} ne {d} or {d} lt 0 or {d} = xs:double('INF')) then text {{ string({d}) }} else {text}",
+                d = g("nd1"),
+                value = g("_value")
+            )
+        } else {
+            text
+        };
         let mut all = holes;
         all.push(("_unused", empty()));
         parse_template(&text, all)

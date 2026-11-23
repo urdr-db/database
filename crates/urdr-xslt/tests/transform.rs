@@ -351,3 +351,83 @@ fn conditional_content() {
         r#"<out><table class="x"><thead/><tr n="1">1</tr></table><p>none</p></out>"#
     );
 }
+
+#[test]
+fn number_counts_with_union_patterns_and_current() {
+    // A union count pattern is tested operand by operand; current() in a
+    // pattern is the node being tested (section 5.5.4).
+    let body = r#"
+        <xsl:template match="/">
+          <out>
+            <xsl:for-each select="//t">
+              <xsl:number level="multiple" count="c|s" format="1.1 "/>
+            </xsl:for-each>
+            <xsl:for-each select="//f">
+              <xsl:number count="f[@k = current()/@k]"/>
+              <xsl:text>|</xsl:text>
+            </xsl:for-each>
+          </out>
+        </xsl:template>"#;
+    assert_eq!(
+        run(
+            body,
+            r#"<d><c><t/><s><t/></s><s><t/></s></c><c><t/></c><f k="a"/><f k="b"/><f k="a"/></d>"#
+        ),
+        "<out>1 1.1 1.2 2 1|2|3|</out>"
+    );
+}
+
+#[test]
+fn number_values_and_errors() {
+    // start-at applies to `value` too; XSLT 1.0 behaviour writes NaN as
+    // it is; symbol sequences such as circled digits include zero.
+    let body = r#"
+        <xsl:template match="/">
+          <out>
+            <xsl:number value="1, 4, 5" start-at="0 2"/>
+            <xsl:text> </xsl:text>
+            <v xsl:version="1.0"><xsl:number value="'fizz'"/></v>
+            <xsl:number value="0, 21" format="① "/>
+          </out>
+        </xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "<out>0.5.6 <v>NaN</v>⓪.㉑ </out>");
+    let select = |sel: &str| {
+        error(
+            &format!(r#"<xsl:template match="/"><xsl:number select="{sel}"/></xsl:template>"#),
+            "<a><b/><b/></a>",
+        )
+    };
+    assert_eq!(select("//b"), "XTTE1000");
+    assert_eq!(select("//c"), "XTTE1000");
+    assert_eq!(
+        error(
+            r#"<xsl:param name="l" select="42"/>
+               <xsl:template match="/"><xsl:number value="2" lang="{$l}"/></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE0030"
+    );
+}
+
+#[test]
+fn context_item_types_and_unknown_accumulators() {
+    // xsl:context-item as="..." checks the context item (XTTE0590); an
+    // accumulator name that names none is XTDE3340, also when the
+    // stylesheet declares no accumulator.
+    let typed = r#"
+        <xsl:template name="t">
+          <xsl:context-item as="element(b)"/>
+          <xsl:sequence select="name()"/>
+        </xsl:template>
+        <xsl:template match="/a"><xsl:call-template name="t"/></xsl:template>"#;
+    assert_eq!(error(typed, "<a/>"), "XTTE0590");
+    let fine = typed.replace("match=\"/a\"", "match=\"/a/b\"");
+    assert_eq!(run(&fine, "<a><b/></a>"), "b");
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:sequence select="accumulator-before('nope')"/></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE3340"
+    );
+}
