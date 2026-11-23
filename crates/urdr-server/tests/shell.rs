@@ -607,3 +607,42 @@ fn login_tokens_in_the_shell() {
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(err.contains("AUTH0001"), "{err}");
 }
+
+/// Index administration from the shell (decision `index-admin`): range
+/// and full-text indexes declared, listed and dropped, and the value
+/// index switched off and on.
+#[test]
+fn indexes_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |commands: &[&str]| {
+        let args: Vec<&str> = commands.iter().flat_map(|c| ["-c", c]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&[
+        "\\create-database d",
+        "\\create-collection d c",
+        "\\create-range-index d c dates //entry date:@date string[http://www.w3.org/2013/collation/UCA?lang=cs]:form/orth",
+        "\\create-fulltext-index d c entries //entry skip=note language=en",
+        "\\value-index d c off",
+    ]));
+    assert_eq!(
+        stdout(&run(&["\\indexes d c"])),
+        "c: value index off\n  full-text entries: //entry; skip note; language en\n  \
+         range dates: //entry by date:@date \
+         string[http://www.w3.org/2013/collation/UCA?lang=cs]:form/orth\n"
+    );
+    let taken = run(&["\\create-range-index d c dates //entry integer:@n"]);
+    assert!(!taken.status.success());
+    assert!(String::from_utf8_lossy(&taken.stderr).contains("RES0002"));
+    let bad = run(&["\\create-range-index d c n //entry number:@n"]);
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("TYPE:EXPR"));
+
+    stdout(&run(&[
+        "\\value-index d c on",
+        "\\drop-range-index d c dates",
+        "\\drop-fulltext-index d c entries",
+    ]));
+    assert_eq!(stdout(&run(&["\\indexes d c"])), "c: value index on\n");
+}
