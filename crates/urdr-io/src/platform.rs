@@ -163,3 +163,18 @@ pub(crate) fn sync_dir(dir: &Path) -> io::Result<()> {
     // Still report a missing directory as an error, like the Unix version.
     fs::metadata(dir).map(|_| ())
 }
+
+// PROTOTYPE ONLY (wasm feasibility spike, not for merge): targets with no
+// positioned file I/O report Unsupported so the crate compiles.
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn read_exact_at(_f: &fs::File, _b: &mut [u8], _o: u64) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no file I/O on this target"))
+}
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn write_all_at(_f: &fs::File, _b: &[u8], _o: u64) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no file I/O on this target"))
+}
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn sync_dir(_d: &Path) -> io::Result<()> {
+    Err(io::Error::new(io::ErrorKind::Unsupported, "no file I/O on this target"))
+}

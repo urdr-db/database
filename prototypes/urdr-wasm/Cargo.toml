@@ -1,0 +1,33 @@
+# PROTOTYPE ONLY: a feasibility spike for running Urdr's engine in a browser.
+# Not a workspace member and not for merge.
+[package]
+name = "urdr-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+wasm-bindgen = "=0.2.130"
+urdr-xdm = { path = "../../crates/urdr-xdm" }
+urdr-xsd-types = { path = "../../crates/urdr-xsd-types" }
+urdr-xml-parse = { path = "../../crates/urdr-xml-parse" }
+urdr-xml-serialize = { path = "../../crates/urdr-xml-serialize" }
+urdr-xml-validate = { path = "../../crates/urdr-xml-validate" }
+urdr-xq-syntax = { path = "../../crates/urdr-xq-syntax" }
+urdr-xq-analyze = { path = "../../crates/urdr-xq-analyze" }
+urdr-xq-plan = { path = "../../crates/urdr-xq-plan" }
+urdr-xq-exec = { path = "../../crates/urdr-xq-exec" }
+urdr-xq-functions = { path = "../../crates/urdr-xq-functions" }
+urdr-xslt = { path = "../../crates/urdr-xslt" }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = "s"
+panic = "abort"
+strip = false
