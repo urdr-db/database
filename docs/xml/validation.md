@@ -530,7 +530,7 @@ error) makes the schema incorrect, with the element's path.
 `Report`: the active patterns, the rules that fired and the messages, in
 document order. `Report::is_valid` is false when any failed assert or
 successful report remains, ignoring those whose `role` is `warning`,
-`warn`, `info` or `information`. `Report::to_svrl` writes the report as
+`warn`, `info` or `information` (decision `schematron-validity`). `Report::to_svrl` writes the report as
 SVRL, with locations such as `/Q{}book[1]/Q{}chapter[2]/@Q{}n`. A dynamic
 error in an expression stops the run with the expression and the node.
 

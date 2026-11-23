@@ -1191,7 +1191,8 @@ impl Report {
 
     /// Whether the document passes: no failed assert and no successful
     /// report, except those whose role marks them as advice (`warning`,
-    /// `warn`, `info`, `information`, case ignored).
+    /// `warn`, `info`, `information`, case ignored; decision
+    /// `schematron-validity`).
     #[must_use]
     pub fn is_valid(&self) -> bool {
         !self.messages().any(|m| {
