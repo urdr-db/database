@@ -177,19 +177,6 @@ mod sys {
     }
 }
 
-// PROTOTYPE ONLY (wasm feasibility spike, not for merge).
-#[cfg(not(any(unix, windows)))]
-mod sys {
-    use std::io;
-    fn no() -> io::Error {
-        io::Error::new(io::ErrorKind::Unsupported, "no virtual memory API on this target")
-    }
-    pub fn reserve(_len: usize) -> io::Result<*mut u8> { Err(no()) }
-    pub fn commit(_p: *mut u8, _len: usize) -> io::Result<()> { Err(no()) }
-    pub fn release(_p: *mut u8, _len: usize) -> io::Result<()> { Err(no()) }
-    pub fn unreserve(_p: *mut u8, _len: usize) {}
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).

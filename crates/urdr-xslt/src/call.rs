@@ -205,7 +205,6 @@ pub fn call_transform(
             documents,
             max_call_depth: None,
             interrupt: interrupt.clone(),
-            current_datetime: None,
         },
     )
     .map_err(|e| match interrupt.reason() {

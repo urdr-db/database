@@ -244,11 +244,6 @@ fn query_now(ctx: &DynamicContext) -> urdr_xdm::DateTime {
     if let Some(now) = ctx.current_datetime {
         return now;
     }
-    // PROTOTYPE ONLY (wasm spike): wasm32-unknown-unknown has no clock and
-    // `SystemTime::now` panics there. Hosts must pass `current_datetime`.
-    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-    return urdr_xdm::DateTime::REFERENCE;
-    #[allow(unreachable_code)]
     let since_epoch = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i128::try_from(d.as_nanos()).unwrap_or(0));
