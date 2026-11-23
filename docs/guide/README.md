@@ -53,6 +53,9 @@ you want the full detail, but you should not need to.
     metrics, in Studio and for Prometheus.
   - [Upgrading Urdr](upgrading.md): data-format versions and
     `urdr upgrade`, which brings old databases up to date.
+- [Urdr's own functions](functions.md): `ft:` for full-text search,
+  `validate:` for RELAX NG and Schematron, `urdr:` for deleting and
+  renaming documents.
 - [Error codes](errors.md): what each `err:` and `urdr:` code means and
   what to do about it.
 - [How Urdr is measured](measurements.md): the disk size target, speed
