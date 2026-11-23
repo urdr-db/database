@@ -516,6 +516,15 @@ impl AccessControl {
         }
     }
 
+    /// Whether `user` is an administrator: the built-in `admin` user or a
+    /// holder of the `admin` role. Some actions are theirs alone, because
+    /// no grant can be checked for them: restoring a backup gives its data
+    /// to whoever restores it (decision `database-backup`).
+    pub fn is_admin(&self, user: &str) -> bool {
+        let state = self.read();
+        matches!(Held::of(&state, user), Held::Everything)
+    }
+
     /// Whether `actor` holds `grant`: has it, or something that includes
     /// it, through a role or as a grant of their own. The administrators
     /// hold everything.

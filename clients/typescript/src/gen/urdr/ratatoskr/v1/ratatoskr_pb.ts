@@ -1950,9 +1950,9 @@ export const DatabaseBackedUpSchema: GenMessage<DatabaseBackedUp> = /*@__PURE__*
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 53);
 
 /**
- * Asks for backups: with `database` set, that database's only. A user with
- * MANAGE_USERS sees every backup; any other user sees the backups of the
- * databases they may manage. The server answers with one or more BackupList
+ * Asks for backups: with `database` set, that database's only. An
+ * administrator (the `admin` role) sees every backup; any other user sees
+ * the backups of the databases they may manage. The server answers with one or more BackupList
  * frames, then ResourceDone.
  *
  * @generated from message urdr.ratatoskr.v1.ListBackups
@@ -1995,8 +1995,8 @@ export const BackupListSchema: GenMessage<BackupList> = /*@__PURE__*/
  * Creates database `name` from a backup of `database`. `name` must not
  * exist: restore never replaces a database (drop it first). Grants on the
  * backed-up database are not restored; the caller gets `manage` on the new
- * one, as on any database they create. Needs MANAGE_USERS. Answered with
- * ResourceDone.
+ * one, as on any database they create. Needs the `admin` role. Answered
+ * with ResourceDone.
  *
  * @generated from message urdr.ratatoskr.v1.RestoreDatabase
  */
@@ -2025,7 +2025,7 @@ export const RestoreDatabaseSchema: GenMessage<RestoreDatabase> = /*@__PURE__*/
   messageDesc(file_urdr_ratatoskr_v1_ratatoskr, 56);
 
 /**
- * Deletes a backup. Needs MANAGE_USERS. Answered with ResourceDone.
+ * Deletes a backup. Needs the `admin` role. Answered with ResourceDone.
  *
  * @generated from message urdr.ratatoskr.v1.DeleteBackup
  */

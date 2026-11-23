@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::json;
-use urdr_security::access::Action;
 use urdr_txn::DbConfig;
 
 use crate::resources::{
@@ -298,7 +297,7 @@ impl Resources {
             names::database(d)?;
         }
         let root = self.backups_dir()?;
-        let all = self.access().allowed(user, &Action::ManageUsers);
+        let all = self.access().is_admin(user);
         let mut out = Vec::new();
         for entry in fs::read_dir(root).map_err(|e| io_error("read", root, &e))? {
             let entry = entry.map_err(|e| io_error("read", root, &e))?;
@@ -324,6 +323,20 @@ impl Resources {
         Ok(out)
     }
 
+    /// `Ok` for an administrator, else `urdr:PERM0001`. Restoring and
+    /// deleting backups are theirs alone: a restore hands the backup's
+    /// data to whoever runs it, and `manage-users` must not reach data its
+    /// holder was never granted (decision 76).
+    fn check_admin(&self, user: &str, what: &str) -> Result<(), EngineError> {
+        if self.access().is_admin(user) {
+            return Ok(());
+        }
+        Err(EngineError::new(
+            ErrorCode::PERM0001,
+            format!("user {user} may not {what}: that needs the admin role"),
+        ))
+    }
+
     pub(crate) fn restore_database(
         &self,
         user: &str,
@@ -332,7 +345,7 @@ impl Resources {
         name: &str,
     ) -> Result<(), EngineError> {
         names::database(name)?;
-        self.check(user, &Action::ManageUsers)?;
+        self.check_admin(user, "restore backups")?;
         let dir = self.backup_dir(database, id)?;
         if self.worker(name).is_ok() {
             return Err(exists("database", name));
@@ -346,7 +359,7 @@ impl Resources {
         database: &str,
         id: &str,
     ) -> Result<(), EngineError> {
-        self.check(user, &Action::ManageUsers)?;
+        self.check_admin(user, "delete backups")?;
         let dir = self.backup_dir(database, id)?;
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
@@ -377,8 +390,8 @@ impl Session {
     }
 
     /// The backups this user may see, of `database` or of every database,
-    /// by database name, then id. A user with `manage-users` sees all;
-    /// anyone else the backups of the databases they may manage.
+    /// by database name, then id. An administrator sees all; anyone else
+    /// the backups of the databases they may manage.
     ///
     /// # Errors
     /// `urdr:NIMP0001` without a backups folder, `urdr:STOR0001` if it
@@ -390,10 +403,11 @@ impl Session {
     /// Creates database `name` from backup `id` of `database`. `name` must
     /// not exist: a restore never replaces a database. The user gets
     /// `manage` on it; grants of the backed-up database are not restored.
-    /// Needs `manage-users`.
+    /// Needs the `admin` role: the user gets the backup's data, whatever
+    /// they were granted.
     ///
     /// # Errors
-    /// `urdr:PERM0001` without `manage-users`, `urdr:RES0001` for an
+    /// `urdr:PERM0001` without the `admin` role, `urdr:RES0001` for an
     /// unknown backup, `urdr:RES0002` if `name` exists, `urdr:RES0003` for
     /// a malformed name or id, `urdr:STOR0001` if the storage failed.
     pub fn restore_database(
@@ -407,10 +421,10 @@ impl Session {
             .restore_database(&self.user, database, id, name)
     }
 
-    /// Deletes backup `id` of `database`. Needs `manage-users`.
+    /// Deletes backup `id` of `database`. Needs the `admin` role.
     ///
     /// # Errors
-    /// `urdr:PERM0001` without `manage-users`, `urdr:RES0001` for an
+    /// `urdr:PERM0001` without the `admin` role, `urdr:RES0001` for an
     /// unknown backup, `urdr:STOR0001` if the storage failed.
     pub fn delete_backup(&self, database: &str, id: &str) -> Result<(), EngineError> {
         self.engine

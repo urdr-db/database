@@ -88,7 +88,7 @@ A document comes back as stored in the sense of architecture invariant 21: canon
 
 A backup is a packed copy of one database's newest committed data, taken at one moment, kept in `backups/` in the data directory (decision `database-backup`). Anyone with `manage` on a database may back it up and list its backups, through the `BackupDatabase` request (spec/protocol §4c) or the TypeScript client's `backupDatabase`. Writes to the database wait while the copy is made; reads go on. Each backup gets an id such as `20261120T181900Z`, the UTC time it was taken.
 
-Restoring creates a new database from a backup, under a name that must be free: a restore never replaces a database, so drop the database first to put a backup in its place. Restoring and deleting backups need `manage-users`. Grants are not part of a backup; whoever restores gets `manage` on the new database. A backup stays when its database is dropped, until it is deleted.
+Restoring creates a new database from a backup, under a name that must be free: a restore never replaces a database, so drop the database first to put a backup in its place. Restoring and deleting backups need the `admin` role. Grants are not part of a backup; whoever restores gets `manage` on the new database. A backup stays when its database is dropped, until it is deleted.
 
 Backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk: copy `backups/` somewhere else as well. A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
 

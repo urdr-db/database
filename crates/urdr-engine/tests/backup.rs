@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use urdr_engine::{
     AccessControl, CancelToken, DocumentRef, Engine, Grant, OutputMethod, Privilege, QueryRequest,
-    ScramCredential, Session, StoreMode,
+    ScramCredential, ServerPrivilege, Session, StoreMode,
 };
 
 const HALLER: &str = concat!(
@@ -256,4 +256,43 @@ fn backups_need_a_folder_and_crashes_leave_nothing() {
     let e = engine(dir.path());
     assert!(!left.exists());
     assert!(e.session("admin").list_backups(None).unwrap().is_empty());
+}
+
+#[test]
+fn managing_users_does_not_reach_backups() {
+    // A user who manages users but holds nothing on a database must not
+    // get its data through a backup: restoring hands the data to whoever
+    // restores (decision `database-backup`, decision 76).
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let info = a.backup_database("dict").unwrap();
+    a.create_user("u", "a long password").unwrap();
+    a.grant_user(
+        "u",
+        Grant::Server {
+            privilege: ServerPrivilege::ManageUsers,
+        },
+    )
+    .unwrap();
+    a.create_user("root", "a long password").unwrap();
+    a.add_role("root", "admin").unwrap();
+    let (u, root) = (e.session("u"), e.session("root"));
+
+    assert!(u.list_backups(None).unwrap().is_empty());
+    for err in [
+        u.restore_database("dict", &info.id, "mine").unwrap_err(),
+        u.delete_backup("dict", &info.id).unwrap_err(),
+    ] {
+        assert_eq!(err.code.to_string(), "urdr:PERM0001", "{err:?}");
+    }
+    assert!(u.list("mine", "").is_err());
+
+    // Holders of the admin role may, as the built-in admin may.
+    assert_eq!(root.list_backups(None).unwrap(), vec![info.clone()]);
+    root.restore_database("dict", &info.id, "dict2").unwrap();
+    assert_eq!(count_entries(&root, "dict2"), count_entries(&a, "dict"));
+    root.delete_backup("dict", &info.id).unwrap();
+    assert!(a.list_backups(None).unwrap().is_empty());
 }
