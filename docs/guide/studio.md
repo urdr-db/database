@@ -15,6 +15,14 @@ The server label and the colour are for you: the colour marks the title
 bar, so you can tell your servers apart. Studio remembers the servers you
 used, but never a password; your browser's password manager can.
 
+Reloading the page keeps you logged in. After you log in, Studio asks the
+server for a login token, valid for an hour and swapped for a fresh one
+every half hour while the tab is open, and keeps it in that tab only: a
+new tab, or the same tab once closed, asks for the password again.
+**Disconnect** ends the token on the server. Changing your password ends
+every token, so other tabs ask for it on their next reload. An older server
+without tokens (protocol before 1.9) logs you out on a reload, as before.
+
 If the server uses a self-signed certificate, the browser refuses the
 connection without saying why. Studio then links to the server's own
 page: open it once, accept the certificate, and connect again.
@@ -558,6 +566,16 @@ Home, a database, collection or document can also be copied as a ready
 browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.
+
+## Back and Forward
+
+The browser's **Back** and **Forward** buttons (and their keys and mouse
+buttons) move through Studio: between its pages, the databases and
+collections you opened in Browse, and the guide pages you read.
+Previewing documents in one collection counts as one step. Studio keeps
+where you are in the address, so a reload or a bookmark opens the same
+place again after you log in. Query tabs are not steps: switch them with
+the tab strip.
 
 ## Panels
 

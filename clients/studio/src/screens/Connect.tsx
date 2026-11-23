@@ -13,7 +13,7 @@ import {
   SERVER_COLOURS,
   type SavedServer,
 } from "../lib/servers";
-import { describeError, openSession, type Session } from "../lib/session";
+import { describeError, keepSession, openSession, type Session } from "../lib/session";
 
 type Notice = { kind: "error" | "ok"; text: string; cert?: string } | undefined;
 
@@ -63,13 +63,15 @@ export function Connect({ onConnected, onOffline }: ConnectProps) {
     setNotice(undefined);
     const label = name.trim() || address.trim();
     try {
-      const s = await openSession(label, address, user, password, color);
+      const s = await openSession(label, address, user, { password }, color);
       if (test) {
         const version = s.client.welcome?.serverVersion;
         s.client.close();
         setNotice({ kind: "ok", text: `Connected to urdr${version ? " " + version : ""} as ${user}.` });
       } else {
         setServers(rememberServer({ name: label, address: address.trim(), user, color }));
+        // A token for this tab, so that a reload stays logged in.
+        void keepSession(s);
         onConnected(s);
       }
     } catch (e) {

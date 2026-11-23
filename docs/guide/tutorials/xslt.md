@@ -265,5 +265,6 @@ TypeScript and Rust calls and every `fn:transform` option.
 
 ## Next
 
+- [Correct a letter](updates.md) in place with XQuery Update.
 - [Keep your stylesheets in a Studio project](studio-projects.md) while
   you work on them.

@@ -292,8 +292,7 @@ test("panels resize by dragging, and keep their size", async ({ page }) => {
   await rail(page, "Browse").click();
   expect((await page.getByRole("complementary", { name: "Databases" }).boundingBox())!.width).toBeCloseTo(before, 0);
   await page.reload();
-  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
-  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  // A reload stays logged in (decision `login-tokens`).
   await rail(page, "Query").click();
   expect((await history.boundingBox())!.width).toBeCloseTo(after, 0);
   expect((await editor.boundingBox())!.height).toBe(tall - 32);

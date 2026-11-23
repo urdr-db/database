@@ -45,7 +45,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, TRANSFORM_MINOR, VALIDATE_MINOR,
+    Frame, HANDSHAKE_MAX_FRAME_SIZE, Message, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -66,6 +66,9 @@ pub const ALPN: &[u8] = b"ratatoskr/1";
 /// Default server port.
 pub const DEFAULT_PORT: u16 = 7878;
 
+/// The login with a token (spec/protocol §3).
+const TOKEN_MECHANISM: &str = "TOKEN";
+
 /// Shortest password accepted for a new credential, in characters.
 pub const MIN_PASSWORD_LEN: usize = 8;
 
@@ -84,6 +87,10 @@ pub struct ConnectOptions {
     pub username: String,
     /// Password; used for SCRAM only, never sent.
     pub password: String,
+    /// A login token from [`Client::create_token`] or the HTTP API: when
+    /// set, the client logs in with it (`TOKEN`, protocol 1.9) instead of
+    /// the password (decision `login-tokens`).
+    pub token: Option<String>,
     /// Largest frame payload this client accepts; 0 means 16 MiB.
     pub max_frame_size: u32,
     /// Client name sent in `Hello`.
@@ -110,6 +117,7 @@ impl ConnectOptions {
             ca_pem: None,
             username: username.into(),
             password: password.into(),
+            token: None,
             max_frame_size: 0,
             client_name: "urdr-client".into(),
             timeout: Duration::from_secs(30),
@@ -423,6 +431,9 @@ impl Client {
         } else {
             welcome.max_frame_size
         };
+        if let Some(token) = &options.token {
+            return self.token_login(welcome, token).await;
+        }
         let plus = welcome
             .auth_mechanisms
             .iter()
@@ -463,6 +474,71 @@ impl Client {
         self.user = ready.user;
         self.welcome = welcome;
         Ok(())
+    }
+
+    /// Logs in with a login token. The server sends no proof of its own:
+    /// TLS, with the certificate checked, says who it is.
+    async fn token_login(&mut self, welcome: v1::Welcome, token: &str) -> Result<(), ClientError> {
+        if !welcome.auth_mechanisms.iter().any(|m| m == TOKEN_MECHANISM) {
+            return Err(ClientError::Auth(format!(
+                "this server does not take login tokens (it needs protocol 1.{TOKENS_MINOR})"
+            )));
+        }
+        self.send(
+            0,
+            Message::AuthStart(v1::AuthStart {
+                mechanism: TOKEN_MECHANISM.into(),
+                initial_response: token.as_bytes().to_vec(),
+            }),
+        )
+        .await?;
+        let ready = match self.recv_session().await? {
+            Message::Ready(r) => r,
+            other => return Err(unexpected("Ready", &other)),
+        };
+        self.user = ready.user;
+        self.welcome = welcome;
+        Ok(())
+    }
+
+    /// The negotiated minor version of protocol 1.
+    fn minor(&self) -> u32 {
+        self.welcome.version.as_ref().map_or(0, |v| v.minor)
+    }
+
+    /// A login token for this connection's user, valid for
+    /// `expires_in_seconds` (an hour): it logs in again without the
+    /// password, with [`ConnectOptions::token`], and is an HTTP API bearer
+    /// token too (decision `login-tokens`). Keep it secret, and end it with
+    /// [`Client::revoke_token`] when it is no longer needed.
+    pub async fn create_token(&mut self) -> Result<v1::Token, ClientError> {
+        if self.minor() < TOKENS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server does not offer login tokens (it needs protocol 1.{TOKENS_MINOR})"
+            )));
+        }
+        match self
+            .request(Message::CreateToken(v1::CreateToken {}), |m| {
+                Err(unexpected("Token", &m))
+            })
+            .await?
+        {
+            Message::Token(t) => Ok(t),
+            other => Err(unexpected("Token", &other)),
+        }
+    }
+
+    /// Ends a login token; succeeds also when it had already ended.
+    pub async fn revoke_token(&mut self, token: &str) -> Result<(), ClientError> {
+        if self.minor() < TOKENS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server does not offer login tokens (it needs protocol 1.{TOKENS_MINOR})"
+            )));
+        }
+        self.resource(Message::RevokeToken(v1::RevokeToken {
+            token: token.into(),
+        }))
+        .await
     }
 
     /// The logged-in user.
@@ -560,6 +636,7 @@ impl Client {
                 Message::Error(e) => return Err(ClientError::Server(ServerError::from(e))),
                 m @ (Message::ResultEnd(_)
                 | Message::ResourceDone(_)
+                | Message::Token(_)
                 | Message::DatabaseCompacted(_)) => return Ok(m),
                 m => each(m)?,
             }

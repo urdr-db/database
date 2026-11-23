@@ -574,3 +574,36 @@ fn binary_resources_in_the_shell() {
     ]));
     assert_eq!(stdout(&run(&["\\get d q/other.xq".into()])), "1 + 1\n");
 }
+
+#[test]
+fn login_tokens_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    let made = stdout(&run(&["-c", "\\token"]));
+    let token = made.lines().next().unwrap().to_owned();
+    assert_eq!(token.len(), 43, "{made}");
+    assert!(made.contains("valid for 60 minutes"), "{made}");
+
+    // With URDR_TOKEN the shell logs in with the token; the password is
+    // not used (here it is wrong).
+    let with_token = |command: &str| {
+        Command::new(BIN)
+            .arg("shell")
+            .args(["--host", &format!("localhost:{}", live.port)])
+            .arg("--ca")
+            .arg(data.join("tls").join("server.crt"))
+            .args(["-c", command])
+            .env("URDR_PASSWORD", "not the password")
+            .env("URDR_TOKEN", &token)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    assert_eq!(stdout(&with_token("1 + 1")), "2\n");
+    stdout(&with_token(&format!("\\revoke-token {token}")));
+    let refused = with_token("1 + 1");
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("AUTH0001"), "{err}");
+}

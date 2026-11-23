@@ -24,11 +24,13 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
 | [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
+| [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
 | [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
 | [`live-query-check`](live-query-check.md) | 2026-11-23 | Studio marks a query's syntax and static errors as the user types by asking the server to explain it, behind an interface a WebAssembly parser can take over later |
+| [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
 | [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |

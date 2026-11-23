@@ -100,9 +100,12 @@ export interface BrowseProps {
   project?: { id: string; name: string };
   /** Opens a project file in Query, such as a document just copied in. */
   onOpenFile?(ref: FileRef): void;
+  /** Told where the browser is whenever that changes: the database and
+   * collection shown and the document previewed, or nothing. */
+  onLocation?(at: { database: string; path: string; document?: string } | undefined): void;
 }
 
-export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto, project, onOpenFile }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto, project, onOpenFile, onLocation }: BrowseProps) {
   const [checking, setChecking] = useState<CheckTarget>();
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
@@ -143,8 +146,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     void loadDatabases();
   }, [loadDatabases]);
 
+  // The latest place asked for: an older listing that arrives late, such
+  // as after quick Back and Forward presses, is dropped.
+  const showing = useRef(0);
   const show = useCallback(
     async (p: Place, preview?: string) => {
+      const n = ++showing.current;
       setAt(p);
       setDoc(undefined);
       setListing(undefined);
@@ -152,15 +159,22 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       setNotice(undefined);
       try {
         const l = await list(p);
+        if (n !== showing.current) return;
         setListing(l);
         setOpen((o) => new Set(o).add(key(p)));
         if (preview) setDoc(l.resources.find((r) => r.name === preview));
       } catch (e) {
-        setListingError(message(e));
+        if (n === showing.current) setListingError(message(e));
       }
     },
     [list],
   );
+
+  const located = useRef(onLocation);
+  located.current = onLocation;
+  useEffect(() => {
+    located.current?.(at && { database: at.database, path: at.path, ...(doc ? { document: doc.name } : {}) });
+  }, [at, doc]);
 
   const went = useRef(0);
   useEffect(() => {
@@ -170,7 +184,9 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       // Unfold the tree down to the collection.
       const parts = path ? path.split("/") : [];
       const above = parts.map((_, i) => ({ database: goto.database, path: parts.slice(0, i).join("/") }));
+      const n = goto.n;
       void Promise.all(above.map((p) => list(p).catch(() => undefined))).then(() => {
+        if (went.current !== n) return;
         setOpen((o) => new Set([...o, ...above.map(key)]));
         void show({ database: goto.database, path }, goto.document);
       });

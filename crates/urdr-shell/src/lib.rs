@@ -24,7 +24,9 @@ use urdr_client::{
 };
 
 /// How to reach and log in to the server, for `urdr shell` and
-/// `urdr import`. The password comes from `URDR_PASSWORD` or is asked for.
+/// `urdr import`. The password comes from `URDR_PASSWORD` or is asked for;
+/// with `URDR_TOKEN` set, the shell logs in with that login token instead
+/// (decision `login-tokens`).
 #[derive(Clone, Debug, clap::Args)]
 pub struct ConnectArgs {
     /// Server address, `host` or `host:port`.
@@ -43,10 +45,17 @@ pub struct ConnectArgs {
 }
 
 impl ConnectArgs {
-    /// Connects and logs in, asking for the password if needed.
+    /// Connects and logs in with `URDR_TOKEN`, or with the password,
+    /// asking for it if needed.
     fn connect(&self, client_name: &str) -> Result<(tokio::runtime::Runtime, Client), ClientError> {
-        let password = password(&self.user)?;
+        let token = std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty());
+        let password = if token.is_some() {
+            String::new()
+        } else {
+            password(&self.user)?
+        };
         let mut options = ConnectOptions::new(&self.host, &self.user, &password);
+        options.token = token;
         options.client_name = client_name.into();
         if let Some(ca) = &self.ca {
             options.ca_pem = Some(
@@ -95,6 +104,11 @@ pub struct ShellArgs {
 
 /// Where the password comes from when not asked for on the terminal.
 pub const PASSWORD_ENV: &str = "URDR_PASSWORD";
+
+/// A login token to log in with instead of the password (protocol 1.9).
+/// An environment variable, not an option, so that it does not show in the
+/// system's process list.
+pub const TOKEN_ENV: &str = "URDR_TOKEN";
 
 /// Settings a session can change with commands.
 #[derive(Clone, Debug)]

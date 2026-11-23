@@ -2623,7 +2623,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "urdr-bench"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "criterion",
  "quick-xml",
@@ -2642,7 +2642,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-bufmgr"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "libc",
  "urdr-io",
@@ -2656,7 +2656,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-catalog"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-bufmgr",
@@ -2675,7 +2675,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-client"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "rustls",
  "rustls-native-certs",
@@ -2690,7 +2690,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-collation"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "icu_casemap",
  "icu_collator",
@@ -2702,7 +2702,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-compare"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "mysql_async",
  "quick-xml",
@@ -2726,11 +2726,11 @@ dependencies = [
 
 [[package]]
 name = "urdr-crashtest"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "urdr-difftest"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "quick-xml",
  "serde_json",
@@ -2740,7 +2740,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-engine"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "getrandom 0.3.4",
@@ -2771,7 +2771,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-fulltext"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldhash 0.2.0",
  "proptest",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-fulltext-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "foldhash 0.2.0",
  "proptest",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-http-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "base64",
@@ -2823,7 +2823,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-index"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-bufmgr",
@@ -2841,11 +2841,11 @@ dependencies = [
 
 [[package]]
 name = "urdr-index-vector"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "urdr-io"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "io-uring",
  "libc",
@@ -2855,7 +2855,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-nodestore"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "lz4_flex",
  "proptest",
@@ -2871,7 +2871,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-protocol"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "pbjson",
  "pbjson-build",
@@ -2884,7 +2884,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-qt3-runner"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "quick-xml",
  "serde",
@@ -2908,7 +2908,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-security"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -2922,7 +2922,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "futures-util",
@@ -2953,7 +2953,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-shell"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "clap",
  "rpassword",
@@ -2966,14 +2966,14 @@ dependencies = [
 
 [[package]]
 name = "urdr-sim"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-io",
 ]
 
 [[package]]
 name = "urdr-storage-api"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "crc32c",
  "proptest",
@@ -2981,7 +2981,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-storage-mem"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-storage-api",
  "urdr-storage-mem",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-storage-page"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-io",
@@ -3001,7 +3001,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-txn"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-bufmgr",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-wal"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-io",
@@ -3024,7 +3024,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xdm"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "indexmap",
  "num-bigint",
@@ -3035,7 +3035,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xml-parse"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "encoding_rs",
  "proptest",
@@ -3045,7 +3045,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xml-serialize"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "encoding_rs",
  "icu_normalizer",
@@ -3057,7 +3057,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xml-validate"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-xdm",
  "urdr-xml-parse",
@@ -3069,7 +3069,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-analyze"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-qt3-runner",
  "urdr-xml-parse",
@@ -3080,7 +3080,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-exec"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-collation",
@@ -3099,11 +3099,11 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-fmt"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "urdr-xq-functions"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -3119,11 +3119,11 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-lsp"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "urdr-xq-plan"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-collation",
  "urdr-xdm",
@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-syntax"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "quick-xml",
@@ -3144,11 +3144,11 @@ dependencies = [
 
 [[package]]
 name = "urdr-xq-test"
-version = "0.3.0"
+version = "0.3.1"
 
 [[package]]
 name = "urdr-xq-update"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "proptest",
  "urdr-xdm",
@@ -3158,7 +3158,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xsd-regex"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "fancy-regex",
  "regex",
@@ -3169,7 +3169,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xsd-types"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -3182,7 +3182,7 @@ dependencies = [
 
 [[package]]
 name = "urdr-xslt"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "urdr-xdm",
  "urdr-xml-parse",
@@ -3484,7 +3484,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
 ]

@@ -242,7 +242,7 @@ impl Nfa {
         schema: &Schema,
         names: &[Name],
         open: Option<OpenContent>,
-    ) -> Result<Vec<Matched>, usize> {
+    ) -> Result<Vec<Matched>, Mismatch> {
         let mut current = self.closure(vec![self.start]);
         let mut matched = Vec::with_capacity(names.len());
         // In suffix mode, once a child is open content, so are the rest.
@@ -269,7 +269,7 @@ impl Nfa {
                         matched.push(Matched::Any(o.wildcard));
                         continue;
                     }
-                    _ => return Err(i),
+                    _ => return Err(Mismatch { at: i, matched }),
                 }
             };
             matched.push(first.0);
@@ -278,9 +278,20 @@ impl Nfa {
         if current[self.accept] {
             Ok(matched)
         } else {
-            Err(names.len())
+            Err(Mismatch {
+                at: names.len(),
+                matched,
+            })
         }
     }
+}
+
+/// Where children stopped fitting a content model: the first child the
+/// model cannot take (`at`, the number of children when the model wanted
+/// more), and what the children before it matched.
+pub(super) struct Mismatch {
+    pub at: usize,
+    pub matched: Vec<Matched>,
 }
 
 /// Matches the children against an all group: each particle's element in
@@ -292,12 +303,15 @@ pub(super) fn all_group(
     ps: &[Particle],
     names: &[Name],
     open: Option<OpenContent>,
-) -> Result<Vec<Matched>, usize> {
+) -> Result<Vec<Matched>, Mismatch> {
     if names.is_empty() && group.min == 0 {
         return Ok(Vec::new());
     }
     if group.max == Some(0) {
-        return Err(0);
+        return Err(Mismatch {
+            at: 0,
+            matched: Vec::new(),
+        });
     }
     let mut sibling_names = HashSet::new();
     siblings(schema, group, &mut sibling_names);
@@ -326,10 +340,10 @@ pub(super) fn all_group(
                 matched.push(match ps[k].term {
                     Term::Element(id) => match schema.substitute(id, name) {
                         Some(d) => Matched::Element(d),
-                        None => return Err(i),
+                        None => return Err(Mismatch { at: i, matched }),
                     },
                     Term::Any(w) => Matched::Any(w),
-                    _ => return Err(i),
+                    _ => return Err(Mismatch { at: i, matched }),
                 });
             }
             None => match open {
@@ -340,14 +354,17 @@ pub(super) fn all_group(
                     in_suffix = !o.interleave;
                     matched.push(Matched::Any(o.wildcard));
                 }
-                _ => return Err(i),
+                _ => return Err(Mismatch { at: i, matched }),
             },
         }
     }
     if complete(&counts) {
         Ok(matched)
     } else {
-        Err(names.len())
+        Err(Mismatch {
+            at: names.len(),
+            matched,
+        })
     }
 }
 

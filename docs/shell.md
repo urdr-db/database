@@ -18,7 +18,7 @@ urdr shell --host localhost:7878 --ca urdr-data/tls/server.crt
 | `-c STATEMENT` | run a statement and exit (repeatable) |
 | `-f FILE` | run the statements in a file and exit |
 
-The password comes from `URDR_PASSWORD`, or the shell asks for it without echoing.
+The password comes from `URDR_PASSWORD`, or the shell asks for it without echoing. With `URDR_TOKEN` set to a login token (from `\token`, or the HTTP API's `POST /v1/tokens`), the shell logs in with the token instead and asks for no password (protocol 1.9, decision `login-tokens`).
 
 ## Typing statements
 
@@ -70,6 +70,8 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\reindex DB COLLECTION` | build the value indexes an import cut short left off; needs `manage` on the database (see below) |
 | `\users`, `\roles` | list users and roles with their grants |
 | `\whoami` | show your user, roles and every grant that applies to you; any user may run it |
+| `\token` | make a login token for your user, valid for an hour: set `URDR_TOKEN` to it to log in without the password. It is also an HTTP API bearer token. Keep it secret |
+| `\revoke-token TOKEN` | end a login token; succeeds also when it had already ended |
 | `\create-user NAME`, `\password [NAME]` | asks for the password twice; only a SCRAM credential is sent (decision 50) |
 | `\drop-user NAME`, `\create-role NAME`, `\drop-role NAME` | users and roles |
 | `\add-role USER ROLE`, `\remove-role USER ROLE` | give and take roles |

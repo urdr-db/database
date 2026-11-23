@@ -7,7 +7,11 @@
 //! assertions (through the schema's compiled XPath, SA-09). A
 //! construct an instance uses that this version cannot check (schema
 //! location hints, for one) is reported as
-//! [`ValidationErrorKind::Unsupported`], never silently skipped.
+//! [`ValidationErrorKind::Unsupported`], never silently skipped, except
+//! inside content that already failed its model: after such an error the
+//! validator goes on through the element's children to report every
+//! other error in one pass, and what it cannot check there changes
+//! nothing, as the document is invalid either way.
 //!
 //! The result is a new tree over the same nodes that carries what
 //! validation found: a type annotation, a typed value, `nilled`, `is-id`
@@ -72,6 +76,7 @@ pub fn validate_with(
         defaulted: Vec::new(),
         element_kinds: HashMap::new(),
         skipped_nodes: HashSet::new(),
+        recovering: 0,
         tables: Vec::new(),
         asserted: Vec::new(),
         inherited: Vec::new(),
@@ -344,6 +349,9 @@ struct Validator<'s> {
     /// Elements a `skip` wildcard matched, and those in them: no identity
     /// constraint applies to them.
     skipped_nodes: HashSet<NodeKey>,
+    /// Above zero while the children of an element whose content did not
+    /// fit its model are checked for more errors ([`Self::recover`]).
+    recovering: usize,
     /// The key and unique constraint tables gathered below each element
     /// being validated, innermost last.
     tables: Vec<Tables>,
@@ -544,6 +552,12 @@ impl Validator<'_> {
     }
 
     fn unsupported(&mut self, node: &NodeHandle, message: impl Into<String>) {
+        // Content that already failed its model is checked only to find
+        // more errors; what the validator cannot check there changes
+        // nothing, as the document is invalid either way.
+        if self.recovering > 0 {
+            return;
+        }
         self.errors.push(ValidationError {
             kind: ValidationErrorKind::Unsupported,
             path: path(node),
@@ -1453,8 +1467,9 @@ impl Validator<'_> {
         };
         let matched = match matched {
             Ok(m) => m,
-            Err(at) => {
-                self.content_error(node, &kids, at);
+            Err(m) => {
+                self.content_error(node, &kids, m.at);
+                self.recover(&kids, &m.matched);
                 return;
             }
         };
@@ -1505,6 +1520,32 @@ impl Validator<'_> {
                 }
             }
         }
+    }
+
+    /// The children of an element whose content did not fit its model are
+    /// still checked, so that one check reports every problem: those
+    /// before the misfit by what they matched, the misfit itself laxly
+    /// (it is reported already, but what is inside it is checked), and
+    /// those after it by their global declaration when there is one and
+    /// laxly otherwise. The element is invalid already; this only finds
+    /// more of what is wrong inside it.
+    fn recover(&mut self, kids: &[NodeHandle], matched: &[Matched]) {
+        self.recovering += 1;
+        for (i, kid) in kids.iter().enumerate() {
+            match matched.get(i) {
+                Some(Matched::Element(d)) => self.element(kid, *d),
+                Some(Matched::Any(w)) => self.wildcard_element(kid, *w),
+                None if i == matched.len() => self.any_content_unknown(kid),
+                None => {
+                    let name = expanded(kid);
+                    match self.schema.element(&name.0, &name.1) {
+                        Some(d) => self.element(kid, d),
+                        None => self.any_content_unknown(kid),
+                    }
+                }
+            }
+        }
+        self.recovering -= 1;
     }
 
     fn content_error(&mut self, node: &NodeHandle, kids: &[NodeHandle], at: usize) {

@@ -121,6 +121,9 @@ const DESCRIBE: Record<string, (...a: never[]) => [string, string]> = {
     `${g.privilege}${g.database ? ` on ${path(g.database, g.collection)}` : ""} from ${h.user ?? h.role ?? ""}`,
   ],
   showPrivileges: () => ["Show privileges", ""],
+  // Never the token itself: it logs in as the user.
+  createToken: () => ["Create login token", ""],
+  revokeToken: () => ["Revoke login token", ""],
   listBackups: (d?: string) => ["List backups", d ?? ""],
   restoreDatabase: (d: string, id: string, n: string) => ["Restore backup", `${d} ${id} as ${n}`],
   deleteBackup: (d: string, id: string) => ["Delete backup", `${d} ${id}`],

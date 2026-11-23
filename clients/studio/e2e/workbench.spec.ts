@@ -103,7 +103,7 @@ test("clears the history and the messages", async ({ page }) => {
   await history.getByRole("button", { name: "Clear" }).click();
   await expect(history.getByText("Queries you run appear here.")).toBeVisible();
   await page.reload();
-  await page.getByLabel("Password", { exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "Main" }).waitFor();
   expect(await page.evaluate(() => localStorage.getItem("urdr-studio.history"))).toBeNull();
 });
 

@@ -1,4 +1,4 @@
-import { connectWebSocket, type Client } from "@urdr/client";
+import { connectWebSocket, UrdrError, type Client } from "@urdr/client";
 import { begin, failure, logged } from "./requests";
 import { serverUrl } from "./servers";
 
@@ -11,17 +11,156 @@ export interface Session {
   color: string;
 }
 
+/** How to log in: the password, or a login token this tab kept. */
+export type Secret = { password: string } | { token: string };
+
 /** Opens a connection and logs in; rejects with the server's error. */
-export async function openSession(name: string, address: string, user: string, password: string, color: string): Promise<Session> {
-  const end = begin({ action: "Log in", detail: `${user} at ${address.trim()}` });
+export async function openSession(name: string, address: string, user: string, secret: Secret, color: string): Promise<Session> {
+  const resumed = "token" in secret;
+  const end = begin({ action: resumed ? "Log in again" : "Log in", detail: `${user} at ${address.trim()}` });
   try {
-    const client = await connectWebSocket({ url: serverUrl(address), username: user, password });
+    const client = await connectWebSocket({
+      url: serverUrl(address),
+      username: user,
+      ...(resumed ? { password: "", token: secret.token } : { password: secret.password }),
+    });
     end({ outcome: "ok" });
     return { client: logged(client), name, address, user, color };
   } catch (e) {
     end({ ...failure(e), error: describeError(e) });
     throw e;
   }
+}
+
+// Staying logged in across a reload (decision `login-tokens`). After a
+// login, Studio asks the server for a login token and keeps it, with what
+// it needs to log in again, in session storage: that belongs to this tab
+// alone, outlives a reload and is cleared when the tab closes. A token
+// lasts an hour, so Studio swaps it for a fresh one every half hour while
+// the tab is open, and revokes it on Log out. The password is never kept.
+const KEPT = "urdr-studio.session";
+
+/** How often a kept token is swapped for a fresh one. */
+export const RENEW_EVERY_MS = 30 * 60 * 1000;
+
+interface KeptSession {
+  name: string;
+  address: string;
+  user: string;
+  color: string;
+  token: string;
+}
+
+function sessionStore(): Storage | undefined {
+  try {
+    return globalThis.sessionStorage;
+  } catch {
+    return undefined;
+  }
+}
+
+function keptSession(): KeptSession | undefined {
+  try {
+    const v = JSON.parse(sessionStore()?.getItem(KEPT) ?? "null") as Partial<KeptSession> | null;
+    if (
+      typeof v?.name !== "string" ||
+      typeof v.address !== "string" ||
+      typeof v.user !== "string" ||
+      typeof v.color !== "string" ||
+      typeof v.token !== "string"
+    ) {
+      return undefined;
+    }
+    return v as KeptSession;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeKept(k: KeptSession): void {
+  try {
+    sessionStore()?.setItem(KEPT, JSON.stringify(k));
+  } catch {
+    // Storage full or refused: a reload asks for the password again.
+  }
+}
+
+function dropKept(): void {
+  try {
+    sessionStore()?.removeItem(KEPT);
+  } catch {
+    // Nothing kept.
+  }
+}
+
+/** This tab has a kept login to resume. */
+export function hasKeptSession(): boolean {
+  return keptSession() !== undefined;
+}
+
+/**
+ * Asks for a fresh token and keeps it in place of the old one, which is
+ * then revoked. A server before protocol 1.9 has no tokens: nothing is
+ * kept, and a reload asks for the password as before. A refusal (the
+ * password changed since this login) forgets the kept login.
+ */
+export async function renewToken(s: Session): Promise<void> {
+  const old = keptSession();
+  let token: string;
+  try {
+    ({ token } = await s.client.createToken());
+  } catch (e) {
+    if (e instanceof UrdrError) dropKept();
+    return;
+  }
+  writeKept({ name: s.name, address: s.address, user: s.user, color: s.color, token });
+  if (old && old.token !== token) void s.client.revokeToken(old.token).catch(() => undefined);
+}
+
+/** Keeps `s` so that a reload of this tab logs in again. */
+export function keepSession(s: Session): Promise<void> {
+  dropKept();
+  return renewToken(s);
+}
+
+/**
+ * Logs out: forgets the kept token, revokes it on the server and closes
+ * the connection. The revoke goes first, on the open connection, and is
+ * given at most two seconds.
+ */
+export async function logOut(s: Session | undefined): Promise<void> {
+  const k = keptSession();
+  dropKept();
+  if (!s) return;
+  if (k) {
+    const revoked = s.client.revokeToken(k.token).catch(() => undefined);
+    await Promise.race([revoked, new Promise((r) => setTimeout(r, 2000))]);
+  }
+  s.client.close();
+}
+
+let resuming: Promise<Session | undefined> | undefined;
+
+/**
+ * Logs in again with the kept token, once per page load, and swaps it for
+ * a fresh one. Resolves to `undefined` when there is none or it no longer
+ * works; a token the server refused is forgotten, one for a server that
+ * cannot be reached right now is kept for the next reload.
+ */
+export function resumeSession(): Promise<Session | undefined> {
+  resuming ??= (async () => {
+    const k = keptSession();
+    if (!k) return undefined;
+    try {
+      const s = await openSession(k.name, k.address, k.user, { token: k.token }, k.color);
+      await renewToken(s);
+      return s;
+    } catch (e) {
+      if (e instanceof UrdrError) dropKept();
+      return undefined;
+    }
+  })();
+  return resuming;
 }
 
 /** A readable message for anything a connection attempt throws. */

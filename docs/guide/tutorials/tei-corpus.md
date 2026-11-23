@@ -240,4 +240,5 @@ for. The [validation tutorial](validation.md) finds this fault for you.
 - [Search the letters' text](full-text-search.md), ranked by relevance.
 - [Check the corpus](validation.md) against RELAX NG and Schematron.
 - [Turn the letters into HTML](xslt.md) with an XSLT stylesheet.
+- [Correct a letter](updates.md) in place with XQuery Update.
 - [Keep your working files in a Studio project](studio-projects.md).
