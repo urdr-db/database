@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+sha2 = "0.10"
 urdr-xdm = { path = "../urdr-xdm" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }

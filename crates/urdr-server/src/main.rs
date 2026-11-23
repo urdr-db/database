@@ -117,7 +117,7 @@ enum Command {
         max_query_time: Option<std::time::Duration>,
         /// Most queries and transformations running at once, for all
         /// users together; more wait for their turn. 0 for no limit
-        /// [default: two per processor core].
+        /// [default: four per processor core].
         #[arg(long, value_name = "N")]
         max_running_queries: Option<usize>,
         /// Most connections open at once; more are closed straight away.

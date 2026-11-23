@@ -76,6 +76,13 @@ with the note saying why. A Schematron rule that fails while it runs
 (say it compares a word with a number) stops that schema's check and the
 note says so; the other schemas still stand.
 
+The server compiles each XML Schema and RELAX NG grammar it checks
+against once and keeps it, so checking another document against TEI's
+`tei_all.rng` does not read and compile it again. Before using a kept
+schema, it checks that its files are still the versions it was compiled
+from and that you may read them: an edited schema takes effect at the
+next check. Schematron schemas and DTDs are read on every check.
+
 ## Schemas on the web
 
 The server, not your editor, downloads web schemas, and only from sites
@@ -222,10 +229,12 @@ saying so.
 
 **Speed.** The server compiles each schema once and keeps it, for every
 user, so only the first query that imports a large schema waits for it.
-Before a kept schema is used, the server reads its files again as you
-may read them and compares their content, so a schema you edit takes
-effect at the next query, and a schema you may not read stays closed to
-you.
+Before a kept schema is used, the server checks that each of its files
+is still the version it was compiled from, and that you may read it, so
+a schema you edit takes effect at the next query, and a schema you may
+not read stays closed to you. Checking a document against a schema
+keeps compiled XML Schemas and RELAX NG grammars the same way
+([Which schema is used](#which-schema-is-used)).
 
 Errors: `err:XQST0059` when no schema is found at the location, you may
 not read it, it has another target namespace, or the download was

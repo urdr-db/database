@@ -926,6 +926,16 @@ async fn dispatch<B: Backend>(
         Message::DropFullTextIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
             b.drop_fulltext_index(u, &m.database, &m.collection, &m.name)
         }),
+        Message::CreateRangeIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            let fields = admin::range_fields(m.fields)?;
+            b.create_range_index(u, &m.database, &m.collection, &m.name, &m.target, fields)
+        }),
+        Message::DropRangeIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.drop_range_index(u, &m.database, &m.collection, &m.name)
+        }),
+        Message::SetCollectionSettings(m) => spawn_resource(rid, started, ctx, move |b, u| {
+            b.set_collection_settings(u, &m.database, &m.collection, m.value_index)
+        }),
         Message::DeferValueIndex(m) => spawn_resource(rid, started, ctx, move |b, u| {
             b.defer_value_index(u, &m.database, &m.collection)
         }),
@@ -1130,6 +1140,9 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::CompactDatabase
             | FrameType::CreateFullTextIndex
             | FrameType::DropFullTextIndex
+            | FrameType::CreateRangeIndex
+            | FrameType::DropRangeIndex
+            | FrameType::SetCollectionSettings
             | FrameType::DeferValueIndex
             | FrameType::BuildValueIndexes
             | FrameType::ListIndexes

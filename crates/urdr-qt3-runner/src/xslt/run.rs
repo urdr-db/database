@@ -280,10 +280,14 @@ fn grade_value(
             normalize_space: norm,
         } => {
             let actual = value.string_value();
+            // Whitespace at either end is not compared: many expected
+            // values leave out what the specification makes a processor
+            // write there (maintainer's choice, 23 Nov 2026; see
+            // docs/testing/xslt30.md).
             let (a, e) = if *norm {
                 (normalize_space(&actual), normalize_space(expected))
             } else {
-                (actual, expected.clone())
+                (actual.trim().to_owned(), expected.trim().to_owned())
             };
             ok(a == e, format!("expected string value {e:?}, got {a:?}"))
         }
@@ -463,6 +467,7 @@ pub const TARGET_FEATURES: &[&str] = &[
     "built_in_derived_types",
     "dtd",
     "higher_order_functions",
+    "namespace_axis",
     "serialization",
     "streaming-fallback",
     "XPath_3.1",

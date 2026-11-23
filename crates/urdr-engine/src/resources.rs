@@ -214,6 +214,9 @@ pub(crate) struct Resources {
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
     /// Most pages each database keeps in memory.
     cache_pages: usize,
+    /// Compiled XSLT stylesheets, known by their content (work package
+    /// X-03, decision `stylesheet-cache`).
+    pub(crate) stylesheets: urdr_xslt::StylesheetCache,
     /// Threads an index build uses; 0 for the default.
     build_threads: usize,
 }
@@ -431,6 +434,7 @@ impl Resources {
             access,
             databases: Mutex::new(databases),
             cache_pages,
+            stylesheets: urdr_xslt::StylesheetCache::default(),
             build_threads,
         })
     }
@@ -974,6 +978,44 @@ impl Resources {
                 }
             })
         })
+    }
+
+    /// What the stored document at `path` is now, without reading it: the
+    /// database's incarnation and the document's content ID, which
+    /// changes whenever its content is stored again. Needs `read`, like
+    /// reading it.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` without `read`, `urdr:RES0001` if there is none.
+    pub(crate) fn stamp(
+        &self,
+        user: &str,
+        database: &str,
+        path: &str,
+    ) -> Result<(u64, u64), EngineError> {
+        let (collection, name) = split_document(path)?;
+        names::database(database)?;
+        self.check(
+            user,
+            &Action::Read {
+                database,
+                collection: &collection,
+            },
+        )?;
+        let worker = self.worker(database)?;
+        let path = path.to_owned();
+        let user = user.to_owned();
+        let id = worker.call(move |ctx| {
+            Box::pin(async move {
+                let snapshot = crate::txns::snapshot(ctx, Scope::Auto, &user)?;
+                let info = ctx.catalog.document(&snapshot, &collection, &name).await;
+                Ok(info
+                    .map_err(catalog_error)?
+                    .ok_or_else(|| not_found("document", &path))?
+                    .id)
+            })
+        })?;
+        Ok((worker.incarnation, id))
     }
 
     /// A stored XML document or binary resource, whichever `path` names,

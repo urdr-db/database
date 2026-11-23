@@ -16,6 +16,7 @@ import {
   METRICS_MINOR,
   SCHEMAS_MINOR,
   TOKENS_MINOR,
+  INDEX_ADMIN_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -386,6 +387,61 @@ export interface CollectionIndexes {
    * `replaceInline`.
    */
   fullText: (FullTextIndex & { name: string })[];
+  /**
+   * Its declared range indexes, by name (protocol 1.10; empty from an
+   * older server).
+   */
+  range: (RangeIndex & { name: string })[];
+}
+
+/** The type a range index key field's values are cast to. */
+export type RangeKeyType =
+  | "string"
+  | "integer"
+  | "decimal"
+  | "double"
+  | "date"
+  | "dateTime"
+  | "boolean";
+
+/** One key field of a range index. */
+export interface RangeKeyField {
+  /** An XQuery expression relative to the target node, such as `@date` or `form/orth`. */
+  expr: string;
+  type: RangeKeyType;
+  /**
+   * For `string` fields: a collation URI, such as
+   * `http://www.w3.org/2013/collation/UCA?lang=cs`. Codepoint order when
+   * absent or empty.
+   */
+  collation?: string;
+}
+
+/**
+ * A range index (decision `index-admin`): the nodes of `target`, such as
+ * `//entry`, keyed by `fields`, most significant first.
+ */
+export interface RangeIndex {
+  target: string;
+  fields: RangeKeyField[];
+}
+
+const RANGE_KEY_TYPES: [RangeKeyType, v1.RangeKeyType][] = [
+  ["string", v1.RangeKeyType.STRING],
+  ["integer", v1.RangeKeyType.INTEGER],
+  ["decimal", v1.RangeKeyType.DECIMAL],
+  ["double", v1.RangeKeyType.DOUBLE],
+  ["date", v1.RangeKeyType.DATE],
+  ["dateTime", v1.RangeKeyType.DATE_TIME],
+  ["boolean", v1.RangeKeyType.BOOLEAN],
+];
+
+function rangeKeyTypeToWire(t: RangeKeyType): v1.RangeKeyType {
+  return RANGE_KEY_TYPES.find(([n]) => n === t)?.[1] ?? v1.RangeKeyType.UNSPECIFIED;
+}
+
+function rangeKeyTypeFromWire(t: v1.RangeKeyType): RangeKeyType {
+  return RANGE_KEY_TYPES.find(([, w]) => w === t)?.[0] ?? "string";
 }
 
 /**
@@ -563,7 +619,7 @@ export interface ServerLogEntry {
   code?: string;
   /** The error's message. */
   error?: string;
-  /** How the request came (protocol 1.10, decision `http-scope`):
+  /** How the request came (protocol 1.11, decision `http-scope`):
    * `ratatoskr`, or `http` for an HTTP API request, whose `request` is the
    * request that does the same, such as `Execute` for `POST /v1/query`. */
   transport: "ratatoskr" | "http";
@@ -1012,6 +1068,70 @@ export class Client {
     return this.resource(v1.FrameType.DROP_FULL_TEXT_INDEX, { database, collection, name });
   }
 
+  /** Rejects unless the server knows index administration (protocol 1.10). */
+  private indexAdminOffered(): Promise<void> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < INDEX_ADMIN_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot manage range indexes or collection settings; that needs 1.${INDEX_ADMIN_MINOR}`,
+        ),
+      );
+    }
+    return Promise.resolve();
+  }
+
+  /**
+   * Declares a range index on a collection (decision `index-admin`) and
+   * builds it for the stored documents. Queries with the collection's
+   * documents as context use it where its answer is exact. Needs `manage`
+   * on the collection. Rejects with `urdr:INDX0001` if the definition is
+   * invalid or a key fails on a stored document, and `urdr:RES0002` if the
+   * name is taken.
+   */
+  async createRangeIndex(
+    database: string,
+    collection: string,
+    name: string,
+    index: RangeIndex,
+  ): Promise<void> {
+    await this.indexAdminOffered();
+    return this.resource(v1.FrameType.CREATE_RANGE_INDEX, {
+      database,
+      collection,
+      name,
+      target: index.target,
+      fields: index.fields.map((f) => ({
+        expr: f.expr,
+        type: rangeKeyTypeToWire(f.type),
+        collation: f.collation ?? "",
+      })),
+    });
+  }
+
+  /** Drops a range index. Needs `manage` on the collection. */
+  async dropRangeIndex(database: string, collection: string, name: string): Promise<void> {
+    await this.indexAdminOffered();
+    return this.resource(v1.FrameType.DROP_RANGE_INDEX, { database, collection, name });
+  }
+
+  /**
+   * Turns the value index of a collection on or off (decision
+   * `index-admin`). Off, lookups use the path index at once. On, the index
+   * is built at once when this user has `manage` on the database, and
+   * otherwise when the database has been idle for five minutes;
+   * {@link listIndexes} shows it as deferred until then. Needs `manage` on
+   * the collection.
+   */
+  async setValueIndex(database: string, collection: string, on: boolean): Promise<void> {
+    await this.indexAdminOffered();
+    return this.resource(v1.FrameType.SET_COLLECTION_SETTINGS, {
+      database,
+      collection,
+      valueIndex: on,
+    });
+  }
+
   /**
    * Turns off the value index of a collection for a big import: the
    * documents stored next go in several times faster, and each is visible
@@ -1026,7 +1146,7 @@ export class Client {
    * The indexes of a collection, or of every collection of the database
    * this user may read when `collection` is empty, in path order: whether
    * each keeps a value index, whether that index is deferred, and its
-   * full-text indexes as they were declared. Needs `read` on the
+   * full-text and range indexes as they were declared. Needs `read` on the
    * collection; rejects with `urdr:RES0001` if it does not exist.
    */
   listIndexes(database: string, collection = ""): Promise<CollectionIndexes[]> {
@@ -1046,6 +1166,15 @@ export class Client {
             skip: [...t.skip],
             language: t.language as FullTextIndex["language"],
             noLatinRules: t.noLatinRules,
+          })),
+          range: c.range.map((r) => ({
+            name: r.name,
+            target: r.target,
+            fields: r.fields.map((f) => ({
+              expr: f.expr,
+              type: rangeKeyTypeFromWire(f.type),
+              ...(f.collation ? { collation: f.collation } : {}),
+            })),
           })),
         })),
       { database, collection },

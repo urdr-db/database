@@ -113,17 +113,23 @@ pub(crate) fn transform(
         Some(t) => t.clone(),
         None => read_stored(resources, user, &request.stylesheet)?,
     };
-    let stylesheet = urdr_xslt::read_stylesheet(
-        &text,
-        &base,
-        &CompileOptions {
-            loader: Some(&loader),
-            ..CompileOptions::default()
-        },
-    )
-    .map_err(xslt_error)?;
+    // Compiled once and kept: each run still reads the stylesheet and its
+    // modules with the user's permissions, and the kept form is used only
+    // when every text is unchanged (decision `stylesheet-cache`).
+    let compiled = resources
+        .stylesheets
+        .compile(
+            &text,
+            &base,
+            &CompileOptions {
+                loader: Some(&loader),
+                ..CompileOptions::default()
+            },
+        )
+        .map_err(xslt_error)?;
+    let stylesheet = &*compiled.stylesheet;
     let entry = entry(request)?;
-    let prepared = urdr_xslt::prepare(&stylesheet, entry.as_ref()).map_err(xslt_error)?;
+    let prepared = compiled.prepare(entry.as_ref()).map_err(xslt_error)?;
 
     // Read what the stylesheet names, and the stored source document. The
     // plan `prepare` would rewrite for index scans is not used: the
@@ -142,7 +148,7 @@ pub(crate) fn transform(
         Some(&base),
         None,
     )?;
-    let space = SpaceRules::of(&stylesheet);
+    let space = SpaceRules::of(stylesheet);
     let context_item = match (&request.source, &request.source_text) {
         (source, Some(text)) => Some(parse_source(
             text,
@@ -187,7 +193,7 @@ pub(crate) fn transform(
         ));
     }
     let result = urdr_xslt::run(
-        &stylesheet,
+        stylesheet,
         &prepared,
         TransformOptions {
             context_item,
@@ -389,6 +395,10 @@ impl ModuleLoader for QueryTransformer {
 }
 
 impl urdr_xslt::TransformHost for QueryTransformer {
+    fn stylesheets(&self) -> Option<&urdr_xslt::StylesheetCache> {
+        Some(&self.resources.stylesheets)
+    }
+
     fn documents(
         &self,
         prepared: &urdr_xslt::Prepared,

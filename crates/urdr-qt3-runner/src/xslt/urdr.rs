@@ -52,6 +52,21 @@ fn file_uri(path: &Path) -> String {
     }
 }
 
+/// A parameter's `select`, converted to the atomic type its `as` names
+/// (the catalog gives most values as strings this way).
+fn typed_select(p: &XsltParam) -> String {
+    match p.as_type.as_deref().map(str::trim) {
+        Some(t) if !t.contains('(') => {
+            let atomic = t.trim_end_matches(['?', '*', '+']);
+            format!(
+                "for $Q{{urn:urdr:runner}}v in ({}) return $Q{{urn:urdr:runner}}v cast as {atomic}",
+                p.select
+            )
+        }
+        _ => p.select.clone(),
+    }
+}
+
 /// Evaluates a static parameter's value from the catalog.
 fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence), String> {
     let ctx = NameContext {
@@ -65,12 +80,67 @@ fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence),
     let qname = resolve_qname(name, &ctx, None).map_err(|e| e.to_string())?;
     let mut x = XPathText::default();
     let mut e = x
-        .expr(&p.select, Pos::default())
+        .expr(&typed_select(p), Pos::default())
         .map_err(|e| e.0.to_string())?;
     resolve_names(&mut e, &ctx).map_err(|e| e.0.to_string())?;
     let v = static_eval::evaluate(e, &ctx, &StaticScope::default(), None)
         .map_err(|e| e.0.to_string())?;
     Ok(((qname.uri, qname.local), v))
+}
+
+/// The packages a test case offers, by name, version and file.
+struct CatalogPackages(Vec<(String, String, std::path::PathBuf)>);
+
+impl urdr_xslt::PackageLoader for CatalogPackages {
+    fn versions(&self, name: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(n, _, _)| n == name)
+            .map(|(_, v, _)| v.clone())
+            .collect()
+    }
+
+    fn load(&self, name: &str, version: &str) -> Result<(String, Vec<u8>), String> {
+        let (_, _, file) = self
+            .0
+            .iter()
+            .find(|(n, v, _)| n == name && v == version)
+            .ok_or_else(|| format!("no package {name} {version}"))?;
+        let text =
+            std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        Ok((file_uri(file), text))
+    }
+}
+
+/// The `name` and `package-version` of the `xsl:package` in `file`, for
+/// catalog entries that do not give them.
+fn package_header(file: &Path) -> (Option<String>, Option<String>) {
+    let Ok(text) = std::fs::read_to_string(file) else {
+        return (None, None);
+    };
+    let Some(start) = text.find(":package").or_else(|| text.find("<package")) else {
+        return (None, None);
+    };
+    let tag = &text[start..];
+    let tag = &tag[..tag.find('>').unwrap_or(tag.len())];
+    let attr = |name: &str| {
+        let mut rest = tag;
+        while let Some(i) = rest.find(name) {
+            let before = rest[..i].chars().last();
+            let after = rest[i + name.len()..].trim_start();
+            if before.is_some_and(char::is_whitespace) {
+                if let Some(v) = after.strip_prefix('=') {
+                    let v = v.trim_start();
+                    let q = v.chars().next()?;
+                    let v = &v[1..];
+                    return v.find(q).map(|e| v[..e].trim().to_owned());
+                }
+            }
+            rest = &rest[i + name.len()..];
+        }
+        None
+    };
+    (attr("name"), attr("package-version"))
 }
 
 impl XsltProcessor for UrdrXsltProcessor {
@@ -81,6 +151,9 @@ impl XsltProcessor for UrdrXsltProcessor {
     fn supports(&self, kind: &str, value: &str) -> bool {
         match kind {
             "feature" => TARGET_FEATURES.contains(&value),
+            // The one Unicode version the character data comes from, as
+            // for QT3 (docs/testing/qt3.md).
+            "unicode-version" => value == urdr_collation::UNICODE_VERSION,
             _ => true,
         }
     }
@@ -88,25 +161,49 @@ impl XsltProcessor for UrdrXsltProcessor {
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun {
         let unsupported = |why: &str| XsltRun::of(Execution::Unsupported(why.to_owned()));
         let test = &request.test_case.test;
-        if !test.packages.is_empty() || request.environment.is_some_and(|e| !e.packages.is_empty())
-        {
-            return unsupported("packages are not supported yet (X-04)");
-        }
+        let packages = test
+            .packages
+            .iter()
+            .chain(request.environment.iter().flat_map(|e| &e.packages));
         let stylesheets = test
             .stylesheets
             .iter()
             .chain(request.environment.iter().flat_map(|e| &e.stylesheets));
-        let Some(principal) = stylesheets.clone().find(|s| s.is_principal()) else {
-            return unsupported(
-                "no principal stylesheet (embedded stylesheets are not supported yet)",
-            );
+        let principal_file = match stylesheets.clone().find(|s| s.is_principal()) {
+            Some(s) => &s.file,
+            None => match packages
+                .clone()
+                .find(|p| p.role.as_deref() == Some("principal"))
+            {
+                Some(p) => &p.file,
+                None => {
+                    return unsupported(
+                        "no principal stylesheet (embedded stylesheets are not supported yet)",
+                    );
+                }
+            },
         };
-        let text = match std::fs::read(&principal.file) {
+        let library = CatalogPackages(
+            packages
+                .filter(|p| p.role.as_deref() != Some("principal"))
+                .map(|p| {
+                    let (name, version) = package_header(&p.file);
+                    (
+                        name.or_else(|| p.uri.clone()).unwrap_or_default(),
+                        version
+                            .or_else(|| p.package_version.clone())
+                            .unwrap_or_else(|| "1".into()),
+                        p.file.clone(),
+                    )
+                })
+                .collect(),
+        );
+        let text = match std::fs::read(principal_file) {
             Ok(t) => t,
             Err(e) => {
                 return XsltRun::of(Execution::Unsupported(format!(
                     "cannot read {}: {e}",
-                    principal.file.display()
+                    principal_file.display()
                 )));
             }
         };
@@ -123,9 +220,10 @@ impl XsltProcessor for UrdrXsltProcessor {
         let options = CompileOptions {
             static_params,
             loader: Some(&FileLoader),
+            packages: Some(&library),
         };
         let stylesheet =
-            match urdr_xslt::read_stylesheet(&text, &file_uri(&principal.file), &options) {
+            match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {
                 Ok(s) => s,
                 Err(e) => {
                     return XsltRun::of(Execution::Error {
@@ -138,7 +236,8 @@ impl XsltProcessor for UrdrXsltProcessor {
             let p = p.map_err(|e| format!("err:{}", e.code()));
             Execution::Value(Box::new(UrdrValue(v, p)))
         };
-        match self.run(&stylesheet, request) {
+        let messages = Arc::new(urdr_xslt::Messages::default());
+        let mut run = match self.run(&stylesheet, request, &messages) {
             Ok((principal, result)) => {
                 let mut run = XsltRun::of(value(principal, result.output));
                 run.result_documents = result
@@ -148,15 +247,20 @@ impl XsltProcessor for UrdrXsltProcessor {
                     .collect();
                 run
             }
-            Err(Failure::Unsupported(why)) => unsupported(&why),
+            Err(Failure::Unsupported(why)) => return unsupported(&why),
             Err(Failure::Error(code, message)) => {
                 if code.ends_with("NIMP0001") {
-                    unsupported(&message)
-                } else {
-                    XsltRun::of(Execution::Error { code, message })
+                    return unsupported(&message);
                 }
+                XsltRun::of(Execution::Error { code, message })
             }
-        }
+        };
+        run.messages = messages
+            .take()
+            .into_iter()
+            .map(|m| value(m, Ok(Params::default())))
+            .collect();
+        run
     }
 
     fn check(&mut self, value: &dyn QueryValue, assertion: &XsltAssertion) -> Result<bool, String> {
@@ -391,7 +495,9 @@ impl UrdrXsltProcessor {
             if src.defines_stylesheet {
                 continue;
             }
-            if src.select.is_some() || src.streaming || src.validation.is_some() {
+            // A source to stream is read whole: a processor without
+            // streaming runs streamable stylesheets that way.
+            if src.validation.as_deref().is_some_and(|v| v != "skip") {
                 return Err(Failure::Unsupported("this source document setup".into()));
             }
             let (bytes, file) = match (&src.file, &src.content) {
@@ -415,9 +521,22 @@ impl UrdrXsltProcessor {
                 space,
             )
             .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
-            let node = tree.root_handle();
+            let mut node = tree.root_handle();
             for u in [&src.uri, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());
+            }
+            if let Some(select) = &src.select {
+                let selected =
+                    xpath_text(select, &[], &[], Some(Item::Node(node)), Language::XPath)
+                        .map_err(Failure::Unsupported)?;
+                node = match selected.iter().next() {
+                    Some(Item::Node(n)) if selected.len() == 1 => n.clone(),
+                    _ => {
+                        return Err(Failure::Unsupported(
+                            "a source select that is not one node".into(),
+                        ));
+                    }
+                };
             }
             match src.role.as_deref() {
                 Some(".") => out.context_item = Some(Item::Node(node)),
@@ -432,6 +551,7 @@ impl UrdrXsltProcessor {
         &mut self,
         stylesheet: &urdr_xslt::compile::Stylesheet,
         request: &XsltRequest<'_>,
+        messages: &Arc<urdr_xslt::Messages>,
     ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
@@ -460,7 +580,7 @@ impl UrdrXsltProcessor {
             let q =
                 resolve_qname(name, &ctx, None).map_err(|e| Failure::Unsupported(e.to_string()))?;
             let check = XPathCheck {
-                xpath: p.select.clone(),
+                xpath: typed_select(p),
                 namespaces: p.namespaces.clone(),
             };
             let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
@@ -476,16 +596,21 @@ impl UrdrXsltProcessor {
                 .map_err(|e| Failure::Unsupported(e.to_string()))
         };
         let mut select = None;
+        let mut template_params = HashMap::new();
+        let mut tunnel_params = HashMap::new();
+        let mut function_params = Vec::new();
         let entry = match &test.initial {
+            // Without an entry point, templates are applied to the source
+            // document when there is one, and `xsl:initial-template` is
+            // called when there is none.
+            None if context_item.is_some() => Some(Entry::Mode(None)),
             None => None,
             Some(Initial::Mode {
                 name,
                 select: sel,
                 params: ps,
             }) => {
-                if !ps.is_empty() {
-                    return Err(Failure::Unsupported("initial mode parameters".into()));
-                }
+                entry_params(ps, &context_item, &mut template_params, &mut tunnel_params)?;
                 if let Some(sel) = sel {
                     let check = XPathCheck {
                         xpath: sel.clone(),
@@ -501,13 +626,20 @@ impl UrdrXsltProcessor {
                 })
             }
             Some(Initial::Template { name, params: ps }) => {
-                if !ps.is_empty() {
-                    return Err(Failure::Unsupported("initial template parameters".into()));
-                }
+                entry_params(ps, &context_item, &mut template_params, &mut tunnel_params)?;
                 Some(Entry::Template(resolve(name)?))
             }
-            Some(Initial::Function { .. }) => {
-                return Err(Failure::Unsupported("an initial function".into()));
+            Some(Initial::Function { name, params: ps }) => {
+                for p in ps {
+                    let check = XPathCheck {
+                        xpath: p.select.clone(),
+                        namespaces: p.namespaces.clone(),
+                    };
+                    function_params.push(
+                        xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?,
+                    );
+                }
+                Some(Entry::Function(resolve(name)?, ps.len()))
             }
         };
         let result = urdr_xslt::transform(
@@ -525,6 +657,12 @@ impl UrdrXsltProcessor {
                     None,
                 ),
                 current_datetime: None,
+                template_params,
+                tunnel_params,
+                function_params,
+                messages: Some(Arc::clone(messages)),
+                // The suite's `enable_assertions` dependency is met.
+                assertions: true,
                 ..TransformOptions::default()
             },
         )?;
@@ -533,4 +671,32 @@ impl UrdrXsltProcessor {
         let principal = result.principal.clone();
         Ok((principal, result))
     }
+}
+
+/// Evaluates the parameters of the initial mode or template into the
+/// ordinary and tunnel parameter maps.
+fn entry_params(
+    ps: &[XsltParam],
+    context_item: &Option<Item>,
+    params: &mut HashMap<(String, String), Sequence>,
+    tunnel: &mut HashMap<(String, String), Sequence>,
+) -> Result<(), Failure> {
+    for p in ps {
+        let name = p
+            .name
+            .as_deref()
+            .ok_or(Failure::Unsupported("a parameter without a name".into()))?;
+        let ctx = NameContext {
+            namespaces: Arc::new(p.namespaces.clone()),
+            default_element_namespace: String::new(),
+        };
+        let q = resolve_qname(name, &ctx, None).map_err(|e| Failure::Unsupported(e.to_string()))?;
+        let check = XPathCheck {
+            xpath: p.select.clone(),
+            namespaces: p.namespaces.clone(),
+        };
+        let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
+        if p.tunnel { &mut *tunnel } else { &mut *params }.insert((q.uri, q.local), v);
+    }
+    Ok(())
 }

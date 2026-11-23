@@ -12,11 +12,12 @@ use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::Params;
 use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span};
 
+use crate::cache::{Compiled, StylesheetCache};
 use crate::compile::{CompileOptions, ModuleLoader, read_stylesheet};
 use crate::error::XsltError;
 use crate::generate::{Entry, QName};
 use crate::space::{SpaceRules, parse_source};
-use crate::transform::{Prepared, TransformOptions, prepare, run};
+use crate::transform::{Prepared, TransformOptions, run};
 
 /// What `fn:transform` needs from its host.
 pub trait TransformHost: ModuleLoader {
@@ -31,6 +32,12 @@ pub trait TransformHost: ModuleLoader {
         prepared: &Prepared,
         base: &str,
     ) -> Result<Option<Arc<dyn AvailableDocuments>>, DynamicError>;
+
+    /// Where compiled stylesheets are kept between calls; `None`, the
+    /// default, compiles the stylesheet on every call.
+    fn stylesheets(&self) -> Option<&StylesheetCache> {
+        None
+    }
 }
 
 /// How the results come back (`delivery-format`).
@@ -152,15 +159,18 @@ pub fn call_transform(
     };
 
     let static_params = qname_map(get("static-params"), "static-params")?;
-    let stylesheet = read_stylesheet(
-        &bytes,
-        &base,
-        &CompileOptions {
-            static_params: static_params.clone(),
-            loader: Some(host),
-        },
-    )
+    let compile_options = CompileOptions {
+        static_params: static_params.clone(),
+        loader: Some(host),
+        packages: None,
+    };
+    let compiled = match host.stylesheets() {
+        Some(cache) => cache.compile(&bytes, &base, &compile_options),
+        None => read_stylesheet(&bytes, &base, &compile_options)
+            .map(|s| Arc::new(Compiled::from_stylesheet(s))),
+    }
     .map_err(xslt_error)?;
+    let stylesheet = &*compiled.stylesheet;
 
     let function_params = function_params(get("function-params"))?;
     if get("initial-function").is_some_and(|v| !v.is_empty()) && get("function-params").is_none() {
@@ -183,12 +193,12 @@ pub fn call_transform(
     };
     let template_params = qname_map(get("template-params"), "template-params")?;
     let tunnel_params = qname_map(get("tunnel-params"), "tunnel-params")?;
-    let prepared = prepare(&stylesheet, entry.as_ref()).map_err(xslt_error)?;
+    let prepared = compiled.prepare(entry.as_ref()).map_err(xslt_error)?;
     let documents = host.documents(&prepared, &stylesheet.settings.base_uri)?;
 
     // The source: `source-node` is the global context item and the
     // initial match selection, with the stylesheet's whitespace rules.
-    let space = SpaceRules::of(&stylesheet);
+    let space = SpaceRules::of(stylesheet);
     let strip = |item: Item| -> Result<Item, DynamicError> {
         match item {
             Item::Node(n) if !space.is_empty() => stripped(&n, &space),
@@ -245,7 +255,7 @@ pub fn call_transform(
     }
 
     let result = run(
-        &stylesheet,
+        stylesheet,
         &prepared,
         TransformOptions {
             entry: None,
@@ -260,6 +270,8 @@ pub fn call_transform(
             max_call_depth: None,
             interrupt: interrupt.clone(),
             current_datetime: None,
+            messages: None,
+            assertions: false,
         },
     )
     .map_err(|e| match interrupt.reason() {

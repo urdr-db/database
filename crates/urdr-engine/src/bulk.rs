@@ -135,6 +135,47 @@ impl Resources {
         })
     }
 
+    pub(crate) fn set_value_index(
+        &self,
+        user: &str,
+        database: &str,
+        collection: &str,
+        on: Option<bool>,
+    ) -> Result<bool, EngineError> {
+        crate::names::path("collection", collection)?;
+        crate::names::database(database)?;
+        self.check(
+            user,
+            &Action::ManageCollection {
+                database,
+                path: collection,
+            },
+        )?;
+        let path = collection.to_owned();
+        let changed = self.call(database, move |ctx| {
+            Box::pin(crate::resources::in_txn(ctx, async move |txn| match on {
+                Some(on) => ctx
+                    .catalog
+                    .set_value_index(txn, &path, on)
+                    .await
+                    .map_err(catalog_error),
+                // Nothing to change, but a missing collection still fails.
+                None => match ctx.catalog.collection(txn.snapshot(), &path).await {
+                    Ok(Some(_)) => Ok(false),
+                    Ok(None) => Err(crate::resources::not_found("collection", &path)),
+                    Err(e) => Err(catalog_error(e)),
+                },
+            }))
+        })?;
+        // The build pauses writes to the whole database, so it runs now
+        // only for a user who may cause that pause; otherwise, or if it
+        // cannot run now, the database builds it once idle.
+        if changed && on == Some(true) && self.may_build_value_indexes(user, database) {
+            let _ = self.build_value_indexes(user, database, collection);
+        }
+        Ok(changed)
+    }
+
     /// Whether `user` may build the deferred value indexes of database
     /// `name`: that needs `manage` on it.
     pub(crate) fn may_build_value_indexes(&self, user: &str, name: &str) -> bool {
@@ -159,6 +200,55 @@ impl Session {
         self.engine
             .resources
             .defer_value_index(&self.user, database, collection.trim_matches('/'))
+    }
+
+    /// Turns the value index of `collection` on or off: its
+    /// `path_index` setting (decision `index-admin`). Returns whether the
+    /// setting changed. Needs `manage` on the collection.
+    ///
+    /// Turned off, lookups in the collection use the path index at once,
+    /// and its entries are dropped, and their space comes back, at the
+    /// next value index build. Turned on, the index is built from the
+    /// documents like one a bulk import deferred: at once when this user
+    /// has `manage` on the database and no other transaction is running,
+    /// otherwise once the database has been idle for five minutes, at its
+    /// next open, or at [`build_value_indexes`](Self::build_value_indexes).
+    /// Queries give the same answers meanwhile, more slowly.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` without `manage` on the collection, `urdr:RES0001`
+    /// if the database or the collection does not exist, `urdr:STOR0001`
+    /// if the storage failed.
+    pub fn set_value_index(
+        &self,
+        database: &str,
+        collection: &str,
+        on: bool,
+    ) -> Result<bool, EngineError> {
+        self.set_collection_settings(database, collection, Some(on))
+    }
+
+    /// Changes the settings of `collection` that are `Some`, as the
+    /// protocol's `SetCollectionSettings` does: today only the value index
+    /// ([`set_value_index`](Self::set_value_index)). With nothing to
+    /// change it changes nothing, but still fails as a change would.
+    /// Returns whether a setting changed. Needs `manage` on the
+    /// collection.
+    ///
+    /// # Errors
+    /// As [`set_value_index`](Self::set_value_index).
+    pub fn set_collection_settings(
+        &self,
+        database: &str,
+        collection: &str,
+        value_index: Option<bool>,
+    ) -> Result<bool, EngineError> {
+        self.engine.resources.set_value_index(
+            &self.user,
+            database,
+            collection.trim_matches('/'),
+            value_index,
+        )
     }
 
     /// Builds every value index of `database` that

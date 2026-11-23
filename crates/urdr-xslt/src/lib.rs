@@ -21,12 +21,14 @@
 #![deny(missing_docs)]
 
 pub mod analyze;
+pub mod cache;
 pub mod call;
 pub mod compile;
 pub mod error;
 pub mod generate;
 pub mod names;
 pub mod output;
+pub mod package;
 pub mod pattern;
 pub mod space;
 pub mod static_eval;
@@ -34,6 +36,7 @@ pub mod transform;
 pub mod tree;
 pub mod xpath;
 
+pub use cache::{Compiled, StylesheetCache};
 pub use call::{TransformHost, call_transform};
 pub use compile::{
     CompileOptions, Declaration, FileLoader, Instr, ModuleLoader, Stylesheet, XslElement,
@@ -41,7 +44,8 @@ pub use compile::{
 };
 pub use error::{Location, XsltError};
 pub use generate::Entry;
+pub use package::{Component, ComponentId, ComponentKind, PackageLoader, Visibility};
 pub use space::{SpaceRules, parse_source};
 pub use transform::{
-    Prepared, ResultDocument, TransformOptions, TransformResult, prepare, run, transform,
+    Messages, Prepared, ResultDocument, TransformOptions, TransformResult, prepare, run, transform,
 };

@@ -103,6 +103,15 @@ stylesheet: `err:XTSE0010` for an element XSLT does not know,
 they answer `400`; a missing stylesheet or source answers `404`
 (`urdr:RES0001`).
 
+## Compiled once, run many times
+
+The server keeps the 64 stylesheets it compiled most recently, so the
+second run of a stylesheet skips compiling it. Each run still reads the
+stylesheet and everything it imports or includes, with your permissions,
+and compiles again when any of those texts changed: storing a new
+version of a stylesheet takes effect on its next run. This works the same
+for stored stylesheets, sent ones and `fn:transform`.
+
 ## Calling a stylesheet from a query (`fn:transform`)
 
 A query can run a stylesheet with `fn:transform` and keep working with
@@ -149,8 +158,20 @@ such as `err:XTDE0700`, with its place in the message, and a document it
 may not read is `err:FOXT0003`; a query can catch either with
 `try`/`catch`.
 
+## Messages and assertions
+
+`xsl:message` with `terminate="yes"` stops the run with its error code
+(`err:XTMM9000` unless `error-code` names another), as it should. The
+text of other messages is not returned yet: the server drops it until it
+is decided where messages go. `xsl:assert` checks are off when a
+stylesheet runs in the server, as most XSLT processors leave them off
+unless asked.
+
 ## Not yet
 
 - Running a stylesheet from Studio.
-- Stylesheets are compiled on every run; there is no cache yet.
 - Streaming (`xsl:stream`) and schema-aware XSLT.
+- Stylesheet packages in the database. The XSLT engine understands
+  `xsl:package` and `xsl:use-package`, with visibility and overrides,
+  but a stylesheet run in the server cannot find a package yet; a
+  `packages/` folder in each database is planned.

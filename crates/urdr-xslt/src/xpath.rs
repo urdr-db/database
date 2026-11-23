@@ -47,7 +47,7 @@ pub struct NameContext {
 }
 
 impl NameContext {
-    fn lookup(&self, prefix: &str) -> Option<&str> {
+    pub(crate) fn lookup(&self, prefix: &str) -> Option<&str> {
         self.namespaces
             .iter()
             .rev()
@@ -111,6 +111,13 @@ impl XPathText {
         let range = self.add(source, pos);
         urdr_xq_syntax::parse_expr_in(&self.text, range, options())
             .map_err(|e| (syntax_error(&e), e.span()))
+    }
+
+    /// The text a span of a parsed expression covers.
+    pub(crate) fn slice(&self, span: Span) -> &str {
+        self.text
+            .get(span.start as usize..span.end as usize)
+            .unwrap_or("")
     }
 
     /// Parses a sequence type written at `pos`.

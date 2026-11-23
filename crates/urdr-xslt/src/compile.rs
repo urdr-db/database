@@ -25,6 +25,7 @@ use urdr_xq_syntax::ast::{Expr, SequenceType};
 
 use crate::error::{Location, Result, XsltError};
 use crate::names::{self, ElementSyntax, Role, STANDARD_ATTRIBUTES, XSLT_NS};
+use crate::package::{Component, ComponentKind, PackageLoader, Visibility};
 use crate::static_eval::{self, StaticScope};
 use crate::tree::{self, Element, Node, Pos, SourceMap, XName};
 use crate::xpath::{
@@ -104,6 +105,8 @@ pub struct CompileOptions<'a> {
     pub static_params: HashMap<(String, String), Sequence>,
     /// Reads included and imported modules; `None` refuses them.
     pub loader: Option<&'a dyn ModuleLoader>,
+    /// Finds the packages `xsl:use-package` names; `None` finds none.
+    pub packages: Option<&'a dyn PackageLoader>,
 }
 
 impl std::fmt::Debug for CompileOptions<'_> {
@@ -114,6 +117,7 @@ impl std::fmt::Debug for CompileOptions<'_> {
                 &self.static_params.keys().collect::<Vec<_>>(),
             )
             .field("loader", &self.loader.is_some())
+            .field("packages", &self.packages.is_some())
             .finish()
     }
 }
@@ -275,6 +279,9 @@ pub struct Declaration {
     /// Import precedence: modules imported earlier have lower precedence
     /// (section 3.11.3).
     pub precedence: u32,
+    /// 0 for the stylesheet's own declarations; otherwise the use of a
+    /// package (`xsl:use-package`) it comes from, counted from 1.
+    pub package: u32,
 }
 
 /// A stylesheet read and checked, ready for the template compiler.
@@ -298,9 +305,29 @@ pub struct Stylesheet {
     pub declared_modes: bool,
     /// Where the principal module's root element is.
     pub root_pos: Pos,
+    /// The `name` of the principal package (`xsl:package`).
+    pub name: Option<String>,
+    /// The components of the principal package with their visibility
+    /// (section 3.5.3), hidden ones left out.
+    pub components: Vec<Component>,
 }
 
 impl Stylesheet {
+    /// The visibility of a component of the principal package, if it has
+    /// one by that name.
+    #[must_use]
+    pub fn visibility(
+        &self,
+        kind: ComponentKind,
+        name: &(String, String),
+        arity: usize,
+    ) -> Option<Visibility> {
+        self.components
+            .iter()
+            .find(|c| c.id.kind == kind && c.id.name == *name && c.id.arity == arity)
+            .map(|c| c.visibility)
+    }
+
     /// The place in the stylesheet a span of an expression comes from.
     #[must_use]
     pub fn location(&self, span: Span) -> Option<Location> {
@@ -313,16 +340,85 @@ impl Stylesheet {
 /// # Errors
 /// The first static error, with its place in the stylesheet.
 pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> Result<Stylesheet> {
-    let mut c = Compiler {
-        out: Stylesheet::default(),
-        options,
-        loading: Vec::new(),
-        precedence: 0,
-        pending: Vec::new(),
-    };
-    c.out.statics.values.clone_from(&options.static_params);
+    let mut c = Compiler::new(options, Vec::new(), 0);
     c.principal(text, uri)?;
+    c.link()?;
+    // A stylesheet must not keep abstract components (section 3.5.3.3).
+    if let Some(a) = c
+        .out
+        .components
+        .iter()
+        .find(|c| c.visibility == Visibility::Abstract)
+    {
+        return Err(err(
+            "XTSE3080",
+            format!(
+                "{} is abstract, so the package cannot run as a stylesheet",
+                a.id.name.1
+            ),
+        )
+        .at(Some(c.out.sources.location(c.out.root_pos))));
+    }
     crate::analyze::check(&c.out)?;
+    Ok(c.out)
+}
+
+/// Compiles the package that `u` (`xsl:use-package`) names, sharing the
+/// source map and expression texts of `out`, the using package.
+fn used_package(
+    options: &CompileOptions<'_>,
+    stack: &[String],
+    out: &mut Stylesheet,
+    u: &XslElement,
+    uses: &mut u32,
+) -> Result<Stylesheet> {
+    let loc = Some(out.sources.location(u.pos));
+    let fail = |code: &str, m: String| err(code, m).at(loc.clone());
+    let name = u.text("name").unwrap_or_default().trim().to_owned();
+    let range = u.text("package-version").unwrap_or("*").trim().to_owned();
+    if !crate::package::valid_range(&range) {
+        return Err(fail(
+            "XTSE0020",
+            format!("'{range}' is not a valid package version range"),
+        ));
+    }
+    if stack.contains(&name) {
+        return Err(fail(
+            "XTSE3005",
+            format!("package {name} depends on itself"),
+        ));
+    }
+    let Some(loader) = options.packages else {
+        return Err(fail(
+            "XTSE3000",
+            format!("packages cannot be found here, so {name} cannot be used"),
+        ));
+    };
+    let Some(version) = crate::package::choose(loader, &name, &range) else {
+        return Err(fail(
+            "XTSE3000",
+            format!("there is no package {name} with a version in '{range}'"),
+        ));
+    };
+    let (uri, text) = loader
+        .load(&name, &version)
+        .map_err(|m| fail("XTSE3000", m))?;
+    let mut inner = stack.to_vec();
+    inner.push(name.clone());
+    let mut c = Compiler::new(options, inner, *uses);
+    c.out.sources = std::mem::take(&mut out.sources);
+    c.out.xpath = std::mem::take(&mut out.xpath);
+    let r = c.principal(&text, &uri).and_then(|()| {
+        if !c.out.is_package {
+            return Err(fail("XTSE3000", format!("{uri} is not an xsl:package")));
+        }
+        c.link()?;
+        crate::analyze::check(&c.out)
+    });
+    out.sources = std::mem::take(&mut c.out.sources);
+    out.xpath = std::mem::take(&mut c.out.xpath);
+    *uses = c.uses;
+    r?;
     Ok(c.out)
 }
 
@@ -336,6 +432,13 @@ struct Compiler<'a, 'o> {
     /// Declarations of the module being read, with its precedence given
     /// when the module is finished (after its imports).
     pending: Vec<XslElement>,
+    /// How many imports deep the module being read is.
+    imported: u32,
+    /// Names of the packages being compiled, outermost first, to detect
+    /// cycles.
+    packages: Vec<String>,
+    /// Uses of packages so far.
+    uses: u32,
 }
 
 fn err(code: &str, message: impl Into<String>) -> XsltError {
@@ -433,6 +536,8 @@ enum TextSyntax {
     },
     /// A single character.
     Char,
+    /// Names and wildcards of `xsl:expose` and `xsl:accept`.
+    Tokens,
 }
 
 fn text_syntax(element: &str, attr: &str) -> TextSyntax {
@@ -446,6 +551,7 @@ fn text_syntax(element: &str, attr: &str) -> TextSyntax {
         (_, "use-attribute-sets" | "use-character-maps") => TextSyntax::Names,
         ("template", "mode") => TextSyntax::Mode { list: true },
         ("apply-templates", "mode") => TextSyntax::Mode { list: false },
+        ("expose" | "accept", "names") => TextSyntax::Tokens,
         (
             "decimal-format",
             "decimal-separator" | "grouping-separator" | "percent" | "per-mille" | "zero-digit"
@@ -565,6 +671,14 @@ fn enumeration(element: &str, attr: &str) -> Option<&'static [&'static str]> {
             "deep-descent",
             "ascent",
         ],
+        ("expose" | "accept", "component") => &[
+            "template",
+            "function",
+            "attribute-set",
+            "variable",
+            "mode",
+            "*",
+        ],
         ("expose" | "accept", "visibility") => {
             &["public", "private", "final", "abstract", "hidden"]
         }
@@ -583,7 +697,34 @@ enum Place {
     SequenceConstructor,
 }
 
-impl Compiler<'_, '_> {
+impl<'a, 'o> Compiler<'a, 'o> {
+    fn new(options: &'a CompileOptions<'o>, packages: Vec<String>, uses: u32) -> Self {
+        let mut c = Compiler {
+            out: Stylesheet::default(),
+            options,
+            loading: Vec::new(),
+            precedence: 0,
+            pending: Vec::new(),
+            imported: 0,
+            packages,
+            uses,
+        };
+        c.out.statics.values.clone_from(&options.static_params);
+        c
+    }
+
+    /// Joins the packages this one uses to it ([`crate::package::link`]).
+    fn link(&mut self) -> Result<()> {
+        let options = self.options;
+        let mut stack = self.packages.clone();
+        stack.extend(self.out.name.clone());
+        crate::package::link(
+            &mut self.out,
+            &mut |out, u, uses| used_package(options, &stack, out, u, uses),
+            &mut self.uses,
+        )
+    }
+
     fn locate(&self, pos: Pos) -> Option<Location> {
         Some(self.out.sources.location(pos))
     }
@@ -617,6 +758,17 @@ impl Compiler<'_, '_> {
         let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
         self.out.is_package = root.is_xsl("package");
+        if self.out.is_package {
+            self.out.name = root.value("name").map(|n| n.trim().to_owned());
+            if let Some(v) = root.value("package-version") {
+                if !crate::package::valid_version(v) {
+                    return Err(self.at(
+                        err("XTSE0020", format!("'{v}' is not a valid package version")),
+                        root.pos,
+                    ));
+                }
+            }
+        }
         self.out.declared_modes = self.out.is_package
             && root.value("declared-modes").and_then(parse_yes_no) != Some(false);
         self.out.root_pos = root.pos;
@@ -1075,6 +1227,7 @@ impl Compiler<'_, '_> {
             return Ok(());
         }
         self.check_attributes(&root, names::element(&root.name.local), settings)?;
+        let in_package = root.is_xsl("package");
         let saved = std::mem::take(&mut self.pending);
         for child in root.children {
             let el = match child {
@@ -1133,7 +1286,10 @@ impl Compiler<'_, '_> {
                     let outer = std::mem::take(&mut self.pending);
                     let sub_settings = self.root_settings(&mut sub)?;
                     self.loading.push(uri);
-                    self.module(sub, &sub_settings, false)?;
+                    self.imported += 1;
+                    let r = self.module(sub, &sub_settings, false);
+                    self.imported -= 1;
+                    r?;
                     self.loading.pop();
                     self.pending = outer;
                 }
@@ -1154,6 +1310,21 @@ impl Compiler<'_, '_> {
                     self.loading.push(uri);
                     self.module_included(sub, &sub_settings)?;
                     self.loading.pop();
+                }
+                "expose" if !in_package => {
+                    return Err(self.at(
+                        err("XTSE0010", "xsl:expose can only be a child of xsl:package"),
+                        el.pos,
+                    ));
+                }
+                "use-package" if self.imported > 0 => {
+                    return Err(self.at(
+                        err(
+                            "XTSE3008",
+                            "xsl:use-package cannot be in a module that is imported",
+                        ),
+                        el.pos,
+                    ));
                 }
                 _ => {
                     self.top_level(el, &child_settings)?;
@@ -1205,6 +1376,7 @@ impl Compiler<'_, '_> {
             self.out.declarations.push(Declaration {
                 element,
                 precedence,
+                package: 0,
             });
         }
     }
@@ -1334,6 +1506,30 @@ impl Compiler<'_, '_> {
         })?;
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
         crate::pattern::check(&e).map_err(|x| self.at_span(x, pos))?;
+        // current-group() and current-grouping-key() have no value in a
+        // pattern.
+        let mut probe = e.clone();
+        crate::xpath::walk_exprs(&mut probe, &mut |x| match &x.kind {
+            urdr_xq_syntax::ast::ExprKind::FunctionCall { name, args }
+                if args.is_empty() && name.uri.as_deref() == Some(crate::names::FN_NS) =>
+            {
+                let code = match name.local.as_str() {
+                    "current-group" => "XTSE1060",
+                    "current-grouping-key" => "XTSE1070",
+                    _ => return Ok(()),
+                };
+                Err((
+                    XsltError::new(
+                        code,
+                        format!("{}() cannot be used in a pattern", name.local),
+                    ),
+                    x.span,
+                ))
+            }
+            _ => Ok(()),
+        })
+        .map_err(|x| self.at_span(x, pos))?;
+        self_document_steps(&mut e, &self.out.xpath);
         Ok(e)
     }
 
@@ -1466,6 +1662,9 @@ impl Compiler<'_, '_> {
         };
         match text_syntax(element, name) {
             TextSyntax::Any => Ok(()),
+            TextSyntax::Tokens => value.split_whitespace().try_for_each(|t| {
+                crate::package::check_token(t, &settings.names).map_err(|e| self.at(e, a.pos))
+            }),
             TextSyntax::Name => qname(value),
             TextSyntax::Names => value.split_whitespace().try_for_each(|n| {
                 resolve_qname(n, &settings.names, None)
@@ -1633,7 +1832,8 @@ impl Compiler<'_, '_> {
                 let mut out = Vec::new();
                 for n in &e.children {
                     match n {
-                        Node::Text(t, p) => out.push(Instr::Text(t.clone(), *p)),
+                        // A text value template with `expand-text="yes"`.
+                        Node::Text(t, p) => out.push(self.text(t, *p, settings)?),
                         Node::Element(c) => {
                             return Err(
                                 self.at(err("XTSE0010", "xsl:text can contain only text"), c.pos)
@@ -2178,4 +2378,41 @@ fn string_join(v: &Sequence, sep: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(sep)
+}
+
+/// Gives the first step of each relative path in pattern `e` the self
+/// axis when it tests `document-node()` without naming an axis
+/// (section 5.5.3): `document-node()/a` matches `a` children of a
+/// document.
+fn self_document_steps(e: &mut Expr, text: &crate::xpath::XPathText) {
+    use urdr_xq_syntax::ast::{Axis, BinaryOp, ExprKind, KindTest, NodeTest, PathRoot, StepKind};
+    match &mut e.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Except,
+            lhs,
+            rhs,
+        } => {
+            self_document_steps(lhs, text);
+            self_document_steps(rhs, text);
+        }
+        ExprKind::Path {
+            root: PathRoot::Relative,
+            steps,
+        } => {
+            if let Some(first) = steps.first_mut() {
+                let explicit = text.slice(first.span).trim_start().starts_with("child");
+                if let StepKind::Axis {
+                    axis: axis @ Axis::Child,
+                    test: NodeTest::Kind(KindTest::Document(_)),
+                    ..
+                } = &mut first.kind
+                {
+                    if !explicit {
+                        *axis = Axis::SelfAxis;
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
 }

@@ -260,6 +260,79 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await expect(detail).toContainText("None. ft:search reads the documents directly.");
 });
 
+test("declares and drops range indexes and switches the value index", async ({ page, browser }) => {
+  const setup = await admin();
+  await setup.createDatabase("annals");
+  await setup.createCollection("annals", "years");
+  await setup.storeDocument("annals", "years/a.xml", '<r><entry date="1850-02-01"><w>čáp</w></entry></r>');
+  await setup.createUser("ivo", "ivo's password");
+  await setup.grant({ user: "ivo" }, { privilege: "manage", database: "annals", collection: "years" });
+  await setup.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await sections(page).getByRole("button", { name: "Indexes" }).click();
+  await choose(page.getByLabel("Database"), "annals");
+  const table = page.getByRole("table");
+  await table.getByRole("row", { name: /years/ }).click();
+  const detail = page.getByRole("region", { name: "Indexes of years" });
+  await expect(detail).toContainText("None. Range and sorted lookups");
+
+  // A two-key range index, declared through the dialog, is listed as declared.
+  await detail.getByRole("button", { name: "New range index" }).click();
+  await dialog(page).getByLabel("Name").fill("dates");
+  await dialog(page).getByLabel(/^Target/).fill("//entry");
+  await dialog(page).getByLabel("Key 1 expression").fill("@date");
+  await choose(dialog(page).getByLabel("Key 1 type"), "Date (xs:date)");
+  await dialog(page).getByRole("button", { name: "Add a key" }).click();
+  await dialog(page).getByLabel("Key 2 expression").fill("w");
+  await dialog(page).getByLabel("Key 2 collation").fill("http://www.w3.org/2013/collation/UCA?lang=cs");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(page.getByText("Created range index dates on years.")).toBeVisible();
+  const card = detail.getByRole("group", { name: "Range index dates" });
+  await expect(card).toContainText("//entry");
+  await expect(card).toContainText("@date · Date (xs:date)");
+  await expect(card).toContainText("UCA?lang=cs");
+  await expect(table.getByRole("row", { name: /years/ })).toContainText("dates");
+  // A bad target is refused with the server's message.
+  await detail.getByRole("button", { name: "New range index" }).click();
+  await dialog(page).getByLabel("Name").fill("bad");
+  await dialog(page).getByLabel(/^Target/).fill("//entry[1]");
+  await dialog(page).getByLabel("Key 1 expression").fill("@date");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("INDX0001");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // The value index: an administrator turns it off and on, built at once.
+  await detail.getByRole("button", { name: "Turn off" }).click();
+  await dialog(page).getByRole("button", { name: "Turn off" }).click();
+  await expect(table.getByRole("row", { name: /years/ })).toContainText("Off");
+  await detail.getByRole("button", { name: "Turn on" }).click();
+  await dialog(page).getByRole("button", { name: "Turn on" }).click();
+  await expect(page.getByText("Turned on and built the value index of years.")).toBeVisible();
+  await expect(table.getByRole("row", { name: /years/ })).not.toContainText("Off");
+
+  // A collection manager may do the same; the build then waits for the
+  // server, as it pauses the whole database.
+  const as = await loginAs(browser, "ivo", "ivo's password");
+  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await sections(as).getByRole("button", { name: "Indexes" }).click();
+  await choose(as.getByLabel("Database"), "annals");
+  await as.getByRole("table").getByRole("row", { name: /years/ }).click();
+  const theirs = as.getByRole("region", { name: "Indexes of years" });
+  await theirs.getByRole("button", { name: "Turn off" }).click();
+  await dialog(as).getByRole("button", { name: "Turn off" }).click();
+  await theirs.getByRole("button", { name: "Turn on" }).click();
+  await expect(dialog(as)).toContainText("idle for five minutes");
+  await dialog(as).getByRole("button", { name: "Turn on" }).click();
+  await expect(as.getByRole("table").getByRole("row", { name: /years/ })).toContainText("Deferred");
+  await expect(theirs.getByRole("button", { name: "Build now" })).toHaveCount(0);
+  await theirs.getByRole("button", { name: "Drop range index dates" }).click();
+  await dialog(as).getByRole("button", { name: "Drop" }).click();
+  await expect(theirs.getByRole("group", { name: "Range index dates" })).toHaveCount(0);
+  await as.context().close();
+});
+
 test("administrators add and remove schema sites; the configuration's stay fixed", async ({ page, browser }) => {
   const setup = await admin();
   await setup.createUser("noor", "noor's password");

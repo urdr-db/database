@@ -30,9 +30,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `validate-request`); minor 8 added schemas on plain `http:` after the
  * user agrees: `allowHttp` and `httpSchemas` (decision `schema-sources`);
  * minor 9 added login tokens: `CreateToken`, `RevokeToken` and the `TOKEN`
- * login (decision `login-tokens`).
+ * login (decision `login-tokens`); minor 10 added index administration:
+ * `CreateRangeIndex`, `DropRangeIndex`, `SetCollectionSettings` and range
+ * indexes in `IndexList` (decision `index-admin`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 10 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 11 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -92,13 +94,19 @@ export const HTTP_SCHEMAS_MINOR = 8;
  * connection over a frame type it does not know.
  */
 export const TOKENS_MINOR = 9;
+/**
+ * The first minor version of major 1 whose servers know `CreateRangeIndex`,
+ * `DropRangeIndex` and `SetCollectionSettings`, and list range indexes. An
+ * older server ends the connection over a frame type it does not know.
+ */
+export const INDEX_ADMIN_MINOR = 10;
 
 /**
  * The first minor version of major 1 whose servers write HTTP API requests
  * to the server log, marked by `ServerLogEntry.transport` (decision
  * `http-scope`).
  */
-export const HTTP_LOG_MINOR = 10;
+export const HTTP_LOG_MINOR = 11;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
@@ -171,6 +179,9 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.CREATE_TOKEN]: v1.CreateTokenSchema,
   [v1.FrameType.TOKEN]: v1.TokenSchema,
   [v1.FrameType.REVOKE_TOKEN]: v1.RevokeTokenSchema,
+  [v1.FrameType.CREATE_RANGE_INDEX]: v1.CreateRangeIndexSchema,
+  [v1.FrameType.DROP_RANGE_INDEX]: v1.DropRangeIndexSchema,
+  [v1.FrameType.SET_COLLECTION_SETTINGS]: v1.SetCollectionSettingsSchema,
   [v1.FrameType.VALIDATE]: v1.ValidateSchema,
   [v1.FrameType.VALIDATION_REPORT]: v1.ValidationReportSchema,
   [v1.FrameType.ERROR]: v1.ErrorSchema,

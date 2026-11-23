@@ -54,6 +54,41 @@ pub struct TransformOptions {
     /// browser) needs this set, or those functions fail with
     /// `urdr:NIMP0001`.
     pub current_datetime: Option<urdr_xdm::DateTime>,
+    /// Receives the documents `xsl:message` and failed `xsl:assert`
+    /// instructions make, also when the transformation then fails;
+    /// `None` drops them.
+    pub messages: Option<Arc<Messages>>,
+    /// Check `xsl:assert` instructions. Off by default, as the
+    /// specification asks (section 23.2).
+    pub assertions: bool,
+}
+
+/// Collects the messages of a transformation (`xsl:message`), each a
+/// document node, in the order they were made.
+#[derive(Debug, Default)]
+pub struct Messages(std::sync::Mutex<Vec<Sequence>>);
+
+impl Messages {
+    /// The messages so far, leaving none.
+    pub fn take(&self) -> Vec<Sequence> {
+        std::mem::take(
+            &mut *self
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+}
+
+impl urdr_xq_exec::TraceSink for Messages {
+    fn trace(&self, label: &str, value: &Sequence) {
+        if label == crate::generate::MESSAGE_LABEL {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(value.clone());
+        }
+    }
 }
 
 impl Default for Entry {
@@ -192,10 +227,18 @@ pub fn run(
     options: TransformOptions,
 ) -> Result<TransformResult> {
     let mut variables = HashMap::new();
-    for ((uri, local), required) in &prepared.params {
-        match options.params.get(&(uri.clone(), local.clone())) {
+    for (i, ((uri, local), required)) in prepared.params.iter().enumerate() {
+        // A static parameter keeps the value it had when the stylesheet
+        // was compiled.
+        let key = (uri.clone(), local.clone());
+        let value = stylesheet
+            .statics
+            .values
+            .get(&key)
+            .or_else(|| options.params.get(&key));
+        match value {
             Some(v) => {
-                variables.insert(var_name(uri, local), v.clone());
+                variables.insert(var_name(GEN_NS, &crate::generate::param_var(i)), v.clone());
             }
             None if *required => {
                 return Err(XsltError::new(
@@ -205,6 +248,15 @@ pub fn run(
             }
             None => {}
         }
+    }
+    if matches!(prepared.entry, Entry::Mode(_))
+        && options.select.is_none()
+        && options.context_item.is_none()
+    {
+        return Err(XsltError::new(
+            "XTDE0044",
+            "a transformation that starts in a mode needs an initial match selection",
+        ));
     }
     let select = options.select.clone().unwrap_or_else(|| {
         options
@@ -235,6 +287,10 @@ pub fn run(
     for (i, arg) in options.function_params.iter().enumerate() {
         variables.insert(var_name(GEN_NS, &format!("arg{}", i + 1)), arg.clone());
     }
+    variables.insert(
+        var_name(GEN_NS, crate::generate::ASSERTIONS_VAR),
+        Sequence::one(urdr_xdm::AtomicValue::boolean(options.assertions)),
+    );
     let dc = DynamicContext {
         context_item: options.context_item.clone(),
         variables,
@@ -246,10 +302,22 @@ pub fn run(
         // expressions wrapped in the `urdr:xpath1-compatibility` pragma.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
+        trace: options
+            .messages
+            .clone()
+            .map(|m| m as Arc<dyn urdr_xq_exec::TraceSink>),
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
         let (_, code) = e.code_name();
+        // The XQuery errors of node construction that XSLT names itself.
+        let code = match code {
+            // Two namespace nodes for one prefix.
+            "XQDY0102" => "XTDE0430",
+            // A map or function item in the content of a node.
+            "XQTY0105" => "XTDE0450",
+            c => c,
+        };
         XsltError::new(code.to_owned(), e.message.clone())
     })?;
     split_result_documents(

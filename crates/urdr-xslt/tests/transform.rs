@@ -325,3 +325,29 @@ fn separators_keep_their_spaces() {
         r#"<out x="1, 2">1 - 2</out>"#
     );
 }
+
+#[test]
+fn conditional_content() {
+    // xsl:where-populated drops what is deemed empty; xsl:on-empty and
+    // xsl:on-non-empty depend on the other instructions (section 8.4).
+    let body = r#"
+        <xsl:template match="/">
+          <out>
+            <xsl:for-each select="a/list">
+              <xsl:where-populated>
+                <table class="x">
+                  <xsl:on-non-empty><thead/></xsl:on-non-empty>
+                  <xsl:variable name="n" select="count(item)"/>
+                  <xsl:for-each select="item"><tr n="{$n}">{.}</tr></xsl:for-each>
+                </table>
+              </xsl:where-populated>
+              <xsl:value-of select="''"/>
+              <xsl:on-empty><p>none</p></xsl:on-empty>
+            </xsl:for-each>
+          </out>
+        </xsl:template>"#;
+    assert_eq!(
+        run(body, "<a><list><item>1</item></list><list/></a>"),
+        r#"<out><table class="x"><thead/><tr n="1">1</tr></table><p>none</p></out>"#
+    );
+}

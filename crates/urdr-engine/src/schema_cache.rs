@@ -10,7 +10,8 @@
 //! schema documents named) and holds the fingerprint of every document the
 //! schema was read from, includes and imports too, and of every one looked
 //! for and not found. Before an entry is used, each of those documents is
-//! read again as the caller may read it and its fingerprint compared, so:
+//! looked up again as the caller may see it and its fingerprint compared,
+//! so:
 //!
 //! - an edited schema document takes effect at once: its fingerprint
 //!   differs, and the schema is compiled again;
@@ -18,18 +19,18 @@
 //!   fingerprint, which differs, and the schema is compiled again with the
 //!   caller's own rights, which then report the refusal.
 //!
-//! Fingerprints are 64-bit SipHash values with keys chosen at random when
-//! the process starts, so nobody can make two documents collide on
-//! purpose. The cache holds at most [`CAPACITY`] schemas and forgets the
-//! one used least recently.
+//! A stored document's fingerprint is its stamp, the database's
+//! incarnation and the document's content ID ([`print_stamp`]), so the
+//! check reads only the catalog, not the document: storing it again, even
+//! unchanged, gives it a new ID. A web copy's fingerprint is a hash of its
+//! bytes, read from the server's store. Fingerprints are 64-bit SipHash
+//! values with keys chosen at random when the process starts, so nobody
+//! can make two collide on purpose. The cache holds at most [`CAPACITY`]
+//! schemas and forgets the one used least recently.
 
 use std::collections::VecDeque;
-use std::fmt::{self, Write as _};
 use std::hash::{BuildHasher, Hasher};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
-
-use urdr_xml_parse::Event;
-use urdr_xml_validate::xsd::Schema;
 
 use crate::schemas::{Print, Sources};
 
@@ -48,48 +49,53 @@ pub(crate) fn print_bytes(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
-/// The fingerprint of a stored document, from the events it was stored
-/// from, which give back its exact markup (invariant 21).
-pub(crate) fn print_events(events: &[Event]) -> u64 {
-    struct Feed<H>(H);
-    impl<H: Hasher> fmt::Write for Feed<H> {
-        fn write_str(&mut self, s: &str) -> fmt::Result {
-            self.0.write(s.as_bytes());
-            Ok(())
-        }
-    }
-    let mut feed = Feed(keys().build_hasher());
-    for e in events {
-        // Writing to a hasher cannot fail.
-        let _ = write!(feed, "{e:?}\u{0}");
-    }
-    feed.0.finish()
+/// The fingerprint of a stored document, from its stamp: the database's
+/// incarnation and the document's content ID, which the catalog never
+/// gives to other content in that database. Checking it reads nothing.
+pub(crate) fn print_stamp(incarnation: u64, id: u64) -> u64 {
+    let mut h = keys().build_hasher();
+    h.write_u8(b's');
+    h.write_u64(incarnation);
+    h.write_u64(id);
+    h.finish()
 }
 
 #[derive(Debug)]
-struct Entry {
+struct Entry<T> {
     key: String,
     prints: Vec<Print>,
-    schema: Arc<Schema>,
+    /// The schema documents it was read from, as validation reports list
+    /// them.
+    used: Vec<String>,
+    schema: Arc<T>,
 }
 
-/// The server's compiled schemas.
-#[derive(Debug, Default)]
-pub(crate) struct SchemaCache {
+/// Compiled schemas of one kind: XML Schemas, or RELAX NG grammars.
+#[derive(Debug)]
+pub(crate) struct SchemaCache<T> {
     /// Most recently used first.
-    entries: Mutex<VecDeque<Entry>>,
+    entries: Mutex<VecDeque<Entry<T>>>,
 }
 
-impl SchemaCache {
-    /// The schema kept for `key`, if every document it was read from still
-    /// has the same fingerprint as `sources` reads it now.
-    pub(crate) fn get(&self, key: &str, sources: &Sources<'_>) -> Option<Arc<Schema>> {
-        let (prints, schema) = {
+impl<T> Default for SchemaCache<T> {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::default(),
+        }
+    }
+}
+
+impl<T> SchemaCache<T> {
+    /// The schema kept for `key`, and the documents it was read from, if
+    /// every one of them still has the same fingerprint as `sources` sees
+    /// it now.
+    pub(crate) fn get(&self, key: &str, sources: &Sources<'_>) -> Option<(Arc<T>, Vec<String>)> {
+        let (prints, used, schema) = {
             let entries = self.lock();
             let e = entries.iter().find(|e| e.key == key)?;
-            (e.prints.clone(), Arc::clone(&e.schema))
+            (e.prints.clone(), e.used.clone(), Arc::clone(&e.schema))
         };
-        // Read outside the lock: reading may wait on storage or the web.
+        // Looked up outside the lock: that may wait on storage.
         if prints
             .iter()
             .any(|p| sources.print_now(&p.source) != p.print)
@@ -104,17 +110,18 @@ impl SchemaCache {
         {
             entries.push_front(e);
         }
-        Some(schema)
+        Some((schema, used))
     }
 
-    /// Keeps `schema`, read from documents with fingerprints `prints`, for
-    /// `key`, in place of what was kept for it before.
-    pub(crate) fn put(&self, key: &str, prints: Vec<Print>, schema: &Arc<Schema>) {
+    /// Keeps `schema`, read from documents `used` with fingerprints
+    /// `prints`, for `key`, in place of what was kept for it before.
+    pub(crate) fn put(&self, key: &str, prints: Vec<Print>, used: Vec<String>, schema: &Arc<T>) {
         let mut entries = self.lock();
         entries.retain(|e| e.key != key);
         entries.push_front(Entry {
             key: key.to_owned(),
             prints,
+            used,
             schema: Arc::clone(schema),
         });
         entries.truncate(CAPACITY);
@@ -126,7 +133,7 @@ impl SchemaCache {
         self.lock().len()
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Entry>> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, VecDeque<Entry<T>>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -139,9 +146,8 @@ mod tests {
     fn fingerprints_tell_content_apart() {
         assert_eq!(print_bytes(b"<a/>"), print_bytes(b"<a/>"));
         assert_ne!(print_bytes(b"<a/>"), print_bytes(b"<b/>"));
-        let a = [Event::Text("x".into())];
-        let b = [Event::Text("y".into())];
-        assert_eq!(print_events(&a), print_events(&a));
-        assert_ne!(print_events(&a), print_events(&b));
+        assert_eq!(print_stamp(1, 2), print_stamp(1, 2));
+        assert_ne!(print_stamp(1, 2), print_stamp(2, 2));
+        assert_ne!(print_stamp(1, 2), print_stamp(1, 3));
     }
 }

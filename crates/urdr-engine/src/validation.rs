@@ -422,6 +422,21 @@ fn no_schema(note: impl Into<String>, schemas: Vec<String>) -> ValidationReport 
     }
 }
 
+/// A compiled RELAX NG grammar, as validation keeps it
+/// ([`crate::schema_cache`]): the grammar, and the Schematron rules it
+/// carries when they were asked for and it has any, or why they could not
+/// be read.
+pub(crate) struct Grammar {
+    rng: rng::Schema,
+    rules: Option<Result<schematron::Schema, String>>,
+}
+
+impl std::fmt::Debug for Grammar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Grammar").finish_non_exhaustive()
+    }
+}
+
 /// One check of a document against the schemas it names.
 struct Run<'r, 'a> {
     sources: &'r Sources<'a>,
@@ -552,6 +567,43 @@ impl Run<'_, '_> {
     }
 
     fn xsd(&mut self, locations: &[&str]) -> Result<(), EngineError> {
+        let key = self.key("xsd", locations);
+        let cache = &self.sources.web.compiled;
+        let compiled = if let Some((schema, used)) = cache.get(&key, self.sources) {
+            self.sources.used.borrow_mut().extend(used);
+            schema
+        } else {
+            let Some(schema) = self.compile_xsd(locations)? else {
+                return Ok(());
+            };
+            schema
+        };
+        self.checked(SchemaLanguage::Xsd);
+        self.xsd_issues(&compiled);
+        Ok(())
+    }
+
+    /// The cache key for checking with the schema at `locations`, in
+    /// `language`: the locations as they resolve, so the same schema named
+    /// from two places is one entry.
+    fn key(&self, language: &str, locations: &[&str]) -> String {
+        let mut key = format!("validate\n{language}");
+        for l in locations {
+            key.push('\n');
+            key.push_str(&resolve(l, self.base).unwrap_or_else(|u| u));
+        }
+        key
+    }
+
+    /// Compiles the XML Schema at `locations` and keeps it; `None` when one
+    /// of its documents is not stored, which the notes say.
+    fn compile_xsd(
+        &mut self,
+        locations: &[&str],
+    ) -> Result<Option<std::sync::Arc<xsd::Schema>>, EngineError> {
+        let key = self.key("xsd", locations);
+        self.sources.take_prints();
+        let first_used = self.sources.used.borrow().len();
         let mut roots = Vec::new();
         for location in locations {
             match resolve(location, self.base) {
@@ -562,7 +614,7 @@ impl Run<'_, '_> {
                     // nothing is checked in XSD.
                     Err(e) if e.code == ErrorCode::RES0001 => {
                         self.not_stored(location);
-                        return Ok(());
+                        return Ok(None);
                     }
                     Err(e) => return Err(e),
                 },
@@ -581,8 +633,17 @@ impl Run<'_, '_> {
         if let Some(e) = self.sources.failure.take() {
             return Err(e);
         }
-        self.checked(SchemaLanguage::Xsd);
-        if let Err(errors) = xsd::validate(&compiled, self.doc) {
+        let compiled = std::sync::Arc::new(compiled);
+        let used = self.sources.used.borrow()[first_used..].to_vec();
+        self.sources
+            .web
+            .compiled
+            .put(&key, self.sources.take_prints(), used, &compiled);
+        Ok(Some(compiled))
+    }
+
+    fn xsd_issues(&mut self, compiled: &xsd::Schema) {
+        if let Err(errors) = xsd::validate(compiled, self.doc) {
             self.issues
                 .extend(errors.into_iter().map(|e| ValidationIssue {
                     constraint: match e.kind {
@@ -600,10 +661,17 @@ impl Run<'_, '_> {
                     severity: IssueSeverity::Error,
                 }));
         }
-        Ok(())
     }
 
     fn relax_ng(&mut self, location: &str, embedded: bool) -> Result<(), EngineError> {
+        let key = self.key(if embedded { "rng+sch" } else { "rng" }, &[location]);
+        if let Some((grammar, used)) = self.sources.web.grammars.get(&key, self.sources) {
+            self.sources.used.borrow_mut().extend(used);
+            self.use_grammar(location, &grammar);
+            return Ok(());
+        }
+        self.sources.take_prints();
+        let first_used = self.sources.used.borrow().len();
         let Some(root) = self.uris.root(location, self.base)? else {
             self.not_stored(location);
             return Ok(());
@@ -629,27 +697,58 @@ impl Run<'_, '_> {
                 )
             })
         })?;
-        self.checked(SchemaLanguage::RelaxNg);
-        self.rng_issues(&schema);
-        if embedded && has_schematron(&root) {
-            // Rules the grammar carries are a bonus: when they cannot run,
-            // the grammar's own check still stands.
+        // Rules the grammar carries are a bonus: when they cannot run, the
+        // grammar's own check still stands.
+        let rules = if embedded && has_schematron(&root) {
             match schematron::load_embedded(&root, &SchemaXPath, &self.uris) {
-                Ok(rules) => self.run_schematron(location, &rules, None),
+                Ok(rules) => Some(Ok(rules)),
                 Err(e) => {
                     if let Some(f) = self.sources.failure.take() {
                         return Err(f);
                     }
-                    self.notes.push(format!(
-                        "the Schematron rules in {location} were not checked: {e}"
-                    ));
+                    Some(Err(e.to_string()))
                 }
             }
-        }
+        } else {
+            None
+        };
+        let grammar = std::sync::Arc::new(Grammar { rng: schema, rules });
+        self.keep_grammar(&key, first_used, &grammar);
+        self.use_grammar(location, &grammar);
         Ok(())
     }
 
+    /// Keeps `grammar`, read from the documents listed in
+    /// [`Sources::used`] from `first_used` on.
+    fn keep_grammar(&self, key: &str, first_used: usize, grammar: &std::sync::Arc<Grammar>) {
+        let used = self.sources.used.borrow()[first_used..].to_vec();
+        self.sources
+            .web
+            .grammars
+            .put(key, self.sources.take_prints(), used, grammar);
+    }
+
+    fn use_grammar(&mut self, location: &str, grammar: &Grammar) {
+        self.checked(SchemaLanguage::RelaxNg);
+        self.rng_issues(&grammar.rng);
+        match &grammar.rules {
+            Some(Ok(rules)) => self.run_schematron(location, rules, None),
+            Some(Err(e)) => self.notes.push(format!(
+                "the Schematron rules in {location} were not checked: {e}"
+            )),
+            None => {}
+        }
+    }
+
     fn compact(&mut self, location: &str) -> Result<(), EngineError> {
+        let key = self.key("rnc", &[location]);
+        if let Some((grammar, used)) = self.sources.web.grammars.get(&key, self.sources) {
+            self.sources.used.borrow_mut().extend(used);
+            self.use_grammar(location, &grammar);
+            return Ok(());
+        }
+        self.sources.take_prints();
+        let first_used = self.sources.used.borrow().len();
         let Some((text, base)) = self.uris.text(location, self.base)? else {
             self.not_stored(location);
             return Ok(());
@@ -662,8 +761,12 @@ impl Run<'_, '_> {
                 )
             })
         })?;
-        self.checked(SchemaLanguage::RelaxNg);
-        self.rng_issues(&schema);
+        let grammar = std::sync::Arc::new(Grammar {
+            rng: schema,
+            rules: None,
+        });
+        self.keep_grammar(&key, first_used, &grammar);
+        self.use_grammar(location, &grammar);
         Ok(())
     }
 

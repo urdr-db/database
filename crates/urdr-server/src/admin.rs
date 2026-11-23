@@ -2,9 +2,9 @@
 //! between protocol messages and engine types.
 
 use urdr_engine::{
-    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, IssueSeverity, OutlineName,
-    Privilege, ResourceInfo, ResourceKind, SchemaDescription, SchemaLanguage, ScramCredential,
-    ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
+    BackupInfo, CollectionIndexes, EngineError, ErrorCode, Grant, IssueSeverity, KeyField, KeyType,
+    OutlineName, Privilege, ResourceInfo, ResourceKind, SchemaDescription, SchemaLanguage,
+    ScramCredential, ServerPrivilege, UserInfo, ValidationReport, ValidationStatus,
 };
 use urdr_protocol::{Message, v1};
 
@@ -324,10 +324,84 @@ pub(crate) fn index_lists(collections: &[CollectionIndexes], budget: usize) -> V
                 no_latin_rules: spec.no_latin_rules,
             })
             .collect(),
+        range: c
+            .range
+            .iter()
+            .map(|r| v1::RangeIndexInfo {
+                name: r.name.clone(),
+                target: r.target.clone(),
+                fields: r.fields.iter().map(range_field_to_wire).collect(),
+            })
+            .collect(),
     });
     split(items, budget, |collections| {
         Message::IndexList(v1::IndexList { collections })
     })
+}
+
+/// A range index key field as `CreateRangeIndex` and `IndexList` write it.
+pub(crate) fn range_field_to_wire(f: &KeyField) -> v1::RangeKeyField {
+    let (ty, collation) = match &f.ty {
+        KeyType::String { collation } => (
+            v1::RangeKeyType::String,
+            collation.clone().unwrap_or_default(),
+        ),
+        KeyType::Integer => (v1::RangeKeyType::Integer, String::new()),
+        KeyType::Decimal => (v1::RangeKeyType::Decimal, String::new()),
+        KeyType::Double => (v1::RangeKeyType::Double, String::new()),
+        KeyType::Date => (v1::RangeKeyType::Date, String::new()),
+        KeyType::DateTime => (v1::RangeKeyType::DateTime, String::new()),
+        KeyType::Boolean => (v1::RangeKeyType::Boolean, String::new()),
+    };
+    v1::RangeKeyField {
+        expr: f.expr.clone(),
+        r#type: ty as i32,
+        collation,
+    }
+}
+
+/// The key fields of a `CreateRangeIndex`: `urdr:INDX0001` for none, an
+/// unknown type, or a collation on a field that is not a string.
+pub(crate) fn range_fields(fields: Vec<v1::RangeKeyField>) -> Result<Vec<KeyField>, EngineError> {
+    let bad = |m: String| EngineError::new(ErrorCode::INDX0001, m);
+    if fields.is_empty() {
+        return Err(bad("a range index needs at least one key field".into()));
+    }
+    fields
+        .into_iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let n = i + 1;
+            if f.expr.trim().is_empty() {
+                return Err(bad(format!("key field {n} has no expression")));
+            }
+            let ty = match v1::RangeKeyType::try_from(f.r#type) {
+                Ok(v1::RangeKeyType::String) => {
+                    return Ok(KeyField {
+                        expr: f.expr,
+                        ty: KeyType::String {
+                            collation: (!f.collation.is_empty()).then_some(f.collation),
+                        },
+                    });
+                }
+                Ok(v1::RangeKeyType::Integer) => KeyType::Integer,
+                Ok(v1::RangeKeyType::Decimal) => KeyType::Decimal,
+                Ok(v1::RangeKeyType::Double) => KeyType::Double,
+                Ok(v1::RangeKeyType::Date) => KeyType::Date,
+                Ok(v1::RangeKeyType::DateTime) => KeyType::DateTime,
+                Ok(v1::RangeKeyType::Boolean) => KeyType::Boolean,
+                Ok(v1::RangeKeyType::Unspecified) | Err(_) => {
+                    return Err(bad(format!("key field {n} has no known type")));
+                }
+            };
+            if !f.collation.is_empty() {
+                return Err(bad(format!(
+                    "key field {n} has a collation, but only string fields take one"
+                )));
+            }
+            Ok(KeyField { expr: f.expr, ty })
+        })
+        .collect()
 }
 
 /// `ValidationReport` frames for `report`, each at most about `budget`

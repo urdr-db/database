@@ -404,6 +404,12 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     fn xml11(&self) -> bool {
         self.0.ctx.xml11
     }
+
+    fn trace(&self, label: &str, value: &Sequence) {
+        if let Some(t) = &self.0.ctx.trace {
+            t.trace(label, value);
+        }
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.

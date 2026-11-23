@@ -270,6 +270,16 @@ pub struct DynamicContext {
     /// numbers (an empty operand gives `NaN`), and general comparisons
     /// follow the XPath 1.0 conversions. Off by default.
     pub xpath1_compatibility: bool,
+    /// Receives what `fn:trace` writes: its label and value. `None`
+    /// drops it. The XSLT processor uses it for `xsl:message`.
+    pub trace: Option<Arc<dyn TraceSink>>,
+}
+
+/// Where `fn:trace` output goes ([`DynamicContext::trace`]).
+pub trait TraceSink: fmt::Debug + Send + Sync {
+    /// Receives one call of `fn:trace`: its label (empty without one) and
+    /// its value.
+    fn trace(&self, label: &str, value: &Sequence);
 }
 
 /// Library modules a host offers to `fn:load-xquery-module`.

@@ -1,16 +1,30 @@
 // The index section of the admin screens (work package ST-06): each
-// collection's value index state and full-text indexes (decision
-// `list-indexes`), with declaring and dropping full-text indexes and
+// collection's value index state, full-text and range indexes (decision
+// `list-indexes`), with declaring and dropping full-text and range indexes,
+// switching the value index off and on (decision `index-admin`), and
 // deferring and building value indexes (decision `bulk-import`). Actions
 // show only for users who may take them; the server still checks each one.
 import { useCallback, useEffect, useState } from "react";
-import type { Client, CollectionIndexes, FullTextIndex } from "@urdr/client";
+import type { Client, CollectionIndexes, FullTextIndex, RangeIndex, RangeKeyType } from "@urdr/client";
 import { ConfirmDialog, FormDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { Select } from "../components/Select";
 import type { Permissions } from "../lib/perms";
 
 type FullText = CollectionIndexes["fullText"][number];
+type Range = CollectionIndexes["range"][number];
+
+const KEY_TYPES: { type: RangeKeyType; name: string }[] = [
+  { type: "string", name: "Text (xs:string)" },
+  { type: "integer", name: "Whole number (xs:integer)" },
+  { type: "decimal", name: "Decimal (xs:decimal)" },
+  { type: "double", name: "Floating point (xs:double)" },
+  { type: "date", name: "Date (xs:date)" },
+  { type: "dateTime", name: "Date and time (xs:dateTime)" },
+  { type: "boolean", name: "Yes or no (xs:boolean)" },
+];
+
+const typeName = (t: RangeKeyType) => KEY_TYPES.find((k) => k.type === t)?.name ?? t;
 
 const LANGUAGES: { code: NonNullable<FullTextIndex["language"]>; name: string }[] = [
   { code: "", name: "None (words only)" },
@@ -27,6 +41,10 @@ const words = (text: string) => text.split(/[\s,]+/).filter(Boolean);
 type Modal =
   | { kind: "new"; collection: string }
   | { kind: "drop"; collection: string; name: string }
+  | { kind: "new-range"; collection: string }
+  | { kind: "drop-range"; collection: string; name: string }
+  | { kind: "value-off"; collection: string }
+  | { kind: "value-on"; collection: string }
   | { kind: "defer"; collection: string }
   | { kind: "build"; collection: string }
   | undefined;
@@ -107,6 +125,7 @@ export function Indexes({ client, perms }: { client: Client; perms: Permissions 
                     <th>Collection</th>
                     <th>Value index</th>
                     <th>Full-text indexes</th>
+                    <th>Range indexes</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -127,6 +146,7 @@ export function Indexes({ client, perms }: { client: Client; perms: Permissions 
                         <ValueState c={c} />
                       </td>
                       <td>{c.fullText.map((f) => f.name).join(", ") || "—"}</td>
+                      <td>{c.range.map((r) => r.name).join(", ") || "—"}</td>
                     </tr>
                   ))}
                 </tbody>
@@ -146,6 +166,9 @@ export function Indexes({ client, perms }: { client: Client; perms: Permissions 
             onDrop={(name) => setModal({ kind: "drop", collection: current.collection, name })}
             onDefer={() => setModal({ kind: "defer", collection: current.collection })}
             onBuild={() => setModal({ kind: "build", collection: current.collection })}
+            onNewRange={() => setModal({ kind: "new-range", collection: current.collection })}
+            onDropRange={(name) => setModal({ kind: "drop-range", collection: current.collection, name })}
+            onValueIndex={(on) => setModal({ kind: on ? "value-on" : "value-off", collection: current.collection })}
           />
         )}
       </main>
@@ -172,6 +195,72 @@ export function Indexes({ client, perms }: { client: Client; perms: Permissions 
         >
           Drop full-text index <b>{modal.name}</b> of {modal.collection}? Searches over its units then read the documents
           instead, more slowly, until it is created again.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "new-range" && (
+        <RangeDialog
+          collection={modal.collection}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name, index) => {
+            await client.createRangeIndex(database, modal.collection, name, index);
+            setNotice({ kind: "ok", text: `Created range index ${name} on ${modal.collection}.` });
+            await load();
+          }}
+        />
+      )}
+      {modal?.kind === "drop-range" && (
+        <ConfirmDialog
+          title="Drop range index"
+          action="Drop"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            await client.dropRangeIndex(database, modal.collection, modal.name);
+            await load();
+          }}
+        >
+          Drop range index <b>{modal.name}</b> of {modal.collection}? Queries that used it then read the nodes another way,
+          more slowly, until it is created again.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "value-off" && (
+        <ConfirmDialog
+          title="Turn off the value index"
+          action="Turn off"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            await client.setValueIndex(database, modal.collection, false);
+            setNotice({ kind: "ok", text: `Turned off the value index of ${modal.collection}.` });
+            await load();
+          }}
+        >
+          Turn off the value index of <b>{modal.collection}</b>? Lookups by value, such as{" "}
+          <span className="mono">//term[. = "café"]</span>, then read the path index and the documents instead: the same
+          answers, more slowly. Its disk space comes back at the next value index build. Turn it off for a collection you
+          only fetch whole documents from.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "value-on" && (
+        <ConfirmDialog
+          title="Turn on the value index"
+          action="Turn on"
+          danger={false}
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            await client.setValueIndex(database, modal.collection, true);
+            const [c] = await client.listIndexes(database, modal.collection);
+            setNotice({
+              kind: "ok",
+              text: c?.valueIndexDeferred
+                ? `Turned on the value index of ${modal.collection}. The server builds it once ${database} has been idle for five minutes.`
+                : `Turned on and built the value index of ${modal.collection}.`,
+            });
+            await load();
+          }}
+        >
+          Turn on the value index of <b>{modal.collection}</b>?{" "}
+          {perms.canManage(database)
+            ? "It is built from the documents now; writes to the whole database wait until that is done."
+            : "The server builds it from the documents once the database has been idle for five minutes. Queries give the same answers meanwhile."}
         </ConfirmDialog>
       )}
       {modal?.kind === "defer" && (
@@ -226,6 +315,9 @@ function Detail({
   onDrop,
   onDefer,
   onBuild,
+  onNewRange,
+  onDropRange,
+  onValueIndex,
 }: {
   c: CollectionIndexes;
   mayWrite: boolean;
@@ -235,6 +327,9 @@ function Detail({
   onDrop: (name: string) => void;
   onDefer: () => void;
   onBuild: () => void;
+  onNewRange: () => void;
+  onDropRange: (name: string) => void;
+  onValueIndex: (on: boolean) => void;
 }) {
   return (
     <section className="panel preview" aria-label={`Indexes of ${c.collection}`}>
@@ -246,13 +341,25 @@ function Detail({
         <h2 className="label">Value index</h2>
         <p className="admin-text">
           {!c.valueIndex
-            ? "Off: this collection was created without one. Lookups by value use the path index."
+            ? "Off: lookups by value use the path index and read the documents, more slowly."
             : c.valueIndexDeferred
-              ? "Deferred for an import: documents are stored without value entries. Queries give the same answers, more slowly, until it is built."
+              ? "Waiting to be built: documents are stored without value entries. Queries give the same answers, more slowly, until it is built."
               : "On: element and attribute values are indexed as documents are stored."}
         </p>
+        {!c.valueIndex && mayManage && (
+          <div className="row-actions start">
+            <button type="button" className="btn" onClick={() => onValueIndex(true)}>
+              Turn on
+            </button>
+          </div>
+        )}
         {c.valueIndex && (
           <div className="row-actions start">
+            {mayManage && (
+              <button type="button" className="btn" onClick={() => onValueIndex(false)}>
+                Turn off
+              </button>
+            )}
             {!c.valueIndexDeferred && mayWrite && (
               <button type="button" className="btn" onClick={onDefer}>
                 Defer for an import
@@ -278,8 +385,172 @@ function Detail({
             </button>
           </div>
         )}
+        <h2 className="label">Range indexes</h2>
+        {c.range.length === 0 && (
+          <p className="admin-text faint">None. Range and sorted lookups read the path and value indexes.</p>
+        )}
+        {c.range.map((r) => (
+          <RangeCard key={r.name} r={r} onDrop={mayManage ? () => onDropRange(r.name) : undefined} />
+        ))}
+        {mayManage && (
+          <div>
+            <button type="button" className="btn" onClick={onNewRange}>
+              <Icon name="index" badge="plus" size={14} />
+              New range index
+            </button>
+          </div>
+        )}
       </div>
     </section>
+  );
+}
+
+function RangeCard({ r, onDrop }: { r: Range; onDrop?: () => void }) {
+  return (
+    <div className="index-card" role="group" aria-label={`Range index ${r.name}`}>
+      <div className="index-card-head">
+        <span className="mono">{r.name}</span>
+        {onDrop && (
+          <button type="button" className="btn ghost icon tiny" aria-label={`Drop range index ${r.name}`} title="Drop" onClick={onDrop}>
+            <Icon name="trash" size={13} />
+          </button>
+        )}
+      </div>
+      <dl className="facts index-facts">
+        <dt>Target</dt>
+        <dd className="mono">{r.target}</dd>
+        {r.fields.map((f, i) => (
+          <FieldFacts key={i} n={i + 1} count={r.fields.length} f={f} />
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function FieldFacts({ n, count, f }: { n: number; count: number; f: RangeIndex["fields"][number] }) {
+  return (
+    <>
+      <dt>{count > 1 ? `Key ${n}` : "Key"}</dt>
+      <dd>
+        <span className="mono">{f.expr}</span> · {typeName(f.type)}
+        {f.collation && (
+          <>
+            {" "}
+            · <span className="mono">{f.collation}</span>
+          </>
+        )}
+      </dd>
+    </>
+  );
+}
+
+interface FieldDraft {
+  expr: string;
+  type: RangeKeyType;
+  collation: string;
+}
+
+function RangeDialog({
+  collection,
+  onSubmit,
+  onClose,
+}: {
+  collection: string;
+  onSubmit: (name: string, index: RangeIndex) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [target, setTarget] = useState("");
+  const [fields, setFields] = useState<FieldDraft[]>([{ expr: "", type: "string", collation: "" }]);
+  const change = (i: number, patch: Partial<FieldDraft>) =>
+    setFields((all) => all.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+  return (
+    <FormDialog
+      title={`New range index on ${collection}`}
+      action="Create"
+      valid={!!name.trim() && !!target.trim() && fields.every((f) => f.expr.trim())}
+      onClose={onClose}
+      onSubmit={() =>
+        onSubmit(name.trim(), {
+          target: target.trim(),
+          fields: fields.map((f) => ({
+            expr: f.expr.trim(),
+            type: f.type,
+            ...(f.type === "string" && f.collation.trim() ? { collation: f.collation.trim() } : {}),
+          })),
+        })
+      }
+    >
+      <label className="field">
+        <span>Name</span>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} spellCheck={false} autoCapitalize="off" placeholder="dates" />
+      </label>
+      <label className="field">
+        <span>
+          Target <span className="hint">· the nodes to index</span>
+        </span>
+        <input className="input mono" value={target} onChange={(e) => setTarget(e.target.value)} spellCheck={false} placeholder="//entry" />
+      </label>
+      {fields.map((f, i) => (
+        <fieldset key={i} className="field-group" aria-label={`Key ${i + 1}`}>
+          <label className="field">
+            <span>
+              {fields.length > 1 ? `Key ${i + 1}` : "Key"} <span className="hint">· an expression from the target node</span>
+            </span>
+            <input
+              className="input mono"
+              value={f.expr}
+              onChange={(e) => change(i, { expr: e.target.value })}
+              spellCheck={false}
+              placeholder="@date"
+              aria-label={`Key ${i + 1} expression`}
+            />
+          </label>
+          <label className="field">
+            <span>Type</span>
+            <Select
+              label={`Key ${i + 1} type`}
+              value={f.type}
+              options={KEY_TYPES.map((k) => ({ value: k.type, label: k.name }))}
+              onChange={(type) => change(i, { type })}
+            />
+          </label>
+          {f.type === "string" && (
+            <label className="field">
+              <span>
+                Collation <span className="hint">· empty for codepoint order</span>
+              </span>
+              <input
+                className="input mono"
+                value={f.collation}
+                onChange={(e) => change(i, { collation: e.target.value })}
+                spellCheck={false}
+                placeholder="http://www.w3.org/2013/collation/UCA?lang=cs"
+                aria-label={`Key ${i + 1} collation`}
+              />
+            </label>
+          )}
+          {fields.length > 1 && (
+            <button type="button" className="btn ghost" onClick={() => setFields((all) => all.filter((_, j) => j !== i))}>
+              Remove key {i + 1}
+            </button>
+          )}
+        </fieldset>
+      ))}
+      <div>
+        <button
+          type="button"
+          className="btn ghost"
+          onClick={() => setFields((all) => [...all, { expr: "", type: "string", collation: "" }])}
+        >
+          Add a key
+        </button>
+      </div>
+      <div className="faint">
+        Several keys make a composite key, compared key by key. A value that does not fit its type is left out of the
+        index. The index is built for the stored documents now.
+      </div>
+    </FormDialog>
   );
 }
 

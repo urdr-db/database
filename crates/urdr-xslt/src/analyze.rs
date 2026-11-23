@@ -164,7 +164,8 @@ impl<'s> Checker<'s> {
 
     fn run(&self) -> Result<()> {
         self.declarations()?;
-        for d in &self.s.declarations {
+        // Declarations of used packages were checked with their package.
+        for d in self.s.declarations.iter().filter(|d| d.package == 0) {
             self.element(&d.element)?;
             walk(&d.element.children, &mut |e| self.element(e))?;
             let children: Vec<&Instr> = d.element.children.iter().collect();
@@ -324,6 +325,7 @@ impl<'s> Checker<'s> {
             &["name", "use-character-maps", "cdata-section-elements"],
         )?;
         self.decimal_formats()?;
+        self.keys_and_spaces()?;
         self.cycles()?;
         if self.s.declared_modes {
             if let Some(m) = &self.s.settings.default_mode {
@@ -368,6 +370,67 @@ impl<'s> Checker<'s> {
                     format!("xsl:{kind} declarations for {what} give {attr} different values"),
                     other.2,
                 ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `XTSE1222`: keys of one name that disagree on `composite`.
+    /// `XTSE0270`: a name test in both `xsl:strip-space` and
+    /// `xsl:preserve-space` at one precedence.
+    fn keys_and_spaces(&self) -> Result<()> {
+        let own = || self.s.declarations.iter().filter(|d| d.package == 0);
+        let mut keys: HashMap<Name, bool> = HashMap::new();
+        for d in own().filter(|d| d.element.name == "key") {
+            let Some(n) = name(&d.element, "name") else {
+                continue;
+            };
+            let composite = yes(&d.element, "composite");
+            if keys
+                .insert(n.clone(), composite)
+                .is_some_and(|c| c != composite)
+            {
+                return Err(self.err(
+                    "XTSE1222",
+                    format!(
+                        "the declarations of key {} differ in composite",
+                        display(&n)
+                    ),
+                    d.element.pos,
+                ));
+            }
+        }
+        let mut tests: HashMap<(u32, String, String), &str> = HashMap::new();
+        for d in own().filter(|d| matches!(d.element.name, "strip-space" | "preserve-space")) {
+            let e = &d.element;
+            let names = &e.settings.names;
+            for t in e.text("elements").unwrap_or_default().split_whitespace() {
+                let (uri, local) = if t == "*" {
+                    ("*".to_owned(), "*".to_owned())
+                } else if let Some(l) = t.strip_prefix("*:") {
+                    ("*".to_owned(), l.to_owned())
+                } else if let Some(rest) = t.strip_prefix("Q{") {
+                    match rest.split_once('}') {
+                        Some((u, l)) => (u.to_owned(), l.to_owned()),
+                        None => continue,
+                    }
+                } else if let Some((p, l)) = t.split_once(':') {
+                    match names.lookup(p) {
+                        Some(u) => (u.to_owned(), l.to_owned()),
+                        None => continue,
+                    }
+                } else {
+                    (names.default_element_namespace.clone(), t.to_owned())
+                };
+                let key = (d.precedence, uri, local);
+                if tests.get(&key).is_some_and(|k| *k != e.name) {
+                    return Err(self.err(
+                        "XTSE0270",
+                        format!("'{t}' is in both xsl:strip-space and xsl:preserve-space"),
+                        e.pos,
+                    ));
+                }
+                tests.insert(key, e.name);
             }
         }
         Ok(())
@@ -589,16 +652,28 @@ impl<'s> Checker<'s> {
             "iterate" => {
                 self.unique_params(e, "param", "XTSE0580")?;
             }
-            "apply-templates" => {
-                if self.s.declared_modes
-                    && let Some(m) = e.text("mode")
-                    && !m.starts_with('#')
-                    && let Some(n) = name(e, "mode")
-                {
-                    self.declared_mode(&n, e.pos)?;
+            "apply-templates" if self.s.declared_modes => match e.text("mode").map(str::trim) {
+                Some("#current") => {}
+                Some(m) if !m.starts_with('#') => {
+                    if let Some(n) = name(e, "mode") {
+                        self.declared_mode(&n, e.pos)?;
+                    }
                 }
-            }
+                Some(m) => self.mode_token(e, m)?,
+                None => self.mode_token(e, "#default")?,
+            },
             _ => {}
+        }
+        // Only the first of a run of xsl:sort elements may say `stable`.
+        if xsl_children(e, "sort")
+            .skip(1)
+            .any(|s| s.attr("stable").is_some())
+        {
+            return Err(self.err(
+                "XTSE1017",
+                "only the first xsl:sort may have a stable attribute",
+                e.pos,
+            ));
         }
         if matches!(
             e.name,
@@ -689,6 +764,13 @@ impl<'s> Checker<'s> {
     }
 
     fn template(&self, e: &XslElement) -> Result<()> {
+        if e.attr("name").is_none() && e.attr("visibility").is_some() {
+            return Err(self.err(
+                "XTSE0500",
+                "only a named xsl:template can have a visibility",
+                e.pos,
+            ));
+        }
         if e.attr("match").is_none() {
             if e.attr("name").is_none() {
                 return Err(self.err("XTSE0500", "xsl:template needs match or name", e.pos));
@@ -705,16 +787,39 @@ impl<'s> Checker<'s> {
         }
         self.reserved(e, "template")?;
         self.unique_params(e, "param", "XTSE0580")?;
-        if self.s.declared_modes {
-            if let Some(m) = e.text("mode") {
-                for t in m.split_whitespace().filter(|t| !t.starts_with('#')) {
-                    if let Ok(n) = resolve_qname(t, &e.settings.names, None) {
-                        self.declared_mode(&(n.uri, n.local), e.pos)?;
-                    }
+        if self.s.declared_modes && e.attr("match").is_some() {
+            let m = e.text("mode").unwrap_or("#default");
+            for t in m.split_whitespace() {
+                if t.starts_with('#') {
+                    self.mode_token(e, t)?;
+                } else if let Ok(n) = resolve_qname(t, &e.settings.names, None) {
+                    self.declared_mode(&(n.uri, n.local), e.pos)?;
                 }
             }
         }
         Ok(())
+    }
+
+    /// `#default` or `#unnamed` where modes must be declared: the mode it
+    /// names must be.
+    fn mode_token(&self, e: &XslElement, token: &str) -> Result<()> {
+        let mode = match (token, &e.settings.default_mode) {
+            ("#default", Some(m)) => (m.uri.clone(), m.local.clone()),
+            ("#default" | "#unnamed", _) => (String::new(), "#unnamed".to_owned()),
+            _ => return Ok(()),
+        };
+        if self.modes.contains(&mode) {
+            return Ok(());
+        }
+        Err(self.err(
+            "XTSE3085",
+            if mode.1 == "#unnamed" {
+                "the unnamed mode is used but not declared with xsl:mode".to_owned()
+            } else {
+                format!("mode {} is not declared with xsl:mode", display(&mode))
+            },
+            e.pos,
+        ))
     }
 
     fn function(&self, e: &XslElement) -> Result<()> {

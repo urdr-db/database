@@ -445,6 +445,22 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
             at(&m.database, &m.collection);
             m.name.clone()
         }
+        Message::CreateRangeIndex(m) => {
+            at(&m.database, &m.collection);
+            format!("range index {} on {}", m.name, m.target)
+        }
+        Message::DropRangeIndex(m) => {
+            at(&m.database, &m.collection);
+            format!("range index {}", m.name)
+        }
+        Message::SetCollectionSettings(m) => {
+            at(&m.database, &m.collection);
+            match m.value_index {
+                Some(true) => "value index on".to_owned(),
+                Some(false) => "value index off".to_owned(),
+                None => String::new(),
+            }
+        }
         Message::RestoreDatabase(m) => {
             at(&m.database, "");
             format!("{} as {}", m.id, m.name)
