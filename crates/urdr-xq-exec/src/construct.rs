@@ -14,11 +14,24 @@
 //! `copy-namespaces no-inherit` a copied element does not inherit the
 //! namespaces of its new parent: the copy undeclares them (an empty URI),
 //! so its in-scope namespaces are only its own.
+//!
+//! Types: under `declare construction preserve`, the default, a
+//! constructed element is `xs:anyType` and a copied element or attribute
+//! keeps its type annotation, typed value and `nilled`, `is-id` and
+//! `is-idrefs` properties; the finished tree is wrapped in a
+//! [`PreservedTree`] that answers them. Copying a node whose typed value
+//! holds a QName or NOTATION is then the error `XQTY0086` when the copy
+//! cannot keep the namespaces it needs: under `copy-namespaces
+//! no-preserve`, or for an attribute copied on its own. Under `strip`,
+//! every node is untyped.
 
+use std::cmp::Ordering;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{
-    AtomicType, AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Payload, QName, TreeSource,
+    AtomicType, AtomicValue, Item, NodeHandle, NodeKey, NodeKind, Payload, QName, TreeId,
+    TreeSource, TypeAnnotation,
 };
 use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::{CopyNamespaces, NodeName, Op, OpKind, Span};
@@ -87,8 +100,171 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
         }
         _ => return Ok(None),
     }
+    let types = std::mem::take(&mut b.types);
     let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
-    Ok(Some(Item::Node(tree.root_handle())))
+    if types.constructed.is_empty() && types.copied.is_empty() {
+        return Ok(Some(Item::Node(tree.root_handle())));
+    }
+    let root = tree.root();
+    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+    Ok(Some(Item::Node(NodeHandle::new(preserved, root))))
+}
+
+/// What a copied node keeps under `construction preserve`.
+#[derive(Debug, Clone)]
+struct Kept {
+    annotation: Option<TypeAnnotation>,
+    typed: Option<Vec<AtomicValue>>,
+    nilled: Option<bool>,
+    is_id: bool,
+    is_idrefs: bool,
+}
+
+impl Kept {
+    fn of(tree: &dyn TreeSource, node: NodeKey) -> Self {
+        Self {
+            annotation: tree.type_annotation(node),
+            typed: tree.typed_value(node),
+            nilled: tree.nilled(node),
+            is_id: tree.is_id(node),
+            is_idrefs: tree.is_idrefs(node),
+        }
+    }
+
+    /// Whether the node is what a tree that was not validated has, so
+    /// that the copy needs no record.
+    fn is_plain(&self, tree: &dyn TreeSource, node: NodeKey) -> bool {
+        let untyped = match tree.kind(node) {
+            NodeKind::Element => matches!(self.annotation, Some(TypeAnnotation::Untyped)),
+            _ => matches!(
+                self.annotation,
+                Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic))
+            ),
+        };
+        untyped && self.nilled != Some(true) && !self.is_idrefs && !self.is_id
+    }
+
+    /// Whether the typed value holds a QName or NOTATION, which needs the
+    /// namespaces of the node it came from.
+    fn namespace_sensitive(&self) -> bool {
+        self.typed.iter().flatten().any(|v| {
+            let t = v.type_annotation();
+            t.is_subtype_of(AtomicType::QName) || t.is_subtype_of(AtomicType::Notation)
+        })
+    }
+}
+
+/// The types of a constructed tree under `construction preserve`.
+#[derive(Debug, Default)]
+struct Types {
+    /// Elements made by constructors: `xs:anyType`.
+    constructed: HashSet<NodeKey>,
+    /// Copies of typed nodes. A copy of an untyped node has no entry.
+    copied: HashMap<NodeKey, Kept>,
+}
+
+/// A constructed tree with the types `construction preserve` gives its
+/// nodes; everything else is the inner tree's.
+#[derive(Debug)]
+struct PreservedTree {
+    inner: Arc<urdr_xml_parse::Tree>,
+    types: Types,
+}
+
+impl TreeSource for PreservedTree {
+    fn tree_id(&self) -> TreeId {
+        self.inner.tree_id()
+    }
+
+    fn root(&self) -> NodeKey {
+        self.inner.root()
+    }
+
+    fn kind(&self, node: NodeKey) -> NodeKind {
+        self.inner.kind(node)
+    }
+
+    fn name(&self, node: NodeKey) -> Option<QName> {
+        self.inner.name(node)
+    }
+
+    fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.parent(node)
+    }
+
+    fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.first_child(node)
+    }
+
+    fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.next_sibling(node)
+    }
+
+    fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.first_attribute(node)
+    }
+
+    fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.next_attribute(node)
+    }
+
+    fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+        self.inner.in_scope_namespaces(node)
+    }
+
+    fn string_value(&self, node: NodeKey) -> String {
+        self.inner.string_value(node)
+    }
+
+    fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        self.inner.base_uri(node)
+    }
+
+    fn document_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+        self.inner.document_uri(node)
+    }
+
+    fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+        self.inner.compare(a, b)
+    }
+
+    fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
+        if let Some(k) = self.types.copied.get(&node) {
+            return k.annotation.clone();
+        }
+        if self.types.constructed.contains(&node) {
+            return Some(TypeAnnotation::AnyType);
+        }
+        self.inner.type_annotation(node)
+    }
+
+    fn typed_value(&self, node: NodeKey) -> Option<Vec<AtomicValue>> {
+        match self.types.copied.get(&node) {
+            Some(k) => k.typed.clone(),
+            None => self.inner.typed_value(node),
+        }
+    }
+
+    fn nilled(&self, node: NodeKey) -> Option<bool> {
+        match self.types.copied.get(&node) {
+            Some(k) => k.nilled,
+            None => self.inner.nilled(node),
+        }
+    }
+
+    fn is_id(&self, node: NodeKey) -> bool {
+        match self.types.copied.get(&node) {
+            Some(k) => k.is_id,
+            None => self.inner.is_id(node),
+        }
+    }
+
+    fn is_idrefs(&self, node: NodeKey) -> bool {
+        match self.types.copied.get(&node) {
+            Some(k) => k.is_idrefs,
+            None => self.inner.is_idrefs(node),
+        }
+    }
 }
 
 fn xml_error(e: &urdr_xml_parse::XmlError, span: Span) -> DynamicError {
@@ -147,6 +323,9 @@ struct Builder<'c> {
     cx: &'c crate::DynamicContext,
     /// Nodes added since the last interrupt check.
     since_check: usize,
+    /// `construction preserve`: record the types below.
+    preserve: bool,
+    types: Types,
 }
 
 impl<'c> Builder<'c> {
@@ -158,6 +337,8 @@ impl<'c> Builder<'c> {
             held: ctx.interrupt.reserve(0, span)?,
             cx: ctx,
             since_check: 0,
+            preserve: !cx.scope().construction_strip,
+            types: Types::default(),
         })
     }
 
@@ -441,10 +622,47 @@ impl<'c> Builder<'c> {
             }
         }
         self.start_element(name, own, op.span)?;
+        if self.preserve
+            && let Some(k) = self.tree.open_key()
+        {
+            self.types.constructed.insert(k);
+        }
         for c in content {
             self.content(c, cx, *copy)?;
         }
         self.end(op.span)
+    }
+
+    /// Records the type of a copy of `node`, which is the node added last
+    /// (an attribute) or the open element. A namespace-sensitive value
+    /// is `XQTY0086` unless `keeps_namespaces`.
+    fn keep(
+        &mut self,
+        tree: &dyn TreeSource,
+        node: NodeKey,
+        copy: Option<NodeKey>,
+        keeps_namespaces: bool,
+        span: Span,
+    ) -> R<()> {
+        if !self.preserve {
+            return Ok(());
+        }
+        let kept = Kept::of(tree, node);
+        if kept.is_plain(tree, node) {
+            return Ok(());
+        }
+        if !keeps_namespaces && kept.namespace_sensitive() {
+            return Err(DynamicError::w3c(
+                "XQTY0086",
+                "under construction preserve, a copied node whose typed value holds a QName \
+                 or NOTATION would lose the namespaces it needs",
+                span,
+            ));
+        }
+        if let Some(k) = copy {
+            self.types.copied.insert(k, kept);
+        }
+        Ok(())
     }
 
     /// Adds one operand of an element or document constructor's content.
@@ -541,7 +759,10 @@ impl<'c> Builder<'c> {
                 let Some(name) = tree.name(node) else {
                     return Ok(());
                 };
-                self.attribute(name, &tree.string_value(node), span)
+                self.attribute(name, &tree.string_value(node), span)?;
+                // An attribute copied on its own has no namespaces with it.
+                let k = self.tree.last_key();
+                self.keep(tree, node, k, false, span)
             }
             NodeKind::Namespace => {
                 let prefix = tree.name(node).map(|n| n.local_name().to_owned());
@@ -657,10 +878,14 @@ impl<'c> Builder<'c> {
             }
         }
         self.start_element(name, own, span)?;
+        let element = self.tree.open_key();
+        self.keep(tree, node, element, copy.preserve, span)?;
         let mut a = tree.first_attribute(node);
         while let Some(k) = a {
             if let Some(name) = tree.name(k) {
                 self.attribute(name, &tree.string_value(k), span)?;
+                let copied = self.tree.last_key();
+                self.keep(tree, k, copied, copy.preserve, span)?;
             }
             a = tree.next_attribute(k);
         }

@@ -208,6 +208,15 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             decimal_formats: decimal_formats.into(),
             base_uri: settings.base_uri.clone(),
             schemas: crate::Schemas(Arc::clone(&l.schemas)),
+            construction_strip: module.prolog.iter().any(|d| {
+                matches!(
+                    d,
+                    PrologDecl::Construction {
+                        preserve: false,
+                        ..
+                    }
+                )
+            }),
         }));
     }
     l.scoped = modules.len() > 1;
@@ -455,8 +464,8 @@ impl<'m> Lower<'m> {
                 };
                 Ok(())
             }
-            // Without schema types, `strip` and `preserve` give the same
-            // untyped nodes.
+            // The evaluator reads the construction mode from the module's
+            // static scope.
             PrologDecl::Construction { .. }
             | PrologDecl::DefaultNamespace { .. }
             | PrologDecl::OrderingMode { .. }

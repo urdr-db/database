@@ -96,6 +96,9 @@ export interface IdDefinition {
   /** Where the value starts in the text, and its length. */
   at: number;
   length: number;
+  /** Whether the DTD declares the attribute, rather than it being
+   * `xml:id`, so the server's DTD validation checks it too. */
+  dtd?: boolean;
 }
 
 interface Reference {
@@ -306,7 +309,7 @@ export function analyse(text: string): Analysis {
         // IDs are normalized: no spaces around them.
         const value = decode(a.raw).trim();
         const lead = a.raw.length - a.raw.trimStart().length;
-        const def = { id: value, element, at: a.at + lead, length: Math.max(a.raw.trim().length, 1) };
+        const def = { id: value, element, at: a.at + lead, length: Math.max(a.raw.trim().length, 1), dtd: a.name !== "xml:id" };
         if (isNcName(value)) out.ids.push(def);
         else out.invalid.push(def);
         continue;
@@ -316,7 +319,7 @@ export function analyse(text: string): Analysis {
       if (!kind) continue;
       const values = parts(a.raw, a.at);
       if (kind === "idref" && values.length > 1) {
-        out.invalid.push({ id: decode(a.raw).trim(), element, at: a.at, length: a.raw.length });
+        out.invalid.push({ id: decode(a.raw).trim(), element, at: a.at, length: a.raw.length, dtd: true });
         continue;
       }
       for (const p of values) {
@@ -346,26 +349,32 @@ function positions(text: string): (offset: number) => { line: number; column: nu
   };
 }
 
-/** The problems about TEI pointers, which no XSD check covers. */
+/** The problems about TEI pointers, which no schema check covers. */
 const pointerProblems = new WeakSet<Problem>();
+/** The problems about attributes the DTD declares, which the server's DTD
+ * validation reports itself. */
+const dtdProblems = new WeakSet<Problem>();
 
 /** Problems with the ids and references in `text`, in document order. */
 export function checkReferences(text: string): Problem[] {
   const a = analyse(text);
   const where = positions(text);
   const problems: (Problem & { at: number })[] = [];
-  const add = (severity: Problem["severity"], message: string, at: number, length: number) =>
-    problems.push({ severity, message, source: "references", length, at, ...where(at) });
+  const add = (severity: Problem["severity"], message: string, at: number, length: number, dtd = false) => {
+    const p = { severity, message, source: "references" as const, length, at, ...where(at) };
+    problems.push(p);
+    if (dtd) dtdProblems.add(p);
+  };
   const first = new Map<string, IdDefinition>();
   for (const d of a.ids) {
     const before = first.get(d.id);
-    if (before) add("error", `The id "${d.id}" is used twice: <${before.element}> on line ${where(before.at).line} has it already.`, d.at, d.length);
+    if (before) add("error", `The id "${d.id}" is used twice: <${before.element}> on line ${where(before.at).line} has it already.`, d.at, d.length, !!d.dtd && !!before.dtd);
     else first.set(d.id, d);
   }
   for (const d of a.invalid) {
-    if (!d.id) add("error", `<${d.element}> has an empty id.`, d.at, d.length);
-    else if (/\s/.test(d.id)) add("error", `"${d.id}" is several values, but this attribute takes one id.`, d.at, d.length);
-    else add("error", `"${d.id}" cannot be an id: an id starts with a letter or "_" and has no spaces or ":".`, d.at, d.length);
+    if (!d.id) add("error", `<${d.element}> has an empty id.`, d.at, d.length, d.dtd);
+    else if (/\s/.test(d.id)) add("error", `"${d.id}" is several values, but this attribute takes one id.`, d.at, d.length, d.dtd);
+    else add("error", `"${d.id}" cannot be an id: an id starts with a letter or "_" and has no spaces or ":".`, d.at, d.length, d.dtd);
   }
   for (const r of a.references) {
     if (first.has(r.id)) continue;
@@ -375,7 +384,7 @@ export function checkReferences(text: string): Problem[] {
       add("warning", `Nothing in this document has xml:id "${r.id}".`, r.at, r.length);
       pointerProblems.add(problems[problems.length - 1]!);
     } else if (a.externalDtd && a.plainIds.has(r.id)) continue;
-    else add(a.externalDtd ? "warning" : "error", `No element has the id "${r.id}".${a.externalDtd ? " The external DTD may declare it; Studio does not read it." : ""}`, r.at, r.length);
+    else add(a.externalDtd ? "warning" : "error", `No element has the id "${r.id}".${a.externalDtd ? " The external DTD may declare it; Studio does not read it." : ""}`, r.at, r.length, true);
   }
   problems.sort((x, y) => x.at - y.at);
   for (const p of problems) delete (p as Partial<typeof p>).at;
@@ -383,11 +392,19 @@ export function checkReferences(text: string): Problem[] {
 }
 
 /** The schema check's problems with the reference checks' problems, in
- * document order. An id or IDREF problem the server also reported (an
- * XSD `cvc-id` error on the same line) is left out; TEI pointers are
- * URIs to an XSD, so their problems always stay. */
-export function mergeProblems(schema: Problem[], references: Problem[]): Problem[] {
+ * document order, without the ones the server's check already covers.
+ * `languages` are the schema languages the server checked in (protocol
+ * 1.7; empty from an older server or with no schema):
+ * - with `dtd`, the server's DTD validation checks every attribute the
+ *   DTD declares `ID`, `IDREF` or `IDREFS`, external subset included, so
+ *   Studio's findings about them are left out;
+ * - an XSD `cvc-id` error leaves out Studio's id findings on its line.
+ * RELAX NG checks only the form of ID and IDREF values, not their
+ * targets, and TEI pointers are URIs to every schema language, so those
+ * findings stay. */
+export function mergeProblems(schema: Problem[], references: Problem[], languages: readonly string[] = []): Problem[] {
   const idLines = new Set(schema.filter((p) => /^cvc-id\.\d/.test(p.constraint ?? "")).map((p) => p.line));
-  const kept = references.filter((p) => pointerProblems.has(p) || !idLines.has(p.line));
+  const dtd = languages.includes("dtd");
+  const kept = references.filter((p) => pointerProblems.has(p) || !((dtd && dtdProblems.has(p)) || idLines.has(p.line)));
   return [...schema, ...kept].sort((x, y) => x.line - y.line || x.column - y.column);
 }

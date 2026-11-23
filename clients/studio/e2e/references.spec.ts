@@ -115,3 +115,28 @@ test("checks the IDREFs a document's DTD declares", async ({ page }) => {
   ]);
   await expect(problems(page).locator(".code-name.error")).toHaveCount(2);
 });
+
+test("leaves DTD ids to the server when it validates the DTD", async ({ page }) => {
+  // Declaring the elements makes the internal subset a DTD the server
+  // validates against (protocol 1.7), which checks IDREF targets itself.
+  const doc = [
+    "<!DOCTYPE letters [",
+    "  <!ELEMENT letters (letter*)>",
+    "  <!ELEMENT letter EMPTY>",
+    "  <!ATTLIST letter key ID #IMPLIED reply IDREF #IMPLIED>",
+    "]>",
+    '<letters><letter key="l1"/><letter reply="l9"/></letters>',
+  ].join("\n");
+  const c = await admin();
+  await c.createDatabase("refs-dtd-server");
+  await c.createCollection("refs-dtd-server", "box");
+  await c.storeDocument("refs-dtd-server", "box/letters.xml", "<letters/>");
+  c.close();
+
+  await open(page, "refs-dtd-server", "letters.xml");
+  await expect(editor(page)).toContainText("letters");
+  await typeAll(page, doc);
+  await expect(state(page)).toHaveText("1 problem");
+  await expect(problems(page).locator(".code-name")).toHaveText(["Schema"]);
+  await expect(problems(page).locator("pre")).toContainText("l9");
+});
