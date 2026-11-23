@@ -145,9 +145,14 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   children the restriction allows, through either, its base must allow
   too. `mode="none"` with a wildcard is `src-ct.6`.
 
-Abstract complex types are read too. Everything else (restrictions of
-`xs:NOTATION`, `targetNamespace` on local declarations and the rest)
-gives
+Abstract complex types are read too, and notation declarations
+(`xs:notation`, with a public or a system identifier, `src-notation`). A
+value of `xs:NOTATION` or a type derived from it must name a declared
+notation, and `xs:NOTATION` is only used through a type that restricts it
+by enumeration: an element, attribute or simple content whose type is
+`xs:NOTATION` itself, or a list or union with it as a member, breaks
+`enumeration-required-notation`. Everything else (`targetNamespace` on
+local declarations and the rest) gives
 `SchemaErrorKind::Unsupported`,
 never a schema that silently leaves it out. A schema that breaks a rule the reader checks gives
 `SchemaErrorKind::Invalid` with the name of the constraint, as the

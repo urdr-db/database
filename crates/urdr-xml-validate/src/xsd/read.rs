@@ -799,6 +799,22 @@ impl Reader {
                 .attribute_groups
                 .insert(name.clone(), (child.clone(), ctx.clone()))
                 .is_some(),
+            // A notation (§3.14): a name for a format, with a public or a
+            // system identifier.
+            "notation" => {
+                let public = attr(child, "public");
+                let system = attr(child, "system");
+                if public.is_none() && system.is_none() {
+                    return Err(invalid(
+                        "src-notation",
+                        format!("xs:notation {} needs @public or @system", display(&name)),
+                    ));
+                }
+                self.schema
+                    .notations
+                    .insert(name.clone(), (public, system))
+                    .is_some()
+            }
             _ => {
                 builtin(&name.0, &name.1).is_some()
                     || self
@@ -972,7 +988,7 @@ impl Reader {
             let kind = local_name(&child);
             match kind.as_str() {
                 "element" | "complexType" | "simpleType" | "attribute" | "group"
-                | "attributeGroup" => {
+                | "attributeGroup" | "notation" => {
                     let Some(n) = attr(&child, "name") else {
                         return Err(invalid(
                             "s4s-att-must-appear",
@@ -1135,9 +1151,6 @@ impl Reader {
                     }
                 }
                 "defaultOpenContent" => {}
-                "notation" => {
-                    return Err(unsupported(format!("xs:{kind} is not supported yet")));
-                }
                 other => {
                     return Err(invalid(
                         "s4s-elt-invalid",
@@ -1262,6 +1275,7 @@ impl Reader {
         self.resolve_constraint_references()?;
         self.substitution_groups()?;
         self.check_type_tables()?;
+        self.check_notation_types()?;
         self.check_redefined_restrictions()?;
         // The constraints on model groups hold for named groups too, even
         // those no type uses.
@@ -3581,6 +3595,45 @@ impl Reader {
             table.push(TypeAlternative { test, type_def });
         }
         Ok(table)
+    }
+
+    /// `xs:NOTATION` may only be used through a type derived from it with
+    /// an enumeration (Part 2, §3.3.19, enumeration-required-notation):
+    /// checked for the types of elements, attributes and simple content.
+    fn check_notation_types(&self) -> R<()> {
+        fn bare(s: &Schema, t: TypeRef) -> bool {
+            match t {
+                TypeRef::Builtin(AtomicType::Notation) => true,
+                TypeRef::Defined(id) => match &s.type_def(id).kind {
+                    TypeKind::Simple(st) => match &st.variety {
+                        Variety::Atomic(AtomicType::Notation) => st.facets.enumeration.is_none(),
+                        Variety::Atomic(_) => false,
+                        Variety::List(item) => bare(s, *item),
+                        Variety::Union(members) => members.iter().any(|m| bare(s, *m)),
+                    },
+                    TypeKind::Complex(ct) => match ct.content {
+                        Content::Simple(t) => bare(s, t),
+                        _ => false,
+                    },
+                },
+                _ => false,
+            }
+        }
+        let s = &self.schema;
+        let used = s
+            .elements
+            .iter()
+            .map(|e| e.type_def)
+            .chain(s.attributes.iter().map(|a| a.type_def));
+        for t in used {
+            if bare(s, t) {
+                return Err(invalid(
+                    "enumeration-required-notation",
+                    "xs:NOTATION can only be used through a type derived from it by enumeration",
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Each type alternative's type must be `xs:error` or derived from its
