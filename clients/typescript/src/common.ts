@@ -12,6 +12,17 @@ export {
   type ScramCredential,
 } from "./scram.js";
 export {
+  BULK_IMPORT_BYTES,
+  COMPACT_AFTER_IMPORT_BYTES,
+  IMPORT_BINARY_EXTENSIONS,
+  IMPORT_XML_EXTENSIONS,
+  importKind,
+  type ImportEntry,
+  type ImportOptions,
+  type ImportProgress,
+  type ImportReport,
+} from "./import.js";
+export {
   type BackupInfo,
   Client,
   CLIENT_NAME,
