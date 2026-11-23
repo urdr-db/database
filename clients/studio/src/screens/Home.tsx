@@ -5,6 +5,7 @@
 import { Fragment, useEffect, useMemo, useState } from "react";
 import type { Client } from "@urdr/client";
 import { Icon } from "../components/Icon";
+import { useContextMenu } from "../components/Menu";
 import { PAGES } from "../guides/content";
 import { onRequests, requests } from "../lib/requests";
 import { ago, clearHistory, historyRuns, loadHistory, onHistory } from "../lib/storage";
@@ -52,6 +53,7 @@ export function Home({ client, user, address, roles, canCreateDatabase, onQuery,
   // Reading Home's own lists is not activity worth showing.
   const activity = log.filter((e) => e.outcome !== "running" && !e.action.startsWith("List") && e.action !== "Show privileges").slice(0, ACTIVITY);
   const [databases, setDatabases] = useState<string[]>();
+  const menu = useContextMenu();
   const [error, setError] = useState<string>();
   const [history, setHistory] = useState(loadHistory);
   useEffect(() => onHistory(setHistory), []);
@@ -84,6 +86,7 @@ export function Home({ client, user, address, roles, canCreateDatabase, onQuery,
 
   return (
     <main className="home panel">
+      {menu.menu}
       <div className="home-head">
         <div className="hello">
           <h1>
@@ -133,7 +136,19 @@ export function Home({ client, user, address, roles, canCreateDatabase, onQuery,
             {error && <div className="notice error">{error}</div>}
             {databases?.length === 0 && <div className="empty">No databases yet.</div>}
             {databases?.map((d) => (
-              <div key={d} className="home-row">
+              <div
+                key={d}
+                className="home-row"
+                onContextMenu={(e) =>
+                  menu.open(e, d, [
+                    { label: "Show in Browse", onSelect: () => onBrowse(d) },
+                    { label: "Query this database", onSelect: () => onQuery(databaseQuery(d)) },
+                    "-",
+                    { label: "Copy name", onSelect: () => void navigator.clipboard?.writeText(d) },
+                    { label: <>Copy as <span className="mono">collection()</span></>, onSelect: () => void navigator.clipboard?.writeText(databaseQuery(d).trim()) },
+                  ])
+                }
+              >
                 <Icon name="db" size={16} />
                 <span className="name">{d}</span>
                 {info.get(d) && <span className="info">{info.get(d)}</span>}

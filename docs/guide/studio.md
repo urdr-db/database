@@ -478,9 +478,18 @@ to a monitoring system such as Prometheus (see
 
 Studio's right-click menus replace the browser's own, everywhere in
 Studio. On a database, a document, a tab or a logged request the menu
-lists what you can do with it; in a text field or the query editor it
-has **Cut**, **Copy**, **Paste** and **Select all**; on selected text,
-**Copy**; elsewhere, **Search Studio** and **New query**. To reach the
+lists what you can do with it; in a text field it has **Cut**,
+**Copy**, **Paste** and **Select all**; on selected text, **Copy**;
+elsewhere, **Search Studio** and **New query**.
+
+In the editor the menu adds what the tab does (**Run**, **Explain**, or
+**Save** and **Format** for a document), **Copy query**, **Open a copy
+in a new tab**, **Comment line**, **Find and replace** and **Go to
+line**. Right-click the path inside `collection("…")` or `doc("…")` to
+show it in Browse, copy it, or make the document the query's context. A
+result item's menu copies that item or all of them. In Browse and on
+Home, a database, collection or document can also be copied as a ready
+`collection("…")` or `doc("…")` call, and a collection as a query. To reach the
 browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.

@@ -24,7 +24,7 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
@@ -50,6 +50,10 @@ import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
 import { fileKind, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
+import { textActions } from "../lib/editmenu";
+import { pathAt } from "../editor/pathAt";
+import { toggleComment } from "@codemirror/commands";
+import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { isStylesheet, NEW_STYLESHEET, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
@@ -1529,7 +1533,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onRollback={() => void endTransaction(active.id, false)}
             />
           )}
-          <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          <div style={{ display: "contents" }} onContextMenu={editorMenu}>
+            <QueryEditor state={editorState} onView={(v) => (view.current = v)} />
+          </div>
         </section>
         <Splitter axis="y" label="Resize the editor" value={editorHeight} size={EDITOR} onChange={setEditorHeight} />
         <section className="panel results" aria-label={isXml(active) ? "Checks" : "Results"}>
@@ -1649,7 +1655,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ) : (
                 <ol style={{ listStyle: "none", margin: 0, padding: 0 }}>
                   {shown.map((item, i) => (
-                    <li key={i} className="result">
+                    <li key={i} className="result" onContextMenu={(e) => resultMenu(e, item, i)}>
                       <span className="n">{i + 1}</span>
                       <pre>{highlighted(item.text, item.kind)}</pre>
                     </li>
@@ -1782,6 +1788,57 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       )}
     </>
   );
+
+  /** The editor's right-click menu: the text actions, then what the tab
+   * does, then editing helpers, and for a path in collection("…") or
+   * doc("…") under the pointer, where it leads. */
+  function editorMenu(e: MouseEvent) {
+    const v = view.current;
+    if (!v) return;
+    const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    const text = v.state.doc.toString();
+    const xml = editsXml(active);
+    const at = v.posAtCoords({ x: e.clientX, y: e.clientY });
+    const path = !xml && at !== null ? pathAt(text, at) : undefined;
+    const writable = active.document ? canWrite(active.document.database, active.document.path) : false;
+    const where = path && (path.path ? `${path.database}/${path.path}` : path.database);
+    const command = (run: (view: EditorView) => boolean) => () => {
+      v.focus();
+      run(v);
+    };
+    contextMenu.open(e, active.title, [
+      ...textActions(e.target),
+      "-",
+      !xml && { label: "Run", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !xml && { label: "Explain", hint: `Shift+${mod}Enter`, onSelect: () => void execute("explain") },
+      !!active.stylesheet && { label: "Run stylesheet", hint: `${mod}Enter`, onSelect: () => void execute("run") },
+      !!active.document && writable && { label: "Save", hint: `${mod}S`, onSelect: () => void saveDocument() },
+      xml && !readOnly && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(text) },
+      !xml && { label: "Open a copy in a new tab", onSelect: () => addTab(text, active.context) },
+      "-",
+      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
+      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      !!path && "-",
+      !!path && { label: <>Show <span className="mono">{where}</span> in Browse</>, onSelect: () => (path.kind === "document" ? onReveal({ database: path.database, path: path.path }) : onBrowse(path.database, path.path)) },
+      !!path && path.kind === "document" && !!path.path && { label: "Use as the query's context", onSelect: () => patch(active.id, () => ({ context: { database: path.database, path: path.path } })) },
+      !!path && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where!) },
+    ]);
+  }
+
+  /** A result item's right-click menu. */
+  function resultMenu(e: MouseEvent, item: Item, i: number) {
+    // Selected text keeps the plain Copy of the text actions.
+    const text = textActions(e.target);
+    contextMenu.open(e, `Item ${i + 1}`, [
+      ...text,
+      "-",
+      { label: "Copy item", onSelect: () => void navigator.clipboard?.writeText(item.text) },
+      { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      { label: "Download results", onSelect: download },
+    ]);
+  }
 
   function stylesheetTabMenu(t: Tab) {
     return [

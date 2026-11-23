@@ -51,6 +51,8 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Back up",
     "Compact…",
     /^Copy path/,
+    "Copy as collection()",
+    /^Copy query/,
     "Drop database…",
     /^Open browser menu/,
   ]);
@@ -69,6 +71,7 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
     "Transform with XSLT",
     "Check against schema…",
     /^Copy path/,
+    "Copy as doc()",
     "Download",
     "Delete…",
     /^Open browser menu/,
@@ -100,6 +103,68 @@ test("a document's right-click menu lists its actions, and Delete asks first", a
   await expect(menu(page)).toBeVisible();
   await page.mouse.click(5, 5);
   await expect(menu(page)).toHaveCount(0);
+});
+
+test("the editor's menu runs, copies, edits, and leads to the path under the pointer", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const setup = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await setup.createDatabase("larder");
+  await setup.createCollection("larder", "jars");
+  await setup.storeDocument("larder", "jars/plum.xml", "<jar>plum</jar>");
+  await setup.close();
+  await login(page);
+  await rail(page, "Query").click();
+  const editor = page.getByRole("textbox", { name: "Query" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.insertText('count(collection("larder/jars")), doc("larder/jars/plum.xml")/jar/string()');
+
+  // On plain text: the text actions, the tab's actions and editing helpers.
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await expect(menu(page).getByRole("menuitem")).toHaveText([
+    /^Cut/,
+    /^Copy(?! query)/,
+    /^Paste/,
+    /^Select all/,
+    /^Run/,
+    /^Explain/,
+    "Copy query",
+    "Open a copy in a new tab",
+    /^Comment line/,
+    /^Find and replace/,
+    /^Go to line/,
+    /^Open browser menu/,
+  ]);
+  await menu(page).getByRole("menuitem", { name: "Copy query" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('collection("larder/jars")');
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await menu(page).getByRole("menuitem", { name: /^Run/ }).click();
+  await expect(page.locator(".result pre")).toHaveText(["1", "plum"]);
+
+  // On the string of doc("…"): where it leads.
+  const plum = page.locator(".cm-line").getByText('"larder/jars/plum.xml"');
+  await plum.click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Use as the query's context" }).click();
+  await expect(page.getByRole("button", { name: /^Context/ })).toContainText("larder / jars/plum.xml");
+  await plum.click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: /^Show larder\/jars\/plum\.xml in Browse/ }).click();
+  await expect(page.getByRole("row", { name: /plum\.xml/ })).toBeVisible();
+
+  // A result item has its own menu.
+  await rail(page, "Query").click();
+  await page.locator(".result").last().click({ button: "right" });
+  await menu(page).getByRole("menuitem", { name: "Copy item" }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("plum");
+
+  // Comment line from the menu.
+  await editor.click({ button: "right", position: { x: 20, y: 10 } });
+  await menu(page).getByRole("menuitem", { name: /^Comment line/ }).click();
+  await expect(editor).toContainText("(:");
 });
 
 test("query tabs have a menu, and drop-downs work by keyboard", async ({ page }) => {
