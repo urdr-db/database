@@ -15,6 +15,9 @@ test("the server serves Studio, which connects to it", async ({ page }) => {
   const response = await page.goto(`https://${host}/studio/`);
   expect(response?.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
   await expect(page.getByLabel("Address")).toHaveValue(host);
+  // The login screen's particles run in a worker, which the policy allows.
+  await expect(page.locator(".hero canvas")).toHaveAttribute("data-water", /still|moving/);
+  await expect(page.locator(".hero canvas")).toHaveCSS("opacity", "1");
   await page.getByLabel("User").fill("admin");
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Connect", exact: true }).click();

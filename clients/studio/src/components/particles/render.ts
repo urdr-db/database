@@ -1,0 +1,213 @@
+// Draws the login screen's particles with WebGL2, in two passes.
+//
+// 1. Every particle is a soft round sprite, added up (additive blending)
+//    into a half-resolution texture: red holds how much light falls on each
+//    pixel, green how much of it was stirred up by a press. Light simply
+//    adds up where particles crowd, so clouds glow brighter.
+// 2. One full-screen pass turns those amounts into the design's viridian
+//    colours, with a soft curve (1 − e^−x) so crowded places glow instead of
+//    clipping to white.
+//
+// Floating-point accumulation keeps faint, overlapping sprites smooth;
+// without it, an 8-bit texture is used at a lower gain.
+import { STRIDE, W, H } from "./sim";
+
+const SPRITE_VERTEX = `#version 300 es
+in vec4 a;            // x, y (picture units), brightness, energy
+uniform vec4 uView;   // left, top, width, height of the visible picture (units)
+uniform float uSize;  // sprite diameter, in target pixels
+uniform float uGain;
+out vec2 vLight;
+void main() {
+  vec2 p = (a.xy - uView.xy) / uView.zw;
+  gl_Position = vec4(p.x * 2.0 - 1.0, 1.0 - p.y * 2.0, 0.0, 1.0);
+  gl_PointSize = uSize;
+  vLight = a.zw * uGain;
+}`;
+
+const SPRITE_FRAGMENT = `#version 300 es
+precision mediump float;
+in vec2 vLight;
+out vec4 o;
+void main() {
+  vec2 d = gl_PointCoord * 2.0 - 1.0;
+  float r2 = dot(d, d);
+  if (r2 > 1.0) discard;
+  float a = exp(-r2 * 3.5) - 0.03;
+  o = vec4(vLight * max(a, 0.0), 0.0, 0.0);
+}`;
+
+const QUAD_VERTEX = `#version 300 es
+in vec2 q;
+void main() { gl_Position = vec4(q, 0.0, 1.0); }`;
+
+const COMPOSE_FRAGMENT = `#version 300 es
+precision highp float;
+uniform sampler2D uLight;
+uniform vec2 uSize;
+uniform float uGain;
+uniform vec3 uBg, uShadow, uGlow, uJade;
+out vec4 o;
+void main() {
+  vec2 l = texture(uLight, gl_FragCoord.xy / uSize).rg * uGain;
+  float g = 1.0 - exp(-l.x);
+  float e = 1.0 - exp(-l.y);
+  vec3 col = uBg + mix(uShadow, uGlow, g) * g;
+  col += uJade * e * 0.8;
+  o = vec4(col, 1.0);
+}`;
+
+export interface Palette {
+  bg: [number, number, number];
+  shadow: [number, number, number];
+  glow: [number, number, number];
+  jade: [number, number, number];
+}
+
+/** The viridian of the design references (docs/studio/design.md). */
+export const PALETTE: Palette = {
+  bg: [0.008, 0.035, 0.032],
+  shadow: [0.02, 0.16, 0.16],
+  glow: [0.05, 0.5, 0.38],
+  jade: [0.12, 0.62, 0.48],
+};
+
+export interface Look {
+  /** Sprite diameter, in picture units. */
+  sprite: number;
+  /** Light per particle; raise it for fewer particles so the total holds. */
+  light: number;
+  palette: Palette;
+}
+
+function compile(gl: WebGL2RenderingContext, vertex: string, fragment: string): WebGLProgram | null {
+  const program = gl.createProgram();
+  for (const [type, source] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ] as const) {
+    const shader = gl.createShader(type);
+    if (!shader) return null;
+    gl.shaderSource(shader, source);
+    gl.compileShader(shader);
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) return null;
+    gl.attachShader(program, shader);
+  }
+  gl.linkProgram(program);
+  return gl.getProgramParameter(program, gl.LINK_STATUS) ? program : null;
+}
+
+export class Painter {
+  private sprites: WebGLProgram;
+  private compose: WebGLProgram;
+  private points: WebGLVertexArrayObject;
+  private quad: WebGLVertexArrayObject;
+  private pointBuffer: WebGLBuffer;
+  private light: WebGLTexture;
+  private target: WebGLFramebuffer;
+  /** Accumulation in floats (true) or bytes (false, at 1/8 the gain). */
+  private float: boolean;
+  private width = 1;
+  private height = 1;
+  private lightW = 1;
+  private lightH = 1;
+  /** The visible part of the picture: left, top, width, height (units). */
+  private view = [0, 0, W, H] as [number, number, number, number];
+
+  private constructor(private gl: WebGL2RenderingContext, sprites: WebGLProgram, compose: WebGLProgram) {
+    this.sprites = sprites;
+    this.compose = compose;
+    this.float = !!gl.getExtension("EXT_color_buffer_float");
+    this.pointBuffer = gl.createBuffer();
+    this.points = gl.createVertexArray();
+    gl.bindVertexArray(this.points);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointBuffer);
+    const a = gl.getAttribLocation(sprites, "a");
+    gl.enableVertexAttribArray(a);
+    gl.vertexAttribPointer(a, 4, gl.FLOAT, false, STRIDE * 4, 0);
+    this.quad = gl.createVertexArray();
+    gl.bindVertexArray(this.quad);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    const q = gl.getAttribLocation(compose, "q");
+    gl.enableVertexAttribArray(q);
+    gl.vertexAttribPointer(q, 2, gl.FLOAT, false, 0, 0);
+    gl.bindVertexArray(null);
+    this.light = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.light);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    this.target = gl.createFramebuffer();
+  }
+
+  /** A painter on `gl`, or null when the shaders do not compile. */
+  static create(gl: WebGL2RenderingContext): Painter | null {
+    const sprites = compile(gl, SPRITE_VERTEX, SPRITE_FRAGMENT);
+    const compose = compile(gl, QUAD_VERTEX, COMPOSE_FRAGMENT);
+    return sprites && compose ? new Painter(gl, sprites, compose) : null;
+  }
+
+  /** The canvas is `width` × `height` pixels and shows the picture's
+   * `view` (left, top, width, height in units). */
+  resize(width: number, height: number, view: [number, number, number, number]) {
+    const gl = this.gl;
+    this.width = width;
+    this.height = height;
+    this.view = view;
+    this.lightW = Math.max(1, Math.ceil(width / 2));
+    this.lightH = Math.max(1, Math.ceil(height / 2));
+    gl.bindTexture(gl.TEXTURE_2D, this.light);
+    if (this.float) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, this.lightW, this.lightH, 0, gl.RGBA, gl.HALF_FLOAT, null);
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.lightW, this.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this.light, 0);
+    if (this.float && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+      // Some drivers list the extension but cannot render to half floats.
+      this.float = false;
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, this.lightW, this.lightH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+    }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
+
+  /** Draw `count` particles from `data` (`STRIDE` floats each). */
+  draw(data: Float32Array, count: number, look: Look) {
+    const gl = this.gl;
+    const scale = this.float ? 1 : 1 / 8;
+    // Pass 1: the sprites, added up at half resolution.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.target);
+    gl.viewport(0, 0, this.lightW, this.lightH);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    gl.useProgram(this.sprites);
+    gl.uniform4f(gl.getUniformLocation(this.sprites, "uView"), ...this.view);
+    gl.uniform1f(gl.getUniformLocation(this.sprites, "uSize"), Math.max(2, (look.sprite / this.view[2]) * this.lightW));
+    gl.uniform1f(gl.getUniformLocation(this.sprites, "uGain"), look.light * scale);
+    gl.bindVertexArray(this.points);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.pointBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, data.subarray(0, count * STRIDE), gl.STREAM_DRAW);
+    gl.drawArrays(gl.POINTS, 0, count);
+    gl.disable(gl.BLEND);
+    // Pass 2: amounts of light to colours, at full resolution.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.width, this.height);
+    gl.useProgram(this.compose);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.light);
+    const p = look.palette;
+    const u = (n: string) => gl.getUniformLocation(this.compose, n);
+    gl.uniform1i(u("uLight"), 0);
+    gl.uniform2f(u("uSize"), this.width, this.height);
+    gl.uniform1f(u("uGain"), 1 / scale);
+    gl.uniform3f(u("uBg"), ...p.bg);
+    gl.uniform3f(u("uShadow"), ...p.shadow);
+    gl.uniform3f(u("uGlow"), ...p.glow);
+    gl.uniform3f(u("uJade"), ...p.jade);
+    gl.bindVertexArray(this.quad);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    gl.bindVertexArray(null);
+  }
+}
