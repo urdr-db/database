@@ -8,6 +8,9 @@
 //! input sequence.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::iter;
 
 use urdr_collation::Collation;
@@ -395,6 +398,9 @@ fn group_by<'a>(
     // Each group: its key values, the first tuple, and the collected
     // values of the other variables.
     let mut groups: Vec<(Vec<Key>, Env, Vec<Vec<Item>>)> = Vec::new();
+    // The groups by a hash of their keys that equal keys share, so a new
+    // tuple is compared only with the groups that may match it.
+    let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
     for t in tuples {
         let env = t?;
         let mut k = Vec::with_capacity(keys.len());
@@ -411,8 +417,18 @@ fn group_by<'a>(
             }
             k.push(atoms.pop());
         }
-        let found = groups.iter_mut().find(|(gk, _, _)| {
-            gk.iter()
+        let bucket = {
+            let mut h = DefaultHasher::new();
+            for (a, c) in k.iter().zip(&collations) {
+                key_class(a.as_ref(), c).hash(&mut h);
+            }
+            h.finish()
+        };
+        let candidates = buckets.entry(bucket).or_default();
+        let found = candidates.iter().copied().find(|&i| {
+            groups[i]
+                .0
+                .iter()
                 .zip(&k)
                 .zip(&collations)
                 .all(|((a, b), c)| match (a, b) {
@@ -430,13 +446,14 @@ fn group_by<'a>(
             .iter()
             .map(|v| env.get(v.id).cloned().unwrap_or_default());
         match found {
-            Some((_, _, collected)) => {
-                for (c, v) in collected.iter_mut().zip(values) {
+            Some(i) => {
+                for (c, v) in groups[i].2.iter_mut().zip(values) {
                     c.extend(v.iter().cloned());
                 }
             }
             None => {
                 let collected = values.map(|v| v.iter().cloned().collect()).collect();
+                candidates.push(groups.len());
                 groups.push((k, env, collected));
             }
         }
@@ -494,6 +511,43 @@ pub(crate) fn try_sort<T, E>(
 fn resolve(uri: Option<&str>, cx: &Cx<'_>) -> Collation {
     uri.and_then(|u| cx.q.find_collation(u).ok())
         .unwrap_or_else(Collation::codepoint)
+}
+
+/// What a grouping key hashes as: equal keys (by [`same_key`], or by a
+/// collation) always give the same class, unequal ones may share one.
+/// Strings under the codepoint collation hash their text and numbers their
+/// value as a double, which is how unlike numeric types compare; every
+/// other key falls in one class per kind of value.
+#[derive(Hash)]
+enum KeyClass<'k> {
+    Empty,
+    Text(&'k str),
+    Number(u64),
+    Other(u8),
+}
+
+fn key_class<'k>(a: Option<&'k AtomicValue>, c: &Collation) -> KeyClass<'k> {
+    let Some(a) = a else {
+        return KeyClass::Empty;
+    };
+    match a.payload() {
+        Payload::String(s) if c.is_codepoint() => KeyClass::Text(s),
+        Payload::String(_) => KeyClass::Other(0),
+        Payload::Integer(_) | Payload::Decimal(_) | Payload::Float(_) | Payload::Double(_) => {
+            match urdr_xsd_types::cast(a, AtomicType::Double, &urdr_xsd_types::NoPrefixes)
+                .ok()
+                .and_then(|d| match d.payload() {
+                    Payload::Double(d) => Some(*d),
+                    _ => None,
+                }) {
+                // NaN equals NaN as a key, and adding 0 turns -0 into 0.
+                Some(d) if d.is_nan() => KeyClass::Other(1),
+                Some(d) => KeyClass::Number((d + 0.0).to_bits()),
+                None => KeyClass::Other(1),
+            }
+        }
+        _ => KeyClass::Other(2),
+    }
 }
 
 fn stringish(a: &AtomicValue) -> bool {
