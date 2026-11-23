@@ -10,6 +10,7 @@ import {
   PROJECT_ICONS,
   badName,
   createProjectWith,
+  listEntries,
   listFiles,
   parentOf,
   type Bookmark,
@@ -40,14 +41,14 @@ export function zipName(project: Pick<Project, "name">): string {
 
 /** The project as a zip archive. */
 export async function exportProject(project: Project): Promise<Blob> {
-  const files = await listFiles(project.id);
+  const [files, { folders }] = await Promise.all([listFiles(project.id), listEntries(project)]);
   const utf8 = new TextEncoder();
   const links: Record<string, FileLink> = {};
   for (const f of files) if (f.link) links[f.path] = f.link;
   const manifest: Manifest = { urdrProject: 1, name: project.name, icon: project.icon, color: project.color, bookmarks: project.bookmarks, links };
   const held = new Set(files.map((f) => parentOf(f.path)));
   // A folder that holds a file comes with it; empty ones are kept as such.
-  const empty = project.folders.filter((d) => ![...held].some((h) => h === d || h.startsWith(`${d}/`)));
+  const empty = folders.filter((d) => ![...held].some((h) => h === d || h.startsWith(`${d}/`)));
   const entries: ZipEntry[] = [
     { path: MANIFEST, data: utf8.encode(`${JSON.stringify(manifest, null, 2)}\n`), modified: project.updated },
     ...empty.map((d) => ({ path: `${d}/`, data: new Uint8Array(), modified: project.updated })),

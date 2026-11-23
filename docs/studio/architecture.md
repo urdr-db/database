@@ -93,6 +93,8 @@ purpose:
 | Query tabs and history | `localStorage` | `lib/storage.ts` |
 | Panel sizes, theme | `localStorage` | `lib/layout.ts`, `lib/theme.ts` |
 | **Projects**: the user's own files and folders | IndexedDB, one record per file | `lib/projects.ts` (decision `studio-projects`) |
+| Projects kept in a folder on disk: the folder's handle in IndexedDB, the files on disk, with `.urdr-project.json` for the project's settings | File System Access API | `lib/folderStore.ts` |
+| Project zip files, export and import | downloads and uploads only | `lib/projectZip.ts`, `lib/zip.ts` |
 | Studio's own request log | memory, while the page is open | `lib/requests.ts` |
 
 The server never sees a project. It sees only what the user later stores
