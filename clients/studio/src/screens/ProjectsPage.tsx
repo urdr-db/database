@@ -2,14 +2,16 @@
 // project kept in this browser, as a card with its icon, colour, name and
 // file count. Open shows it in the query workbench, one project at a time;
 // right-click or the card's buttons edit, export and delete it. Import
-// makes a project from a zip (ST-13 part 3). Nothing here talks to the
-// server.
+// makes a project from a zip, and Open folder makes one of a folder on
+// disk where the browser allows it (ST-13 part 3). Nothing here talks to
+// the server.
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ConfirmDialog } from "../components/Dialog";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { ProjectDialog, ProjectMark, useProjects } from "../components/Projects";
-import { countFiles, createProject, deleteProject, freeProjectColour, onProjects, updateProject, type Project } from "../lib/projects";
+import { countFiles, createProject, deleteProject, freeProjectColour, moveToFolder, onProjects, openFolderProject, updateProject, type Project } from "../lib/projects";
+import { foldersSupported, pickFolder } from "../lib/folderStore";
 import { exportProject, importProject, zipName } from "../lib/projectZip";
 
 export interface ProjectsPageProps {
@@ -85,6 +87,28 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
     const n = counts.get(id) ?? 0;
     return `${n} ${n === 1 ? "file" : "files"}`;
   };
+  const failed = (what: string, e: unknown) => {
+    // Closing the folder picker is not a failure.
+    if (e instanceof DOMException && e.name === "AbortError") return;
+    setNotice({ kind: "error", text: `${what}: ${e instanceof Error ? e.message : String(e)}` });
+  };
+  const openFolder = async () => {
+    try {
+      const p = await openFolderProject(await pickFolder());
+      onOpen(p.id);
+    } catch (e) {
+      failed("The folder was not opened", e);
+    }
+  };
+  const toFolder = async (p: Project) => {
+    try {
+      const handle = await pickFolder();
+      await moveToFolder(p.id, handle);
+      setNotice({ kind: "ok", text: `${p.name} is now kept in the folder ${handle.name} on disk.` });
+    } catch (e) {
+      failed(`${p.name} was not moved`, e);
+    }
+  };
 
   return (
     <main className="home panel projects-page">
@@ -94,6 +118,12 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
           <span className="sub">Your own XQuery, XPath, XML and XSLT files, kept in this browser apart from the database. Open one to work on it in Query.</span>
         </div>
         <span className="actions">
+          {foldersSupported() && (
+            <button type="button" className="btn" title="Open a folder on disk as a project" onClick={() => void openFolder()}>
+              <Icon name="folder" size={14} />
+              Open folder…
+            </button>
+          )}
           <button type="button" className="btn" onClick={() => picker.current?.click()}>
             <Icon name="upload" size={14} />
             Import…
@@ -141,6 +171,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
                 { label: "Open", onSelect: () => onOpen(p.id) },
                 { label: "Edit…", onSelect: () => setModal({ kind: "edit", project: p }) },
                 { label: "Export as zip", onSelect: () => void exportZip(p) },
+                !p.folder && foldersSupported() && { label: "Keep in a folder on disk…", onSelect: () => void toFolder(p) },
                 "-",
                 { label: "Delete…", onSelect: () => setModal({ kind: "delete", project: p }) },
               ])
@@ -151,7 +182,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
               <span className="text">
                 <span className="name">{p.name}</span>
                 <span className="meta">
-                  {files(p.id)} · changed {ago(p.updated)}
+                  {p.folder ? `folder ${p.folder.name}` : files(p.id)} · changed {ago(p.updated)}
                   {p.id === open && " · open"}
                 </span>
               </span>
@@ -196,7 +227,11 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             onDeleted(modal.project.id);
           }}
         >
-          Its {files(modal.project.id)} are deleted from this browser, and its tabs close. Nothing in any database changes. Export it as a zip first to keep a copy.
+          {modal.project.folder ? (
+            <>Studio forgets it, and its tabs close. Its files stay in the folder {modal.project.folder.name} on disk, which you can open again. Nothing in any database changes.</>
+          ) : (
+            <>Its {files(modal.project.id)} are deleted from this browser, and its tabs close. Nothing in any database changes. Export it as a zip first to keep a copy.</>
+          )}
         </ConfirmDialog>
       )}
     </main>
