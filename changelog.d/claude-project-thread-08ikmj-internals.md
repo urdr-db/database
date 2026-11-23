@@ -4,4 +4,5 @@
   channel binding, connection tasks and back-pressure, logs and
   metrics) and the HTTP API (`docs/http-api-internals.md`: the route
   table, Basic logins against SCRAM credentials, tokens, transactions
-  without a connection), linked from `docs/internals/README.md`.
+  without a connection) and XSLT (`docs/xslt.md`: how stylesheets
+  compile into the shared XQuery tree), linked from `docs/internals/README.md`.
