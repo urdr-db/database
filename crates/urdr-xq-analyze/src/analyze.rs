@@ -1327,11 +1327,11 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             // only with the feature.
             return Ok(());
         }
-        err(
-            "XPST0017",
-            span,
-            format!("no function {n} with {arity} argument(s)"),
-        )
+        let mut message = format!("no function {n} with {arity} argument(s)");
+        if n.ns == ns::FT {
+            message.push_str(&fulltext_hint(&n.local));
+        }
+        err("XPST0017", span, message)
     }
 
     fn check_variable(&self, name: &mut Name) -> R {
@@ -2349,4 +2349,21 @@ fn check_decimal_format(properties: &[(String, String)], span: Span) -> R {
         }
     }
     Ok(())
+}
+
+/// What to write instead of an unknown full-text function: Urdr's own
+/// are `ft:search`, `ft:score` and `ft:snippet`. eXist-db's `ft:query`
+/// filters one node at a time; `ft:search` takes all the nodes at once.
+fn fulltext_hint(local: &str) -> String {
+    let functions = "Urdr's full-text functions are ft:search($nodes, $query), \
+                     ft:score($node) and ft:snippet($node, $query)";
+    if local == "query" {
+        format!(
+            ". Urdr has no ft:query: search all the nodes in one call, so instead of \
+             //lemma[ft:query(., $q)] write ft:search(//lemma, $q), which returns the \
+             matching nodes best first. {functions}"
+        )
+    } else {
+        format!(". {functions}")
+    }
 }

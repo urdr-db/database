@@ -179,7 +179,7 @@ export function App() {
       go("Go to Projects", "projects", "project", "files folders own"),
       { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
       go("Go to Browse", "browse", "db", "databases collections documents"),
-      go("Go to Admin", "admin", "settings", "users roles backups indexes account password"),
+      go("Go to Admin", "admin", "settings", "settings users roles backups indexes account password"),
       go("Go to Logs", "logs", "logs", "requests history"),
       go("Go to Guides", "guides", "book", "help documentation user guide"),
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },

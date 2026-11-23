@@ -410,7 +410,13 @@ pub(crate) fn options(m: Option<&XdmMap>, for_xml: bool) -> XdmResult<Options> {
     if for_xml && let Some(v) = option_bool(m, "validate")? {
         o.validate = v;
     }
-    if let Some(d) = option_atom(m, "duplicates")? {
+    let duplicates = option_atom(m, "duplicates")?;
+    if o.validate && duplicates.is_none() {
+        // Validation rejects duplicate keys, so they are rejected first
+        // (`FOJS0003`) by default.
+        o.duplicates = Duplicates::Reject;
+    }
+    if let Some(d) = duplicates {
         let d = match d.as_slice() {
             [a] if super::is_stringish(a) => a.as_str().unwrap_or_default().to_owned(),
             _ => {
@@ -424,6 +430,12 @@ pub(crate) fn options(m: Option<&XdmMap>, for_xml: bool) -> XdmResult<Options> {
             ("reject", _) => Duplicates::Reject,
             ("use-first", _) => Duplicates::UseFirst,
             ("use-last", false) => Duplicates::UseLast,
+            ("retain", true) if o.validate => {
+                return Err(XdmError::new(
+                    "FOJS0005",
+                    "the options validate and duplicates 'retain' cannot be used together",
+                ));
+            }
             ("retain", true) => Duplicates::Retain,
             _ => {
                 return Err(XdmError::new(

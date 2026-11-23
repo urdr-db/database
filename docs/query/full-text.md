@@ -263,7 +263,10 @@ are read, and `EXPLAIN` shows `FullTextScan #n fulltext-index <name>`
 with the searched paths (see
 [`evaluation.md`](evaluation.md#full-text-indexes)). Several paths are
 written as a union from the same call:
-`collection("db/c")//lemma | collection("db/c")//example`. When the paths
+`collection("db/c")//lemma | collection("db/c")//example`. An external
+variable the request does not supply has its default's value when the
+default is a literal; with any other default, the nodes are searched
+directly. When the paths
 are exactly the index's units, the hits and scores are those of searching
 the same nodes directly, which a test checks. When they are some of its
 units, only those units are found, but they are ranked among all the

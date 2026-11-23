@@ -179,6 +179,69 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(page.locator(".titlebar .title-project")).toHaveCount(0);
 });
 
+// Tabs kept only in Studio save into the open project, and a file's kind
+// follows its extension when it is renamed (ST-D25), with a warning while
+// its text does not fit.
+test("saves editor tabs into the open project, and a rename changes the kind", async ({ page }) => {
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Drafts", "Letter", "Plum");
+  await expect(panel(page).getByRole("button", { name: "Project Drafts" })).toBeVisible();
+
+  // A query tab: Save to project names it, and the tab becomes the file's.
+  await replaceText(page, "Query", "1 + 2");
+  await page.locator(".page:not([hidden])").getByRole("button", { name: "Save to project" }).click();
+  await dialog(page).getByLabel("Name").fill("sum");
+  await expect(dialog(page)).toContainText("sum.xq");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(tree(page).getByRole("button", { name: "sum.xq" })).toBeVisible();
+  await expect(queryTabs(page).filter({ hasText: "sum.xq" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type(" + 3");
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".page:not([hidden]) .result pre")).toHaveText(["6"]);
+
+  // A stylesheet tab: Ctrl/⌘S asks for a name, and it keeps its kind.
+  await page.getByRole("button", { name: "New stylesheet tab" }).click();
+  await page.getByRole("textbox", { name: "Document" }).click();
+  await page.keyboard.press("ControlOrMeta+s");
+  await dialog(page).getByLabel("Name").fill("copy");
+  await expect(dialog(page)).toContainText("copy.xsl");
+  await dialog(page).getByRole("button", { name: "Save" }).click();
+  await expect(tree(page).getByRole("button", { name: "copy.xsl" })).toBeVisible();
+  await expect(queryTabs(page).filter({ hasText: "copy.xsl" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: "Save to project" })).toHaveCount(0);
+
+  // A schema renamed from .xsd to .xq opens as XQuery, says its text looks
+  // like a schema, and is XML again once it is named so.
+  await newFile(page, "order.xsd");
+  await replaceText(page, "Document", '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"><xs:element name="order"/></xs:schema>');
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+  await expect(page.getByRole("note", { name: "Kind" })).toHaveCount(0);
+  await tree(page).getByRole("button", { name: "order.xsd" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await dialog(page).getByLabel("Name").fill("order.xq");
+  await expect(dialog(page)).toContainText("Studio will open it as XQuery, not XML");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(queryTabs(page).filter({ hasText: "order.xq" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("textbox", { name: "Query" })).toContainText("<xs:schema");
+  await expect(page.getByRole("textbox", { name: "Document" })).toHaveCount(0);
+  await expect(page.locator(".statusline")).toContainText("XQuery 3.1");
+  await expect(page.getByRole("note", { name: "Kind" })).toContainText("looks like an XML Schema");
+  await expect(page.getByRole("note", { name: "Kind" })).toContainText(".xsd");
+  await tree(page).getByRole("button", { name: "order.xq" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await dialog(page).getByLabel("Name").fill("order.xsd");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<xs:schema");
+  await expect(page.getByRole("note", { name: "Kind" })).toHaveCount(0);
+});
+
 // Part 2: bookmarks to the database, and project files linked to stored
 // documents (ST-D16, ST-D17): Save to database creates the document, later
 // saves go to the link and are checked against the version last read.

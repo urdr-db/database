@@ -82,7 +82,26 @@ export const editorTheme = EditorView.theme({
     textDecoration: "underline wavy var(--accent-2)",
     textUnderlineOffset: "3px",
   },
-  ".cm-gutter-lint": { width: "10px" },
+  // A problem's line gets a plain dot, centred in a gutter wide enough to
+  // hold it whole; the default marker is a 1em circle with a coloured
+  // ring, which the narrow gutter cut in half (design.md, "Lint dots").
+  ".cm-gutter-lint": { width: "14px" },
+  ".cm-gutter-lint .cm-gutterElement": {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "center",
+    padding: "0",
+  },
+  ".cm-lint-marker": {
+    width: "7px",
+    height: "7px",
+    borderRadius: "50%",
+    content: "none",
+    backgroundColor: "var(--muted)",
+  },
+  ".cm-lint-marker-error": { content: "none", backgroundColor: "var(--danger)" },
+  ".cm-lint-marker-warning": { content: "none", backgroundColor: "var(--accent-2)" },
+  ".cm-lint-marker-info": { content: "none" },
 });
 
 export interface EditorHandlers {

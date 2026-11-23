@@ -23,21 +23,28 @@ fn build_error(e: &urdr_xml_parse::XmlError) -> XdmError {
 /// as a closure. The result is a document node, or the empty sequence for
 /// an empty input.
 ///
+/// With `validate: true()` in the options, the caller validates the
+/// result: `can_validate` says that it will (it has the schema for the
+/// namespace). The result is the untyped document, built with duplicate
+/// keys rejected unless the options say otherwise.
+///
 /// # Errors
 /// `FOJS0001` for a syntax error, `FOJS0003` for a rejected duplicate key,
-/// `FOJS0004` for `validate: true()` (Urdr is not schema-aware),
+/// `FOJS0004` for `validate: true()` when `can_validate` is false,
 /// `FOJS0005` and `XPTY0004` for invalid options.
 pub fn json_to_xml<'f>(
     text: &str,
     options: Option<&urdr_xdm::XdmMap>,
     fallback: Option<&'f mut Fallback<'f>>,
     base_uri: Option<&str>,
+    can_validate: bool,
 ) -> XdmResult<Sequence> {
     let o = json::options(options, true)?;
-    if o.validate {
+    if o.validate && !can_validate {
         return Err(XdmError::new(
             "FOJS0004",
-            "validation needs a schema-aware processor",
+            "validate: true() needs the schema for the XML representation of JSON: \
+             import schema 'http://www.w3.org/2005/xpath-functions'",
         ));
     }
     let v = json::parse(text)?;
@@ -463,7 +470,13 @@ pub(super) fn call(
                 return Ok(Sequence::empty());
             };
             let map = args.get(1).map(json::one_map).transpose()?;
-            json_to_xml(&text, map.as_ref(), None, cx.static_base_uri().as_deref())
+            json_to_xml(
+                &text,
+                map.as_ref(),
+                None,
+                cx.static_base_uri().as_deref(),
+                false,
+            )
         })()),
         "xml-to-json" => Some((|| {
             let node = match (args[0].get(0), args[0].len()) {

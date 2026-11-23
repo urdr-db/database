@@ -203,3 +203,30 @@ fn module_imports() {
         "XQST0059"
     );
 }
+
+/// An unknown full-text function names Urdr's own, and eXist-db's
+/// `ft:query` shows how to write it with `ft:search`.
+#[test]
+fn unknown_fulltext_functions_point_to_ft_search() {
+    let message = |q: &str| match analyze_query(q, &xq(), &NoModules) {
+        Ok(_) => panic!("{q}: no error"),
+        Err(e) => (e.code(), e.to_string()),
+    };
+    let (code, text) = message("//lemma[ft:query(., 'vesm*')]");
+    assert_eq!(code, "XPST0017");
+    assert!(
+        text.contains("no function Q{urn:urdr:ft}query with 2 argument(s)"),
+        "{text}"
+    );
+    assert!(text.contains("write ft:search(//lemma, $q)"), "{text}");
+    let (code, text) = message("ft:query-field('title', 'x')");
+    assert_eq!(code, "XPST0017");
+    assert!(
+        text.contains("ft:search($nodes, $query), ft:score($node)"),
+        "{text}"
+    );
+    assert!(!text.contains("Urdr has no ft:query"), "{text}");
+    // Other namespaces keep the plain message.
+    let (_, text) = message("no-such-function()");
+    assert!(!text.contains("ft:search"), "{text}");
+}

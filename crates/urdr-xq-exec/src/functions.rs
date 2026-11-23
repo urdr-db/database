@@ -841,7 +841,50 @@ pub(crate) fn builtin(
         &FunctionContext(&cx.q, cx.base_uri().cloned()),
     )
     .map_err(|e| xdm_error(&e, span))?;
-    Ok(out.iter().cloned().collect())
+    let out: Vec<Item> = out.iter().cloned().collect();
+    if f.namespace == Namespace::Fn && f.local == "analyze-string" {
+        return typed_analyze_string(out, cx, span);
+    }
+    Ok(out)
+}
+
+/// The result of `fn:analyze-string`, validated against the schema for
+/// it (Functions and Operators 3.1, section C.1), so that its elements
+/// have the types `fn:analyze-string-result-type` and so on and `@nr` is
+/// an `xs:positiveInteger`.
+fn typed_analyze_string(items: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let Some(schema) = fn_schema(cx, "analyze-string-result", FnSchema::AnalyzeString) else {
+        return Ok(items);
+    };
+    items
+        .into_iter()
+        .map(|item| validate_result(item, &schema, "analyze-string", span))
+        .collect()
+}
+
+/// Validates a node that a function made against `schema`.
+fn validate_result(
+    item: Item,
+    schema: &urdr_xml_validate::xsd::Schema,
+    function: &str,
+    span: Span,
+) -> R<Item> {
+    match item {
+        Item::Node(n) => urdr_xml_validate::xsd::validate(schema, &n)
+            .map(Item::Node)
+            .map_err(|errors| {
+                let first = errors.first().map(ToString::to_string);
+                DynamicError::w3c(
+                    "XQDY0027",
+                    format!(
+                        "the result of {function} is not valid: {}",
+                        first.unwrap_or_default()
+                    ),
+                    span,
+                )
+            }),
+        other => Ok(other),
+    }
 }
 
 /// The function conversion rules for untyped values (XPath 3.1, section
@@ -1071,8 +1114,10 @@ fn format_number(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
 }
 
 /// `fn:parse-json` or `fn:json-to-xml` with a `fallback` function in its
-/// options, which is called for each escape that XML cannot hold. `None`
-/// when there is no fallback, so the library handles the call.
+/// options, which is called for each escape that XML cannot hold, or
+/// `fn:json-to-xml` with `validate: true()`, which validates the result
+/// against the in-scope schema for the `fn` namespace. `None` when there
+/// is neither, so the library handles the call.
 fn json_with_fallback(
     local: &str,
     args: &[Vec<Item>],
@@ -1082,11 +1127,27 @@ fn json_with_fallback(
     let [Item::Map(options)] = args.get(1)?.as_slice() else {
         return None;
     };
-    let fallback = options.get(&AtomicValue::string("fallback"))?;
-    let f = match (fallback.get(0), fallback.len()) {
-        (Some(f @ Item::Function(_)), 1) => f.clone(),
-        _ => return None,
+    let f = options
+        .get(&AtomicValue::string("fallback"))
+        .and_then(|fallback| match (fallback.get(0), fallback.len()) {
+            (Some(f @ Item::Function(_)), 1) => Some(f.clone()),
+            _ => None,
+        });
+    let validating = local == "json-to-xml"
+        && options
+            .get(&AtomicValue::string("validate"))
+            .is_some_and(|v| match (v.get(0), v.len()) {
+                (Some(Item::Atomic(a)), 1) => *a == AtomicValue::boolean(true),
+                _ => false,
+            });
+    let schema = if validating {
+        fn_schema(cx, "map", FnSchema::Json)
+    } else {
+        None
     };
+    if f.is_none() && schema.is_none() {
+        return None;
+    }
     let text = match atomize_all(Box::new(args[0].iter().cloned().map(Ok)), span) {
         Ok(t) => t,
         Err(e) => return Some(Err(e)),
@@ -1098,8 +1159,11 @@ fn json_with_fallback(
     };
     let mut failure: Option<DynamicError> = None;
     let mut call = |escape: &str| -> urdr_xdm::XdmResult<String> {
+        let Some(f) = &f else {
+            return Ok(escape.to_owned());
+        };
         let arg = vec![Item::Atomic(AtomicValue::string(escape))];
-        let out = apply(&f, vec![arg], cx, span)
+        let out = apply(f, vec![arg], cx, span)
             .and_then(|v| atomize_all(Box::new(v.into_iter().map(Ok)), span));
         let out = out.and_then(|v| match v.as_slice() {
             [a] if a.as_str().is_some() => Ok(a.as_str().unwrap_or_default().to_owned()),
@@ -1119,21 +1183,87 @@ fn json_with_fallback(
             }
         }
     };
+    let fallback: Option<&mut urdr_xq_functions::builtins::Fallback<'_>> =
+        if f.is_some() { Some(&mut call) } else { None };
     let r = if local == "parse-json" {
-        urdr_xq_functions::builtins::parse_json(&text, Some(options), Some(&mut call))
+        urdr_xq_functions::builtins::parse_json(&text, Some(options), fallback)
     } else {
         urdr_xq_functions::builtins::json_to_xml(
             &text,
             Some(options),
-            Some(&mut call),
+            fallback,
             cx.base_uri().map(|b| &**b),
+            schema.is_some(),
         )
     };
     Some(match (r, failure) {
         (_, Some(e)) => Err(e),
-        (Ok(v), None) => Ok(v.iter().cloned().collect()),
+        (Ok(v), None) => match &schema {
+            Some(schema) => v
+                .iter()
+                .map(|item| validate_result(item.clone(), schema, "json-to-xml", span))
+                .collect(),
+            None => Ok(v.iter().cloned().collect()),
+        },
         (Err(e), None) => Err(xdm_error(&e, span)),
     })
+}
+
+/// The schemas for the results of functions that Urdr builds in (see
+/// `fn-schemas.NOTICE`).
+#[derive(Clone, Copy)]
+enum FnSchema {
+    /// The XML representation of JSON (Functions and Operators 3.1,
+    /// section C.2).
+    Json,
+    /// The result of `fn:analyze-string` (section C.1).
+    AnalyzeString,
+}
+
+/// The schema a function's result in the `fn` namespace is validated
+/// against: the in-scope schema that declares the element `fn:{element}`,
+/// so that its types are the ones the query names, or else the copy
+/// built into Urdr.
+fn fn_schema(
+    cx: &Cx<'_>,
+    element: &str,
+    builtin: FnSchema,
+) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+    let fn_ns = urdr_xq_functions::builtins::FN_NAMESPACE;
+    cx.scope()
+        .schemas
+        .0
+        .iter()
+        .find(|s| s.element(fn_ns, element).is_some())
+        .cloned()
+        .or_else(|| {
+            cx.scope()
+                .builtin_schemas
+                .then(|| builtin_fn_schema(builtin))
+                .flatten()
+        })
+}
+
+/// A built-in schema. `None` only if it failed to load, in which case
+/// `json-to-xml` with `validate: true()` raises `FOJS0004` and
+/// `analyze-string` gives untyped results.
+fn builtin_fn_schema(which: FnSchema) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
+    type Cell = std::sync::OnceLock<Option<Arc<urdr_xml_validate::xsd::Schema>>>;
+    static JSON: Cell = Cell::new();
+    static ANALYZE_STRING: Cell = Cell::new();
+    let (cell, text) = match which {
+        FnSchema::Json => (&JSON, include_str!("schema-for-json.xsd")),
+        FnSchema::AnalyzeString => (&ANALYZE_STRING, include_str!("analyze-string.xsd")),
+    };
+    cell.get_or_init(|| {
+        let doc =
+            urdr_xml_parse::parse_tree(text.as_bytes(), urdr_xml_parse::ParseOptions::default())
+                .ok()?;
+        urdr_xml_validate::xsd::load(&[doc.root_handle()])
+            .ok()
+            .map(Arc::new)
+    })
+    .clone()
 }
 
 /// `fn:error`: an error with any QName as its code (`err:FOER0000` by
