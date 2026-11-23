@@ -27,6 +27,9 @@ pub enum Namespace {
     /// `urn:urdr:ft`, Urdr's full-text search functions (decision
     /// `fulltext-functions`), prefix `ft`.
     Ft,
+    /// `urn:urdr:validate`, Urdr's RELAX NG and Schematron validation
+    /// functions (decision `validation-functions`), prefix `validate`.
+    Validate,
 }
 
 impl Namespace {
@@ -39,6 +42,7 @@ impl Namespace {
             Namespace::Map => "http://www.w3.org/2005/xpath-functions/map",
             Namespace::Array => "http://www.w3.org/2005/xpath-functions/array",
             Namespace::Ft => FT_NAMESPACE,
+            Namespace::Validate => VALIDATE_NAMESPACE,
         }
     }
 
@@ -51,6 +55,7 @@ impl Namespace {
             Namespace::Map,
             Namespace::Array,
             Namespace::Ft,
+            Namespace::Validate,
         ]
         .into_iter()
         .find(|ns| ns.uri() == uri)
@@ -59,6 +64,9 @@ impl Namespace {
 
 /// The namespace of Urdr's full-text search functions.
 pub const FT_NAMESPACE: &str = "urn:urdr:ft";
+
+/// The namespace of Urdr's validation functions.
+pub const VALIDATE_NAMESPACE: &str = "urn:urdr:validate";
 
 /// `urn:urdr`, Urdr's own functions, prefix `urdr`: so far the document
 /// functions of XQuery Update (decision U-D4), which the query layers
@@ -355,6 +363,10 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Ft, "score", 0b10, None),
     sig(Namespace::Ft, "search", 0b1100, None),
     sig(Namespace::Ft, "snippet", 0b1100, None),
+    sig(Namespace::Validate, "rng", 0b1100, None),
+    sig(Namespace::Validate, "rng-report", 0b1100, None),
+    sig(Namespace::Validate, "schematron", 0b1100, None),
+    sig(Namespace::Validate, "schematron-report", 0b1100, None),
 ];
 
 #[cfg(test)]
@@ -391,7 +403,11 @@ mod tests {
         assert!(lookup(fn_ns, "no-such-function", Version::V3_1).is_none());
         assert!(lookup("http://example.com", "concat", Version::V3_1).is_none());
         assert!(lookup(FT_NAMESPACE, "search", Version::V3_1).is_some_and(|f| f.accepts(3)));
-        // 197 of Functions and Operators, 3 of Urdr's `ft`.
-        assert_eq!(FUNCTIONS.len(), 200);
+        assert!(
+            lookup(VALIDATE_NAMESPACE, "schematron-report", Version::V3_1)
+                .is_some_and(|f| f.accepts(2) && f.accepts(3))
+        );
+        // 197 of Functions and Operators, 3 of Urdr's `ft`, 4 of `validate`.
+        assert_eq!(FUNCTIONS.len(), 204);
     }
 }

@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: `validate:rng`, `validate:schematron` and their `-report` forms in `urn:urdr:validate` check documents against RELAX NG and Schematron schemas given as nodes (SA-13).

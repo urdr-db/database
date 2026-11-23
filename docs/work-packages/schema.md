@@ -187,6 +187,7 @@ Slice status: the four parts have landed. Over the whole QT3 suite (visible and 
 - **Crates:** `urdr-xq-functions`, `urdr-engine`. **Depends on:** SA-08, SA-10 to SA-12, SA-D7.
 - **Do:** `validate:rng`, `validate:schematron` and `validate:dtd` and their `-report` forms in `urn:urdr:validate` (decision `validation-functions`), with schemas given by name, URI or as nodes, and Schematron phases as an option; SVRL reports for Schematron and one Urdr report format for the others; reports as XML that can be returned as JSON (decision `xml-to-json`); documentation in `docs/query/`.
 - **Done when:** golden tests for each function and language pass; the TEI scenario of SA-08 also runs from a query.
+- **Status:** first part in (`docs/query/validation.md`): the four RELAX NG and Schematron functions with schemas given as nodes, or compact syntax as a string. Schemas by name or URI wait for SA-08, `validate:dtd` for SA-10.
 
 ### SA-14 Static typing
 - **Crates:** `urdr-xq-analyze`, `urdr-xq-plan` (`EXPLAIN`), `urdr-xq-lsp` (warnings). **Depends on:** SA-05.

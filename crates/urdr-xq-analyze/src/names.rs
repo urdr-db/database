@@ -18,6 +18,9 @@ pub mod ns {
     pub const MATH: &str = "http://www.w3.org/2005/xpath-functions/math";
     /// `ft`: Urdr's full-text search functions (decision `fulltext-functions`).
     pub const FT: &str = "urn:urdr:ft";
+    /// `validate`: Urdr's validation functions (decision
+    /// `validation-functions`).
+    pub const VALIDATE: &str = "urn:urdr:validate";
     /// `urdr`: Urdr's own functions, such as `urdr:delete-document`.
     pub const URDR: &str = "urn:urdr";
     /// `map`

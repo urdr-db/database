@@ -181,7 +181,7 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
         Namespace::Map => maps::call(f.local, args),
         Namespace::Array => arrays::call(f.local, args),
         // The evaluator runs them: they need the query's state.
-        Namespace::Ft => None,
+        Namespace::Ft | Namespace::Validate => None,
     };
     result.unwrap_or_else(|| Err(not_implemented(f, args.len())))
 }
@@ -193,6 +193,7 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
         Namespace::Map => "map",
         Namespace::Array => "array",
         Namespace::Ft => "ft",
+        Namespace::Validate => "validate",
     };
     XdmError::new(
         "NIMP0001",
