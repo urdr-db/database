@@ -200,11 +200,13 @@ above.
 | `ca` | the system's trusted authorities | Certificates to trust instead, as PEM text, a `Buffer` or an array. For self-signed servers. |
 | `servername` | `host` | The name the certificate must carry. |
 | `maxFrameSize` | 16 MiB | The largest single message the client accepts from the server. Results and documents larger than this still work: they arrive in pieces. Lower it only to cap memory on a small device. |
+| `connectTimeoutMs` | 30000 (30 s) | Time limit for connecting and logging in, in milliseconds. Past it `connect` drops the connection and rejects with `ConnectTimeoutError`. `0` waits without limit. |
 
-There is no separate connection timeout setting. To give up on a server
-that does not answer, race `connect` against a timer, or put a timeout
-on the whole step in your application. A server that is down answers at
-once with `ECONNREFUSED`.
+A server that accepts the connection but never answers, or a network
+that drops it silently, makes `connect` give up after `connectTimeoutMs`
+with `ConnectTimeoutError` ("no answer from db.example.org:7878 within
+30 s"), as the Rust client does. A server that is down answers at once
+with `ECONNREFUSED`. `connectWebSocket` takes the same option.
 
 ## One connection, many requests at once
 

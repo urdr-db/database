@@ -27,7 +27,7 @@ import {
   type Frame,
   type MessageFrameType,
 } from "./frame.js";
-import { ConnectionClosedError, UrdrError } from "./errors.js";
+import { ConnectTimeoutError, ConnectionClosedError, UrdrError } from "./errors.js";
 import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
 import { importEntries, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
 
@@ -54,6 +54,38 @@ export interface Credentials {
   password: string;
   /** A login token to log in with instead of the password (protocol 1.9). */
   token?: string;
+  /**
+   * Time limit for connecting and logging in, in milliseconds; past it
+   * `connect` rejects with {@link ConnectTimeoutError}. 30 s by default
+   * ({@link DEFAULT_CONNECT_TIMEOUT_MS}), as in the Rust client; 0 for no
+   * limit.
+   */
+  connectTimeoutMs?: number;
+}
+
+/** Default time limit for connecting and logging in: 30 s. */
+export const DEFAULT_CONNECT_TIMEOUT_MS = 30_000;
+
+/**
+ * Waits for `work`, the steps of connecting and logging in, within the
+ * connect time limit; past it calls `giveUp` to drop the connection and
+ * rejects with {@link ConnectTimeoutError}.
+ */
+export async function withinConnectTimeout<T>(limitMs: number | undefined, where: string, work: Promise<T>, giveUp: () => void): Promise<T> {
+  const limit = limitMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
+  if (!(limit > 0)) return work;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      giveUp();
+      reject(new ConnectTimeoutError(where, limit));
+    }, limit);
+  });
+  try {
+    return await Promise.race([work, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** A login token and how long it stays valid. */

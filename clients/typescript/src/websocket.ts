@@ -2,7 +2,7 @@
  * Connecting over WebSocket (spec/protocol §1 "WebSocket"), for browsers.
  * Works wherever a standard `WebSocket` is available, including Node.js 22.
  */
-import { Client, type Credentials, type Transport } from "./client.js";
+import { Client, type Credentials, type Transport, withinConnectTimeout } from "./client.js";
 
 /** WebSocket subprotocol of Ratatoskr 1. */
 export const SUBPROTOCOL = "ratatoskr.v1";
@@ -70,14 +70,17 @@ export function websocketUrl(url: string | URL): URL {
 export async function connectWebSocket(options: WebSocketConnectOptions): Promise<Client> {
   const socket = new WebSocket(websocketUrl(options.url), SUBPROTOCOL);
   socket.binaryType = "arraybuffer";
-  await new Promise<void>((resolve, reject) => {
-    socket.onopen = () => resolve();
-    socket.onerror = () => reject(new Error(`cannot open WebSocket to ${socket.url}`));
-    socket.onclose = (e: CloseEvent) => reject(new Error(`WebSocket to ${socket.url} closed (${e.code})`));
-  });
-  if (socket.protocol !== SUBPROTOCOL) {
-    socket.close();
-    throw new Error(`server chose WebSocket subprotocol ${JSON.stringify(socket.protocol)}, not ${SUBPROTOCOL}`);
-  }
-  return Client.open(new WebSocketTransport(socket), options, options.maxFrameSize);
+  const work = (async () => {
+    await new Promise<void>((resolve, reject) => {
+      socket.onopen = () => resolve();
+      socket.onerror = () => reject(new Error(`cannot open WebSocket to ${socket.url}`));
+      socket.onclose = (e: CloseEvent) => reject(new Error(`WebSocket to ${socket.url} closed (${e.code})`));
+    });
+    if (socket.protocol !== SUBPROTOCOL) {
+      socket.close();
+      throw new Error(`server chose WebSocket subprotocol ${JSON.stringify(socket.protocol)}, not ${SUBPROTOCOL}`);
+    }
+    return Client.open(new WebSocketTransport(socket), options, options.maxFrameSize);
+  })();
+  return withinConnectTimeout(options.connectTimeoutMs, socket.url, work, () => socket.close());
 }
