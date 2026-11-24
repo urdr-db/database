@@ -136,7 +136,11 @@ stylesheet text
      namespaces, and on `xsl:copy-of` copies each node with
      `transform with {}` under `no-preserve`. With
      `copy-accumulators="yes"` that copy is not made, since a copy would
-     lose the accumulator values, so the nodes keep their namespaces;
+     lose the accumulator values, so the nodes keep their namespaces.
+     Where the result of `xsl:copy-of` is kept as it is (a variable,
+     template or function with an `as` type), it is copied with
+     `transform with {}` too, so that the copies are new nodes; a copied
+     document node keeps its unparsed entities;
    - `xsl:evaluate` calls the engine function `xpath:evaluate` (decision
      `xsl-evaluate`) with the element's namespaces and
      `xpath-default-namespace`, or the in-scope namespaces of the
@@ -164,8 +168,9 @@ stylesheet text
      in raises `XTDE1425` when it is evaluated, not `XPST0017` when the
      stylesheet is compiled, so calls guarded by `function-available`
      work (sections 3.9 and 24.1.2). An extension instruction runs the
-     content of its `xsl:fallback` children, and a reserved namespace in
-     `extension-element-prefixes` is `XTSE0800`;
+     content of its `xsl:fallback` children. A reserved namespace in
+     `extension-element-prefixes` is `XTSE0800` when an element in that
+     namespace is used as an instruction, and `XTSE0085` otherwise;
    - `xsl:comment` puts a space after each `-` that another `-` follows
      or that ends the text, and `xsl:processing-instruction` one between
      the `?` and `>` of `?>`, where XQuery's constructors would raise an
@@ -183,8 +188,30 @@ stylesheet text
      the context node or the second argument, after checking that there
      is a node and that its root is a document node (`XTDE1370`,
      `XTDE1380`). A reference such as `unparsed-entity-uri#1` becomes an
-     inline function that keeps the context node of the reference.
-     Copies of a document node do not keep its unparsed entities yet.
+     inline function that keeps the context node of the reference;
+   - references to the XSLT functions (`copy-of#1`, `current#0`,
+     `system-property#1` and the rest) become inline functions that call
+     them, capturing the context item where the function reads it.
+     Those whose focus does not exist inside a function item
+     (`current#0`, `current-group#0` and the merge functions) raise
+     their dynamic error when called. `fn:function-lookup` looks up the
+     XSLT functions by name and arity first and passes other names to
+     the engine;
+   - simple content (attribute values, text value templates, comments,
+     processing instructions) merges adjacent text nodes before joining
+     the items with the separator (section 5.7.2);
+   - `xsl:for-each-group group-by` with the codepoint collation and
+     without `composite` builds a map from each key to the positions of
+     its items in one pass, so grouping is linear in the population;
+   - sort keys are evaluated with the sorted item as the context item,
+     its position as `position()` and the population size as `last()`.
+     `lang` and `case-order` without a `collation` choose the UCA
+     collation with that language and `caseFirst`;
+   - engine errors whose XQuery code differs from the one XSLT names
+     are mapped in `transform.rs`: a namespace node for the default
+     namespace on an element in no namespace is `XTDE0440`, bad
+     document content `XTDE0420`, sort keys that cannot be compared
+     `XTDE1030`, and a function result of the wrong type `XTTE0780`.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

@@ -270,6 +270,19 @@ impl TreeSource for Tree {
         self.unparsed.get(name).cloned()
     }
 
+    fn unparsed_entities(&self, node: NodeKey) -> Vec<(Arc<str>, urdr_xdm::UnparsedEntity)> {
+        if node.0 != 0 || self.get(node).map(|n| n.kind) != Some(NodeKind::Document) {
+            return Vec::new();
+        }
+        let mut all: Vec<(Arc<str>, urdr_xdm::UnparsedEntity)> = self
+            .unparsed
+            .iter()
+            .map(|(n, e)| (Arc::from(n.as_str()), e.clone()))
+            .collect();
+        all.sort_by(|a, b| a.0.cmp(&b.0));
+        all
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         a.0.cmp(&b.0)
     }

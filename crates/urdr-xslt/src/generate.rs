@@ -187,21 +187,24 @@ fn copy_mode(mode: &str, e: Expr) -> Expr {
     })
 }
 
-/// Deep copies of the nodes in `e` that keep only the namespaces their
-/// names use (`copy-namespaces="no"`, section 11.9.1); other items stay
-/// as they are.
-fn copy_without_namespaces(e: Expr) -> Result<Expr> {
+/// Deep copies of the nodes in `e`, with all their namespaces, or with
+/// `preserve` false only those their names use (`copy-namespaces="no"`,
+/// section 11.9.1); other items stay as they are.
+fn copy_nodes(e: Expr, preserve: bool) -> Result<Expr> {
     let copy = copy_mode(
-        "no-preserve, inherit",
+        if preserve {
+            "preserve, inherit"
+        } else {
+            "no-preserve, inherit"
+        },
         ex(ExprKind::TransformWith {
             base: Box::new(ex(ExprKind::ContextItem)),
             modify: None,
         }),
     );
-    parse_template(
-        "$Q{urn:urdr:xslt}_items ! (if (. instance of node()) then $Q{urn:urdr:xslt}_copy else .)",
-        vec![("_items", e), ("_copy", copy)],
-    )
+    let text =
+        "$Q{urn:urdr:xslt}_items ! (if (. instance of node()) then $Q{urn:urdr:xslt}_copy else .)";
+    parse_template(text, vec![("_items", e), ("_copy", copy)])
 }
 
 /// The element `build` makes from `content`, with `inherit-namespaces`
@@ -313,7 +316,12 @@ fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
     let guarded = ex(ExprKind::TryCatch {
         body: Some(Box::new(converted)),
         catches: vec![urdr_xq_syntax::ast::CatchClause {
-            tests: vec![NameTest::Name(name(crate::names::ERR_NS, "XPTY0004"))],
+            // A value that is not of the type, or untyped and not
+            // castable to it.
+            tests: vec![
+                NameTest::Name(name(crate::names::ERR_NS, "XPTY0004")),
+                NameTest::Name(name(crate::names::ERR_NS, "FORG0001")),
+            ],
             body: error_call(code, "the value does not match the required type"),
         }],
     });
@@ -326,7 +334,7 @@ fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
 /// are.
 fn copy_of(items: Expr) -> Result<Expr> {
     let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
-        case document-node() return document { node() } \
+        case document-node() return $Q{urn:urdr:xslt}_doc \
         case element() return element { node-name(.) } { $Q{urn:urdr:xslt}_ns, @*, node() } \
         case attribute() return attribute { node-name(.) } { string(.) } \
         case text() return text { . } \
@@ -338,6 +346,17 @@ fn copy_of(items: Expr) -> Result<Expr> {
         vec![
             ("_items", items),
             ("_ns", copy_namespaces(ex(ExprKind::ContextItem))),
+            // A deep copy keeps the document's unparsed entities.
+            (
+                "_doc",
+                copy_mode(
+                    "preserve, inherit",
+                    ex(ExprKind::TransformWith {
+                        base: Box::new(ex(ExprKind::ContextItem)),
+                        modify: None,
+                    }),
+                ),
+            ),
         ],
     )
 }
@@ -681,6 +700,122 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
     )
 }
 
+/// The XSLT functions, by name and arity, that the engine does not have
+/// and that references (`name#arity`) reach through
+/// [`xslt_function_refs`] and [`xslt_functions`].
+const XSLT_FUNCTION_REFS: &[(&str, u8)] = &[
+    ("system-property", 1),
+    ("element-available", 1),
+    ("function-available", 1),
+    ("function-available", 2),
+    ("type-available", 1),
+    ("available-system-properties", 0),
+    ("copy-of", 0),
+    ("copy-of", 1),
+    ("snapshot", 0),
+    ("snapshot", 1),
+    ("accumulator-before", 1),
+    ("accumulator-after", 1),
+    ("regex-group", 1),
+    ("stream-available", 1),
+    ("document", 1),
+    ("document", 2),
+    ("current", 0),
+    ("current-group", 0),
+    ("current-grouping-key", 0),
+    ("current-merge-group", 0),
+    ("current-merge-group", 1),
+    ("current-merge-key", 0),
+    ("unparsed-entity-uri", 1),
+    ("unparsed-entity-uri", 2),
+    ("unparsed-entity-public-id", 1),
+    ("unparsed-entity-public-id", 2),
+];
+
+/// Replaces references such as `copy-of#1` to the XSLT functions that are
+/// rewritten where they are called by inline functions that call them,
+/// so the rewriting reaches them too. A function that reads the context
+/// item takes the one at the time of the reference (section 3.1 of
+/// XPath 3.1, on focus-dependent function references).
+fn xslt_function_refs(e: &mut Expr) {
+    let _ = walk_exprs(e, &mut |x| {
+        // `function-lookup` finds them too: by a reference made here,
+        // which this walk then reaches.
+        if let ExprKind::FunctionCall { name, args } = &x.kind
+            && is_fn(name, "function-lookup")
+            && let [Argument::Expr(n), Argument::Expr(a)] = args.as_slice()
+        {
+            let g = |v: &str| format!("$Q{{{GEN_NS}}}{v}");
+            // A flat `switch` on the name and arity, which stays shallow
+            // however many functions it lists.
+            let cases: String = XSLT_FUNCTION_REFS
+                .iter()
+                .map(|(f, arity)| format!("case 'Q{{{FN_NS}}}{f}#{arity}' return {f}#{arity} "))
+                .collect();
+            let text = format!(
+                "let {n} := $Q{{{GEN_NS}}}_name, {a} := $Q{{{GEN_NS}}}_arity \
+                 return switch (if ({n} instance of Q{{{xs}}}QName) \
+                     then 'Q{{' || namespace-uri-from-QName({n}) || '}}' || local-name-from-QName({n}) || '#' || {a} \
+                     else '') \
+                   {cases} default return Q{{{FN_NS}}}function-lookup#2({n}, {a})",
+                n = g("n"),
+                a = g("a"),
+                xs = crate::names::XS_NS,
+            );
+            if let Ok(t) = parse_template(&text, vec![("_name", n.clone()), ("_arity", a.clone())])
+            {
+                *x = t;
+            }
+            return Ok(());
+        }
+        let ExprKind::NamedFunctionRef { name, arity } = &x.kind else {
+            return Ok(());
+        };
+        if !(name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none()) {
+            return Ok(());
+        }
+        let local = name.local.as_str();
+        let with_context = match (local, arity.as_str()) {
+            ("copy-of" | "snapshot", "0") | ("accumulator-before" | "accumulator-after", "1") => {
+                true
+            }
+            // A dynamic call runs without captured substrings
+            // (section 15.3).
+            ("regex-group", "1") => {
+                if let Ok(t) = parse_template(
+                    "function($Q{urn:urdr:xslt}n as Q{http://www.w3.org/2001/XMLSchema}integer) { '' }",
+                    Vec::new(),
+                ) {
+                    *x = t;
+                }
+                return Ok(());
+            }
+            ("copy-of" | "snapshot" | "stream-available", "1")
+            | ("document" | "function-available", "1" | "2")
+            | ("system-property" | "element-available" | "type-available", "1")
+            | ("available-system-properties", "0") => false,
+            _ => return Ok(()),
+        };
+        let n: usize = arity.parse().unwrap_or(0);
+        let params: Vec<String> = (0..n).map(|i| format!("$Q{{{GEN_NS}}}a{i}")).collect();
+        let call = format!("Q{{{FN_NS}}}{local}({})", params.join(", "));
+        let text = if with_context {
+            format!(
+                "let $Q{{{GEN_NS}}}c := try {{ . }} catch Q{{{ERR_NS}}}XPDY0002 {{ () }} \
+                 return function({}) {{ if (empty($Q{{{GEN_NS}}}c)) then {call} \
+                   else $Q{{{GEN_NS}}}c ! {call} }}",
+                params.join(", ")
+            )
+        } else {
+            format!("function({}) {{ {call} }}", params.join(", "))
+        };
+        if let Ok(t) = parse_template(&text, Vec::new()) {
+            *x = t;
+        }
+        Ok(())
+    });
+}
+
 /// Replaces calls to the XSLT functions the engine does not have by
 /// their definitions.
 fn xslt_functions(e: &mut Expr, base_uri: &str) {
@@ -713,6 +848,25 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
             if let Ok(t) = parse_template(&text, Vec::new()) {
                 *x = t;
             }
+            return Ok(());
+        }
+        // A dynamic call to a function that reads the focus of the
+        // instruction around it is an error (sections 14.2, 15.5.2, 20.4.1).
+        if let ExprKind::NamedFunctionRef { name, arity } = &x.kind
+            && (name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none())
+            && let Some((code, params)) = match (name.local.as_str(), arity.as_str()) {
+                ("current", "0") => Some(("XTDE1360", 0)),
+                ("current-group", "0") => Some(("XTDE1061", 0)),
+                ("current-grouping-key", "0") => Some(("XTDE1071", 0)),
+                ("current-merge-group", "0") => Some(("XTDE3480", 0)),
+                ("current-merge-group", "1") => Some(("XTDE3480", 1)),
+                ("current-merge-key", "0") => Some(("XTDE3510", 0)),
+                _ => None,
+            }
+        {
+            let message = format!("{}#{arity} is called dynamically", name.local);
+            let params = (0..params).map(|i| gname(&format!("a{i}"))).collect();
+            *x = inline_fn(params, error_call(code, &message));
             return Ok(());
         }
         let ExprKind::FunctionCall { name, args } = &x.kind else {
@@ -1449,6 +1603,15 @@ struct Gen<'s> {
     /// state (XSLT 3.0, section 25.2): inside the content of a variable
     /// or parameter, where `current-output-uri()` is empty.
     temporary: bool,
+    /// The variables that hold `position()` and `last()` for the sort
+    /// keys being generated by [`Gen::sorted`].
+    sort_focus: Option<(Name, Name)>,
+    /// Whether the sequence constructor being generated may deliver its
+    /// nodes as they are, outside any node it makes: the content of a
+    /// variable or parameter with `as`, of a function, or of a template
+    /// with `as`. There `xsl:copy-of` copies its nodes itself; elsewhere
+    /// the node constructor around it makes the copy.
+    raw_result: bool,
     /// The mode `#current` names while generating a template body.
     current_mode: Option<usize>,
     /// The index of the rule being generated in its mode, for
@@ -1508,6 +1671,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         lift: uses_result_documents(s),
         pending_lift: None,
         temporary: false,
+        raw_result: false,
+        sort_focus: None,
         current_mode: None,
         current_rule: None,
         rule_absent: false,
@@ -1625,6 +1790,10 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
     for d in g.globals_in_order()? {
         let n = qname_of(d, "name").unwrap_or_default();
         let is_param = d.name == "param";
+        // Its expressions use the namespaces and settings of its element.
+        g.names = d.settings.names.clone();
+        g.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
+        g.collation = d.settings.default_collation.clone();
         let value = g.variable_value(d)?;
         let ty = type_attr(d);
         if is_param {
@@ -1923,7 +2092,8 @@ fn default_priority(p: &Expr) -> f64 {
             }
         }
         ExprKind::ContextItem => -1.0,
-        ExprKind::Filter { base, .. } if matches!(base.kind, ExprKind::ContextItem) => 1.0,
+        // A predicate pattern, `.[p]` or `.[p][q]` (section 6.6).
+        ExprKind::Filter { .. } if filter_on_context(p) => 1.0,
         _ => 0.5,
     }
 }
@@ -2101,6 +2271,7 @@ impl<'s> Gen<'s> {
                 self.collation = t.settings.default_collation.clone();
                 self.base_uri.clone_from(&t.settings.base_uri);
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
+                xslt_function_refs(&mut p);
                 let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
                 dynamic_xslt_functions(&mut p, &self.names);
                 xslt_functions(&mut p, &self.base_uri);
@@ -2220,6 +2391,35 @@ impl<'s> Gen<'s> {
             }
         }
         let all = std::mem::take(&mut self.all_modes);
+        if !all.is_empty() {
+            // `mode="#all"` also reaches the modes only `xsl:apply-templates`
+            // names (section 6.6.1).
+            fn applied(instrs: &[Instr], out: &mut Vec<QName>) {
+                for i in instrs {
+                    match i {
+                        Instr::Xsl(x) => {
+                            if x.name == "apply-templates"
+                                && let Some(m) = x.text("mode")
+                                && !m.trim().starts_with('#')
+                                && let Ok(n) = resolve_qname(m.trim(), &x.settings.names, None)
+                            {
+                                out.push((n.uri, n.local));
+                            }
+                            applied(&x.children, out);
+                        }
+                        Instr::Literal(l) => applied(&l.children, out),
+                        _ => {}
+                    }
+                }
+            }
+            let mut names = Vec::new();
+            for d in &self.s.declarations {
+                applied(&d.element.children, &mut names);
+            }
+            for n in names {
+                self.mode_index(Some(n));
+            }
+        }
         for (_, m) in &mut self.modes {
             m.rules.extend(all.iter().map(|r| Rule {
                 pattern: r.pattern.clone(),
@@ -2448,7 +2648,11 @@ impl<'s> Gen<'s> {
             return Ok(abstract_call(e));
         }
         if let Some(x) = expr_attr(e, "select")? {
-            return Ok(self.prepare(x));
+            // With the namespaces of the variable's own element.
+            let names = std::mem::replace(&mut self.names, e.settings.names.clone());
+            let prepared = self.prepare(x);
+            self.names = names;
+            return Ok(prepared);
         }
         let content = body(e);
         if content.is_empty() {
@@ -2458,7 +2662,10 @@ impl<'s> Gen<'s> {
                 string("")
             });
         }
-        let value = self.temporary_constructor(&content)?;
+        let raw = std::mem::replace(&mut self.raw_result, e.attr("as").is_some());
+        let value = self.temporary_constructor(&content);
+        self.raw_result = raw;
+        let value = value?;
         Ok(if e.attr("as").is_some() {
             value
         } else {
@@ -2519,6 +2726,7 @@ impl<'s> Gen<'s> {
 
     /// [`Gen::prepare_pattern`], with `out` for `current-output-uri()`.
     fn prepare_with(&mut self, mut e: Expr, out: &Expr) -> Expr {
+        xslt_function_refs(&mut e);
         let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
         dynamic_xslt_functions(&mut e, &self.names);
         xslt_functions(&mut e, &self.base_uri);
@@ -2545,7 +2753,10 @@ impl<'s> Gen<'s> {
         let b = if is_abstract(e) {
             abstract_call(e)
         } else {
-            self.constructor(&body(e))?
+            let raw = std::mem::replace(&mut self.raw_result, true);
+            let b = self.constructor(&body(e));
+            self.raw_result = raw;
+            b?
         };
         Ok(PrologDecl::Function {
             annotations: Vec::new(),
@@ -2574,7 +2785,12 @@ impl<'s> Gen<'s> {
         let b = if is_abstract(e) {
             Ok(abstract_call(e))
         } else {
-            self.constructor(&body(e))
+            // A template's result usually becomes part of a tree, which
+            // copies it; one with `as` may be kept as it is.
+            let raw = std::mem::replace(&mut self.raw_result, e.attr("as").is_some());
+            let b = self.constructor(&body(e));
+            self.raw_result = raw;
+            b
         };
         self.rule_absent = false;
         let mut b = b?;
@@ -3041,17 +3257,55 @@ impl Gen<'_> {
                 // function call or variable (`key(...)//p`, `id(...)`,
                 // `$v/p`) selects the same nodes from any context in the
                 // tree, so it is evaluated once, from the root.
-                let candidates = ex(ExprKind::Path {
+                let rooted = rooted_pattern(p);
+                let mut candidates = ex(ExprKind::Path {
                     root: PathRoot::Relative,
                     steps: vec![
                         expr_step(fn_("root", vec![x.clone()])),
                         Step {
-                            descendants: !rooted_pattern(p),
+                            descendants: !rooted,
                             kind: StepKind::Expr(Box::new(p.clone())),
                             span: sp(),
                         },
                     ],
                 });
+                // A first step on the child axis also matches a root that
+                // is not a document node, as `x` matches a parentless `x`
+                // (section 5.5.3): that step is tried on the root itself.
+                if let ExprKind::Path {
+                    root: PathRoot::Relative,
+                    steps,
+                } = &p.kind
+                    && !rooted
+                    && let Some(Step {
+                        kind:
+                            StepKind::Axis {
+                                axis: Axis::Child,
+                                test,
+                                predicates,
+                            },
+                        ..
+                    }) = steps.first()
+                {
+                    let mut own = steps.clone();
+                    own[0] = axis_step(Axis::SelfAxis, test.clone(), predicates.clone());
+                    let r = self.fresh("root");
+                    let from_root = if_(
+                        instance_of(var(r.clone()), KindTest::Document(None)),
+                        empty(),
+                        ex(ExprKind::Path {
+                            root: PathRoot::Relative,
+                            steps: std::iter::once(expr_step(var(r.clone())))
+                                .chain(own)
+                                .collect(),
+                        }),
+                    );
+                    candidates = let_(
+                        r,
+                        fn_("root", vec![x.clone()]),
+                        binary(BinaryOp::Union, candidates, from_root),
+                    );
+                }
                 and(
                     instance_of(x.clone(), KindTest::AnyKind),
                     try_(
@@ -3316,6 +3570,27 @@ impl Gen<'_> {
         }
     }
 
+    /// A text value template: as [`Gen::avt`], but each expression's
+    /// value is made into a string as simple content (section 5.6.2),
+    /// so adjacent text nodes join without a space.
+    fn tvt(&mut self, parts: &[AvtPart]) -> Expr {
+        let mut items = Vec::new();
+        for p in parts {
+            match p {
+                AvtPart::Text(t) => items.push(string(t)),
+                AvtPart::Expr(x) => {
+                    let x = self.prepare(x.clone());
+                    items.push(simple_content(x, string(" ")));
+                }
+            }
+        }
+        match items.len() {
+            0 => string(""),
+            1 => items.pop().unwrap_or_else(|| string("")),
+            _ => fn_("string-join", vec![seq(items), string("")]),
+        }
+    }
+
     fn avt_attr(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         match e.attr(attr).map(|a| &a.value) {
             Some(Value::Avt(parts)) => {
@@ -3513,7 +3788,7 @@ impl Gen<'_> {
         match i {
             Instr::Text(t, _) => Ok(ex(ExprKind::CompText(Some(Box::new(string(t)))))),
             Instr::TextTemplate(parts, _) => {
-                let v = self.avt(parts);
+                let v = self.tvt(parts);
                 Ok(ex(ExprKind::CompText(Some(Box::new(v)))))
             }
             Instr::Literal(l) => self.literal(l),
@@ -3627,7 +3902,10 @@ impl Gen<'_> {
             )));
         }
         let children: Vec<&Instr> = l.children.iter().collect();
-        content.push(self.constructor(&children)?);
+        let raw = std::mem::replace(&mut self.raw_result, false);
+        let built = self.constructor(&children);
+        self.raw_result = raw;
+        content.push(built?);
         let mut content = seq(content);
         if sets || makes_attributes(&children) {
             content = attributes_first(content)?;
@@ -3666,10 +3944,10 @@ impl Gen<'_> {
             .filter(|(p, _)| use_default || !p.is_empty())
             .map(|(p, u)| (string(p), string(u)))
             .collect();
-        let (invalid, undeclared) = if use_default {
-            ("XTDE0820", "XTDE0830")
+        let (invalid, undeclared, reserved) = if use_default {
+            ("XTDE0820", "XTDE0830", "XTDE0835")
         } else {
-            ("XTDE0850", "XTDE0860")
+            ("XTDE0850", "XTDE0860", "XTDE0865")
         };
         let given = namespace.is_some();
         let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
@@ -3704,12 +3982,15 @@ impl Gen<'_> {
              let {p} := if (contains({l}, ':')) then substring-before({l}, ':') else '' \
              let {n} := if (contains({l}, ':')) then substring-after({l}, ':') else {l} \
              return if (not({n} castable as Q{{{xs}}}NCName) \
-                        or not({p} eq '' or {p} castable as Q{{{xs}}}NCName)) \
+                        or not({p} eq '' or {p} castable as Q{{{xs}}}NCName) \
+                        or (contains({l}, ':') and {p} eq '')) \
                     then {bad} {xmlns}\
                     else let {u} := {uri} return \
                       if (empty({u}) and {p} ne '') then {undeclared} \
-                      else QName({u}, {l})",
+                      else if ({u} eq 'http://www.w3.org/2000/xmlns/') then {reserved_err} \
+                      else QName({u}, if (string({u}) eq '') then {n} else {l})",
             lex = g("_lex"),
+            reserved_err = err(reserved, "'the xmlns namespace cannot hold names'"),
         );
         let mut holes = vec![("_lex", lexical), ("_map", ex(ExprKind::Map(entries)))];
         if let Some(ns) = namespace {
@@ -3766,25 +4047,39 @@ impl Gen<'_> {
             return Ok(select);
         }
         let item = self.fresh("item");
-        let (specs, computed) = self.sort_specs(e, &var(item.clone()))?;
+        // A sort key sees the item's position in the input and the input's
+        // size (section 13.1.2).
+        let (pos, last, all) = (self.fresh("pos"), self.fresh("last"), self.fresh("all"));
+        self.sort_focus = Some((pos.clone(), last.clone()));
+        let specs = self.sort_specs(e, &var(item.clone()));
+        self.sort_focus = None;
+        let (specs, computed) = specs?;
         Ok(lets(
             computed,
-            ex(ExprKind::Flwor {
-                clauses: vec![
-                    Clause::For(vec![ForBinding {
-                        var: item.clone(),
-                        ty: None,
-                        allowing_empty: false,
-                        position: None,
-                        expr: select,
-                    }]),
-                    Clause::OrderBy {
-                        stable: true,
-                        specs,
-                    },
-                ],
-                ret: Box::new(var(item)),
-            }),
+            let_(
+                all.clone(),
+                select,
+                let_(
+                    last,
+                    fn_("count", vec![var(all.clone())]),
+                    ex(ExprKind::Flwor {
+                        clauses: vec![
+                            Clause::For(vec![ForBinding {
+                                var: item.clone(),
+                                ty: None,
+                                allowing_empty: false,
+                                position: Some(pos),
+                                expr: var(all),
+                            }]),
+                            Clause::OrderBy {
+                                stable: true,
+                                specs,
+                            },
+                        ],
+                        ret: Box::new(var(item)),
+                    }),
+                ),
+            ),
         ))
     }
 
@@ -3815,6 +4110,10 @@ impl Gen<'_> {
                 ),
                 vec![("_key", key)],
             )?;
+            let mut key = key;
+            if let Some((pos, last)) = &self.sort_focus {
+                bind_focus(&mut key, pos, last);
+            }
             let mut key = map_op(item.clone(), key);
             // A computed attribute: a variable bound to its value.
             let mut computed = |g: &mut Self, attr: &str, check: &str| -> Result<Option<Expr>> {
@@ -3885,7 +4184,30 @@ impl Gen<'_> {
                 }
                 None => match avt_text(s, "collation") {
                     Some(c) => Some(c),
-                    None => s.settings.default_collation.clone(),
+                    // `lang` and `case-order` choose a collation of the
+                    // Unicode Collation Algorithm (section 13.1.3).
+                    None => {
+                        let lang = avt_text(s, "lang").map(|l| l.trim().to_owned());
+                        let case = avt_text(s, "case-order").map(|c| c.trim().to_owned());
+                        let mut params = Vec::new();
+                        if let Some(l) = lang.filter(|l| is_language(l)) {
+                            params.push(format!("lang={l}"));
+                        }
+                        match case.as_deref() {
+                            Some("upper-first") => params.push("caseFirst=upper".to_owned()),
+                            Some("lower-first") => params.push("caseFirst=lower".to_owned()),
+                            _ => {}
+                        }
+                        if params.is_empty() {
+                            s.settings.default_collation.clone()
+                        } else {
+                            params.push("fallback=yes".to_owned());
+                            Some(format!(
+                                "http://www.w3.org/2013/collation/UCA?{}",
+                                params.join(";")
+                            ))
+                        }
+                    }
                 },
             };
             let check = format!(
@@ -3935,7 +4257,9 @@ impl Gen<'_> {
         ]
         .map(|b| self.fresh(b));
         let q = |v: &Name| format!("$Q{{{GEN_NS}}}{}", v.local);
+        let ix = self.fresh("ix");
         let (sv, nv, klv, ksv, stv, jv) = (q(&s), q(&n), q(&kl), q(&ks), q(&starts), q(&j));
+        let ixv = q(&ix);
         // A computed collation is evaluated once, before grouping.
         let mut computed_collation = None;
         let coll = match x.attr("collation") {
@@ -3993,11 +4317,26 @@ impl Gen<'_> {
             } else {
                 format!("some $x in {klv}[$p]?* satisfies deep-equal($x, {ksv}[{jv}]?*{coll})")
             };
-            (
-                format!("count({ksv})"),
-                format!("for $p in 1 to {nv} return if ({member}) then {sv}[$p] else ()"),
-                format!("{ksv}[{jv}]?*"),
-            )
+            let group = if composite || !coll.is_empty() {
+                format!("for $p in 1 to {nv} return if ({member}) then {sv}[$p] else ()")
+            } else {
+                // With the codepoint collation, the positions of each
+                // key's items are found in one pass, as map entries:
+                // map keys compare as distinct-values compares atomic
+                // values here.
+                holes.push((
+                    "_ix",
+                    parse_template(
+                        &format!(
+                            "map:merge(for $p in 1 to {nv}, $k in distinct-values({klv}[$p]?*) \
+                               return map:entry($k, $p), map {{ 'duplicates': 'combine' }})"
+                        ),
+                        Vec::new(),
+                    )?,
+                ));
+                format!("for $p in {ixv}({ksv}[{jv}]?*) return {sv}[$p]")
+            };
+            (format!("count({ksv})"), group, format!("{ksv}[{jv}]?*"))
         } else {
             let start_at = if x.attr("group-adjacent").is_some() {
                 keyed(self, "group-adjacent", true)?;
@@ -4087,6 +4426,7 @@ impl Gen<'_> {
             "let {sv} := $Q{{{GEN_NS}}}_sel, {nv} := count({sv}) \
              let {klv} := {kl_hole} \
              let {ksv} := {ks_hole} \
+             let {ixv} := {ix_hole} \
              let {stv} := {st_hole} \
              let {orderv} := $Q{{{GEN_NS}}}_order \
              let {lastv} := count({orderv}) \
@@ -4095,6 +4435,7 @@ impl Gen<'_> {
              return {grpv}[1] ! ($Q{{{GEN_NS}}}_body)",
             kl_hole = hole_or_empty(&holes, "_kl"),
             ks_hole = hole_or_empty(&holes, "_ks"),
+            ix_hole = hole_or_empty(&holes, "_ix"),
             st_hole = hole_or_empty(&holes, "_st"),
         );
         let mut grouped = parse_template(&text, holes)?;
@@ -4484,7 +4825,17 @@ impl Gen<'_> {
         self.compat = x.settings.backwards_compatible() || x.settings.forwards_compatible();
         self.collation = x.settings.default_collation.clone();
         self.base_uri.clone_from(&x.settings.base_uri);
-        let content = |g: &mut Self| g.constructor(&body(x));
+        let content = |g: &mut Self| {
+            // The content of a node constructor is copied into it.
+            let raw = if matches!(&*x.name, "element" | "copy" | "document") {
+                std::mem::replace(&mut g.raw_result, false)
+            } else {
+                g.raw_result
+            };
+            let c = g.constructor(&body(x));
+            g.raw_result = raw;
+            c
+        };
         Ok(match x.name {
             "text" => {
                 // Plain text, or a text value template with
@@ -4493,7 +4844,7 @@ impl Gen<'_> {
                 for c in &x.children {
                     match c {
                         Instr::Text(t, _) => parts.push(string(t)),
-                        Instr::TextTemplate(p, _) => parts.push(self.avt(p)),
+                        Instr::TextTemplate(p, _) => parts.push(self.tvt(p)),
                         _ => {}
                     }
                 }
@@ -4564,8 +4915,14 @@ impl Gen<'_> {
                 // A copy loses the accumulator values of the original,
                 // so with `copy-accumulators="yes"` the nodes stay as they
                 // are, and keep their namespaces.
-                if x.name == "copy-of" && no(x, "copy-namespaces") && !yes(x, "copy-accumulators") {
-                    copy_without_namespaces(items)?
+                if x.name != "copy-of" || yes(x, "copy-accumulators") {
+                    items
+                } else if no(x, "copy-namespaces") {
+                    copy_nodes(items, false)?
+                } else if self.raw_result {
+                    // Delivered as they are, the nodes must be copies:
+                    // new nodes without a parent (section 11.9.1).
+                    copy_nodes(items, true)?
                 } else {
                     items
                 }
@@ -6472,15 +6829,16 @@ impl Gen<'_> {
         parse_template(&text, all)
     }
 
-    /// The string value of an instruction's `select` or content, items
-    /// joined with spaces (`select`) or nothing (content).
+    /// The string value of an instruction's `select` or content as simple
+    /// content (section 5.7.2): adjacent text nodes merged, then the
+    /// items joined with spaces.
     fn string_value(&mut self, x: &XslElement) -> Result<Expr> {
         Ok(match self.x(x, "select")? {
             Some(sel) => string_join_sep(sel, string(" ")),
             None => {
                 let c = self.constructor(&body(x))?;
                 let c = self.lift_content(c);
-                string_join_sep(c, string(""))
+                string_join_sep(c, string(" "))
             }
         })
     }
@@ -6516,16 +6874,51 @@ fn conditional(i: &Instr) -> Option<&'static str> {
 
 /// `string-join(for $x in e return string($x), sep)`, atomizing nodes.
 fn string_join_sep(e: Expr, sep: Expr) -> Expr {
-    fn_(
-        "string-join",
+    simple_content(e, sep)
+}
+
+/// The string the items of `e` make as simple content (section 5.7.2):
+/// zero-length text nodes are dropped and adjacent text nodes merged
+/// before the items are atomized and joined with `sep`.
+fn simple_content(e: Expr, sep: Expr) -> Expr {
+    let plain = |e: Expr, sep: Expr| {
+        fn_(
+            "string-join",
+            vec![
+                map_op(
+                    fn_("data", vec![e]),
+                    fn_("string", vec![ex(ExprKind::ContextItem)]),
+                ),
+                sep,
+            ],
+        )
+    };
+    // Sequences without text nodes, the usual case, take no window.
+    let text = "let $Q{urn:urdr:xslt}sc-s := $Q{urn:urdr:xslt}_e \
+        return if (some $Q{urn:urdr:xslt}sc-i in $Q{urn:urdr:xslt}sc-s satisfies $Q{urn:urdr:xslt}sc-i instance of text()) \
+        then string-join( \
+          for tumbling window $Q{urn:urdr:xslt}sc-w in $Q{urn:urdr:xslt}sc-s[not(. instance of text() and string(.) eq '')] \
+            start $Q{urn:urdr:xslt}sc-x previous $Q{urn:urdr:xslt}sc-p \
+            when not($Q{urn:urdr:xslt}sc-x instance of text() and $Q{urn:urdr:xslt}sc-p instance of text()) \
+          return if ($Q{urn:urdr:xslt}sc-x instance of text()) \
+            then string-join($Q{urn:urdr:xslt}sc-w ! string(.)) \
+            else data($Q{urn:urdr:xslt}sc-w) ! string(.), \
+          $Q{urn:urdr:xslt}_sep) \
+        else $Q{urn:urdr:xslt}_plain";
+    let s = var(gname("sc-s"));
+    let sep_var = gname("sc-sep");
+    let joined_plain = plain(s, var(sep_var.clone()));
+    match parse_template(
+        text,
         vec![
-            map_op(
-                fn_("data", vec![e]),
-                fn_("string", vec![ex(ExprKind::ContextItem)]),
-            ),
-            sep,
+            ("_e", e.clone()),
+            ("_sep", var(sep_var.clone())),
+            ("_plain", joined_plain),
         ],
-    )
+    ) {
+        Ok(t) => let_(sep_var, sep, t),
+        Err(_) => plain(e, sep),
+    }
 }
 
 /// The name of the function of template `i` in mode `mode`.

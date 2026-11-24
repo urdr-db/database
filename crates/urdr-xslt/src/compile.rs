@@ -425,6 +425,20 @@ fn used_package(
     Ok(c.out)
 }
 
+/// Whether two values of static variables are the same: atomic values of
+/// the same type and lexical form, or the same nodes.
+fn same_static_value(a: &Sequence, b: &Sequence) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b.iter()).all(|(x, y)| match (x, y) {
+            (urdr_xdm::Item::Atomic(x), urdr_xdm::Item::Atomic(y)) => {
+                x.type_annotation() == y.type_annotation()
+                    && urdr_xsd_types::to_string(x) == urdr_xsd_types::to_string(y)
+            }
+            (urdr_xdm::Item::Node(x), urdr_xdm::Item::Node(y)) => x == y,
+            _ => false,
+        })
+}
+
 struct Compiler<'a, 'o> {
     out: Stylesheet,
     options: &'a CompileOptions<'o>,
@@ -437,6 +451,10 @@ struct Compiler<'a, 'o> {
     pending: Vec<XslElement>,
     /// How many imports deep the module being read is.
     imported: u32,
+    /// How many imports deep each static variable or parameter in scope
+    /// was declared: a module's declaration is not replaced by one in a
+    /// module it imports, which has lower import precedence.
+    static_depth: HashMap<(String, String), (u32, bool)>,
     /// Names of the packages being compiled, outermost first, to detect
     /// cycles.
     packages: Vec<String>,
@@ -709,6 +727,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             precedence: 0,
             pending: Vec::new(),
             imported: 0,
+            static_depth: HashMap::new(),
             packages,
             uses,
         };
@@ -936,9 +955,18 @@ impl<'a, 'o> Compiler<'a, 'o> {
                             if local == "extension-element-prefixes"
                                 && crate::analyze::RESERVED.contains(&u) =>
                         {
+                            // XTSE0800 when an instruction is in it,
+                            // else XTSE0085 for the declaration alone.
+                            fn uses(e: &Element, uri: &str) -> bool {
+                                e.children.iter().any(|c| match c {
+                                    Node::Element(c) => c.name.uri == uri || uses(c, uri),
+                                    Node::Text(..) => false,
+                                })
+                            }
+                            let code = if uses(e, u) { "XTSE0800" } else { "XTSE0085" };
                             return Err(self.at(
                                 err(
-                                    "XTSE0800",
+                                    code,
                                     format!("the reserved namespace {u} cannot hold extension instructions"),
                                 ),
                                 a.pos,
@@ -1129,6 +1157,35 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 "",
             ))]),
         };
+        let is_param = e.is_xsl("param");
+        match self.static_depth.get(&key) {
+            Some((depth, _)) if *depth < self.imported => return Ok(()),
+            // A declaration where one is already in scope must agree
+            // with it unless it has lower import precedence (section 9.7).
+            Some((_, was_param))
+                if *was_param != is_param
+                    || self
+                        .out
+                        .statics
+                        .values
+                        .get(&key)
+                        .is_some_and(|old| !same_static_value(old, &value)) =>
+            {
+                return Err(self.at(
+                    err(
+                        "XTSE3450",
+                        format!(
+                            "the static variable ${} is declared again differently",
+                            name.local
+                        ),
+                    ),
+                    e.pos,
+                ));
+            }
+            _ => {}
+        }
+        self.static_depth
+            .insert(key.clone(), (self.imported, is_param));
         self.out.statics.values.insert(key, value);
         Ok(())
     }
