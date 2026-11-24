@@ -78,6 +78,6 @@ test("reads the guide, in the README's order and groups", async ({ page }) => {
 
   // Home suggests pages.
   await page.getByRole("button", { name: "Home" }).click();
-  await page.getByRole("region", { name: "Guides" }).getByRole("button", { name: "Using Studio" }).click();
+  await page.getByRole("region", { name: "Learn" }).getByRole("button", { name: "Using Studio" }).click();
   await expect(article(page).getByRole("heading", { level: 1 })).toHaveText("Using Studio");
 });
