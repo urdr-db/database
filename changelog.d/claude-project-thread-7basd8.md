@@ -1,0 +1,1 @@
+- `studio`: Ctrl/⌘. opens suggestions for wherever the cursor is in every editor; pointing at an attribute in a document tab shows the values the schema allows, the document's ids or the values it already uses; problem tooltips show their kind (well-formedness, references, schema) in a readable size (ST-11).

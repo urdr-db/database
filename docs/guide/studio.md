@@ -132,7 +132,9 @@ slowly, and are not listed on the Logs page. Very long queries, over
 As you type, a list under the cursor offers what fits there, and the
 highlighted entry shows greyed after the cursor. **Enter** or **Tab**
 takes it, the arrow keys pick another, **Esc** closes the list and
-**Ctrl+Space** opens it when it is closed. In a query tab it offers:
+**Ctrl+.** (**⌘.** on a Mac) or **Ctrl+Space** opens it when it is
+closed, wherever the cursor is: in a query, a document or a stylesheet,
+it offers what fits at that place. In a query tab it offers:
 
 - XQuery keywords, and every built-in function the server has, with how
   many arguments it takes: the functions of XQuery 3.1 (`fn:`, `math:`,
@@ -142,6 +144,22 @@ takes it, the arrow keys pick another, **Esc** closes the list and
   the functions the query declares.
 - Inside the string of `collection("…")` or `doc("…")`, the databases,
   collections and documents you may read, one level at a time.
+- With nothing typed, the variables in scope first, then the functions
+  and keywords.
+
+In a document or stylesheet tab, opened inside an attribute's value it
+offers every value the attribute may take, and the one you pick
+replaces the whole value.
+
+**Pointing at an attribute** in a document tab shows a card with what it
+may hold: the values the document's schema allows (and whether the
+schema requires the attribute), the ids in the document when the
+attribute points to one, such as TEI's `ref="#…"`, or, without a schema,
+the values the document already uses. Click a value to set it.
+
+Pointing at a marked problem shows its message, with a short label
+under it saying what kind of problem it is: **well-formedness**,
+**references**, **schema**, or a query's error code.
 
 ### Changing documents with a query
 
@@ -204,9 +222,10 @@ sees it; it only sees what you later choose to save into it.
 - **Query shows one project at a time.** Its files are in the first
   section of the panel on the left, under the project's name, and its
   icon and colour show in
-  the title bar. Click the name to switch to another project, close it,
-  or go to all projects; right-click it, in the panel or in the title
-  bar, for **Close project**. With no project open, the panel offers to make
+  the title bar. Click the name to switch to another project, edit the
+  open one (its name, icon and colour, also for a project in a folder on
+  disk), close it, or go to all projects; right-click it, in the panel or
+  in the title bar, for **Close project**. With no project open, the panel offers to make
   or open one.
 - **Each project has its own tabs.** Switching projects puts away one
   project's tabs and brings back the other's, as you left them. Queries
@@ -248,18 +267,28 @@ sees it; it only sees what you later choose to save into it.
   a `.xsd` file is edited and checked as XML; a project in a folder on
   disk keeps only the extensions listed above and `.xml`, `.rng`, `.sch`
   and `.xsd`.
-- **Bookmarks.** In Browse, right-click a database, a collection or an
-  XML document and choose **Bookmark in** the open project. Bookmarks are
-  listed under **In the database** in the project panel: a document's
-  opens it, and a database's or collection's opens it in Browse.
-  While a project has no bookmarks, **Bookmark a database…** under
-  **In the database** picks a database without leaving Query.
+- **Databases in a project.** A project lists the databases, collections
+  and documents you work with under **In the database** in the project
+  panel. Add them in either place:
+  - In Query, **Add databases** (the database icon at the head of the
+    section, or the link while it is empty) lists the server's
+    databases: tick the ones the project works with, untick the ones it
+    no longer does.
+  - In Browse, the **Add to project** button (the project icon with a
+    plus) at the top of a database or collection
+    adds it to a project you pick, the open one first. Right-click a
+    database, collection or XML document for **Add to** the open project,
+    or **Add to another project…**.
+
+  A document's entry opens it, and a database's or collection's opens it
+  in Browse.
   While you are logged in, the arrow in front of a database or collection
   bookmark shows what is in it right there: its collections, which open
   the same way, and its documents, which open in tabs with a click (a
   stored XQuery or XPath file opens in a query tab). The list is read from
-  the server each time you open it. Right-click a bookmark to remove it. A
-  bookmark only points at the database; nothing is copied.
+  the server each time you open it. Right-click an entry and choose
+  **Remove from project** to remove it. An entry only points at the
+  database; nothing is copied.
 - **Copy into the project.** Right-click an XML document, or a stored
   XQuery or XPath file, in Browse and choose **Copy into** the open
   project. The copy is a project file
@@ -775,7 +804,7 @@ list on the left.
 | Keys | Does |
 |------|------|
 | Ctrl+K | Search Studio |
-| Ctrl+Space | Show suggestions |
+| Ctrl+. or Ctrl+Space | Show suggestions for where the cursor is (⌘. on a Mac) |
 | Tab or Enter | Take the highlighted suggestion |
 | Ctrl+E | Expand an Emmet abbreviation, such as `div[type=letter]>p*2` |
 | Ctrl+/ | Comment the line out, or back in |

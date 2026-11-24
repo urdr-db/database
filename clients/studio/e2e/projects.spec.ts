@@ -349,15 +349,15 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   await rail(page, "Projects").click();
   await newProject(page, "Edition", "Quill", "Pine");
 
-  // Browse offers to bookmark a collection and a document in the open
+  // Browse offers to add a collection and a document to the open
   // project, and to copy a document in, linked to where it came from.
   await rail(page, "Browse").click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "papers" }).click();
   await page.getByRole("row", { name: /letters Collection/ }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("menuitem", { name: "Add to Edition" }).click();
   await page.getByRole("row", { name: /letters Collection/ }).click();
   await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Bookmark in Edition" }).click();
+  await page.getByRole("menuitem", { name: "Add to Edition" }).click();
   await page.getByRole("row", { name: /l1\.xml/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Copy into Edition" }).click();
 
@@ -727,4 +727,63 @@ test("creates, renames and deletes files and folders in a folder on disk", async
   // What Studio does not show is still there.
   expect(await onDisk(page, "edition/README.md")).toBe("The edition.");
   expect(await onDisk(page, "edition/.git/HEAD")).toBe("ref: refs/heads/main");
+});
+
+/** A folder's `.urdr-project.json`, or undefined while it is not written. */
+async function manifestOn(page: Page, folder: string): Promise<{ name?: string; bookmarks?: unknown[] } | undefined> {
+  try {
+    return JSON.parse((await onDisk(page, `${folder}/.urdr-project.json`))!) as { name?: string; bookmarks?: unknown[] };
+  } catch {
+    return undefined;
+  }
+}
+
+test("renames a folder project from the workbench, and adds databases to projects from Query and Browse", async ({ page }) => {
+  const c = await connectClient({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await c.createDatabase("charters");
+  await c.createDatabase("registers");
+  await stubFolderPicker(page);
+  await login(page);
+  await onDisk(page, "charters-work/count.xq", "count(//charter)");
+  await rail(page, "Projects").click();
+  await newProject(page, "Other", "Map", "Plum");
+  await rail(page, "Projects").click();
+  await page.evaluate(() => ((window as unknown as { nextFolder: string }).nextFolder = "charters-work"));
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(panel(page).getByRole("button", { name: "Project charters-work" })).toBeVisible();
+
+  // The project switcher edits the open project; a folder project keeps
+  // its new name in its folder.
+  await panel(page).getByRole("button", { name: "Project charters-work" }).click();
+  await page.getByRole("menuitem", { name: "Edit project…" }).click();
+  await dialog(page).getByLabel("Name").fill("Charters");
+  await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
+  await expect(panel(page).getByRole("button", { name: "Project Charters" })).toBeVisible();
+  await expect.poll(async () => (await manifestOn(page, "charters-work"))?.name).toBe("Charters");
+
+  // Add databases, in the "In the database" section, ticks databases in.
+  const inDatabase = page.locator(".page:not([hidden])").getByRole("complementary", { name: "In the database" });
+  await inDatabase.getByRole("button", { name: "Add databases…" }).click();
+  await dialog(page).getByRole("checkbox", { name: "charters" }).check();
+  await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
+  await expect(inDatabase.getByRole("list", { name: "Bookmarks" }).getByRole("listitem")).toHaveText([/charters/]);
+  await expect.poll(async () => (await manifestOn(page, "charters-work"))?.bookmarks).toEqual([{ kind: "database", database: "charters", path: "" }]);
+
+  // Browse adds the database it shows to any project.
+  await rail(page, "Browse").click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "registers" }).click();
+  await page.getByRole("button", { name: "Add to project" }).click();
+  await choose(dialog(page).getByLabel("Project"), "Other");
+  await dialog(page).getByRole("button", { name: "Add", exact: true }).click();
+  await expect(page.locator(".notice", { hasText: "Added to Other." })).toBeVisible();
+  await rail(page, "Query").click();
+  await panel(page).getByRole("button", { name: "Project Charters" }).click();
+  await page.getByRole("menuitem", { name: "Other" }).click();
+  await expect(inDatabase.getByRole("list", { name: "Bookmarks" }).getByRole("listitem")).toHaveText([/registers/]);
+  c.close();
 });

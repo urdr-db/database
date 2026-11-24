@@ -7,8 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use urdr_engine::{
-    AccessControl, Bulk, CancelToken, Compaction, Engine, Grant, ImportOptions, Privilege,
-    QueryRequest, ScramCredential, Session, StoreMode,
+    AccessControl, Bulk, CancelToken, Compaction, Engine, FullTextDef, Grant, ImportOptions,
+    KeyField, KeyType, Privilege, QueryRequest, ScramCredential, Session, StoreMode,
 };
 
 const FIXTURES: &[(&str, &str)] = &[
@@ -63,6 +63,72 @@ fn store_all(s: &Session) {
         s.store_document("d", &format!("c/{name}"), StoreMode::Upsert, fixture(file))
             .unwrap();
     }
+}
+
+/// Searches and lookups a full-text index and a range index answer when
+/// they may.
+const INDEXED_QUERIES: &[&str] = &[
+    "ft:search(collection('d/c')//lemma, 'vesmír') ! string()",
+    "count(ft:search(collection('d/c')//lemma, 'v*'))",
+    "collection('d/c')//lemma[. = 'všemír'] ! string()",
+    "count(collection('d/c')//lemma[. ge 'v'])",
+];
+
+fn indexed_answers(s: &Session) -> Vec<Vec<String>> {
+    INDEXED_QUERIES
+        .iter()
+        .map(|q| {
+            let request = QueryRequest {
+                query: (*q).into(),
+                ..QueryRequest::default()
+            };
+            s.execute(&request, &CancelToken::new())
+                .unwrap()
+                .map(|i| String::from_utf8(i.unwrap().data).unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+fn declare_indexes(s: &Session) {
+    s.create_fulltext_index("d", "c", "text", FullTextDef::elements("lemma"))
+        .unwrap();
+    let field = KeyField {
+        expr: ".".into(),
+        ty: KeyType::String { collation: None },
+    };
+    s.create_index("d", "c", "lemma", "//lemma", vec![field])
+        .unwrap();
+}
+
+/// A bulk import defers the full-text and range indexes too: searches and
+/// lookups read the text instead, with the same answers, before and after
+/// the build.
+#[test]
+fn deferred_full_text_and_range_indexes_change_no_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    a.create_database("d").unwrap();
+    a.create_collection("d", "c").unwrap();
+    declare_indexes(&a);
+    store_all(&a);
+    let want = indexed_answers(&a);
+    assert!(want.iter().all(|r| !r.is_empty()), "{want:?}");
+    assert_ne!(want[1], ["0"]);
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let e2 = engine(dir2.path());
+    let b = e2.session("admin");
+    b.create_database("d").unwrap();
+    b.create_collection("d", "c").unwrap();
+    declare_indexes(&b);
+    assert!(b.defer_value_index("d", "c").unwrap());
+    store_all(&b);
+    store_all(&b);
+    assert_eq!(indexed_answers(&b), want);
+    b.build_value_indexes("d", "c").unwrap();
+    assert_eq!(indexed_answers(&b), want);
 }
 
 #[test]

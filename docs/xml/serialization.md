@@ -37,9 +37,12 @@ paper format, and the *serialization parameters* are the print settings.
   `fn:count#1` for functions. Items are separated by a line feed.
 
 The HTML and XHTML methods write HTML5 (`<!DOCTYPE html>`) unless
-`html-version` (or, for `html`, `version`) says `4.0`. With HTML5,
-elements in the XHTML, SVG and MathML namespaces are written without a
-prefix.
+`html-version` (or, for `html`, `version`) says `4.0`. The HTML5 DOCTYPE
+is written only before an `html` element the method treats as HTML (in no
+namespace or the XHTML namespace), not before an `html` in another
+namespace. With HTML5, elements in the XHTML, SVG and MathML namespaces
+are written without a prefix; a prefix for one of those namespaces is
+still declared on an element whose attributes use it.
 
 ## Parameters
 
@@ -65,15 +68,24 @@ A few behaviours the specification leaves to the implementation:
   attributes, a `\uXXXX` escape in JSON, and an error (`SERE0008`) where
   neither is possible, such as in a comment or with the `text` method.
   Other encodings are `SESU0007`.
-- **`normalization-form`**: `NFC`, `NFD`, `NFKC` and `NFKD`;
-  `fully-normalized` is written as NFC.
+- **Quotes in attribute values** are written `&#34;`, which XML and every
+  HTML version read the same way.
+- **`normalization-form`**: `NFC`, `NFD`, `NFKC` and `NFKD`, applied to
+  text, attribute values and CDATA sections; `fully-normalized` is written
+  as NFC, and a text node or attribute value that begins with a combining
+  character is `SERE0012`.
+- **Processing instructions** written with the `html` method end with
+  `>`, so one that contains `>` is `SERE0015`.
+- **`doctype-public`** may hold only the characters of an XML public
+  identifier; any other is `SEPM0016`.
 - **`escape-uri-attributes`** writes the non-ASCII characters of a URI
   attribute as `%HH` escapes of their UTF-8 bytes, after normalizing the
   value to NFC (as RFC 3987, section 3.1, does when turning an IRI into a
   URI) unless `normalization-form` asks for another form.
 - **Character maps** replace characters in text, attribute values and JSON
   strings with their string, written without escaping, and are not
-  normalized.
+  normalized. They do not apply to a URI attribute that
+  `escape-uri-attributes` escapes (Serialization 3.1, section 11).
 - **`doctype-system` and `standalone`** need a well-formed document with
   the `xml` and `xhtml` methods: a result with more or fewer than one
   element at the top, or with text there, is `SEPM0004`. Urdr raises the

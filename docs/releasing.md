@@ -42,7 +42,7 @@ Or set the version yourself first:
      | --- | --- |
      | **docker** (ticked by default) | The Docker image, with Urðr Studio inside, pushed to GHCR. Enough for `docker compose up` (`docs/studio/running.md`) |
      | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker, and `urdr-studio-app-VERSION.zip`, the offline app |
-     | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes |
+     | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes. A Windows failure does not stop the release (see "When Windows fails") |
      | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
 
      The workflow tests and builds the latest `main`, and only when everything has passed does it create the tag `v0.1.0` on that commit and publish: the image to GHCR, and the other parts as a draft GitHub release. A failed run leaves no tag, so it can simply be run again. Each version is released once, so tick every part that version needs.
@@ -66,6 +66,22 @@ Or set the version yourself first:
 To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
+
+## When Windows fails
+
+Windows is tested and built by `.github/workflows/release-windows.yml`, which **Release** calls when the binaries are ticked. If the Windows tests or build fail, the release still goes ahead with everything else (decision `release-windows-later`): the Linux and macOS archives, the image, the npm package and the Studio zips. The draft release then says **Windows binary pending**, and the run shows as failed so it is not missed.
+
+To add the Windows binary later, once the cause is fixed:
+
+1. Open **Release (Windows)** in the Actions tab, choose **Run workflow**, and give the release's tag, such as `v0.4.0`.
+2. If the tag itself cannot pass on Windows (the fix is in the code), also give **ref**: a branch or commit with the fix. It must carry the same version as the tag, so normally a commit on `main` before the next version bump. The binary then includes that commit's other changes too; say so in the release notes.
+3. The run tests that commit on Windows, builds `urdr-VERSION-x86_64-pc-windows-msvc.zip`, adds it to the release and updates `SHA256SUMS`. Then remove the "Windows binary pending" line from the release notes.
+
+The release can be published before or after this; the binary is added either way.
+
+## Windows build speed
+
+Windows jobs use `.github/actions/windows-build`, which leaves the workspace, the Cargo and rustup folders and the runner's temporary folder out of Microsoft Defender's real-time scans and links with `rust-lld` instead of MSVC's `link.exe`. The runners are discarded after each job, so the scan exclusions do not outlive it. The desktop app's installer keeps `link.exe` (input `lld: "false"`), which its Windows resources are tested with.
 
 ## Signing the macOS files
 
@@ -113,7 +129,7 @@ Then it updates `SHA256SUMS` and uploads the files to the release with `gh relea
 ### Each release
 
 1. Make the release as above, with **binaries** ticked, and leave it as a draft.
-2. Make sure the **Desktop app** workflow has run on the tag's commit. A pushed `v*` tag starts it; a tag made by **Release** from the Actions tab does not (tags pushed by a workflow start no other workflows), so start it by hand: `gh workflow run desktop.yml --ref vVERSION`. Its artifact is kept for 14 days.
+2. Make sure the **Desktop app** workflow has run on the tag's commit. A pushed `v*` tag starts it, and so does a release made from the Actions tab, at its end (a tag the workflow makes starts no other workflow by itself, so **Release** starts it with `gh workflow run`). For an older release, start it by hand: `gh workflow run desktop.yml --ref vVERSION`. Its artifact is kept for 14 days.
 3. From a checkout of the repository on your Mac:
 
    ```sh

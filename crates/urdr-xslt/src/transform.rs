@@ -67,6 +67,9 @@ pub struct TransformOptions {
     /// `xsl:result-document`. An absolute URI; `None` leaves it absent.
     /// The `href` of each [`ResultDocument`] stays as written.
     pub base_output_uri: Option<String>,
+    /// Runs `fn:transform` calls made by the stylesheet; `None` leaves the
+    /// function without an XSLT processor (`urdr:NIMP0001`).
+    pub transformer: Option<Arc<dyn urdr_xq_exec::Transformer>>,
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
@@ -330,6 +333,7 @@ pub fn run(
         // expressions wrapped in the `urdr:xpath1-compatibility` pragma.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
+        transformer: options.transformer.clone(),
         trace: options
             .messages
             .clone()
@@ -404,14 +408,24 @@ fn split_result_documents(
                 }
             };
             let mut settings = output_settings(stylesheet, format.as_ref())?;
+            // Made explicitly, so an XHTML `html` takes the `xhtml` method
+            // whatever the stylesheet's version.
+            settings.xhtml_by_default = true;
             if let Some(Item::Map(sm)) = get(m, "settings").and_then(|s| s.iter().next().cloned()) {
                 for (k, v) in sm.iter() {
                     let k = urdr_xsd_types::to_string(k);
-                    let v = text(Some(v.clone()));
-                    if k == "use-character-maps" {
+                    if k == "parameter-document" {
+                        if let Some(Item::Node(d)) = v.iter().next() {
+                            settings.add_document(d.clone(), &names)?;
+                        }
                         continue;
                     }
-                    settings.add(&k, &v, &names)?;
+                    let v = text(Some(v.clone()));
+                    if k == "use-character-maps" {
+                        settings.add_character_maps(stylesheet, &v, &names)?;
+                    } else {
+                        settings.add(&k, &v, &names)?;
+                    }
                 }
             }
             Ok(settings)

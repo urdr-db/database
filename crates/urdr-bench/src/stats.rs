@@ -102,22 +102,22 @@ impl Stats {
                         depth += 1;
                     }
                     d.elements += 1;
-                    let name = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
+                    let name = e.local_name().as_ref().to_owned();
                     *d.names.entry(name).or_default() += 1;
                     for a in e.attributes() {
                         let a = a.map_err(|e| err(&e, &reader))?;
                         let key = a.key.as_ref();
-                        if !(key == b"xmlns" || key.starts_with(b"xmlns:")) {
+                        if !(key == "xmlns" || key.starts_with("xmlns:")) {
                             d.attributes += 1;
                         }
                     }
                 }
                 Event::End(_) => depth = depth.saturating_sub(1),
                 Event::Text(ref t) => {
-                    if depth == 0 && !t.iter().all(u8::is_ascii_whitespace) {
+                    if depth == 0 && !t.bytes().all(|b| b.is_ascii_whitespace()) {
                         return Err(err(&"text outside the root element", &reader));
                     }
-                    if !t.iter().all(u8::is_ascii_whitespace) {
+                    if !t.bytes().all(|b| b.is_ascii_whitespace()) {
                         d.text_bytes += t.len() as u64;
                     }
                 }

@@ -33,7 +33,7 @@ fn xml_method() {
     );
     assert_eq!(
         xml(&Sequence::one(d.clone())),
-        "<?pi d?><a xmlns=\"u\" xmlns:p=\"v\" p:x=\"&lt;&quot;\"><b xmlns=\"\">1 &amp; 2</b><c/><!--k--></a>"
+        "<?pi d?><a xmlns=\"u\" xmlns:p=\"v\" p:x=\"&lt;&#34;\"><b xmlns=\"\">1 &amp; 2</b><c/><!--k--></a>"
     );
     // A nested element brings the namespaces it needs.
     let b = d.children().nth(1).unwrap().children().nth(1).unwrap();
@@ -294,6 +294,73 @@ fn html_and_xhtml() {
     assert_eq!(
         with(&decomposed, &[("method", "html")]).unwrap(),
         "<a href=\"b c/%C3%A9.html\">x</a>"
+    );
+}
+
+#[test]
+fn html_output_details() {
+    // Character maps leave an escaped URI attribute alone; a quote is
+    // written as a character reference.
+    let mut p = params(&[("method", "html")]);
+    p.character_maps.insert('z', "[Z]".to_owned());
+    let link = Sequence::one(doc("<a href='z.html' title='\"z\"'>z</a>"));
+    assert_eq!(
+        serialize(&link, &p).unwrap(),
+        "<a href=\"z.html\" title=\"&#34;[Z]&#34;\">[Z]</a>"
+    );
+    // No HTML5 DOCTYPE before an `html` in another namespace.
+    let alien = Sequence::one(doc("<html xmlns='urn:x'><head/></html>"));
+    assert_eq!(
+        with(
+            &alien,
+            &[
+                ("method", "xhtml"),
+                ("html-version", "5.0"),
+                ("omit-xml-declaration", "yes")
+            ]
+        )
+        .unwrap(),
+        "<html xmlns=\"urn:x\"><head></head></html>"
+    );
+    // An SVG prefix that an attribute uses stays declared.
+    let svg = Sequence::one(doc(
+        "<html><svg xmlns='http://www.w3.org/2000/svg' xmlns:s='http://www.w3.org/2000/svg'><g s:a='1'/></svg></html>",
+    ));
+    assert_eq!(
+        with(&svg, &[("method", "html"), ("include-content-type", "no")]).unwrap(),
+        "<!DOCTYPE html>\n<html><svg xmlns=\"http://www.w3.org/2000/svg\"><g xmlns:s=\"http://www.w3.org/2000/svg\" s:a=\"1\"/></svg></html>"
+    );
+    // `>` cannot end up in an HTML processing instruction.
+    let pi = Sequence::one(doc("<html><?p a>b?></html>"));
+    assert_eq!(with(&pi, &[("method", "html")]), Err("SERE0015"));
+}
+
+#[test]
+fn serialization_errors() {
+    let mut p = Params::default();
+    let resolve = |_: &str| None;
+    assert_eq!(
+        p.set("doctype-public", "\u{a3}[~]", &resolve)
+            .map_err(|e| e.code()),
+        Err("SEPM0016")
+    );
+    let combining = Sequence::one(doc("<a>\u{301}b</a>"));
+    assert_eq!(
+        with(&combining, &[("normalization-form", "fully-normalized")]),
+        Err("SERE0012")
+    );
+    let cdata = Sequence::one(doc("<a>c\u{327}</a>"));
+    assert_eq!(
+        with(
+            &cdata,
+            &[
+                ("normalization-form", "NFC"),
+                ("cdata-section-elements", "a"),
+                ("omit-xml-declaration", "yes")
+            ]
+        )
+        .unwrap(),
+        "<a><![CDATA[\u{e7}]]></a>"
     );
 }
 

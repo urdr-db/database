@@ -87,6 +87,12 @@ a `v*` tag is pushed, or when started by hand from the Actions tab. They
 are kept as the run's artifacts for 14 days; attach them to the GitHub
 release by hand.
 
+On Linux the app is called **Urdr Studio**, without the ð, and its
+packages `urdr-studio` (`src-tauri/tauri.linux.conf.json`): RPM, and
+Debian's rules, allow only plain letters, digits and a few signs in a
+package name, and Tauri names the packages after the app. macOS and
+Windows keep "Urðr Studio".
+
 The builds are **not signed** for now (decision ST-D31):
 
 - **macOS** builds are ad-hoc signed, which lets them run on Apple silicon,

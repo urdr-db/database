@@ -11,6 +11,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | Decision | Date | Choice |
 | --- | --- | --- |
 | [`access-methods`](access-methods.md) | 2026-11-23 | No WebDAV, XQJ, XML:DB or new language client before 1.0; the shell, HTTP API, protocol and the Rust and TypeScript clients are the ways in |
+| [`analyze-string-zero-length`](analyze-string-zero-length.md) | 2026-11-24 | `xsl:analyze-string` runs on the public engine function `urdr:analyze-string`, which allows zero-length matches as XPath 4.0 does |
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |
 | [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
@@ -76,6 +77,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`query-schema-import`](query-schema-import.md) | 2026-11-23 | Server queries import XML Schemas by their `at` locations, read with the caller's rights as validation does, never agreeing to plain http; compiled schemas are cached server-wide by content |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`release-versioning`](release-versioning.md) | 2026-11-24 | Releases stay 0.x with no stability promise for the protocol, data format or APIs until 1.0 says what is frozen |
+| [`release-windows-later`](release-windows-later.md) | 2026-11-24 | A Windows build or test failure does not stop a release; the Windows binary is added later with the Release (Windows) workflow |
 | [`rust-toolchain-pin`](rust-toolchain-pin.md) | 2026-11-24 | The Rust release is pinned in `rust-toolchain.toml` and moved on purpose; the minimum supported Rust rises from 1.88 to 1.95, and the MSRV job really builds with it |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |

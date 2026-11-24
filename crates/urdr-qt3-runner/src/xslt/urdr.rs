@@ -335,6 +335,9 @@ impl XsltProcessor for UrdrXsltProcessor {
             }
             XsltAssertion::SerializationMatches { regex, flags } => {
                 let actual = value.serialize()?;
+                if std::env::var_os("URDR_XSLT_SHOW").is_some() {
+                    eprintln!("pattern: {regex}\nactual:  {actual}");
+                }
                 let regex = urdr_xsd_regex::Regex::new(regex, flags.as_deref().unwrap_or(""))
                     .map_err(|e| format!("bad regex in catalog: {}", e.message()))?;
                 regex
@@ -352,6 +355,9 @@ impl XsltProcessor for UrdrXsltProcessor {
                 // Some expected files were written with CRLF line ends;
                 // the serializer writes LF, as the specification has it.
                 let expected = expected.replace("\r\n", "\n");
+                if std::env::var_os("URDR_XSLT_SHOW").is_some() {
+                    eprintln!("expected: {expected}\nactual:   {actual}");
+                }
                 if actual == expected || actual.trim() == expected.trim() {
                     return Ok(true);
                 }
@@ -367,9 +373,26 @@ impl XsltProcessor for UrdrXsltProcessor {
                         None => s.to_owned(),
                     }
                 };
+                // A document type declaration (without an internal subset)
+                // must match as text; the rest compares as XML.
+                let doctype = |s: String| -> (Option<String>, String) {
+                    if s.starts_with("<!DOCTYPE") {
+                        if let Some((d, rest)) = s.split_once('>').filter(|(d, _)| !d.contains('['))
+                        {
+                            let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
+                            return (Some(d), rest.trim().to_owned());
+                        }
+                    }
+                    (None, s)
+                };
+                let (expected_doctype, expected) = doctype(strip(&expected));
+                let (actual_doctype, actual) = doctype(strip(&actual));
+                if expected_doctype != actual_doctype {
+                    return Ok(false);
+                }
                 match (
-                    crate::urdr::parse_fragment(&strip(&expected)),
-                    crate::urdr::parse_fragment(&strip(&actual)),
+                    crate::urdr::parse_fragment(&expected),
+                    crate::urdr::parse_fragment(&actual),
                 ) {
                     (Ok(e), Ok(a)) => Ok(crate::urdr::compare::xml_equal(&a, &e)),
                     _ => Ok(false),
@@ -664,6 +687,7 @@ impl UrdrXsltProcessor {
                 let set = file_uri(&request.test_set.file);
                 urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
             });
+        let available = Arc::new(sources.available);
         let result = urdr_xslt::transform(
             stylesheet,
             TransformOptions {
@@ -671,7 +695,12 @@ impl UrdrXsltProcessor {
                 context_item,
                 select,
                 params,
-                documents: Some(Arc::new(sources.available)),
+                documents: Some(Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>),
+                // `fn:transform` in the stylesheet runs on the same
+                // processor, over the same files.
+                transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
+                    available,
+                })),
                 max_call_depth: Some(crate::urdr::CALL_DEPTH),
                 // A runaway test stops instead of holding up the run.
                 interrupt: urdr_xq_exec::Interrupt::with(

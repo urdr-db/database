@@ -236,6 +236,9 @@ export function xqueryCompletions(lister: () => Lister | undefined): CompletionS
       ...Object.keys(PREFIXES).map((p) => andContinue({ label: `${p}:`, type: "namespace", detail: "prefix", info: PREFIXES[p], boost: -2 }, `${p}:`)),
       ...declared.map((f) => functionCompletion(f.name, f.name, !f.params.length, `${f.params.length} argument${f.params.length === 1 ? "" : "s"}`, `Declared in this query: ${f.name}(${f.params.map((p) => `$${p}`).join(", ")})`, 1)),
     ];
-    return { from: start, options, validFor: /^[\w.-]*$/ };
+    // Asked for with nothing typed (Ctrl/⌘.), the variables in scope come
+    // first: they are what an expression most often goes on with.
+    if (!word) options = [...variablesBefore(text, start).map((n) => ({ label: `$${n}`, type: "variable", detail: "variable", boost: 2 })), ...options];
+    return { from: start, options, validFor: word ? /^[\w.-]*$/ : /^[\w.$-]*$/ };
   };
 }

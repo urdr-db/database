@@ -178,6 +178,7 @@ impl<'p> Out<'p> {
     /// Writes text content: character maps first, then normalization of
     /// the unmapped runs, then escaping (Serialization 3.1, section 4).
     pub(crate) fn text(&mut self, s: &str, escape: Escape) -> XdmResult<()> {
+        self.check_fully_normalized(s)?;
         if self.maps.is_empty() {
             return self.unmapped(s, escape);
         }
@@ -203,6 +204,40 @@ impl<'p> Out<'p> {
             NormalizationForm::Nfd => DecomposingNormalizerBorrowed::new_nfd().normalize(s),
             NormalizationForm::Nfkd => DecomposingNormalizerBorrowed::new_nfkd().normalize(s),
         }
+    }
+
+    /// With `normalization-form="fully-normalized"`, a text node or
+    /// attribute value may not begin with a combining character
+    /// (Serialization 3.1, section 2, and Character Model 1.0).
+    ///
+    /// # Errors
+    /// `SERE0012` when `s` begins with one.
+    fn check_fully_normalized(&self, s: &str) -> XdmResult<()> {
+        if self.form == NormalizationForm::FullyNormalized
+            && let Some(c) = s.chars().next()
+            && icu_normalizer::properties::CanonicalCombiningClassMapBorrowed::new()
+                .get32_u8(u32::from(c))
+                != 0
+        {
+            return Err(XdmError::new(
+                "SERE0012",
+                format!(
+                    "fully-normalized output cannot have text that begins with the combining character U+{:04X}",
+                    u32::from(c)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Writes text without character maps: an attribute value that
+    /// `escape-uri-attributes` has escaped (Serialization 3.1, section 11).
+    ///
+    /// # Errors
+    /// `SERE0008` when the encoding lacks one of its characters.
+    pub(crate) fn text_unmapped(&mut self, s: &str, escape: Escape) -> XdmResult<()> {
+        self.check_fully_normalized(s)?;
+        self.unmapped(s, escape)
     }
 
     /// The character map's string for `c`, if any.
@@ -234,7 +269,7 @@ impl<'p> Out<'p> {
                 (Escape::HtmlAttribute, '<') => None,
                 (_, '<') => Some("&lt;"),
                 (Escape::XmlText | Escape::HtmlText | Escape::XmlAttribute, '>') => Some("&gt;"),
-                (Escape::XmlAttribute | Escape::HtmlAttribute, '"') => Some("&quot;"),
+                (Escape::XmlAttribute | Escape::HtmlAttribute, '"') => Some("&#34;"),
                 (Escape::XmlAttribute, '\t') => Some("&#x9;"),
                 (Escape::XmlAttribute | Escape::HtmlAttribute, '\n') => Some("&#xA;"),
                 (_, '\r') => Some("&#xD;"),

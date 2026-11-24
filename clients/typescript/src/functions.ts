@@ -211,6 +211,7 @@ export const BUILTIN_FUNCTIONS: readonly BuiltinFunction[] = [
   {"prefix":"validate","name":"schematron","arities":[2,3],"since":"1.0"},
   {"prefix":"validate","name":"schematron-report","arities":[2,3],"since":"1.0"},
   {"prefix":"xpath","name":"evaluate","arities":[1,2],"since":"1.0"},
+  {"prefix":"urdr","name":"analyze-string","arities":[2,3],"since":"1.0"},
   {"prefix":"urdr","name":"unparsed-entity-public-id","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"unparsed-entity-uri","arities":[2],"since":"1.0"}
 ];

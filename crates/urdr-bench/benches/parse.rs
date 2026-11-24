@@ -23,7 +23,7 @@ fn scan(data: &[u8]) -> usize {
                     work += a.value.len();
                 }
             }
-            Ok(Event::Text(t)) => work += t.xml10_content().map_or(0, |s| s.len()),
+            Ok(Event::Text(t)) => work += t.xml10_content().len(),
             Ok(Event::Eof) => break,
             Ok(_) => {}
             Err(e) => panic!("XMark document is not well-formed: {e}"),
