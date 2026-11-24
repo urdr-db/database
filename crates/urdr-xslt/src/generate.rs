@@ -641,6 +641,7 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
                 ("type-available", "1"),
                 ("function-available", "(1, 2)"),
                 ("available-system-properties", "0"),
+                ("stream-available", "1"),
             ]
             .iter()
             .map(|(f, k)| format!("({l} eq {} and {a} = {k})", quote(f)))
@@ -793,6 +794,21 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                     &text,
                     vec![("_node", node), ("_entity", entity), ("_error", error)],
                 ) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
+            // Without streaming, `xsl:source-document` reads a document
+            // as `fn:doc` does, so a stream is available when the document
+            // is (section 18.4).
+            ("stream-available", 1) => {
+                let Some(uri) = arg(0) else { return Ok(()) };
+                let text = format!(
+                    "let $Q{{{GEN_NS}}}u := $Q{{{GEN_NS}}}_uri treat as Q{{{XS_NS}}}string? \
+                     return exists($Q{{{GEN_NS}}}u) and doc-available(resolve-uri($Q{{{GEN_NS}}}u, '{}'))",
+                    base_uri.replace('\'', "''")
+                );
+                match parse_template(&text, vec![("_uri", uri)]) {
                     Ok(t) => t,
                     Err(_) => return Ok(()),
                 }
@@ -4769,7 +4785,14 @@ impl Gen<'_> {
                 }
             }
             "comment" => {
+                // A space goes after a `-` that another `-` follows or that
+                // ends the comment (section 11.6).
                 let v = self.string_value(x)?;
+                let v = parse_template(
+                    "let $Q{urn:urdr:xslt}c := replace(replace(string($Q{urn:urdr:xslt}_v), '--', '- -'), '--', '- -') \
+                     return if (ends-with($Q{urn:urdr:xslt}c, '-')) then $Q{urn:urdr:xslt}c || ' ' else $Q{urn:urdr:xslt}c",
+                    vec![("_v", v)],
+                )?;
                 ex(ExprKind::CompComment(Some(Box::new(v))))
             }
             "processing-instruction" => {
@@ -4781,6 +4804,12 @@ impl Gen<'_> {
                      else error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTDE0890'), \
                                 '''' || $Q{urn:urdr:xslt}n || ''' is not a valid processing-instruction name')";
                 let name = parse_template(text, vec![("_name", n)])?;
+                // A space goes between the `?` and `>` of `?>` (section
+                // 11.7).
+                let v = parse_template(
+                    "replace(string($Q{urn:urdr:xslt}_v), '\\?>', '? >')",
+                    vec![("_v", v)],
+                )?;
                 ex(ExprKind::CompPi(
                     CompName::Expr(Box::new(name)),
                     Some(Box::new(v)),
@@ -6113,14 +6142,14 @@ impl Gen<'_> {
         let (segv, posv, lastv) = (q(&seg), q(&pos), q(&last));
         let text = format!(
             "let {lastv} := 0 \
-             let $Q{{{GEN_NS}}}asegs := try {{ analyze-string($Q{{{GEN_NS}}}_input, $Q{{{GEN_NS}}}_regex, $Q{{{GEN_NS}}}_flags)/* }} \
-               catch err:FORX0003 {{ error(QName('{err}', 'err:XTDE1150'), 'the regex of xsl:analyze-string matches the empty string') }} \
+             let $Q{{{GEN_NS}}}asegs := try {{ Q{{{urdr}}}analyze-string($Q{{{GEN_NS}}}_input, $Q{{{GEN_NS}}}_regex, $Q{{{GEN_NS}}}_flags)/* }} \
                catch err:FORX0002 {{ error(QName('{err}', 'err:XTDE1140'), 'the regex of xsl:analyze-string is not valid') }} \
                catch err:FORX0001 {{ error(QName('{err}', 'err:XTDE1145'), 'the flags of xsl:analyze-string are not valid') }} \
              let {lastv} := count($Q{{{GEN_NS}}}asegs) \
              for {segv} at {posv} in $Q{{{GEN_NS}}}asegs \
              return string({segv}) ! (if ({segv} instance of element(fn:match)) then $Q{{{GEN_NS}}}_matching else $Q{{{GEN_NS}}}_non)",
-            err = crate::names::ERR_NS
+            err = crate::names::ERR_NS,
+            urdr = urdr_xq_functions::URDR_NAMESPACE,
         );
         parse_template(
             &text,

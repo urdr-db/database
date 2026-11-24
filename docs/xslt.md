@@ -88,6 +88,9 @@ stylesheet text
    - `xsl:key`, `xsl:attribute-set`, `xsl:for-each-group`, `xsl:iterate`,
      `xsl:number` and `xsl:analyze-string` are generated from XQuery
      templates with holes for the stylesheet's own expressions;
+     `xsl:analyze-string` calls the engine function
+     `urdr:analyze-string`, which allows a regex that matches an empty
+     string, as XSLT 3.0 does (decision `analyze-string-zero-length`);
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results.
@@ -145,6 +148,10 @@ stylesheet text
      `XTTE3165`, `XTDE0030`), turns a static error of the target
      expression into `XTDE3160` and converts the result to the `as`
      type;
+   - `xsl:comment` puts a space after each `-` that another `-` follows
+     or that ends the text, and `xsl:processing-instruction` one between
+     the `?` and `>` of `?>`, where XQuery's constructors would raise an
+     error (sections 11.6 and 11.7);
    - `fn:copy-of` becomes a typeswitch that constructs a copy of each
      node, and `fn:snapshot` rebuilds the node's ancestors, outermost
      first, with their names, attributes and namespaces, puts a copy of

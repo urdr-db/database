@@ -67,6 +67,9 @@ pub struct TransformOptions {
     /// `xsl:result-document`. An absolute URI; `None` leaves it absent.
     /// The `href` of each [`ResultDocument`] stays as written.
     pub base_output_uri: Option<String>,
+    /// Runs `fn:transform` calls made by the stylesheet; `None` leaves the
+    /// function without an XSLT processor (`urdr:NIMP0001`).
+    pub transformer: Option<Arc<dyn urdr_xq_exec::Transformer>>,
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
@@ -330,6 +333,7 @@ pub fn run(
         // expressions wrapped in the `urdr:xpath1-compatibility` pragma.
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
+        transformer: options.transformer.clone(),
         trace: options
             .messages
             .clone()

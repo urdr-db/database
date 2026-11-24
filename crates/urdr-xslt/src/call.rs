@@ -283,6 +283,9 @@ pub fn call_transform(
             messages: None,
             assertions: false,
             base_output_uri: base_output.clone(),
+            // `fn:transform` inside the called stylesheet has no XSLT
+            // processor: the host is only borrowed for this call.
+            transformer: None,
         },
     )
     .map_err(|e| match interrupt.reason() {
@@ -472,7 +475,8 @@ fn xslt_error(e: XsltError) -> DynamicError {
 /// Codes the evaluator raises in Urdr's own namespace.
 const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
 
-/// A single string option.
+/// A single string option. A node is atomized, as the function
+/// conversion rules do: its string value.
 fn string(value: Option<&Sequence>, name: &str) -> Result<Option<String>, DynamicError> {
     let Some(value) = value else {
         return Ok(None);
@@ -481,6 +485,7 @@ fn string(value: Option<&Sequence>, name: &str) -> Result<Option<String>, Dynami
     match (items.next(), items.next()) {
         (None, _) => Ok(None),
         (Some(Item::Atomic(a)), None) if a.as_str().is_some() => Ok(a.as_str().map(str::to_owned)),
+        (Some(Item::Node(n)), None) => Ok(Some(n.string_value())),
         _ => Err(DynamicError::w3c(
             "XPTY0004",
             format!("the fn:transform option '{name}' must be one string"),

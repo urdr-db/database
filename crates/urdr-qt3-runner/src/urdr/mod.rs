@@ -17,7 +17,7 @@
 
 pub(crate) mod available;
 pub mod compare;
-mod transform;
+pub(crate) mod transform;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

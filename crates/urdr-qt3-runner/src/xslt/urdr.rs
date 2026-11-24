@@ -687,6 +687,7 @@ impl UrdrXsltProcessor {
                 let set = file_uri(&request.test_set.file);
                 urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
             });
+        let available = Arc::new(sources.available);
         let result = urdr_xslt::transform(
             stylesheet,
             TransformOptions {
@@ -694,7 +695,12 @@ impl UrdrXsltProcessor {
                 context_item,
                 select,
                 params,
-                documents: Some(Arc::new(sources.available)),
+                documents: Some(Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>),
+                // `fn:transform` in the stylesheet runs on the same
+                // processor, over the same files.
+                transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
+                    available,
+                })),
                 max_call_depth: Some(crate::urdr::CALL_DEPTH),
                 // A runaway test stops instead of holding up the run.
                 interrupt: urdr_xq_exec::Interrupt::with(

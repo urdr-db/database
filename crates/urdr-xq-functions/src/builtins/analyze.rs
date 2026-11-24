@@ -23,6 +23,19 @@ use urdr_xsd_regex::{Match, Regex};
 use super::{FN_NAMESPACE, required_string, string_or_empty};
 
 pub(super) fn analyze_string(args: &[Sequence]) -> XdmResult<Sequence> {
+    analyze(args, false)
+}
+
+/// `urdr:analyze-string($input, $pattern, $flags)`: `fn:analyze-string`
+/// with zero-length matches allowed, as in XPath 4.0 and XSLT 3.0's
+/// `xsl:analyze-string` (decision `analyze-string-zero-length`). A
+/// zero-length match is an empty `fn:match` element; one that would start
+/// where the previous match ended is not reported.
+pub(super) fn analyze_string_zero_length(args: &[Sequence]) -> XdmResult<Sequence> {
+    analyze(args, true)
+}
+
+fn analyze(args: &[Sequence], zero_length: bool) -> XdmResult<Sequence> {
     let input = string_or_empty(&args[0])?;
     let pattern = required_string(&args[1])?;
     let flags = match args.get(2) {
@@ -31,9 +44,10 @@ pub(super) fn analyze_string(args: &[Sequence]) -> XdmResult<Sequence> {
     };
     let re = super::strings::compiled(&pattern, &flags)
         .map_err(|e| XdmError::new(e.code(), e.message()))?;
-    if re
-        .is_match("")
-        .map_err(|e| XdmError::new(e.code(), e.message()))?
+    if !zero_length
+        && re
+            .is_match("")
+            .map_err(|e| XdmError::new(e.code(), e.message()))?
     {
         return Err(XdmError::new(
             "FORX0003",
@@ -50,10 +64,15 @@ pub(super) fn analyze_string(args: &[Sequence]) -> XdmResult<Sequence> {
     };
     w.start("analyze-string-result", true)?;
     let mut last = 0;
+    let mut previous: Option<usize> = None;
     for m in &matches {
         let Some((start, end)) = m.groups.first().copied().flatten() else {
             continue;
         };
+        if start == end && previous == Some(start) {
+            continue;
+        }
+        previous = Some(end);
         if start > last {
             w.start("non-match", false)?;
             w.text(last, start);

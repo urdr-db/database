@@ -269,6 +269,19 @@ fn result_documents() {
     assert_eq!(e.code(), "XTDE1490");
 }
 
+#[test]
+fn comment_and_processing_instruction_text_is_fixed_up() {
+    // A space after a `-` before another `-` or at the end, and between
+    // `?` and `>` (sections 11.6 and 11.7).
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><xsl:comment>a--b---c-</xsl:comment><xsl:processing-instruction name="p">x?>y</xsl:processing-instruction></xsl:template>"#,
+            "<r/>"
+        ),
+        "<!--a- -b- - -c- --><?p x? >y?>"
+    );
+}
+
 /// Serves one parameter document.
 struct ParameterDocument;
 
