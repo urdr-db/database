@@ -18,10 +18,16 @@ export interface StoredTab {
    * `context` is the source document. With `document` too, the stylesheet
    * is stored there; without, it is kept here like a query. */
   stylesheet?: boolean;
+  /** A query tab's external variables, one `name [as TYPE] = value` per
+   * line (see `parseVariables`). */
+  variables?: string;
   /** A stylesheet tab's parameters, one `name = value` per line. */
   parameters?: string;
   /** A stylesheet tab's initial template, such as `main`. */
   initialTemplate?: string;
+  /** Whether a stylesheet tab checks `xsl:assert` when it runs; off by
+   * default, as the XSLT specification asks. */
+  assertions?: boolean;
   /** Set on a tab that edits a file of a project (decision
    * `studio-projects`): its text is kept in the project, not here, and
    * the file's extension says how the tab runs it. */

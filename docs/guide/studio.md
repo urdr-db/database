@@ -63,6 +63,13 @@ text stay in your browser between visits.
   one level at a time; the arrows pick one and Enter or Tab takes it.
   Queries that name their documents with `collection()` or `doc()` need
   no context.
+- **Variables** gives values to the variables a query declares
+  `external`, one `name = value` per line, as the shell's `\bind` does.
+  A value is a string unless you name its type: `n as xs:integer = 41`,
+  `day as xs:date = 2026-11-24`, `doc as xml = <a/>` or `as json`. A
+  value is never pasted into the query text, so it cannot change what
+  the query does: this is where input from other people belongs. The tab
+  keeps its variables, and a query that declares none ignores them.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 
@@ -478,15 +485,22 @@ next to the data, in stylesheet tabs of the query workbench.
   new stylesheet tab with that document as its source.
 - Above the editor, **Source** picks the stored document to transform.
   **Parameters** sets the stylesheet's top-level `xsl:param` values, one
-  `name = value` per line (each value is a string), and an initial
-  template for stylesheets that start from one instead of a source.
-  **Timeout** limits the run as for queries.
+  `name = value` per line (each value is a string), an initial
+  template for stylesheets that start from one instead of a source, and
+  **Check xsl:assert**: assertions are skipped unless you tick it, as the
+  XSLT specification asks; ticked, a false one stops the run with
+  `XTMM9001`. **Timeout** limits the run as for queries.
 - **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
   first, then each `xsl:result-document` by its `href`, with its output
   method and size. Copy or download each one; an HTML result has
   **Preview**, which shows the page as a browser would, without running
   its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
   under **Messages**, and Esc cancels a long run.
+- What the stylesheet says with `xsl:message`, and the text of a failed
+  `xsl:assert`, is listed under **Messages** too, in the order it said
+  it, with a count on the tab. When a run stops, its messages are listed
+  under the error, so a `terminate="yes"` message tells you why. Each run
+  replaces the last run's messages.
 - A schema is not a stylesheet. When the tab holds an XML Schema
   (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
   not send it and **Messages** says so: a schema checks documents rather
