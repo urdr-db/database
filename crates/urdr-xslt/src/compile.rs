@@ -548,9 +548,12 @@ fn attribute_kind(element: &str, attr: &str) -> Kind {
         | ("analyze-string", "regex" | "flags")
         | ("for-each-group", "collation")
         | ("message" | "assert", "terminate" | "error-code")
-        | ("result-document", _)
         | ("source-document", "href")
         | ("evaluate", "base-uri" | "schema-aware") => Kind::Avt,
+        // `validation` and `type` are the only attributes of
+        // `xsl:result-document` that are not value templates.
+        ("result-document", "validation" | "type") => Kind::Text,
+        ("result-document", _) => Kind::Avt,
         _ => Kind::Text,
     }
 }
@@ -669,9 +672,7 @@ fn is_boolean(element: &str, attr: &str) -> bool {
 fn enumeration(element: &str, attr: &str) -> Option<&'static [&'static str]> {
     Some(match (element, attr) {
         ("number", "level") => &["single", "multiple", "any"],
-        (_, "validation") if element != "result-document" => {
-            &["strict", "lax", "preserve", "strip"]
-        }
+        (_, "validation") => &["strict", "lax", "preserve", "strip"],
         (_, "default-validation") => &["preserve", "strip"],
         (_, "input-type-annotations") => &["preserve", "strip", "unspecified"],
         ("mode", "on-no-match") => &[

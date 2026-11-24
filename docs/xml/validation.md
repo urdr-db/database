@@ -300,7 +300,9 @@ What it checks so far:
   the document's unparsed entities, which the validator does not look
   up yet (the in-memory tree keeps them, decision `unparsed-entity-functions`);
 - `xsi:nil`, and abstract types and elements (`cvc-elt.2`);
-- `xsi:type`: the type it names must exist (`cvc-elt.4.2`) and, where the
+- `xsi:type`: the type it names must exist (`cvc-elt.4.2`; the built-in
+  list types `xs:NMTOKENS`, `xs:IDREFS` and `xs:ENTITIES` exist in every
+  schema) and, where the
   element has a declaration, be derived from the declared type without a
   method the declaration's `block` or the declared type's `block` names
   (`cvc-elt.4.3`); the element is then validated against it, and a

@@ -926,6 +926,10 @@ pub struct StaticScope {
     /// makes constructed elements `xs:anyType` and copies keep their type
     /// annotations (XQuery 3.1, sections 3.9.1.3 and 4.6).
     pub construction_strip: bool,
+    /// Copies under `construction strip` keep the `is-id` and `is-idrefs`
+    /// properties of the original, as XSLT requires
+    /// ([`LowerOptions::strip_keeps_ids`]).
+    pub strip_keeps_ids: bool,
     /// Whether the evaluator may use the schemas Urdr builds in for the
     /// results of `fn:json-to-xml` and `fn:analyze-string`: false for a
     /// host that is not schema-aware ([`LowerOptions::no_builtin_schemas`]).
@@ -947,6 +951,7 @@ impl StaticScope {
             base_uri: None,
             schemas: Schemas::default(),
             construction_strip: false,
+            strip_keeps_ids: false,
             builtin_schemas: true,
         }
     }

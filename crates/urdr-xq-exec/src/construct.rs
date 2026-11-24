@@ -340,6 +340,9 @@ struct Builder<'c> {
     since_check: usize,
     /// `construction preserve`: record the types below.
     preserve: bool,
+    /// Under `construction strip`, copies still keep `is-id` and
+    /// `is-idrefs` (an XSLT host's rule).
+    keep_ids: bool,
     types: Types,
 }
 
@@ -353,6 +356,7 @@ impl<'c> Builder<'c> {
             cx: ctx,
             since_check: 0,
             preserve: !cx.scope().construction_strip,
+            keep_ids: cx.scope().strip_keeps_ids,
             types: Types::default(),
         })
     }
@@ -677,6 +681,27 @@ impl<'c> Builder<'c> {
         span: Span,
     ) -> R<()> {
         if !self.preserve {
+            // An untyped copy, which may keep the ID properties.
+            if self.keep_ids
+                && let Some(k) = copy
+                && (tree.is_id(node) || tree.is_idrefs(node))
+            {
+                let element = tree.kind(node) == NodeKind::Element;
+                self.types.copied.insert(
+                    k,
+                    Kept {
+                        annotation: Some(if element {
+                            TypeAnnotation::Untyped
+                        } else {
+                            TypeAnnotation::Atomic(AtomicType::UntypedAtomic)
+                        }),
+                        typed: Some(vec![AtomicValue::untyped(tree.string_value(node))]),
+                        nilled: element.then_some(false),
+                        is_id: tree.is_id(node),
+                        is_idrefs: tree.is_idrefs(node),
+                    },
+                );
+            }
             return Ok(());
         }
         let kept = Kept::of(tree, node);
@@ -1232,7 +1257,39 @@ pub(crate) fn deep_copy(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<NodeHandle> {
+    let scope = cx.scope();
+    copy_node(
+        node,
+        copy,
+        !scope.construction_strip,
+        scope.strip_keeps_ids,
+        cx,
+        span,
+    )
+}
+
+/// [`deep_copy`] without type annotations, whatever the construction
+/// mode: the copy that validation annotates afresh.
+pub(crate) fn untyped_copy(
+    node: &NodeHandle,
+    copy: CopyNamespaces,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<NodeHandle> {
+    copy_node(node, copy, false, false, cx, span)
+}
+
+fn copy_node(
+    node: &NodeHandle,
+    copy: CopyNamespaces,
+    keep_types: bool,
+    keep_ids: bool,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<NodeHandle> {
     let mut b = Builder::new(cx, span)?;
+    b.preserve = keep_types;
+    b.keep_ids = keep_ids;
     let tree = node.tree().as_ref();
     let key = node.key();
     match node.kind() {
@@ -1267,6 +1324,9 @@ pub(crate) fn deep_copy(
             b.tree
                 .attribute(name, &value)
                 .map_err(|e| xml_error(&e, span))?;
+            // The copy keeps the type and typed value of the original.
+            let copied = b.tree.last_key();
+            b.keep(tree, key, copied, true, span)?;
         }
         NodeKind::Text => {
             let value = node.string_value();
@@ -1280,8 +1340,16 @@ pub(crate) fn deep_copy(
                 .map_err(|e| xml_error(&e, span))?;
         }
     }
+    // Under `construction preserve` the copy keeps the types of the
+    // original's nodes.
+    let types = std::mem::take(&mut b.types);
     let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
-    Ok(tree.root_handle())
+    if types.constructed.is_empty() && types.copied.is_empty() {
+        return Ok(tree.root_handle());
+    }
+    let root = tree.root();
+    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+    Ok(NodeHandle::new(preserved, root))
 }
 
 /// The nodes an `insert` or `replace` expression's source makes (XQuery

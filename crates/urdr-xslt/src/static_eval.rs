@@ -64,6 +64,29 @@ pub fn system_property(local: &str) -> &'static str {
     }
 }
 
+/// The types built into a schema-aware processor besides the atomic
+/// ones: `xs:anyType`, `xs:anySimpleType`, `xs:untyped` and the list types.
+pub(crate) const NON_ATOMIC_BUILTIN_TYPES: &[&str] = &[
+    "anyType",
+    "anySimpleType",
+    "untyped",
+    "NMTOKENS",
+    "IDREFS",
+    "ENTITIES",
+];
+
+/// `type-available`: a built-in type, or a type `schema` defines.
+pub(crate) fn type_available(
+    uri: &str,
+    local: &str,
+    schema: Option<&urdr_xml_validate::xsd::Schema>,
+) -> bool {
+    (uri == crate::names::XS_NS
+        && (urdr_xdm::AtomicType::from_local_name(local).is_some()
+            || NON_ATOMIC_BUILTIN_TYPES.contains(&local)))
+        || schema.is_some_and(|s| s.type_named(uri, local).is_some())
+}
+
 /// Whether `xsl:local` names an element this processor implements, for
 /// `element-available`.
 #[must_use]
@@ -130,8 +153,14 @@ fn boolean(b: bool, span: Span) -> Expr {
 /// (`system-property`, `element-available`, `function-available`,
 /// `type-available`, `available-system-properties`) by their values.
 /// Their arguments must be string literals here when `strict`; otherwise
-/// a call with another argument is left as it is.
-pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict: bool) -> R {
+/// a call with another argument is left as it is. `type-available` also
+/// finds the types of `schema`, the imported schema.
+pub(crate) fn substitute_xslt_functions(
+    e: &mut Expr,
+    ctx: &NameContext,
+    strict: bool,
+    schema: Option<&urdr_xml_validate::xsd::Schema>,
+) -> R {
     walk_exprs(e, &mut |e: &mut Expr| {
         let span = e.span;
         let ExprKind::FunctionCall { name, args } = &e.kind else {
@@ -185,7 +214,13 @@ pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict:
                 };
                 // Unprefixed function names are in the default function
                 // namespace.
-                let default = (local == "function-available").then_some(FN_NS);
+                // and type names in the default namespace for elements
+                // and types.
+                let default = match local {
+                    "function-available" => Some(FN_NS),
+                    "type-available" => Some(ctx.default_element_namespace.as_str()),
+                    _ => None,
+                };
                 // Each function has its own code for a bad name.
                 let code = match local {
                     "function-available" => "XTDE1400",
@@ -215,11 +250,9 @@ pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict:
                         qname.uri == XSLT_NS && element_available(&qname.local),
                         span,
                     ),
-                    "type-available" => boolean(
-                        qname.uri == crate::names::XS_NS
-                            && urdr_xdm::AtomicType::from_local_name(&qname.local).is_some(),
-                        span,
-                    ),
+                    "type-available" => {
+                        boolean(type_available(&qname.uri, &qname.local, schema), span)
+                    }
                     _ => {
                         let arity = integer_arg(args);
                         let available = if qname.uri == XSLT_NS || qname.uri == FN_NS {
@@ -257,7 +290,7 @@ pub fn evaluate(
     scope: &StaticScope,
     base_uri: Option<&str>,
 ) -> Result<Sequence, (XsltError, Span)> {
-    substitute_xslt_functions(&mut expr, ctx, true)?;
+    substitute_xslt_functions(&mut expr, ctx, true, None)?;
     let span = expr.span;
     let mut module = Module {
         version: None,
@@ -283,6 +316,7 @@ pub fn evaluate(
             schemas: &[],
             collations: &[],
             no_builtin_schemas: true,
+            strip_keeps_ids: true,
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;

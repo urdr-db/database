@@ -1229,6 +1229,14 @@ impl Reader {
     /// Second pass: builds every global component.
     fn build(mut self) -> R<Schema> {
         self.check_redefinitions()?;
+        // The built-in list types, so that `xsi:type` can name them too.
+        for (local, item) in [
+            ("NMTOKENS", AtomicType::NmToken),
+            ("IDREFS", AtomicType::IdRef),
+            ("ENTITIES", AtomicType::Entity),
+        ] {
+            self.list_type(&(Arc::from(XS_NAMESPACE), Arc::from(local)), item);
+        }
         // In document order, so that which error a schema with several
         // gets is always the same.
         let mut names: Vec<Name> = self.types.keys().cloned().collect();

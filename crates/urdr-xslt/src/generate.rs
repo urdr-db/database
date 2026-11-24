@@ -303,7 +303,22 @@ impl Validation {
     fn apply(&self, e: Expr) -> Result<Expr> {
         let (mode, invalid) = match self {
             Self::Strip => return Ok(e),
-            Self::Preserve => return Ok(construction(false, e)),
+            Self::Preserve => {
+                // A copy that would lose the namespaces its QName or
+                // NOTATION content needs is XTTE0950: an element copied
+                // with `copy-namespaces="no"`, or an attribute on its own.
+                let text = format!(
+                    "try {{ $Q{{{GEN_NS}}}_nodes ! (if (. instance of attribute() \
+                       and (some $v in data(.) satisfies ($v instance of Q{{http://www.w3.org/2001/XMLSchema}}QName \
+                         or $v instance of Q{{http://www.w3.org/2001/XMLSchema}}NOTATION))) \
+                       then error(QName('{err}', 'err:XTTE0950'), \
+                         'a copied attribute with QName or NOTATION content loses its namespaces') \
+                       else .) }} catch err:XQTY0086 {{ \
+                       error(QName('{err}', 'err:XTTE0950'), $err:description) }}",
+                    err = crate::names::ERR_NS
+                );
+                return parse_template(&text, vec![("_nodes", construction(false, e))]);
+            }
             Self::UntypedAtomic => {
                 let text = format!(
                     "$Q{{{GEN_NS}}}_nodes ! (if (. instance of element() and exists(*)) \
@@ -324,17 +339,25 @@ impl Validation {
                 crate::names::ERR_NS
             )
         };
-        // A document whose IDs, IDREFs or identity constraints fail is
-        // XTTE1555.
+        // A document whose IDs or IDREFs fail is XTTE1555; identity
+        // constraints belong to their element. An element with an
+        // `xsi:type` is assessed strictly even under lax validation (XSD
+        // 1.1 Part 1, section 3.3.4.1), so a bad `xsi:type` is XTTE1510.
+        let xsi_type = if *self == Self::Lax {
+            "XTTE1510"
+        } else {
+            invalid
+        };
         let text = format!(
             "$Q{{{GEN_NS}}}_nodes ! (if (. instance of element() or . instance of document-node() \
                  or . instance of attribute()) \
                then try {{ Q{{{}}}validate(., '{mode}') }} \
                  catch err:XQDY0027 {{ if (. instance of document-node() \
-                     and matches($err:description, '^cvc-(id|identity)')) then {} \
+                     and matches($err:description, '^cvc-id\\.')) then {} \
                    else if (matches($err:description, '^lone-attribute-qname')) then {} \
                    else if (. instance of attribute() \
                      and matches($err:description, '^cvc-type\\.3\\.1\\.1')) then {} \
+                   else if (matches($err:description, '^cvc-elt\\.4\\.')) then {} \
                    else {} }} \
                  catch err:XQDY0084 {{ {} }} \
                  catch err:XQDY0061 {{ {} }} \
@@ -343,6 +366,7 @@ impl Validation {
             err("XTTE1555"),
             err("XTTE1545"),
             err("XTTE1535"),
+            err(xsi_type),
             err(invalid),
             err("XTTE1512"),
             err("XTTE1550"),
@@ -492,27 +516,31 @@ fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
     let_(c, value, guarded)
 }
 
-/// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
-/// is replaced by the expression `holes` gives for `_name`.
 /// A copy of each node of `items` (`fn:copy-of`), other items as they
-/// are.
+/// are. As `xsl:copy-of validation="preserve"` (section 20.6.1), copies
+/// keep their types, and an attribute whose typed value holds a QName or
+/// NOTATION cannot be copied on its own (`XTTE0950`).
 fn copy_of(items: Expr) -> Result<Expr> {
     let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
-        case document-node() return $Q{urn:urdr:xslt}_doc \
-        case element() return element { node-name(.) } { $Q{urn:urdr:xslt}_ns, @*, node() } \
-        case attribute() return attribute { node-name(.) } { string(.) } \
+        case document-node() | element() return $Q{urn:urdr:xslt}_copy \
+        case attribute() return \
+          if (some $v in data(.) satisfies ($v instance of Q{http://www.w3.org/2001/XMLSchema}QName \
+            or $v instance of Q{http://www.w3.org/2001/XMLSchema}NOTATION)) \
+          then error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTTE0950'), \
+            'a copied attribute with QName or NOTATION content loses its namespaces') \
+          else $Q{urn:urdr:xslt}_copy \
         case text() return text { . } \
         case comment() return comment { . } \
         case processing-instruction() return processing-instruction { name(.) } { string(.) } \
         default return .)";
-    parse_template(
+    let copied = parse_template(
         text,
         vec![
             ("_items", items),
-            ("_ns", copy_namespaces(ex(ExprKind::ContextItem))),
-            // A deep copy keeps the document's unparsed entities.
+            // A deep copy keeps all in-scope namespaces, and a document
+            // its unparsed entities.
             (
-                "_doc",
+                "_copy",
                 copy_mode(
                     "preserve, inherit",
                     ex(ExprKind::TransformWith {
@@ -522,9 +550,12 @@ fn copy_of(items: Expr) -> Result<Expr> {
                 ),
             ),
         ],
-    )
+    )?;
+    Ok(construction(false, copied))
 }
 
+/// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
+/// is replaced by the expression `holes` gives for `_name`.
 fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
     let options = urdr_xq_syntax::ParseOptions {
         language: urdr_xq_syntax::Language::XQuery,
@@ -830,7 +861,7 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
     let (default, code) = match local {
         "function-available" => (FN_NS, "XTDE1400"),
         "element-available" => ("", "XTDE1440"),
-        "type-available" => ("", "XTDE1428"),
+        "type-available" => (names.default_element_namespace.as_str(), "XTDE1428"),
         _ => ("", "XTDE1390"),
     };
     let list = |items: &mut dyn Iterator<Item = &str>| {
@@ -865,7 +896,12 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
         "type-available" => format!(
             "{u} eq {} and {l} = {}",
             quote(crate::names::XS_NS),
-            list(&mut urdr_xdm::AtomicType::ALL.iter().map(|t| t.local_name()))
+            list(
+                &mut urdr_xdm::AtomicType::ALL
+                    .iter()
+                    .map(|t| t.local_name())
+                    .chain(crate::static_eval::NON_ATOMIC_BUILTIN_TYPES.iter().copied())
+            )
         ),
         _ => {
             // The XSLT functions the engine does not have, then the
@@ -2600,7 +2636,12 @@ impl<'s> Gen<'s> {
                 self.base_uri.clone_from(&t.settings.base_uri);
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
                 xslt_function_refs(&mut p);
-                let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
+                let _ = crate::static_eval::substitute_xslt_functions(
+                    &mut p,
+                    &self.names,
+                    false,
+                    self.s.schema.as_deref(),
+                );
                 dynamic_xslt_functions(&mut p, &self.names, self.s.schema.as_deref());
                 xslt_functions(&mut p, &self.base_uri);
                 if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
@@ -3081,7 +3122,12 @@ impl<'s> Gen<'s> {
     /// [`Gen::prepare_pattern`], with `out` for `current-output-uri()`.
     fn prepare_with(&mut self, mut e: Expr, out: &Expr) -> Expr {
         xslt_function_refs(&mut e);
-        let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
+        let _ = crate::static_eval::substitute_xslt_functions(
+            &mut e,
+            &self.names,
+            false,
+            self.s.schema.as_deref(),
+        );
         dynamic_xslt_functions(&mut e, &self.names, self.s.schema.as_deref());
         xslt_functions(&mut e, &self.base_uri);
         if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
@@ -3626,8 +3672,9 @@ impl Gen<'_> {
                 binary(BinaryOp::Or, l, r)
             }
             ExprKind::ContextItem => fn_("exists", vec![x]),
+            // An error in the predicate means no match (section 5.5.4).
             ExprKind::Filter { .. } if filter_on_context(p) => {
-                fn_("exists", vec![replace_context(p.clone(), x)])
+                try_(fn_("exists", vec![replace_context(p.clone(), x)]), false_())
             }
             ExprKind::Path { root, steps } if steps.is_empty() && *root == PathRoot::Root => {
                 instance_of(x, KindTest::Document(None))
@@ -3637,7 +3684,7 @@ impl Gen<'_> {
                     matches!(
                         &s.kind,
                         StepKind::Axis {
-                            axis: Axis::Child | Axis::Attribute,
+                            axis: Axis::Child | Axis::Attribute | Axis::Namespace,
                             ..
                         }
                     )
@@ -3714,7 +3761,7 @@ impl Gen<'_> {
     }
 
     /// Whether node `x` matches the path pattern `root steps`, whose steps
-    /// are all on the child or attribute axis.
+    /// are all on the child, attribute or namespace axis.
     fn match_steps(&mut self, root: PathRoot, steps: &[Step], x: Expr) -> Expr {
         use urdr_xq_syntax::ast::Axis;
         let Some((last, prefix)) = steps.split_last() else {
@@ -3749,6 +3796,34 @@ impl Gen<'_> {
                     NodeTest::Kind(k @ (KindTest::Attribute { .. } | KindTest::SchemaAttribute(_))),
                 ) => instance_of(x.clone(), k.clone()),
                 (Axis::Attribute, _) => false_(),
+                // A namespace node's name is its prefix, in no namespace.
+                (Axis::Namespace, test) => {
+                    let is_ns = instance_of(x.clone(), KindTest::NamespaceNode);
+                    let named = |local: &str| {
+                        and(
+                            is_ns.clone(),
+                            binary(
+                                BinaryOp::ValEq,
+                                fn_("local-name", vec![x.clone()]),
+                                string(local),
+                            ),
+                        )
+                    };
+                    match test {
+                        NodeTest::Name(NameTest::Any)
+                        | NodeTest::Kind(KindTest::AnyKind | KindTest::NamespaceNode) => {
+                            is_ns.clone()
+                        }
+                        NodeTest::Name(NameTest::Uri(u)) if u.is_empty() => is_ns.clone(),
+                        NodeTest::Name(NameTest::Name(n))
+                            if n.uri.as_deref().unwrap_or("").is_empty() =>
+                        {
+                            named(&n.local)
+                        }
+                        NodeTest::Name(NameTest::Local(l)) => named(l),
+                        _ => false_(),
+                    }
+                }
                 (Axis::Child, NodeTest::Kind(KindTest::AnyKind)) => fn_(
                     "not",
                     vec![binary(
@@ -5415,6 +5490,12 @@ impl Gen<'_> {
                     validation.apply(copied)?
                 } else if x.name != "copy-of" || yes(x, "copy-accumulators") {
                     items
+                } else if self.temporary
+                    || x.settings.default_validation.as_deref() == Some("preserve")
+                {
+                    // The enclosing constructor may keep types (that of a
+                    // temporary tree does), so the copies lose theirs here.
+                    construction(true, copy_nodes(items, !no(x, "copy-namespaces"))?)
                 } else if no(x, "copy-namespaces") {
                     copy_nodes(items, false)?
                 } else if self.raw_result {
@@ -5676,6 +5757,17 @@ impl Gen<'_> {
                     )?;
                     settings.push(("parameter-document".to_owned(), doc));
                 }
+                // `validation` or `type`: `strict`, `lax` or a type
+                // `Q{uri}local` for the result tree, which `transform`
+                // builds (section 25.4.4); empty for none.
+                let validation = match self.validation(x)? {
+                    Validation::Strict => "strict".to_owned(),
+                    Validation::Lax => "lax".to_owned(),
+                    Validation::Type(t) => t,
+                    Validation::Strip | Validation::Preserve | Validation::UntypedAtomic => {
+                        String::new()
+                    }
+                };
                 self.result_document_names.push(x.settings.names.clone());
                 // In the content, `current-output-uri()` is `href`
                 // resolved against the base output URI.
@@ -5712,6 +5804,8 @@ impl Gen<'_> {
                         // Wrapped in a document node in `transform` when the
                         // output builds a tree.
                         ("value".into(), c),
+                        // How `transform` validates that document.
+                        ("validation".into(), string(&validation)),
                     ]),
                 );
                 // In temporary output state `xsl:result-document` is
@@ -5826,8 +5920,9 @@ impl Gen<'_> {
             }
             "copy" => {
                 let sel = self.x(x, "select")?;
+                let validation = self.validation(x)?;
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
-                let c = attributes_first(seq(vec![sets, content(self)?]))?;
+                let c = validation.content(attributes_first(seq(vec![sets, content(self)?]))?);
                 let dot = || ex(ExprKind::ContextItem);
                 // `copy-namespaces="no"` leaves out the element's own
                 // namespaces; namespace fixup adds those its names use.
@@ -5863,6 +5958,9 @@ impl Gen<'_> {
                         dot(),
                     ),
                 );
+                // The copy validated as `validation` or `type` says
+                // (section 25.4).
+                let copy = validation.apply(copy)?;
                 match sel {
                     // More than one item selected is XTTE3180.
                     Some(s) => parse_template(

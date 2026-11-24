@@ -1428,11 +1428,15 @@ fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
             namespace,
             local,
             nillable,
-            ..
+            ty,
         } => {
             matches(node, test)
                 && (*nillable || node.nilled() != Some(true))
-                && has_type(node, namespace, local)
+                && (has_type(node, namespace, local)
+                    // A pure union also admits its member types.
+                    || ty.as_ref().is_some_and(|d| {
+                        node.type_annotation().is_some_and(|a| d.derives(&a))
+                    }))
         }
         NodeTest::Schema { kind, decls } => {
             node.kind() == *kind && {
