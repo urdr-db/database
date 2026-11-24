@@ -12,7 +12,8 @@
 // And it fails on a coloured line that could sit on a rounded corner
 // (docs/studio/design.md, "No coloured border on a rounded box"): a border,
 // an outline or a ring drawn with box-shadow may only use the neutral
-// colours below. Focus is the `focus-ring` glow; a selected or matched
+// colours below. A focused field's own border turns `focus-border`, and
+// other focus is the `focus-line` ring of the same colour; a selected or matched
 // thing is marked by its fill. A line on a box that is never rounded, such
 // as a tab's underline, carries a comment with the word "square" on its
 // line. Studio's editor themes, in its TypeScript, are checked the same way.
@@ -27,8 +28,9 @@ const errors = [];
 /** Properties that draw a line around or along a box. */
 const LINES = /^(border(-(top|right|bottom|left|block|inline)(-(start|end))?)?(-color)?|outline(-color)?|box-shadow)$/;
 /** The colours such a line may have: neutral hairlines, the surface (which
- * fills a tab's outward corners), the float shadow and the focus glow. */
-const NEUTRAL = new Set(["--border", "--strong", "--line", "--surface", "--bg", "--float", "--focus-glow", "--focus-ring", "--accent-ring"]);
+ * fills a tab's outward corners), the float shadow and the focus colour
+ * (a field's border, or the 1 px ring). */
+const NEUTRAL = new Set(["--border", "--strong", "--line", "--surface", "--bg", "--float", "--focus-line", "--focus-border", "--accent-ring"]);
 
 /** Why `value` of line property `property` breaks the rule, or undefined. */
 function colouredLine(property, value) {
@@ -77,7 +79,7 @@ for (const name of readdirSync(dir).filter((n) => n.endsWith(".css"))) {
         declared.set(prefix ? prefix + bare : bare, line);
         if (LINES.test(bare) && !square.has(line)) {
           const why = colouredLine(bare, prelude.slice(prelude.indexOf(":") + 1));
-          if (why) errors.push(`${name}:${line}: "${bare}" draws a coloured line (${why}); a rounded box is marked by its fill, focus by the focus glow, see "No coloured border on a rounded box" in docs/studio/design.md`);
+          if (why) errors.push(`${name}:${line}: "${bare}" draws a coloured line (${why}); a rounded box is marked by its fill, focus by the focus-border colour, see "No coloured border on a rounded box" in docs/studio/design.md`);
         }
       }
       if (c === "}") {

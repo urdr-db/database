@@ -67,11 +67,11 @@ button:disabled {
   opacity: 0.55;
 }
 
-/* Focus is a glow, never a coloured line: Studio's controls are rounded,
-   and no coloured border sits on a rounded corner (docs/studio/design.md). */
+/* Focus is a 1 px green ring around what has no border of its own; a
+   field's own border turns green instead (docs/studio/design.md). */
 :focus-visible {
   outline: none;
-  box-shadow: var(--focus-glow);
+  box-shadow: var(--focus-line);
 }
 
 .sr-only {
@@ -248,8 +248,31 @@ button:disabled {
   min-width: 0;
 }
 
-.input:focus {
-  box-shadow: var(--focus-glow);
+/* A text area is a field like any other: the same hairline, corners and
+   fill, taller, resizable only in height; a small one keeps its height
+   and padding rather than the 30 px of a small input. */
+textarea.input,
+textarea.input.small {
+  display: block;
+  height: auto;
+  min-height: 72px;
+  padding: 6px 10px;
+  line-height: 20px;
+  resize: vertical;
+  font: inherit;
+}
+
+textarea.input.mono {
+  font-family: var(--font-code);
+  font-size: var(--sm);
+}
+
+/* A focused field shows it by its own border turning green, with no ring
+   outside it (docs/studio/design.md): text fields, text areas, drop-downs. */
+.input:focus,
+.input:focus-visible {
+  border-color: var(--focus-border);
+  box-shadow: none;
 }
 
 .input.small {
@@ -315,7 +338,7 @@ button:disabled {
 
 .check input[type="checkbox"]:focus-visible,
 .cm-search-option input[type="checkbox"]:focus-visible {
-  box-shadow: var(--focus-glow);
+  box-shadow: var(--focus-line);
 }
 
 .check input[type="checkbox"]:disabled {
@@ -709,7 +732,7 @@ button:disabled {
 }
 
 .search-field:focus-within {
-  box-shadow: var(--focus-glow);
+  border-color: var(--focus-border);
 }
 
 /* The field around it shows focus, so the input itself does not. */
@@ -1131,7 +1154,9 @@ button:disabled {
   color: var(--text);
   font: inherit;
   outline: none;
-  box-shadow: var(--focus-glow);
+  /* Being typed in, it shows a focused field's border. */
+  border: 1px solid var(--focus-border);
+  box-shadow: none;
 }
 
 .tab + .tab:not([aria-selected="true"])::before,
@@ -1592,6 +1617,12 @@ button:disabled {
   font: inherit;
   font-size: var(--sm);
   outline: 0;
+}
+
+.cm-editor .cm-panel.cm-search .cm-textfield:focus,
+.cm-editor .cm-panel.cm-search .cm-textfield:focus-visible {
+  border-color: var(--focus-border);
+  box-shadow: none;
 }
 
 .cm-editor .cm-panel.cm-search .cm-textfield::placeholder {
@@ -2688,7 +2719,7 @@ button:disabled {
 }
 
 /* A menu holds the focus while nothing in it is highlighted; it keeps its
-   float shadow then, not the focus glow. */
+   float shadow then, not the focus ring. */
 .menu:focus-visible {
   box-shadow: var(--float);
 }
@@ -2782,7 +2813,7 @@ button:disabled {
 }
 
 .input.select[aria-expanded="true"] {
-  box-shadow: var(--focus-glow);
+  border-color: var(--focus-border);
 }
 
 .quiet.select[aria-expanded="true"] {
@@ -3195,7 +3226,7 @@ body[data-resizing="y"] {
 }
 
 .guides-list .search:focus-within {
-  box-shadow: var(--focus-glow);
+  border-color: var(--focus-border);
 }
 
 /* The field around it shows focus, so the input itself does not. */
@@ -3467,19 +3498,6 @@ body[data-resizing="y"] {
 }
 
 /* ---------- stylesheet tabs (XSLT) ---------- */
-textarea.input {
-  height: auto;
-  padding: 6px 10px;
-  line-height: 20px;
-  resize: vertical;
-  font: inherit;
-}
-
-textarea.input.mono {
-  font-family: var(--font-code);
-  font-size: var(--sm);
-}
-
 .outputs {
   list-style: none;
   margin: 0;
@@ -4405,7 +4423,7 @@ textarea.input.mono {
 }
 
 .filter-field:focus-within {
-  box-shadow: var(--focus-glow);
+  border-color: var(--focus-border);
 }
 
 .filter-field input {
