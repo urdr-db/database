@@ -429,22 +429,55 @@ settings.
 ### Reaching Studio and the shell
 
 With no published port, Studio and `urdr shell` cannot reach the server
-from outside either. To use them, publish the port on the server's
-loopback address only and open an SSH tunnel from your computer:
+from outside either. The simplest way in is an SSH tunnel: think of it
+as a private extension cord that makes a port on your computer lead to
+a port on the server, carried inside your SSH login. Publish Urdr's port
+on the server's loopback address only, so it is still closed to the
+internet:
 
 ```yaml
   urdr:
     ports: ["127.0.0.1:7878:7878"]
 ```
 
+Then, on your computer, keep this running while you work:
+
 ```sh
-ssh -L 7878:localhost:7878 you@server
+ssh -N -L 7878:localhost:7878 you@server
 ```
 
-Studio is then at `https://localhost:7878/studio/`. The certificate
-names `localhost` (from the second `--hostname` above), so trusting
-`certs/urdr.crt` in your browser, or `urdr shell --ca certs/urdr.crt`,
-works through the tunnel too. If you put Studio behind Caddy instead, read [Behind a reverse
-proxy](#behind-a-reverse-proxy) first: Caddy must then connect to Urdr
-over TLS and trust the same certificate, and Urdr sees every Studio user
-as Caddy's address.
+Now `localhost:7878` on your computer is Urdr. The certificate names
+`localhost` (the second `--hostname` above), so it fits as it is:
+
+- **The desktop app** ([Studio on the desktop](../studio/desktop.md#certificates))
+  connects to `localhost:7878`. The first time, it shows the
+  certificate's fingerprint and asks whether to trust it; it remembers
+  the answer, and warns if the certificate ever changes. Before you
+  click **Trust**, compare the fingerprint with the server's:
+  `openssl x509 -noout -fingerprint -sha256 -in certs/urdr.crt`.
+- **Studio in the browser** is at `https://localhost:7878/studio/`. The
+  browser has no such dialog: add `certs/urdr.crt` to the system's
+  trusted certificates (on macOS, Keychain Access with "Always Trust";
+  on Windows, "Trusted Root Certification Authorities"; Firefox keeps
+  its own list, under Settings → Certificates), or accept the warning
+  once.
+- **The shell:** `urdr shell --ca certs/urdr.crt`.
+
+Everyone who uses Studio this way needs an SSH login on the server. That
+suits one or two administrators. When more people need Studio, there
+are two other ways, each with a cost:
+
+- **Open the port to known networks only.** Publish `7878:7878`, allow
+  it in the firewall only from, for example, your university's address
+  range, and give Urdr a real certificate for a name such as
+  `urdr.example.org` ([A certificate browsers trust](#a-certificate-browsers-trust)).
+  Nobody needs a tunnel or has to trust anything by hand, and both the
+  desktop app and the browser work. The port is then visible to those
+  networks, so follow the checklist in
+  [Running Urðr Studio](../studio/running.md#opening-it-to-a-network).
+- **A second Caddy site for Studio**, which forwards to
+  `https://urdr:7878` and trusts `certs/urdr.crt`, while Caddy gets the
+  public certificate. Only the browser can use it: the desktop app and
+  the shell speak Urdr's own protocol, which Caddy cannot forward. And
+  Urdr sees every Studio user as Caddy's address; read [Behind a reverse
+  proxy](#behind-a-reverse-proxy) for what that costs.
