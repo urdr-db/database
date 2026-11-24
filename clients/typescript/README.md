@@ -2,7 +2,7 @@
 
 TypeScript client for Urdr, the only official driver (decision 13). Pre-alpha. Licensed under Apache-2.0.
 
-For a step-by-step guide to building an application with it (connecting, queries, results, XSLT, documents, errors and a complete example), see [Building an app in TypeScript](../../docs/guide/typescript/connecting.md) in the user guide.
+For a step-by-step guide to building an application with it (connecting, queries, results, XSLT, documents, errors and a complete example), see [Building an app in TypeScript](https://github.com/silencesys/dh--urdr/blob/main/docs/guide/typescript/connecting.md) in the user guide.
 
 ```sh
 npm install @urdr/client
@@ -60,7 +60,7 @@ try {
 }
 ```
 - Lists what the user may read: `listDatabases()`, and `listCollection(database, path)` for a collection's sub-collections and documents with their kind, size and times (`path` empty for the top level; decision `listing-requests`).
-- Declares and drops full-text indexes (`createFullTextIndex("dict", "haller", "entries", { units: ["//entry"], language: "cs" })`, `dropFullTextIndex`), which `ft:search` in queries then uses ([full-text guide](../../docs/guide/full-text.md)).
+- Declares and drops full-text indexes (`createFullTextIndex("dict", "haller", "entries", { units: ["//entry"], language: "cs" })`, `dropFullTextIndex`), which `ft:search` in queries then uses ([full-text guide](https://github.com/silencesys/dh--urdr/blob/main/docs/guide/full-text.md)).
 - Lists the indexes of a collection, or of every collection a user may read: `listIndexes("dict")` gives each collection's value index state and its full-text indexes as they were declared (decision `list-indexes`).
 - Stores and fetches binary resources (protocol 1.6, decision `binary-store`): `storeBinary(database, path, bytesOrText, { mode, expectedVersion })` keeps the bytes exactly as sent, without parsing them, and `retrieve(database, path)` gives `{ data, version, kind }`, where `kind` is `"xml"` or `"binary"`. Both work in a transaction too.
 - Describes a document's schema for an editor's suggestions (protocol 1.5, decision `describe-schema`): `describeSchema(database, path, text)` finds the XML Schema or RELAX NG schema the text names, as `validate` does, and gives each element name's children, attributes and the values the schema lists.

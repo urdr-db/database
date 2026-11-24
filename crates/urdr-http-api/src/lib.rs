@@ -154,6 +154,7 @@ impl Api {
             .route(&r(17), axum::routing::delete(txn::rollback))
             .route(&r(18), get(health))
             .fallback(not_found)
+            .layer(axum::middleware::map_response(inert))
             .with_state(Arc::clone(self))
     }
 
@@ -299,6 +300,23 @@ impl HttpService {
             .serve_connection(TokioIo::new(io), service)
             .await;
     }
+}
+
+/// Keeps a browser from running anything in an API answer. The API
+/// shares its origin with Urðr Studio (`urdr serve --studio`), and stored
+/// XML, a stylesheet's result or a query's raw output can hold XHTML with
+/// scripts: opened in a tab that has Basic credentials cached, such a
+/// script could act as that user. `nosniff` and a `sandbox` policy on every
+/// answer stop that; an answer that already sets either keeps its own.
+async fn inert(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers
+        .entry(header::X_CONTENT_TYPE_OPTIONS)
+        .or_insert(HeaderValue::from_static("nosniff"));
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static("sandbox"));
+    response
 }
 
 /// A request body read whole: no larger than the API's limit, and with no
