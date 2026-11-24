@@ -1,20 +1,28 @@
 # Monthly dependency updates (decision `dependency-updates`).
 #
-# One pull request per ecosystem and folder each month, with every minor
-# and patch update in it, so each step stays small. A major version, which
-# may need code changes, gets a pull request of its own. Dependabot's pull
-# requests run CI like any other and skip only the changelog fragment
-# check. Security fixes still come at once, outside this schedule.
+# At most two pull requests per ecosystem and folder each month: one with
+# every minor and patch update, and one with every major update, which
+# usually needs code changes and is taken up by hand. The RustCrypto
+# crates (sha2, hmac, pbkdf2) only work at matching versions, so they
+# always move together. `@types/node` follows the Node version CI runs
+# (22), and a TypeScript major is a migration of its own, so neither
+# gets major updates here. Dependabot's pull requests run CI like any
+# other and skip only the changelog fragment check. Security fixes still
+# come at once, outside this schedule.
 version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 3
     groups:
+      rustcrypto:
+        patterns: [sha2, hmac, pbkdf2, digest]
       cargo:
         update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
     commit-message:
       prefix: deps
 
@@ -22,10 +30,12 @@ updates:
     directory: /clients/desktop/src-tauri
     schedule:
       interval: monthly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
     groups:
       desktop-cargo:
         update-types: [minor, patch]
+      desktop-cargo-major:
+        update-types: [major]
     commit-message:
       prefix: "clients/desktop"
 
@@ -33,10 +43,17 @@ updates:
     directory: /clients/typescript
     schedule:
       interval: monthly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
     groups:
       typescript-client:
         update-types: [minor, patch]
+      typescript-client-major:
+        update-types: [major]
     commit-message:
       prefix: "clients/typescript"
 
@@ -44,10 +61,17 @@ updates:
     directory: /clients/studio
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
     groups:
       studio:
         update-types: [minor, patch]
+      studio-major:
+        update-types: [major]
     commit-message:
       prefix: "clients/studio"
 
@@ -55,10 +79,17 @@ updates:
     directory: /clients/desktop
     schedule:
       interval: monthly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
+    ignore:
+      - dependency-name: "@types/node"
+        update-types: [version-update:semver-major]
+      - dependency-name: typescript
+        update-types: [version-update:semver-major]
     groups:
       desktop-npm:
         update-types: [minor, patch]
+      desktop-npm-major:
+        update-types: [major]
     commit-message:
       prefix: "clients/desktop"
 
