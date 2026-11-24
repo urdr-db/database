@@ -176,6 +176,14 @@ test("opens on Home, which leads to the next step", async ({ page }) => {
   await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening), admin$/ })).toBeVisible();
   await expect(page.getByRole("region", { name: "Databases" })).toBeVisible();
   await expect(page.locator(".home .hello .sub")).toContainText("signed in with the admin role");
+  // An administrator's Server band holds the server's own numbers, read
+  // once, and the database tiles say when each was last backed up.
+  const band = page.getByRole("region", { name: "Server", exact: true });
+  await expect(band).toContainText("Connections");
+  await expect(band).toContainText("Disk");
+  await band.getByRole("button", { name: "Refresh" }).click();
+  await expect(band.getByRole("button", { name: "Refresh" })).toBeEnabled();
+  await expect(page.getByRole("region", { name: "Activity" })).toContainText("Server activity");
 
   // A recent query opens in a new tab of the workbench.
   await page.getByRole("region", { name: "Recent queries" }).getByRole("button", { name: "1 + 2" }).click();
@@ -219,9 +227,9 @@ test("Home says what is in each database", async ({ page }) => {
 
   await login(page);
   const databases = page.getByRole("region", { name: "Databases" });
-  await expect(databases.locator(".home-row", { hasText: "attic" })).toContainText("2 collections");
-  await expect(databases.locator(".home-row", { hasText: "cellar" })).toContainText("1 collection");
-  await expect(databases.locator(".home-row", { hasText: "shed" })).toContainText("empty");
+  await expect(databases.locator(".db-tile", { hasText: "attic" })).toContainText("2 collections");
+  await expect(databases.locator(".db-tile", { hasText: "cellar" })).toContainText("1 collection");
+  await expect(databases.locator(".db-tile", { hasText: "shed" })).toContainText("empty");
 });
 
 test.describe("with motion", () => {
