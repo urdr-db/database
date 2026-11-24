@@ -1,3 +1,0 @@
-- `urdr-fulltext-core`: TEI `lb`, `pb`, `cb`, `gb` and `milestone` with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen; existing full-text indexes rebuild once (FT-05, decision `fulltext-word-breaks`).
-- `urdr-xq-exec`: full-text hits give their folio, column and line: `ft:snippet` has `page`, `column` and `line` attributes, and the new `ft:locate($node, $query)` lists every matching word with its place (FT-05, decision `fulltext-locations`).
-- `urdr-fulltext-core`: a snippet always shows its first matching word, even when the width is small.

@@ -1,1 +1,0 @@
-- `docs`: add "Building an app in TypeScript" to the user guide: connecting with `@urdr/client` (certificates, login, every setting), queries and variables, output formats and serialization parameters, XSLT, documents and transactions, errors and reconnecting, a complete example web service and a reference of every client method.

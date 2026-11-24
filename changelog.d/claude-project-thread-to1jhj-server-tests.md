@@ -1,1 +1,0 @@
-- `urdr-server`: tests for the binary's start-up: `urdr init` with and without a password, `urdr.toml` with flags winning over it, the request log file and metrics listener, refused configurations, and a clean stop on Ctrl-C.

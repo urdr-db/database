@@ -1,6 +1,6 @@
 {
   "name": "@urdr/studio",
-  "version": "0.3.1",
+  "version": "0.3.2-rc.1",
   "private": true,
   "description": "Urðr Studio: a web client for administering Urdr and trying queries",
   "license": "Apache-2.0",

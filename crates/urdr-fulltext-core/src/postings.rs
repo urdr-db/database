@@ -227,18 +227,21 @@ impl<'a> Within<'a> {
     }
 }
 
-/// Calls `f` with each unit where the words whose postings are `words`
-/// (two or more) occur one right after the other, the unit's number of
-/// words, and how often they do. The rarest word's units are walked, in
-/// order, and each other word's list is sought forward to the same unit.
-pub fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32, u32)) {
-    let Some(rare) = (0..words.len()).min_by_key(|&w| words[w].len()) else {
+/// Calls `f` with each unit where the terms whose postings are `words`
+/// (two or more), each with its offset from the phrase's first word,
+/// occur at those offsets, the unit's number of words, and how often they
+/// do. The first term's offset must be 0. The rarest term's units are
+/// walked, in order, and each other term's list is sought forward to the
+/// same unit.
+pub fn phrases(words: &[(&Postings, u32)], mut f: impl FnMut(UnitKey, u32, u32)) {
+    let Some(rare) = (0..words.len()).min_by_key(|&w| words[w].0.len()) else {
         return;
     };
+    let offsets: Vec<u32> = words.iter().map(|&(_, o)| o).collect();
     let mut at = vec![0usize; words.len()];
     let mut lists: Vec<&[u32]> = vec![&[]; words.len()];
-    'units: for (i, (unit, ps)) in words[rare].iter().enumerate() {
-        for (w, list) in words.iter().enumerate() {
+    'units: for (i, (unit, ps)) in words[rare].0.iter().enumerate() {
+        for (w, (list, _)) in words.iter().enumerate() {
             if w == rare {
                 lists[w] = ps;
                 continue;
@@ -249,24 +252,24 @@ pub fn phrases(words: &[&Postings], mut f: impl FnMut(UnitKey, u32, u32)) {
                 _ => continue 'units,
             }
         }
-        let count = phrase_count(&lists);
+        let count = phrase_count(&lists, &offsets);
         if count > 0 {
-            f(unit, words[rare].words(i), count);
+            f(unit, words[rare].0.words(i), count);
         }
     }
 }
 
-/// How often, in one unit, the words with positions `lists` occur one
-/// right after the other: the positions of the first word that the second
-/// word follows, the third word follows that, and so on.
-fn phrase_count(lists: &[&[u32]]) -> u32 {
+/// How often, in one unit, the terms with positions `lists` occur at
+/// `offsets` from a phrase's start: the positions of the first term (at
+/// offset 0) where every other term is at its offset from it.
+fn phrase_count(lists: &[&[u32]], offsets: &[u32]) -> u32 {
     let Some((first, rest)) = lists.split_first() else {
         return 0;
     };
     let mut count = 0;
     'start: for &p in *first {
-        for (i, ps) in rest.iter().enumerate() {
-            let Some(want) = u32::try_from(i + 1).ok().and_then(|d| p.checked_add(d)) else {
+        for (ps, &d) in rest.iter().zip(&offsets[1..]) {
+            let Some(want) = p.checked_add(d) else {
                 continue 'start;
             };
             if ps.binary_search(&want).is_err() {
@@ -385,7 +388,7 @@ mod tests {
                     want.insert(*u, count);
                 }
             }
-            let refs: Vec<&Postings> = lists.iter().collect();
+            let refs: Vec<(&Postings, u32)> = lists.iter().zip(0..).collect();
             let mut got = BTreeMap::new();
             phrases(&refs, |u, w, n| {
                 assert_eq!(w, words_of(u));

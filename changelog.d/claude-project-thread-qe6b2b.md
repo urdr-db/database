@@ -1,2 +1,0 @@
-- `@urdr/client`: import a folder tree with `importFiles`, and from disk in Node.js with `importPath`, as `urdr import` does: sub-folders become sub-collections, XML, schemas and stylesheets are stored as XML and query files byte for byte, with bulk mode, compaction, progress and stop (decision `folder-import`).
-- Studio: **Upload folder** in a collection imports a folder from the computer into it, with progress, Stop and a summary of what was stored, skipped and failed (decision `folder-import`).

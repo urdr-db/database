@@ -3,8 +3,9 @@
 //! same order: phrases of common and rare words, a word twice in a phrase,
 //! with postings in documents' own records, in shared records after
 //! packing, and in both after more documents come and some go; and units
-//! long enough for a word's positions to fill several pieces; and, in
-//! a Czech index with lemmas, searches by lemma (FT-07).
+//! long enough for a word's positions to fill several pieces; pairs of
+//! common words, alone and within NEAR; and, in a Czech index with
+//! lemmas, searches by lemma (FT-07).
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::Path;
@@ -62,6 +63,18 @@ fn queries(lemmas: bool) -> Vec<FtQuery> {
         for q in ["a i a", "pes a i", "a a a", "i les ves", "a nic"] {
             out.push(FtQuery::Words(q.into()));
         }
+    }
+    // Pairs of common words within NEAR, whose matches span both words.
+    for (a, b, ordered) in [
+        ("a i", "pes", true),
+        ("pes", "i a", true),
+        ("a a", "les", false),
+    ] {
+        out.push(FtQuery::Near {
+            parts: vec![FtQuery::Words(a.into()), FtQuery::Words(b.into())],
+            distance: 1,
+            ordered,
+        });
     }
     out
 }

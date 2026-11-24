@@ -1,1 +1,0 @@
-- CI: a nightly job measures test coverage of the Rust workspace and the TypeScript client, writes a table per crate to the run summary and charts the trend (decision `coverage-tracking`, `docs/testing/coverage.md`).

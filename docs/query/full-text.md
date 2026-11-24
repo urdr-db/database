@@ -191,9 +191,19 @@ none of them are skipped, and in the others the positions of units not
 wanted are stepped over without being decoded. It then walks the units
 of the last of those lists and seeks each other word's list forward to
 the same unit (a step that doubles, then a binary search). So a rare
-word next to a common one costs little more than the rare word, and two
-common words, such as `a i`, decode the second only where the first
-is.
+word next to a common one costs little more than the rare word.
+
+Two common words one right after the other are also kept as one *pair
+term* at the position of the first (decision `fulltext-common-pairs`): a
+common word is a stop word of any language, whatever the language of the
+text, so the index and a search pick the same pairs from the words alone.
+A phrase is looked up by the pair term of each two common words next to
+each other, overlapping in a run of three or more, and by its other words
+alone, each at its offset in the phrase (`phrase_terms`). "a a" or
+"k tomu" then reads one short list instead of the two longest in the
+index. Pair terms start with U+0002, a character no word has, so they
+sort before every word, and prefix, wildcard and fuzzy searches walk past
+them; they do not count as words of their unit.
 
 **Ranking.** Hits come best first by BM25, the usual ranking of search
 engines: a word counts more when it occurs more often in the unit (with

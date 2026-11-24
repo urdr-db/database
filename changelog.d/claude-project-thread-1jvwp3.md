@@ -1,1 +1,0 @@
-- `urdr-studio`: a double-click on a file in Browse opens it in the editor whenever Studio can edit it: XML documents, schemas and stylesheets as Edit as XML does (read only without write permission), and stored XQuery and XPath files in a query tab. Files too large to edit stay in the preview. Before, a double-click on an XML document opened a query over it.
