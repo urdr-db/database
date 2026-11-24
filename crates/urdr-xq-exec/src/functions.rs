@@ -1538,19 +1538,23 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
         return Ok(vec![reference(FunctionRef::ErrorConstructor, cx)]);
     }
     if ns == XS {
-        return Ok(match AtomicType::from_local_name(name.local_name()) {
-            Some(t)
-                if arity == 1 && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
-            {
-                vec![reference(FunctionRef::Constructor(t), cx)]
-            }
-            None if arity == 1
-                && let Some(t) = urdr_xq_plan::list_item_type(name.local_name()) =>
-            {
-                vec![reference(FunctionRef::ListConstructor(t), cx)]
-            }
-            _ => Vec::new(),
-        });
+        return Ok(
+            match (
+                AtomicType::from_local_name(name.local_name()),
+                urdr_xq_plan::list_item_type(name.local_name()),
+            ) {
+                (Some(t), _)
+                    if arity == 1
+                        && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
+                {
+                    vec![reference(FunctionRef::Constructor(t), cx)]
+                }
+                (None, Some(t)) if arity == 1 => {
+                    vec![reference(FunctionRef::ListConstructor(t), cx)]
+                }
+                _ => Vec::new(),
+            },
+        );
     }
     // The constructor function of a simple type of the in-scope schema
     // definitions of the module that calls fn:function-lookup.

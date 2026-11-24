@@ -827,16 +827,17 @@ impl<'m> Lower<'m> {
             return Ok(OpKind::FunctionRef(FunctionRef::ErrorConstructor));
         }
         if uri == XS {
-            return match AtomicType::from_local_name(&name.local) {
-                Some(t)
+            return match (
+                AtomicType::from_local_name(&name.local),
+                crate::list_item_type(&name.local),
+            ) {
+                (Some(t), _)
                     if arity == 1
                         && !matches!(t, AtomicType::AnyAtomicType | AtomicType::Notation) =>
                 {
                     Ok(OpKind::FunctionRef(FunctionRef::Constructor(t)))
                 }
-                None if arity == 1
-                    && let Some(t) = crate::list_item_type(&name.local) =>
-                {
+                (None, Some(t)) if arity == 1 => {
                     Ok(OpKind::FunctionRef(FunctionRef::ListConstructor(t)))
                 }
                 _ => Err(PlanError::w3c(

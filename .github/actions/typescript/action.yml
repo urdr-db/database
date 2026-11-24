@@ -19,7 +19,7 @@ runs:
         npm run typecheck
         npm test
     # Live tests: the client against a real `urdr` server.
-    - uses: dtolnay/rust-toolchain@stable
+    - uses: dtolnay/rust-toolchain@1.100.0
     - uses: Swatinem/rust-cache@v2
       with:
         save-if: ${{ github.ref == 'refs/heads/main' }}
