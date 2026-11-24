@@ -142,6 +142,31 @@ in the log are skipped. Running it twice gives the same result.
 A page allocated for a split whose record did not survive a crash stays
 allocated but unused; a later space check can reclaim it.
 
+## Reading ahead
+
+A write to a large tree usually waits for one leaf read from disk, and a
+document's index entries scatter over many leaves, so storing one document
+into a large database used to read thousands of leaves one after another.
+`BTree::prefetch(t, keys)` reads the pages that the keys lead to first,
+level by level from the root down: it sorts the keys, groups them by the
+child each one goes to, and reads each level's pages at once with
+`BufferManager::prefetch`. The puts, gets or deletes that follow then find
+their pages in memory. Nothing is latched or pinned, so a page that splits,
+merges or is evicted meanwhile only costs a read later; a page that is
+gone is skipped.
+
+`urdr-txn`'s `VTree::prefetch` calls it when there are at least eight
+keys. The value, range and full-text indexes call it with every key a
+document adds or removes before they write them.
+
+How much it saves depends on the disk. On a disk that serves many reads at
+once (NVMe), the reads overlap; on one capped at a fixed number of random
+reads per second, as some cloud volumes are, it saves little. On the test
+VM (about 1,400 random 8 KB reads per second whatever the parallelism),
+storing one 170 KB file into a 1 GB dictionary went from about 2.2 s to
+about 1.8 s: the value index's 2,400 or so leaf reads still took about a
+second.
+
 ## Bulk loads
 
 `BulkLoad` fills an empty tree from keys in strictly increasing order
@@ -198,6 +223,10 @@ still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
 - **Replacing:** a bulk-loaded tree replaces a 3,000-key tree under its
   root; the freed pages take a tree as big again without the file
   growing, and the new contents survive a crash.
+- **Reading ahead:** the simulation runs again with tasks that read ahead
+  the keys they are about to use. Over a 256-page cache, a 20,000-key tree
+  whose pages another tree pushed out reads its leaves for 40 scattered
+  keys ahead, after which getting and putting them misses at most 4 pages.
 - **Crashes:** a worker puts and deletes, sometimes flushes the log and
   sometimes checkpoints; a crash at a random moment drops, tears and
   reorders unsynced writes, three times per seed. After each recovery the

@@ -18,6 +18,6 @@ mod manager;
 mod vm;
 
 pub use manager::{
-    BufferConfig, BufferManager, BufferStats, LogFlush, NoLog, PagePin, PageRead, PageWrite,
-    held_latches,
+    BufferConfig, BufferManager, BufferStats, LogFlush, NoLog, PREFETCH_DEPTH, PagePin, PageRead,
+    PageWrite, held_latches,
 };

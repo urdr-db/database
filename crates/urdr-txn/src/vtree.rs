@@ -11,6 +11,10 @@ use crate::pages::{STATUS_ABORTED, STATUS_NONE, u64_at};
 use crate::txn::{Snapshot, Txn};
 use crate::undo::{FLAG_ABSENT, FLAG_TOMBSTONE, UndoRecord};
 
+/// Fewest keys a [`VTree::prefetch`] reads ahead for: below this, reading
+/// the pages as the writes need them costs about as much.
+const PREFETCH_MIN_KEYS: usize = 8;
+
 /// Bytes of version header in front of a stored value, at most. A settled
 /// record has a 1-byte header instead (decision 78).
 pub const VERSION_HEADER: usize = 17;
@@ -117,6 +121,19 @@ impl VTree {
     /// The largest value that fits with a key of `key_len` bytes.
     pub fn max_value(key_len: usize) -> usize {
         MAX_ENTRY.saturating_sub(key_len + VERSION_HEADER)
+    }
+
+    /// Reads into memory, a few pages at once, the pages that writing or
+    /// reading `keys` next would wait for one after another
+    /// (`BTree::prefetch`). Worth it before many writes to keys spread
+    /// over a large tree, such as a document's index entries; only a hint,
+    /// which changes nothing and takes no lock.
+    pub async fn prefetch<F: Fs + Clone>(&self, db: &Database<F>, keys: &[&[u8]]) -> Result<()> {
+        if keys.len() < PREFETCH_MIN_KEYS {
+            return Ok(());
+        }
+        self.tree.prefetch(db.trees(), keys).await?;
+        Ok(())
     }
 
     /// The value of `key` as `snapshot` sees it.

@@ -42,6 +42,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::ops::Range;
 use std::rc::Rc;
 
 use urdr_io::Fs;
@@ -503,6 +504,71 @@ impl BTree {
             .walk(t, key, 0, |n| n.get(key).map(<[u8]>::to_vec))
             .await?;
         Ok(found.value)
+    }
+
+    /// Reads into the buffer pool the pages that `keys` (in any order)
+    /// lead to, level by level from the root down to the leaves, each
+    /// level's pages at once ([`BufferManager::prefetch`]), so that putting,
+    /// getting or deleting the keys next does not wait for one read after
+    /// another. Only a hint: nothing is latched or pinned, and a page that
+    /// changes or goes meanwhile is skipped.
+    ///
+    /// [`BufferManager::prefetch`]: crate::BufferManager::prefetch
+    pub async fn prefetch<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        keys: &[&[u8]],
+    ) -> Result<()> {
+        let mut keys = keys.to_vec();
+        keys.sort_unstable();
+        keys.dedup();
+        // Pages of the current level, each with the keys under it, and
+        // whether they are leaves (unknown for the root).
+        let mut level: Vec<(PageId, Range<usize>)> = vec![(self.root, 0..keys.len())];
+        let mut leaves = false;
+        while !level.is_empty() {
+            let ids: Vec<PageId> = level.iter().map(|(id, _)| *id).collect();
+            t.bm.prefetch(&ids).await?;
+            if leaves {
+                break;
+            }
+            let mut below: Vec<(PageId, Range<usize>)> = Vec::new();
+            for (id, under) in level {
+                let children = t.bm.read(id, |b| {
+                    let mut out: Vec<(PageId, Range<usize>)> = Vec::new();
+                    let Ok(n) = NodeRef::from_bytes(b) else {
+                        return (out, false);
+                    };
+                    if n.level() == 0 || n.level() == DEAD_LEVEL {
+                        return (out, false);
+                    }
+                    for i in under.clone() {
+                        let key = keys[i];
+                        if !n.covers(key) {
+                            continue;
+                        }
+                        let Some(c) = n.child_for(key) else {
+                            continue;
+                        };
+                        match out.last_mut() {
+                            Some((last, r)) if *last == c => r.end = i + 1,
+                            _ => out.push((c, i..i + 1)),
+                        }
+                    }
+                    (out, n.level() == 1)
+                });
+                match children.await {
+                    Ok((c, to_leaves)) => {
+                        leaves |= to_leaves;
+                        below.extend(c);
+                    }
+                    Err(e) if is_stale(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            level = below;
+        }
+        Ok(())
     }
 
     /// Fixes leaf `id` for writing if it still covers `key`.
