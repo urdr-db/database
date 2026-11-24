@@ -191,8 +191,15 @@ units held in memory, read with `read_unit`, as `search` searches an index
 holding exactly those units: same matches, same BM25 scores, same order.
 `ft:search` uses it for nodes no index covers.
 
-**Not yet.** Lemmas (FT-07) are not indexed yet; `lb`, `pb` and `cb`
-with `break="no"` do not join words yet (FT-05).
+**Words across line and page breaks.** A TEI milestone with
+`break="no"` (`lb`, `pb`, `cb`, `gb`, `milestone`, in the TEI namespace
+or none) sits inside a word: `bene<lb break="no"/>dicite` is read as
+`benedicite`. Whitespace around it is dropped, and so is one transcribed
+line-end hyphen before it (`-`, `‐`, `¬`, `⸗` or `=`). Other milestones,
+and `break="yes"` or `"maybe"`, break words like other elements
+(decision `fulltext-word-breaks`).
+
+**Not yet.** Lemmas (FT-07) are not indexed yet.
 
 **Tests.** `crates/urdr-fulltext/tests/units.rs` covers how a unit's text
 is read. `crates/urdr-catalog/tests/fulltext.rs` checks under a property
@@ -204,8 +211,8 @@ records.
 
 ## Search functions (FT-03)
 
-Queries search full text with three functions (decision
-`fulltext-functions`) in namespace `urn:urdr:ft`, whose prefix `ft` every
+Queries search full text with four functions (decisions
+`fulltext-functions` and `fulltext-locations`) in namespace `urn:urdr:ft`, whose prefix `ft` every
 query knows. They run in `urdr-xq-exec` (`fulltext.rs`); the query syntax
 is read by `urdr_xq_functions::ft::parse_query`.
 
@@ -214,8 +221,30 @@ is read by `urdr_xq_functions::ft::parse_query`.
 | `ft:search($nodes as node()*, $query as xs:string)` | The nodes that match, best first by BM25, ties in document order, without duplicates |
 | `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many |
 | `ft:score($node as node()?) as xs:double?` | The best score an `ft:search` of this query gave the node; 0 if none found it; empty for `()` |
-| `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element with about 160 bytes of the node's text around its first matching word, whitespace runs made one space, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
+| `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element (with the `page`, `column` and `line` of its first matching word, when the text marks them) with about 160 bytes of the node's text around its first matching word, whitespace runs made one space, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
 | `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes |
+| `ft:locate($node as node()?, $query as xs:string)` | A `location` element for each word of the node that matches (each word `ft:snippet` would mark), in text order: the word as written, and attributes `page`, `column`, `line` and `word` (its number in the node, from 1) |
+
+**Folio and line (FT-05).** Hits say where they are in the source, as an
+edition is cited "folio 47r, line 12" (decision `fulltext-locations`).
+A word is on the page of the last TEI `pb` before it, in the column of
+the last `cb` after that page, and on the line of the last `lb` after
+that column; `milestone` with `unit="page"` (or `folio`, `leaf`),
+`unit="column"` or `unit="line"` counts the same. Pages and columns are
+named by their `n`. A line is named by its `n`, or else numbered by
+counting the `lb` since the last page or column break, the first being
+1, so an `lb` with `break="no"` starts a line too. `ft:snippet` puts
+`page`, `column` and `line` on its `snippet` for its first matching word,
+and `ft:locate` gives them for every matching word; an attribute is left
+out when the text marks no such break. Finding where a node starts walks
+the milestones of its document before it, so it costs more the further
+into a long document the node is.
+
+```xquery
+for $p in ft:search(collection("ed/sermons")//p, '"in inferno"')
+return ft:locate($p, '"in inferno"')
+(: one per matching word: <location page="47r" word="…">in</location> … :)
+```
 
 ```xquery
 for $hit in ft:search(collection("dict/dict")//example, '"v nebi"', map { "limit": 20 })
@@ -302,7 +331,10 @@ document and external variables, and shows in `EXPLAIN`;
 `crates/urdr-xq-plan/tests/fulltext.rs` covers which calls are
 candidates. `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,
 prefixes, operators, Latin rules, ranking, limits, scores, snippets,
-function items and errors; the query syntax has unit tests in
+locations, function items and errors;
+`crates/urdr-fulltext/tests/milestones.rs` checks folio, column and line
+counting and finds the sermon's phrases across `quote` and `pb` with the
+right folio; the query syntax has unit tests in
 `urdr-xq-functions`; `crates/urdr-catalog/tests/fulltext.rs` checks under
 its property test that searching the stored units directly gives the
 index's hits and scores.

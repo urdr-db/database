@@ -259,7 +259,8 @@ pub struct HighlightTerms {
 }
 
 impl HighlightTerms {
-    fn matches(&self, term: &str) -> bool {
+    /// Whether a word with search form `term` is highlighted.
+    pub fn matches(&self, term: &str) -> bool {
         self.exact.contains(term) || self.prefixes.iter().any(|p| term.starts_with(p.as_str()))
     }
 }
@@ -314,6 +315,10 @@ pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet
                 end = start + i;
             }
         }
+    }
+    // Moving the start back to a word must not leave out the first match.
+    if let Some(h) = hits.first() {
+        end = end.max(h.end);
     }
     let highlights = hits
         .into_iter()
@@ -762,6 +767,7 @@ mod tests {
         let unit = UnitText {
             text: text.into(),
             tokens: a.analyze(text),
+            marks: Vec::new(),
         };
         let mut terms = HighlightTerms::default();
         terms.exact.insert("nine".into());
@@ -779,6 +785,7 @@ mod tests {
         let unit = UnitText {
             text: text.into(),
             tokens: a.analyze(text),
+            marks: Vec::new(),
         };
         let mut terms = HighlightTerms::default();
         terms.exact.insert("hvezda".into());
@@ -798,7 +805,7 @@ mod tests {
         ) {
             let text = words.join(" ");
             let a = crate::analysis::Analyzer::new(Language::Czech);
-            let unit = UnitText { tokens: a.analyze(&text), text };
+            let unit = UnitText { tokens: a.analyze(&text), text, marks: Vec::new() };
             let mut terms = HighlightTerms::default();
             if let Some(t) = unit.tokens.get(pick) {
                 terms.exact.insert(t.term.clone());

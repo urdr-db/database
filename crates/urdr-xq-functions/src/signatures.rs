@@ -397,6 +397,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Array, "sort", 0b1110, None).from(Version::V3_1),
     sig(Namespace::Array, "subarray", 0b1100, None).from(Version::V3_1),
     sig(Namespace::Array, "tail", 0b10, None).from(Version::V3_1),
+    sig(Namespace::Ft, "locate", 0b100, None),
     sig(Namespace::Ft, "score", 0b10, None),
     sig(Namespace::Ft, "search", 0b1100, None),
     sig(Namespace::Ft, "snippet", 0b1100, None),
@@ -449,8 +450,8 @@ mod tests {
             lookup(XPATH_NAMESPACE, "evaluate", Version::V3_1)
                 .is_some_and(|f| f.accepts(1) && f.accepts(2) && !f.accepts(3))
         );
-        // 197 of Functions and Operators, 3 of Urdr's `ft`, 4 of `validate`,
+        // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
         // 1 of `xpath`.
-        assert_eq!(FUNCTIONS.len(), 205);
+        assert_eq!(FUNCTIONS.len(), 206);
     }
 }

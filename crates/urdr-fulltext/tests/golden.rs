@@ -96,7 +96,7 @@ fn check(name: &str, config: &AnalysisConfig) {
 
 #[test]
 fn analyzer_version_is_pinned() {
-    assert_eq!(ANALYZER_VERSION, 1);
+    assert_eq!(ANALYZER_VERSION, 2);
 }
 
 #[test]
