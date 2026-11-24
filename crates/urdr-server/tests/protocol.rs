@@ -1240,6 +1240,7 @@ async fn indexes_are_listed_as_declared() {
         skip: vec!["note".into()],
         language: "la".into(),
         no_latin_rules: true,
+        lemmas: true,
         ..Default::default()
     });
     done(admin.request(4, m).await);
@@ -1261,6 +1262,7 @@ async fn indexes_are_listed_as_declared() {
             skip: vec!["note".into()],
             language: "la".into(),
             no_latin_rules: true,
+            lemmas: true,
         }],
         range: Vec::new(),
     };
@@ -2542,7 +2544,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 13
+            minor: 14
         })
     );
     assert!(

@@ -17,6 +17,7 @@ import {
   SCHEMAS_MINOR,
   TOKENS_MINOR,
   INDEX_ADMIN_MINOR,
+  FULLTEXT_LEMMAS_MINOR,
   TRANSFORM_MINOR,
   VALIDATE_MINOR,
   ProtocolError,
@@ -252,6 +253,11 @@ export interface FullTextIndex {
   language?: "cs" | "la" | "en" | "";
   /** Turn off the medieval Latin spelling rules. */
   noLatinRules?: boolean;
+  /**
+   * Also file each word under its lemmas, so that `ft:search` with option
+   * `lemma` uses the index (FT-07). Off by default.
+   */
+  lemmas?: boolean;
 }
 
 /**
@@ -1053,6 +1059,7 @@ export class Client {
    * stored documents. `ft:search` over the index's unit paths then uses
    * it. Needs `manage` on the collection. Rejects with `urdr:INDX0001` if
    * the definition is invalid, and `urdr:RES0002` if the name is taken.
+   * Rejects `lemmas` before protocol 1.14, whose servers would ignore it.
    */
   createFullTextIndex(
     database: string,
@@ -1060,6 +1067,14 @@ export class Client {
     name: string,
     index: FullTextIndex,
   ): Promise<void> {
+    const v = this.welcome?.version;
+    if (index.lemmas && v && v.major === 1 && v.minor < FULLTEXT_LEMMAS_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which builds no full-text index with lemmas; that needs 1.${FULLTEXT_LEMMAS_MINOR}`,
+        ),
+      );
+    }
     return this.resource(v1.FrameType.CREATE_FULL_TEXT_INDEX, {
       database,
       collection,
@@ -1070,6 +1085,7 @@ export class Client {
       skip: index.skip ?? [],
       language: index.language ?? "",
       noLatinRules: index.noLatinRules ?? false,
+      lemmas: index.lemmas ?? false,
     });
   }
 
@@ -1175,6 +1191,7 @@ export class Client {
             skip: [...t.skip],
             language: t.language as FullTextIndex["language"],
             noLatinRules: t.noLatinRules,
+            lemmas: t.lemmas,
           })),
           range: c.range.map((r) => ({
             name: r.name,

@@ -1,7 +1,8 @@
 // Full-text search scenarios (work package FT-03) against a live `urdr`
 // server: a client declares a full-text index over the Haller fixture, then
 // searches it with terms, phrases, prefixes, AND, OR and NOT, and gets hits
-// in score order with highlighted snippets.
+// in score order with highlighted snippets; an index with lemmas answers
+// searches by lemma (FT-07).
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -83,6 +84,7 @@ test("the index is listed as declared", async () => {
           skip: [],
           language: "cs",
           noLatinRules: false,
+          lemmas: false,
         },
       ],
       range: [],
@@ -170,4 +172,30 @@ test("without the index, the same entries are found by reading them", async () =
     // Scores rank among the searched nodes now, so only the set must match.
     assert.deepEqual((await entries(q)).sort(), [...indexed[i]!].sort(), q);
   }
+});
+
+test("an index with lemmas answers searches by lemma", async () => {
+  await db.createFullTextIndex("dict", "haller", "lemmas", {
+    units: ["//entry", "//example"],
+    language: "cs",
+    lemmas: true,
+  });
+  const listed = await db.listIndexes("dict", "haller");
+  assert.equal(listed[0]!.fullText[0]!.lemmas, true);
+  const byLemma = "map { 'lemma': true() }";
+  assert.match(
+    await db.explain(`ft:search(${ENTRIES}, 'nebe', ${byLemma})`),
+    /^FullTextScan #0 fulltext-index lemmas \/\/entry$/m,
+  );
+  const words = (await db.queryJson(
+    `distinct-values(ft:search(${EXAMPLES}, 'nebe', ${byLemma}) ! tokenize(lower-case(.), '\\W+'))`,
+  )) as string[];
+  for (const w of ["nebe", "nebi", "nebes"]) assert.ok(words.includes(w), w);
+  // Searched directly in Czech, the same entries are found (ranked among
+  // the entries only, so compared as sets).
+  const direct = (await db.queryJson(
+    `let $u := (${ENTRIES})[true()] return ft:search($u, 'nebe', map { 'lemma': true(), 'language': 'cs' }) ! string(@num)`,
+  )) as string[];
+  assert.deepEqual((await entries("nebe", byLemma)).sort(), [...direct].sort());
+  assert.ok(direct.length > (await entries("nebe")).length);
 });

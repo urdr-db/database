@@ -1,0 +1,1 @@
+- `urdr-protocol`: protocol 1.14 adds `CreateFullTextIndex.lemmas` and `FullTextIndexInfo.lemmas`, so clients declare full-text indexes that answer searches by lemma; the shell takes `lemmas` in `\create-fulltext-index`, and the Rust and TypeScript clients refuse it before 1.14 (FT-07).

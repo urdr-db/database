@@ -322,6 +322,7 @@ pub(crate) fn index_lists(collections: &[CollectionIndexes], budget: usize) -> V
                 skip: spec.skip.clone(),
                 language: spec.language.clone(),
                 no_latin_rules: spec.no_latin_rules,
+                lemmas: spec.lemmas,
             })
             .collect(),
         range: c

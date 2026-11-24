@@ -371,9 +371,9 @@ An index answers such a search only when it files words under their
 lemmas: `FullTextDef::lemmas` (`FullTextSpec::lemmas`), off unless asked
 for (decision `lemma-lists`), since it adds a key for each lemma of each
 word.
-Otherwise the nodes are searched directly. Declaring a lemma index from
-the protocol, the shell and the clients comes in a later change; until
-then `Session::create_fulltext_index` (Rust) declares one.
+Otherwise the nodes are searched directly. Clients declare one with
+`CreateFullTextIndex.lemmas` (protocol 1.14), the shell with the argument
+`lemmas` of `\create-fulltext-index`.
 
 **Facets.** Counting hits by a value, such as the part of speech of each
 entry found, is grouping, which XQuery does itself (decision

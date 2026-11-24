@@ -38,7 +38,7 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * log: `ServerLogEntry.transport` and the `http_*` fields (decision
  * `http-scope`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 13 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 14 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -117,6 +117,13 @@ export const TRANSFORM_MESSAGES_MINOR = 12;
  * `http-scope`).
  */
 export const HTTP_LOG_MINOR = 13;
+
+/**
+ * The first minor version of major 1 whose servers build full-text
+ * indexes with lemmas (`CreateFullTextIndex.lemmas`, work package FT-07).
+ * An older server ignores the field.
+ */
+export const FULLTEXT_LEMMAS_MINOR = 14;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

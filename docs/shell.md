@@ -168,10 +168,10 @@ urdr> \create-range-index dict haller headwords //entry string[http://www.w3.org
 
 An expression with spaces in it, such as `substring-before(form, ' ')`, needs a client or Studio.
 
-`\create-fulltext-index` takes the unit paths, then any of `skip=E,...` (elements whose text is left out), `inline=E,...` (elements whose text joins the words around it, added to the TEI defaults), `inline-only=E,...` (the same, replacing the defaults), `language=cs|la|en` and `no-latin-rules`:
+`\create-fulltext-index` takes the unit paths, then any of `skip=E,...` (elements whose text is left out), `inline=E,...` (elements whose text joins the words around it, added to the TEI defaults), `inline-only=E,...` (the same, replacing the defaults), `language=cs|la|en`, `no-latin-rules` and `lemmas` (also file each word under its lemmas, so that `ft:search` with option `lemma` uses the index):
 
 ```text
-urdr> \create-fulltext-index dict haller entries //entry //sense/example skip=note language=cs
+urdr> \create-fulltext-index dict haller entries //entry //sense/example skip=note language=cs lemmas
 ```
 
 `\value-index DB COLLECTION off` makes lookups in the collection use the path index at once; the index's entries are dropped at the next value index build. `on` builds the index at once when you also have `manage` on the database, since writes to the whole database wait meanwhile; otherwise the server builds it once the database has been idle for five minutes, and `\indexes` shows it as deferred until then (decision `index-admin`). See [Indexes](guide/indexes.md) for what each kind of index does.

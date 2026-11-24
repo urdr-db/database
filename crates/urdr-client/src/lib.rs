@@ -47,8 +47,8 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
-    Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR, Message, SCHEMAS_MINOR,
-    TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
+    FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR,
+    Message, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -904,6 +904,12 @@ impl Client {
         &mut self,
         index: v1::CreateFullTextIndex,
     ) -> Result<(), ClientError> {
+        if index.lemmas && self.minor() < FULLTEXT_LEMMAS_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server builds no full-text index with lemmas (it needs protocol \
+                 1.{FULLTEXT_LEMMAS_MINOR})"
+            )));
+        }
         self.resource(Message::CreateFullTextIndex(index)).await
     }
 

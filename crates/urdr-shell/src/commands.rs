@@ -168,7 +168,7 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "create-fulltext-index",
-        "DB COLLECTION NAME UNIT ... [skip=E,..] [inline=E,..] [inline-only=E,..] [language=cs|la|en] [no-latin-rules]",
+        "DB COLLECTION NAME UNIT ... [skip=E,..] [inline=E,..] [inline-only=E,..] [language=cs|la|en] [no-latin-rules] [lemmas]",
         "declare a full-text index whose search results are the UNIT paths",
     ),
     (
@@ -1178,7 +1178,8 @@ fn names(v: &str) -> impl Iterator<Item = String> + '_ {
 }
 
 /// `\create-fulltext-index`'s arguments after the name: unit paths, then
-/// `skip=`, `inline=`, `inline-only=`, `language=` and `no-latin-rules`.
+/// `skip=`, `inline=`, `inline-only=`, `language=`, `no-latin-rules` and
+/// `lemmas`.
 fn fulltext_index(
     database: &str,
     collection: &str,
@@ -1201,11 +1202,12 @@ fn fulltext_index(
             }
             Some(("language", v)) => index.language = v.into(),
             None if *a == "no-latin-rules" => index.no_latin_rules = true,
+            None if *a == "lemmas" => index.lemmas = true,
             None if a.starts_with('/') => index.units.push((*a).into()),
             _ => {
                 return Err(ClientError::Config(format!(
                     "{a:?} is not a unit path (such as //entry) or one of skip=, inline=, \
-                     inline-only=, language=, no-latin-rules"
+                     inline-only=, language=, no-latin-rules, lemmas"
                 )));
             }
         }
@@ -1239,6 +1241,9 @@ fn index_lines(collections: &[v1::CollectionIndexes]) -> Vec<String> {
             }
             if f.no_latin_rules {
                 line.push_str("; no Latin rules");
+            }
+            if f.lemmas {
+                line.push_str("; lemmas");
             }
             lines.push(line);
         }
@@ -1567,6 +1572,7 @@ mod tests {
                         skip: vec!["note".into()],
                         language: "la".into(),
                         no_latin_rules: true,
+                        lemmas: true,
                         ..Default::default()
                     },
                     v1::FullTextIndexInfo {
@@ -1605,7 +1611,7 @@ mod tests {
             [
                 "haller: value index on",
                 "  full-text entries: //entry, //sense/example; inline also seg; skip note; \
-                 language la; no Latin rules",
+                 language la; no Latin rules; lemmas",
                 "  full-text plain: //p; inline only none",
                 "haller/import: value index deferred until \\reindex",
                 "  range dates: //entry by date:@date \
@@ -1646,13 +1652,14 @@ mod tests {
                 "inline-only=seg",
                 "language=la",
                 "no-latin-rules",
+                "lemmas",
             ],
         )
         .unwrap();
         assert_eq!(i.units, ["//entry", "//sense/example"]);
         assert_eq!(i.skip, ["note", "bibl"]);
         assert_eq!(i.inline, ["seg"]);
-        assert!(i.replace_inline && i.no_latin_rules);
+        assert!(i.replace_inline && i.no_latin_rules && i.lemmas);
         assert_eq!(i.language, "la");
         assert!(fulltext_index("d", "c", "n", &["skip=note"]).is_err());
         assert!(fulltext_index("d", "c", "n", &["//p", "lang=cs"]).is_err());

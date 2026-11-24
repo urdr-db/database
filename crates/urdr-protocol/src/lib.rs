@@ -68,10 +68,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `TransformMessage` and `Transform.assertions` (decision
 /// `transform-request`). Minor 13 added HTTP API requests in the server
 /// log: `ServerLogEntry.transport`, `http_method`, `http_path` and
-/// `http_status` (decision `http-scope`).
+/// `http_status` (decision `http-scope`). Minor 14 added full-text
+/// indexes with lemmas: `CreateFullTextIndex.lemmas` and
+/// `FullTextIndexInfo.lemmas` (work package FT-07).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 13,
+    minor: 14,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -143,6 +145,12 @@ pub const INDEX_ADMIN_MINOR: u32 = 10;
 /// `transform-request`). An older server ignores `assertions`, and a
 /// server sends no `TransformMessage` to an older client.
 pub const TRANSFORM_MESSAGES_MINOR: u32 = 12;
+
+/// The first minor version of major 1 whose servers honour
+/// `CreateFullTextIndex.lemmas` and list it (work package FT-07). An older
+/// server ignores the field and builds the index without lemmas, so a
+/// client must not ask for lemmas there.
+pub const FULLTEXT_LEMMAS_MINOR: u32 = 14;
 
 /// The first minor version of major 1 whose servers write HTTP API
 /// requests to the server log, marked by `ServerLogEntry.transport`

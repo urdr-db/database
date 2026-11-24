@@ -68,6 +68,7 @@ languages; each part is analysed with its own rules.
 | `prefer` | `expan`, `reg`, `corr` | Which reading of a `choice` to index, most preferred first; else the first child. |
 | `language` | other (no rules) | Language for text without `xml:lang`. |
 | `latin_rules` | on | Medieval Latin spelling rules for Latin text. |
+| `lemmas` | off | Also file each Czech and Latin word under its lemmas, so searches by lemma use the index. |
 
 The whole definition must fit in 640 bytes; the defaults use about 300.
 
@@ -75,7 +76,7 @@ Over the protocol, element names are written `local` (no namespace),
 `Q{uri}local`, `*:local` (any namespace), `Q{uri}*` or `*`. `inline` adds
 to the default list unless `replaceInline` (`replace_inline`) is set;
 `language` is `cs`, `la`, `en` or empty; `noLatinRules` turns the Latin
-rules off. `choice` and `prefer` keep their defaults there.
+rules off; `lemmas` turns lemmas on (protocol 1.14). `choice` and `prefer` keep their defaults there.
 
 ### Inline elements
 
@@ -127,6 +128,21 @@ only ignores them when ranking a plain word search (decision
 smaller, but the phrase "of the sea" would then also match "sea" alone. The
 lists are fixed for now (`crates/urdr-fulltext-core/src/analysis/stop.rs`);
 words that are also real terms, such as Czech `byt` ("flat"), are left off.
+
+### Lemmas
+
+A lemma is a word's dictionary form: `nebe` for `nebi` and `nebesa`. With
+`map { "lemma": true() }`, `ft:search` finds every form of each word of the
+query, in Czech and Latin text (work package FT-07, decision
+`lemma-lists`). The lemmas come from word lists built from open treebanks
+(CC BY-SA 4.0); a word the lists lack is guessed from its ending. Text
+without `xml:lang` takes its language from the option `language`
+(`map { "lemma": true(), "language": "cs" }`) or the index's default
+language.
+
+An index answers lemma searches only when declared with `lemmas` on. It is
+off by default, because it adds a key for each lemma of each word; without
+it, lemma searches read the nodes one by one.
 
 ## Searching and ranking
 

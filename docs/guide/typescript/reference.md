@@ -93,7 +93,7 @@ All need `manage` on the collection, except listing.
 | Call | What it does |
 | --- | --- |
 | `db.listIndexes(database, collection?)` | Each collection's value index state, full-text and range indexes. |
-| `db.createFullTextIndex(database, collection, name, { units, inline, replaceInline, skip, language, noLatinRules })` | Declares and builds a full-text index for `ft:search`. |
+| `db.createFullTextIndex(database, collection, name, { units, inline, replaceInline, skip, language, noLatinRules, lemmas })` | Declares and builds a full-text index for `ft:search`. |
 | `db.dropFullTextIndex(database, collection, name)` | Drops it. |
 | `db.createRangeIndex(database, collection, name, { target, fields })` | Declares and builds a range index, such as `//book` keyed by `@year` as `"integer"`. |
 | `db.dropRangeIndex(database, collection, name)` | Drops it. |
@@ -144,6 +144,6 @@ Explained in [Users, security and limits](../security.md). All need
 | --- | --- |
 | `DEFAULT_PORT` | `7878` |
 | `CLIENT_VERSION` | The package version, such as `"0.3.1"`. |
-| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 13 }`. |
+| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 14 }`. |
 | `MIN_PASSWORD_LENGTH` | `8` |
 | `BULK_IMPORT_BYTES`, `COMPACT_AFTER_IMPORT_BYTES` | 16 MiB: the import size from which bulk mode and compaction start. |
