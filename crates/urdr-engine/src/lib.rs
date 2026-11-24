@@ -62,6 +62,7 @@ mod index_list;
 mod keys;
 mod names;
 mod outline;
+mod plans;
 mod query;
 mod query_schemas;
 mod resources;

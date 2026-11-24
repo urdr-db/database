@@ -20,6 +20,22 @@ Rewrites applied today:
   child of each parent", not "the first `x` in the document".
 - Literals are parsed once, at planning time.
 
+The engine keeps the last 512 plans it made, by query text, language and
+(for XPath) the variables the host declares (`crates/urdr-engine/src/plans.rs`).
+A query sent again, with the same or other external variable values, is
+not parsed, analysed or planned again. A plan that imports a library
+module or a schema is not kept, because it depends on what is stored
+and on what the user may read; neither is one of a query over 16 KB.
+Through the server, an exact lemma lookup at 1 GB spent about a tenth of
+its CPU time compiling.
+
+For each database a query reads, the engine lists the collections the
+user may read and reads the documents and index hits in one job of the
+database's thread. They were two jobs, and each job costs two thread
+switches. With the kept plans, an exact lookup through the server went
+from 0.283 to 0.266 ms at the median and from 0.92 to 0.73 ms at p99
+(1 GB, one user).
+
 ### The path index hook
 
 `use_path_index` rewrites a plan to use the always-on path index
