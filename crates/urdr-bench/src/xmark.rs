@@ -754,10 +754,10 @@ mod tests {
                 quick_xml::events::Event::Start(e) => {
                     depth += 1;
                     match e.name().as_ref() {
-                        b"item" => items += 1,
-                        b"person" => people += 1,
-                        b"open_auction" => open += 1,
-                        b"closed_auction" => closed += 1,
+                        "item" => items += 1,
+                        "person" => people += 1,
+                        "open_auction" => open += 1,
+                        "closed_auction" => closed += 1,
                         _ => {}
                     }
                 }

@@ -37,8 +37,11 @@ import {
   PROJECT_COLOURS,
   PROJECT_ICONS,
   remove,
+  addBookmark,
   removeBookmark,
+  sameBookmark,
   setLink,
+  updateProject,
   starter,
   tree,
   type FileKind,
@@ -183,7 +186,9 @@ type Modal =
   | { kind: "new-file"; at: string }
   | { kind: "new-folder"; at: string }
   | { kind: "rename"; path: string; folder: boolean }
-  | { kind: "delete"; path: string; folder: boolean };
+  | { kind: "delete"; path: string; folder: boolean }
+  | { kind: "edit-project" }
+  | { kind: "add-databases" };
 
 export interface ProjectTreeProps {
   /** The open project, or none. */
@@ -231,6 +236,8 @@ export interface ProjectParts {
   files: ReactNode;
   /** The bookmarks, while a project is open. */
   bookmarks?: ReactNode;
+  /** The head of the bookmarks' section: Add databases, when logged in. */
+  bookmarkTools?: ReactNode;
   overlays: ReactNode;
 }
 
@@ -402,6 +409,12 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
             aria-expanded={switching}
             title="Switch project"
             onClick={() => setSwitching((s) => !s)}
+            onContextMenu={(e) =>
+              menu.open(e, project.name, [
+                { label: "Edit project…", hint: "Name, icon, colour", onSelect: () => setModal({ kind: "edit-project" }) },
+                { label: "All projects…", onSelect: () => onManage() },
+              ])
+            }
           >
             <ProjectMark project={project} size={14} />
             <span className="name">{project.name}</span>
@@ -414,6 +427,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
               onPick={(pick) => {
                 setSwitching(false);
                 if (pick === "manage") onManage();
+                else if (pick === "edit") setModal({ kind: "edit-project" });
                 else if (pick === "close") onSwitch(undefined);
                 else if (pick) onSwitch(pick);
               }}
@@ -461,7 +475,17 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
     ),
     bookmarks:
       project.bookmarks.length === 0 ? (
-        <div className="empty">Bookmark a database, collection or document from its right-click menu in Browse, and it is listed here.</div>
+        <div className="empty project-empty">
+          <span>Add the databases this project works with, to keep them at hand here. A collection or document is added from its right-click menu in Browse.</span>
+          {client && (
+            <span className="buttons">
+              <button type="button" className="btn" onClick={() => setModal({ kind: "add-databases" })}>
+                <Icon name="db" badge="plus" size={14} />
+                Add databases…
+              </button>
+            </span>
+          )}
+        </div>
       ) : (
           <div role="list" aria-label="Bookmarks" className="bookmarks">
             {project.bookmarks.map((b) => {
@@ -480,7 +504,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
                         { label: b.kind === "document" ? "Open" : "Show in Browse", onSelect: () => (b.kind === "document" ? onOpenDocument(b.database, b.path) : onBrowse(b.database, b.path)) },
                         opens && { label: isOpen ? "Hide what is in it" : "Show what is in it", onSelect: () => togglePlace(k) },
                         "-",
-                        { label: "Remove bookmark", onSelect: () => void removeBookmark(project.id, b) },
+                        { label: "Remove from project", onSelect: () => void removeBookmark(project.id, b) },
                       ])
                     }
                   >
@@ -508,9 +532,14 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
             })}
           </div>
       ),
+    bookmarkTools: client && <HeadButton label="Add databases" icon="db" badge="plus" title="Add databases to the project" onClick={() => setModal({ kind: "add-databases" })} />,
     overlays: (
       <>
       {menu.menu}
+      {modal?.kind === "edit-project" && (
+        <ProjectDialog title="Edit project" action="Save" initial={project} onClose={() => setModal(undefined)} onSubmit={(v) => updateProject(project.id, v)} />
+      )}
+      {modal?.kind === "add-databases" && client && <DatabasesDialog client={client} project={project} onClose={() => setModal(undefined)} />}
       {modal?.kind === "new-file" && (
         <NewFileDialog
           where={modal.at ? `${project.name} / ${modal.at}` : project.name}
@@ -580,6 +609,96 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
   };
 }
 
+/** Picks which of the server's databases a project lists in its "In the
+ * database" section: ticked ones are added, unticked ones removed. Its
+ * collection and document bookmarks stay as they are. */
+function DatabasesDialog({ client, project, onClose }: { client: Client; project: Project; onClose(): void }) {
+  const had = new Set(project.bookmarks.filter((b) => b.kind === "database").map((b) => b.database));
+  const [all, setAll] = useState<string[]>();
+  const [failed, setFailed] = useState<string>();
+  const [picked, setPicked] = useState(had);
+  useEffect(() => {
+    client.listDatabases().then(
+      (d) => setAll([...new Set([...d, ...had])].sort((a, b) => a.localeCompare(b))),
+      (e: unknown) => setFailed(e instanceof Error ? e.message : String(e)),
+    );
+    // Read once, when the dialog opens.
+  }, [client]);
+  const flip = (d: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (!n.delete(d)) n.add(d);
+      return n;
+    });
+  return (
+    <FormDialog
+      title={`Databases in ${project.name}`}
+      lead="The databases you tick are listed in the project, to browse and open their documents from the workbench. Nothing in any database changes."
+      action="Save"
+      valid={!!all}
+      onClose={onClose}
+      onSubmit={async () => {
+        for (const d of all ?? []) {
+          const b: Bookmark = { kind: "database", database: d, path: "" };
+          if (picked.has(d) && !had.has(d)) await addBookmark(project.id, b);
+          if (!picked.has(d) && had.has(d)) await removeBookmark(project.id, b);
+        }
+      }}
+    >
+      {failed ? (
+        <div className="notice error">{failed}</div>
+      ) : !all ? (
+        <div className="empty">Reading the databases…</div>
+      ) : all.length === 0 ? (
+        <div className="empty">The server has no database you can read.</div>
+      ) : (
+        <div className="check-list" role="group" aria-label="Databases">
+          {all.map((d) => (
+            <label key={d} className="check">
+              <input type="checkbox" checked={picked.has(d)} onChange={() => flip(d)} />
+              {d}
+            </label>
+          ))}
+        </div>
+      )}
+    </FormDialog>
+  );
+}
+
+/** Adds a database, collection or document to a project the user picks,
+ * the open one first. */
+export function AddToProjectDialog({ place, open, onClose, onAdded }: { place: Bookmark; open?: string; onClose(): void; onAdded(project: Project): void }) {
+  const { projects } = useProjects();
+  const [chosen, setChosen] = useState<string>();
+  const id = chosen ?? (projects?.some((p) => p.id === open) ? open : projects?.[0]?.id);
+  const target = projects?.find((p) => p.id === id);
+  const already = !!target?.bookmarks.some((b) => sameBookmark(b, place));
+  return (
+    <FormDialog
+      title={`Add ${bookmarkName(place)} to a project`}
+      lead={`The project lists the ${place.kind} in its "In the database" section, to open it from the workbench. Nothing in the database changes.`}
+      action="Add"
+      valid={!!target && !already}
+      onClose={onClose}
+      onSubmit={async () => {
+        if (!target) return;
+        await addBookmark(target.id, place);
+        onAdded(target);
+      }}
+    >
+      {projects?.length === 0 ? (
+        <div className="empty">There is no project yet. Make one on the Projects page first.</div>
+      ) : (
+        <label className="field">
+          <span>Project</span>
+          <Select label="Project" value={id ?? ""} options={(projects ?? []).map((p) => ({ value: p.id, label: p.name }))} onChange={setChosen} />
+        </label>
+      )}
+      {already && <div className="dialog-note">{target!.name} lists it already.</div>}
+    </FormDialog>
+  );
+}
+
 /** The list under the project's name: the other projects, then Close and
  * All projects. */
 function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonElement | null>; current: string; onPick(pick: string | undefined): void }) {
@@ -614,6 +733,9 @@ function Switcher({ trigger, current, onPick }: { trigger: RefObject<HTMLButtonE
         </button>
       ))}
       <div className="sep" role="separator" />
+      <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onMouseMove={hoverItem} onClick={() => onPick("edit")}>
+        <span className="text">Edit project…</span>
+      </button>
       <button type="button" role="menuitem" tabIndex={-1} className="menu-item" onMouseMove={hoverItem} onClick={() => onPick("close")}>
         <span className="text">Close project</span>
       </button>

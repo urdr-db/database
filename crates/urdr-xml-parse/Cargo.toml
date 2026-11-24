@@ -13,7 +13,7 @@ workspace = true
 
 [dependencies]
 urdr-xdm = { path = "../urdr-xdm" }
-quick-xml = "0.41"
+quick-xml = "0.42"
 encoding_rs = "0.8"
 
 [dev-dependencies]

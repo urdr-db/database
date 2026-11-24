@@ -6,7 +6,9 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/client.mjs",
     "dev": "vite",
+    "predesign": "node scripts/client.mjs",
     "design": "vite --mode design",
     "build": "npm run validator && npm run typecheck && npm run check-css && vite build && vite build --mode app",
     "build:desktop": "npm run validator && npm run typecheck && vite build --mode desktop",

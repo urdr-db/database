@@ -24,16 +24,15 @@ use crate::escape;
 /// The namespace URI of a resolved name, if it has one.
 fn uri(ns: &ResolveResult<'_>) -> Option<String> {
     match ns {
-        ResolveResult::Bound(n) => Some(String::from_utf8_lossy(n.as_ref()).into_owned()),
+        ResolveResult::Bound(n) => Some(n.as_ref().to_owned()),
         _ => None,
     }
 }
 
-fn expanded(uri: Option<&str>, local: &[u8]) -> String {
-    let local = String::from_utf8_lossy(local);
+fn expanded(uri: Option<&str>, local: &str) -> String {
     match uri {
         Some(uri) => format!("Q{{{uri}}}{local}"),
-        None => local.into_owned(),
+        None => local.to_owned(),
     }
 }
 
@@ -58,7 +57,7 @@ fn try_canonical(xml: &str) -> Option<String> {
                 for a in e.attributes() {
                     let a = a.ok()?;
                     let key = a.key.as_ref();
-                    if key == b"xmlns" || key.starts_with(b"xmlns:") {
+                    if key == "xmlns" || key.starts_with("xmlns:") {
                         continue;
                     }
                     let (ans, local) = reader.resolver().resolve_attribute(QName(key));
@@ -92,12 +91,12 @@ fn try_canonical(xml: &str) -> Option<String> {
                 out.push_str(&stack.pop()?);
                 out.push('>');
             }
-            Event::Text(t) => escape(&t.decode().ok()?, false, &mut out),
-            Event::CData(t) => escape(&t.decode().ok()?, false, &mut out),
+            Event::Text(t) => escape(&t, false, &mut out),
+            Event::CData(t) => escape(&t, false, &mut out),
             Event::GeneralRef(r) => {
                 let c = match r.resolve_char_ref().ok()? {
                     Some(c) => c,
-                    None => match r.decode().ok()?.as_ref() {
+                    None => match &*r {
                         "amp" => '&',
                         "lt" => '<',
                         "gt" => '>',
@@ -110,12 +109,12 @@ fn try_canonical(xml: &str) -> Option<String> {
             }
             Event::Comment(c) => {
                 out.push_str("<!--");
-                out.push_str(&c.decode().ok()?);
+                out.push_str(&c);
                 out.push_str("-->");
             }
             Event::PI(p) => {
                 out.push_str("<?");
-                out.push_str(&String::from_utf8_lossy(&p));
+                out.push_str(&p);
                 out.push_str("?>");
             }
             Event::Decl(_) | Event::DocType(_) => {}

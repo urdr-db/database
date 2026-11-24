@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-getrandom = "0.3"
+getrandom = "0.4"
 serde_json = "1"
 urdr-catalog = { path = "../urdr-catalog" }
 urdr-collation = { path = "../urdr-collation" }

@@ -15,7 +15,7 @@ The server serves the built app itself at `https://HOST:7878/studio/` when start
 
 ## Develop
 
-Studio uses the TypeScript client from this repository, so build that first:
+Studio uses the TypeScript client from this repository (`../typescript`, through a file link), not the copy published on npm, so that client must be built before Studio can import `@urdr/client`. `npm run dev` and `npm run design` build it themselves when its build is missing or older than its source (`scripts/client.mjs`); for anything else, build it first:
 
 ```sh
 (cd ../typescript && npm ci && npm run build)

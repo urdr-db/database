@@ -61,15 +61,17 @@ it at once, and the status line says `Kept in the project` with the
 time. Close the tab, reload the page, or come back next week: the file
 is still there, under `queries`.
 
-## 3. Bookmark the letters
+## 3. Add the letters to the project
 
 Open **Browse** (the database icon on the rail) and click `edition`.
 Right-click the `letters` collection and choose
-**Bookmark in Brandt–Holub letters**.
+**Add to Brandt–Holub letters**. (To add a whole database, use
+**Add databases** at the head of **In the database** in Query, or
+**Add to project** at the top of the database in Browse.)
 
-Back in Query, the bookmark is listed under **In the database** at the
+Back in Query, the collection is listed under **In the database** at the
 bottom of the project panel, with the database name beside it. Click it
-to open the collection in Browse. A bookmark only points at the
+to open the collection in Browse. The entry only points at the
 database: nothing is copied.
 
 ## 4. Work on the stylesheet in the project
@@ -124,10 +126,10 @@ letter.xsl
 queries/check.xq
 ```
 
-`.urdr-project.json` keeps the name, icon, colour, the bookmark and the
+`.urdr-project.json` keeps the name, icon, colour, the letters collection entry and the
 link of `letter.xsl` to `edition/xsl/letter.xsl`. A colleague can open
 it with **Import…** on their own Projects page and gets the same
-project, bookmark and link included.
+project, its databases and links included.
 
 **In a folder on disk** (Chrome and Edge only). Right-click the
 project's card and choose **Keep in a folder on disk…**, then pick an
@@ -140,7 +142,7 @@ such a folder again, in another browser or on another computer.
 ## What you have now
 
 - `queries/check.xq`, the corpus check, one click from running.
-- A bookmark that takes you to the letters.
+- The letters collection, one click away under **In the database**.
 - `letter.xsl`, linked to the stored stylesheet, so that improving it
   is edit, Run, Save to database.
 

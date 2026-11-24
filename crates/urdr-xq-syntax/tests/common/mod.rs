@@ -47,7 +47,7 @@ pub struct Case {
     pub only_errors: bool,
 }
 
-fn attr(e: &quick_xml::events::BytesStart<'_>, name: &[u8]) -> Option<String> {
+fn attr(e: &quick_xml::events::BytesStart<'_>, name: &str) -> Option<String> {
     e.attributes()
         .flatten()
         .find(|a| a.key.as_ref() == name)
@@ -84,16 +84,16 @@ pub fn read_test_set(path: &Path) -> Vec<Case> {
             Event::Start(e) | Event::Empty(e) => {
                 let local = e.local_name();
                 match local.as_ref() {
-                    b"test-case" => {
+                    "test-case" => {
                         in_case = true;
                         case_langs = (true, true);
                         case_applies = true;
-                        name = attr(&e, b"name").unwrap_or_default();
+                        name = attr(&e, "name").unwrap_or_default();
                         query.clear();
                         expected_errors.clear();
                     }
-                    b"dependency" if attr(&e, b"type").as_deref() == Some("spec") => {
-                        let (xp, xq) = spec_languages(&attr(&e, b"value").unwrap_or_default());
+                    "dependency" if attr(&e, "type").as_deref() == Some("spec") => {
+                        let (xp, xq) = spec_languages(&attr(&e, "value").unwrap_or_default());
                         let langs = if in_case {
                             &mut case_langs
                         } else {
@@ -104,44 +104,42 @@ pub fn read_test_set(path: &Path) -> Vec<Case> {
                     }
                     // XML 1.1 is not supported yet (design decision D12), and names follow
                     // XML 1.0 fifth edition rather than earlier editions.
-                    b"dependency"
+                    "dependency"
                         if in_case
-                            && attr(&e, b"type").as_deref() == Some("xml-version")
-                            && attr(&e, b"value")
+                            && attr(&e, "type").as_deref() == Some("xml-version")
+                            && attr(&e, "value")
                                 .is_some_and(|v| v.contains("1.1") || v.contains("1.0:4-"))
-                            && attr(&e, b"satisfied").as_deref() != Some("false") =>
+                            && attr(&e, "satisfied").as_deref() != Some("false") =>
                     {
                         case_applies = false;
                     }
-                    b"test" if in_case => {
-                        if let Some(file) = attr(&e, b"file") {
+                    "test" if in_case => {
+                        if let Some(file) = attr(&e, "file") {
                             query = fs::read_to_string(dir.join(&file)).unwrap_or_default();
                         } else {
                             in_test = true;
                         }
                     }
-                    b"result" => {
+                    "result" => {
                         in_result = true;
                         non_error = false;
                     }
-                    b"error" if in_result => {
-                        expected_errors.extend(attr(&e, b"code"));
+                    "error" if in_result => {
+                        expected_errors.extend(attr(&e, "code"));
                     }
-                    b"any-of" | b"all-of" | b"not" if in_result => {}
-                    _ if in_result && local.as_ref() != b"error" => non_error = true,
+                    "any-of" | "all-of" | "not" if in_result => {}
+                    _ if in_result && local.as_ref() != "error" => non_error = true,
                     _ => {}
                 }
             }
             Event::Text(t) if in_test => {
-                if let Ok(text) = t.xml10_content() {
-                    query.push_str(&text);
-                }
+                query.push_str(&t.xml10_content());
             }
             Event::GeneralRef(r) if in_test => {
                 if let Ok(Some(c)) = r.resolve_char_ref() {
                     query.push(c);
                 } else {
-                    let name = r.decode().map(|n| n.into_owned()).unwrap_or_default();
+                    let name = r.to_string();
                     query.push_str(match name.as_str() {
                         "lt" => "<",
                         "gt" => ">",
@@ -153,12 +151,12 @@ pub fn read_test_set(path: &Path) -> Vec<Case> {
                 }
             }
             Event::CData(t) if in_test => {
-                query.push_str(&String::from_utf8_lossy(&t));
+                query.push_str(&t);
             }
             Event::End(e) => match e.local_name().as_ref() {
-                b"test" => in_test = false,
-                b"result" => in_result = false,
-                b"test-case" => {
+                "test" => in_test = false,
+                "result" => in_result = false,
+                "test-case" => {
                     in_case = false;
                     let xp = set_langs.0 && case_langs.0;
                     let xq = set_langs.1 && case_langs.1;
@@ -193,8 +191,8 @@ pub fn test_set_files(root: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == b"test-set" => {
-                if let Some(file) = attr(&e, b"file") {
+            Ok(Event::Start(e) | Event::Empty(e)) if e.local_name().as_ref() == "test-set" => {
+                if let Some(file) = attr(&e, "file") {
                     files.push(root.join(file));
                 }
             }
