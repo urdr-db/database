@@ -3117,6 +3117,25 @@ body[data-resizing="y"] {
   background: var(--accent);
 }
 
+/* Succeeded, then failed: two parts with a hairline gap between them. */
+.tile td.bar > .stack {
+  display: flex;
+  gap: 2px;
+  background: none;
+}
+
+.tile td.bar > .stack > span {
+  flex-basis: 0;
+  min-width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.tile td.bar > .stack > .failed {
+  background: var(--danger);
+}
+
 .bars {
   width: 100%;
   border-collapse: collapse;
@@ -4955,4 +4974,14 @@ body[data-resizing="y"] {
 .dialog-place .folder {
   color: var(--muted);
   font-weight: 400;
+}
+
+/* New file's kinds, closer to the name above them than the form's gap. */
+.dialog-form .kind-field {
+  margin-top: -8px;
+}
+
+/* A destructive action kept apart from the others in a head's actions. */
+.listing-head .actions .apart {
+  margin-right: 12px;
 }

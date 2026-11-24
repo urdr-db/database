@@ -614,7 +614,20 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                     </span>
                   )}
                 </div>
+                {/* Dropping first, away from the rest; the main action last, at
+                    the right, where a dialog's is. */}
                 <span className="actions">
+                  {perms.canManage(at.database) && (
+                    <button
+                      type="button"
+                      className="btn danger icon apart"
+                      aria-label={at.path ? "Drop collection" : "Drop database"}
+                      title={at.path ? "Drop collection" : "Drop database"}
+                      onClick={() => setModal({ kind: "drop", place: at })}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  )}
                   <button type="button" className="btn" onClick={() => onQuery(collectionQuery(at), null)}>
                     <Icon name="query" size={14} />
                     Query this {at.path ? "collection" : "database"}
@@ -623,12 +636,6 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                     <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>
                       <Icon name="folder" badge="plus" size={14} />
                       New collection
-                    </button>
-                  )}
-                  {at.path && perms.canWrite(at.database, at.path) && (
-                    <button type="button" className="btn primary" onClick={() => startUpload(at)}>
-                      <Icon name="upload" size={14} />
-                      Upload
                     </button>
                   )}
                   {canUploadFolder(at) && (
@@ -649,15 +656,10 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                       </button>
                     </>
                   )}
-                  {perms.canManage(at.database) && (
-                    <button
-                      type="button"
-                      className="btn danger icon"
-                      aria-label={at.path ? "Drop collection" : "Drop database"}
-                      title={at.path ? "Drop collection" : "Drop database"}
-                      onClick={() => setModal({ kind: "drop", place: at })}
-                    >
-                      <Icon name="trash" size={15} />
+                  {at.path && perms.canWrite(at.database, at.path) && (
+                    <button type="button" className="btn primary" onClick={() => startUpload(at)}>
+                      <Icon name="upload" size={14} />
+                      Upload
                     </button>
                   )}
                 </span>

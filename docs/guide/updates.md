@@ -62,7 +62,7 @@ knowing:
 | HTTP | `POST /v1/databases/{db}/transactions` answers `{"id": "…"}` | Send the id as header `Urdr-Transaction` on document requests and `POST /v1/query` | `POST /v1/transactions/{id}/commit` | `DELETE /v1/transactions/{id}` |
 | TypeScript client | `client.begin(db)` | `query`, `queryJson`, `storeDocument`, `retrieveDocument`, `deleteDocument` on the transaction | `commit()` | `rollback()` |
 | Rust client | `client.begin(db)` | queries, stores, retrievals and deletes on the `Transaction` | `commit` | `rollback` |
-| Studio | "Begin transaction" in a query tab | that tab's runs | Commit | Roll back |
+| Studio | "Begin transaction" in a query tab's … menu | that tab's runs | Commit | Roll back |
 
 ```
 urdr> \begin library

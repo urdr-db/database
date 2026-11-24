@@ -42,7 +42,7 @@ import { Sections } from "../components/Sections";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton } from "../components/PanelHead";
-import { Menu, useContextMenu } from "../components/Menu";
+import { Menu, useContextMenu, type MenuEntry } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Combobox, rank, type Suggestion } from "../components/Combobox";
@@ -1546,6 +1546,36 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     URL.revokeObjectURL(url);
   };
 
+  /** The query toolbar's More menu: the transaction, then the tab's
+   * editing and result actions that also sit on right-click menus. */
+  const moreMenu = (): MenuEntry[] => {
+    const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    const command = (run: (v: EditorView) => boolean) => () => {
+      const v = view.current;
+      if (!v) return;
+      v.focus();
+      run(v);
+    };
+    const entries: (MenuEntry | false)[] = [
+      !!client?.supportsUpdates && !active.tx && !running && { label: "Begin transaction…", onSelect: () => setBeginOpen(true) },
+      "-",
+      { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
+      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      "-",
+      { label: "Duplicate tab", onSelect: () => addTab(tabText(active.id), active.context) },
+      { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(active.id)) },
+      "-",
+      run.items.length > 0 && { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      run.items.length > 0 && { label: "Download results", onSelect: download },
+    ];
+    // No separator first, last or twice in a row.
+    const out: MenuEntry[] = [];
+    for (const e of entries) if (e && !(e === "-" && (!out.length || out[out.length - 1] === "-"))) out.push(e);
+    while (out[out.length - 1] === "-") out.pop();
+    return out;
+  };
+
   // The explorer's sections: the open project's files and bookmarks, and
   // the history (ST-13 part 5).
   const projectParts = useProjectTree({
@@ -1811,47 +1841,44 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
-              {client?.supportsUpdates && !active.tx && (
-                <span style={{ position: "relative" }}>
-                  {/* Rarely needed, so behind a small menu rather than on the
-                      toolbar itself. */}
-                  <button
-                    ref={beginButton}
-                    type="button"
-                    className="btn icon"
-                    aria-label="More"
-                    title="More"
-                    aria-haspopup="menu"
-                    aria-expanded={!!moreAt || beginOpen}
-                    disabled={running}
-                    onClick={(e) => {
-                      const r = e.currentTarget.getBoundingClientRect();
-                      setMoreAt((m) => (m ? undefined : { x: r.right - 200, y: r.bottom + 4 }));
+              <span style={{ position: "relative" }}>
+                {/* What the toolbar has no room for: the tab's less frequent
+                    actions, and the transaction. */}
+                <button
+                  ref={beginButton}
+                  type="button"
+                  className="btn icon"
+                  aria-label="More"
+                  title="More"
+                  aria-haspopup="menu"
+                  aria-expanded={!!moreAt || beginOpen}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setMoreAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
+                  }}
+                >
+                  <Icon name="more" size={14} />
+                </button>
+                {moreAt && (
+                  <Menu
+                    label="More"
+                    x={moreAt.x}
+                    y={moreAt.y}
+                    items={moreMenu()}
+                    onClose={() => setMoreAt(undefined)}
+                  />
+                )}
+                {beginOpen && (
+                  <BeginForm
+                    trigger={beginButton}
+                    database={active.context?.database ?? ""}
+                    onDone={(database) => {
+                      setBeginOpen(false);
+                      if (database) void begin(database);
                     }}
-                  >
-                    <Icon name="more" size={14} />
-                  </button>
-                  {moreAt && (
-                    <Menu
-                      label="More"
-                      x={moreAt.x}
-                      y={moreAt.y}
-                      items={[{ label: "Begin transaction…", onSelect: () => setBeginOpen(true) }]}
-                      onClose={() => setMoreAt(undefined)}
-                    />
-                  )}
-                  {beginOpen && (
-                    <BeginForm
-                      trigger={beginButton}
-                      database={active.context?.database ?? ""}
-                      onDone={(database) => {
-                        setBeginOpen(false);
-                        if (database) void begin(database);
-                      }}
-                    />
-                  )}
-                </span>
-              )}
+                  />
+                )}
+              </span>
               {active.document && (
                 <button
                   type="button"

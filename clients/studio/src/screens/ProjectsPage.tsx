@@ -11,7 +11,7 @@ import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { ProjectDialog, ProjectMark, useProjects } from "../components/Projects";
 import { countFiles, createProject, deleteProject, freeProjectColour, moveToFolder, onProjects, openFolderProject, updateProject, type Project } from "../lib/projects";
-import { foldersSupported, pickFolder } from "../lib/folderStore";
+import { foldersSupported, holdsProject, pickFolder } from "../lib/folderStore";
 import { exportProject, importProject, zipName } from "../lib/projectZip";
 
 export interface ProjectsPageProps {
@@ -224,6 +224,11 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onClose, onDele
               } catch (e) {
                 if (e instanceof DOMException && e.name === "AbortError") throw new Error("Pick a folder to keep the project in, or keep it in this browser.");
                 throw e;
+              }
+              // A folder that is a project already opens as it is.
+              if (await holdsProject(handle)) {
+                onOpen((await openFolderProject(handle)).id);
+                return;
               }
               const p = await createProject(v.name, v.icon, v.color);
               try {

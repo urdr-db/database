@@ -38,6 +38,7 @@ import {
   PROJECT_ICONS,
   remove,
   removeBookmark,
+  addBookmark,
   setLink,
   starter,
   tree,
@@ -155,11 +156,7 @@ export function ProjectDialog({
               This browser
             </button>
           </span>
-          <span className="place-note">
-            {place === "folder"
-              ? "Pick an empty folder next. The files are ordinary files there, which other programs and Git can use."
-              : "Studio keeps the files in this browser's storage. Export the project as a zip to copy it elsewhere."}
-          </span>
+          {place === "folder" && <span className="place-note">Choose an empty folder, or one that already holds your files, next.</span>}
         </div>
       )}
       <div className="field">
@@ -214,6 +211,7 @@ export function ProjectDialog({
 
 type Modal =
   | { kind: "new-file"; at: string }
+  | { kind: "bookmark" }
   | { kind: "new-folder"; at: string }
   | { kind: "rename"; path: string; folder: boolean }
   | { kind: "delete"; path: string; folder: boolean };
@@ -503,7 +501,17 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
     ),
     bookmarks:
       project.bookmarks.length === 0 ? (
-        <div className="empty">Bookmark a database, collection or document from its right-click menu in Browse, and it is listed here.</div>
+        <div className="empty">
+          Bookmark a database, collection or document from its right-click menu in Browse, and it is listed here.
+          {client && (
+            <>
+              {" "}
+              <button type="button" className="btn link inline" onClick={() => setModal({ kind: "bookmark" })}>
+                Bookmark a database…
+              </button>
+            </>
+          )}
+        </div>
       ) : (
           <div role="list" aria-label="Bookmarks" className="bookmarks">
             {project.bookmarks.map((b) => {
@@ -565,6 +573,9 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
             onOpen(ref);
           }}
         />
+      )}
+      {modal?.kind === "bookmark" && client && (
+        <BookmarkDialog client={client} onClose={() => setModal(undefined)} onSubmit={(database) => addBookmark(project.id, { kind: "database", database, path: "" })} />
       )}
       {modal?.kind === "new-folder" && (
         <NameDialog
@@ -839,6 +850,45 @@ export function iconFor(kind: FileKind) {
   return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
 }
 
+/** Bookmarks a database of the server in the open project, from Query,
+ * without going to Browse. */
+function BookmarkDialog({ client, onClose, onSubmit }: { client: Client; onClose(): void; onSubmit(database: string): Promise<void> }) {
+  const [databases, setDatabases] = useState<string[]>();
+  const [database, setDatabase] = useState("");
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    let live = true;
+    client.listDatabases().then(
+      (list) => {
+        if (!live) return;
+        const names = [...list].sort();
+        setDatabases(names);
+        setDatabase((d) => d || names[0] || "");
+      },
+      (e: unknown) => live && setError(e instanceof Error ? e.message : String(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [client]);
+  return (
+    <FormDialog title="Bookmark a database" action="Bookmark" valid={!!database} onClose={onClose} onSubmit={() => onSubmit(database)}>
+      {error ? (
+        <div className="notice error">{error}</div>
+      ) : !databases ? (
+        <div className="dialog-note">Reading the databases…</div>
+      ) : databases.length === 0 ? (
+        <div className="dialog-note">The server has no database yet.</div>
+      ) : (
+        <label className="field">
+          <span>Database</span>
+          <Select label="Database" value={database} options={databases.map((d) => ({ value: d, label: d }))} onChange={setDatabase} />
+        </label>
+      )}
+    </FormDialog>
+  );
+}
+
 /** "Saved as" and the file's name, under the name field: a long name is
  * cut in the middle, so its end and extension stay in sight. */
 function SavedAs({ name }: { name: string }) {
@@ -897,9 +947,10 @@ function NewFileDialog({ project, at, onClose, onSubmit }: { project: Project; a
           autoCapitalize="off"
         />
       </label>
-      <div className="field">
-        <span id="new-file-kind">Kind</span>
-        <div className="segmented wide" role="radiogroup" aria-labelledby="new-file-kind">
+      {/* The kind sits right under the name, without a label of its own:
+          the choices say what they are. */}
+      <div className="field kind-field">
+        <div className="segmented wide" role="radiogroup" aria-label="Kind">
           {KINDS.map((k) => (
             <button
               key={k.value}

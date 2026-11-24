@@ -59,6 +59,7 @@ export function Metrics({ client }: { client: Client }) {
   const total = all + m.http.count;
   const share = all ? (100 * failed) / all : 0;
   const largest = Math.max(1, ...requests.map((r) => r.count), m.http.count);
+  const httpFailed = m.httpStatuses.filter((s) => s.status >= 400).reduce((n, s) => n + s.count, 0);
   const databases = [...m.databases].sort((a, b) => b.bytes - a.bytes);
   const biggest = Math.max(1, ...databases.map((d) => d.bytes));
   return (
@@ -156,9 +157,7 @@ export function Metrics({ client }: { client: Client }) {
           {requests.map((r) => (
             <tr key={r.request}>
               <td>{action(r)}</td>
-              <td className="bar" aria-hidden="true">
-                <span style={{ width: `${(100 * r.count) / largest}%` }} />
-              </td>
+              <Bar total={r.count} failed={r.error} largest={largest} />
               <td className="num">{count(r.count)}</td>
               <td className={r.error ? "num failed" : "num"}>{count(r.error)}</td>
               <td className="num">{count(r.cancelled + r.disconnected)}</td>
@@ -170,11 +169,9 @@ export function Metrics({ client }: { client: Client }) {
           {m.http.count > 0 && (
             <tr>
               <td>HTTP API</td>
-              <td className="bar" aria-hidden="true">
-                <span style={{ width: `${(100 * m.http.count) / largest}%` }} />
-              </td>
+              <Bar total={m.http.count} failed={httpFailed} largest={largest} />
               <td className="num">{count(m.http.count)}</td>
-              <td className="num">{count(m.httpStatuses.filter((s) => s.status >= 400).reduce((n, s) => n + s.count, 0))}</td>
+              <td className={httpFailed ? "num failed" : "num"}>{count(httpFailed)}</td>
               <td className="num">0</td>
               <td className="num">{duration(m.http.totalMs / m.http.count)}</td>
               <td className="num">≤ {duration(percentile(m.http, m.bucketBoundsMs, 0.5))}</td>
@@ -189,5 +186,20 @@ export function Metrics({ client }: { client: Client }) {
         Counted since the server started, read every few seconds. Prometheus can read the same figures when the server runs with <code>--metrics-listen</code>.
       </p>
     </div>
+  );
+}
+
+/** A request kind's bar, as long as its share of the busiest kind: the
+ * requests that succeeded, then those that failed, in the failure colour.
+ * The Count and Failed columns beside it give the numbers. */
+function Bar({ total, failed, largest }: { total: number; failed: number; largest: number }) {
+  const ok = total - failed;
+  return (
+    <td className="bar" aria-hidden="true">
+      <span className="stack" style={{ width: `${(100 * total) / largest}%` }}>
+        {ok > 0 && <span className="ok" style={{ flexGrow: ok }} />}
+        {failed > 0 && <span className="failed" style={{ flexGrow: failed }} />}
+      </span>
+    </td>
   );
 }

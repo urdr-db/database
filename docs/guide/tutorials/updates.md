@@ -213,7 +213,7 @@ It answers nothing: the corpus is clean.
 - A transaction that has no step for five minutes is rolled back, and
   closing the shell rolls back one that is open.
 - Over HTTP, the same transactions use the `Urdr-Transaction` header,
-  and Studio has **Begin transaction** on every query tab.
+  and Studio has **Begin transaction** in the **…** menu of every query tab.
 
 [Changing documents](../updates.md) is the reference, with the HTTP,
 TypeScript and Rust forms.

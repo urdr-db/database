@@ -29,6 +29,9 @@ const LEVELS: (Quality & { ratio: number })[] = [
 const SLOW_MS = 40;
 /** How long frames must stay slow before the ink gets simpler (ms). */
 const SLOW_FOR = 2000;
+/** At most this many CSS pixels for each unit of the picture. */
+const MAX_SCALE = 1.5;
+
 /** While nothing is pulled, frames at most this often (ms). */
 const IDLE_MS = 33;
 /** The time the still frame (reduced motion) shows, in seconds. */
@@ -62,16 +65,20 @@ export function Ink({ settings = INK, className, children }: InkProps) {
     // the picture's units per CSS pixel.
     let view: [number, number, number, number] = [0, 0, W, H];
     let unit = 1;
+    const pull = new Pull(settings);
     const resize = () => {
       const { width, height } = host.getBoundingClientRect();
-      const s = Math.max(width / W, height / H) || 1;
+      // Cover the window, but on a large one show more of the ink rather
+      // than ever larger shapes.
+      const s = Math.min(Math.max(width / W, height / H), MAX_SCALE) || 1;
       unit = 1 / s;
       view = [W / 2 - width / (2 * s), H / 2 - height / (2 * s), width / s, height / s];
       const ratio = Math.min(LEVELS[level]!.ratio, window.devicePixelRatio || 1);
       el.width = Math.max(1, Math.round(width * ratio));
       el.height = Math.max(1, Math.round(height * ratio));
       painter.quality = LEVELS[level]!;
-      painter.resize(el.width, el.height, view);
+      pull.size(view[2], view[3]);
+      painter.resize(el.width, el.height, view, pull);
     };
     resize();
 
@@ -88,7 +95,6 @@ export function Ink({ settings = INK, className, children }: InkProps) {
       return () => ro.disconnect();
     }
 
-    const pull = new Pull(settings);
     el.dataset.motion = "running";
     let time = STILL_AT;
     let last = performance.now();
@@ -114,7 +120,7 @@ export function Ink({ settings = INK, className, children }: InkProps) {
       if (!drifting) {
         // Held still: draw only while a press or drag settles.
         if (pull.active) {
-          painter.pull(pull.shown);
+          painter.pull(pull);
           painter.draw(time, settings);
         }
         return;
@@ -145,7 +151,7 @@ export function Ink({ settings = INK, className, children }: InkProps) {
       }
       if (!pull.active && now - drawn < IDLE_MS) return;
       drawn = now;
-      if (pull.active) painter.pull(pull.shown);
+      if (pull.active) painter.pull(pull);
       painter.draw(time, settings);
       setLive(true);
     };
@@ -160,7 +166,7 @@ export function Ink({ settings = INK, className, children }: InkProps) {
     // A click twists the curves; a drag pulls them along.
     const at = (e: PointerEvent) => {
       const r = host.getBoundingClientRect();
-      return [view[0] + (e.clientX - r.left) * unit, view[1] + (e.clientY - r.top) * unit] as const;
+      return [(e.clientX - r.left) * unit, (e.clientY - r.top) * unit] as const;
     };
     let held: readonly [number, number] | null = null;
     const onDown = (e: PointerEvent) => {

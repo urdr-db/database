@@ -151,7 +151,8 @@ A query may change stored documents with XQuery Update (`insert node`,
 changes at once, all of them or none, and **Results** says how many
 documents it changed. Messages keeps a line for each such run.
 
-To try changes before saving them, click **Begin transaction** and name
+To try changes before saving them, pick **Begin transaction** from the
+toolbar's **…** menu and name
 the database. A copper bar under the toolbar then shows that the tab's
 runs go into the transaction: each run sees the changes of the runs
 before it, but nobody else sees them, and the bar counts the steps and
@@ -246,6 +247,8 @@ sees it; it only sees what you later choose to save into it.
   XML document and choose **Bookmark in** the open project. Bookmarks are
   listed under **In the database** in the project panel: a document's
   opens it, and a database's or collection's opens it in Browse.
+  While a project has no bookmarks, **Bookmark a database…** under
+  **In the database** picks a database without leaving Query.
   While you are logged in, the arrow in front of a database or collection
   bookmark shows what is in it right there: its collections, which open
   the same way, and its documents, which open in tabs with a click (a

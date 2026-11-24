@@ -48,7 +48,9 @@ async function run(page: Page, query: string) {
 }
 
 async function begin(page: Page, database: string) {
-  await page.getByRole("button", { name: "Begin transaction" }).click();
+  // Begin transaction is in the toolbar's More menu.
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Begin transaction…" }).click();
   const form = page.getByRole("form", { name: "Begin a transaction" });
   await form.getByLabel("Database").fill(database);
   await form.getByRole("button", { name: "Begin" }).click();
