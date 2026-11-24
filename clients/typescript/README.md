@@ -70,6 +70,7 @@ try {
 - Manages users, roles and grants (`createUser`, `setPassword`, `createRole`, `addRole`, `grant({ role }, { privilege: "read", database: "dict" })`, `listUsers`, `listRoles` and so on). Any user may call `showPrivileges()` for their own roles and every grant that applies to them, so an app can offer only what they may do. A new password is turned into a SCRAM credential in the client; only that travels, never the password. Passwords need at least 8 characters.
 - Backs up databases into the server's backups folder and restores them under a new name (`backupDatabase`, `listBackups`, `restoreDatabase`, `deleteBackup`; decision `database-backup`). A manager of a database may back it up; restoring and deleting backups needs `manage-users`.
 - Reads the server's request log from a given entry on, so a client can poll it (`readServerLog`; decision `server-log`). Only administrators may read it.
+- Lists the server's built-in functions for an editor's completion: `BUILTIN_FUNCTIONS` gives each function's prefix, name, numbers of arguments and the version that added it. It is generated from the server's own function table and checked against it by the test `function_catalog` of `urdr-xq-functions`, so it matches the server built from the same commit.
 - Server errors are `UrdrError`s with the W3C or Urdr code (`err:XPST0003`, `urdr:RES0001`), the message and, for query errors, the source span.
 
 ## In a browser

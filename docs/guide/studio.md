@@ -30,11 +30,27 @@ page: open it once, accept the certificate, and connect again.
 ## Home
 
 Studio opens on Home, and the logo at the top of the left rail always
-leads back to it. It says which server you are on and the roles you
-signed in with, and lists the databases you can read (how many
-collections each has, with **Browse** and **Query**), your recent
-queries and when you last ran them, what Studio last asked the server,
-and pages of this guide.
+leads back to it. **Continue where you left off** reopens your last query
+and the project you have open, and your recent queries show how many
+items each returned, how long it took and when you ran it. **Learn**
+offers a query to try and pages of this guide.
+
+Logged in, Home says which server you are on and the roles you signed in
+with. The **Server** band shows the server's version, how many databases
+you can read and write, your roles and this session's requests. The
+databases you can read are tiles, with how many collections each has,
+whether you may write it, and **Browse** and **Query**.
+
+An administrator sees more: the band holds the server's own numbers
+(uptime, open connections, requests, failures and disk), each database
+tile its size and when it was last backed up, and **Activity** the
+latest requests in the server's log with who sent them. The numbers are
+read when Home opens; **Refresh** reads them again, and **Logs** ›
+**Metrics** follows them live.
+
+Without a server (the offline app), Home lists your projects in place of
+the databases and the servers you have logged in to before, each with
+**Log in**.
 
 ## Searching Studio
 
@@ -292,8 +308,8 @@ a copy of itself, so it opens with no network at all.
 
 - **The start screen shows the login and your projects together.** Click a
   project, **All projects**, or **Start without a server** to work
-  without logging in. Query, Projects and Guides are there; Browse, Settings
-  and Logs come with a login.
+  without logging in; Studio then opens on Home. Query, Projects and Guides
+  are there; Browse, Settings and Logs come with a login.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that

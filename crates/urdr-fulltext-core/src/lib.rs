@@ -19,6 +19,7 @@ mod def;
 mod error;
 pub mod milestone;
 pub mod path;
+pub mod pattern;
 pub mod postings;
 pub mod search;
 pub mod unit;
@@ -31,7 +32,9 @@ pub use analysis::{
 pub use def::{DEFAULT_CHOICE, DEFAULT_INLINE, DEFAULT_PREFER, FullTextDef, MAX_DEF_BYTES, TEI_NS};
 pub use error::{Result, TextError};
 pub use milestone::{Location, Locator, Mark, MarkKind};
+pub use pattern::TermPattern;
 pub use search::{
-    FtQuery, HighlightTerms, MAX_PREFIX_TERMS, MAX_TERM, Snippet, TextSearch, snippet,
+    FtQuery, HighlightTerms, MAX_NEAR_PARTS, MAX_PREFIX_TERMS, MAX_TERM, Snippet, TextSearch,
+    snippet,
 };
 pub use unit::{UnitText, read_unit};

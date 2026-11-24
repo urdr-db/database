@@ -26,11 +26,14 @@ export interface ConnectProps {
    * login, at a project or at the Projects page. The start screen then
    * lists the projects beside the login. */
   onOffline?(project?: string): void;
+  /** A saved server to pick instead of the most recent one, as Home's
+   * "Your servers" asks. */
+  server?: SavedServer;
 }
 
-export function Connect({ onConnected, onOffline }: ConnectProps) {
+export function Connect({ onConnected, onOffline, server }: ConnectProps) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
-  const first = servers[0];
+  const first = server ?? servers[0];
   const [address, setAddress] = useState(first?.address ?? defaultAddress());
   const [user, setUser] = useState(first?.user ?? "admin");
   const [name, setName] = useState(first?.name ?? "");
