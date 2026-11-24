@@ -119,7 +119,18 @@ stylesheet text
      implicitly mandatory: when no value is given it raises `XTDE0700`,
      and in `xsl:iterate` it is the static error `XTSE3520`;
    - `xsl:map` merges its content with duplicates rejected: an item that
-     is not a map is `XTTE3375`, a repeated key `XTDE3365`.
+     is not a map is `XTTE3375`, a repeated key `XTDE3365`;
+   - `xsl:evaluate` calls the engine function `xpath:evaluate` (decision
+     `xsl-evaluate`) with the element's namespaces and
+     `xpath-default-namespace`, or the in-scope namespaces of the
+     `namespace-context` node; its base URI and default collation; the
+     parameters as variables, a `with-params` entry winning over an
+     `xsl:with-param` of the same name; the context item; and the
+     stylesheet functions with public or final visibility as function
+     items. It checks the attributes first (`XTTE3210`, `XTTE3170`,
+     `XTTE3165`, `XTDE0030`), turns a static error of the target
+     expression into `XTDE3160` and converts the result to the `as`
+     type.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

@@ -1069,6 +1069,24 @@ module returns call into the right one. Errors: `FOQM0001` for an empty
 URI, `FOQM0002` when no module is found, `FOQM0003` for a static error
 in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1.
 
+`xpath:evaluate($expression, $options)` (namespace `urn:urdr:xpath`,
+decision `xsl-evaluate`, module `evaluate.rs`) compiles an XPath 3.1
+expression while the query runs, which is what `xsl:evaluate` needs. The
+options give its static context: `namespaces` (prefix to URI, `""` for
+the default element namespace), `base-uri`, `default-collation`,
+`variables` (QName to value) and `functions`, named function items the
+expression may call by name. `context-item` gives the context item, at
+position 1 of 1; without it the focus is absent. The decimal formats are
+the calling module's. The expression becomes the body of an inline
+function whose parameters are its variables and the context item, and a
+function item in `functions` becomes a declared function of the
+expression's module that calls the item. The module is analyzed and
+planned like a loaded one and runs as another program of the run. The
+resulting function is kept per run, by expression and static context (at
+most 256 of them), so evaluating the same expression again with other
+values only calls it. Static errors keep their own codes (`XPST0003`,
+`XPST0008`, `XPST0017`); options of the wrong type are `XPTY0004`.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 

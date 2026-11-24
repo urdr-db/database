@@ -160,7 +160,7 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
 }
 
 /// The query body of a lowered main module.
-fn body_of(plan: &Op) -> &Op {
+pub(crate) fn body_of(plan: &Op) -> &Op {
     match &plan.kind {
         OpKind::Program { body, .. } => body,
         _ => plan,

@@ -103,6 +103,10 @@ pub(crate) struct Query<'a> {
     /// The pending update list the run's updating expressions add to
     /// (XQuery Update), shared by every program of the run.
     pub(crate) pending: Rc<RefCell<PendingUpdates>>,
+    /// Expressions `xpath:evaluate` has compiled, as function items, by
+    /// expression and static context; shared by every program of the
+    /// run.
+    pub(crate) compiled: Rc<RefCell<HashMap<String, Item>>>,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -163,7 +167,13 @@ impl<'a> Query<'a> {
             host_item: program.host_item,
             externals: program.externals,
             pending: Rc::clone(&self.pending),
+            compiled: Rc::clone(&self.compiled),
         }
+    }
+
+    /// The collations the host defines, as `(uri, known)`.
+    pub(crate) fn host_collations(&self) -> &[(Arc<str>, Arc<str>)] {
+        &self.collations
     }
 }
 
@@ -571,6 +581,7 @@ pub(crate) fn run_updating<'a>(
         host_item: None,
         externals: None,
         pending,
+        compiled: Rc::default(),
     };
     let cx = Cx {
         q: Rc::new(q.view(0, program)),

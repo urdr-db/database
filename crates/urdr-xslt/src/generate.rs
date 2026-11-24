@@ -45,6 +45,8 @@ use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
 pub const GEN_NS: &str = "urn:urdr:xslt";
 /// The namespace of maps (`map:merge`, `map:get`...).
 const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
+/// The namespace of `xpath:evaluate`, which `xsl:evaluate` runs on.
+const XPATH_NS: &str = "urn:urdr:xpath";
 
 /// An expanded name.
 pub type QName = (String, String);
@@ -1058,6 +1060,32 @@ pub(crate) fn implicitly_mandatory(p: &XslElement) -> bool {
         )
 }
 
+/// The stylesheet functions with public or final visibility, which the
+/// target expression of `xsl:evaluate` may call (section 10.4.1).
+fn public_functions(s: &Stylesheet) -> Vec<(QName, usize)> {
+    let mut out = Vec::new();
+    for d in &s.declarations {
+        if d.element.name != "function" {
+            continue;
+        }
+        let Some(n) = qname_of(&d.element, "name") else {
+            continue;
+        };
+        let arity = children(&d.element, "param").count();
+        let public = match s.visibility(ComponentKind::Function, &n, arity) {
+            Some(v) => v.is_exposed(),
+            None => matches!(
+                d.element.text("visibility").map(str::trim),
+                Some("public" | "final")
+            ),
+        };
+        if public && !out.contains(&(n.clone(), arity)) {
+            out.push((n, arity));
+        }
+    }
+    out
+}
+
 /// Raises `XTDE0700` for the parameter `local` that has no value.
 fn missing_param(local: &str) -> Expr {
     fn_(
@@ -1152,6 +1180,9 @@ struct Gen<'s> {
     fresh: usize,
     /// `xsl:namespace-alias`: stylesheet URI, result URI, result prefix.
     aliases: Vec<(String, String, Option<String>)>,
+    /// The stylesheet functions an `xsl:evaluate` expression may call:
+    /// those with public or final visibility, by name and arity.
+    public_functions: Vec<(QName, usize)>,
 }
 
 /// Generates the module for a stylesheet.
@@ -1184,6 +1215,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         chains: Vec::new(),
         fresh: 0,
         aliases: namespace_aliases(s)?,
+        public_functions: public_functions(s),
     };
     g.collect()?;
     for d in &s.declarations {
@@ -4439,6 +4471,7 @@ impl Gen<'_> {
                 }
             }
             "iterate" => self.iterate(x)?,
+            "evaluate" => self.evaluate(x)?,
             "analyze-string" => self.analyze_string(x)?,
             "next-iteration" | "break" => {
                 let Some(key) = self.iterations.last().cloned() else {
@@ -5483,6 +5516,164 @@ impl Gen<'_> {
                 ("_default", fallback()),
             ],
         )
+    }
+
+    /// `xsl:evaluate` (section 10.4): the target expression is compiled
+    /// and run by `xpath:evaluate` (decision `xsl-evaluate`), with the
+    /// namespaces of the element or of the `namespace-context` node, its
+    /// base URI and default collation, the parameters as variables and
+    /// the public stylesheet functions. A static error in the target
+    /// expression is `XTDE3160`.
+    fn evaluate(&mut self, x: &XslElement) -> Result<Expr> {
+        let xpath = self.x(x, "xpath")?.unwrap_or_else(empty);
+        let names = self.names.clone();
+        let static_base = self.base_uri.clone();
+        let collation = self.collation.clone();
+        let context = self.x(x, "context-item")?;
+        let namespace_context = self.x(x, "namespace-context")?;
+        let with_params = self.x(x, "with-params")?;
+        let base = self.avt_attr(x, "base-uri")?;
+        let schema_aware = self.avt_attr(x, "schema-aware")?;
+        let mut params = Vec::new();
+        for w in children(x, "with-param") {
+            let n = qname_of(w, "name").unwrap_or_default();
+            let v = self.variable_value(w)?;
+            params.push((
+                fn_("QName", vec![string(&n.0), string(&n.1)]),
+                coerce(v, type_attr(w).as_ref(), "XTTE0590"),
+            ));
+        }
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let (xv, cv, nv, wv, sv) = (g("evx"), g("evc"), g("evn"), g("evw"), g("evs"));
+        // The namespaces: of the node, or of the element with
+        // `xpath-default-namespace` as the default (the "" entry).
+        let namespaces = if namespace_context.is_some() {
+            parse_template(
+                &format!(
+                    "if ({nv} instance of element()) \
+                     then Q{{{MAP_NS}}}merge(for $Q{{{GEN_NS}}}p in in-scope-prefixes({nv}) \
+                       return map {{ $Q{{{GEN_NS}}}p: namespace-uri-for-prefix($Q{{{GEN_NS}}}p, {nv}) }}) \
+                     else map {{}}"
+                ),
+                Vec::new(),
+            )?
+        } else {
+            let mut entries: Vec<(String, String)> = Vec::new();
+            for (p, u) in names.namespaces.iter() {
+                if p.is_empty() {
+                    continue;
+                }
+                entries.retain(|(q, _)| q != p);
+                if !u.is_empty() {
+                    entries.push((p.clone(), u.clone()));
+                }
+            }
+            if !names.default_element_namespace.is_empty() {
+                entries.push((String::new(), names.default_element_namespace.clone()));
+            }
+            ex(ExprKind::Map(
+                entries
+                    .iter()
+                    .map(|(p, u)| (string(p), string(u)))
+                    .collect(),
+            ))
+        };
+        let base = match base {
+            Some(b) if static_base.is_empty() => b,
+            Some(b) => fn_("resolve-uri", vec![b, string(&static_base)]),
+            None => string(&static_base),
+        };
+        let functions = seq(self
+            .public_functions
+            .iter()
+            .map(|(n, arity)| {
+                ex(ExprKind::NamedFunctionRef {
+                    name: name(&n.0, &n.1),
+                    arity: arity.to_string(),
+                })
+            })
+            .collect());
+        let variables = call(
+            MAP_NS,
+            "merge",
+            vec![
+                // A name in both: the `with-params` entry wins.
+                seq(vec![
+                    ex(ExprKind::Map(params)),
+                    parse_template(&wv, Vec::new())?,
+                ]),
+                ex(ExprKind::Map(vec![(
+                    string("duplicates"),
+                    string("use-last"),
+                )])),
+            ],
+        );
+        let mut options = vec![
+            (string("namespaces"), namespaces),
+            (string("base-uri"), base),
+            (string("variables"), variables),
+            (string("functions"), functions),
+        ];
+        if let Some(c) = &collation {
+            options.push((string("default-collation"), string(c)));
+        }
+        if context.is_some() {
+            options.push((string("context-item"), parse_template(&cv, Vec::new())?));
+        }
+        let ns_check = if namespace_context.is_some() {
+            format!(
+                "else if (count({nv}) ne 1 or not({nv} instance of node())) \
+                 then error(QName('{ERR_NS}', 'err:XTTE3170'), 'the namespace-context of xsl:evaluate must be one node') "
+            )
+        } else {
+            String::new()
+        };
+        let err = |n: &str| format!("$Q{{{ERR_NS}}}{n}");
+        let (code, description, value) = (err("code"), err("description"), err("value"));
+        let text = format!(
+            "let {xv} := data($Q{{{GEN_NS}}}_xpath) \
+             let {cv} := $Q{{{GEN_NS}}}_context \
+             let {nv} := $Q{{{GEN_NS}}}_namespace_context \
+             let {wv} := $Q{{{GEN_NS}}}_with_params \
+             let {sv} := normalize-space($Q{{{GEN_NS}}}_schema_aware) \
+             return \
+             if (count({xv}) ne 1 or not({xv} instance of Q{{{XS_NS}}}string or {xv} instance of Q{{{XS_NS}}}untypedAtomic)) \
+             then error(QName('{ERR_NS}', 'err:XPTY0004'), 'the xpath attribute of xsl:evaluate must give one string') \
+             else if (count({cv}) gt 1) \
+             then error(QName('{ERR_NS}', 'err:XTTE3210'), 'the context-item of xsl:evaluate must be at most one item') \
+             {ns_check}\
+             else if (not({wv} instance of map(Q{{{XS_NS}}}QName, item()*))) \
+             then error(QName('{ERR_NS}', 'err:XTTE3165'), 'the with-params map of xsl:evaluate must have QName keys') \
+             else if (not({sv} = ('yes', 'no', 'true', 'false', '1', '0'))) \
+             then error(QName('{ERR_NS}', 'err:XTDE0030'), 'schema-aware must be yes or no') \
+             else try {{ Q{{{XPATH_NS}}}evaluate(string({xv}), $Q{{{GEN_NS}}}_options) }} \
+             catch * {{ \
+               if (namespace-uri-from-QName({code}) eq '{ERR_NS}' \
+                   and matches(local-name-from-QName({code}), '^X[PQ]ST')) \
+               then error(QName('{ERR_NS}', 'err:XTDE3160'), 'the target expression of xsl:evaluate is not valid: ' || {description}) \
+               else error({code}, {description}, {value}) }}"
+        );
+        let e = parse_template(
+            &text,
+            vec![
+                ("_xpath", xpath),
+                ("_context", context.unwrap_or_else(empty)),
+                (
+                    "_namespace_context",
+                    namespace_context.unwrap_or_else(empty),
+                ),
+                (
+                    "_with_params",
+                    with_params.unwrap_or_else(|| ex(ExprKind::Map(Vec::new()))),
+                ),
+                (
+                    "_schema_aware",
+                    schema_aware.unwrap_or_else(|| string("no")),
+                ),
+                ("_options", ex(ExprKind::Map(options))),
+            ],
+        )?;
+        Ok(coerce(e, type_attr(x).as_ref(), "XPTY0004"))
     }
 
     /// `xsl:iterate` (section 7.4), as a `fold-left` over the positions of

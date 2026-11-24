@@ -355,6 +355,7 @@ fn label(kind: &OpKind) -> String {
                 urdr_xq_functions::Namespace::Array => "array",
                 urdr_xq_functions::Namespace::Ft => "ft",
                 urdr_xq_functions::Namespace::Validate => "validate",
+                urdr_xq_functions::Namespace::Xpath => "xpath",
             },
             function.local,
             args.len()

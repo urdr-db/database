@@ -207,6 +207,26 @@ XSLT processors leave them off: `\assertions on` in the shell,
 failed assertion stops the run with `err:XTMM9001`, or the code it
 names, and its message comes back like the others.
 
+## XPath from a string (`xsl:evaluate`)
+
+`xsl:evaluate` runs an XPath expression that the stylesheet only knows
+when it runs, for example one stored in a configuration document:
+
+```xml
+<xsl:evaluate xpath="$config/sort-key" context-item="." as="xs:string">
+  <xsl:with-param name="lang" select="'cs'"/>
+</xsl:evaluate>
+```
+
+The expression sees the namespaces declared on the `xsl:evaluate`
+element (or those of the `namespace-context` node), its parameters as
+variables, and the stylesheet's functions marked
+`visibility="public"` or `"final"`. XSLT's own functions such as `key()`,
+`current()` and `document()` are not available in it. An expression that
+is not valid XPath fails with `err:XTDE3160`. Each different expression
+is compiled once per run, so evaluating one expression for many nodes
+stays fast.
+
 ## Not yet
 
 - Running a stylesheet from Studio.
