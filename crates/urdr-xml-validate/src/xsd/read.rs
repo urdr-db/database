@@ -665,6 +665,8 @@ impl Reader {
                 base: TypeAnnotation::AnySimpleType,
                 simple: true,
                 content: std::sync::OnceLock::new(),
+                registered: std::sync::OnceLock::new(),
+                uses: std::sync::OnceLock::new(),
             },
             TypeKind::Simple(SimpleType {
                 variety: Variety::List(TypeRef::Builtin(AtomicType::AnyUri)),
@@ -736,6 +738,8 @@ impl Reader {
             base: TypeAnnotation::Atomic(base),
             simple: true,
             content: std::sync::OnceLock::new(),
+            registered: std::sync::OnceLock::new(),
+            uses: std::sync::OnceLock::new(),
         };
         let empty = self.schema.add_type(
             anonymous(AtomicType::String),
@@ -747,6 +751,8 @@ impl Reader {
                 base: TypeAnnotation::AnySimpleType,
                 simple: true,
                 content: std::sync::OnceLock::new(),
+                registered: std::sync::OnceLock::new(),
+                uses: std::sync::OnceLock::new(),
             },
             TypeKind::Simple(SimpleType {
                 variety: Variety::Union(vec![
@@ -1364,6 +1370,7 @@ impl Reader {
         for id in 0..self.schema.types.len() {
             self.check_restriction(TypeId(id))?;
         }
+        self.schema.link_value_types();
         Ok(self.schema)
     }
 
@@ -1798,6 +1805,8 @@ impl Reader {
             base: TypeAnnotation::AnySimpleType,
             simple: true,
             content: std::sync::OnceLock::new(),
+            registered: std::sync::OnceLock::new(),
+            uses: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -1825,6 +1834,8 @@ impl Reader {
             base: TypeAnnotation::AnySimpleType,
             simple: true,
             content: std::sync::OnceLock::new(),
+            registered: std::sync::OnceLock::new(),
+            uses: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -2029,6 +2040,8 @@ impl Reader {
             base: self.schema.annotation(base),
             simple: false,
             content: std::sync::OnceLock::new(),
+            registered: std::sync::OnceLock::new(),
+            uses: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(
             info,
@@ -2371,7 +2384,7 @@ impl Reader {
         let mut st = super::facets::restrict(&self.schema, start, facets, Vec::new())?;
         self.assertion_facets(&mut st, facets, ctx)?;
         let base = self.schema.annotation(start);
-        Ok(Content::Simple(self.add_simple_type(None, base, st)))
+        Ok(Content::Simple(self.add_simple_type(None, base, st)?))
     }
 
     /// The content type of a complex type with complex content
@@ -2610,7 +2623,7 @@ impl Reader {
                 ));
             }
         };
-        Ok(self.add_simple_type(name, base, st))
+        self.add_simple_type(name, base, st)
     }
 
     /// Adds a simple type to the schema's table; an atomic one gets the
@@ -2620,26 +2633,32 @@ impl Reader {
         name: Option<&Name>,
         base: TypeAnnotation,
         st: SimpleType,
-    ) -> TypeRef {
+    ) -> R<TypeRef> {
         let info = TypeInfo {
             name: name.map(to_qname),
             base,
             simple: true,
             content: std::sync::OnceLock::new(),
+            registered: std::sync::OnceLock::new(),
+            uses: std::sync::OnceLock::new(),
         };
         let id = self.schema.add_type(info, TypeKind::Simple(st));
         let def = &mut self.schema.types[id.0];
         if let (TypeKind::Simple(st), TypeAnnotation::Schema(t)) = (&mut def.kind, &def.annotation)
             && matches!(st.variety, Variety::Atomic(_))
         {
-            st.value_type = Some(SchemaTypeId::register(Arc::clone(t)));
+            // Listed while the type lives (security review finding L7).
+            let registered = SchemaTypeId::register(t).map_err(|e| unsupported(e.to_string()))?;
+            st.value_type = Some(registered.id());
+            // New, so never set before.
+            let _ = def.info.registered.set(registered);
         }
         if let Some(n) = name {
             self.schema
                 .global_types
                 .insert(n.clone(), TypeRef::Defined(id));
         }
-        TypeRef::Defined(id)
+        Ok(TypeRef::Defined(id))
     }
 
     /// Checks that `t` may be the base, item or member type of a

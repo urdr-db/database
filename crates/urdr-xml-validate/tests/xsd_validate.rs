@@ -537,7 +537,7 @@ fn user_defined_simple_types_check_their_facets() {
         AtomicType::String,
         "the union's second member"
     );
-    let colour = pick[0].schema_type().unwrap().get();
+    let colour = pick[0].schema_type().unwrap().get().unwrap();
     assert_eq!(colour.name().unwrap().local_name(), "colour");
     // A list gives values of its item type.
     assert_eq!(sizes[0].annotation().name().unwrap().local_name(), "size");
