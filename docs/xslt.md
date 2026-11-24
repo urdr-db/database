@@ -73,6 +73,11 @@ stylesheet text
      parameters and a map of tunnel parameters;
    - each **mode** becomes a dispatcher function that tries the rules'
      patterns best first, then falls back to the mode's built-in rule;
+   - a pattern step with predicates is tested by selecting the
+     candidates from the node's parent and checking that the node is
+     among them, so positional predicates count siblings; a node without
+     a parent is tested on its own against a one-step pattern such as
+     `b[@x]` (section 5.5.3);
    - a template in a **union pattern** becomes one rule per alternative,
      each with its own next rule, which is how `xsl:next-match` works;
      named templates receive the caller's current mode and rule through
