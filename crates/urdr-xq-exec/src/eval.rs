@@ -2049,6 +2049,32 @@ fn known_range(op: &Op, cx: &Cx<'_>) -> Option<R<Option<(urdr_xdm::Integer, urdr
     }
 }
 
+/// How many hits `op` gives, if it is a full-text scan whose hits the host
+/// counted ([`IndexResults::fulltext_count`]).
+///
+/// [`IndexResults::fulltext_count`]: crate::IndexResults::fulltext_count
+fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
+    let span = op.span;
+    let OpKind::FullTextScan {
+        id, query, options, ..
+    } = &op.kind
+    else {
+        return None;
+    };
+    let index = cx.ctx().index.as_ref()?;
+    let n = index.fulltext_count(*id)?.map_err(|mut e| {
+        e.span = span;
+        e
+    });
+    Some(crate::fulltext::indexed_count(
+        n,
+        query,
+        options.as_deref(),
+        cx,
+        span,
+    ))
+}
+
 /// [`known_range`] for `fn:subsequence(args)`.
 fn known_subsequence(
     args: &[Op],
@@ -2636,6 +2662,17 @@ fn streamed_call<'a>(
         return None;
     }
     let input = args.first()?;
+    if let ("count" | "exists" | "empty", 1) = (function.local, args.len())
+        && let Some(n) = counted_search(input, cx)
+    {
+        return Some(match (function.local, n) {
+            (_, Err(e)) => fail(e),
+            ("count", Ok(n)) => one(Item::Atomic(AtomicValue::integer(
+                i64::try_from(n).unwrap_or(i64::MAX),
+            ))),
+            (local, Ok(n)) => boolean(Ok((n > 0) == (local == "exists"))),
+        });
+    }
     if matches!(
         (function.local, args.len()),
         ("count", 1) | ("subsequence", 2 | 3)

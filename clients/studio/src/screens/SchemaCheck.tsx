@@ -157,7 +157,7 @@ export function SchemaCheck({
           if (!busy) void start();
         }}
       >
-        <div style={{ color: "var(--muted)" }}>
+        <div className="dialog-text">
           {target.document ? (
             <>
               Checks <span className="mono">{where}</span> as it is stored. Nothing is changed.
@@ -248,16 +248,16 @@ export function SchemaCheck({
           </ul>
         )}
         <div className="buttons">
-          <button type="button" className="btn" onClick={onClose}>
+          <button type="button" className="btn form" onClick={onClose}>
             Close
           </button>
           {busy ? (
-            <button type="button" className="btn" onClick={() => stop.current?.abort()}>
+            <button type="button" className="btn form" onClick={() => stop.current?.abort()}>
               <Icon name="stop" size={14} />
               Cancel
             </button>
           ) : (
-            <button type="submit" className="btn primary">
+            <button type="submit" className="btn form primary">
               {phase === "ready" ? "Check" : "Check again"}
             </button>
           )}

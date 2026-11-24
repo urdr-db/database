@@ -1,10 +1,16 @@
 // A small floating dialog on frosted glass (docs/studio/design.md: glass only
-// for what floats). Escape or a click outside closes it.
+// for what floats). Escape, its close button or a click outside closes it.
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
+import { Icon } from "./Icon";
 
-/** With `wide`, room for a list, such as a schema check's results. */
-export function Dialog({ title, children, onClose, wide }: { title: string; children: ReactNode; onClose: () => void; wide?: boolean }) {
+/**
+ * Every dialog has the same parts (docs/studio/design.md, "Dialogs"): a
+ * head with the title, an optional lead line under it and a close button,
+ * then the body, then the buttons on the right. With `wide`, room for a
+ * list, such as a schema check's results.
+ */
+export function Dialog({ title, lead, children, onClose, wide }: { title: string; lead?: ReactNode; children: ReactNode; onClose: () => void; wide?: boolean }) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -16,7 +22,15 @@ export function Dialog({ title, children, onClose, wide }: { title: string; chil
   return createPortal(
     <div className="scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className={wide ? "dialog wide" : "dialog"} role="dialog" aria-modal="true" aria-label={title} ref={box}>
-        <h2>{title}</h2>
+        <div className="dialog-head">
+          <div className="dialog-title">
+            <h2>{title}</h2>
+            {lead && <div className="dialog-lead">{lead}</div>}
+          </div>
+          <button type="button" className="btn ghost icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+            <Icon name="x" size={14} />
+          </button>
+        </div>
         {children}
       </div>
     </div>,
@@ -24,9 +38,33 @@ export function Dialog({ title, children, onClose, wide }: { title: string; chil
   );
 }
 
+/** A problem with one field, right under it. */
+export function FieldError({ children }: { children: ReactNode }) {
+  return (
+    <span className="field-error" role="status">
+      {children}
+    </span>
+  );
+}
+
+/** The buttons at the foot of a dialog: Cancel, then the action. */
+function Buttons({ cancel = "Cancel", action, kind, disabled, onClose, onAct }: { cancel?: string; action: string; kind: "primary" | "danger"; disabled: boolean; onClose(): void; onAct?(): void }) {
+  return (
+    <div className="buttons">
+      <button type="button" className="btn form" onClick={onClose}>
+        {cancel}
+      </button>
+      <button type={onAct ? "button" : "submit"} className={`btn form ${kind}`} disabled={disabled} onClick={onAct}>
+        {action}
+      </button>
+    </div>
+  );
+}
+
 /** Asks for one name, such as a new database's. */
 export function NameDialog({
   title,
+  lead,
   label,
   action,
   prefix,
@@ -36,6 +74,8 @@ export function NameDialog({
   onClose,
 }: {
   title: string;
+  /** A line under the title on what the name is for. */
+  lead?: ReactNode;
   label: string;
   action: string;
   prefix?: string;
@@ -49,7 +89,7 @@ export function NameDialog({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   return (
-    <Dialog title={title} onClose={onClose}>
+    <Dialog title={title} lead={lead} onClose={onClose}>
       <form
         className="dialog-form"
         onSubmit={async (e) => {
@@ -79,14 +119,7 @@ export function NameDialog({
             {error}
           </div>
         )}
-        <div className="buttons">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className="btn primary" disabled={busy || !name.trim()}>
-            {action}
-          </button>
-        </div>
+        <Buttons action={action} kind="primary" disabled={busy || !name.trim()} onClose={onClose} />
       </form>
     </Dialog>
   );
@@ -117,35 +150,30 @@ export function ConfirmDialog({
   return (
     <Dialog title={title} onClose={onClose}>
       <div className="dialog-form">
-        <div style={{ color: "var(--muted)" }}>{children}</div>
+        <div className="dialog-text">{children}</div>
         {error && (
           <div className="notice error" role="alert">
             {error}
           </div>
         )}
-        <div className="buttons">
-          <button type="button" className="btn" onClick={onClose}>
-            {cancel}
-          </button>
-          <button
-            type="button"
-            className={danger ? "btn danger" : "btn primary"}
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true);
-              try {
-                await onConfirm();
-                onClose();
-              } catch (err) {
-                setError(err instanceof Error ? err.message : String(err));
-              } finally {
-                setBusy(false);
-              }
-            }}
-          >
-            {action}
-          </button>
-        </div>
+        <Buttons
+          cancel={cancel}
+          action={action}
+          kind={danger ? "danger" : "primary"}
+          disabled={busy}
+          onClose={onClose}
+          onAct={async () => {
+            setBusy(true);
+            try {
+              await onConfirm();
+              onClose();
+            } catch (err) {
+              setError(err instanceof Error ? err.message : String(err));
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
       </div>
     </Dialog>
   );
@@ -157,6 +185,7 @@ export function ConfirmDialog({
  */
 export function FormDialog({
   title,
+  lead,
   action,
   valid = true,
   danger = false,
@@ -165,6 +194,8 @@ export function FormDialog({
   onClose,
 }: {
   title: string;
+  /** A line under the title on what the dialog does. */
+  lead?: ReactNode;
   action: string;
   valid?: boolean;
   danger?: boolean;
@@ -175,7 +206,7 @@ export function FormDialog({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   return (
-    <Dialog title={title} onClose={onClose}>
+    <Dialog title={title} lead={lead} onClose={onClose}>
       <form
         className="dialog-form"
         onSubmit={async (e) => {
@@ -198,14 +229,7 @@ export function FormDialog({
             {error}
           </div>
         )}
-        <div className="buttons">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" className={danger ? "btn danger" : "btn primary"} disabled={busy || !valid}>
-            {action}
-          </button>
-        </div>
+        <Buttons action={action} kind={danger ? "danger" : "primary"} disabled={busy || !valid} onClose={onClose} />
       </form>
     </Dialog>
   );
