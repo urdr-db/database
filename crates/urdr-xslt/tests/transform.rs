@@ -924,3 +924,40 @@ fn the_result_tree_takes_the_item_separator() {
         "1\n2\n3\nx"
     );
 }
+
+#[test]
+fn a_snapshot_keeps_copies_of_the_ancestors() {
+    let body = r#"
+        <xsl:template match="/">
+          <xsl:variable name="s" select="snapshot(//c)"/>
+          <xsl:variable name="t" select="snapshot(//c/@id)"/>
+          <out>
+            <xsl:value-of select="string-join($s/ancestor::*/name(), ' '),
+              $s/../@k, $s/ancestor::* intersect //*, name($t/..), $t,
+              $s is //c, count(snapshot((1, //c)))" separator="|"/>
+          </out>
+        </xsl:template>
+    "#;
+    let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let tree = parse_source(
+        br#"<a><x/><b k="v"><y/><c id="i">t</c></b></a>"#.as_slice(),
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap();
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result.principal, &result.output.unwrap()).unwrap(),
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><out>a b|v|c|i|false|2</out>"
+    );
+}
