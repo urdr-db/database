@@ -1,24 +1,16 @@
 // What a query tab suggests: keywords, the server's built-in functions
-// (functions.json, made from the server's own table and checked by the
-// test `studio_catalog` of urdr-xq-functions), the query's own functions
+// (`BUILTIN_FUNCTIONS` of the TypeScript client, made from the server's
+// own table), the query's own functions
 // and the variables bound before the cursor, and inside the string of
 // `collection("…")` or `doc("…")` the databases, collections and
 // documents the user may read.
 import { startCompletion, type Completion, type CompletionContext, type CompletionResult, type CompletionSource } from "@codemirror/autocomplete";
-import catalog from "./functions.json";
+import { BUILTIN_FUNCTIONS, type BuiltinFunction } from "@urdr/client";
 import { withGhost } from "./complete";
 
-export interface BuiltinFunction {
-  prefix: string;
-  name: string;
-  /** Fixed numbers of arguments, below `variadicFrom` if there is one. */
-  arities: number[];
-  since: string;
-  /** Takes this many arguments or more (`fn:concat`). */
-  variadicFrom?: number;
-}
+export type { BuiltinFunction };
 
-export const FUNCTIONS = catalog as BuiltinFunction[];
+export const FUNCTIONS: readonly BuiltinFunction[] = BUILTIN_FUNCTIONS;
 
 /** The namespaces of the prefixes Studio suggests; all are predeclared. */
 export const PREFIXES: Record<string, string> = {
