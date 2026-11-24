@@ -1,0 +1,1 @@
+- CI: the QT3 and XSLT 3.0 jobs fail a pull request that breaks a test case passing on `main`, comparing with a list each `main` run records (decision `conformance-guard`, `docs/testing/conformance-guard.md`).
