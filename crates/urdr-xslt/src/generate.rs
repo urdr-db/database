@@ -694,6 +694,7 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
                     else if ({p} eq '') then {} else map {{ {map} }}({p}) \
          return if (not({l} castable as Q{{{xs}}}NCName) \
                     or not(empty({p}) or {p} eq '' or {p} castable as Q{{{xs}}}NCName) \
+                    or (exists({p}) and starts-with({s}, ':')) \
                     or empty({u}) or (starts-with({s}, 'Q{{') and not(contains({s}, '}}')))) \
                 then {error} else ({value})",
         quote(default)
@@ -900,18 +901,27 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                 let Some(uris) = arg(0) else { return Ok(()) };
                 // The second argument's base URI, else each node's own,
                 // else the stylesheet's. A fragment identifier is dropped.
-                let base = match arg(1) {
-                    Some(b) => b,
-                    None => empty(),
-                };
+                // A relative reference resolved against a second argument
+                // that has no base URI is XTDE1162 (section 20.1); a
+                // node without one, such as one of a source given as
+                // text, falls back to the stylesheet's. Spaces, which a
+                // URI cannot hold, are escaped.
+                let has_base = arg(1).is_some();
+                let base = arg(1).unwrap_or_else(empty);
+                let fallback = format!("'{}'", base_uri.replace('\'', "''"));
                 let text = format!(
                     "let $Q{{{GEN_NS}}}b := $Q{{{GEN_NS}}}_base ! base-uri(.) \
                      for $Q{{{GEN_NS}}}u in $Q{{{GEN_NS}}}_uris \
                      for $Q{{{GEN_NS}}}s in data($Q{{{GEN_NS}}}u) \
-                     let $Q{{{GEN_NS}}}r := ($Q{{{GEN_NS}}}b, if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else (), '{}')[1] \
+                     let $Q{{{GEN_NS}}}r := if ({has}) then $Q{{{GEN_NS}}}b \
+                       else (if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else (), {fallback})[1] \
                      let $Q{{{GEN_NS}}}h := string($Q{{{GEN_NS}}}s) \
-                     return doc(resolve-uri(if (contains($Q{{{GEN_NS}}}h, '#')) then substring-before($Q{{{GEN_NS}}}h, '#') else $Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r))",
-                    base_uri.replace('\'', "''")
+                     let $Q{{{GEN_NS}}}h := replace(if (contains($Q{{{GEN_NS}}}h, '#')) then substring-before($Q{{{GEN_NS}}}h, '#') else $Q{{{GEN_NS}}}h, ' ', '%20') \
+                     return if (empty($Q{{{GEN_NS}}}r) and not(matches($Q{{{GEN_NS}}}h, '^[a-zA-Z][a-zA-Z0-9+.\\-]*:'))) \
+                       then error(QName('{err}', 'err:XTDE1162'), 'there is no base URI to resolve ''' || $Q{{{GEN_NS}}}h || ''' against') \
+                       else doc(resolve-uri($Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r))",
+                    has = if has_base { "true()" } else { "false()" },
+                    err = crate::names::ERR_NS,
                 );
                 match parse_template(&text, vec![("_uris", uris), ("_base", base)]) {
                     // `/self::node()` puts the documents in document order
@@ -1132,8 +1142,9 @@ fn lift_result_documents(e: &mut Expr) {
 }
 
 /// Replaces `regex-group(n)` in `e` by group `n` of the match `seg` (an
-/// `fn:match` element), or by `""` where there is no match.
-fn bind_regex_group(e: &mut Expr, seg: Option<&Name>) {
+/// expression for an `fn:match` element, or for none), or by `""` where
+/// there is no match.
+fn bind_regex_group(e: &mut Expr, seg: Option<&str>) {
     let _ = walk_exprs(e, &mut |x| {
         let ExprKind::FunctionCall { name, args } = &x.kind else {
             return Ok(());
@@ -1146,8 +1157,7 @@ fn bind_regex_group(e: &mut Expr, seg: Option<&Name>) {
         };
         let replacement = match seg {
             None => string(""),
-            Some(seg) => {
-                let s = format!("$Q{{{GEN_NS}}}{}", seg.local);
+            Some(s) => {
                 let text = format!(
                     "let $Q{{{GEN_NS}}}gn := $Q{{{GEN_NS}}}_n return if ($Q{{{GEN_NS}}}gn eq 0) then string({s}) \
                      else string(({s}//fn:group[@nr = $Q{{{GEN_NS}}}gn])[1])"
@@ -1221,8 +1231,9 @@ fn unbound_group_functions(e: &mut Expr) {
 }
 
 /// Replaces `current-group()` and `current-grouping-key()` in `e` by the
-/// variables `group` and `key`.
-fn bind_group(e: &mut Expr, group: &Name, key: &Name) {
+/// variables `group` and `key`. Without a key (`group-starting-with` and
+/// `group-ending-with`), `current-grouping-key()` raises `XTDE1071`.
+fn bind_group(e: &mut Expr, group: &Name, key: Option<&Name>) {
     let _ = walk_exprs(e, &mut |x| {
         if let ExprKind::FunctionCall { name, args } = &x.kind
             && args.is_empty()
@@ -1230,7 +1241,13 @@ fn bind_group(e: &mut Expr, group: &Name, key: &Name) {
             if is_fn(name, "current-group") {
                 *x = var(group.clone());
             } else if is_fn(name, "current-grouping-key") {
-                *x = var(key.clone());
+                *x = match key {
+                    Some(key) => var(key.clone()),
+                    None => error_call(
+                        "XTDE1071",
+                        "current-grouping-key() is used in a group that has no grouping key",
+                    ),
+                };
             }
         }
         Ok(())
@@ -1301,13 +1318,10 @@ fn global_context_item(s: &Stylesheet) -> Result<Option<Expr>> {
             }
             continue;
         }
-        let as_text = |e: &XslElement| {
-            e.text("as")
-                .map(|t| t.split_whitespace().collect::<String>())
-        };
         for o in &own {
             let same_module = o.pos.file == e.pos.file;
             let o_use = o.text("use").map_or("optional", str::trim);
+            let as_text = |x: &XslElement| crate::package::type_text(type_attr(x).as_ref());
             if same_module || o_use != used || as_text(o) != as_text(e) {
                 return Err(err(
                     "XTSE3087",
@@ -1564,6 +1578,9 @@ struct Mode {
     on_no_match: String,
     /// `on-multiple-match="fail"`: two best rules are `XTDE0540`.
     fail_on_multiple: bool,
+    /// `typed="yes"` or `"strict"`: every element and attribute here is
+    /// untyped, which such a mode does not accept (`XTTE3100`).
+    typed: bool,
 }
 
 struct Gen<'s> {
@@ -1786,7 +1803,13 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         });
     }
     // Global variables and parameters, ordered so that each comes after
-    // the ones it refers to.
+    // the ones it refers to. With `xsl:global-context-item use="absent"`
+    // their focus is absent: the value is the body of a function item.
+    let absent_focus = s.declarations.iter().any(|d| {
+        d.package == 0
+            && d.element.name == "global-context-item"
+            && d.element.text("use").map(str::trim) == Some("absent")
+    });
     for d in g.globals_in_order()? {
         let n = qname_of(d, "name").unwrap_or_default();
         let is_param = d.name == "param";
@@ -1794,7 +1817,13 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         g.names = d.settings.names.clone();
         g.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
         g.collation = d.settings.default_collation.clone();
-        let value = g.variable_value(d)?;
+        let mut value = g.variable_value(d)?;
+        if absent_focus {
+            value = ex(ExprKind::DynamicCall {
+                base: Box::new(inline_fn(Vec::new(), value)),
+                args: Vec::new(),
+            });
+        }
         let ty = type_attr(d);
         if is_param {
             let required = yes(d, "required");
@@ -2012,6 +2041,18 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
     }
     for d in &mut prolog {
         match d {
+            PrologDecl::Function {
+                body: Some(v),
+                params,
+                ..
+            } if params.iter().any(|p| p.name == gname("tunnel")) => {
+                // A template: the captured substrings of its caller.
+                unbound_group_functions(v);
+                bind_regex_group(v, Some(&format!("$Q{{{GEN_NS}}}tunnel('{REGEX_KEY}')")));
+                if lift {
+                    lift_result_documents(v);
+                }
+            }
             PrologDecl::Variable { value: Some(v), .. }
             | PrologDecl::Function { body: Some(v), .. } => {
                 unbound_group_functions(v);
@@ -2319,6 +2360,9 @@ impl<'s> Gen<'s> {
                     }
                     if let Some(v) = e.text("on-multiple-match") {
                         self.modes[i].1.fail_on_multiple = v.trim() == "fail";
+                    }
+                    if let Some(v) = e.text("typed") {
+                        self.modes[i].1.typed = matches!(v.trim(), "yes" | "true" | "1" | "strict");
                     }
                 }
                 "template" => {
@@ -2835,26 +2879,37 @@ impl<'s> Gen<'s> {
             })
         };
         // The body, and the parameters' defaults, run with the node as
-        // context item when there is one.
-        let mut result = if_(
-            fn_("exists", vec![gvar("node")]),
-            map_op(gvar("node"), b.clone()),
-            b,
-        );
+        // context item when there is one, and without one under
+        // `xsl:context-item use="absent"`.
+        let absent =
+            children(e, "context-item").any(|c| c.text("use").map(str::trim) == Some("absent"));
+        let mut result = if absent {
+            b
+        } else {
+            if_(
+                fn_("exists", vec![gvar("node")]),
+                map_op(gvar("node"), b.clone()),
+                b,
+            )
+        };
         if let Some(ty) = type_attr(e) {
             result = coerce(result, Some(&ty), "XTTE0505");
         }
         // `xsl:context-item as="..."`: a context item of another type is a
-        // type error (section 10.1.1).
+        // type error (section 10.1.1). The item is not converted: a node
+        // is not atomized to match an atomic type.
         if let Some(ty) = children(e, "context-item").find_map(type_attr) {
-            result = let_(
-                gname("node"),
-                if_(
-                    fn_("exists", vec![gvar("node")]),
-                    coerce(gvar("node"), Some(&ty), "XTTE0590"),
-                    gvar("node"),
+            result = if_(
+                binary(
+                    BinaryOp::Or,
+                    fn_("empty", vec![gvar("node")]),
+                    ex(ExprKind::InstanceOf(Box::new(gvar("node")), Box::new(ty))),
                 ),
                 result,
+                error_call(
+                    "XTTE0590",
+                    "the context item does not match the type xsl:context-item declares",
+                ),
             );
         }
         // `xsl:context-item use="required"`: called without one is a
@@ -2920,7 +2975,33 @@ impl<'s> Gen<'s> {
         let p = gname("pos");
         let l = gname("last");
         let s = gname("s");
-        let dispatch = self.rule_chain(i, 0);
+        let mut dispatch = self.rule_chain(i, 0);
+        if self.modes[i].1.typed {
+            dispatch = if_(
+                binary(
+                    BinaryOp::Or,
+                    instance_of(
+                        var(n.clone()),
+                        KindTest::Element {
+                            name: None,
+                            ty: None,
+                        },
+                    ),
+                    instance_of(
+                        var(n.clone()),
+                        KindTest::Attribute {
+                            name: None,
+                            ty: None,
+                        },
+                    ),
+                ),
+                error_call(
+                    "XTTE3100",
+                    "a mode with typed=\"yes\" is applied to an untyped node",
+                ),
+                dispatch,
+            );
+        }
         let all = ex(ExprKind::Flwor {
             clauses: vec![
                 Clause::Let(vec![LetBinding {
@@ -4382,14 +4463,16 @@ impl Gen<'_> {
         // Sort the groups, then run the body on each.
         let first = parse_template(&format!("{}[1]", q(&grp)), Vec::new())?;
         let (mut specs, computed) = self.sort_specs(x, &first)?;
+        let keyed =
+            (x.attr("group-by").is_some() || x.attr("group-adjacent").is_some()).then_some(&key);
         for spec in &mut specs {
-            bind_group(&mut spec.expr, &grp, &key);
+            bind_group(&mut spec.expr, &grp, keyed);
         }
         let absent = std::mem::replace(&mut self.rule_absent, true);
         let b = self.constructor(&body(x));
         self.rule_absent = absent;
         let mut b = b?;
-        bind_group(&mut b, &grp, &key);
+        bind_group(&mut b, &grp, keyed);
         bind_focus(&mut b, &pos, &last);
         let (grpv, keyv, posv, orderv, lastv) = (q(&grp), q(&key), q(&pos), q(&order), q(&last));
         let ordered = ex(ExprKind::Flwor {
@@ -4514,6 +4597,10 @@ pub const OUTPUT_KEY: &str = "#output";
 /// The hidden tunnel entry that says templates run in temporary output
 /// state, where `xsl:result-document` is `XTDE1480`.
 pub const TEMPORARY_KEY: &str = "#temporary";
+
+/// The tunnel map entry that holds the `fn:match` element of the
+/// enclosing `xsl:matching-substring` for the templates it calls.
+const REGEX_KEY: &str = "#regex";
 /// The external variable with the base output URI, if there is one.
 pub const BASE_OUTPUT_VAR: &str = "base-output-uri";
 
@@ -4608,14 +4695,45 @@ impl Gen<'_> {
             let (Some(key_name), Some(values), top) = (arg(0), arg(1), arg(2)) else {
                 return Ok(());
             };
-            // Without a third argument, the document of the context node.
-            let top = top.unwrap_or_else(|| {
-                if_(
-                    instance_of(ex(ExprKind::ContextItem), KindTest::AnyKind),
-                    fn_("root", vec![ex(ExprKind::ContextItem)]),
-                    error_call("XTDE1270", "key() needs a context node or a third argument"),
+            // Without a third argument, the document of the context node
+            // (absent in a function body). Either way the tree's root
+            // must be a document node (section 20.2.2).
+            let context = || {
+                parse_template(
+                    "try { . } catch Q{http://www.w3.org/2005/xqt-errors}XPDY0002 { () }",
+                    Vec::new(),
                 )
-            });
+                .unwrap_or_else(|_| ex(ExprKind::ContextItem))
+            };
+            let three = top.is_some();
+            let t = format!("$Q{{{GEN_NS}}}t");
+            let text = format!(
+                "let {t} := $Q{{{GEN_NS}}}_top return \
+                 if ({t} instance of node() and root({t}) instance of document-node()) \
+                 then (if ({three}) then {t} else root({t})) \
+                 else if ({three} or {t} instance of node()) \
+                 then $Q{{{GEN_NS}}}_tree \
+                 else $Q{{{GEN_NS}}}_none",
+                three = if three { "true()" } else { "false()" },
+            );
+            let top = parse_template(
+                &text,
+                vec![
+                    ("_top", top.unwrap_or_else(context)),
+                    (
+                        "_tree",
+                        error_call(
+                            "XTDE1270",
+                            "key() searches a tree whose root is not a document node",
+                        ),
+                    ),
+                    (
+                        "_none",
+                        error_call("XTDE1270", "key() needs a context node or a third argument"),
+                    ),
+                ],
+            )
+            .unwrap_or_else(|_| empty());
             if let ExprKind::Literal(Literal::String(k)) = &key_name.kind {
                 let i = resolve_qname(k, &names, None).ok().and_then(|q| {
                     self.keys
@@ -4688,11 +4806,18 @@ impl Gen<'_> {
             }
             .map(|c| format!(", '{}'", c.replace('\'', "''")))
             .unwrap_or_default();
+            // With XSLT 1.0 behaviour the values compare as strings
+            // (section 20.2.2).
+            let as_string = if d.settings.backwards_compatible() {
+                " ! string(.)"
+            } else {
+                ""
+            };
             let compare = if yes(d, "composite") {
                 format!("deep-equal($Q{{{GEN_NS}}}u, data($Q{{{GEN_NS}}}values){collation})")
             } else {
                 format!(
-                    "some $Q{{{GEN_NS}}}a in $Q{{{GEN_NS}}}u, $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values) satisfies deep-equal($Q{{{GEN_NS}}}a, $Q{{{GEN_NS}}}b{collation})"
+                    "some $Q{{{GEN_NS}}}a in $Q{{{GEN_NS}}}u{as_string}, $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values){as_string} satisfies deep-equal($Q{{{GEN_NS}}}a, $Q{{{GEN_NS}}}b{collation})"
                 )
             };
             tests.push(parse_template(
@@ -4892,7 +5017,9 @@ impl Gen<'_> {
                 let sep = self.avt_attr(x, "separator")?;
                 let value = match self.x(x, "select")? {
                     Some(sel) => {
-                        let sel = if x.settings.backwards_compatible() {
+                        // With XSLT 1.0 behaviour and no separator, only
+                        // the first item counts (section 11.4.2).
+                        let sel = if x.settings.backwards_compatible() && sep.is_none() {
                             fn_("subsequence", vec![sel, integer(1), integer(1)])
                         } else {
                             sel
@@ -5282,7 +5409,8 @@ impl Gen<'_> {
                 let v = self.string_value(x)?;
                 // XTDE0920: not a prefix, or xmlns; XTDE0925: the xml
                 // prefix and namespace not together; XTDE0930: an empty
-                // namespace for a prefix; XTDE0905: the xmlns namespace.
+                // namespace for a prefix; XTDE0905: the xmlns namespace,
+                // or a value that is not a URI (a fragment holds no `#`).
                 let text = "let $Q{urn:urdr:xslt}n := normalize-space($Q{urn:urdr:xslt}_name) \
                      let $Q{urn:urdr:xslt}v := string($Q{urn:urdr:xslt}_value) \
                      let $Q{urn:urdr:xslt}x := 'http://www.w3.org/XML/1998/namespace' \
@@ -5291,7 +5419,9 @@ impl Gen<'_> {
                            or $Q{urn:urdr:xslt}n eq 'xmlns') then 'XTDE0920' \
                        else if (($Q{urn:urdr:xslt}n eq 'xml') ne ($Q{urn:urdr:xslt}v eq $Q{urn:urdr:xslt}x)) then 'XTDE0925' \
                        else if ($Q{urn:urdr:xslt}v eq '') then 'XTDE0930' \
-                       else if ($Q{urn:urdr:xslt}v eq 'http://www.w3.org/2000/xmlns/') then 'XTDE0905' \
+                       else if ($Q{urn:urdr:xslt}v eq 'http://www.w3.org/2000/xmlns/' \
+                         or not($Q{urn:urdr:xslt}v castable as Q{http://www.w3.org/2001/XMLSchema}anyURI) \
+                         or contains(substring-after($Q{urn:urdr:xslt}v, '#'), '#')) then 'XTDE0905' \
                        else () \
                      return if (exists($Q{urn:urdr:xslt}c)) \
                        then error(QName('http://www.w3.org/2005/xqt-errors', 'err:' || $Q{urn:urdr:xslt}c), \
@@ -6600,10 +6730,23 @@ impl Gen<'_> {
         self.rule_absent = absent;
         let mut matching = matching?;
         let mut non_matching = non_matching?;
-        bind_regex_group(&mut matching, Some(&seg));
-        bind_regex_group(&mut non_matching, None);
         let q = |n: &Name| format!("$Q{{{GEN_NS}}}{}", n.local);
         let (segv, posv, lastv) = (q(&seg), q(&pos), q(&last));
+        bind_regex_group(&mut matching, Some(&segv));
+        bind_regex_group(&mut non_matching, None);
+        // Templates called in the branches see the captured substrings
+        // of the match, or none, through the tunnel map (section 5.4.4).
+        if self.in_template {
+            let put = |c: Expr, value: Option<Expr>| {
+                let tunnel = match value {
+                    Some(v) => call(MAP_NS, "put", vec![gvar("tunnel"), string(REGEX_KEY), v]),
+                    None => call(MAP_NS, "remove", vec![gvar("tunnel"), string(REGEX_KEY)]),
+                };
+                let_(gname("tunnel"), tunnel, c)
+            };
+            matching = put(matching, Some(var(seg.clone())));
+            non_matching = put(non_matching, None);
+        }
         let text = format!(
             "let {lastv} := 0 \
              let $Q{{{GEN_NS}}}asegs := try {{ Q{{{urdr}}}analyze-string($Q{{{GEN_NS}}}_input, $Q{{{GEN_NS}}}_regex, $Q{{{GEN_NS}}}_flags)/* }} \

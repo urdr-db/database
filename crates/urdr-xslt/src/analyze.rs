@@ -305,6 +305,14 @@ impl<'s> Checker<'s> {
                 pos,
             ));
         }
+        self.context_items()?;
+        if let Some((n, pos)) = unique(named(&["accumulator"])) {
+            return Err(self.err(
+                "XTSE3350",
+                format!("accumulator {} is declared twice", display(&n)),
+                pos,
+            ));
+        }
         let functions = decls()
             .filter(|d| d.element.name == "function")
             .filter_map(|d| {
@@ -319,6 +327,7 @@ impl<'s> Checker<'s> {
             ));
         }
         self.conflicts("mode", "XTSE0545", &["name", "use-accumulators"])?;
+        self.mode_accumulators()?;
         self.conflicts(
             "output",
             "XTSE1560",
@@ -330,6 +339,53 @@ impl<'s> Checker<'s> {
         if self.s.declared_modes {
             if let Some(m) = &self.s.settings.default_mode {
                 self.declared_mode(&(m.uri.clone(), m.local.clone()), self.s.root_pos)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The rules for `xsl:context-item` (section 10.1.1): a template
+    /// without a name may only require a context item (`XTSE0020`), `as`
+    /// names a single item (`XTSE0020`), and an absent context item has
+    /// no type (`XTSE3088`).
+    fn context_items(&self) -> Result<()> {
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "template")
+        {
+            for c in xsl_children(&d.element, "context-item") {
+                let used = c.text("use").map_or("optional", str::trim);
+                if d.element.attr("name").is_none() && used != "required" {
+                    return Err(self.err(
+                        "XTSE0020",
+                        format!(
+                            "xsl:context-item in a template without a name cannot have use=\"{used}\""
+                        ),
+                        c.pos,
+                    ));
+                }
+                let Some(ty) = c.attr("as").map(|a| &a.value) else {
+                    continue;
+                };
+                if used == "absent" {
+                    return Err(self.err(
+                        "XTSE3088",
+                        "xsl:context-item with use=\"absent\" cannot have an as attribute",
+                        c.pos,
+                    ));
+                }
+                use urdr_xq_syntax::ast::{Occurrence, SequenceType};
+                if let crate::compile::Value::Type(t) = ty
+                    && !matches!(t, SequenceType::Item(_, Occurrence::One))
+                {
+                    return Err(self.err(
+                        "XTSE0020",
+                        "the as attribute of xsl:context-item must be an item type, without an occurrence indicator",
+                        c.pos,
+                    ));
+                }
             }
         }
         Ok(())
@@ -375,16 +431,100 @@ impl<'s> Checker<'s> {
         Ok(())
     }
 
+    /// `XTSE0545`: `xsl:mode` declarations of one name and the highest
+    /// precedence that name different sets of accumulators.
+    fn mode_accumulators(&self) -> Result<()> {
+        type Set = Vec<(String, String)>;
+        let mut seen: HashMap<Option<Name>, Vec<(u32, Set, Pos)>> = HashMap::new();
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "mode")
+        {
+            let Some(text) = d.element.text("use-accumulators") else {
+                continue;
+            };
+            let mut set: Set = text
+                .split_whitespace()
+                .map(
+                    |t| match resolve_qname(t, &d.element.settings.names, None) {
+                        Ok(q) if t != "#all" => (q.uri, q.local),
+                        _ => (String::new(), t.to_owned()),
+                    },
+                )
+                .collect();
+            set.sort();
+            set.dedup();
+            seen.entry(name(&d.element, "name")).or_default().push((
+                d.precedence,
+                set,
+                d.element.pos,
+            ));
+        }
+        for (n, values) in seen {
+            let top = values.iter().map(|v| v.0).max().unwrap_or(0);
+            let at_top: Vec<_> = values.iter().filter(|v| v.0 == top).collect();
+            if let Some(other) = at_top.iter().find(|v| v.1 != at_top[0].1) {
+                let what = n
+                    .as_ref()
+                    .map_or_else(|| "the unnamed one".to_owned(), display);
+                return Err(self.err(
+                    "XTSE0545",
+                    format!("xsl:mode declarations for {what} name different accumulators"),
+                    other.2,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `XTSE1222`: keys of one name that disagree on `composite`.
     /// `XTSE0270`: a name test in both `xsl:strip-space` and
     /// `xsl:preserve-space` at one precedence.
     fn keys_and_spaces(&self) -> Result<()> {
         let own = || self.s.declarations.iter().filter(|d| d.package == 0);
         let mut keys: HashMap<Name, bool> = HashMap::new();
+        let mut collations: HashMap<Name, String> = HashMap::new();
         for d in own().filter(|d| d.element.name == "key") {
             let Some(n) = name(&d.element, "name") else {
                 continue;
             };
+            // An absolute collation URI must name a collation the
+            // processor has (XTSE1210), and the declarations of one key
+            // must agree on it (XTSE1220).
+            let collation = d.element.text("collation").map(|c| c.trim().to_owned());
+            if let Some(c) = &collation
+                && c.contains(':')
+                && !crate::compile::is_known_collation(c)
+            {
+                return Err(self.err(
+                    "XTSE1210",
+                    format!(
+                        "the collation '{c}' of key {} is not supported",
+                        display(&n)
+                    ),
+                    d.element.pos,
+                ));
+            }
+            let collation = collation
+                .or_else(|| d.element.settings.default_collation.clone())
+                .unwrap_or_else(|| {
+                    "http://www.w3.org/2005/xpath-functions/collation/codepoint".to_owned()
+                });
+            if collations
+                .insert(n.clone(), collation.clone())
+                .is_some_and(|c| c != collation)
+            {
+                return Err(self.err(
+                    "XTSE1220",
+                    format!(
+                        "the declarations of key {} differ in collation",
+                        display(&n)
+                    ),
+                    d.element.pos,
+                ));
+            }
             let composite = yes(&d.element, "composite");
             if keys
                 .insert(n.clone(), composite)

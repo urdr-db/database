@@ -1218,3 +1218,110 @@ fn xslt_error_codes_for_engine_errors() {
     let reserved = r#"<xsl:template match="/"><xsl:element name="a" namespace="http://www.w3.org/2000/xmlns/"/></xsl:template>"#;
     assert_eq!(error(reserved, "<a/>"), "XTDE0835");
 }
+
+#[test]
+fn static_errors_of_declarations_and_instructions() {
+    let xs = r#"xmlns:xs="http://www.w3.org/2001/XMLSchema""#;
+    // An unknown XSLT instruction without xsl:fallback, even in
+    // forwards-compatible mode.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="22.0"><xsl:template name="main"><xsl:banana/></xsl:template></xsl:stylesheet>"#
+    );
+    let e =
+        read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "XTSE0010");
+    let accumulators = r#"<xsl:accumulator name="a" initial-value="0"><xsl:accumulator-rule match="x" select="1"/></xsl:accumulator>
+        <xsl:accumulator name="a" initial-value="1"><xsl:accumulator-rule match="x" select="2"/></xsl:accumulator>"#;
+    assert_eq!(error(accumulators, "<a/>"), "XTSE3350");
+    let collation = r#"<xsl:key name="k" match="*" use="1" collation="http://unknown.example/"/>"#;
+    assert_eq!(error(collation, "<a/>"), "XTSE1210");
+    let mode = r##"<xsl:accumulator name="a" initial-value="0"><xsl:accumulator-rule match="x" select="1"/></xsl:accumulator>
+        <xsl:mode name="m" use-accumulators="a"/><xsl:mode name="m" use-accumulators="#all"/>"##;
+    assert_eq!(error(mode, "<a/>"), "XTSE0545");
+    // xsl:context-item: a type without occurrence indicator, none with
+    // use="absent", and only "required" in a template without a name.
+    let occurrence = format!(
+        r#"<xsl:template name="t" {xs}><xsl:context-item as="xs:integer?"/></xsl:template>"#
+    );
+    assert_eq!(error(&occurrence, "<a/>"), "XTSE0020");
+    let absent = format!(
+        r#"<xsl:template name="t" {xs}><xsl:context-item as="xs:integer" use="absent"/></xsl:template>"#
+    );
+    assert_eq!(error(&absent, "<a/>"), "XTSE3088");
+    let unnamed = r#"<xsl:template match="a"><xsl:context-item use="absent"/></xsl:template>"#;
+    assert_eq!(error(unnamed, "<a/>"), "XTSE0020");
+    // Patterns: no parenthesized predicate pattern, no `/` before key().
+    let predicate = format!(r#"<xsl:template match="(.[. instance of xs:integer])" {xs}/>"#);
+    assert_eq!(error(&predicate, "<a/>"), "XTSE0340");
+    let rooted = r#"<xsl:key name="k" match="*" use="1"/><xsl:template match="/key('k', 1)//a"/>"#;
+    assert_eq!(error(rooted, "<a/>"), "XTSE0340");
+    let comment = r#"<xsl:template match="/">{count(1)}</xsl:template><xsl:template match="(: c :) .[. = 'z']"/>"#;
+    assert_eq!(run(comment, "<a/>"), "1");
+}
+
+#[test]
+fn dynamic_errors_of_keys_groups_and_documents() {
+    let key = r#"<xsl:key name="k" match="*" use="'v'"/>
+        <xsl:template match="/"><xsl:variable name="e" as="element()"><e/></xsl:variable>
+        <xsl:for-each select="$e">{count(key('k', 'v'))}</xsl:for-each></xsl:template>"#;
+    assert_eq!(error(key, "<a/>"), "XTDE1270");
+    let group = r#"<xsl:template match="/"><xsl:for-each-group select="1 to 4" group-starting-with=".[. = 3]">{current-grouping-key()}</xsl:for-each-group></xsl:template>"#;
+    assert_eq!(error(group, "<a/>"), "XTDE1071");
+    let base = r#"<xsl:variable name="t" as="text()"><xsl:value-of select="'x'"/></xsl:variable>
+        <xsl:template match="/">{count(document('a.xml', $t))}</xsl:template>"#;
+    assert_eq!(error(base, "<a/>"), "XTDE1162");
+    let namespace = r#"<xsl:template match="/"><out><xsl:namespace name="p">a#b#c</xsl:namespace></out></xsl:template>"#;
+    assert_eq!(error(namespace, "<a/>"), "XTDE0905");
+    let property = r#"<xsl:param name="p" select="''"/><xsl:template match="/">{system-property($p || ':x')}</xsl:template>"#;
+    assert_eq!(error(property, "<a/>"), "XTDE1390");
+    let typed = r#"<xsl:mode name="s" typed="yes"/><xsl:template match="/"><xsl:apply-templates select="*" mode="s"/></xsl:template>"#;
+    assert_eq!(error(typed, "<a/>"), "XTTE3100");
+}
+
+#[test]
+fn context_items_of_templates_are_not_converted() {
+    let xs = r#"xmlns:xs="http://www.w3.org/2001/XMLSchema""#;
+    let string = format!(
+        r#"<xsl:template name="t" {xs}><xsl:context-item as="xs:string"/>{{.}}</xsl:template>
+        <xsl:template match="/"><xsl:call-template name="t"/></xsl:template>"#
+    );
+    assert_eq!(error(&string, "<a>x</a>"), "XTTE0590");
+    let absent = r#"<xsl:template match="a" name="t"><xsl:context-item use="absent"/>{name(.)}</xsl:template>
+        <xsl:template match="a" priority="2"><xsl:next-match/></xsl:template>"#;
+    assert_eq!(error(absent, "<a/>"), "XPDY0002");
+}
+
+#[test]
+fn captured_substrings_reach_called_templates() {
+    let body = r#"<xsl:template match="/"><out><xsl:analyze-string select="'a1b22'" regex="([0-9]+)">
+          <xsl:matching-substring><xsl:call-template name="t"/></xsl:matching-substring>
+          <xsl:non-matching-substring>[<xsl:call-template name="t"/>]</xsl:non-matching-substring>
+        </xsl:analyze-string></out></xsl:template>
+        <xsl:template name="t">({regex-group(1)})</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "<out>[()](1)[()](22)</out>");
+}
+
+#[test]
+fn nested_result_documents_and_compatible_behaviour() {
+    let r = result(
+        r#"<xsl:template name="xsl:initial-template">
+          <xsl:result-document href="a.xml"><a><xsl:result-document><main/></xsl:result-document></a></xsl:result-document>
+        </xsl:template>"#,
+    );
+    assert!(serialized(&r.principal, &r.output).ends_with("<main/>"));
+    assert_eq!(r.result_documents.len(), 1);
+    let a = &r.result_documents[0];
+    assert!(serialized(&a.value, &a.output).ends_with("<a/>"));
+    // XSLT 1.0 behaviour: value-of with a separator keeps every item, and
+    // key values compare as strings.
+    let compat = r#"<xsl:key name="k" match="i" use="." version="1.0"/>
+        <xsl:template match="/" version="1.0"><out><xsl:value-of select="1 to 3" separator=","/>;<xsl:value-of select="count(key('k', 1.0))"/></out></xsl:template>"#;
+    assert_eq!(run(compat, "<r><i>1</i></r>"), "<out>1,2,3;1</out>");
+}
+
+#[test]
+fn global_variables_without_a_global_context_item() {
+    let body = r#"<xsl:global-context-item use="absent"/><xsl:variable name="g" select="/a"/>
+        <xsl:template match="/">{count($g)}</xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XPDY0002");
+}

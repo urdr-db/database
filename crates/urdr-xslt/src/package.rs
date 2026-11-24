@@ -1230,7 +1230,7 @@ fn set_text(e: &mut XslElement, attr: &str, value: String) {
 
 /// A sequence type written without spans or prefixes, to compare two
 /// declared types.
-fn type_text(t: Option<&SequenceType>) -> String {
+pub(crate) fn type_text(t: Option<&SequenceType>) -> String {
     let Some(t) = t else {
         return "item()*".into();
     };

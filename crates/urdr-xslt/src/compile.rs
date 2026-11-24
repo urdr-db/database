@@ -455,6 +455,9 @@ struct Compiler<'a, 'o> {
     /// was declared: a module's declaration is not replaced by one in a
     /// module it imports, which has lower import precedence.
     static_depth: HashMap<(String, String), (u32, bool)>,
+    /// The `input-type-annotations` a module set to `strip` or
+    /// `preserve`; another module setting the other value is XTSE0265.
+    input_type_annotations: Option<String>,
     /// Names of the packages being compiled, outermost first, to detect
     /// cycles.
     packages: Vec<String>,
@@ -728,6 +731,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             pending: Vec::new(),
             imported: 0,
             static_depth: HashMap::new(),
+            input_type_annotations: None,
             packages,
             uses,
         };
@@ -1267,6 +1271,30 @@ impl<'a, 'o> Compiler<'a, 'o> {
     /// principal module of the stylesheet; an included or imported
     /// module's declarations join those of the module that refers to it.
     fn module(&mut self, root: Element, settings: &Arc<Settings>, principal: bool) -> Result<()> {
+        if root.name.uri == XSLT_NS
+            && let Some(a) = root
+                .attrs
+                .iter()
+                .find(|a| a.name.uri.is_empty() && a.name.local == "input-type-annotations")
+        {
+            let v = a.value.trim();
+            if v == "strip" || v == "preserve" {
+                match &self.input_type_annotations {
+                    Some(seen) if seen != v => {
+                        return Err(self.at(
+                            err(
+                                "XTSE0265",
+                                format!(
+                                    "one stylesheet module has input-type-annotations=\"{seen}\" and another \"{v}\""
+                                ),
+                            ),
+                            a.pos,
+                        ));
+                    }
+                    _ => self.input_type_annotations = Some(v.to_owned()),
+                }
+            }
+        }
         // A simplified stylesheet: a literal result element as root
         // (section 3.9).
         if root.name.uri != XSLT_NS {
@@ -1584,7 +1612,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             self.at_span((e, span), pos)
         })?;
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
-        crate::pattern::check(&e).map_err(|x| self.at_span(x, pos))?;
+        crate::pattern::check(&e, value).map_err(|x| self.at_span(x, pos))?;
         // current-group(), current-grouping-key(), current-merge-group()
         // and current-merge-key() have no value in a pattern. An
         // unprefixed function name is in the default function namespace.
@@ -2268,7 +2296,14 @@ impl<'a, 'o> Compiler<'a, 'o> {
             let is_instruction =
                 syntax.is_some_and(|x| x.role == Role::Instruction) || names::also_instruction(l);
             if !is_instruction {
-                if syntax.is_none() && s.forwards_compatible() {
+                // An unknown instruction runs its xsl:fallback children;
+                // without any it is a static error even in forwards-
+                // compatible mode (section 3.9).
+                let has_fallback = el
+                    .children
+                    .iter()
+                    .any(|n| matches!(n, Node::Element(c) if c.is_xsl("fallback")));
+                if syntax.is_none() && s.forwards_compatible() && has_fallback {
                     phase = 1;
                     out.push(self.unknown(el, &s)?);
                     continue;
@@ -2526,7 +2561,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
 }
 
 /// Whether Urdr supports a collation URI.
-fn is_known_collation(uri: &str) -> bool {
+pub(crate) fn is_known_collation(uri: &str) -> bool {
     uri == "http://www.w3.org/2005/xpath-functions/collation/codepoint"
         || uri == "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"
         || uri == "urn:urdr:collation:fold"

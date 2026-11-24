@@ -7,7 +7,7 @@
 //! or a predicate pattern `.[...]`.
 
 use urdr_xq_syntax::Span;
-use urdr_xq_syntax::ast::{Argument, Axis, BinaryOp, Expr, ExprKind, StepKind};
+use urdr_xq_syntax::ast::{Argument, Axis, BinaryOp, Expr, ExprKind, PathRoot, StepKind};
 
 use crate::error::XsltError;
 use crate::names::{FN_NS, XSLT_NS};
@@ -21,15 +21,52 @@ fn not_a_pattern(span: Span, why: &str) -> R {
     ))
 }
 
-/// Checks that `e` has the form of a pattern.
+/// Checks that `e`, parsed from `src`, has the form of a pattern. A
+/// predicate pattern cannot be in parentheses, which the parsed
+/// expression no longer shows, so it must start the text.
 ///
 /// # Errors
 /// `XTSE0340` with the span of the offending part.
-pub fn check(e: &Expr) -> R {
-    match &e.kind {
-        ExprKind::Filter { base, .. } if is_context_filter(base) => Ok(()),
-        ExprKind::ContextItem => Ok(()),
-        _ => union(e),
+pub fn check(e: &Expr, src: &str) -> R {
+    let predicate = match &e.kind {
+        ExprKind::Filter { base, .. } => is_context_filter(base),
+        ExprKind::ContextItem => true,
+        _ => false,
+    };
+    if !predicate {
+        return union(e);
+    }
+    if skip_comments(src).starts_with('.') {
+        Ok(())
+    } else {
+        not_a_pattern(e.span, "a predicate pattern cannot be in parentheses")
+    }
+}
+
+/// `src` after its leading whitespace and XPath comments, which nest.
+fn skip_comments(mut src: &str) -> &str {
+    loop {
+        src = src.trim_start();
+        let Some(mut rest) = src.strip_prefix("(:") else {
+            return src;
+        };
+        let mut depth = 1;
+        while depth > 0 {
+            if let Some(r) = rest.strip_prefix("(:") {
+                depth += 1;
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix(":)") {
+                depth -= 1;
+                rest = r;
+            } else {
+                let mut chars = rest.chars();
+                if chars.next().is_none() {
+                    return rest;
+                }
+                rest = chars.as_str();
+            }
+        }
+        src = rest;
     }
 }
 
@@ -57,7 +94,7 @@ fn union(e: &Expr) -> R {
 
 fn path(e: &Expr) -> R {
     match &e.kind {
-        ExprKind::Path { steps, .. } => {
+        ExprKind::Path { root, steps } => {
             for (i, s) in steps.iter().enumerate() {
                 match &s.kind {
                     StepKind::Axis { axis, .. } => {
@@ -77,7 +114,9 @@ fn path(e: &Expr) -> R {
                         }
                     }
                     StepKind::Expr(inner) => {
-                        if i == 0 && rooted(inner) {
+                        // `/key(...)` is not a pattern: a rooted pattern
+                        // starts with the function or variable.
+                        if i == 0 && matches!(root, PathRoot::Relative) && rooted(inner) {
                             continue;
                         }
                         parenthesized(inner)?;
@@ -141,7 +180,7 @@ mod tests {
     fn ok(src: &str) -> bool {
         let mut x = XPathText::default();
         let e = x.expr(src, Pos::default()).unwrap();
-        check(&e).is_ok()
+        check(&e, src).is_ok()
     }
 
     #[test]
@@ -163,6 +202,7 @@ mod tests {
             "descendant::x",
             "doc('a.xml')",
             "a/(b | c)[2]",
+            "(: a (: nested :) comment :) . [1]",
         ] {
             assert!(ok(p), "{p}");
         }
@@ -174,6 +214,8 @@ mod tests {
             "count(a)",
             "id(.)/a",
             "a[1] + 1",
+            "(.[. instance of xs:integer])",
+            "/key('k', 42)//a",
         ] {
             assert!(!ok(p), "{p}");
         }
