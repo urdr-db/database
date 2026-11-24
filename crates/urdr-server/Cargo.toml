@@ -36,6 +36,7 @@ urdr-security = { path = "../urdr-security" }
 urdr-shell = { path = "../urdr-shell" }
 
 [dev-dependencies]
+flate2 = "1"
 tempfile = "3"
 urdr-client = { path = "../urdr-client" }
 urdr-xml-parse = { path = "../urdr-xml-parse" }
