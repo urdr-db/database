@@ -22,8 +22,14 @@ echo "Fetching XQUTS at $commit into $dest"
 rm -rf "$dest"
 mkdir -p "$dest"
 git -c init.defaultBranch=main -C "$dest" init -q
-git -C "$dest" sparse-checkout set --no-cone /XQUTSCatalog.xml /Queries/XQuery/ \
-  /ExpectedTestResults/ /TestSources/
+# Patterns go on standard input: Git for Windows' shell would turn
+# arguments starting with / into Windows paths.
+git -C "$dest" sparse-checkout set --no-cone --stdin <<'PATTERNS'
+/XQUTSCatalog.xml
+/Queries/XQuery/
+/ExpectedTestResults/
+/TestSources/
+PATTERNS
 # core.autocrlf=false keeps queries and results byte-identical on Windows.
 git -C "$dest" remote add origin https://github.com/LeoWoerteler/XQUTS.git
 git -C "$dest" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"

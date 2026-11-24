@@ -6,5 +6,6 @@
   commit when it publishes, so a release can be started at any time in one run.
 - `scripts`: the test-suite fetch scripts that download only some files
   (RELAX NG, Schematron, XSLT 3.0, XQUTS, XQFTTS) fetch those files' contents
-  before checking them out, so git 2.56 on the Windows runners no longer fails
-  with "unable to read sha1 file".
+  before checking them out, and pass sparse-checkout patterns on standard
+  input, so the Windows runners fetch them instead of failing or checking out
+  nothing.

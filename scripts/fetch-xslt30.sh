@@ -22,7 +22,12 @@ echo "Fetching XSLT 3.0 suite at $commit into $dest"
 rm -rf "$dest"
 mkdir -p "$dest"
 git -c init.defaultBranch=main -C "$dest" init -q
-git -C "$dest" sparse-checkout set --no-cone /catalog.xml /tests/
+# Patterns go on standard input: Git for Windows' shell would turn
+# arguments starting with / into Windows paths.
+git -C "$dest" sparse-checkout set --no-cone --stdin <<'PATTERNS'
+/catalog.xml
+/tests/
+PATTERNS
 # core.autocrlf=false keeps stylesheets byte-identical on Windows.
 git -C "$dest" remote add origin https://github.com/w3c/xslt30-test.git
 git -C "$dest" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
