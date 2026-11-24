@@ -57,12 +57,14 @@ cursor, with the highlighted entry previewed as ghost text. What they
 offer depends on the tab:
 
 - **Query tabs** (`xqueryComplete.ts`): keywords; the server's built-in
-  functions from `functions.json`; the query's own functions and the
-  variables bound before the cursor; and inside the string of
-  `collection("…")` or `doc("…")`, the databases, collections and
-  documents the user may read. `functions.json` is generated from the
-  server's own function table, and the test `studio_catalog` in
-  `urdr-xq-functions` fails when the two drift apart.
+  functions from the TypeScript client's `BUILTIN_FUNCTIONS`; the
+  query's own functions and the variables bound before the cursor; and
+  inside the string of `collection("…")` or `doc("…")`, the databases,
+  collections and documents the user may read. `BUILTIN_FUNCTIONS` is
+  generated from the server's own function table, and the test
+  `function_catalog` in `urdr-xq-functions` fails when the two drift
+  apart. It lives in the client, not in Studio, so a new function never
+  needs a Studio change (decision `studio-boundary`).
 - **Document tabs** (`xmlComplete.ts`): when the server can describe
   the document's schema (`DescribeSchema`, decision `describe-schema`),
   the elements, attributes and values it allows. Besides those, and when
