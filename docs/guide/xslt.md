@@ -21,10 +21,21 @@ urdr> \transform dict xsl/entry.xsl entries/water.xml
 <section id="water"><h1>water</h1> ...
 ```
 
-`\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]` prints the result.
+`\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...] [--OPTION ...]` prints the result.
 Words with `=` set the stylesheet's parameters (its top-level
 `xsl:param`s) to text: `\transform dict xsl/entry.xsl entries/water.xml
-title=Headword`. The stylesheet and the source are in the same database.
+title=Headword`. Options after the words change the rest:
+
+- `--source DB PATH` takes the source from another database;
+- `--source-file FILE` sends a file from your computer as the source;
+- `--stylesheet-file FILE` sends a stylesheet from your computer, read as
+  if it were stored at STYLESHEET, so you can try changes before storing
+  them: `\transform dict xsl/entry.xsl entries/water.xml
+  --stylesheet-file entry.xsl`;
+- `--template NAME` starts at a named template, and `--mode NAME` applies
+  templates in that mode;
+- `--bound` also sends the values set with `\bind`, with their types, so
+  a parameter declared `as="xs:integer"` gets a number.
 
 Over HTTP, send a JSON body to `POST /v1/transform`:
 

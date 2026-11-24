@@ -58,6 +58,11 @@ impl Binding {
     }
 }
 
+/// The bound variables, as values for a stylesheet's parameters.
+pub(crate) fn parameters(bindings: &[Binding]) -> impl Iterator<Item = v1::ExternalVariable> + '_ {
+    bindings.iter().map(Binding::variable)
+}
+
 /// Adds the bound variables to `query`.
 pub(crate) fn apply(bindings: &[Binding], mut query: Query) -> Query {
     query
