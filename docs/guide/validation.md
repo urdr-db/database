@@ -96,7 +96,7 @@ max_file_size = "32MiB"                  # --max-schema-size
 
 The list is empty at first, so nothing is downloaded until a site is on
 it. Administrators can also add and remove sites while the server runs,
-in Studio under **Admin › Schema sites**, in the shell with
+in Studio under **Settings › Schema sites**, in the shell with
 `\add-schema-site` and `\remove-schema-site`, or from the clients
 (`add_schema_site`, `addSchemaSite`); the server keeps those, and the
 sites of `urdr.toml` stay fixed. A schema is downloaded once, over `https:` (or plain `http:`, below),
@@ -128,7 +128,7 @@ clients have `set_allow_http_schemas` (Rust) and `allowHttp`
 (TypeScript). Until you agree, the check says which schemas it did not
 download. The site must still be listed. Once someone has downloaded a
 schema over plain `http:`, the server's copy is used by everyone, like
-any other copy; **Admin › Schema sites** marks it **plain http**, and an
+any other copy; **Settings › Schema sites** marks it **plain http**, and an
 administrator can refresh it. Where the site also has `https:`, changing
 the document's address to `https://` avoids the question.
 

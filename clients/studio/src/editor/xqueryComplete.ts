@@ -28,6 +28,7 @@ export const PREFIXES: Record<string, string> = {
   array: "http://www.w3.org/2005/xpath-functions/array",
   ft: "urn:urdr:ft",
   validate: "urn:urdr:validate",
+  xpath: "urn:urdr:xpath",
   local: "http://www.w3.org/2005/xquery-local-functions",
 };
 

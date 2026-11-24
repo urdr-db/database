@@ -129,7 +129,7 @@ that are search results. Declare one in the shell:
 urdr> \create-fulltext-index edition letters text //Q{http://www.tei-c.org/ns/1.0}p language=en
 ```
 
-Studio's index screen (**Admin → Indexes**, **New full-text index**)
+Studio's index screen (**Settings → Indexes**, **New full-text index**)
 and the clients (`createFullTextIndex` in TypeScript,
 `create_fulltext_index` in Rust) do the same.
 

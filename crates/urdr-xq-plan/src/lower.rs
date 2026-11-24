@@ -1433,6 +1433,51 @@ impl<'m> Lower<'m> {
                         e.span,
                     ));
                 }
+                // `urdr:copy-namespaces preserve, no-inherit` lowers its
+                // body with that copy-namespaces mode, as the prolog
+                // declaration would (XQST0013 for contents that are not
+                // a mode).
+                if let Some(p) = pragmas.iter().rev().find(|p| {
+                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
+                        && p.name.local == "copy-namespaces"
+                }) {
+                    let mode: Vec<&str> = p.contents.split(',').map(str::trim).collect();
+                    let copy = match mode.as_slice() {
+                        [
+                            preserve @ ("preserve" | "no-preserve"),
+                            inherit @ ("inherit" | "no-inherit"),
+                        ] => CopyNamespaces {
+                            preserve: *preserve == "preserve",
+                            inherit: *inherit == "inherit",
+                        },
+                        _ => {
+                            return Err(PlanError::w3c(
+                                "XQST0013",
+                                format!(
+                                    "urdr:copy-namespaces takes a mode such as 'preserve, inherit', not '{}'",
+                                    p.contents.trim()
+                                ),
+                                e.span,
+                            ));
+                        }
+                    };
+                    let rest: Vec<_> = pragmas
+                        .iter()
+                        .filter(|q| !std::ptr::eq(*q, p))
+                        .cloned()
+                        .collect();
+                    let inner = Expr::new(
+                        ExprKind::Extension {
+                            pragmas: rest,
+                            body: body.clone(),
+                        },
+                        e.span,
+                    );
+                    let outer = std::mem::replace(&mut self.copy, copy);
+                    let body = self.expr(&inner);
+                    self.copy = outer;
+                    return body;
+                }
                 // `urdr:xpath1-compatibility` is the other pragma
                 // recognized; others leave the body as written.
                 let body = self.optional(body.as_deref(), e.span)?;

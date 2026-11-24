@@ -3604,3 +3604,595 @@ textarea.input.mono {
   font-size: var(--xs);
   opacity: 0.6;
 }
+
+/* ---------- settings: My account and Studio ---------- */
+.nav-group {
+  padding: 10px 8px 4px;
+  font-size: var(--xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.nav-group:first-child {
+  padding-top: 2px;
+}
+
+.settings-page {
+  flex: 1 1 560px;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+
+.settings {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 24px 28px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+}
+
+.settings-page > .notice.inline {
+  align-self: center;
+  width: min(704px, calc(100% - 56px));
+  margin: 16px 0 0;
+}
+
+.profile {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding: 4px 0 6px;
+}
+
+.profile .who,
+.page-intro {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.profile .name {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.profile .where {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+
+.page-intro p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.server-dot {
+  flex: none;
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 4px;
+}
+
+/* A person's initials on their colour. */
+.avatar.large {
+  flex: none;
+  width: 56px;
+  height: 56px;
+  border-radius: 28px;
+  color: #fff;
+  font-size: 21px;
+  letter-spacing: 0.02em;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-group > .settings-card + .settings-card {
+  margin-top: 4px;
+}
+
+.settings-label {
+  margin: 0;
+  padding: 0 4px;
+  font-size: var(--sm);
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.settings-label .hint {
+  font-weight: 400;
+  color: var(--faint);
+}
+
+/* Rounded, so no border (docs/studio/design.md). */
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  background: var(--line);
+}
+
+.settings-row {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 14px;
+}
+
+.settings-card > * + * {
+  box-shadow: inset 0 1px 0 var(--border); /* square: a hairline between rows */
+}
+
+.settings-row > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.settings-row.off > svg {
+  color: var(--faint);
+}
+
+.settings-row.sub {
+  min-height: 40px;
+  padding-left: 42px;
+}
+
+.settings-row .text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.settings-row .title {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.settings-row .title.mono {
+  font-weight: 400;
+}
+
+.settings-row .detail {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.settings-row .value {
+  flex: none;
+  font-size: var(--sm);
+}
+
+.settings-row .value.danger {
+  color: var(--danger);
+}
+
+.settings-foot {
+  margin: 0;
+  padding: 0 4px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.chip {
+  gap: 4px;
+}
+
+.chip.accent {
+  background: var(--tint);
+  color: var(--accent);
+  font-weight: 500;
+}
+
+[data-theme="dark"] .chip.accent {
+  color: var(--text);
+}
+
+/* How far a grant reaches: three steps, read, write and manage. */
+.level {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.level .steps {
+  display: inline-flex;
+  gap: 2px;
+}
+
+.level .steps span {
+  width: 12px;
+  height: 6px;
+  border-radius: 2px;
+  background: var(--strong);
+}
+
+.level[data-level="1"] .steps span:nth-child(-n + 1),
+.level[data-level="2"] .steps span:nth-child(-n + 2),
+.level[data-level="3"] .steps span:nth-child(-n + 3) {
+  background: var(--accent);
+}
+
+.level-name {
+  width: 52px;
+  font-size: var(--sm);
+}
+
+/* A segmented control: one choice of a few, side by side. */
+.seg {
+  flex: none;
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--hover);
+}
+
+.seg-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--sm);
+}
+
+.seg-opt:hover {
+  color: var(--text);
+}
+
+.seg-opt[aria-checked="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 500;
+  box-shadow: 0 0 0 1px var(--border);
+}
+
+/* A saved server's colour, to pick. */
+.swatches {
+  flex: none;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.swatch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: #fff;
+}
+
+/* ---------- settings: users and roles ---------- */
+.person-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.cell-name .person-avatar {
+  margin-right: 2px;
+}
+
+.chip.small {
+  height: 20px;
+  padding: 0 7px;
+  font-size: var(--xs);
+}
+
+.chip.ghost {
+  background: transparent;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.chips.tight {
+  gap: 4px;
+}
+
+.table td.muted {
+  color: var(--muted);
+}
+
+.filter-field {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 180px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--faint);
+}
+
+.filter-field:focus-within {
+  box-shadow: var(--focus-glow);
+}
+
+.filter-field input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.browse > .listing.people-list {
+  flex: 1 1 400px;
+}
+
+.detail-panel {
+  flex: 1.5 1 560px;
+  overflow: auto;
+}
+
+.detail-panel .settings {
+  max-width: none;
+  gap: 18px;
+  padding: 4px 16px 24px;
+}
+
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 12px;
+}
+
+.detail-head .who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.detail-head .name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detail-head .detail {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.detail-head .tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A role's mark: rounded, so a fill and no border. */
+.role-badge {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--accent);
+}
+
+[data-theme="dark"] .role-badge {
+  color: var(--text);
+}
+
+/* An on/off switch. */
+.switch {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--strong);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  background: #fff;
+  transition: left 0.12s ease;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  left: 14px;
+}
+
+.switch:disabled {
+  opacity: 0.6;
+}
+
+/* Steps of a level that a role already gives. */
+.seg-opt[data-inherited="true"] {
+  background: var(--tint);
+  color: var(--text);
+}
+
+.seg-opt[aria-checked="true"][data-inherited="true"] {
+  background: var(--surface);
+}
+
+.seg-opt:disabled {
+  cursor: default;
+}
+
+/* The access table of a user or role. */
+.access-head,
+.access-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 100px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+}
+
+.access-head.two,
+.access-row.two {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.access-head {
+  min-height: 32px;
+  font-size: var(--xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.access-head:not(.two) span:last-child {
+  text-align: right;
+}
+
+.access-row {
+  box-sizing: border-box;
+  min-height: 50px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.access-row .db {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.access-row .db > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.access-row.coll .db {
+  padding-left: 14px;
+}
+
+.access-row .db .text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.access-row .db .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.access-row .db .title.mono {
+  font-weight: 400;
+}
+
+.access-row .via {
+  font-size: var(--xs);
+  color: var(--muted);
+}
+
+.access-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+}
+
+.access-foot .hint {
+  font-size: var(--xs);
+  color: var(--faint);
+}
+
+.btn.link.inline {
+  height: auto;
+  padding: 0;
+}
+
+.role-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.role-picks legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.people-list th {
+  white-space: nowrap;
+}
+
+/* Members' avatars overlapping a little. */
+.stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.stack .person-avatar + .person-avatar {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.stack .more {
+  margin-left: 6px;
+  font-size: var(--xs);
+  color: var(--muted);
+}

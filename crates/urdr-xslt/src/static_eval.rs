@@ -51,11 +51,12 @@ pub fn system_property(local: &str) -> &'static str {
         "vendor-url" => "https://github.com/silencesys/dh--urdr",
         "product-name" => "Urdr",
         "product-version" => env!("CARGO_PKG_VERSION"),
-        "is-schema-aware" | "supports-streaming" | "supports-dynamic-evaluation" => "no",
+        "is-schema-aware" | "supports-streaming" => "no",
         "supports-serialization"
         | "supports-namespace-axis"
         | "supports-backwards-compatibility"
-        | "supports-higher-order-functions" => "yes",
+        | "supports-higher-order-functions"
+        | "supports-dynamic-evaluation" => "yes",
         "xpath-version" => "3.1",
         "xsd-version" => "1.1",
         _ => "",
@@ -66,8 +67,7 @@ pub fn system_property(local: &str) -> &'static str {
 /// `element-available`.
 #[must_use]
 pub fn element_available(local: &str) -> bool {
-    // Dynamic evaluation is an optional feature Urdr does not offer.
-    local != "evaluate" && crate::names::element(local).is_some()
+    crate::names::element(local).is_some()
 }
 
 /// XSLT functions a static expression may call, and whether a call with
@@ -335,7 +335,7 @@ mod tests {
     fn xslt_functions() {
         assert!(holds("system-property('xsl:version') = '3.0'"));
         assert!(holds("element-available('xsl:if')"));
-        assert!(!holds("element-available('xsl:evaluate')"));
+        assert!(holds("element-available('xsl:evaluate')"));
         assert!(holds("function-available('concat')"));
         assert!(holds("function-available('abs', 1)"));
         assert!(!holds("function-available('abs', 3)"));

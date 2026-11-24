@@ -776,3 +776,106 @@ fn parameter_and_instruction_error_codes() {
         "XTSE1130"
     );
 }
+
+#[test]
+fn xsl_evaluate_compiles_its_target_expression() {
+    let main = |body: &str| format!(r#"<xsl:template match="/">{body}</xsl:template>"#);
+    // Parameters, from xsl:with-param and with-params; with-params wins.
+    assert_eq!(
+        run(
+            &main(
+                r#"<xsl:evaluate xpath="'$a + $b'" with-params="map { QName('', 'b'): 10 }"><xsl:with-param name="a" select="1"/><xsl:with-param name="b" select="2"/></xsl:evaluate>"#
+            ),
+            "<a/>"
+        ),
+        "11"
+    );
+    // The context item, and the namespaces of the element.
+    assert_eq!(
+        run(
+            &main(r#"<xsl:evaluate xpath="'string(p:b/@n)'" context-item="*" xmlns:p="urn:p"/>"#),
+            r#"<a xmlns:q="urn:p"><q:b n="x"/></a>"#
+        ),
+        "x"
+    );
+    // Without a context item the focus is absent.
+    assert_eq!(
+        error(&main(r#"<xsl:evaluate xpath="'.'"/>"#), "<a/>"),
+        "XPDY0002"
+    );
+    // Public stylesheet functions can be called; private ones cannot.
+    let functions = r#"<xsl:function name="f:pub" visibility="public" xmlns:f="urn:f"><xsl:param name="x"/><xsl:sequence select="$x * 2"/></xsl:function><xsl:function name="f:priv" xmlns:f="urn:f"><xsl:param name="x"/><xsl:sequence select="$x"/></xsl:function>"#;
+    assert_eq!(
+        run(
+            &format!(
+                "{functions}{}",
+                main(r#"<xsl:evaluate xpath="'f:pub(21)'" xmlns:f="urn:f"/>"#)
+            ),
+            "<a/>"
+        ),
+        "42"
+    );
+    assert_eq!(
+        error(
+            &format!(
+                "{functions}{}",
+                main(r#"<xsl:evaluate xpath="'f:priv(21)'" xmlns:f="urn:f"/>"#)
+            ),
+            "<a/>"
+        ),
+        "XTDE3160"
+    );
+    // A target expression that is not XPath, and a context of two items.
+    assert_eq!(
+        error(&main(r#"<xsl:evaluate xpath="'1 +'"/>"#), "<a/>"),
+        "XTDE3160"
+    );
+    assert_eq!(
+        error(
+            &main(r#"<xsl:evaluate xpath="'.'" context-item="(1, 2)"/>"#),
+            "<a/>"
+        ),
+        "XTTE3210"
+    );
+    // The result converts to the `as` type.
+    assert_eq!(
+        error(
+            &main(
+                r#"<xsl:evaluate xpath="'(1, 2)'" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"#
+            ),
+            "<a/>"
+        ),
+        "XPTY0004"
+    );
+}
+
+#[test]
+fn copied_elements_keep_the_namespaces_asked_for() {
+    let body = r#"
+        <xsl:variable name="inner"><r xmlns="uri:r" xmlns:s="uri:s"/></xsl:variable>
+        <xsl:template match="/">
+          <!-- inherit-namespaces="no": the copy does not get d. -->
+          <xsl:variable name="v">
+            <c xmlns:d="uri:d" xsl:inherit-namespaces="no"><xsl:copy-of select="$inner/*"/></c>
+          </xsl:variable>
+          <!-- copy-namespaces="no": the copy loses s, and inherits d. -->
+          <xsl:variable name="w">
+            <c xmlns:d="uri:d"><xsl:copy-of select="$inner/*" copy-namespaces="no"/></c>
+          </xsl:variable>
+          <!-- xsl:copy with inherit-namespaces="no". -->
+          <xsl:variable name="y">
+            <xsl:for-each select="$w/*">
+              <xsl:copy inherit-namespaces="no"><xsl:copy-of select="$inner/*"/></xsl:copy>
+            </xsl:for-each>
+          </xsl:variable>
+          <!-- A prefixed literal element has the default namespace too. -->
+          <xsl:variable name="x"><a xmlns="uri:a"><b:b xmlns:b="uri:b"/></a></xsl:variable>
+          <out v="{sort(in-scope-prefixes($v//*:r))}" w="{sort(in-scope-prefixes($w//*:r))}"
+               y="{sort(in-scope-prefixes($y//*:r))}" x="{namespace-uri-for-prefix('', $x//*:b)}"/>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, "<a/>"),
+        r#"<out v=" s xml" w=" d xml" y=" s xml" x="uri:a"/>"#
+    );
+}

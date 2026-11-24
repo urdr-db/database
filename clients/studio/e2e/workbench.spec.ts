@@ -159,3 +159,33 @@ test("one + opens a tab whose language follows its text or the status line", asy
   await choose(language, "XSLT 3.0");
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText("xsl:stylesheet");
 });
+
+test("binds a query's external variables, typed as written", async ({ page }) => {
+  await login(page);
+  await type(
+    page,
+    "declare variable $word external; declare variable $n as xs:integer external; " +
+      "declare variable $doc external; declare variable $day as xs:date external; " +
+      "string-join(($word, $n + 1, count($doc//b), month-from-date($day)), '|')",
+  );
+  await expect(page.getByRole("button", { name: /^Variables none/ })).toBeVisible();
+  await page.getByRole("button", { name: /^Variables none/ }).click();
+  const form = page.getByRole("form", { name: "External variables" });
+  await form.getByLabel("Variables").fill("$word = x') || 'not code\nn as int = 1");
+  await expect(form.getByRole("alert")).toContainText("is not a type");
+  await expect(form.getByRole("button", { name: "Apply" })).toBeDisabled();
+  await form
+    .getByLabel("Variables")
+    .fill("# input never becomes query text\n$word = x') || 'not code\nn as xs:integer = 41\ndoc as xml = <a><b/><b/></a>\nday as xs:date = 2026-11-24");
+  await form.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("button", { name: /^Variables 4 set/ })).toBeVisible();
+  await page.getByRole("textbox", { name: "Query" }).press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["x') || 'not code|42|2|11"]);
+
+  // A wrong value is the server's error, under Messages.
+  await page.getByRole("button", { name: /^Variables 4 set/ }).click();
+  await form.getByLabel("Variables").fill("n as xs:integer = many");
+  await form.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("textbox", { name: "Query" }).press("ControlOrMeta+Enter");
+  await expect(page.getByRole("region", { name: "Results" }).getByRole("alert")).toContainText("FORG0001");
+});

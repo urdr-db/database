@@ -74,6 +74,13 @@ export function rememberServer(s: SavedServer): SavedServer[] {
   return list;
 }
 
+/** Gives saved server `s` another colour, keeping its place in the list. */
+export function recolourServer(s: SavedServer, color: string): SavedServer[] {
+  const list = loadServers().map((o) => (same(o, s) ? { ...o, color } : o));
+  store(list);
+  return list;
+}
+
 export function forgetServer(s: SavedServer): SavedServer[] {
   const list = loadServers().filter((o) => !same(o, s));
   store(list);

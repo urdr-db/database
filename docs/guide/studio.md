@@ -63,6 +63,13 @@ text stay in your browser between visits.
   one level at a time; the arrows pick one and Enter or Tab takes it.
   Queries that name their documents with `collection()` or `doc()` need
   no context.
+- **Variables** gives values to the variables a query declares
+  `external`, one `name = value` per line, as the shell's `\bind` does.
+  A value is a string unless you name its type: `n as xs:integer = 41`,
+  `day as xs:date = 2026-11-24`, `doc as xml = <a/>` or `as json`. A
+  value is never pasted into the query text, so it cannot change what
+  the query does: this is where input from other people belongs. The tab
+  keeps its variables, and a query that declares none ignores them.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 
@@ -285,7 +292,7 @@ a copy of itself, so it opens with no network at all.
 
 - **The start screen shows the login and your projects together.** Click a
   project, **All projects**, or **Start without a server** to work
-  without logging in. Query, Projects and Guides are there; Browse, Admin
+  without logging in. Query, Projects and Guides are there; Browse, Settings
   and Logs come with a login.
 - **Without a login** you edit, format and check your project files, with
   the suggestions that need no server. **Run**, **Explain**, transactions,
@@ -478,15 +485,22 @@ next to the data, in stylesheet tabs of the query workbench.
   new stylesheet tab with that document as its source.
 - Above the editor, **Source** picks the stored document to transform.
   **Parameters** sets the stylesheet's top-level `xsl:param` values, one
-  `name = value` per line (each value is a string), and an initial
-  template for stylesheets that start from one instead of a source.
-  **Timeout** limits the run as for queries.
+  `name = value` per line (each value is a string), an initial
+  template for stylesheets that start from one instead of a source, and
+  **Check xsl:assert**: assertions are skipped unless you tick it, as the
+  XSLT specification asks; ticked, a false one stops the run with
+  `XTMM9001`. **Timeout** limits the run as for queries.
 - **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
   first, then each `xsl:result-document` by its `href`, with its output
   method and size. Copy or download each one; an HTML result has
   **Preview**, which shows the page as a browser would, without running
   its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
   under **Messages**, and Esc cancels a long run.
+- What the stylesheet says with `xsl:message`, and the text of a failed
+  `xsl:assert`, is listed under **Messages** too, in the order it said
+  it, with a count on the tab. When a run stops, its messages are listed
+  under the error, so a `terminate="yes"` message tells you why. Each run
+  replaces the last run's messages.
 - A schema is not a stylesheet. When the tab holds an XML Schema
   (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
   not send it and **Messages** says so: a schema checks documents rather
@@ -515,7 +529,7 @@ A document can name its schema by a web address, such as TEI's
 `https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`.
 The server downloads it once and keeps the copy, but only from sites on
 its list ([Schemas on the web](validation.md#schemas-on-the-web)).
-Administrators manage the list under **Admin › Schema sites**: **Add
+Administrators manage the list under **Settings › Schema sites**: **Add
 site** takes a site such as `tei-c.org` or `*.example.org` (every
 subdomain), and it applies at once, for every user and client. Sites
 set in the server's configuration (`urdr.toml` or
@@ -536,7 +550,7 @@ project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-
 
 ## Indexes
 
-**Admin › Indexes** lists each collection of a database with its value
+**Settings › Indexes** lists each collection of a database with its value
 index, full-text indexes and range indexes. Pick a collection to see
 their definitions. With `manage` on the collection you can:
 
@@ -553,6 +567,44 @@ their definitions. With `manage` on the collection you can:
 
 **Defer for an import** and **Build now** are for big imports. See
 [Indexes](indexes.md) for what each kind of index does.
+
+## Settings
+
+The cog in the rail opens **Settings**. Its sections come in two groups:
+what is yours (**My account**, **Studio**) and the server's (**Users**,
+**Roles**, **Backups**, **Schema sites**, **Indexes**). You see only the
+sections you may use.
+
+- **My account** shows who you are and on which server, your roles, and
+  what you may do: each database you can open with your level on it (Read,
+  Write or Manage, where Manage includes Write and Write includes Read),
+  collections where you may do more, and the server-wide rights such as
+  creating databases. If you may manage users, each line also says where it
+  comes from: a role, or a grant of your own. Here you change your password
+  and log out. Administrators also see their latest sign-ins from the
+  server's log; the server keeps it in memory, so it starts empty after
+  every restart.
+- **Studio** holds the choices kept in this browser only: the theme, the
+  saved servers (give one another colour, or forget it) and the query
+  history.
+- **Users** (for those who may manage users) lists everyone with their
+  roles; a user with no role and no grant is marked **no access**, and
+  administrators also see when each one last signed in since the server
+  started. Click a user to manage them: each role is a switch, and the
+  **Databases** table has a row for every database and for each collection
+  with a grant. In it you pick the user's own level (None, Read, Write or
+  Manage). Steps their roles already give are shaded green, since an own
+  grant can only add to them, and **Result** shows what they end up with.
+  **Grant on a collection** adds a row for one collection. Below, the
+  server-wide rights are switches. **New user** asks for a name and a
+  password, which Studio can generate for you to pass on, and the roles to
+  start with.
+- **Roles** lists each role with its members and what it allows, the
+  built-in **admin** role first (it allows everything and cannot be
+  changed). A role's panel adds and removes members, sets its level per
+  database and collection in the same table, and switches its server-wide
+  rights. **Duplicate** makes a new role with the same grants and no
+  members.
 
 ## Logs
 

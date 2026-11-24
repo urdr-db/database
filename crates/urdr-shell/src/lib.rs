@@ -127,6 +127,13 @@ pub(crate) struct Settings {
     pub(crate) txn: Option<(u64, String)>,
     /// External variables from `\bind`, sent with every query.
     pub(crate) variables: Vec<bind::Binding>,
+    /// The query language and its version, from `\language`; an empty
+    /// version is the server default.
+    pub(crate) language: v1::QueryLanguage,
+    pub(crate) language_version: String,
+    /// Serialization parameters from `\serialize`, sent with every query,
+    /// in the order they were set.
+    pub(crate) serialization: Vec<(String, String)>,
 }
 
 /// What a statement asks the shell to do next.
@@ -184,7 +191,12 @@ impl Shell {
     pub(crate) fn query_for(&self, text: &str) -> Query {
         let mut query = Query::new(text)
             .output(self.settings.method)
-            .timeout_ms(self.settings.timeout_ms);
+            .timeout_ms(self.settings.timeout_ms)
+            .language(self.settings.language)
+            .language_version(&self.settings.language_version);
+        for (name, value) in &self.settings.serialization {
+            query = query.parameter(name, value);
+        }
         if let Some((db, path)) = &self.settings.context {
             query = query.context(db, path);
         }
@@ -320,6 +332,9 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
             raw: args.raw,
             txn: None,
             variables: Vec::new(),
+            language: v1::QueryLanguage::Xquery,
+            language_version: String::new(),
+            serialization: Vec::new(),
         },
     };
     if !one_shot {

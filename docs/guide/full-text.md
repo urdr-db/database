@@ -7,7 +7,7 @@ the [value index](indexes.md), which matches whole values.
 ## Declaring an index
 
 A full-text index belongs to a collection. Declare it on Studio's index
-screen (**Admin → Indexes**), with `\create-fulltext-index` in the shell
+screen (**Settings → Indexes**), with `\create-fulltext-index` in the shell
 ([reference](../shell.md#indexes-from-the-shell)), from a client, or
 with the Rust API (`Session::create_fulltext_index` with a
 `FullTextDef`). The server builds it for the documents already stored and

@@ -831,6 +831,7 @@ pub(crate) fn builtin(
         Namespace::Math => None,
         Namespace::Ft => return crate::fulltext::call(f.local, &args, cx, span),
         Namespace::Validate => return crate::validation::call(f.local, &args, cx, span),
+        Namespace::Xpath => return crate::evaluate::evaluate(&args, cx, span),
     };
     if let Some(r) = hof {
         return r;

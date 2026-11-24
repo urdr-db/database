@@ -835,13 +835,23 @@ their in-scope namespaces, or only those their names use under `declare
 copy-namespaces no-preserve`. Under `no-inherit` a copied element does
 not inherit its new parent's namespaces: the copy undeclares them (the
 tree keeps an empty URI for the prefix, which XML 1.0 output leaves out).
+Elements below the copied element keep exactly their own in-scope
+namespaces and, under `inherit`, the new parent's: a binding their copied
+ancestor has and they lack is undeclared in the copy too (XQuery 3.1,
+section 3.9.1.3). The pragma `urdr:copy-namespaces` sets the mode for the
+constructors, `copy … modify` and `transform with` expressions in its
+body, as the prolog declaration does for the whole module:
+`(# urdr:copy-namespaces no-preserve, inherit #) { $doc transform with {} }`
+(`XQST0013` for contents that are not a mode). XSLT uses it for
+`copy-namespaces="no"` and `inherit-namespaces="no"`.
 
 An element's in-scope namespaces are those declared by its own and its
 enclosing direct constructors' namespace declaration attributes, plus
 namespace fixup for its own names. An element built in an enclosed
 expression (`<a xmlns:p="u">{element b {}}</a>`) therefore has `p` in
 scope too, while a binding fixup made for the parent's names (`<e
-a:x="1"><n/></e>`) is not inherited by a nested element. A namespace
+a:x="1"><n/></e>`) is not inherited by a nested element; a namespace
+node in the nested element may bind that prefix again. A namespace
 node that binds the prefix fixup chose for the element's name renames
 the element to an `ns0`-style prefix; one that conflicts with a declared
 prefix, or puts a default namespace on an element in no namespace,
@@ -1068,6 +1078,24 @@ came from, so `$module("functions")(QName(...))(1)` and closures the
 module returns call into the right one. Errors: `FOQM0001` for an empty
 URI, `FOQM0002` when no module is found, `FOQM0003` for a static error
 in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1.
+
+`xpath:evaluate($expression, $options)` (namespace `urn:urdr:xpath`,
+decision `xsl-evaluate`, module `evaluate.rs`) compiles an XPath 3.1
+expression while the query runs, which is what `xsl:evaluate` needs. The
+options give its static context: `namespaces` (prefix to URI, `""` for
+the default element namespace), `base-uri`, `default-collation`,
+`variables` (QName to value) and `functions`, named function items the
+expression may call by name. `context-item` gives the context item, at
+position 1 of 1; without it the focus is absent. The decimal formats are
+the calling module's. The expression becomes the body of an inline
+function whose parameters are its variables and the context item, and a
+function item in `functions` becomes a declared function of the
+expression's module that calls the item. The module is analyzed and
+planned like a loaded one and runs as another program of the run. The
+resulting function is kept per run, by expression and static context (at
+most 256 of them), so evaluating the same expression again with other
+values only calls it. Static errors keep their own codes (`XPST0003`,
+`XPST0008`, `XPST0017`); options of the wrong type are `XPTY0004`.
 
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
