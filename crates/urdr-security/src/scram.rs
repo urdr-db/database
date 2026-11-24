@@ -29,7 +29,7 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;
-use hmac::Mac as _;
+use hmac::{KeyInit as _, Mac as _};
 use sha2::{Digest as _, Sha256};
 
 type HmacSha256 = hmac::Hmac<Sha256>;
