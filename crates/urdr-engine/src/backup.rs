@@ -230,7 +230,8 @@ fn write_manifest(temp: &Path, now: SystemTime, records: u64) -> Result<(), Engi
     });
     let path = temp.join(MANIFEST);
     fs::write(&path, manifest.to_string().as_bytes())
-        .and_then(|()| fs::File::open(&path)?.sync_all())
+        // Windows flushes only a handle opened for writing.
+        .and_then(|()| fs::OpenOptions::new().write(true).open(&path)?.sync_all())
         .map_err(|e| io_error("write", &path, &e))?;
     sync_dir(temp)
 }

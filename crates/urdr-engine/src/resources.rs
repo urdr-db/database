@@ -181,7 +181,10 @@ fn copy_files(from: &Path, to: &Path) -> Result<(), EngineError> {
         }
         let target = to.join(entry.file_name());
         fs::copy(entry.path(), &target).map_err(|e| io_error("copy", &entry.path(), &e))?;
-        fs::File::open(&target)
+        // Windows flushes only a handle opened for writing.
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&target)
             .and_then(|f| f.sync_all())
             .map_err(|e| io_error("sync", &target, &e))?;
     }
