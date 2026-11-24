@@ -1,0 +1,1 @@
+- `@urdr/client`: export `BUILTIN_FUNCTIONS`, the server's built-in functions for an editor's completion, generated from the server's function table and checked by the `urdr-xq-functions` test `function_catalog` (formerly `studio_catalog`, which wrote Studio's own copy; decision `studio-boundary`).

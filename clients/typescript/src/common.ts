@@ -1,4 +1,18 @@
 /** Everything but the transports: shared by the Node.js and browser entry points. */
+export { BUILTIN_FUNCTIONS } from "./functions.js";
+
+/** One of the server's built-in functions, as `BUILTIN_FUNCTIONS` lists it. */
+export interface BuiltinFunction {
+  /** The predeclared prefix of its namespace, such as `fn` or `map`. */
+  prefix: string;
+  name: string;
+  /** Fixed numbers of arguments, below `variadicFrom` if there is one. */
+  arities: number[];
+  /** The XPath and XQuery version that added it: `1.0`, `3.0`, `3.1` or `4.0`. */
+  since: string;
+  /** Takes this many arguments or more (`fn:concat`). */
+  variadicFrom?: number;
+}
 export * from "./frame.js";
 export * from "./errors.js";
 export {
