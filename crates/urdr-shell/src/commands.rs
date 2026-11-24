@@ -113,12 +113,12 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ("rollback", "", "throw away everything the transaction did"),
     (
         "transform",
-        "DB STYLESHEET [SOURCE] [NAME=VALUE ...]",
-        "run a stored XSLT stylesheet over a stored document and print the result",
+        "DB STYLESHEET [SOURCE] [NAME=VALUE ...] [--OPTION ...]",
+        "run an XSLT stylesheet and print the result; options: --source DB PATH, --source-file FILE, --stylesheet-file FILE, --template NAME, --mode NAME, --bound",
     ),
     (
         "transform-save",
-        "FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...]",
+        "FOLDER DB STYLESHEET [SOURCE] [NAME=VALUE ...] [--OPTION ...]",
         "like transform, and save the stylesheet's result documents in FOLDER",
     ),
     (
@@ -554,11 +554,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             rt.block_on(client.delete_document_if(d, p, Some(version)))?;
         }
         ("transform", [d, sheet, rest @ ..]) => {
-            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s), out)?;
+            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s)?, out)?;
             print_transform(&results, None, out)?;
         }
         ("transform-save", [folder, d, sheet, rest @ ..]) => {
-            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s), out)?;
+            let results = run_transform(client, rt, &transform_args(d, sheet, rest, s)?, out)?;
             print_transform(&results, Some(std::path::Path::new(folder)), out)?;
         }
         ("validate", [d, p, schema @ ..]) if schema.len() <= 1 => {
@@ -932,25 +932,71 @@ fn print_outline(o: &v1::SchemaOutline, out: &mut dyn Write) -> Result<(), Clien
     Ok(())
 }
 
-/// The request for `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]`:
-/// words with `=` are string parameters, the one without is the source
-/// document in the same database.
+/// The request for `\transform DB STYLESHEET [SOURCE] [NAME=VALUE ...]
+/// [OPTION ...]`: words with `=` are string parameters, the one without is
+/// the source document in the same database, and options start with `--`:
+///
+/// - `--source DB PATH`: the source is stored in another database;
+/// - `--source-file FILE`: the source is the local FILE, sent;
+/// - `--stylesheet-file FILE`: the stylesheet is the local FILE, sent and
+///   read as if stored at STYLESHEET, so its imports resolve there;
+/// - `--template NAME`, `--mode NAME`: the initial template or mode;
+/// - `--bound`: the values of `\bind` are parameters too, typed as bound;
+///   a `NAME=VALUE` word wins over a bound value of the same name.
 fn transform_args(
     database: &str,
     stylesheet: &str,
     rest: &[&str],
     settings: &crate::Settings,
-) -> urdr_client::Transform {
-    let mut t = urdr_client::Transform::stored(database, stylesheet.trim_matches('/'))
+) -> Result<urdr_client::Transform, ClientError> {
+    let read = |file: &str| {
+        std::fs::read(file).map_err(|e| ClientError::Config(format!("cannot read {file}: {e}")))
+    };
+    let usage = || usage("transform");
+    let stylesheet = stylesheet.trim_matches('/');
+    let mut t = urdr_client::Transform::stored(database, stylesheet)
         .timeout_ms(settings.timeout_ms)
         .assertions(settings.assertions);
-    for word in rest {
-        t = match word.split_once('=') {
-            Some((name, value)) => t.param(name, vec![v1::value_item::Kind::String(value.into())]),
-            None => t.source(database, word.trim_matches('/')),
+    let mut named = Vec::new();
+    let mut bound = false;
+    let mut words = rest.iter();
+    while let Some(word) = words.next() {
+        let mut value = || words.next().copied().ok_or_else(usage);
+        t = match *word {
+            "--source" => {
+                let db = value()?;
+                t.source(db, value()?.trim_matches('/'))
+            }
+            "--source-file" => t.source_text(&read(value()?)?),
+            "--stylesheet-file" => {
+                let text = read(value()?)?;
+                let mut t = t;
+                t.message.stylesheet_text = text;
+                t
+            }
+            "--template" => t.initial_template(value()?),
+            "--mode" => t.initial_mode(value()?),
+            "--bound" => {
+                bound = true;
+                t
+            }
+            w if w.starts_with("--") => return Err(usage()),
+            w => match w.split_once('=') {
+                Some((name, value)) => {
+                    named.push(name.to_owned());
+                    t.param(name, vec![v1::value_item::Kind::String(value.into())])
+                }
+                None => t.source(database, w.trim_matches('/')),
+            },
         };
     }
-    t
+    if bound {
+        let extra: Vec<_> = crate::bind::parameters(&settings.variables)
+            .filter(|p| !(p.namespace_uri.is_empty() && named.contains(&p.local_name)))
+            .collect();
+        t.message.parameters.extend(extra);
+    }
+    Ok(t)
 }
 
 /// Runs a stylesheet, printing its messages first, one `message:` line
@@ -1281,7 +1327,8 @@ mod tests {
             "/xsl/a.xsl",
             &["e/1.xml", "title=Big Words"],
             &settings,
-        );
+        )
+        .unwrap();
         let m = &t.message;
         assert_eq!(
             (m.stylesheet_database.as_str(), m.stylesheet_path.as_str()),
