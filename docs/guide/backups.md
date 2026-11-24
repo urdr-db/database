@@ -60,7 +60,7 @@ name `urdr:RES0003`.
 ## How to use it
 
 Backups are available from `urdr shell`, from programs over the
-protocol, and in Studio's Admin pages:
+protocol, and in Studio's Settings pages:
 
 ```text
 urdr> \backup dict

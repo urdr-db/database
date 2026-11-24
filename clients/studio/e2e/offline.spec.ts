@@ -27,7 +27,7 @@ test("the offline app edits a project with no server, and runs it after a login"
   // Without a server: Query, Projects and Guides, and no database pages.
   await expect(page.getByText("Not logged in", { exact: true })).toBeVisible();
   await expect(rail(page, "Browse")).toHaveCount(0);
-  await expect(rail(page, "Admin")).toHaveCount(0);
+  await expect(rail(page, "Settings")).toHaveCount(0);
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill("Field notes");
   await dialog(page).getByRole("button", { name: "Create" }).click();

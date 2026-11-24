@@ -18,7 +18,7 @@ Urdr has four kinds. Two are automatic and need no setup; two you declare.
 > **Where to set these.** Every tool but the HTTP API declares and drops
 > indexes and switches a collection's value index (decision
 > [`index-admin`](../decisions/index-admin.md)): Studio's index screen
-> (**Admin → Indexes**), the shell (`\create-range-index`,
+> (**Settings → Indexes**), the shell (`\create-range-index`,
 > `\create-fulltext-index`, `\value-index`, see
 > [the shell reference](../shell.md#indexes-from-the-shell)), the Rust
 > client (`create_range_index`, `set_value_index`), the TypeScript client

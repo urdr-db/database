@@ -285,7 +285,7 @@ a copy of itself, so it opens with no network at all.
 
 - **The start screen shows the login and your projects together.** Click a
   project, **All projects**, or **Start without a server** to work
-  without logging in. Query, Projects and Guides are there; Browse, Admin
+  without logging in. Query, Projects and Guides are there; Browse, Settings
   and Logs come with a login.
 - **Without a login** you edit, format and check your project files, with
   the suggestions that need no server. **Run**, **Explain**, transactions,
@@ -515,7 +515,7 @@ A document can name its schema by a web address, such as TEI's
 `https://tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng`.
 The server downloads it once and keeps the copy, but only from sites on
 its list ([Schemas on the web](validation.md#schemas-on-the-web)).
-Administrators manage the list under **Admin › Schema sites**: **Add
+Administrators manage the list under **Settings › Schema sites**: **Add
 site** takes a site such as `tei-c.org` or `*.example.org` (every
 subdomain), and it applies at once, for every user and client. Sites
 set in the server's configuration (`urdr.toml` or
@@ -536,7 +536,7 @@ project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-
 
 ## Indexes
 
-**Admin › Indexes** lists each collection of a database with its value
+**Settings › Indexes** lists each collection of a database with its value
 index, full-text indexes and range indexes. Pick a collection to see
 their definitions. With `manage` on the collection you can:
 
@@ -553,6 +553,26 @@ their definitions. With `manage` on the collection you can:
 
 **Defer for an import** and **Build now** are for big imports. See
 [Indexes](indexes.md) for what each kind of index does.
+
+## Settings
+
+The cog in the rail opens **Settings**. Its sections come in two groups:
+what is yours (**My account**, **Studio**) and the server's (**Users**,
+**Roles**, **Backups**, **Schema sites**, **Indexes**). You see only the
+sections you may use.
+
+- **My account** shows who you are and on which server, your roles, and
+  what you may do: each database you can open with your level on it (Read,
+  Write or Manage, where Manage includes Write and Write includes Read),
+  collections where you may do more, and the server-wide rights such as
+  creating databases. If you may manage users, each line also says where it
+  comes from: a role, or a grant of your own. Here you change your password
+  and log out. Administrators also see their latest sign-ins from the
+  server's log; the server keeps it in memory, so it starts empty after
+  every restart.
+- **Studio** holds the choices kept in this browser only: the theme, the
+  saved servers (give one another colour, or forget it) and the query
+  history.
 
 ## Logs
 

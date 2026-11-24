@@ -1,26 +1,33 @@
-// The admin screens (work package ST-06): the user's own account; users,
-// roles and grants (spec/protocol §4b); backups (§4c); schema sites and
-// downloaded schemas (§4d, decision `schema-sources`); indexes (§4a, in
-// Indexes.tsx). Each section shows
+// The Settings page (work package ST-06): the user's own account and
+// Studio's own preferences; users, roles and grants (spec/protocol §4b);
+// backups (§4c); schema sites and downloaded schemas (§4d, decision
+// `schema-sources`); indexes (§4a, in Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
-import { useCallback, useEffect, useState } from "react";
-import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, UserInfo } from "@urdr/client";
+import { Fragment, useCallback, useEffect, useState } from "react";
+import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { PanelHead } from "../components/PanelHead";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
+import { accessFrom, LEVEL_NAME, SERVER_PRIVILEGE_TEXT, SERVER_PRIVILEGES, sourceText, type Level, type Sourced } from "../lib/access";
 import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
+import { forgetServer, loadServers, recolourServer, SERVER_COLOURS, type SavedServer } from "../lib/servers";
+import { hasKeptSession, type Session } from "../lib/session";
+import { clearHistory, loadHistory, onHistory } from "../lib/storage";
+import type { ThemeChoice } from "../lib/theme";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
-type Section = "account" | "users" | "roles" | "backups" | "schemas" | "indexes";
+type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "indexes";
 
-const SECTIONS: { id: Section; label: string; icon: "user" | "users" | "shield" | "backup" | "globe" | "index" }[] = [
-  { id: "account", label: "My account", icon: "user" },
-  { id: "users", label: "Users", icon: "users" },
+/** The sections, in two groups: what is the user's own, and the server's. */
+const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "index"; group?: string }[] = [
+  { id: "account", label: "My account", icon: "user", group: "You" },
+  { id: "studio", label: "Studio", icon: "monitor" },
+  { id: "users", label: "Users", icon: "users", group: "Server" },
   { id: "roles", label: "Roles", icon: "shield" },
   { id: "backups", label: "Backups", icon: "backup" },
   { id: "schemas", label: "Schema sites", icon: "globe" },
@@ -61,12 +68,26 @@ type Modal =
 
 export interface AdminProps {
   client: Client;
+  session: Pick<Session, "address" | "name" | "color">;
   perms: Permissions;
+  theme: ThemeChoice;
+  onTheme(t: ThemeChoice): void;
   /** After a change that may change the user's own permissions. */
   onChanged(): void;
+  onLogOut(): void;
 }
 
-export function Admin({ client, perms, onChanged }: AdminProps) {
+/** The user's own sign-ins from the server log, and how long it reaches back. */
+interface SignIns {
+  entries: ServerLogEntry[];
+  /** Since when the server has been running, if it says. */
+  since?: Date;
+}
+
+/** Sign-ins shown on My account. */
+const SIGN_INS = 5;
+
+export function Admin({ client, session, perms, theme, onTheme, onChanged, onLogOut }: AdminProps) {
   const manager = perms.canManageUsers();
   // Restoring and deleting backups need the admin role (decision `database-backup`).
   const admin = perms.isAdmin();
@@ -74,6 +95,8 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   const [modal, setModal] = useState<Modal>();
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
   const [me, setMe] = useState<Privileges>();
+  const [sources, setSources] = useState<Sourced[]>();
+  const [signIns, setSignIns] = useState<SignIns>();
   const [users, setUsers] = useState<UserInfo[]>();
   const [roles, setRoles] = useState<RoleInfo[]>();
   const [backups, setBackups] = useState<BackupInfo[]>();
@@ -85,7 +108,13 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   const load = useCallback(async () => {
     setError(undefined);
     try {
-      if (section === "account") setMe(await client.showPrivileges());
+      if (section === "account") {
+        const [p, d] = await Promise.all([client.showPrivileges(), client.listDatabases()]);
+        setMe(p);
+        setDatabases(d);
+        setSources(manager ? await grantSources(client, p.user).catch(() => undefined) : undefined);
+        setSignIns(admin ? await ownSignIns(client, p.user).catch(() => undefined) : undefined);
+      }
       if (section === "users" || section === "roles") {
         const [u, r, d] = await Promise.all([client.listUsers(), client.listRoles(), client.listDatabases()]);
         setUsers(u);
@@ -101,7 +130,7 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
     } catch (e) {
       setError(message(e));
     }
-  }, [client, section]);
+  }, [client, section, manager, admin]);
 
   useEffect(() => {
     void load();
@@ -136,31 +165,61 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
 
   return (
     <>
-      <aside className="panel explorer" aria-label="Admin" style={{ flexBasis: explorerWidth }}>
-        <PanelHead label="Admin" />
-        <nav aria-label="Admin sections" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+      <aside className="panel explorer" aria-label="Settings" style={{ flexBasis: explorerWidth }}>
+        <PanelHead label="Settings" />
+        <nav aria-label="Settings sections" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
           {visible.map((s) => (
-            <button key={s.id} type="button" className="row" aria-current={section === s.id ? "true" : undefined} onClick={() => go(s.id)}>
-              <Icon name={s.icon} size={15} />
-              <span className="name">{s.label}</span>
-            </button>
+            <Fragment key={s.id}>
+              {s.group && (
+                <div className="nav-group" aria-hidden="true">
+                  {s.group}
+                </div>
+              )}
+              <button type="button" className="row" aria-current={section === s.id ? "true" : undefined} onClick={() => go(s.id)}>
+                <Icon name={s.icon} size={15} />
+                <span className="name">{s.label}</span>
+              </button>
+            </Fragment>
           ))}
         </nav>
       </aside>
       <Splitter axis="x" label="Resize the sections" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       {section === "indexes" && <Indexes client={client} perms={perms} />}
-      {section !== "indexes" && (
+      {(section === "account" || section === "studio") && (
+        <main className="browse">
+          <section className="panel settings-page" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
+            {notice && (
+              <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
+                {notice.text}
+              </div>
+            )}
+            {error && (
+              <div className="notice error inline" role="alert">
+                {error}
+              </div>
+            )}
+            {section === "account" && me && (
+              <Account
+                me={me}
+                session={session}
+                sources={sources}
+                databases={databases}
+                signIns={signIns}
+                kept={hasKeptSession()}
+                onPassword={() => setModal({ kind: "password", user: me.user, own: true })}
+                onLogOut={onLogOut}
+              />
+            )}
+            {section === "studio" && <StudioPreferences theme={theme} onTheme={onTheme} current={session} />}
+          </section>
+        </main>
+      )}
+      {section !== "indexes" && section !== "account" && section !== "studio" && (
         <main className="browse">
           <section className="panel listing" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
             <div className="listing-head">
               <h1 className="section-title">{SECTIONS.find((s) => s.id === section)?.label}</h1>
               <span className="actions">
-                {section === "account" && me && (
-                  <button type="button" className="btn" onClick={() => setModal({ kind: "password", user: me.user, own: true })}>
-                    <Icon name="key" size={14} />
-                    Change password
-                  </button>
-                )}
                 {section === "users" && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-user" })}>
                     <Icon name="user" badge="plus" size={14} />
@@ -209,7 +268,6 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
                 {error}
               </div>
             )}
-            {section === "account" && me && <Account me={me} />}
             {section === "users" && users && (
               <div className="table-wrap">
                 <table className="table">
@@ -516,32 +574,392 @@ export function Admin({ client, perms, onChanged }: AdminProps) {
   );
 }
 
-/** The logged-in user's name, roles and grants. */
-function Account({ me }: { me: Privileges }) {
+/** The logged-in user: who they are, what they may do, and how they are signed in. */
+function Account({
+  me,
+  session,
+  sources,
+  databases,
+  signIns,
+  kept,
+  onPassword,
+  onLogOut,
+}: {
+  me: Privileges;
+  session: Pick<Session, "address" | "name" | "color">;
+  /** Where each grant comes from, when the user may list users and roles. */
+  sources?: Sourced[];
+  /** Every database on the server, or `undefined` while unknown. */
+  databases?: string[];
+  /** For administrators, their sign-ins from the server log. */
+  signIns?: SignIns;
+  /** This tab logs in again after a reload. */
+  kept: boolean;
+  onPassword(): void;
+  onLogOut(): void;
+}) {
   const admin = me.roles.includes("admin");
+  const access = accessFrom(sources ?? me.grants.map((grant) => ({ grant })));
+  const known = sources !== undefined;
+  const others = databases ? databases.filter((d) => !access.databases.some((a) => a.database === d)).length : 0;
   return (
-    <div className="admin-body">
-      <dl className="facts wide">
-        <dt>User</dt>
-        <dd>{me.user}</dd>
-        <dt>Roles</dt>
-        <dd>{me.roles.length ? me.roles.map((r) => <span key={r} className="chip">{r}</span>) : "None"}</dd>
-        <dt>May</dt>
-        <dd>
-          {admin ? (
-            "Everything: the admin role allows every action."
-          ) : me.grants.length ? (
-            <ul className="grants">
-              {me.grants.map((g) => (
-                <li key={grantLabel(g)}>{grantLabel(g)}</li>
+    <div className="settings">
+      <header className="profile">
+        <span className="avatar large" style={{ background: session.color }} aria-hidden="true">
+          {initials(me.user)}
+        </span>
+        <div className="who">
+          <h2 className="name">{me.user}</h2>
+          <span className="where">
+            <span className="server-dot" style={{ background: session.color }} aria-hidden="true" />
+            {session.address}
+            {session.name !== session.address && <span className="faint"> · {session.name}</span>}
+          </span>
+        </div>
+        <span className="chips" aria-label="Roles">
+          {admin && <span className="chip accent">Administrator</span>}
+          {me.roles
+            .filter((r) => r !== "admin")
+            .map((r) => (
+              <span key={r} className="chip">
+                <Icon name="shield" size={12} />
+                {r}
+              </span>
+            ))}
+        </span>
+      </header>
+
+      <section className="settings-group" aria-labelledby="account-access">
+        <h2 id="account-access" className="settings-label">
+          What you can do
+        </h2>
+        {admin ? (
+          <div className="settings-card">
+            <div className="settings-row">
+              <Icon name="star" size={16} />
+              <span className="text">
+                <span className="title">Everything</span>
+                <span className="detail">The admin role allows every action on every database, and reading the server log.</span>
+              </span>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="settings-card" role="list" aria-label="Databases">
+              {access.databases.map((d) => (
+                <div key={d.database} role="listitem" className="settings-row-group">
+                  <div className="settings-row">
+                    <Icon name="db" size={16} />
+                    <span className="text">
+                      <span className="title">{d.database}</span>
+                      {known && d.from.length > 0 && <span className="detail">through {sourceText(d.from, "your own grant")}</span>}
+                    </span>
+                    <LevelMeter level={d.level} />
+                  </div>
+                  {d.collections.map((c) => (
+                    <div key={c.path} className="settings-row sub">
+                      <Icon name="folder" size={15} />
+                      <span className="text">
+                        <span className="title mono">{c.path}</span>
+                        {known && <span className="detail">through {sourceText(c.from, "your own grant")}</span>}
+                      </span>
+                      <LevelMeter level={c.level} />
+                    </div>
+                  ))}
+                </div>
               ))}
-            </ul>
-          ) : (
-            "Nothing yet. Ask an administrator for a grant."
-          )}
-        </dd>
-      </dl>
+              {access.databases.length === 0 && (
+                <div className="settings-row">
+                  <Icon name="db" size={16} />
+                  <span className="text">
+                    <span className="title">No database yet</span>
+                    <span className="detail">Ask an administrator for a grant, or create a database if you may.</span>
+                  </span>
+                </div>
+              )}
+            </div>
+            <div className="settings-card" role="list" aria-label="On the server">
+              {SERVER_PRIVILEGES.map((p) => {
+                const from = access.server.get(p);
+                return (
+                  <div key={p} className={from ? "settings-row" : "settings-row off"} role="listitem">
+                    <Icon name={from ? "check" : "x"} size={16} />
+                    <span className="text">
+                      <span className={from ? "title" : "title faint"}>{SERVER_PRIVILEGE_TEXT[p].title}</span>
+                      <span className="detail">
+                        {SERVER_PRIVILEGE_TEXT[p].detail}
+                        {from && known && ` · through ${sourceText(from, "your own grant")}`}
+                      </span>
+                    </span>
+                    <span className={from ? "value" : "value faint"}>{from ? "Allowed" : "Not allowed"}</span>
+                  </div>
+                );
+              })}
+            </div>
+            {others > 0 && (
+              <p className="settings-foot">
+                {others === 1 ? "One other database is" : `${others} other databases are`} on this server, which you cannot open.
+              </p>
+            )}
+          </>
+        )}
+      </section>
+
+      <section className="settings-group" aria-labelledby="account-security">
+        <h2 id="account-security" className="settings-label">
+          Sign-in and security
+        </h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <Icon name="key" size={16} />
+            <span className="text">
+              <span className="title">Password</span>
+              <span className="detail">Changing it ends every remembered login of yours, in other tabs too.</span>
+            </span>
+            <button type="button" className="btn small" onClick={onPassword}>
+              Change password…
+            </button>
+          </div>
+          <div className="settings-row">
+            <Icon name="monitor" size={16} />
+            <span className="text">
+              <span className="title">This tab</span>
+              <span className="detail">
+                {kept
+                  ? "Stays signed in when the page reloads, until you close the tab or log out. The password is never kept."
+                  : "Asks for your password again when the page reloads."}
+              </span>
+            </span>
+            <button type="button" className="btn small" onClick={onLogOut}>
+              <Icon name="logout" size={14} />
+              Log out
+            </button>
+          </div>
+        </div>
+      </section>
+
+      {signIns && (
+        <section className="settings-group" aria-labelledby="account-sign-ins">
+          <h2 id="account-sign-ins" className="settings-label">
+            Recent sign-ins{" "}
+            <span className="hint">
+              · {signIns.since ? `since the server started ${formatDate(signIns.since)}` : "since the server started"}
+            </span>
+          </h2>
+          <div className="settings-card" role="list" aria-label="Recent sign-ins">
+            {signIns.entries.map((e) => {
+              const ok = e.outcome === "ok";
+              return (
+                <div key={e.id} className="settings-row" role="listitem">
+                  <Icon name={ok ? "check" : "alert"} size={16} />
+                  <span className="text">
+                    <span className="title">{formatDate(e.started)}</span>
+                    <span className="detail">
+                      {[signInHow(e), e.address, e.transport === "http" ? "HTTP API" : ""].filter(Boolean).join(" · ")}
+                    </span>
+                  </span>
+                  {!ok && <span className="value danger">{e.error ? "Refused" : "Failed"}</span>}
+                </div>
+              );
+            })}
+            {signIns.entries.length === 0 && (
+              <div className="settings-row">
+                <Icon name="history" size={16} />
+                <span className="text">
+                  <span className="detail">None since the server started.</span>
+                </span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </div>
+  );
+}
+
+/** How a sign-in logged in, from the mechanism the log names. */
+function signInHow(e: ServerLogEntry): string {
+  if (/token/i.test(e.detail)) return "Remembered login";
+  return e.outcome === "ok" ? "Password" : "Wrong password or name";
+}
+
+/**
+ * Each grant that applies to `user`, with the role it comes from. Needs
+ * `MANAGE_USERS`; the built-in admin role is not listed and gives no grants.
+ */
+async function grantSources(client: Client, user: string): Promise<Sourced[]> {
+  const [users, roles] = await Promise.all([client.listUsers(), client.listRoles()]);
+  const me = users.find((u) => u.name === user);
+  if (!me) return [];
+  return [
+    ...me.grants.map((grant) => ({ grant })),
+    ...roles.filter((r) => me.roles.includes(r.name)).flatMap((r) => r.grants.map((grant) => ({ grant, role: r.name }))),
+  ];
+}
+
+/** The newest sign-ins of `user` in the server log, which only administrators may read. */
+async function ownSignIns(client: Client, user: string): Promise<SignIns> {
+  const [log, since] = await Promise.all([
+    client.readServerLog(),
+    client
+      .readMetrics()
+      .then((m) => new Date(Date.now() - m.uptimeMs))
+      .catch(() => undefined),
+  ]);
+  const entries = log.entries
+    .filter((e) => e.request === "Login" && e.user === user)
+    .slice(-SIGN_INS)
+    .reverse();
+  return { entries, since };
+}
+
+/** Studio's own choices, kept in this browser. */
+function StudioPreferences({
+  theme,
+  onTheme,
+  current,
+}: {
+  theme: ThemeChoice;
+  onTheme(t: ThemeChoice): void;
+  current: Pick<Session, "address" | "name">;
+}) {
+  const [servers, setServers] = useState<SavedServer[]>(loadServers);
+  const [history, setHistory] = useState(loadHistory);
+  useEffect(() => onHistory(setHistory), []);
+  const themes: { value: ThemeChoice; label: string; icon: "monitor" | "sun" | "moon" }[] = [
+    { value: "system", label: "System", icon: "monitor" },
+    { value: "light", label: "Light", icon: "sun" },
+    { value: "dark", label: "Dark", icon: "moon" },
+  ];
+  return (
+    <div className="settings">
+      <header className="page-intro">
+        <h1 className="section-title">Studio</h1>
+        <p>These choices are kept in this browser only. Other browsers, and other people, keep their own.</p>
+      </header>
+
+      <section className="settings-group" aria-labelledby="studio-appearance">
+        <h2 id="studio-appearance" className="settings-label">
+          Appearance
+        </h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <Icon name="sun" size={16} />
+            <span className="text">
+              <span className="title">Theme</span>
+              <span className="detail">System follows the light or dark setting of your computer.</span>
+            </span>
+            <span className="seg" role="radiogroup" aria-label="Theme">
+              {themes.map((t) => (
+                <button key={t.value} type="button" role="radio" className="seg-opt" aria-checked={theme === t.value} onClick={() => onTheme(t.value)}>
+                  <Icon name={t.icon} size={13} />
+                  {t.label}
+                </button>
+              ))}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="studio-servers">
+        <h2 id="studio-servers" className="settings-label">
+          Saved servers
+        </h2>
+        <div className="settings-card" role="list" aria-label="Saved servers">
+          {servers.map((s) => {
+            const here = s.address === current.address && s.name === current.name;
+            return (
+              <div key={`${s.address} ${s.user}`} className="settings-row" role="listitem">
+                <span className="server-dot" style={{ background: s.color }} aria-hidden="true" />
+                <span className="text">
+                  <span className="title">{s.name}</span>
+                  <span className="detail">
+                    {s.name !== s.address && `${s.address} · `}as {s.user}
+                    {here && " · connected now; a new colour shows from the next login"}
+                  </span>
+                </span>
+                <span className="swatches" role="radiogroup" aria-label={`Colour of ${s.name}`}>
+                  {SERVER_COLOURS.map((c) => (
+                    <button
+                      key={c.value}
+                      type="button"
+                      role="radio"
+                      className="swatch"
+                      aria-checked={s.color === c.value}
+                      aria-label={c.name}
+                      title={c.name}
+                      style={{ background: c.value }}
+                      onClick={() => setServers(recolourServer(s, c.value))}
+                    >
+                      {s.color === c.value && <Icon name="check" size={12} />}
+                    </button>
+                  ))}
+                </span>
+                <button
+                  type="button"
+                  className="btn ghost icon tiny"
+                  aria-label={`Forget ${s.name}`}
+                  title="Forget this server"
+                  onClick={() => setServers(forgetServer(s))}
+                >
+                  <Icon name="trash" size={14} />
+                </button>
+              </div>
+            );
+          })}
+          {servers.length === 0 && (
+            <div className="settings-row">
+              <Icon name="server" size={16} />
+              <span className="text">
+                <span className="detail">No saved servers. Studio saves one each time you log in.</span>
+              </span>
+            </div>
+          )}
+        </div>
+        <p className="settings-foot">Studio keeps each server's address, user name and colour, never a password.</p>
+      </section>
+
+      <section className="settings-group" aria-labelledby="studio-queries">
+        <h2 id="studio-queries" className="settings-label">
+          Queries
+        </h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <Icon name="history" size={16} />
+            <span className="text">
+              <span className="title">Query history</span>
+              <span className="detail">
+                {history.length === 0 ? "Empty." : history.length === 1 ? "One query run from this browser." : `The last ${history.length} queries run from this browser.`}
+              </span>
+            </span>
+            <button type="button" className="btn small" disabled={history.length === 0} onClick={() => setHistory(clearHistory())}>
+              Clear history
+            </button>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** Up to two letters for an avatar: `haller` → HA, `anna.berg` → AB. */
+export function initials(name: string): string {
+  const parts = name.split(/[._@-]+/).filter(Boolean);
+  const letters = parts.length > 1 ? `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}` : name.slice(0, 2);
+  return letters.toUpperCase();
+}
+
+/** A level as three steps, read, write and manage, with its name. */
+export function LevelMeter({ level }: { level: Level }) {
+  return (
+    <span className="level" data-level={level} title={LEVEL_NAME[level]}>
+      <span className="steps" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      <span className="level-name">{LEVEL_NAME[level]}</span>
+    </span>
   );
 }
 
