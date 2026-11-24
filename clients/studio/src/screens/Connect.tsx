@@ -133,7 +133,7 @@ export function Connect({ onConnected, onOffline, server }: ConnectProps) {
           </label>
           <div className="field">
             <span id="server-colour">Colour</span>
-            <div className="swatches" role="radiogroup" aria-labelledby="server-colour">
+            <div className="pick-grid fill" role="radiogroup" aria-labelledby="server-colour">
               {SERVER_COLOURS.map((c) => (
                 <button
                   key={c.value}
@@ -142,7 +142,7 @@ export function Connect({ onConnected, onOffline, server }: ConnectProps) {
                   aria-checked={color === c.value}
                   aria-label={c.name}
                   title={c.name}
-                  className="swatch"
+                  className="pick"
                   style={{ background: c.value }}
                   onClick={() => setColor(c.value)}
                 >

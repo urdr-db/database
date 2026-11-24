@@ -1,6 +1,6 @@
 // The Projects page (work package ST-13, decision `studio-projects`): every
-// project kept in this browser, as a card with its icon, colour, name and
-// file count. Open shows it in the query workbench, one project at a time;
+// project kept in this browser, as a row with its icon, colour, name and
+// file count on one line. Open shows it in the query workbench, one project at a time;
 // right-click or the card's buttons edit, export and delete it. Import
 // makes a project from a zip, and Open folder makes one of a folder on
 // disk where the browser allows it (ST-13 part 3). Nothing here talks to
@@ -112,6 +112,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
 
   return (
     <main className="home panel projects-page">
+      <div className="home-inner">
       <div className="home-head">
         <div className="hello">
           <h1>Projects</h1>
@@ -157,13 +158,13 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
           <span>No projects yet. A project keeps a set of working files together, in folders, so you can come back to them.</span>
         </div>
       )}
-      <div className="project-cards" role="list" aria-label="Projects">
+      <div className="project-rows" role="list" aria-label="Projects">
         {projects?.map((p) => (
           <div
             key={p.id}
             role="listitem"
             aria-label={p.name}
-            className="card project-card"
+            className="project-row"
             aria-current={p.id === open ? "true" : undefined}
             style={{ "--project": p.color } as CSSProperties}
             onContextMenu={(e) =>
@@ -178,10 +179,8 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             }
           >
             <button type="button" className="project-open" aria-label={`Open ${p.name}`} onClick={() => onOpen(p.id)}>
-              <span className="title">
-                <ProjectMark project={p} size={22} />
-                <span className="name">{p.name}</span>
-              </span>
+              <ProjectMark project={p} size={20} />
+              <span className="name">{p.name}</span>
               <span className="meta">
                 {p.folder ? `folder ${p.folder.name}` : files(p.id)} · changed {ago(p.updated)}
                 {p.id === open && " · open"}
@@ -203,6 +202,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             </span>
           </div>
         ))}
+      </div>
       </div>
       {menu.menu}
       {modal?.kind === "new" && (

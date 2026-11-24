@@ -186,6 +186,41 @@ button:disabled {
   color: var(--faint);
 }
 
+/* A problem with one field, right under it, in place of its hint. */
+.field .field-error,
+.field-error {
+  font-size: var(--sm);
+  font-weight: 400;
+  color: var(--danger);
+}
+
+/* Checks to pick several of, such as a new user's roles: two columns of
+   36 px rows, each on a line fill. */
+.check-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.check-list legend {
+  margin-bottom: 6px;
+  padding: 0;
+  font-size: var(--sm);
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.check-list .check {
+  height: 36px;
+  padding: 0 10px;
+  border-radius: 8px;
+  background: var(--line);
+  color: var(--text);
+}
+
 /* A field's control takes the field's full width: an input, a drop-down,
    a text area or an input with a prefix. */
 .field > .input,
@@ -531,16 +566,29 @@ button:disabled {
   color: var(--accent);
 }
 
-.swatches {
+/* A grid of 36 px tiles to pick one of, such as a project's icon and
+   colour. Rounded, so no border and no ring: the picked colour shows its
+   check, the picked icon its solid fill (docs/studio/design.md). */
+.pick-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: repeat(auto-fill, 36px);
+  gap: 6px;
 }
 
-/* Rounded, so no border and no ring: the picked swatch shows its check (an
-   icon swatch, its solid fill), see docs/studio/design.md. */
-.swatch {
+/* With `fill`, the tiles share the full width, as the login screen's
+   server colours do. */
+.pick-grid.fill {
+  grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+}
+
+.pick-grid.fill .pick {
+  width: auto;
+}
+
+.pick {
+  width: 36px;
   height: 36px;
+  padding: 0;
   border: 0;
   border-radius: 8px;
   color: #fff;
@@ -981,10 +1029,19 @@ button:disabled {
   display: flex;
   align-items: flex-end;
   min-width: 0;
-  overflow: hidden;
+  /* More tabs than fit scroll sideways, by the wheel, a trackpad or the
+     open tab coming into view; the strip is too low for a scrollbar. */
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
   /* Room for the open last tab's right curve, which would be clipped. */
   padding-right: 9px;
   margin-right: -9px;
+}
+
+.tabs::-webkit-scrollbar {
+  display: none;
 }
 
 .tab {
@@ -1828,6 +1885,9 @@ button:disabled {
 }
 
 /* ---------- dialogs ---------- */
+/* Every dialog has the same parts (docs/studio/design.md, "Dialogs"): the
+   head (title, a lead line, the close button), the body of fields or text,
+   and the buttons on the right, 36 px high as in any form. */
 .scrim {
   position: fixed;
   inset: 0;
@@ -1835,47 +1895,108 @@ button:disabled {
   display: flex;
   align-items: flex-start;
   justify-content: center;
-  padding-top: 18vh;
-  background: rgba(8, 16, 13, 0.18);
+  padding-top: 16vh;
+  background: rgba(8, 16, 13, 0.24);
 }
 
 .dialog {
-  width: min(420px, calc(100vw - 32px));
+  width: min(440px, calc(100vw - 32px));
   /* A tall form scrolls inside the dialog instead of off the screen. */
-  max-height: calc(82vh - 24px);
+  max-height: calc(84vh - 24px);
   overflow-y: auto;
-  padding: 18px;
+  padding: 20px 20px 18px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 18px;
   border-radius: 12px;
   background: var(--glass);
   backdrop-filter: blur(24px) saturate(150%);
   box-shadow: var(--float);
 }
 
+.dialog-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.dialog-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+}
+
 .dialog h2 {
   margin: 0;
   font-size: var(--lg);
   font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.dialog-lead {
+  color: var(--muted);
+}
+
+/* The close button sits in the head's corner, level with the title. */
+.dialog-head .btn.icon {
+  flex: none;
+  margin: -2px -6px 0 0;
+  color: var(--muted);
 }
 
 .dialog-form {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
+/* A confirmation's text; what it names stands out in the text colour. */
+.dialog-text {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+}
+
+.dialog-text p {
+  margin: 0;
+}
+
+.dialog-text b,
+.dialog-text .mono {
+  color: var(--text);
+}
+
+.dialog-text b {
+  font-weight: 600;
+}
+
+/* A line about the fields above it, such as the name a file is saved as. */
 .dialog-note {
   margin-top: -6px;
   color: var(--muted);
   font-size: var(--sm);
 }
 
+.dialog-note .mono {
+  color: var(--text);
+}
+
 .dialog .buttons {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+  margin-top: 4px;
+}
+
+.dialog .buttons .btn {
+  min-width: 88px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 8px;
 }
 
 .prefixed {
@@ -3539,16 +3660,26 @@ textarea.input.mono {
   background: color-mix(in srgb, var(--project) 30%, transparent);
 }
 
-.swatches.colours {
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-}
-
-.icon-swatch {
+.icon-pick {
   color: var(--project);
   background: color-mix(in srgb, var(--project) 12%, transparent);
 }
 
-.icon-swatch[aria-checked="true"] {
+.icon-pick:hover:not([aria-checked="true"]) {
+  background: color-mix(in srgb, var(--project) 20%, transparent);
+}
+
+/* As the project's mark in dark: a lighter icon on a stronger fill. */
+[data-theme="dark"] .icon-pick:not([aria-checked="true"]) {
+  color: color-mix(in srgb, var(--project) 55%, #fff);
+  background: color-mix(in srgb, var(--project) 24%, transparent);
+}
+
+[data-theme="dark"] .icon-pick:hover:not([aria-checked="true"]) {
+  background: color-mix(in srgb, var(--project) 34%, transparent);
+}
+
+.icon-pick[aria-checked="true"] {
   color: #fff;
   background: var(--project);
 }
@@ -3607,48 +3738,47 @@ textarea.input.mono {
   background: var(--hover);
 }
 
-.project-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
-  gap: 16px;
+.project-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
-/* A card in three rows: the mark and name, what is in it and when it
-   changed, and its buttons last. */
-.project-card {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  padding: 14px 14px 8px;
+/* A project on one line: its mark on the left, the name and, after it,
+   what is in it and when it changed; its buttons apart on the right. */
+.project-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 6px 8px 6px 6px;
+  border-radius: 10px;
+  background: var(--line);
 }
 
 /* The open project: tinted in its colour, not a bar along its edge. */
-.project-card[aria-current="true"] {
+.project-row[aria-current="true"] {
   background: color-mix(in srgb, var(--project) 14%, var(--line));
 }
 
 .project-open {
+  flex: 1;
   min-width: 0;
+  align-self: stretch;
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 0 0 4px;
   border: 0;
+  border-radius: 7px;
   background: transparent;
   color: var(--text);
   text-align: left;
-  padding: 0;
-}
-
-.project-open .title {
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 10px;
 }
 
 .project-open .name {
-  min-width: 0;
+  flex: none;
+  max-width: 50%;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -3656,17 +3786,25 @@ textarea.input.mono {
 }
 
 .project-open .meta {
+  min-width: 0;
   font-size: var(--sm);
   color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.project-card .actions {
+/* The buttons sit apart from the row they act on, after a hairline. */
+.project-row .actions {
+  flex: none;
   display: flex;
+  align-items: center;
   gap: 2px;
-  margin: 0 -8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--border);
 }
 
-.project-card .actions .btn {
+.project-row .actions .btn {
   gap: 6px;
 }
 
@@ -4147,7 +4285,7 @@ textarea.input.mono {
   box-shadow: 0 0 0 1px var(--border);
 }
 
-/* A saved server's colour, to pick. */
+/* A saved server's colour, to pick again in Settings: small, in its row. */
 .swatches {
   flex: none;
   display: inline-flex;
@@ -4432,20 +4570,6 @@ textarea.input.mono {
 
 .btn.link.inline {
   height: auto;
-  padding: 0;
-}
-
-.role-picks {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px 16px;
-  margin: 0;
-  padding: 0;
-  border: 0;
-}
-
-.role-picks legend {
-  margin-bottom: 6px;
   padding: 0;
 }
 
