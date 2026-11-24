@@ -644,3 +644,11 @@ fn global_context_item_declarations() {
     let body = r#"<xsl:global-context-item use="required"/><xsl:template name="xsl:initial-template">ok</xsl:template>"#;
     assert_eq!(error(body, ""), "XTDE3086");
 }
+
+#[test]
+fn parentless_nodes_match_single_step_patterns() {
+    // A parentless element matches a one-step pattern with predicates,
+    // but not a pattern that names its parent (section 5.5.3).
+    let body = r#"<xsl:variable name="e" as="element()"><b x="1"/></xsl:variable><xsl:template match="/"><xsl:apply-templates select="$e"/><xsl:apply-templates select="$e" mode="p"/></xsl:template><xsl:template match="b[@x = 1]">yes</xsl:template><xsl:template match="b">no</xsl:template><xsl:template match="a/b" mode="p">parent</xsl:template><xsl:template match="b" mode="p">alone</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "yesalone");
+}

@@ -2730,7 +2730,7 @@ impl Gen<'_> {
         } else {
             // x is among its parent's children (or attributes) that pass
             // the step with its predicates.
-            let candidates = ex(ExprKind::Path {
+            let mut candidates = ex(ExprKind::Path {
                 root: PathRoot::Relative,
                 steps: vec![
                     expr_step(x.clone()),
@@ -2738,6 +2738,26 @@ impl Gen<'_> {
                     axis_step(*axis, test.clone(), predicates.clone()),
                 ],
             });
+            // A parentless node matches a single child step on its own
+            // (section 5.5.3): `*[p]` matches an element with no parent
+            // for which `self::*[p]` holds.
+            if *axis == Axis::Child && prefix.is_empty() && root == PathRoot::Relative {
+                let alone = ex(ExprKind::Path {
+                    root: PathRoot::Relative,
+                    steps: vec![
+                        expr_step(x.clone()),
+                        axis_step(Axis::SelfAxis, test.clone(), predicates.clone()),
+                    ],
+                });
+                let parent = ex(ExprKind::Path {
+                    root: PathRoot::Relative,
+                    steps: vec![
+                        expr_step(x.clone()),
+                        axis_step(Axis::Parent, kind(KindTest::AnyKind), Vec::new()),
+                    ],
+                });
+                candidates = if_(fn_("exists", vec![parent]), candidates, alone);
+            }
             fn_(
                 "exists",
                 vec![binary(BinaryOp::Intersect, x.clone(), candidates)],

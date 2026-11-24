@@ -1,0 +1,1 @@
+- `urdr-xslt`: a node without a parent, such as an element in a temporary tree held by a variable, now matches a one-step pattern with predicates like `b[@x]` (X-04).
