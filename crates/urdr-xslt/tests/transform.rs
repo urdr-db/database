@@ -652,3 +652,127 @@ fn parentless_nodes_match_single_step_patterns() {
     let body = r#"<xsl:variable name="e" as="element()"><b x="1"/></xsl:variable><xsl:template match="/"><xsl:apply-templates select="$e"/><xsl:apply-templates select="$e" mode="p"/></xsl:template><xsl:template match="b[@x = 1]">yes</xsl:template><xsl:template match="b">no</xsl:template><xsl:template match="a/b" mode="p">parent</xsl:template><xsl:template match="b" mode="p">alone</xsl:template>"#;
     assert_eq!(run(body, "<a/>"), "yesalone");
 }
+
+#[test]
+fn parameter_and_instruction_error_codes() {
+    let main = |decls: &str, body: &str| {
+        format!(r#"{decls}<xsl:template match="/">{body}</xsl:template>"#)
+    };
+    // A default that does not convert to the parameter's type is
+    // XTTE0600; a parameter whose type excludes the empty sequence and
+    // that has no default must be supplied (XTDE0700).
+    let typed = r#"<xsl:template match="a"><xsl:param name="p" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema" select="3.5"/>{$p}</xsl:template>"#;
+    assert_eq!(
+        error(&main(typed, r#"<xsl:apply-templates select="a"/>"#), "<a/>"),
+        "XTTE0600"
+    );
+    let mandatory = r#"<xsl:template match="a"><xsl:param name="p" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>{$p}</xsl:template>"#;
+    assert_eq!(
+        error(
+            &main(mandatory, r#"<xsl:apply-templates select="a"/>"#),
+            "<a/>"
+        ),
+        "XTDE0700"
+    );
+    assert_eq!(
+        run(
+            &main(
+                mandatory,
+                r#"<xsl:apply-templates select="a"><xsl:with-param name="p" select="7"/></xsl:apply-templates>"#
+            ),
+            "<a/>"
+        ),
+        "7"
+    );
+    assert_eq!(
+        error(
+            &main(
+                r#"<xsl:param name="g" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>"#,
+                "{$g}"
+            ),
+            "<a/>"
+        ),
+        "XTDE0700"
+    );
+    // ... and in xsl:iterate it is a static error.
+    assert_eq!(
+        error(
+            &main(
+                "",
+                r#"<xsl:iterate select="1 to 3"><xsl:param name="p" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>{.}</xsl:iterate>"#
+            ),
+            "<a/>"
+        ),
+        "XTSE3520"
+    );
+    // xsl:map takes only maps, with distinct keys.
+    assert_eq!(
+        error(
+            &main(
+                "",
+                r#"<xsl:variable name="m" as="map(*)"><xsl:map><xsl:sequence select="1"/></xsl:map></xsl:variable>{count($m)}"#
+            ),
+            "<a/>"
+        ),
+        "XTTE3375"
+    );
+    assert_eq!(
+        error(
+            &main(
+                "",
+                r#"<xsl:variable name="m" as="map(*)"><xsl:map><xsl:map-entry key="1" select="1"/><xsl:map-entry key="1" select="2"/></xsl:map></xsl:variable>{count($m)}"#
+            ),
+            "<a/>"
+        ),
+        "XTDE3365"
+    );
+    // xsl:copy copies at most one selected item.
+    assert_eq!(
+        error(&main("", r#"<xsl:copy select="(r, r)"/>"#), "<r/>"),
+        "XTTE3180"
+    );
+    // Functions that have no value in a pattern.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="*[empty(current-group())]"/>"#,
+            "<a/>"
+        ),
+        "XTSE1060"
+    );
+    assert_eq!(
+        error(
+            r#"<xsl:template match="*[empty(current-merge-key())]"/>"#,
+            "<a/>"
+        ),
+        "XTSE3500"
+    );
+    // Static checks of attributes and content.
+    assert_eq!(
+        error(r#"<xsl:template match="a" priority="2.0e2"/>"#, "<a/>"),
+        "XTSE0530"
+    );
+    assert_eq!(
+        error(
+            &main(r#"<xsl:output name="o" method="your::xml"/>"#, "ok"),
+            "<a/>"
+        ),
+        "XTSE1570"
+    );
+    assert_eq!(
+        error(
+            &main(
+                r#"<xsl:strip-space elements="*" xml:space="preserve"> </xsl:strip-space>"#,
+                "ok"
+            ),
+            "<a/>"
+        ),
+        "XTSE0260"
+    );
+    assert_eq!(
+        error(
+            &main("", r#"<xsl:analyze-string select="'a'" regex="a"/>"#),
+            "<a/>"
+        ),
+        "XTSE1130"
+    );
+}

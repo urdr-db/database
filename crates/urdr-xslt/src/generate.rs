@@ -333,6 +333,22 @@ fn attributes_first(c: Expr) -> Result<Expr> {
     parse_template(&text, vec![("_content", c)])
 }
 
+/// The map that xsl:map makes of its content `c`: an item that is not a
+/// map is `XTTE3375`, and two maps with a key in common are `XTDE3365`.
+fn map_constructor(c: Expr) -> Result<Expr> {
+    let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+    let (mv, x) = (g("maps"), g("mx"));
+    let text = format!(
+        "let {mv} := $Q{{{GEN_NS}}}_content \
+         return if (every {x} in {mv} satisfies {x} instance of map(*)) \
+           then try {{ Q{{{MAP_NS}}}merge({mv}, map {{ 'duplicates': 'reject' }}) }} \
+             catch Q{{{err_ns}}}FOJS0003 {{ error(QName('{err_ns}', 'err:XTDE3365'), 'two entries of an xsl:map have the same key') }} \
+           else error(QName('{err_ns}', 'err:XTTE3375'), 'the content of xsl:map is not a sequence of maps')",
+        err_ns = crate::names::ERR_NS
+    );
+    parse_template(&text, vec![("_content", c)])
+}
+
 /// Whether pattern `p` starts with a function call or a variable
 /// reference rather than a step, so its value does not depend on the
 /// context node within a tree.
@@ -1027,6 +1043,35 @@ fn type_attr(e: &XslElement) -> Option<SequenceType> {
     }
 }
 
+/// Whether a parameter is implicitly mandatory: it has neither `select`
+/// nor content, and an `as` type the empty sequence does not match, so
+/// it has no default value (section 9.3).
+pub(crate) fn implicitly_mandatory(p: &XslElement) -> bool {
+    p.attr("select").is_none()
+        && body(p).is_empty()
+        && matches!(
+            type_attr(p),
+            Some(SequenceType::Item(
+                _,
+                urdr_xq_syntax::ast::Occurrence::One | urdr_xq_syntax::ast::Occurrence::OneOrMore
+            ))
+        )
+}
+
+/// Raises `XTDE0700` for the parameter `local` that has no value.
+fn missing_param(local: &str) -> Expr {
+    fn_(
+        "error",
+        vec![
+            fn_(
+                "QName",
+                vec![string(crate::names::ERR_NS), string("err:XTDE0700")],
+            ),
+            string(&format!("the required parameter ${local} is not given")),
+        ],
+    )
+}
+
 /// A template rule of a mode.
 struct Rule {
     pattern: Expr,
@@ -1249,7 +1294,13 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             // type.
             let external = gname(&param_var(params.len()));
             params.push((n.clone(), required));
-            let default = if required { None } else { Some(value) };
+            let default = if required {
+                None
+            } else if implicitly_mandatory(d) {
+                Some(missing_param(&n.1))
+            } else {
+                Some(value)
+            };
             prolog.push(PrologDecl::Variable {
                 annotations: Vec::new(),
                 name: external.clone(),
@@ -2185,31 +2236,25 @@ impl<'s> Gen<'s> {
                 gvar("params")
             };
             let key = string(&param_key(&pn));
-            let default = if yes(p, "required") {
-                fn_(
-                    "error",
-                    vec![
-                        fn_(
-                            "QName",
-                            vec![string(crate::names::ERR_NS), string("err:XTDE0700")],
-                        ),
-                        string(&format!("the required parameter ${} is not given", pn.1)),
-                    ],
-                )
+            let ty = type_attr(p);
+            // A supplied value that does not convert is XTTE0590, a
+            // default that does not is XTTE0600.
+            let default = if yes(p, "required") || implicitly_mandatory(p) {
+                missing_param(&pn.1)
             } else {
                 let mut d = self.variable_value(p)?;
                 bind_focus_seq(&mut d, &pos, &last);
-                d
+                coerce(d, ty.as_ref(), "XTTE0600")
             };
             let value = if_(
                 call(MAP_NS, "contains", vec![map.clone(), key.clone()]),
-                call(MAP_NS, "get", vec![map, key]),
+                coerce(call(MAP_NS, "get", vec![map, key]), ty.as_ref(), "XTTE0590"),
                 default,
             );
             bindings.push(LetBinding {
                 var: name(&pn.0, &pn.1),
                 ty: None,
-                expr: coerce(value, type_attr(p).as_ref(), "XTTE0590"),
+                expr: value,
             });
         }
         let b = if bindings.is_empty() {
@@ -4491,7 +4536,16 @@ impl Gen<'_> {
                     ),
                 );
                 match sel {
-                    Some(s) => map_op(s, copy),
+                    // More than one item selected is XTTE3180.
+                    Some(s) => parse_template(
+                        &format!(
+                            "let $Q{{{GEN_NS}}}copied := $Q{{{GEN_NS}}}_select \
+                             return if (count($Q{{{GEN_NS}}}copied) gt 1) \
+                               then error(QName('{ERR_NS}', 'err:XTTE3180'), 'the select expression of xsl:copy gives more than one item') \
+                               else $Q{{{GEN_NS}}}copied ! $Q{{{GEN_NS}}}_copy"
+                        ),
+                        vec![("_select", s), ("_copy", copy)],
+                    )?,
                     // Without a context item it is a type error.
                     None => {
                         let item = ex(ExprKind::TryCatch {
@@ -4549,7 +4603,7 @@ impl Gen<'_> {
                     catches,
                 })
             }
-            "map" => call(MAP_NS, "merge", vec![content(self)?]),
+            "map" => map_constructor(content(self)?)?,
             "map-entry" => {
                 let key = self.x(x, "key")?.unwrap_or_else(empty);
                 let value = match self.x(x, "select")? {
@@ -4890,7 +4944,7 @@ impl Gen<'_> {
                 .map_or_else(|| format!("#{i}"), |n| n.trim().to_owned());
             if names.contains(&n) {
                 return Err(err(
-                    "XTSE3195",
+                    "XTSE3190",
                     "two xsl:merge-source elements of an xsl:merge have the same name",
                 ));
             }
@@ -5054,6 +5108,12 @@ impl Gen<'_> {
             let sel = self.x(src, "select")?.unwrap_or_else(empty);
             // The merge input sequences, each as a one-member array.
             let arr = |e: Expr| ex(ExprKind::SquareArray(vec![e]));
+            if src.attr("for-each-item").is_some() && src.attr("for-each-source").is_some() {
+                return Err(err(
+                    "XTSE3195",
+                    "an xsl:merge-source cannot have both for-each-item and for-each-source",
+                ));
+            }
             let inputs = if let Some(each) = self.x(src, "for-each-item")? {
                 map_op(each, arr(sel))
             } else if let Some(uris) = self.x(src, "for-each-source")? {
