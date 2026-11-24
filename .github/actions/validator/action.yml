@@ -1,0 +1,21 @@
+name: Studio's schema validator
+description: >-
+  Builds urdr-validate-wasm, Urdr's validators compiled to WebAssembly, into
+  clients/studio/src/validator/pkg, where Urðr Studio's build takes it from
+  (decision `offline-validation`). Expects Rust (stable) and the repository
+  to be checked out.
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: rustup target add wasm32-unknown-unknown
+    # The build tool must match the crate's pinned wasm-bindgen; rust-cache
+    # keeps the installed binary, so a later run skips the build.
+    - shell: bash
+      run: |
+        if ! wasm-bindgen --version 2>/dev/null | grep -q '0.2.130'; then
+          cargo install wasm-bindgen-cli --version 0.2.130 --locked
+        fi
+    - shell: bash
+      run: cargo xtask build-wasm clients/studio/src/validator/pkg

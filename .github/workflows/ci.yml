@@ -131,19 +131,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: wasm
-      # The build tool must match the crate's pinned wasm-bindgen.
-      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
-      - run: cargo xtask build-wasm "$RUNNER_TEMP/validator"
+      - uses: ./.github/actions/validator
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: node crates/urdr-validate-wasm/smoke.mjs "$RUNNER_TEMP/validator"
+      - run: node crates/urdr-validate-wasm/smoke.mjs clients/studio/src/validator/pkg
 
   test:
     name: Test (ubuntu-latest)
