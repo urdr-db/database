@@ -415,9 +415,7 @@ impl Client {
             .map_err(|_| ClientError::Config(format!("{name:?} is not a valid server name")))?;
         let config = tls_config(options.ca_pem.as_deref())?;
         let timeout = options.timeout;
-        let tcp = within(timeout, TcpStream::connect(&address))
-            .await?
-            .map_err(|e| ClientError::Io(format!("cannot connect to {address}: {e}")))?;
+        let tcp = connect_tcp(&address, timeout).await?;
         // Requests are written in pieces and then answered: without this,
         // the last piece of each can wait for the server's delayed
         // acknowledgement (Nagle's algorithm).
@@ -1944,6 +1942,39 @@ fn tls_config(ca_pem: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, Client
         .with_no_client_auth();
     config.alpn_protocols = vec![ALPN.to_vec()];
     Ok(Arc::new(config))
+}
+
+/// Connects to the first address of `address` that answers within
+/// `limit`. Each attempt gets its share of the time left, so an address
+/// that never answers (on Windows, even one that refuses, such as `::1`
+/// for `localhost` when the server listens on IPv4 only) does not use up
+/// the whole limit.
+async fn connect_tcp(address: &str, limit: Duration) -> Result<TcpStream, ClientError> {
+    let cannot =
+        |e: &dyn std::fmt::Display| ClientError::Io(format!("cannot connect to {address}: {e}"));
+    let deadline = tokio::time::Instant::now() + limit;
+    let found: Vec<std::net::SocketAddr> = within(limit, tokio::net::lookup_host(address))
+        .await?
+        .map_err(|e| cannot(&e))?
+        .collect();
+    let mut last = if found.is_empty() {
+        "no address found".to_owned()
+    } else {
+        format!("no answer within {} s", limit.as_secs())
+    };
+    for (i, a) in found.iter().enumerate() {
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        let share = left / u32::try_from(found.len() - i).unwrap_or(u32::MAX);
+        match tokio::time::timeout(share, TcpStream::connect(a)).await {
+            Ok(Ok(tcp)) => return Ok(tcp),
+            Ok(Err(e)) => last = e.to_string(),
+            Err(_) => last = format!("no answer within {} s", limit.as_secs()),
+        }
+    }
+    Err(cannot(&last))
 }
 
 async fn within<T>(limit: Duration, f: impl Future<Output = T>) -> Result<T, ClientError> {
