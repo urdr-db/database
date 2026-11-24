@@ -326,3 +326,50 @@ fn abstract_members_are_not_in_the_substitution_group() {
         "true"
     );
 }
+
+#[test]
+fn urdr_validate_validates_as_xslt_does() {
+    // An attribute on its own, against a type.
+    assert_eq!(
+        run("data(urdr:validate(attribute a { '7' }, 'Q{urn:t}small')) instance of t:small"),
+        "true"
+    );
+    assert_eq!(
+        run("urdr:validate(attribute a { '17' }, 'Q{urn:t}small')"),
+        "XQDY0027"
+    );
+    // The `xml:` attributes are declared in every schema.
+    assert_eq!(
+        run(
+            "data(urdr:validate(attribute xml:space { 'preserve' }, 'strict')) instance of xs:NCName"
+        ),
+        "true"
+    );
+    // An element: strict needs a declaration.
+    assert_eq!(run("urdr:validate(<t:nothing/>, 'strict')"), "XQDY0084");
+    assert_eq!(
+        run(
+            "urdr:validate(<t:head><t:a>1</t:a></t:head>, 'strict') instance of schema-element(t:head)"
+        ),
+        "true"
+    );
+    assert_eq!(run("urdr:validate(text { 'x' }, 'lax')"), "XPTY0004");
+}
+
+#[test]
+fn construction_pragma_chooses_the_mode() {
+    let typed = "(validate { <t:head><t:a>1</t:a></t:head> })/t:a";
+    assert_eq!(
+        run(&format!(
+            "((# urdr:construction preserve #) {{ <x>{{ {typed} }}</x> }})/t:a instance of element(*, t:small)"
+        )),
+        "true"
+    );
+    assert_eq!(
+        run(&format!(
+            "((# urdr:construction strip #) {{ <x>{{ {typed} }}</x> }})/t:a instance of element(*, xs:untyped)"
+        )),
+        "true"
+    );
+    assert!(run("(# urdr:construction never #) { 1 }").starts_with("err:XQST0013"));
+}

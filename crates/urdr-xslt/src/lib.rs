@@ -30,6 +30,7 @@ pub mod names;
 pub mod output;
 pub mod package;
 pub mod pattern;
+mod schema;
 pub mod space;
 pub mod static_eval;
 pub mod transform;

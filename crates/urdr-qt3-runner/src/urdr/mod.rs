@@ -145,6 +145,26 @@ impl SchemaFiles<'_> {
     }
 }
 
+/// The schema compiled from the suite's schema documents `files` (at
+/// least one), with the documents they include or import.
+pub(crate) fn schema_of_files(root: &Path, files: &[PathBuf]) -> Result<Arc<xsd::Schema>, String> {
+    let found = SchemaFiles {
+        root,
+        read: RefCell::default(),
+    };
+    let mut roots = Vec::new();
+    for file in files {
+        roots.push(
+            found
+                .read(file)
+                .map_err(|e| format!("{}: {e}", file.display()))?,
+        );
+    }
+    xsd::load_with(&roots, &found)
+        .map(Arc::new)
+        .map_err(|e| format!("schema {}: {e}", files[0].display()))
+}
+
 impl xsd::SchemaResolver for SchemaFiles<'_> {
     fn resolve(
         &self,
@@ -407,23 +427,7 @@ impl UrdrProcessor {
         let schema = self
             .schemas
             .entry(files.clone())
-            .or_insert_with(|| {
-                let found = SchemaFiles {
-                    root,
-                    read: RefCell::default(),
-                };
-                let mut roots = Vec::new();
-                for file in &files {
-                    roots.push(
-                        found
-                            .read(file)
-                            .map_err(|e| format!("{}: {e}", file.display()))?,
-                    );
-                }
-                xsd::load_with(&roots, &found)
-                    .map(Arc::new)
-                    .map_err(|e| format!("schema {}: {e}", files[0].display()))
-            })
+            .or_insert_with(|| schema_of_files(root, &files))
             .clone()
             .map_err(Failure::Unsupported)?;
         Ok((files, schema))

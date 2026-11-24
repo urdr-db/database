@@ -201,6 +201,9 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
     let mut module = generated.module;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
+    // The imported schema is the in-scope schema definitions (section
+    // 3.15).
+    sc.schema.clone_from(&stylesheet.schema);
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules).map_err(|e| {
         let code = match e.code() {
             // An unknown collation in the `order by` of `xsl:sort` or
@@ -218,12 +221,20 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             base_uri: Some(&base),
             default_collation: None,
             libraries: &[],
-            schemas: &[],
+            schemas: stylesheet.schema.as_slice(),
             collations: &[],
-            no_builtin_schemas: true,
+            no_builtin_schemas: false,
         },
     )
-    .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
+    .map_err(|e| {
+        let code = match e.code {
+            // A `type` attribute that names no type of the imported
+            // schema.
+            "XQST0104" => "XTSE1520",
+            c => c,
+        };
+        XsltError::new(code, e.message.clone())
+    })?;
     Ok(Prepared {
         plan,
         params: generated.params.into_iter().collect(),

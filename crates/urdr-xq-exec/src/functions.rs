@@ -825,6 +825,9 @@ pub(crate) fn builtin(
     {
         return r;
     }
+    if f.namespace == Namespace::Urdr && f.local == "validate" {
+        return crate::validate::constructed(&args, cx, span);
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
@@ -1249,6 +1252,23 @@ fn fn_schema(
 /// A built-in schema. `None` only if it failed to load, in which case
 /// `json-to-xml` with `validate: true()` raises `FOJS0004` and
 /// `analyze-string` gives untyped results.
+/// The texts of the schema documents Urdr builds in for target
+/// namespace `namespace`: for the `fn` namespace, the schemas for the XML
+/// representation of JSON and for the result of `fn:analyze-string`
+/// (Functions and Operators 3.1, appendix C). A host can import them
+/// without a location, as `xsl:import-schema` does.
+#[must_use]
+pub fn builtin_schema_documents(namespace: &str) -> Vec<&'static str> {
+    if namespace == urdr_xq_functions::builtins::FN_NAMESPACE {
+        vec![
+            include_str!("schema-for-json.xsd"),
+            include_str!("analyze-string.xsd"),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
 fn builtin_fn_schema(which: FnSchema) -> Option<Arc<urdr_xml_validate::xsd::Schema>> {
     type Cell = std::sync::OnceLock<Option<Arc<urdr_xml_validate::xsd::Schema>>>;
     static JSON: Cell = Cell::new();

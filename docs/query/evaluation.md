@@ -689,10 +689,11 @@ validates the result against the schema of Functions and Operators 3.1,
 section C.1 (the in-scope one that declares `fn:analyze-string-result`,
 else W3C's built into `urdr-xq-exec`, see `fn-schemas.NOTICE`), so the
 elements are of types such as `fn:match-type` and `@nr` is an
-`xs:positiveInteger`. Stylesheets are not schema-aware
-(`LowerOptions::no_builtin_schemas`): there the built-in schemas are not
-used, so `fn:json-to-xml` with `validate: true()` raises `FOJS0004` and
-`fn:analyze-string` results are untyped. `parse-xml` and
+`xs:positiveInteger`. A host that is not schema-aware can turn the
+built-in schemas off (`LowerOptions::no_builtin_schemas`): then
+`fn:json-to-xml` with `validate: true()` raises `FOJS0004` and
+`fn:analyze-string` results are untyped. Stylesheets are schema-aware and
+use them. `parse-xml` and
 `parse-xml-fragment` parse a string into a new document whose base URI is
 the static base URI; the parser loads no external entities and no
 external DTD subset, so a query cannot make the server read a file or
@@ -874,7 +875,11 @@ constructors, `copy … modify` and `transform with` expressions in its
 body, as the prolog declaration does for the whole module:
 `(# urdr:copy-namespaces no-preserve, inherit #) { $doc transform with {} }`
 (`XQST0013` for contents that are not a mode). XSLT uses it for
-`copy-namespaces="no"` and `inherit-namespaces="no"`.
+`copy-namespaces="no"` and `inherit-namespaces="no"`. In the same way the
+pragma `urdr:construction` (`strip` or `preserve`) sets the construction
+mode for the constructors in its body, as `declare construction` does for
+the module; XSLT uses it for `validation="preserve"` and for temporary
+trees, which keep the types of their nodes.
 
 An element's in-scope namespaces are those declared by its own and its
 enclosing direct constructors' namespace declaration attributes, plus

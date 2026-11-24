@@ -329,6 +329,9 @@ struct Lower<'m> {
     scoped: bool,
     /// The in-scope schema definitions ([`LowerOptions::schemas`]).
     schemas: Arc<[Arc<xsd::Schema>]>,
+    /// The construction mode an enclosing `urdr:construction` pragma
+    /// sets, `true` for `strip`.
+    construction: Option<bool>,
 }
 
 /// The prolog settings that differ between modules.
@@ -1555,8 +1558,63 @@ impl<'m> Lower<'m> {
                     let outer = self.base_uri.replace(Arc::clone(&uri));
                     let body = self.expr(&inner);
                     self.base_uri = outer;
-                    let scope = StaticScope {
+                    let mut scope = StaticScope {
                         base_uri: Some(uri),
+                        ..self
+                            .scopes
+                            .get(self.module)
+                            .map_or_else(StaticScope::predeclared, |s| (**s).clone())
+                    };
+                    if let Some(strip) = self.construction {
+                        scope.construction_strip = strip;
+                    }
+                    return Ok(Op::new(
+                        OpKind::Scope {
+                            scope: Arc::new(scope),
+                            body: Box::new(body?),
+                        },
+                        e.span,
+                    ));
+                }
+                // `urdr:construction strip` (or `preserve`) evaluates its
+                // body with that construction mode, as the prolog
+                // declaration would, so a host such as XSLT can choose
+                // the mode for each constructor.
+                if let Some(p) = pragmas.iter().rev().find(|p| {
+                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
+                        && p.name.local == "construction"
+                }) {
+                    let strip = match p.contents.trim() {
+                        "strip" => true,
+                        "preserve" => false,
+                        other => {
+                            return Err(PlanError::w3c(
+                                "XQST0013",
+                                format!(
+                                    "urdr:construction takes 'strip' or 'preserve', not '{other}'"
+                                ),
+                                e.span,
+                            ));
+                        }
+                    };
+                    let rest: Vec<_> = pragmas
+                        .iter()
+                        .filter(|q| !std::ptr::eq(*q, p))
+                        .cloned()
+                        .collect();
+                    let inner = Expr::new(
+                        ExprKind::Extension {
+                            pragmas: rest,
+                            body: body.clone(),
+                        },
+                        e.span,
+                    );
+                    let outer = self.construction.replace(strip);
+                    let body = self.expr(&inner);
+                    self.construction = outer;
+                    let scope = StaticScope {
+                        base_uri: self.base_uri.clone(),
+                        construction_strip: strip,
                         ..self
                             .scopes
                             .get(self.module)

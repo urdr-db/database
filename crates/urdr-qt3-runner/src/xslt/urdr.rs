@@ -17,6 +17,7 @@ use urdr_xslt::xpath::{NameContext, XPathText, resolve_names, resolve_qname};
 use urdr_xdm::{Item, Sequence};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::Params;
+use urdr_xml_validate::xsd::{self, ValidationMode};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext, analyze_program};
 use urdr_xq_exec::{DynamicContext, VarName, evaluate_to_sequence};
 use urdr_xq_plan::{LowerOptions, lower_with};
@@ -32,13 +33,17 @@ use super::run::{TARGET_FEATURES, XsltProcessor, XsltRequest, XsltRun};
 
 /// Runs test cases on `urdr-xslt`.
 #[derive(Debug, Default)]
-pub struct UrdrXsltProcessor;
+pub struct UrdrXsltProcessor {
+    /// The schema the last stylesheet imported, in scope for the
+    /// assertions on its results.
+    schema: Option<Arc<xsd::Schema>>,
+}
 
 impl UrdrXsltProcessor {
     /// A new processor.
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self { schema: None }
     }
 }
 
@@ -236,6 +241,7 @@ impl XsltProcessor for UrdrXsltProcessor {
             let p = p.map_err(|e| format!("err:{}", e.code()));
             Execution::Value(Box::new(UrdrValue(v, p)))
         };
+        self.schema.clone_from(&stylesheet.schema);
         let messages = Arc::new(urdr_xslt::Messages::default());
         let mut run = match self.run(&stylesheet, request, &messages) {
             Ok((principal, result)) => {
@@ -275,6 +281,7 @@ impl XsltProcessor for UrdrXsltProcessor {
                     c,
                     &[("result", result.clone())],
                     result.iter().next().cloned(),
+                    self.schema.as_ref(),
                 )?;
                 urdr_xq_functions::builtins::ebv(&v).map_err(|e| {
                     format!("the check has no effective boolean value: {}", e.message())
@@ -285,11 +292,16 @@ impl XsltProcessor for UrdrXsltProcessor {
                     xpath: format!("$result instance of {}", c.xpath),
                     namespaces: c.namespaces.clone(),
                 };
-                let v = xpath(&check, &[("result", raw(result))], None)?;
+                let v = xpath(
+                    &check,
+                    &[("result", raw(result))],
+                    None,
+                    self.schema.as_ref(),
+                )?;
                 urdr_xq_functions::builtins::ebv(&v).map_err(|e| e.message().to_owned())
             }
             XsltAssertion::AssertCount(c) => {
-                let v = xpath(c, &[], None)?;
+                let v = xpath(c, &[], None, self.schema.as_ref())?;
                 let n = v
                     .iter()
                     .next()
@@ -306,11 +318,16 @@ impl XsltProcessor for UrdrXsltProcessor {
                     xpath: format!("$result eq ({})", c.xpath),
                     namespaces: c.namespaces.clone(),
                 };
-                let v = xpath(&check, &[("result", raw(result))], None)?;
+                let v = xpath(
+                    &check,
+                    &[("result", raw(result))],
+                    None,
+                    self.schema.as_ref(),
+                )?;
                 urdr_xq_functions::builtins::ebv(&v).map_err(|e| e.message().to_owned())
             }
             XsltAssertion::AssertDeepEq(c) => {
-                let expected = xpath(c, &[], None)?;
+                let expected = xpath(c, &[], None, self.schema.as_ref())?;
                 Ok(crate::urdr::compare::deep_equal(&raw(result), &expected))
             }
             XsltAssertion::AssertXml { expected, file, .. } => {
@@ -431,6 +448,7 @@ fn xpath(
     check: &XPathCheck,
     variables: &[(&str, Sequence)],
     context_item: Option<Item>,
+    schema: Option<&Arc<xsd::Schema>>,
 ) -> Result<Sequence, String> {
     xpath_text(
         &check.xpath,
@@ -438,6 +456,7 @@ fn xpath(
         variables,
         context_item,
         Language::XPath,
+        schema,
     )
 }
 
@@ -447,8 +466,10 @@ fn xpath_text(
     variables: &[(&str, Sequence)],
     context_item: Option<Item>,
     language: Language,
+    schema: Option<&Arc<xsd::Schema>>,
 ) -> Result<Sequence, String> {
     let mut sc = StaticContext::new(language, Version::V3_1);
+    sc.schema = schema.cloned();
     sc.namespaces
         .extend(namespaces.iter().filter(|(p, _)| !p.is_empty()).cloned());
     for (name, _) in variables {
@@ -488,6 +509,26 @@ fn xpath_text(
 /// How long one transformation may run.
 const CASE_SECONDS: u64 = 30;
 
+/// The schema that validates the environment's source documents: its
+/// schemas other than those the stylesheet imports itself.
+fn source_schema(
+    env: &super::catalog::XsltEnvironment,
+    root: &Path,
+) -> Result<Arc<xsd::Schema>, Failure> {
+    let files: Vec<std::path::PathBuf> = env
+        .schemas
+        .iter()
+        .filter(|s| s.role.as_deref() != Some("stylesheet-import"))
+        .map(|s| s.file.clone())
+        .collect();
+    if files.is_empty() {
+        return Err(Failure::Unsupported(
+            "validation without a schema in the environment".into(),
+        ));
+    }
+    crate::urdr::schema_of_files(root, &files).map_err(Failure::Unsupported)
+}
+
 /// The source documents of a test.
 struct Sources {
     context_item: Option<Item>,
@@ -504,6 +545,7 @@ impl UrdrXsltProcessor {
         &mut self,
         request: &XsltRequest<'_>,
         space: &Arc<urdr_xslt::SpaceRules>,
+        imported: Option<&Arc<xsd::Schema>>,
     ) -> Result<Sources, Failure> {
         let mut out = Sources {
             context_item: None,
@@ -523,9 +565,12 @@ impl UrdrXsltProcessor {
             }
             // A source to stream is read whole: a processor without
             // streaming runs streamable stylesheets that way.
-            if src.validation.as_deref().is_some_and(|v| v != "skip") {
-                return Err(Failure::Unsupported("this source document setup".into()));
-            }
+            let validation = match src.validation.as_deref() {
+                Some("strict") => Some(ValidationMode::Strict),
+                Some("lax") => Some(ValidationMode::Lax),
+                None | Some("skip") => None,
+                Some(_) => return Err(Failure::Unsupported("this source document setup".into())),
+            };
             let (bytes, file) = match (&src.file, &src.content) {
                 (Some(f), _) => (
                     std::fs::read(f).map_err(|e| {
@@ -556,13 +601,49 @@ impl UrdrXsltProcessor {
             .or_else(|_| urdr_xslt::parse_source(&bytes, options, space))
             .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
             let mut node = tree.root_handle();
+            // A source to validate is validated against the environment's
+            // schemas for source documents. A document the validator
+            // cannot type must never pass a test that expects an error.
+            if let Some(mode) = validation {
+                // The stylesheet's own schema when it declares the
+                // document element, so that the stylesheet's types and
+                // the document's are the same components.
+                let root_name = node
+                    .children()
+                    .find(|c| c.kind() == urdr_xdm::NodeKind::Element)
+                    .and_then(|e| e.name());
+                let declares = |s: &Arc<xsd::Schema>| {
+                    root_name.as_ref().is_some_and(|n| {
+                        s.element(n.namespace().unwrap_or(""), n.local_name())
+                            .is_some()
+                    })
+                };
+                let schema = match imported.filter(|s| declares(s)) {
+                    Some(s) => Arc::clone(s),
+                    None => source_schema(env, &request.catalog.root)?,
+                };
+                node = xsd::validate_with(&schema, &node, mode).map_err(|errors| {
+                    let messages: Vec<String> =
+                        errors.iter().take(3).map(ToString::to_string).collect();
+                    Failure::Unsupported(format!(
+                        "the source is not valid: {}",
+                        messages.join("; ")
+                    ))
+                })?;
+            }
             for u in [&src.uri, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());
             }
             if let Some(select) = &src.select {
-                let selected =
-                    xpath_text(select, &[], &[], Some(Item::Node(node)), Language::XPath)
-                        .map_err(Failure::Unsupported)?;
+                let selected = xpath_text(
+                    select,
+                    &[],
+                    &[],
+                    Some(Item::Node(node)),
+                    Language::XPath,
+                    None,
+                )
+                .map_err(Failure::Unsupported)?;
                 node = match selected.iter().next() {
                     Some(Item::Node(n)) if selected.len() == 1 => n.clone(),
                     _ => {
@@ -589,7 +670,7 @@ impl UrdrXsltProcessor {
     ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
-        let sources = self.sources(request, &space)?;
+        let sources = self.sources(request, &space, stylesheet.schema.as_ref())?;
         let context_item = sources.context_item;
         let mut params = HashMap::new();
         for (name, node) in sources.params {
@@ -617,7 +698,13 @@ impl UrdrXsltProcessor {
                 xpath: typed_select(p),
                 namespaces: p.namespaces.clone(),
             };
-            let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
+            let v = xpath(
+                &check,
+                &[],
+                context_item.clone(),
+                stylesheet.schema.as_ref(),
+            )
+            .map_err(Failure::Unsupported)?;
             params.insert((q.uri, q.local), v);
         }
         let ns_ctx = NameContext {
@@ -651,7 +738,13 @@ impl UrdrXsltProcessor {
                         namespaces: test.namespaces.clone(),
                     };
                     select = Some(
-                        xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?,
+                        xpath(
+                            &check,
+                            &[],
+                            context_item.clone(),
+                            stylesheet.schema.as_ref(),
+                        )
+                        .map_err(Failure::Unsupported)?,
                     );
                 }
                 Some(match name.as_str() {
@@ -670,7 +763,13 @@ impl UrdrXsltProcessor {
                         namespaces: p.namespaces.clone(),
                     };
                     function_params.push(
-                        xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?,
+                        xpath(
+                            &check,
+                            &[],
+                            context_item.clone(),
+                            stylesheet.schema.as_ref(),
+                        )
+                        .map_err(Failure::Unsupported)?,
                     );
                 }
                 Some(Entry::Function(resolve(name)?, ps.len()))
@@ -763,7 +862,7 @@ fn entry_params(
             xpath: p.select.clone(),
             namespaces: p.namespaces.clone(),
         };
-        let v = xpath(&check, &[], context_item.clone()).map_err(Failure::Unsupported)?;
+        let v = xpath(&check, &[], context_item.clone(), None).map_err(Failure::Unsupported)?;
         if p.tunnel { &mut *tunnel } else { &mut *params }.insert((q.uri, q.local), v);
     }
     Ok(())

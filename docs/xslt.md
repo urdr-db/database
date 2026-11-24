@@ -263,6 +263,44 @@ stylesheet text
    zero-length `doctype-system` or `doctype-public` is the same as none,
    so it can override an imported value (erratum E31).
 
+## Schema awareness
+
+Urdr is a schema-aware XSLT processor (`schema.rs`, X-04).
+`xsl:import-schema` reads its schema documents through the stylesheet's
+module loader, from `schema-location` or from an `xs:schema` element
+inside the declaration. A namespace with neither names a schema Urdr
+knows: the built-in types, or the schemas of the `fn` namespace for the
+XML form of JSON and `fn:analyze-string`. All imported documents are
+compiled into one schema (`Stylesheet::schema`), assertions included,
+which is the in-scope schema definitions of every expression, pattern
+and sequence type. `XTSE0215` reports a `schema-location` together with an
+inline schema or an inline schema of another namespace, `XTSE0220` a
+schema that cannot be read or is not valid.
+
+The `validation` and `type` attributes (and `xsl:validation`, `xsl:type`
+and `default-validation`) become `generate::Validation`:
+
+- `strip`, the default, builds untyped nodes, as the prolog's
+  `declare construction strip` does;
+- `preserve` wraps the constructor in the pragma `urdr:construction
+  preserve`, so copies keep their types, and its content in `strip`;
+- `strict`, `lax` and `type` pass the nodes the instruction made to
+  `urdr:validate` (see [functions](guide/functions.md)), which validates
+  elements, documents and attributes as XSLT does: an element without
+  cross-checking its IDs, an attribute on its own. Its errors become
+  `XTTE1510` (strict), `XTTE1512` (no declaration), `XTTE1515` (lax),
+  `XTTE1540` (a type), `XTTE1550` (a document without one element) and
+  `XTTE1555` (a document whose IDs or identity constraints fail).
+
+`type` and `validation` together are `XTSE1505`, a type that is neither
+built in nor imported `XTSE1520`. A temporary tree keeps the types of the
+nodes its content made (section 9.4). Patterns such as
+`schema-element(E)` and `element(E, T)` have priority 0.25, and
+`element(*, T)` 0. A mode with `typed="yes"`, `strict` or `lax` raises
+`XTTE3100` for an untyped element or attribute, one with `typed="no"`
+`XTTE3110` for a typed one. `system-property('xsl:is-schema-aware')` is
+`yes`.
+
 ## `fn:transform` and the database
 
 `call.rs` implements `fn:transform` for queries. It reads the options

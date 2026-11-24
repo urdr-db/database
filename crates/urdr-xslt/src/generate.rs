@@ -187,6 +187,121 @@ fn copy_mode(mode: &str, e: Expr) -> Expr {
     })
 }
 
+/// `e` evaluated with the construction mode `strip` or `preserve` (the
+/// engine's `urdr:construction` pragma): whether the nodes its
+/// constructors copy keep their type annotations.
+fn construction(strip: bool, e: Expr) -> Expr {
+    ex(ExprKind::Extension {
+        pragmas: vec![urdr_xq_syntax::ast::Pragma {
+            name: name(urdr_xq_functions::URDR_NAMESPACE, "construction"),
+            contents: if strip { "strip" } else { "preserve" }.to_owned(),
+        }],
+        body: Some(Box::new(e)),
+    })
+}
+
+/// How an instruction annotates the nodes it constructs or copies: its
+/// `validation` or `type` attribute, or the `default-validation` in
+/// force (XSLT 3.0, section 25.4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Validation {
+    /// Untyped (`strip`, the default).
+    Strip,
+    /// Copied nodes keep their types; new elements are `xs:anyType`.
+    Preserve,
+    /// Validated against the top-level declaration of the node's name.
+    Strict,
+    /// Validated where a declaration is found.
+    Lax,
+    /// Validated against the type `Q{uri}local`.
+    Type(String),
+}
+
+impl Validation {
+    /// The effective validation from the attribute values `validation`
+    /// and `type` (resolved with `names`) and the `default-validation`
+    /// `default`.
+    pub(crate) fn of(
+        validation: Option<&str>,
+        ty: Option<&str>,
+        default: Option<&str>,
+        names: &crate::xpath::NameContext,
+        schema: Option<&std::sync::Arc<urdr_xml_validate::xsd::Schema>>,
+    ) -> Result<Self> {
+        if let Some(t) = ty {
+            let q = crate::xpath::resolve_qname(t, names, None)
+                .map_err(|e| XsltError::new("XTSE1520", e.message().to_owned()))?;
+            // The type must be built in or imported (XTSE1520).
+            if urdr_xq_plan::type_named(
+                schema.map_or(&[][..], std::slice::from_ref),
+                &q.uri,
+                &q.local,
+            )
+            .is_none()
+            {
+                return Err(XsltError::new(
+                    "XTSE1520",
+                    format!("{t} is not a type of the imported schema"),
+                ));
+            }
+            return Ok(Self::Type(format!("Q{{{}}}{}", q.uri, q.local)));
+        }
+        Ok(match validation.or(default).map(str::trim) {
+            Some("preserve") => Self::Preserve,
+            Some("strict") => Self::Strict,
+            Some("lax") => Self::Lax,
+            _ => Self::Strip,
+        })
+    }
+
+    /// The content of a constructor with this validation: its own
+    /// constructors and copies strip types unless they say otherwise.
+    fn content(&self, c: Expr) -> Expr {
+        match self {
+            Self::Strip => c,
+            _ => construction(true, c),
+        }
+    }
+
+    /// `e`, the nodes an instruction made, annotated as this validation
+    /// says. Validation errors become the XSLT ones: `XTTE1510` (strict),
+    /// `XTTE1512` (no declaration), `XTTE1515` (lax), `XTTE1540` (a
+    /// type), `XTTE1550` (a document without exactly one element).
+    fn apply(&self, e: Expr) -> Result<Expr> {
+        let (mode, invalid) = match self {
+            Self::Strip => return Ok(e),
+            Self::Preserve => return Ok(construction(false, e)),
+            Self::Strict => ("strict", "XTTE1510"),
+            Self::Lax => ("lax", "XTTE1515"),
+            Self::Type(t) => (t.as_str(), "XTTE1540"),
+        };
+        let err = |code: &str| {
+            format!(
+                "error(QName('{}', 'err:{code}'), $err:description)",
+                crate::names::ERR_NS
+            )
+        };
+        // A document whose IDs, IDREFs or identity constraints fail is
+        // XTTE1555.
+        let text = format!(
+            "$Q{{{GEN_NS}}}_nodes ! (if (. instance of element() or . instance of document-node() \
+                 or . instance of attribute()) \
+               then try {{ Q{{{}}}validate(., '{mode}') }} \
+                 catch err:XQDY0027 {{ if (. instance of document-node() \
+                     and matches($err:description, '^cvc-(id|identity)')) then {} else {} }} \
+                 catch err:XQDY0084 {{ {} }} \
+                 catch err:XQDY0061 {{ {} }} \
+               else .)",
+            urdr_xq_functions::URDR_NAMESPACE,
+            err("XTTE1555"),
+            err(invalid),
+            err("XTTE1512"),
+            err("XTTE1550"),
+        );
+        parse_template(&text, vec![("_nodes", e)])
+    }
+}
+
 /// Deep copies of the nodes in `e`, with all their namespaces, or with
 /// `preserve` false only those their names use (`copy-namespaces="no"`,
 /// section 11.9.1); other items stay as they are.
@@ -1578,9 +1693,10 @@ struct Mode {
     on_no_match: String,
     /// `on-multiple-match="fail"`: two best rules are `XTDE0540`.
     fail_on_multiple: bool,
-    /// `typed="yes"` or `"strict"`: every element and attribute here is
-    /// untyped, which such a mode does not accept (`XTTE3100`).
-    typed: bool,
+    /// `typed`: `Some(true)` for `yes`, `strict` and `lax`, which accept
+    /// only typed elements and attributes (`XTTE3100`); `Some(false)` for
+    /// `no`, which accepts only untyped ones (`XTTE3110`).
+    typed: Option<bool>,
 }
 
 struct Gen<'s> {
@@ -2116,17 +2232,7 @@ fn default_priority(p: &Expr) -> f64 {
                             NameTest::Prefix(_) | NameTest::Local(_) | NameTest::Uri(_),
                         ) => -0.25,
                         NodeTest::Name(NameTest::Any) => -0.5,
-                        NodeTest::Kind(KindTest::Element { name, ty }) => match (name, ty) {
-                            (Some(NameTest::Name(_)), _) | (_, Some(_)) => 0.0,
-                            _ => -0.5,
-                        },
-                        NodeTest::Kind(KindTest::Attribute { name, ty }) => match (name, ty) {
-                            (Some(NameTest::Name(_)), _) | (_, Some(_)) => 0.0,
-                            _ => -0.5,
-                        },
-                        NodeTest::Kind(KindTest::Pi(Some(_))) => 0.0,
-                        NodeTest::Kind(KindTest::Document(Some(_))) => 0.0,
-                        NodeTest::Kind(_) => -0.5,
+                        NodeTest::Kind(k) => kind_priority(k),
                     }
                 }
                 _ => 0.5,
@@ -2136,6 +2242,28 @@ fn default_priority(p: &Expr) -> f64 {
         // A predicate pattern, `.[p]` or `.[p][q]` (section 6.6).
         ExprKind::Filter { .. } if filter_on_context(p) => 1.0,
         _ => 0.5,
+    }
+}
+
+/// The default priority of a pattern that is one kind test (section
+/// 6.6.2): `0.25` for a test that names both a node and its type, or a
+/// schema declaration; `0` for one that names either; `-0.5` otherwise.
+fn kind_priority(k: &KindTest) -> f64 {
+    match k {
+        KindTest::Element { name, ty } => match (name, ty) {
+            (Some(NameTest::Name(_)), Some(_)) => 0.25,
+            (Some(NameTest::Name(_)), None) | (_, Some(_)) => 0.0,
+            _ => -0.5,
+        },
+        KindTest::Attribute { name, ty } => match (name, ty) {
+            (Some(NameTest::Name(_)), Some(_)) => 0.25,
+            (Some(NameTest::Name(_)), None) | (_, Some(_)) => 0.0,
+            _ => -0.5,
+        },
+        KindTest::SchemaElement(_) | KindTest::SchemaAttribute(_) => 0.25,
+        KindTest::Pi(Some(_)) => 0.0,
+        KindTest::Document(Some(inner)) => kind_priority(inner).max(0.0),
+        _ => -0.5,
     }
 }
 
@@ -2362,7 +2490,11 @@ impl<'s> Gen<'s> {
                         self.modes[i].1.fail_on_multiple = v.trim() == "fail";
                     }
                     if let Some(v) = e.text("typed") {
-                        self.modes[i].1.typed = matches!(v.trim(), "yes" | "true" | "1" | "strict");
+                        self.modes[i].1.typed = match v.trim() {
+                            "yes" | "true" | "1" | "strict" | "lax" => Some(true),
+                            "no" | "false" | "0" => Some(false),
+                            _ => None,
+                        };
                     }
                 }
                 "template" => {
@@ -2713,7 +2845,15 @@ impl<'s> Gen<'s> {
         Ok(if e.attr("as").is_some() {
             value
         } else {
-            ex(ExprKind::CompDocument(Some(Box::new(value))))
+            // A temporary tree keeps the types of the nodes its content
+            // made (section 9.4): its document node is built with
+            // construction mode `preserve`.
+            construction(
+                false,
+                ex(ExprKind::CompDocument(Some(Box::new(construction(
+                    true, value,
+                ))))),
+            )
         })
     }
 
@@ -2976,31 +3116,36 @@ impl<'s> Gen<'s> {
         let l = gname("last");
         let s = gname("s");
         let mut dispatch = self.rule_chain(i, 0);
-        if self.modes[i].1.typed {
-            dispatch = if_(
-                binary(
-                    BinaryOp::Or,
-                    instance_of(
-                        var(n.clone()),
-                        KindTest::Element {
-                            name: None,
-                            ty: None,
-                        },
-                    ),
-                    instance_of(
-                        var(n.clone()),
-                        KindTest::Attribute {
-                            name: None,
-                            ty: None,
-                        },
-                    ),
-                ),
-                error_call(
+        if let Some(typed) = self.modes[i].1.typed {
+            // `typed="yes"`, `"strict"` or `"lax"` accepts only typed
+            // elements and attributes (XTTE3100); `"no"` only untyped
+            // ones (XTTE3110).
+            let node = format!("$Q{{{GEN_NS}}}node");
+            let untyped = format!(
+                "({node} instance of element(*, xs:untyped) or {node} instance of attribute(*, xs:untypedAtomic))"
+            );
+            let kind = format!("({node} instance of element() or {node} instance of attribute())");
+            let (test, code, message) = if typed {
+                (
+                    untyped,
                     "XTTE3100",
                     "a mode with typed=\"yes\" is applied to an untyped node",
+                )
+            } else {
+                (
+                    format!("not{untyped}"),
+                    "XTTE3110",
+                    "a mode with typed=\"no\" is applied to a typed node",
+                )
+            };
+            dispatch = parse_template(
+                &format!(
+                    "if ({kind} and {test}) then error(QName('{}', 'err:{code}'), '{message}') else $Q{{{GEN_NS}}}_d",
+                    crate::names::ERR_NS
                 ),
-                dispatch,
-            );
+                vec![("_d", dispatch)],
+            )
+            .unwrap_or_else(|e| error_call(e.code(), e.message()));
         }
         let all = ex(ExprKind::Flwor {
             clauses: vec![
@@ -3996,13 +4141,38 @@ impl Gen<'_> {
             .iter()
             .any(|(a, v)| a == "inherit-namespaces" && matches!(v.trim(), "no" | "false" | "0"));
         let element_name = aliased(&l.name, false);
+        let attr = |a: &str| {
+            l.xsl_attrs
+                .iter()
+                .find(|(n, _)| n == a)
+                .map(|(_, v)| v.as_str())
+        };
+        let validation = Validation::of(
+            attr("validation"),
+            attr("type"),
+            l.settings.default_validation.as_deref(),
+            &l.settings.names,
+            self.s.schema.as_ref(),
+        )?;
+        let content = validation.content(content);
         let v = self.fresh("content");
-        Ok(inheriting(v, inherit, content, |c| {
+        validation.apply(inheriting(v, inherit, content, |c| {
             ex(ExprKind::CompElement(
                 CompName::Name(element_name),
                 Some(Box::new(c)),
             ))
         }))
+    }
+
+    /// The effective validation of instruction `x` (section 25.4).
+    fn validation(&self, x: &XslElement) -> Result<Validation> {
+        Validation::of(
+            x.text("validation"),
+            x.text("type"),
+            x.settings.default_validation.as_deref(),
+            &x.settings.names,
+            self.s.schema.as_ref(),
+        )
     }
 
     /// A QName computed from the lexical name `lexical`, resolved against
@@ -5042,7 +5212,15 @@ impl Gen<'_> {
                 // A copy loses the accumulator values of the original,
                 // so with `copy-accumulators="yes"` the nodes stay as they
                 // are, and keep their namespaces.
-                if x.name != "copy-of" || yes(x, "copy-accumulators") {
+                let validation = if x.name == "copy-of" {
+                    self.validation(x)?
+                } else {
+                    Validation::Strip
+                };
+                if validation != Validation::Strip {
+                    let copied = copy_nodes(validation.content(items), !no(x, "copy-namespaces"))?;
+                    validation.apply(copied)?
+                } else if x.name != "copy-of" || yes(x, "copy-accumulators") {
                     items
                 } else if no(x, "copy-namespaces") {
                     copy_nodes(items, false)?
@@ -5238,15 +5416,17 @@ impl Gen<'_> {
                 let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
                 let ns = self.avt_attr(x, "namespace")?;
                 let q = self.computed_name(x, n, ns, true);
+                let validation = self.validation(x)?;
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
                 let c = attributes_first(seq(vec![sets, content(self)?]))?;
+                let c = validation.content(c);
                 let v = self.fresh("content");
-                inheriting(v, !no(x, "inherit-namespaces"), c, |c| {
+                validation.apply(inheriting(v, !no(x, "inherit-namespaces"), c, |c| {
                     ex(ExprKind::CompElement(
                         CompName::Expr(Box::new(q)),
                         Some(Box::new(c)),
                     ))
-                })
+                }))?
             }
             "attribute" => {
                 let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
@@ -5261,10 +5441,11 @@ impl Gen<'_> {
                         string_join_sep(c, sep.unwrap_or_else(|| string("")))
                     }
                 };
-                ex(ExprKind::CompAttribute(
+                let validation = self.validation(x)?;
+                validation.apply(ex(ExprKind::CompAttribute(
                     CompName::Expr(Box::new(q)),
                     Some(Box::new(value)),
-                ))
+                )))?
             }
             "number" => self.number(x)?,
             "result-document" => {
@@ -5440,8 +5621,9 @@ impl Gen<'_> {
                 )
             }
             "document" => {
-                let c = content(self)?;
-                ex(ExprKind::CompDocument(Some(Box::new(c))))
+                let validation = self.validation(x)?;
+                let c = validation.content(content(self)?);
+                validation.apply(ex(ExprKind::CompDocument(Some(Box::new(c)))))?
             }
             "copy" => {
                 let sel = self.x(x, "select")?;

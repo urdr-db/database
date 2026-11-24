@@ -1088,6 +1088,12 @@ static TYPES: &[Entry] = &[
         &["xs:string", "node()"],
         "xs:anyURI",
     ),
+    (
+        Namespace::Urdr,
+        "validate",
+        &["node()", "xs:string"],
+        "node()",
+    ),
 ];
 
 #[cfg(test)]

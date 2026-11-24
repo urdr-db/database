@@ -168,7 +168,7 @@ fn errors_have_the_fn_transform_codes() {
             r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
                  "initial-template": QName("", "t"),
                  "requested-properties": map {
-                   QName("http://www.w3.org/1999/XSL/Transform", "is-schema-aware"): true() } })"#
+                   QName("http://www.w3.org/1999/XSL/Transform", "supports-streaming"): true() } })"#
         ),
         "err:FOXT0001"
     );
