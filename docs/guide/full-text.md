@@ -33,7 +33,9 @@ collection. A wrong definition fails with `urdr:INDX0001`, and a name the
 collection already uses with `urdr:RES0002`.
 
 Queries search with `ft:search` (below) whether or not an index covers the
-nodes; with one, they read only the documents with hits.
+nodes; with one, they read only the documents with hits. Counting the
+hits (`count(ft:search(...))`) or asking whether there are any
+(`exists`, `empty`) over all the index's units reads no document at all.
 
 ## How text becomes searchable words
 
