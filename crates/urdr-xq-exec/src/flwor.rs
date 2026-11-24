@@ -64,6 +64,10 @@ fn check(value: &[Item], ty: Option<&SeqType>, var: &LocalVar, op: &Op) -> R<()>
     }
 }
 
+fn double(d: f64) -> Sequence {
+    Sequence::one(Item::Atomic(AtomicValue::double(d)))
+}
+
 fn integer(n: usize) -> Sequence {
     Sequence::one(AtomicValue::integer(i64::try_from(n).unwrap_or(i64::MAX)))
 }
@@ -170,6 +174,48 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
         Clause::For {
             var,
             position,
+            score: Some(score),
+            allowing_empty,
+            ty,
+            input,
+        } => Box::new(tuples.flat_map(move |t| -> Tuples<'a> {
+            // With a score variable the items come with their scores.
+            let r = t.and_then(|env| {
+                let scored = crate::xqft::item_scores(input, &with_env(&cx, env.clone()))?;
+                if *allowing_empty && scored.is_empty() {
+                    check(&[], ty.as_ref(), var, input)?;
+                    let mut env = env.bind(var.id, Sequence::empty());
+                    if let Some(p) = position {
+                        env = env.bind(p.id, integer(0));
+                    }
+                    return Ok(vec![env.bind(score.id, double(0.0))]);
+                }
+                let item_ty = ty.as_ref().map(|t| SeqType {
+                    item: t.item.clone(),
+                    occurrence: urdr_xq_plan::Occurrence::One,
+                });
+                scored
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (item, s))| {
+                        check(std::slice::from_ref(&item), item_ty.as_ref(), var, input)?;
+                        let mut env = env.bind(var.id, Sequence::one(item));
+                        if let Some(p) = position {
+                            env = env.bind(p.id, integer(i + 1));
+                        }
+                        Ok(env.bind(score.id, double(s)))
+                    })
+                    .collect::<R<Vec<_>>>()
+            });
+            match r {
+                Ok(v) => Box::new(v.into_iter().map(Ok)),
+                Err(e) => Box::new(iter::once(Err(e))),
+            }
+        })),
+        Clause::For {
+            var,
+            position,
+            score: None,
             allowing_empty,
             ty,
             input,

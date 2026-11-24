@@ -438,13 +438,18 @@ fn clause(c: &Clause, depth: usize, out: &mut String) {
         Clause::For {
             var,
             position,
+            score,
             input,
             ..
         } => {
-            match position {
-                Some(p) => line(&format!("For {} at {}", var.name, p.name)),
-                None => line(&format!("For {}", var.name)),
+            let mut l = format!("For {}", var.name);
+            if let Some(p) = position {
+                l.push_str(&format!(" at {}", p.name));
             }
+            if let Some(s) = score {
+                l.push_str(&format!(" score {}", s.name));
+            }
+            line(&l);
             write(input, depth + 1, out);
         }
         Clause::Let { var, value, .. } => {

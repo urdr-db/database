@@ -288,6 +288,24 @@ impl Checker {
     fn infer(&mut self, op: &Op, focus: &SType) -> R {
         Ok(match &op.kind {
             OpKind::Empty => SType::empty(),
+            OpKind::FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                self.infer(expr, focus)?;
+                for e in selection.exprs() {
+                    self.infer(e, focus)?;
+                }
+                if let Some(i) = ignore {
+                    self.infer(i, focus)?;
+                }
+                SType::atomic(AtomicType::Boolean)
+            }
+            OpKind::FtScore(e) => {
+                self.infer(e, focus)?;
+                SType::atomic(AtomicType::Double)
+            }
             OpKind::Literal(v) => SType::atomic(v.type_annotation()),
             OpKind::Sequence(ops) => {
                 let mut t = SType::empty();
@@ -769,6 +787,7 @@ impl Checker {
                 Clause::For {
                     var,
                     position,
+                    score,
                     allowing_empty,
                     ty,
                     input,
@@ -784,6 +803,9 @@ impl Checker {
                     self.locals.insert(var.id, item);
                     if let Some(p) = position {
                         self.locals.insert(p.id, SType::atomic(AtomicType::Integer));
+                    }
+                    if let Some(s) = score {
+                        self.locals.insert(s.id, SType::atomic(AtomicType::Double));
                     }
                     let count = if *allowing_empty {
                         t.clone().with_count(1, t.max.max(1))

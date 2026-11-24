@@ -351,6 +351,7 @@ fn for_path(clauses: &[Clause], ret: &Op) -> Option<Op> {
         Clause::For {
             var,
             position: None,
+            score: None,
             allowing_empty: false,
             ty,
             input,

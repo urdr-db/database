@@ -73,6 +73,7 @@ fn top_of(op: &Op) -> Option<(usize, TopN)> {
         Clause::For {
             var,
             position: None,
+            score: None,
             allowing_empty: false,
             ty: None,
             input: source,
