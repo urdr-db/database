@@ -150,11 +150,28 @@ async fn contents(t: &T, tree: &BTree) -> Result<BTreeMap<Vec<u8>, Vec<u8>>, Sto
 const TASKS: u8 = 3;
 const OPS: u32 = 500;
 
-async fn worker(t: Rc<T>, tree: BTree, task: u8, h: SimHandle) -> Result<(), String> {
+async fn worker(
+    t: Rc<T>,
+    tree: BTree,
+    task: u8,
+    h: SimHandle,
+    read_ahead: bool,
+) -> Result<(), String> {
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut version = 0u64;
     let space = 400 + h.random_below(2000);
     for _ in 0..OPS {
+        // Reads ahead for keys of its own, while the other tasks change
+        // the tree.
+        if read_ahead && h.random_below(10) == 0 {
+            let keys: Vec<Vec<u8>> = (0..1 + h.random_below(60))
+                .map(|_| key_of(h.random_below(space), task))
+                .collect();
+            let keys: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+            tree.prefetch(&t, &keys)
+                .await
+                .map_err(|e| format!("prefetch: {e}"))?;
+        }
         let n = h.random_below(space);
         let k = key_of(n, task);
         let roll = h.random_below(100);
@@ -223,6 +240,10 @@ async fn worker(t: Rc<T>, tree: BTree, task: u8, h: SimHandle) -> Result<(), Str
 }
 
 fn sim_workload(sim: &mut Sim, capacity: usize) -> Result<(), String> {
+    workload(sim, capacity, false)
+}
+
+fn workload(sim: &mut Sim, capacity: usize, read_ahead: bool) -> Result<(), String> {
     let h = sim.handle();
     h.set_no_await_check(held_latches);
     let fs = sim.fs();
@@ -231,7 +252,7 @@ fn sim_workload(sim: &mut Sim, capacity: usize) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
     let t = Rc::new(t);
     let tasks: Vec<_> = (0..TASKS)
-        .map(|task| h.spawn(worker(Rc::clone(&t), tree, task, h.clone())))
+        .map(|task| h.spawn(worker(Rc::clone(&t), tree, task, h.clone(), read_ahead)))
         .collect();
     for task in tasks {
         h.block_on(task).map_err(|e| e.to_string())??;
@@ -303,6 +324,60 @@ fn simulation_with_whole_tree_cached() {
     Runner::new("btree_sim_all")
         .runs(runs(40))
         .run(|sim| sim_workload(sim, 1 << 16));
+}
+
+/// Reading pages ahead (`BTree::prefetch`) while other tasks split, merge
+/// and evict them changes nothing the tasks see.
+#[test]
+fn simulation_with_read_ahead() {
+    Runner::new("btree_sim_read_ahead_8")
+        .runs(runs(40))
+        .run(|sim| workload(sim, 8, true));
+    Runner::new("btree_sim_read_ahead_64")
+        .runs(runs(40))
+        .run(|sim| workload(sim, 64, true));
+}
+
+/// After reading ahead for some keys, getting and putting them reads
+/// (almost) nothing more from the disk.
+#[test]
+fn read_ahead_brings_in_the_pages_writes_need() {
+    let sim = Sim::new(5);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 256).await.unwrap();
+            for n in 0..20_000u64 {
+                let k = key_of(n.wrapping_mul(7919) % 20_000, 0);
+                tree.put(&t, &k, &value_of(n, 1, 200)).await.unwrap();
+            }
+            t.checkpoint().await.unwrap();
+            // Push the tree out of the pool with another one.
+            let other = BTree::create(&t).await.unwrap();
+            for n in 0..5_000u64 {
+                other
+                    .put(&t, &key_of(n, 1), &value_of(n, 1, 200))
+                    .await
+                    .unwrap();
+            }
+            let keys: Vec<Vec<u8>> = (0..40u64).map(|n| key_of(n * 487, 0)).collect();
+            let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+            let before = t.buffers().stats().misses;
+            tree.prefetch(&t, &refs).await.unwrap();
+            let read = t.buffers().stats().misses - before;
+            assert!(read > 20, "read ahead {read} pages");
+            let after = t.buffers().stats().misses;
+            for (i, k) in keys.iter().enumerate() {
+                assert!(tree.get(&t, k).await.unwrap().is_some());
+                tree.put(&t, k, &value_of(i as u64, 2, 200)).await.unwrap();
+            }
+            // Without the read ahead each key misses its leaf; with it,
+            // only an inner page the clock evicted while the leaves came
+            // in may be read again.
+            let missed = t.buffers().stats().misses - after;
+            assert!(missed <= 4, "{missed} pages read after the read ahead");
+        })
+        .unwrap();
 }
 
 #[test]

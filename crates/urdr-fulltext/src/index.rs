@@ -671,6 +671,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         doc: &StoredDocument,
     ) -> Result<()> {
         let e = self.entries_of(index, paths, doc).await?;
+        let keys: Vec<&[u8]> = e.post.iter().map(|(k, _)| k.as_slice()).collect();
+        self.post.prefetch(txn.database(), &keys).await?;
         for (k, v) in &e.post {
             self.post.put(txn, k, v).await?;
         }
@@ -709,6 +711,8 @@ impl<F: Fs + Clone> FullTextIndex<F> {
             return Ok(());
         }
         let e = self.entries_of(index, paths, doc).await?;
+        let keys: Vec<&[u8]> = e.post.iter().map(|(k, _)| k.as_slice()).collect();
+        self.post.prefetch(txn.database(), &keys).await?;
         let mut doc_enc = Vec::new();
         put_doc(&mut doc_enc, doc.doc_id());
         for (k, _) in &e.post {

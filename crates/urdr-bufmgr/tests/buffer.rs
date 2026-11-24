@@ -258,6 +258,101 @@ fn shared_latches_count_and_release() {
     });
 }
 
+/// A backend whose reads each wait a few turns, counting how many are
+/// under way at once.
+struct Overlapping {
+    inner: MemBackend,
+    reading: Cell<usize>,
+    most: Cell<usize>,
+}
+
+impl StorageBackend for Overlapping {
+    async fn read_page(&self, id: PageId, buf: &mut PageBuf) -> Result<PageHeader> {
+        self.reading.set(self.reading.get() + 1);
+        self.most.set(self.most.get().max(self.reading.get()));
+        for _ in 0..3 {
+            let mut yielded = false;
+            std::future::poll_fn(|cx| {
+                if yielded {
+                    std::task::Poll::Ready(())
+                } else {
+                    yielded = true;
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                }
+            })
+            .await;
+        }
+        self.reading.set(self.reading.get() - 1);
+        self.inner.read_page(id, buf).await
+    }
+    async fn write_page(&self, id: PageId, buf: &mut PageBuf) -> Result<()> {
+        self.inner.write_page(id, buf).await
+    }
+    async fn allocate_page(&self) -> Result<PageId> {
+        self.inner.allocate_page().await
+    }
+    async fn free_page(&self, id: PageId) -> Result<()> {
+        self.inner.free_page(id).await
+    }
+    async fn sync(&self) -> Result<()> {
+        self.inner.sync().await
+    }
+    fn page_count(&self) -> u64 {
+        self.inner.page_count()
+    }
+}
+
+#[test]
+fn prefetch_reads_pages_at_once_and_skips_unreadable_ones() {
+    block_on(async {
+        // Pages on the backend that the pool has never read.
+        let backend = Overlapping {
+            inner: MemBackend::new(),
+            reading: Cell::new(0),
+            most: Cell::new(0),
+        };
+        let mut ids = Vec::new();
+        for v in 0..80 {
+            let id = backend.allocate_page().await.unwrap();
+            let mut buf = PageBuf::zeroed();
+            fill(buf.as_bytes_mut(), id, v);
+            backend.write_page(id, &mut buf).await.unwrap();
+            ids.push(id);
+        }
+        let bm = BufferManager::new(
+            backend,
+            NoLog,
+            BufferConfig {
+                capacity: 64,
+                max_pages: 4096,
+            },
+        )
+        .unwrap();
+        // Twenty pages, given twice and out of order, with one never
+        // allocated and one past the end.
+        let mut asked: Vec<PageId> = ids[..20].iter().rev().copied().collect();
+        asked.extend_from_slice(&ids[..5]);
+        asked.push(PageId(4000));
+        asked.push(PageId(1 << 40));
+        bm.prefetch(&asked).await.unwrap();
+        assert_eq!(bm.resident(), 20);
+        assert_eq!(bm.backend().most.get(), urdr_bufmgr::PREFETCH_DEPTH);
+        let misses = bm.stats().misses;
+        for (v, id) in ids[..20].iter().enumerate() {
+            assert!(bm.read(*id, |b| holds(b, *id, v as u64)).await.unwrap());
+        }
+        assert_eq!(
+            bm.stats().misses,
+            misses,
+            "the reads found every page resident"
+        );
+        // At most half the pool is read ahead.
+        bm.prefetch(&ids).await.unwrap();
+        assert_eq!(bm.resident(), 20 + 32);
+    });
+}
+
 /// A backend wrapper that checks the write-ahead rule on every write.
 struct Checked {
     inner: MemBackend,

@@ -31,6 +31,11 @@ const MARKED: u64 = 254;
 /// Writes a [`BufferManager::flush_all`] keeps in flight at once.
 pub const FLUSH_DEPTH: usize = 8;
 
+/// Reads a [`BufferManager::prefetch`] keeps in flight at once. While
+/// they are, the pool may hold this many pages over its capacity, as with
+/// any loads that run at the same time.
+pub const PREFETCH_DEPTH: usize = 16;
+
 const VERSION_BITS: u32 = 56;
 const VERSION_MASK: u64 = (1 << VERSION_BITS) - 1;
 
@@ -741,6 +746,82 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         }
         self.backend.sync().await
     }
+}
+
+impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
+    /// Reads those of pages `ids` that are not resident, up to
+    /// [`PREFETCH_DEPTH`] at once, so that fixing them next finds them in
+    /// memory instead of waiting for one read after another. At most half
+    /// the pool's capacity is read, so the pages read first are not
+    /// evicted by the last. Only a hint: nothing is pinned, and a page
+    /// that cannot be read (not allocated, or past the end) is skipped;
+    /// fixing it later reports the error. Once a read fails no more are
+    /// started, the ones in flight finish, and the first error is
+    /// returned.
+    pub async fn prefetch(&self, ids: &[PageId]) -> Result<()> {
+        let mut wanted: Vec<PageId> = ids
+            .iter()
+            .copied()
+            .filter(|&id| {
+                self.state(id)
+                    .is_ok_and(|s| state_of(s.load(Ordering::Acquire)) == EVICTED)
+            })
+            .collect();
+        wanted.sort_unstable_by_key(|id| id.0);
+        wanted.dedup();
+        wanted.truncate(self.capacity / 2);
+        let mut next = wanted.into_iter();
+        let mut in_flight: Vec<Pin<Box<dyn Future<Output = Result<()>> + '_>>> = Vec::new();
+        let mut failed = None;
+        poll_fn(|cx| {
+            loop {
+                while failed.is_none() && in_flight.len() < PREFETCH_DEPTH {
+                    let Some(id) = next.next() else {
+                        break;
+                    };
+                    in_flight.push(Box::pin(self.ensure_resident(id)));
+                }
+                if in_flight.is_empty() {
+                    return Poll::Ready(());
+                }
+                let before = in_flight.len();
+                let mut i = 0;
+                while i < in_flight.len() {
+                    match in_flight[i].as_mut().poll(cx) {
+                        Poll::Pending => i += 1,
+                        Poll::Ready(r) => {
+                            // A load is never dropped half done: its page
+                            // would stay marked as loading.
+                            drop(in_flight.swap_remove(i));
+                            match r {
+                                Ok(()) => {}
+                                Err(e) if is_unreadable(&e) => {}
+                                Err(e) => {
+                                    failed.get_or_insert(e);
+                                }
+                            }
+                        }
+                    }
+                }
+                if in_flight.len() == before {
+                    return Poll::Pending;
+                }
+            }
+        })
+        .await;
+        failed.map_or(Ok(()), Err)
+    }
+}
+
+/// Whether `e` says a page was never allocated or written, which a
+/// prefetch of a stale page ID may meet.
+fn is_unreadable(e: &StorageError) -> bool {
+    matches!(
+        e,
+        StorageError::PageNotAllocated(_)
+            | StorageError::PageNotWritten(_)
+            | StorageError::PageOutOfRange(_)
+    )
 }
 
 /// Lets other tasks run once.

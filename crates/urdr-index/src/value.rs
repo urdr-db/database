@@ -676,8 +676,11 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        for (k, v) in entries_of(paths, doc).await? {
-            self.entries.put(txn, &k, &v).await?;
+        let entries = entries_of(paths, doc).await?;
+        let keys: Vec<&[u8]> = entries.iter().map(|(k, _)| k.as_slice()).collect();
+        self.entries.prefetch(txn.database(), &keys).await?;
+        for (k, v) in &entries {
+            self.entries.put(txn, k, v).await?;
         }
         Ok(())
     }
@@ -690,8 +693,11 @@ impl<F: Fs + Clone> ValueIndex<F> {
         paths: &PathIndex<F>,
         doc: &StoredDocument,
     ) -> Result<()> {
-        for (k, _) in entries_of(paths, doc).await? {
-            self.entries.delete(txn, &k).await?;
+        let entries = entries_of(paths, doc).await?;
+        let keys: Vec<&[u8]> = entries.iter().map(|(k, _)| k.as_slice()).collect();
+        self.entries.prefetch(txn.database(), &keys).await?;
+        for (k, _) in &entries {
+            self.entries.delete(txn, k).await?;
         }
         Ok(())
     }

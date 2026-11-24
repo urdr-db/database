@@ -72,6 +72,15 @@ no-await check, so a task that awaits while holding a latch fails the run.
 The manager runs on one executor thread and is neither `Send` nor `Sync`.
 Sharing it across threads comes with the per-core executor work.
 
+**Reading ahead.** `prefetch(ids)` reads those of the given pages that
+are not resident, up to `PREFETCH_DEPTH` (16) at once, so that fixing them
+afterwards finds them in memory instead of waiting for one disk read after
+another. It reads at most half the pool's capacity, so the first pages it
+reads are not evicted by the last. It is only a hint: nothing is pinned or
+latched, a page ID that is not allocated or lies past the end is skipped
+(fixing it later reports the error), and a load is never dropped half
+done. The B+tree builds on it (see `btree.md`).
+
 ## Eviction: the clock
 
 Resident pages sit in a ring with a clock hand. When a page has to be
@@ -126,6 +135,10 @@ run. The log is flushed once per run, to the highest LSN in it.
   - runs: with a backend that takes four pages a write, a flush of 20
     neighbouring pages with one freed in the middle writes the other 19 in
     six writes, after the log, and a second flush writes nothing;
+  - reading ahead: with a backend that counts reads in flight, a prefetch
+    of 20 pages plus duplicates and IDs past the end reads the 20 pages,
+    16 at most at once, skips the rest, and reading them afterwards misses
+    nothing;
   - a simulation suite: three tasks allocate, change, read and free pages
     and read shared pages, over a page store on the simulated disk, with
     caches of 8, 16 and 64 pages and one that holds every page. Each read
