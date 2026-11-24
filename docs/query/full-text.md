@@ -422,6 +422,15 @@ and inline elements), and `ft:snippet` reads the node with the default
 definition. A collection with sub-collections the user may read is
 searched directly, as is a path with a filter.
 
+**Counting hits.** When an index-answered `ft:search` is only the
+argument of `fn:count`, `fn:exists` or `fn:empty`, wherever the query
+uses it, and its paths are all the index's units, no document is read:
+the index's number of hits is the answer (with the `limit` option
+applied). At 1 GB, counting the 68,000 hits of the phrase `"a a"` takes
+about 0.35 s instead of 3.3 s. A query that also uses the hits, a
+filter on them (`count(ft:search(...)[self::lemma])`) or part of the
+units reads the documents as before. `EXPLAIN` shows the same plan.
+
 **Without an index.** The nodes are searched directly
 (`FullTextHandle::search_units`), so the answer is the same with or without
 an index whose definition reads text as the default one does, only slower:
@@ -443,7 +452,8 @@ operators, the limit, `EXPLAIN`, and the same hits after the index is
 dropped. `crates/urdr-client/tests/client.rs` declares and drops one from
 Rust. `crates/urdr-engine/tests/fulltext.rs` checks that the index
 gives the hits and scores of a direct search, reads only the documents
-with hits under a tight memory limit, answers part of the units, one
+with hits under a tight memory limit, counts hits without reading any
+document, answers part of the units, one
 document and external variables, and shows in `EXPLAIN`;
 `crates/urdr-xq-plan/tests/fulltext.rs` covers which calls are
 candidates. `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,

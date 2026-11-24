@@ -311,6 +311,7 @@ fn evaluate(
             context,
             sources: available.scan_results(),
             fulltext: available.fulltext_results(),
+            counts: available.fulltext_counts(),
             cut: available.cut_searches(),
             ran_out: AtomicBool::new(false),
         });
