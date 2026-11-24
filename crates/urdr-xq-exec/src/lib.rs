@@ -33,6 +33,7 @@ mod compat;
 mod construct;
 mod documents;
 mod eval;
+mod evaluate;
 mod flwor;
 mod fulltext;
 mod functions;

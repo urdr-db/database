@@ -539,6 +539,145 @@ fn bound_variables_reach_the_query() {
 }
 
 #[test]
+fn query_language_and_serialization_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "--raw",
+            "-c",
+            r"\language",
+            "-c",
+            r"\language xpath 3.1",
+            "-c",
+            r"\language",
+            "-c",
+            "1 + 2",
+            "-c",
+            r"\language xquery",
+            "-c",
+            r"\serialize",
+            "-c",
+            r"\serialize indent yes",
+            "-c",
+            r"\serialize indent",
+            "-c",
+            "<a><b/></a>",
+            "-c",
+            r"\serialize indent off",
+            "-c",
+            r"\serialize",
+            "-c",
+            "<a><b/></a>",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "xquery\nxpath 3.1\n3\nno serialization parameters set\nindent = yes\n\
+         <a>\n  <b/>\n</a>\nno serialization parameters set\n<a><b/></a>\n"
+    );
+    // XPath has no element constructors.
+    let o = shell(
+        &data,
+        live.port,
+        &["-c", r"\language xpath", "-c", "<a/>"],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let o = shell(&data, live.port, &["-c", r"\language xslt"], None);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
+fn transform_options_in_the_shell() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let sheet = dir.path().join("a.xsl");
+    std::fs::write(
+        &sheet,
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xsl:output method="text"/>
+  <xsl:param name="n" as="xs:integer" select="0"/>
+  <xsl:param name="word" select="'none'"/>
+  <xsl:template match="/">src:<xsl:value-of select="/*/@v"/> n:<xsl:value-of select="$n + 1"/> word:<xsl:value-of select="$word"/></xsl:template>
+  <xsl:template match="/" mode="m">mode m:<xsl:value-of select="/*/@v"/></xsl:template>
+  <xsl:template name="main">main word:<xsl:value-of select="$word"/></xsl:template>
+</xsl:stylesheet>"#,
+    )
+    .unwrap();
+    let source = dir.path().join("s.xml");
+    std::fs::write(&source, r#"<s v="file"/>"#).unwrap();
+    let local = r#"<s v="stored"/>"#;
+    let stored = dir.path().join("t.xml");
+    std::fs::write(&stored, local).unwrap();
+    let (sheet, source, stored) = (
+        sheet.to_str().unwrap(),
+        source.to_str().unwrap(),
+        stored.to_str().unwrap(),
+    );
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            r"\create-database a",
+            "-c",
+            r"\create-database b",
+            "-c",
+            r"\create-collection a x",
+            "-c",
+            r"\create-collection a y",
+            "-c",
+            r"\create-collection b c",
+            "-c",
+            &format!(r"\store a x/a.xsl {sheet}"),
+            "-c",
+            &format!(r"\store b c/t.xml {stored}"),
+            // Stored stylesheet, source in another database.
+            "-c",
+            r"\transform a x/a.xsl --source b c/t.xml",
+            // Local stylesheet file and local source file.
+            "-c",
+            &format!(r"\transform a y/new.xsl --stylesheet-file {sheet} --source-file {source}"),
+            "-c",
+            &format!(r"\transform a x/a.xsl --source-file {source} --mode m"),
+            "-c",
+            r"\transform a x/a.xsl --template main word=hi",
+            // Bound values are typed parameters; a NAME=VALUE word wins.
+            "-c",
+            r"\bind n as xs:integer 41",
+            "-c",
+            r"\bind word bound",
+            "-c",
+            r"\transform a x/a.xsl --source b c/t.xml --bound",
+            "-c",
+            r"\transform a x/a.xsl --source b c/t.xml --bound word=named",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "src:stored n:1 word:none\n\
+         src:file n:1 word:none\n\
+         mode m:file\n\
+         main word:hi\n\
+         src:stored n:42 word:bound\n\
+         src:stored n:42 word:named\n"
+    );
+    for bad in [
+        r"\transform a x/a.xsl --frobnicate",
+        r"\transform a x/a.xsl --mode",
+    ] {
+        let o = shell(&data, live.port, &["-c", bad], None);
+        assert_eq!(o.status.code(), Some(1), "{bad}");
+    }
+}
+
+#[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();
     let live = serve(&data);

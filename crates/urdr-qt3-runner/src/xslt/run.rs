@@ -458,14 +458,15 @@ pub fn select_xslt(
 
 /// The optional features Urdr's XSLT processor is built to offer
 /// (`docs/work-packages/xslt.md`): a basic XSLT 3.0 processor with the
-/// backwards compatibility, higher-order functions and serialization
-/// features, XPath 3.1 and DTD processing. Streaming, schema awareness,
-/// dynamic evaluation (`xsl:evaluate`) and the namespace axis are not
-/// offered, so their tests do not apply.
+/// backwards compatibility, dynamic evaluation (`xsl:evaluate`),
+/// higher-order functions and serialization features, XPath 3.1, DTD
+/// processing and the namespace axis. Streaming and schema awareness are
+/// not offered, so their tests do not apply.
 pub const TARGET_FEATURES: &[&str] = &[
     "backwards_compatibility",
     "built_in_derived_types",
     "dtd",
+    "dynamic_evaluation",
     "higher_order_functions",
     "namespace_axis",
     "serialization",

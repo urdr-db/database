@@ -1344,3 +1344,50 @@ async fn administrators_edit_the_schema_sites() {
     let e = db.remove_schema_site("tei-c.org").await.unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
 }
+
+#[tokio::test]
+async fn queries_choose_their_language_and_serialization() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    // XPath has no element constructors; the same text is fine as XQuery.
+    let text = "count(<a/>)";
+    let r = db.query(&Query::new(text)).await.unwrap();
+    assert_eq!(r.items[0].text(), "1");
+    let e = db
+        .query(&Query::new(text).language(v1::QueryLanguage::Xpath))
+        .await
+        .unwrap_err();
+    assert!(matches!(e, ClientError::Server(_)), "{e:?}");
+    let r = db
+        .query(
+            &Query::new("1 + 2")
+                .language(v1::QueryLanguage::Xpath)
+                .language_version("3.1"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r.items[0].text(), "3");
+    // Serialization parameters reach the serializer and win over the prolog.
+    let text = "declare namespace output = 'http://www.w3.org/2010/xslt-xquery-serialization'; \
+        declare option output:indent 'yes'; <a><b/></a>";
+    let r = db.query(&Query::new(text)).await.unwrap();
+    assert!(r.items[0].text().contains('\n'), "{}", r.items[0].text());
+    let r = db
+        .query(&Query::new(text).parameter("indent", "no"))
+        .await
+        .unwrap();
+    assert_eq!(r.items[0].text(), "<a><b/></a>");
+    let r = db
+        .query(
+            &Query::new("<a/>")
+                .output(v1::OutputMethod::Xml)
+                .parameter("omit-xml-declaration", "no"),
+        )
+        .await
+        .unwrap();
+    assert!(
+        r.items[0].text().starts_with("<?xml"),
+        "{}",
+        r.items[0].text()
+    );
+}

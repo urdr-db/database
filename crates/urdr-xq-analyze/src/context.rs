@@ -75,6 +75,7 @@ impl StaticContext {
             ("err", ns::ERR),
             ("ft", ns::FT),
             ("validate", ns::VALIDATE),
+            ("xpath", ns::XPATH),
             ("urdr", ns::URDR),
         ]
         .iter()

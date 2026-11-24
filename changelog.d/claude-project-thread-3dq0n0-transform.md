@@ -1,0 +1,1 @@
+- `urdr-shell`: `\transform` and `\transform-save` take `--source DB PATH`, `--source-file FILE`, `--stylesheet-file FILE`, `--template NAME`, `--mode NAME` and `--bound`, so the shell can run sent stylesheets and sources, sources in other databases, initial templates and modes, and typed parameters.

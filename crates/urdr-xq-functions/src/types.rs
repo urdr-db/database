@@ -1057,6 +1057,13 @@ static TYPES: &[Entry] = &[
         "array(*)",
     ),
     (Namespace::Array, "tail", &["array(*)"], "array(*)"),
+    (Namespace::Xpath, "evaluate", &["xs:string"], "item()*"),
+    (
+        Namespace::Xpath,
+        "evaluate",
+        &["xs:string", "map(*)"],
+        "item()*",
+    ),
 ];
 
 #[cfg(test)]

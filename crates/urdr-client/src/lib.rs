@@ -164,6 +164,38 @@ impl Query {
         self
     }
 
+    /// Sets a serialization parameter from XSLT and XQuery Serialization
+    /// 3.1, such as `indent` = `no`. It wins over the query prolog's
+    /// output declarations; a later parameter of the same name wins over
+    /// an earlier one.
+    #[must_use]
+    pub fn parameter(mut self, name: &str, value: &str) -> Self {
+        self.execute
+            .output
+            .get_or_insert_with(Default::default)
+            .parameters
+            .push(v1::SerializationParameter {
+                name: name.into(),
+                value: value.into(),
+            });
+        self
+    }
+
+    /// Runs the text as `language`, XQuery unless set.
+    #[must_use]
+    pub fn language(mut self, language: v1::QueryLanguage) -> Self {
+        self.execute.language = language.into();
+        self
+    }
+
+    /// Asks for a language version such as `"3.1"`; empty means the server
+    /// default. A version declaration in the query prolog wins.
+    #[must_use]
+    pub fn language_version(mut self, version: &str) -> Self {
+        self.execute.language_version = version.into();
+        self
+    }
+
     /// Stops the query on the server after `ms` milliseconds.
     #[must_use]
     pub fn timeout_ms(mut self, ms: u32) -> Self {
