@@ -37,6 +37,8 @@ urdr> declare variable $x external;
    ..> $x;
 ```
 
+Results print item by item as the server sends them, so a large result starts showing at once and is never held whole. **Ctrl+C while a query runs cancels it** on the server (`Cancel`, spec/protocol §4) and prints `(cancelled after N items)`; the shell, its settings and an open transaction carry on, and a cancelled step of a transaction changes nothing. Ctrl+C at any other time ends the shell, as before (exit code 130); at the prompt it only clears the line.
+
 Lines that start with `\` are commands, one per line, without `;`:
 
 | Command | What it does |

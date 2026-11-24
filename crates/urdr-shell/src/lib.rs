@@ -148,6 +148,41 @@ pub(crate) struct Shell {
     pub(crate) runtime: tokio::runtime::Runtime,
     pub(crate) client: Client,
     pub(crate) settings: Settings,
+    pub(crate) interrupts: Interrupts,
+}
+
+/// Ctrl+C. While a query runs it cancels the query on the server and the
+/// shell carries on; at any other time it ends the shell, as it did before
+/// the shell listened for it (exit code 130, as shells give for SIGINT).
+/// At the prompt the line editor reads Ctrl+C as a key, so it never comes
+/// here.
+pub(crate) struct Interrupts {
+    query_running: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pressed: std::sync::Arc<tokio::sync::Notify>,
+}
+
+impl Interrupts {
+    /// Starts listening; the listener runs whenever `runtime` does.
+    fn listen(runtime: &tokio::runtime::Runtime) -> Self {
+        use std::sync::atomic::Ordering;
+        let query_running = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let pressed = std::sync::Arc::new(tokio::sync::Notify::new());
+        let (running, notify) = (query_running.clone(), pressed.clone());
+        runtime.spawn(async move {
+            while tokio::signal::ctrl_c().await.is_ok() {
+                if running.load(Ordering::SeqCst) {
+                    notify.notify_one();
+                } else {
+                    eprintln!();
+                    std::process::exit(130);
+                }
+            }
+        });
+        Self {
+            query_running,
+            pressed,
+        }
+    }
 }
 
 impl Shell {
@@ -203,61 +238,128 @@ impl Shell {
         bind::apply(&self.settings.variables, query)
     }
 
+    /// Runs a query, printing each item as it arrives; Ctrl+C cancels it.
     fn query(&mut self, text: &str, out: &mut dyn std::io::Write) -> Result<(), ClientError> {
+        use std::sync::atomic::Ordering;
         let query = self.query_for(text);
         let started = std::time::Instant::now();
-        let result = match self.settings.txn.clone() {
-            Some((id, db)) => {
-                let ran = self
-                    .runtime
-                    .block_on(self.client.transaction(id, &db).query(&query));
-                self.step_ended(ran)?
-            }
-            None => self.runtime.block_on(self.client.query(&query))?,
-        };
-        for item in &result.items {
-            let text = item.text();
-            let shown = if self.settings.raw {
-                text
-            } else {
-                match self.settings.method {
-                    v1::OutputMethod::Json => pretty::json(&text),
-                    // The query may have declared its own method: indent
-                    // what looks like JSON or XML, as written.
-                    v1::OutputMethod::Unspecified if text.starts_with(['{', '[']) => {
-                        pretty::json(&text)
-                    }
-                    v1::OutputMethod::Unspecified if !text.starts_with('<') => text,
-                    _ if is_node(item.kind) => pretty::xml(&text),
-                    _ => text,
+        let Self {
+            runtime,
+            client,
+            settings,
+            interrupts,
+        } = self;
+        let settings = &*settings;
+        interrupts.query_running.store(true, Ordering::SeqCst);
+        let ran = runtime.block_on(async {
+            match &settings.txn {
+                Some((id, db)) => {
+                    let mut tx = client.transaction(*id, db);
+                    let stream = tx.query_stream(&query).await?;
+                    print_stream(stream, settings, &interrupts.pressed, out).await
                 }
-            };
-            writeln!(out, "{shown}")?;
+                None => {
+                    let stream = client.query_stream(&query).await?;
+                    print_stream(stream, settings, &interrupts.pressed, out).await
+                }
+            }
+        });
+        interrupts.query_running.store(false, Ordering::SeqCst);
+        let ran = if self.settings.txn.is_some() {
+            self.step_ended(ran)?
+        } else {
+            ran?
+        };
+        if ran.cancelled {
+            // A cancelled step changed nothing, and an open transaction
+            // stays open.
+            writeln!(
+                out,
+                "(cancelled after {} item{})",
+                ran.items,
+                plural(ran.items)
+            )?;
+            return Ok(());
         }
-        if result.documents_changed > 0 {
-            let n = result.documents_changed;
+        if ran.documents_changed > 0 {
+            let n = ran.documents_changed;
             let saved = if self.settings.txn.is_some() {
                 "in the transaction"
             } else {
                 "saved"
             };
-            writeln!(
-                out,
-                "({n} document{} changed, {saved})",
-                if n == 1 { "" } else { "s" }
-            )?;
+            writeln!(out, "({n} document{} changed, {saved})", plural(n))?;
         }
         if self.settings.timing {
             writeln!(
                 out,
                 "({} item{}, {:.1} ms on the server, {:.1} ms in all)",
-                result.items.len(),
-                if result.items.len() == 1 { "" } else { "s" },
-                result.elapsed_micros as f64 / 1000.0,
+                ran.items,
+                plural(ran.items),
+                ran.elapsed_micros as f64 / 1000.0,
                 started.elapsed().as_secs_f64() * 1000.0
             )?;
         }
         Ok(())
+    }
+}
+
+fn plural(n: u64) -> &'static str {
+    if n == 1 { "" } else { "s" }
+}
+
+/// What a query run by [`print_stream`] came to.
+struct Ran {
+    items: u64,
+    elapsed_micros: u64,
+    documents_changed: u64,
+    cancelled: bool,
+}
+
+/// Prints a query's items as they arrive, until it ends or `pressed` is
+/// notified (Ctrl+C), which cancels it.
+async fn print_stream(
+    mut stream: urdr_client::QueryStream<'_>,
+    settings: &Settings,
+    pressed: &tokio::sync::Notify,
+    out: &mut dyn std::io::Write,
+) -> Result<Ran, ClientError> {
+    let mut items = 0;
+    loop {
+        let next = tokio::select! {
+            next = stream.next() => next?,
+            () = pressed.notified() => {
+                let cancelled = stream.cancel().await?;
+                return Ok(Ran { items, elapsed_micros: 0, documents_changed: 0, cancelled });
+            }
+        };
+        let Some(item) = next else { break };
+        items += 1;
+        writeln!(out, "{}", shown(&item, settings))?;
+        out.flush()?;
+    }
+    Ok(Ran {
+        items,
+        elapsed_micros: stream.elapsed_micros().unwrap_or(0),
+        documents_changed: stream.documents_changed().unwrap_or(0),
+        cancelled: false,
+    })
+}
+
+/// An item as the shell prints it.
+fn shown(item: &urdr_client::Item, settings: &Settings) -> String {
+    let text = item.text();
+    if settings.raw {
+        return text;
+    }
+    match settings.method {
+        v1::OutputMethod::Json => pretty::json(&text),
+        // The query may have declared its own method: indent what looks
+        // like JSON or XML, as written.
+        v1::OutputMethod::Unspecified if text.starts_with(['{', '[']) => pretty::json(&text),
+        v1::OutputMethod::Unspecified if !text.starts_with('<') => text,
+        _ if is_node(item.kind) => pretty::xml(&text),
+        _ => text,
     }
 }
 
@@ -320,8 +422,10 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
     if args.allow_http_schemas {
         client.set_allow_http_schemas(true);
     }
+    let interrupts = Interrupts::listen(&runtime);
     let mut shell = Shell {
         runtime,
+        interrupts,
         client,
         settings: Settings {
             method,

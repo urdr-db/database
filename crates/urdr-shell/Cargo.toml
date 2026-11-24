@@ -16,7 +16,7 @@ clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
 rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["macros", "rt", "signal", "sync"] }
 urdr-client = { path = "../urdr-client" }
 
 

@@ -33,6 +33,7 @@
 mod error;
 mod grant;
 mod import;
+mod stream;
 mod transaction;
 
 use std::sync::Arc;
@@ -60,6 +61,7 @@ pub use import::{
     BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS,
     IMPORT_XML_EXTENSIONS, ImportKind, ImportOptions, ImportReport, import_kind,
 };
+pub use stream::{CANCELLED, QueryStream};
 pub use transaction::Transaction;
 pub use urdr_protocol::v1;
 
@@ -384,6 +386,10 @@ pub struct Client {
     welcome: v1::Welcome,
     /// Whether the user agreed to schemas downloaded over plain `http:`.
     allow_http: bool,
+    /// Queries whose [`QueryStream`] was dropped before they ended, and
+    /// whether their `Cancel` was sent: what the server still sends for
+    /// them is skipped.
+    abandoned: Vec<(u32, bool)>,
 }
 
 impl Client {
@@ -443,6 +449,7 @@ impl Client {
             user: String::new(),
             welcome: v1::Welcome::default(),
             allow_http: false,
+            abandoned: Vec::new(),
         };
         client
             .handshake(options, binding.to_vec())
@@ -605,6 +612,16 @@ impl Client {
     }
 
     async fn send(&mut self, request_id: u32, message: Message) -> Result<(), ClientError> {
+        // Queries given up on are cancelled before anything else is sent.
+        while let Some(at) = self.abandoned.iter().position(|(_, sent)| !sent) {
+            self.abandoned[at].1 = true;
+            let id = self.abandoned[at].0;
+            self.send_frame(id, Message::Cancel(v1::Cancel {})).await?;
+        }
+        self.send_frame(request_id, message).await
+    }
+
+    async fn send_frame(&mut self, request_id: u32, message: Message) -> Result<(), ClientError> {
         let bytes = Frame::new(request_id, message)
             .to_bytes(self.server_max)
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
@@ -623,6 +640,18 @@ impl Client {
                 .map_err(|e| ClientError::Protocol(e.to_string()))?
             {
                 self.buf.drain(..used);
+                // The rest of a query given up on is skipped, until its
+                // last frame.
+                if let Some(at) = self
+                    .abandoned
+                    .iter()
+                    .position(|(id, _)| *id == frame.request_id)
+                {
+                    if matches!(frame.message, Message::ResultEnd(_) | Message::Error(_)) {
+                        self.abandoned.swap_remove(at);
+                    }
+                    continue;
+                }
                 return Ok(frame);
             }
             let mut chunk = vec![0u8; 64 * 1024];

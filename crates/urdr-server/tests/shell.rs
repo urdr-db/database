@@ -677,6 +677,35 @@ fn transform_options_in_the_shell() {
     }
 }
 
+/// Ctrl+C (SIGINT) while a query runs cancels it on the server, and the
+/// shell goes on with the next statement.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_the_running_query() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let child = Command::new(BIN)
+        .arg("shell")
+        .args(["--host", &format!("localhost:{}", live.port)])
+        .arg("--ca")
+        .arg(data.join("tls").join("server.crt"))
+        .args(["-c", "count((1 to 2000000000)[. mod 7 = 3])", "-c", "1 + 1"])
+        .env("URDR_PASSWORD", PASSWORD)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let killed = Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let o = child.wait_with_output().unwrap();
+    assert_eq!(stdout(&o), "(cancelled after 0 items)\n2\n");
+}
+
 #[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();

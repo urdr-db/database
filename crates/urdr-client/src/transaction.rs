@@ -102,6 +102,16 @@ impl Transaction<'_> {
         self.client.query_in(query, self.id).await
     }
 
+    /// Starts a query in the transaction and returns its items as they
+    /// arrive: see [`QueryStream`](crate::QueryStream). A cancelled step
+    /// changes nothing, and the transaction stays open.
+    pub async fn query_stream(
+        &mut self,
+        query: &Query,
+    ) -> Result<crate::QueryStream<'_>, ClientError> {
+        self.client.query_stream_in(query, self.id).await
+    }
+
     /// Stores a document in the transaction; returns its new version.
     pub async fn store_document(
         &mut self,
