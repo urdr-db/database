@@ -115,7 +115,155 @@ fn matches(t: &[String], q: &FtQuery) -> bool {
         }),
         FtQuery::Or(qs) => qs.iter().any(|q| matches(t, q)),
         FtQuery::Not(_) => unreachable!(),
+        FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => !spans(t, q).is_empty(),
+        FtQuery::Near {
+            parts,
+            distance,
+            ordered,
+        } => {
+            let lists: Vec<Vec<(usize, usize)>> = parts.iter().map(|p| spans(t, p)).collect();
+            near(&lists, *distance as usize, *ordered)
+        }
     }
+}
+
+/// A wildcard pattern's match, naively.
+fn wild(p: &[char], t: &[char]) -> bool {
+    match p.split_first() {
+        None => t.is_empty(),
+        Some(('*', rest)) => (0..=t.len()).any(|i| wild(rest, &t[i..])),
+        Some(('?', rest)) => !t.is_empty() && wild(rest, &t[1..]),
+        Some((c, rest)) => t.first() == Some(c) && wild(rest, &t[1..]),
+    }
+}
+
+fn edits(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut cur = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            cur[j] = (prev[j - 1] + usize::from(a[i - 1] != b[j - 1]))
+                .min(prev[j] + 1)
+                .min(cur[j - 1] + 1);
+        }
+        prev = cur;
+    }
+    prev[b.len()]
+}
+
+/// The first and last positions of each match of a word-like query in
+/// unit `t`, by brute force.
+fn spans(t: &[String], q: &FtQuery) -> Vec<(usize, usize)> {
+    let forms = [fold, latin];
+    let mut out = BTreeSet::new();
+    match q {
+        FtQuery::Words(text) => {
+            let words: Vec<&str> = text.split_whitespace().collect();
+            for f in forms {
+                let seq: Vec<String> = words.iter().map(|w| f(w)).collect();
+                for (i, w) in t.windows(seq.len()).enumerate() {
+                    if w == seq.as_slice() {
+                        out.insert((i, i + seq.len() - 1));
+                    }
+                }
+            }
+        }
+        FtQuery::Prefix(p) => {
+            for f in forms {
+                for (i, x) in t.iter().enumerate() {
+                    if x.starts_with(f(p).as_str()) {
+                        out.insert((i, i));
+                    }
+                }
+            }
+        }
+        FtQuery::Wildcard(p) => {
+            for f in forms {
+                let mut pat = String::new();
+                for piece in p.split_inclusive(['?', '*']) {
+                    let (body, w) = match piece.strip_suffix(['?', '*']) {
+                        Some(b) => (b, &piece[b.len()..]),
+                        None => (piece, ""),
+                    };
+                    pat.push_str(&f(body));
+                    pat.push_str(w);
+                }
+                let pat: Vec<char> = pat.chars().collect();
+                for (i, x) in t.iter().enumerate() {
+                    if wild(&pat, &x.chars().collect::<Vec<_>>()) {
+                        out.insert((i, i));
+                    }
+                }
+            }
+        }
+        FtQuery::Fuzzy(w, e) => {
+            for f in forms {
+                let w = f(w);
+                let e = e.map_or_else(
+                    || match w.chars().count() {
+                        0..=2 => 0,
+                        3..=5 => 1,
+                        _ => 2,
+                    },
+                    usize::from,
+                );
+                for (i, x) in t.iter().enumerate() {
+                    if edits(x, &w) <= e {
+                        out.insert((i, i));
+                    }
+                }
+            }
+        }
+        FtQuery::Or(qs) => {
+            for q in qs {
+                out.extend(spans(t, q));
+            }
+        }
+        _ => unreachable!(),
+    }
+    out.into_iter().collect()
+}
+
+/// Whether one match of each part can be picked so that, in the order
+/// given (or any order), each starts after the one before ends with at
+/// most `distance` words between.
+fn near(lists: &[Vec<(usize, usize)>], distance: usize, ordered: bool) -> bool {
+    fn go(lists: &[&Vec<(usize, usize)>], end: Option<usize>, distance: usize) -> bool {
+        let Some((first, rest)) = lists.split_first() else {
+            return true;
+        };
+        first.iter().any(|&(s, e)| {
+            end.is_none_or(|end| s > end && s - end - 1 <= distance) && go(rest, Some(e), distance)
+        })
+    }
+    let mut order: Vec<&Vec<(usize, usize)>> = lists.iter().collect();
+    if ordered {
+        return go(&order, None, distance);
+    }
+    // Every order, by trying each part first.
+    fn perms<'a>(
+        rest: &mut Vec<&'a Vec<(usize, usize)>>,
+        done: &mut Vec<&'a Vec<(usize, usize)>>,
+        distance: usize,
+    ) -> bool {
+        if rest.is_empty() {
+            return go(done, None, distance);
+        }
+        for i in 0..rest.len() {
+            let x = rest.remove(i);
+            done.push(x);
+            let ok = perms(rest, done, distance);
+            done.pop();
+            rest.insert(i, x);
+            if ok {
+                return true;
+            }
+        }
+        false
+    }
+    perms(&mut order, &mut Vec::new(), distance)
 }
 
 fn queries() -> Vec<FtQuery> {
@@ -144,6 +292,40 @@ fn queries() -> Vec<FtQuery> {
             FtQuery::Or(vec![w("us"), w("vec")]),
             FtQuery::Not(Box::new(p("c"))),
         ]),
+        // FT-04: wildcards, fuzzy words and proximity.
+        FtQuery::Wildcard("p?s".into()),
+        FtQuery::Wildcard("*us".into()),
+        FtQuery::Wildcard("K*a".into()),
+        FtQuery::Wildcard("c?elum".into()),
+        FtQuery::Wildcard("*".into()),
+        FtQuery::Fuzzy("pas".into(), Some(1)),
+        FtQuery::Fuzzy("kocky".into(), None),
+        FtQuery::Fuzzy("domus".into(), Some(2)),
+        FtQuery::Fuzzy("celum".into(), Some(0)),
+        FtQuery::Near {
+            parts: vec![w("pes"), w("kocka")],
+            distance: 1,
+            ordered: true,
+        },
+        FtQuery::Near {
+            parts: vec![w("pes"), w("kocka")],
+            distance: 2,
+            ordered: false,
+        },
+        FtQuery::Near {
+            parts: vec![
+                w("dom us"),
+                p("k"),
+                FtQuery::Or(vec![w("vec"), FtQuery::Fuzzy("celum".into(), None)]),
+            ],
+            distance: 3,
+            ordered: false,
+        },
+        FtQuery::Near {
+            parts: vec![w("pes"), w("pes")],
+            distance: 0,
+            ordered: true,
+        },
     ]
 }
 

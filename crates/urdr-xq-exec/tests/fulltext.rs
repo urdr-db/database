@@ -226,3 +226,100 @@ fn snippets_say_where_their_first_match_is() {
         "<snippet>Hvězdy na <mark>nebi</mark> září.</snippet>"
     );
 }
+
+#[test]
+fn wildcards_fuzzy_words_and_proximity() {
+    // FT-04.
+    assert_eq!(found("n?bi"), "1 3");
+    assert_eq!(found("n*e"), "2 5");
+    assert_eq!(found("*bi"), "1 3");
+    assert_eq!(found("z?m*"), "3 2");
+    // One edit: a letter changed, added or left out.
+    assert_eq!(found("nebu~1"), "1 2 5 3");
+    assert_eq!(found("nebe~0"), "2 5");
+    assert_eq!(found("hvezdi~"), "1");
+    assert_eq!(found("zarit~1"), "1");
+    assert_eq!(found("zaritt~1"), "");
+    // Near: in order within so many words, or in any order.
+    assert_eq!(found("\"nebe končí\"~1"), "2");
+    assert_eq!(found("\"nebe končí\"~0"), "2");
+    assert_eq!(found("\"nebe země\"~0"), "");
+    assert_eq!(found("\"nebe země\"~1"), "2");
+    assert_eq!(found("\"končí nebe\"~5"), "");
+    assert_eq!(found("končí NEAR/1 nebe"), "2");
+    assert_eq!(found("ráji NEAR/1 nebi"), "3");
+    assert_eq!(found("nebi NEAR/0 ráji"), "");
+    assert_eq!(found("(nebi OR nebe) NEAR/3 z*"), "1 3 2");
+    assert_eq!(found("(nebi OR nebe) NEAR/2 z*"), "1 2");
+    assert_eq!(found("\"v nebi\" NEAR/3 ráji"), "3");
+    // Snippets mark the words a pattern stands for.
+    assert_eq!(
+        value("ft:snippet(($d//example)[1], 'hvezdi~')"),
+        "<snippet><mark>Hvězdy</mark> na nebi září.</snippet>"
+    );
+    assert_eq!(
+        value("ft:snippet(($d//example)[3], 'n?bi r*')"),
+        "<snippet>Byl jako v <mark>nebi</mark>, v <mark>ráji</mark> na zemi.</snippet>"
+    );
+    // The acceptance example: a misspelled word finds the right one.
+    let q = "let $d := document { <p>Vesmír je nekonečný.</p> } \
+             return count(ft:search($d/p, 'vesmyr~'))";
+    assert_eq!(run(q).unwrap(), "1");
+}
+
+#[test]
+fn pattern_errors() {
+    for q in [
+        "n?b-i",
+        "a~3",
+        "a NEAR",
+        "\"a b\"~x",
+        "a NEAR/2 b NEAR/3 c",
+        "a NEAR (b c)",
+    ] {
+        let literal = q.replace('\'', "''");
+        assert_eq!(
+            error(&format!("ft:search($d//example, '{literal}')")),
+            "urdr:FTQY0001",
+            "{q}"
+        );
+    }
+}
+
+#[test]
+fn boosts_weigh_units_by_name() {
+    // FT-04: without a boost, the short headword `nebe` already ranks
+    // first; a boost of examples puts them ahead, 0 puts lemmas last.
+    let units = "($d//lemma | $d//example)";
+    assert_eq!(
+        value(&format!("ft:search({units}, 'nebe') ! name()")),
+        "lemma example example"
+    );
+    assert_eq!(
+        value(&format!(
+            "ft:search({units}, 'nebe', map {{ 'boost': map {{ 'example': 10 }} }}) ! name()"
+        )),
+        "example example lemma"
+    );
+    assert_eq!(
+        value(&format!(
+            "ft:search({units}, 'nebe', map {{ 'boost': map {{ 'lemma': 0, 'x': 2.5 }}, 'limit': 1 }}) ! name()"
+        )),
+        "example"
+    );
+    // Scores are boosted too.
+    assert_eq!(
+        value(&format!(
+            "let $h := ft:search({units}, 'nebe', map {{ 'boost': map {{ 'lemma': 0 }} }}) \
+             return ft:score($h[last()])"
+        )),
+        "0"
+    );
+    for bad in ["map { 'lemma': -1 }", "map { 'lemma': 'x' }", "3"] {
+        let q = format!("ft:search({units}, 'nebe', map {{ 'boost': {bad} }})");
+        assert!(
+            matches!(error(&q).as_str(), "err:FORG0001" | "err:XPTY0004"),
+            "{bad}"
+        );
+    }
+}

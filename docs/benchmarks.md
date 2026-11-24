@@ -16,6 +16,8 @@ Reference machine: 8 cores, NVMe SSD, 16 GB RAM. Targets are p99 with a warm cac
 | Exact lemma lookup, accent- and case-insensitive (`vesmir` finds `VESMÍR`) | under 5 ms |
 | Lemma prefix search, top 50, Czech collation order | under 20 ms |
 | Full-text phrase in lemmas and examples, top 20 with snippets | under 50 ms |
+| Full-text proximity (two words within 5 words, either order) in lemmas and examples, top 20 with snippets | under 50 ms |
+| Full-text fuzzy word (the longest word of a phrase with one letter wrong, `vesmyr~`), top 20 with snippets | under 100 ms |
 | Fetch one entry and serialize to JSON or XML | under 10 ms |
 | Text of one folio between two `pb` milestones | under 20 ms |
 | Latin passage plus its Czech translation (parallel `div`) | under 20 ms |

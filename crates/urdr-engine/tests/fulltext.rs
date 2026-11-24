@@ -128,6 +128,35 @@ fn the_build_threads_setting_leaves_the_index_the_same() {
 }
 
 #[test]
+fn boosts_rank_index_hits_again_before_the_limit() {
+    // FT-04: the index gives every hit when the options may boost, so the
+    // best few after boosting are those of a direct search.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for options in [
+        "map { 'boost': map { 'example': 5 }, 'limit': 2 }",
+        "map { 'limit': 1, 'boost': map { 'lemma': 0 } }",
+    ] {
+        let search = |nodes: &str| {
+            format!(
+                "(ft:search({nodes}, 'neb*', {options}))[position() le 2] ! (string(.) || ' ' || ft:score(.))"
+            )
+        };
+        let indexed = run(&a, &search(UNITS)).unwrap();
+        let direct = run(
+            &a,
+            &format!(
+                "let $units := ({UNITS})[true()] return {}",
+                search("$units")
+            ),
+        )
+        .unwrap();
+        assert_eq!(indexed, direct, "{options}");
+        assert!(explain(&a, &search(UNITS)).contains("FullTextScan"));
+    }
+}
+
+#[test]
 fn the_index_answers_with_the_hits_and_scores_of_a_direct_search() {
     let (_dir, engine) = setup(QueryLimits::default());
     let a = engine.session("admin");
@@ -139,6 +168,16 @@ fn the_index_answers_with_the_hits_and_scores_of_a_direct_search() {
         "neb* NOT nebe",
         "země nebe",
         "nic",
+        // FT-04: wildcards, fuzzy words and proximity, answered by the
+        // index as by a direct search.
+        "n?bi",
+        "*be",
+        "ne*e",
+        "nebi~1",
+        "zeme~",
+        "\"nebe země\"~3",
+        "nebe NEAR/5 země",
+        "(nebi OR nebe) NEAR/2 z*",
     ] {
         let indexed = run(&a, &hits(UNITS, q)).unwrap();
         // Bound to a variable first, the nodes are searched directly.

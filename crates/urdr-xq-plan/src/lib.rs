@@ -62,7 +62,8 @@ use std::sync::Arc;
 
 pub use explain::explain;
 pub use fulltext::{
-    FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, use_fulltext_indexes,
+    FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, options_may_boost,
+    use_fulltext_indexes,
 };
 pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,

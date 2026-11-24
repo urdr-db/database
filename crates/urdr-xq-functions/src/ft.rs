@@ -1,5 +1,5 @@
-//! The search-box syntax of `ft:search` and `ft:snippet` (FT-03,
-//! decision `fulltext-functions`).
+//! The search-box syntax of `ft:search`, `ft:snippet` and `ft:locate`
+//! (FT-03, FT-04, decision `fulltext-functions`).
 //!
 //! A query is words, phrases and prefixes, joined by `AND`, `OR` and
 //! `NOT`:
@@ -12,7 +12,17 @@
 //!   subtract from, joined with `AND`.
 //! - Parentheses group: `(nebe OR ráj) AND země`.
 //!
-//! `NOT` binds tightest, then `AND`, then `OR`. The operators are
+//! - `n?bi`, `ne*e`: words fitting a wildcard pattern, `?` for one
+//!   character and `*` for any number (FT-04).
+//! - `vesmyr~`, `vesmyr~1`: words at most one or two edits away (one
+//!   character added, removed or changed), by the word's length or as
+//!   given (0 to 2).
+//! - `"nebe země"~5`: the words in this order, at most 5 other words
+//!   between one and the next.
+//! - `nebe NEAR/5 země`: both within 5 words of each other, in either
+//!   order; `NEAR` alone allows 10. A run of `NEAR` uses one distance.
+//!
+//! `NOT` binds tightest, then `NEAR`, then `AND`, then `OR`. The operators are
 //! written in capitals; in lower case they are words. Text that holds no
 //! letter or digit, such as `–`, is no word and is left out. Words are
 //! compared in search form (accents and case folded), as the full-text
@@ -40,11 +50,18 @@ pub fn parse_query(text: &str) -> Result<FtQuery, String> {
     Ok(q)
 }
 
+/// The distance of `NEAR` without one.
+pub const DEFAULT_NEAR: u32 = 10;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     Word(String),
     Prefix(String),
-    Phrase(String),
+    Wildcard(String),
+    Fuzzy(String, Option<u8>),
+    /// A phrase, and the words allowed between its words after `~`.
+    Phrase(String, Option<u32>),
+    Near(u32),
     And,
     Or,
     Not,
@@ -55,8 +72,11 @@ enum Token {
 impl Token {
     fn describe(&self) -> String {
         match self {
-            Token::Word(w) | Token::Prefix(w) => format!("word '{w}'"),
-            Token::Phrase(p) => format!("phrase \"{p}\""),
+            Token::Word(w) | Token::Prefix(w) | Token::Wildcard(w) | Token::Fuzzy(w, _) => {
+                format!("word '{w}'")
+            }
+            Token::Phrase(p, _) => format!("phrase \"{p}\""),
+            Token::Near(_) => "NEAR".into(),
             Token::And => "AND".into(),
             Token::Or => "OR".into(),
             Token::Not => "NOT".into(),
@@ -93,8 +113,24 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 }
             };
             let phrase = &text[start..end];
+            // `"…"~5`: words allowed between the phrase's words.
+            let mut slop = None;
+            if chars.peek().is_some_and(|&(_, c)| c == '~') {
+                chars.next();
+                let mut digits = String::new();
+                while let Some(&(_, c)) = chars.peek() {
+                    if !c.is_ascii_digit() {
+                        break;
+                    }
+                    digits.push(c);
+                    chars.next();
+                }
+                slop = Some(distance(&digits).map_err(|_| {
+                    format!("'~' after a phrase needs a number of words, as in \"{phrase}\"~5")
+                })?);
+            }
             if has_word(phrase) {
-                out.push(Token::Phrase(phrase.to_owned()));
+                out.push(Token::Phrase(phrase.to_owned(), slop));
             }
         } else {
             let start = i;
@@ -111,16 +147,67 @@ fn tokenize(text: &str) -> Result<Vec<Token>, String> {
                 "AND" => out.push(Token::And),
                 "OR" => out.push(Token::Or),
                 "NOT" => out.push(Token::Not),
-                _ => out.extend(word_token(word)?),
+                "NEAR" => out.push(Token::Near(DEFAULT_NEAR)),
+                _ => match word.strip_prefix("NEAR/") {
+                    Some(n) => out.push(Token::Near(distance(n).map_err(|_| {
+                        format!("NEAR/ needs a number of words, as in 'NEAR/5', not '{word}'")
+                    })?)),
+                    None => out.extend(word_token(word)?),
+                },
             }
         }
     }
     Ok(out)
 }
 
-/// A bare word, or a prefix if it ends with `*`; `None` if it holds no
-/// letter or digit.
+/// A number of words: digits, at most a million.
+fn distance(digits: &str) -> Result<u32, ()> {
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(());
+    }
+    digits
+        .parse::<u32>()
+        .ok()
+        .filter(|&n| n <= 1_000_000)
+        .ok_or(())
+}
+
+/// A bare word, a prefix if it ends with `*`, a wildcard pattern if it has
+/// `?` or another `*`, or a fuzzy word if it ends with `~` and maybe a
+/// number of edits; `None` if it holds no letter or digit.
 fn word_token(word: &str) -> Result<Option<Token>, String> {
+    if let Some((stem, edits)) = word.rsplit_once('~') {
+        let edits = match edits {
+            "" => None,
+            "0" | "1" | "2" => edits.parse().ok(),
+            _ => {
+                return Err(format!(
+                    "'~' takes 0, 1 or 2 edits, as in 'vesmyr~1', not '{word}'"
+                ));
+            }
+        };
+        if stem.is_empty() || !stem.chars().all(char::is_alphanumeric) {
+            return Err(format!(
+                "a fuzzy word must be one word of letters or digits before '~', not '{word}'"
+            ));
+        }
+        return Ok(Some(Token::Fuzzy(stem.to_owned(), edits)));
+    }
+    let wild = |c: char| c == '?' || c == '*';
+    let only_prefix = word.ends_with('*') && !word[..word.len() - 1].contains(wild);
+    if word.contains(wild) && !only_prefix {
+        if !word.chars().all(|c| c.is_alphanumeric() || wild(c)) {
+            return Err(format!(
+                "a wildcard pattern must be letters or digits with '?' and '*', not '{word}'"
+            ));
+        }
+        if !has_word(word) {
+            return Err(format!(
+                "a wildcard pattern needs a letter or digit, not '{word}'"
+            ));
+        }
+        return Ok(Some(Token::Wildcard(word.to_owned())));
+    }
     let (stem, prefix) = match word.strip_suffix('*') {
         Some(stem) => (stem, true),
         None => (word, false),
@@ -168,11 +255,50 @@ impl Parser {
     fn starts_operand(&self) -> bool {
         matches!(
             self.peek(),
-            Some(Token::Word(_) | Token::Prefix(_) | Token::Phrase(_) | Token::Not | Token::Open)
+            Some(
+                Token::Word(_)
+                    | Token::Prefix(_)
+                    | Token::Wildcard(_)
+                    | Token::Fuzzy(..)
+                    | Token::Phrase(..)
+                    | Token::Not
+                    | Token::Open
+            )
         )
     }
 
-    /// `unary (AND? unary)*`.
+    /// `unary (NEAR unary)*`, one distance throughout.
+    fn near(&mut self) -> Result<Option<FtQuery>, String> {
+        if matches!(self.peek(), Some(Token::Near(_))) {
+            return Err("NEAR needs a part before it".into());
+        }
+        let first = self.unary()?;
+        let mut parts: Vec<FtQuery> = first.into_iter().collect();
+        let mut distance = None;
+        while let Some(&Token::Near(d)) = self.peek() {
+            self.at += 1;
+            if distance.is_some_and(|x| x != d) {
+                return Err(
+                    "a run of NEAR must use one distance, as in 'a NEAR/5 b NEAR/5 c'".into(),
+                );
+            }
+            distance = Some(d);
+            if !self.starts_operand() || self.peek() == Some(&Token::Not) {
+                return Err("NEAR needs a part after it".into());
+            }
+            parts.extend(self.unary()?);
+        }
+        match distance {
+            Some(distance) if parts.len() >= 2 => Ok(Some(FtQuery::Near {
+                parts,
+                distance,
+                ordered: false,
+            })),
+            _ => Ok(parts.pop()),
+        }
+    }
+
+    /// `near (AND? near)*`.
     fn and(&mut self) -> Result<Option<FtQuery>, String> {
         if self.peek() == Some(&Token::And) {
             return Err("AND needs a part before it".into());
@@ -181,7 +307,7 @@ impl Parser {
             return Err("OR needs a part before it".into());
         }
         let mut parts = Vec::new();
-        parts.extend(self.unary()?);
+        parts.extend(self.near()?);
         loop {
             if self.peek() == Some(&Token::And) {
                 self.at += 1;
@@ -191,7 +317,7 @@ impl Parser {
             } else if !self.starts_operand() {
                 break;
             }
-            parts.extend(self.unary()?);
+            parts.extend(self.near()?);
         }
         Ok(join(parts, FtQuery::And))
     }
@@ -214,8 +340,29 @@ impl Parser {
         };
         self.at += 1;
         match t {
-            Token::Word(w) | Token::Phrase(w) => Ok(Some(FtQuery::Words(w))),
+            Token::Word(w) | Token::Phrase(w, None) => Ok(Some(FtQuery::Words(w))),
+            Token::Phrase(p, Some(distance)) => {
+                let mut parts: Vec<FtQuery> = p
+                    .split_whitespace()
+                    .filter(|w| has_word(w))
+                    .map(|w| FtQuery::Words(w.to_owned()))
+                    .collect();
+                if parts.len() < 2 {
+                    return Ok(parts.pop());
+                }
+                if distance == 0 {
+                    return Ok(Some(FtQuery::Words(p)));
+                }
+                parts.shrink_to_fit();
+                Ok(Some(FtQuery::Near {
+                    parts,
+                    distance,
+                    ordered: true,
+                }))
+            }
             Token::Prefix(p) => Ok(Some(FtQuery::Prefix(p))),
+            Token::Wildcard(p) => Ok(Some(FtQuery::Wildcard(p))),
+            Token::Fuzzy(w, e) => Ok(Some(FtQuery::Fuzzy(w, e))),
             Token::Open => {
                 let inner = self.or()?;
                 if self.peek() != Some(&Token::Close) {
@@ -256,7 +403,10 @@ fn check(q: &FtQuery, in_and: bool) -> Result<(), String> {
     const NOT_ALONE: &str =
         "NOT needs a part to subtract from, joined with AND, as in 'nebe NOT země'";
     match q {
-        FtQuery::Words(_) | FtQuery::Prefix(_) => Ok(()),
+        FtQuery::Words(_) | FtQuery::Prefix(_) | FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
+            Ok(())
+        }
+        FtQuery::Near { parts, .. } => parts.iter().try_for_each(near_part),
         FtQuery::Not(inner) => {
             if !in_and {
                 return Err(NOT_ALONE.into());
@@ -273,6 +423,21 @@ fn check(q: &FtQuery, in_and: bool) -> Result<(), String> {
             parts.iter().try_for_each(|p| check(p, true))
         }
         FtQuery::Or(parts) => parts.iter().try_for_each(|p| check(p, false)),
+    }
+}
+
+/// Checks that `q` may be a part of `NEAR`: a word, phrase, prefix,
+/// wildcard or fuzzy word, or `OR` of them.
+fn near_part(q: &FtQuery) -> Result<(), String> {
+    match q {
+        FtQuery::Words(_) | FtQuery::Prefix(_) | FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
+            Ok(())
+        }
+        FtQuery::Or(parts) => parts.iter().try_for_each(near_part),
+        _ => Err(
+            "NEAR joins words, phrases, prefixes, wildcards and fuzzy words, or OR of them in parentheses"
+                .into(),
+        ),
     }
 }
 
@@ -361,11 +526,80 @@ mod tests {
             "a NOT NOT b",
             "a NOT",
             "*",
-            "ne*b",
             "**",
+            "?*",
+            "a~3",
+            "a-b~",
+            "~",
+            "\"a b\"~",
+            "\"a b\"~x",
+            "a NEAR/x b",
+            "a NEAR",
+            "NEAR a",
+            "a NEAR NOT b",
+            "a NEAR/2 b NEAR/3 c",
+            "a NEAR (b c)",
+            "a-b?",
             "a-b*",
         ] {
             assert!(parse_query(bad).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    #[test]
+    fn wildcards_fuzzy_words_and_proximity() {
+        let wild = |p: &str| FtQuery::Wildcard(p.into());
+        assert_eq!(parse_query("n?bi").unwrap(), wild("n?bi"));
+        assert_eq!(parse_query("ne*e").unwrap(), wild("ne*e"));
+        assert_eq!(parse_query("*be").unwrap(), wild("*be"));
+        assert_eq!(
+            parse_query("vesmyr~").unwrap(),
+            FtQuery::Fuzzy("vesmyr".into(), None)
+        );
+        assert_eq!(
+            parse_query("vesmyr~1").unwrap(),
+            FtQuery::Fuzzy("vesmyr".into(), Some(1))
+        );
+        assert_eq!(
+            parse_query("\"nebe země\"~5").unwrap(),
+            FtQuery::Near {
+                parts: vec![w("nebe"), w("země")],
+                distance: 5,
+                ordered: true
+            }
+        );
+        assert_eq!(parse_query("\"nebe země\"~0").unwrap(), w("nebe země"));
+        assert_eq!(parse_query("\"nebe\"~3").unwrap(), w("nebe"));
+        assert_eq!(
+            parse_query("a NEAR/3 \"b c\" NEAR/3 (d OR e*) f").unwrap(),
+            FtQuery::And(vec![
+                FtQuery::Near {
+                    parts: vec![
+                        w("a"),
+                        w("b c"),
+                        FtQuery::Or(vec![w("d"), FtQuery::Prefix("e".into())]),
+                    ],
+                    distance: 3,
+                    ordered: false,
+                },
+                w("f"),
+            ])
+        );
+        assert_eq!(
+            parse_query("a NEAR b OR c").unwrap(),
+            FtQuery::Or(vec![
+                FtQuery::Near {
+                    parts: vec![w("a"), w("b")],
+                    distance: DEFAULT_NEAR,
+                    ordered: false
+                },
+                w("c"),
+            ])
+        );
+        // In lower case, near is a word.
+        assert_eq!(
+            parse_query("a near b").unwrap(),
+            FtQuery::And(vec![w("a"), w("near"), w("b")])
+        );
     }
 }

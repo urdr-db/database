@@ -104,6 +104,21 @@ fn literal_limit(options: &Op) -> Option<usize> {
     })
 }
 
+/// Whether options `options` of `ft:search` may hold `boost`, which ranks
+/// hits again after the index ranked them: so the index must give every
+/// hit, not only the best few. Only a map constructor whose keys are all
+/// literals other than `boost` surely does not.
+#[must_use]
+pub fn options_may_boost(options: &Op) -> bool {
+    let OpKind::MapConstructor(entries) = &options.kind else {
+        return true;
+    };
+    entries.iter().any(|(k, _)| match &k.kind {
+        OpKind::Literal(k) => k.as_str() == Some("boost"),
+        _ => true,
+    })
+}
+
 /// `op` as a candidate, if it is a call of `ft:search` an index could
 /// answer.
 fn candidate(op: &Op) -> Option<FullTextCandidate<'_>> {
@@ -128,7 +143,10 @@ fn candidate(op: &Op) -> Option<FullTextCandidate<'_>> {
         source,
         paths,
         query,
-        limit: args.get(2).and_then(literal_limit),
+        limit: args
+            .get(2)
+            .filter(|o| !options_may_boost(o))
+            .and_then(literal_limit),
     })
 }
 
