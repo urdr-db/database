@@ -63,6 +63,13 @@ text stay in your browser between visits.
   one level at a time; the arrows pick one and Enter or Tab takes it.
   Queries that name their documents with `collection()` or `doc()` need
   no context.
+- **Variables** gives values to the variables a query declares
+  `external`, one `name = value` per line, as the shell's `\bind` does.
+  A value is a string unless you name its type: `n as xs:integer = 41`,
+  `day as xs:date = 2026-11-24`, `doc as xml = <a/>` or `as json`. A
+  value is never pasted into the query text, so it cannot change what
+  the query does: this is where input from other people belongs. The tab
+  keeps its variables, and a query that declares none ignores them.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
 

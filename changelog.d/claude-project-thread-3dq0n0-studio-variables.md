@@ -1,0 +1,1 @@
+- Studio: query tabs have a Variables picker that binds the query's external variables, one `name [as TYPE] = value` per line, kept with the tab.

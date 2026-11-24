@@ -62,6 +62,7 @@ import { toggleComment } from "@codemirror/commands";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
+import { parseVariables } from "../lib/variables";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** The languages a tab that is not a file or a document can be. */
@@ -407,6 +408,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [contextOpen, setContextOpen] = useState(false);
   const [parametersOpen, setParametersOpen] = useState(false);
   const parametersButton = useRef<HTMLButtonElement>(null);
+  const [variablesOpen, setVariablesOpen] = useState(false);
+  const variablesButton = useRef<HTMLButtonElement>(null);
   const [renaming, setRenaming] = useState<number>();
   const [planAsText, setPlanAsText] = useState(false);
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("query"), EXPLORER, "explorer");
@@ -426,13 +429,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, file, kindPicked }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, file, kindPicked, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, text: keep ? text : "" };
         }),
         scope,
       );
@@ -1053,7 +1056,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     aborts.current.get(id)?.abort();
     const abort = new AbortController();
     aborts.current.set(id, abort);
+    const bound = parseVariables(tab.variables);
+    if (bound.error) {
+      note(id, { kind: "error", text: bound.error }, true);
+      onStatus("Not run");
+      return;
+    }
     const options: QueryOptions = { signal: abort.signal };
+    if (Object.keys(bound.variables).length) options.variables = bound.variables;
     if (tab.context) options.context = tab.context;
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
@@ -1711,6 +1721,22 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   onDone={(context) => {
                     if (context !== undefined) patch(active.id, () => ({ context }));
                     setContextOpen(false);
+                  }}
+                />
+              )}
+            </span>
+            <span style={{ position: "relative" }}>
+              <button ref={variablesButton} type="button" className="quiet" aria-expanded={variablesOpen} onClick={() => setVariablesOpen((o) => !o)}>
+                Variables <span className="value">{variableSummary(active)}</span>
+                <Icon name="chevd" size={12} />
+              </button>
+              {variablesOpen && (
+                <VariablesForm
+                  trigger={variablesButton}
+                  variables={active.variables ?? ""}
+                  onDone={(variables) => {
+                    if (variables !== undefined) patch(active.id, () => ({ variables }));
+                    setVariablesOpen(false);
                   }}
                 />
               )}
@@ -2449,6 +2475,65 @@ function contextSuggestions(lister: Lister | undefined) {
       );
     },
   };
+}
+
+/** "2 set" or "none": what the Variables picker shows. */
+function variableSummary(tab: Tab): string {
+  const n = Object.keys(parseVariables(tab.variables).variables).length;
+  return n ? `${n} set` : "none";
+}
+
+/** The Variables popover of a query tab: values for the query's external
+ * variables, one `name [as TYPE] = value` per line. */
+function VariablesForm({
+  trigger,
+  variables,
+  onDone,
+}: {
+  trigger: RefObject<HTMLButtonElement | null>;
+  variables: string;
+  onDone: (v: string | undefined) => void;
+}) {
+  const [text, setText] = useState(variables);
+  const error = parseVariables(text).error;
+  const form = useRef<HTMLFormElement>(null);
+  useDismiss([form, trigger], () => onDone(undefined));
+  const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH + 60) : undefined));
+  return createPortal(
+    <form
+      ref={form}
+      className="popover"
+      aria-label="External variables"
+      style={at && { left: at.left, top: at.top, width: at.width }}
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (!error) onDone(text);
+      }}
+    >
+      <span style={{ color: "var(--muted)" }}>
+        Values for variables the query declares <span className="mono">external</span>, one <span className="mono">name = value</span> per line. A value is a string unless you name its type:{" "}
+        <span className="mono">n as xs:integer = 41</span>, <span className="mono">day as xs:date = 2026-11-24</span>, <span className="mono">doc as xml = &lt;a/&gt;</span> or <span className="mono">as json</span>. Values never become query text, so user input belongs here.
+      </span>
+      <label className="field">
+        <span>Variables</span>
+        <textarea className="input small mono" rows={4} value={text} onChange={(e) => setText(e.target.value)} placeholder="word = všemír" spellCheck={false} autoFocus />
+      </label>
+      {error && (
+        <div className="notice error" role="alert">
+          {error}
+        </div>
+      )}
+      <div className="buttons">
+        <button type="button" className="btn ghost" onClick={() => onDone("")}>
+          Clear
+        </button>
+        <button type="submit" className="btn primary" disabled={!!error}>
+          Apply
+        </button>
+      </div>
+    </form>,
+    document.body,
+  );
 }
 
 /** "2 set", "template main", "assertions on", or "none": what the

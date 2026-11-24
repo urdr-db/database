@@ -18,6 +18,9 @@ export interface StoredTab {
    * `context` is the source document. With `document` too, the stylesheet
    * is stored there; without, it is kept here like a query. */
   stylesheet?: boolean;
+  /** A query tab's external variables, one `name [as TYPE] = value` per
+   * line (see `parseVariables`). */
+  variables?: string;
   /** A stylesheet tab's parameters, one `name = value` per line. */
   parameters?: string;
   /** A stylesheet tab's initial template, such as `main`. */
