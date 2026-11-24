@@ -7,12 +7,22 @@ full release build of the Rust workspace, and Studio's schema validator,
 also Rust. Trying a change to Studio inside Docker should not wait for
 either. `Dockerfile.studio` builds Studio from the checkout with Node only
 and copies it over the Studio of a server image that already exists,
-`ghcr.io/silencesys/urdr:latest` by default (`URDR_BASE` picks another,
-such as `urdr` built from the checkout). The main `Dockerfile` and the
+`ghcr.io/silencesys/urdr:latest` by default. The main `Dockerfile` and the
 release are unchanged in what they produce; both now install npm packages
 in a layer of their own with npm's cache kept between builds, so a
 change to Studio's code does not install them again.
 
+- **Any published version as the base.** `URDR_BASE` names the image and
+  `URDR_TAG` its tag, so a release candidate, which is never tagged
+  `latest`, works as well as a release. The `studio-image.yml` workflow
+  offers the same choice when run by hand and keeps the built image as an
+  artifact.
+- **Checked in CI without making the image public.** CI runs in this
+  repository, whose release workflow pushed the image, so its
+  `GITHUB_TOKEN` with `packages: read` may pull it. On pull requests that
+  touch Studio, `studio-image.yml` builds onto `latest` and checks that
+  the server serves the new Studio. Locally, `docker login ghcr.io` with
+  a token that may read packages does the same.
 - **The server is the base image's.** A Studio change that needs a newer
   server does not work on the latest release; use an image built from
   the checkout as the base, or the full build.

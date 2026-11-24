@@ -2,19 +2,23 @@
 # Urðr Studio from this checkout on top of a server image that is already
 # built (decision `studio-docker-layer`): for trying Studio changes inside
 # the server's image in about a minute, with no Rust. The server in it is
-# the base image's, usually the last release, not this checkout's.
+# the base image's, not this checkout's.
 #
 #   docker build -f Dockerfile.studio -t urdr-studio .
 #   URDR_IMAGE=urdr-studio URDR_ADMIN_PASSWORD='…' docker compose up -d
 #
-# URDR_BASE picks the server image: a release (the default), or `urdr` for
-# one built from this checkout with the main Dockerfile. Studio's schema
-# validator goes in only when it was built beforehand
-# (`cargo xtask build-wasm clients/studio/src/validator/pkg`); without it,
-# project files are not checked against their schemas.
+# The base is URDR_BASE:URDR_TAG, `ghcr.io/silencesys/urdr:latest` by
+# default. URDR_TAG picks any published version, also one never tagged
+# `latest` such as a release candidate (`--build-arg URDR_TAG=0.3.2-rc.1`);
+# URDR_BASE another image, such as `urdr` built from this checkout with the
+# main Dockerfile. The GHCR package is private: `docker login ghcr.io`
+# first. Studio's schema validator goes in only when it was built
+# beforehand (`cargo xtask build-wasm clients/studio/src/validator/pkg`);
+# without it, project files are not checked against their schemas.
 # See "Studio on a built server image" in docs/studio/running.md.
 
-ARG URDR_BASE=ghcr.io/silencesys/urdr:latest
+ARG URDR_BASE=ghcr.io/silencesys/urdr
+ARG URDR_TAG=latest
 
 FROM node:22-bookworm-slim AS studio
 WORKDIR /src
@@ -37,7 +41,7 @@ RUN cd clients/studio \
     fi \
  && npx vite build
 
-FROM ${URDR_BASE}
+FROM ${URDR_BASE}:${URDR_TAG}
 # Replaces the base image's Studio. Files of the old build whose names no
 # longer occur stay beside it, unused: the image has no shell to remove them.
 COPY --from=studio /src/clients/studio/dist /usr/share/urdr/studio

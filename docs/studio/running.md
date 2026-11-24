@@ -28,7 +28,9 @@ URDR_IMAGE=urdr-studio URDR_ADMIN_PASSWORD='a long passphrase' docker compose up
 ```
 
 - **Fast.** It needs Node only, no Rust. The packages are installed in a layer of their own and npm's cache is kept between builds, so after the first build a change to Studio's code rebuilds in seconds.
-- **The server is the base image's.** By default that is the latest release, `ghcr.io/silencesys/urdr:latest`, not the server in your checkout. A Studio change that needs a newer server does not work on it. `--build-arg URDR_BASE=urdr` uses an image built from the checkout with the main `Dockerfile` instead, and `--build-arg URDR_BASE=ghcr.io/silencesys/urdr:VERSION` a given release. Pulling from GHCR needs `docker login ghcr.io` while the package is private.
+- **The server is the base image's.** By default that is `ghcr.io/silencesys/urdr:latest`, not the server in your checkout, so a Studio change that needs a newer server does not work on it. Pick another base with two build arguments: `URDR_TAG` for any published version, also one never tagged `latest` such as a release candidate (`--build-arg URDR_TAG=0.3.2-rc.1`), and `URDR_BASE` for another image (`--build-arg URDR_BASE=urdr` for one built from the checkout with the main `Dockerfile`).
+- **Logging in.** The GHCR package is private: first `docker login ghcr.io -u USER` with a personal access token that may read packages (`read:packages`).
+- **In GitHub Actions.** The "Studio image" workflow does the same build without your machine: run it by hand from the Actions tab, give the tag (and, if you like, another image), and download the image it keeps for a day, then `gunzip -c urdr-studio-image.tar.gz | docker load`. It also runs on every pull request that changes Studio, onto `latest`.
 - **The schema validator** goes in only if it was built beforehand (`cargo xtask build-wasm clients/studio/src/validator/pkg`); without it the build says so, and that Studio does not check project files against their schemas.
 - **Not a release.** The build skips the type check and the offline app; CI checks those. Files of the base image's Studio that the new build no longer has stay in the image, unused.
 
