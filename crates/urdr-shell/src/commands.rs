@@ -22,6 +22,16 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "set or show the output method",
     ),
     (
+        "language",
+        "[xquery | xpath] [VERSION]",
+        "run queries as XQuery or XPath, optionally of a version such as 3.1, or show it",
+    ),
+    (
+        "serialize",
+        "[NAME [VALUE | off]]",
+        "set a serialization parameter such as indent no for every query, show or drop it, or list them",
+    ),
+    (
         "raw",
         "[on | off]",
         "print results exactly as sent, without indenting",
@@ -436,6 +446,40 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("format", [f]) => {
             s.method = output_method(f).ok_or_else(|| usage("format"))?;
         }
+        ("language", []) => {
+            let name = query_language_name(s.language);
+            match s.language_version.as_str() {
+                "" => writeln!(out, "{name}")?,
+                v => writeln!(out, "{name} {v}")?,
+            }
+        }
+        ("language", [l, version @ ..]) if version.len() <= 1 => {
+            s.language = match *l {
+                "xquery" => v1::QueryLanguage::Xquery,
+                "xpath" => v1::QueryLanguage::Xpath,
+                _ => return Err(usage("language")),
+            };
+            s.language_version = version.first().map_or_else(String::new, |v| (*v).into());
+        }
+        ("serialize", []) => {
+            if s.serialization.is_empty() {
+                writeln!(out, "no serialization parameters set")?;
+            }
+            for (name, value) in &s.serialization {
+                writeln!(out, "{name} = {value}")?;
+            }
+        }
+        ("serialize", [name]) => match s.serialization.iter().find(|(n, _)| n == name) {
+            Some((n, v)) => writeln!(out, "{n} = {v}")?,
+            None => writeln!(out, "{name} is not set")?,
+        },
+        ("serialize", [name, rest @ ..]) => {
+            // Only the latest value of a name is kept, and sent.
+            s.serialization.retain(|(n, _)| n != name);
+            if rest != ["off"] {
+                s.serialization.push(((*name).into(), rest.join(" ")));
+            }
+        }
         ("raw", a) if a.len() <= 1 => {
             s.raw = on_off("raw", a.first().copied(), s.raw)?;
             writeln!(out, "raw output is {}", if s.raw { "on" } else { "off" })?;
@@ -802,6 +846,13 @@ fn print_report(r: &v1::ValidationReport, out: &mut dyn Write) -> Result<(), Cli
         writeln!(out, "schemas: {}", r.schemas.join(", "))?;
     }
     print_http_schemas(&r.http_schemas, out)
+}
+
+fn query_language_name(l: v1::QueryLanguage) -> &'static str {
+    match l {
+        v1::QueryLanguage::Xpath => "xpath",
+        _ => "xquery",
+    }
 }
 
 fn language_name(l: v1::SchemaLanguage) -> &'static str {
@@ -1221,6 +1272,9 @@ mod tests {
             raw: false,
             txn: None,
             variables: Vec::new(),
+            language: v1::QueryLanguage::Xquery,
+            language_version: String::new(),
+            serialization: Vec::new(),
         };
         let t = transform_args(
             "dict",

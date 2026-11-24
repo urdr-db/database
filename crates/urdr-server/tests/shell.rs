@@ -539,6 +539,59 @@ fn bound_variables_reach_the_query() {
 }
 
 #[test]
+fn query_language_and_serialization_in_the_shell() {
+    let (_dir, data) = init();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "--raw",
+            "-c",
+            r"\language",
+            "-c",
+            r"\language xpath 3.1",
+            "-c",
+            r"\language",
+            "-c",
+            "1 + 2",
+            "-c",
+            r"\language xquery",
+            "-c",
+            r"\serialize",
+            "-c",
+            r"\serialize indent yes",
+            "-c",
+            r"\serialize indent",
+            "-c",
+            "<a><b/></a>",
+            "-c",
+            r"\serialize indent off",
+            "-c",
+            r"\serialize",
+            "-c",
+            "<a><b/></a>",
+        ],
+        None,
+    );
+    assert_eq!(
+        stdout(&o),
+        "xquery\nxpath 3.1\n3\nno serialization parameters set\nindent = yes\n\
+         <a>\n  <b/>\n</a>\nno serialization parameters set\n<a><b/></a>\n"
+    );
+    // XPath has no element constructors.
+    let o = shell(
+        &data,
+        live.port,
+        &["-c", r"\language xpath", "-c", "<a/>"],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let o = shell(&data, live.port, &["-c", r"\language xslt"], None);
+    assert_eq!(o.status.code(), Some(1));
+}
+
+#[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();
     let live = serve(&data);

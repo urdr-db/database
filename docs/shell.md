@@ -45,6 +45,8 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\quit`, `\q` | leave (Ctrl-D works too) |
 | `\context DB PATH` | run queries against a stored document, so `//lemma` searches it; `\context off` clears it |
 | `\format auto\|xml\|json\|adaptive\|text\|html\|xhtml` | output method; `auto` leaves it to each query (decision `output-precedence`); without an argument, shows it |
+| `\language xquery\|xpath [VERSION]` | run queries as XQuery (the default) or XPath, optionally of a version such as `3.1` (a version declaration in the query wins); without an argument, shows it |
+| `\serialize NAME VALUE` | set a serialization parameter for every query, such as `\serialize indent no` or `\serialize omit-xml-declaration no`; it wins over the query's own `declare option output:…`. `\serialize NAME off` drops it, `\serialize NAME` shows it, and `\serialize` lists them all. With indenting set this way, use `\raw on` so the shell does not indent again |
 | `\raw on\|off` | indenting on or off |
 | `\explain QUERY` | show the plan QUERY would run with, one operator per line, without running it; uses the current `\context`, so it shows the indexes the query would use there (decision 58) |
 | `\timing on\|off` | show how long each query took |
