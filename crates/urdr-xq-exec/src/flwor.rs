@@ -425,12 +425,17 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
         let span = specs.first().map(|s| s.key.span).unwrap_or_default();
         DynamicError::w3c(
             "XPTY0004",
-            format!("order by keys cannot be compared: {m}"),
+            format!("{ORDER_KEYS} cannot be compared: {m}"),
             span,
         )
     })?;
     Ok(rows.into_iter().map(|(_, env)| env).collect())
 }
+
+/// The start of the message of the `XPTY0004` error for `order by` keys
+/// that cannot be compared, which XSLT reports as `XTDE1030` for the
+/// sort keys it runs as `order by`.
+pub const ORDER_KEYS: &str = "order by keys";
 
 fn group_by<'a>(
     keys: &'a [(LocalVar, Option<std::sync::Arc<str>>)],

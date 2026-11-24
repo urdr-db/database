@@ -1049,6 +1049,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         },
         OpKind::Path { input, step } => path(input, step, cx, span),
         OpKind::Filter { input, predicate } => {
+            if let Some(items) = indexed(input, predicate, &cx) {
+                return items;
+            }
             let items = eval(input, cx.clone());
             filter(items, predicate, cx)
         }
@@ -1607,6 +1610,43 @@ fn literal_position(p: &Op) -> Option<usize> {
         },
         _ => None,
     }
+}
+
+/// `$s[$i]`: a variable as the predicate does not depend on the focus,
+/// so it is evaluated once; when it is one number, the item at that
+/// position of a bound sequence is taken directly instead of testing
+/// every item (which makes a loop over positions quadratic). `None` when
+/// the filter is not of this kind.
+fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a>> {
+    let OpKind::LocalVariable(seq) = &input.kind else {
+        return None;
+    };
+    if !matches!(predicate.kind, OpKind::LocalVariable(_)) {
+        return None;
+    }
+    let values = cx.env.get(seq.id)?;
+    let mut index = eval(predicate, cx.clone());
+    let first = match index.next() {
+        None => return Some(empty()),
+        Some(Ok(Item::Atomic(a))) => a,
+        // Not one number: the general case decides (truth value, errors).
+        Some(_) => return None,
+    };
+    if index.next().is_some() {
+        return None;
+    }
+    let n = numeric_value(&first)?;
+    #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
+    let item = if n >= 1.0 && n.fract() == 0.0 && n <= values.len() as f64 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // Checked above.
+        values.get(n as usize - 1).cloned()
+    } else {
+        None
+    };
+    Some(match item {
+        Some(item) => one(item),
+        None => empty(),
+    })
 }
 
 fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {

@@ -344,12 +344,22 @@ pub fn run(
         let (_, code) = e.code_name();
         // The XQuery errors of node construction that XSLT names itself.
         let code = match code {
+            // A default namespace on an element in no namespace.
+            "XQDY0102" if e.message.starts_with(urdr_xq_exec::NO_NAMESPACE_DEFAULT) => "XTDE0440",
             // Two namespace nodes for one prefix.
             "XQDY0102" => "XTDE0430",
+            // An attribute or namespace node in a document node's content.
+            "XPTY0004" if e.message.starts_with(urdr_xq_exec::DOCUMENT_CONTENT) => "XTDE0420",
+            // Sort keys that cannot be compared (`xsl:sort` runs as
+            // `order by`).
+            "XPTY0004" if e.message.starts_with(urdr_xq_exec::ORDER_KEYS) => "XTDE1030",
             // A map or function item in the content of a node.
             "XQTY0105" => "XTDE0450",
             // A variable whose value depends on itself (a circularity).
             "XQDY0054" => "XTDE0640",
+            // The result of an `xsl:function` that does not match its
+            // `as` type, which the engine checks as XQuery does.
+            "XPTY0004" if e.message.starts_with("the function result does not match") => "XTTE0780",
             c => c,
         };
         XsltError::new(code.to_owned(), e.message.clone())
@@ -433,7 +443,7 @@ fn split_result_documents(
         let (value, output) = match output {
             Ok(settings) => {
                 let value = if settings.build_tree() && !raw_results {
-                    document(value, settings.item_separator())?
+                    result_tree(value, settings.item_separator())?
                 } else {
                     value
                 };
@@ -471,7 +481,7 @@ fn split_result_documents(
             match output_settings(stylesheet, None) {
                 Ok(settings) => {
                     let principal = if settings.build_tree() && !raw_results {
-                        document(principal, settings.item_separator())?
+                        result_tree(principal, settings.item_separator())?
                     } else {
                         principal
                     };
@@ -492,16 +502,14 @@ fn split_result_documents(
 /// `xsl:initial-template`.
 const XSLT_NS_INITIAL: (&str, &str) = (crate::names::XSLT_NS, "initial-template");
 
-/// `document { $value }`: the value as a result tree (sequence
-/// normalization, XSLT 3.0 section 25.1).
-///
-/// # Errors
-/// `SENR0001` for a map or function item in the value.
 /// The result tree made from a raw result. With an `item-separator`, it
 /// is made by sequence normalization (Serialization 3.1, section 2): the
 /// separator as text between items, atomic values as text; without one,
 /// as `xsl:document` would (XSLT 3.0, section 2.3.6).
-fn document(value: Sequence, separator: Option<String>) -> Result<Sequence> {
+///
+/// # Errors
+/// `SENR0001` for a map or function item in the value.
+pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequence> {
     let joined = "declare variable $Q{urn:urdr:xslt}value external; \
          declare variable $Q{urn:urdr:xslt}separator external; \
          document { \

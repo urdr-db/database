@@ -2107,6 +2107,10 @@ impl TreeSource for ValidatedTree {
         self.inner.unparsed_entity(node, name)
     }
 
+    fn unparsed_entities(&self, node: NodeKey) -> Vec<(Arc<str>, urdr_xdm::UnparsedEntity)> {
+        self.inner.unparsed_entities(node)
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         match (self.added.nodes.get(&a), self.added.nodes.get(&b)) {
             (None, None) => self.inner.compare(a, b),

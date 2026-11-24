@@ -31,6 +31,8 @@
 mod axis;
 mod compat;
 mod construct;
+pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT};
+pub use flwor::ORDER_KEYS;
 mod documents;
 mod eval;
 mod evaluate;
