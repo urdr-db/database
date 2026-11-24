@@ -25,8 +25,13 @@ git -c init.defaultBranch=main -C "$dest" init -q
 git -C "$dest" sparse-checkout set --no-cone /XQUTSCatalog.xml /Queries/XQuery/ \
   /ExpectedTestResults/ /TestSources/
 # core.autocrlf=false keeps queries and results byte-identical on Windows.
-git -C "$dest" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none \
-  https://github.com/LeoWoerteler/XQUTS.git "$commit"
+# Missing blobs come from the promisor remote, which must be a named
+# remote: newer git (as on the Windows runners) does not fetch them from
+# a URL given only to `git fetch` (see fetch-rngtests.sh).
+git -C "$dest" remote add origin https://github.com/LeoWoerteler/XQUTS.git
+git -C "$dest" config remote.origin.promisor true
+git -C "$dest" config remote.origin.partialclonefilter blob:none
+git -C "$dest" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
 git -C "$dest" -c core.autocrlf=false -c advice.detachedHead=false checkout -q FETCH_HEAD
 rm -rf "$dest/.git"
 echo "$commit" > "$marker"

@@ -138,6 +138,7 @@ jobs:
         env:
           BUMP: ${{ inputs.bump }}
           INPUT_VERSION: ${{ inputs.version }}
+          PUBLISH: ${{ inputs.publish }}
         run: |
           sha=$GITHUB_SHA branch=
           target=$INPUT_VERSION
@@ -149,8 +150,9 @@ jobs:
               echo "::error::give either bump or version, not both"
               exit 1
             fi
-            if [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "::error::versions are set on main, not $GITHUB_REF"
+            # A dry run may try a bump on any branch; a release is from main.
+            if [ "$PUBLISH" = true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::releases are made from main, not $GITHUB_REF"
               exit 1
             fi
             version=$(cargo xtask set-version "$target")

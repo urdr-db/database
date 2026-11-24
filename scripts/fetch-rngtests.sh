@@ -30,8 +30,13 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git -c init.defaultBranch=main -C "$tmp" init -q
 # A partial clone: only the blobs of the files checked out are downloaded.
-git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none \
-  https://github.com/relaxng/jing-trang.git "$commit"
+# The checkout fetches them from the promisor remote, which must be a named
+# remote: newer git (2.5x, as on the Windows runners) no longer fetches
+# missing blobs from a URL given only to `git fetch`.
+git -C "$tmp" remote add origin https://github.com/relaxng/jing-trang.git
+git -C "$tmp" config remote.origin.promisor true
+git -C "$tmp" config remote.origin.partialclonefilter blob:none
+git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
 git -C "$tmp" -c core.autocrlf=false -c gc.auto=0 checkout -q FETCH_HEAD -- "${files[@]}"
 rm -rf "$dest"
 mkdir -p "$dest"
