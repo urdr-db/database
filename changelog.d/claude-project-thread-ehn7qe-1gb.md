@@ -1,1 +1,2 @@
 - `urdr-server`: stop cleanly on SIGTERM as on Ctrl-C, so `docker stop` and `systemctl stop` close the databases instead of killing the server and leaving the next start to replay the log (30 to 80 s after a 1 GB import). The compose file gives the server 2 minutes to stop.
+- `urdr-engine`: count a document read in part toward the query memory limit by its hits (8 KB each) rather than its whole size, so a lemma prefix with hits across most of a 1 GB dictionary no longer fails with `urdr:LIMT0001`.

@@ -1,1 +1,0 @@
-- `urdr-engine`: count a document read in part toward the query memory limit by its hits (8 KB each) rather than its whole size, so a lemma prefix with hits across most of a 1 GB dictionary no longer fails with `urdr:LIMT0001`.
