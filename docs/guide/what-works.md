@@ -64,8 +64,8 @@ filled as the tools catch up. The shell reference
 - **Full-text search** works through Urdr's own functions, `ft:search`,
   `ft:score` and `ft:snippet` ([Full-text search](full-text.md)), with
   or without an index. The W3C Full Text syntax (`contains text`, with
-  score variables, thesauri and stop words) works too, searching the
-  text directly without an index
+  score variables and thesauri) works too, searching the text directly
+  without an index
   ([XQuery Full Text](../query/xquery-full-text.md)).
 - **XQuery Update** (`insert node`, `replace value of node`,
   `delete node`, `rename node`, `copy … modify`) changes stored
