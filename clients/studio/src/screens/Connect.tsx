@@ -112,7 +112,6 @@ export function Connect({ onConnected, onOffline, server, checking = false }: Co
           <div className="words">
             <span className="wordmark">Urðr</span>
             <span className="tagline">Pour in XML. Draw up answers.</span>
-            <span className="ribbon">XQuery 3.1 · XPath 3.1</span>
           </div>
         )}
       </section>

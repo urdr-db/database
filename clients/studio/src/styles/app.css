@@ -457,23 +457,6 @@ textarea.input.mono {
   color: rgba(228, 237, 232, 0.86);
 }
 
-.hero .ribbon {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-family: var(--font-code);
-  font-size: var(--sm);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: rgba(228, 237, 232, 0.9);
-}
-
 .connect main {
   flex: 1 1 520px;
   min-width: 0;
