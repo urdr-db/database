@@ -567,3 +567,84 @@ test("keeps a project in a folder on disk, and asks before overwriting what chan
   await expect(tree(page).getByRole("button", { name: "count.xq" })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Query" })).toHaveText("count(//letter) (: from git :)");
 });
+
+// Files, folders, renames and deletes in a project kept in a folder on
+// disk: each change lands in the folder, files Studio does not show stay
+// untouched, and a name the folder cannot take is refused.
+test("creates, renames and deletes files and folders in a folder on disk", async ({ page }) => {
+  await stubFolderPicker(page);
+  await login(page);
+  // A folder that already holds a project's files, a git folder and a
+  // file Studio does not show.
+  await onDisk(page, "edition/queries/count.xq", "count(//letter)");
+  await onDisk(page, "edition/letters/one.xml", "<letter n='1'/>");
+  await onDisk(page, "edition/.git/HEAD", "ref: refs/heads/main");
+  await onDisk(page, "edition/README.md", "The edition.");
+  await rail(page, "Projects").click();
+  await page.evaluate(() => ((window as unknown as { nextFolder: string }).nextFolder = "edition"));
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(panel(page).getByRole("button", { name: "Project edition" })).toBeVisible();
+  await expect(tree(page).getByRole("button", { name: "queries" })).toBeVisible();
+  await expect(tree(page).getByRole("button", { name: ".git" })).toHaveCount(0);
+  await expect(tree(page).getByRole("button", { name: "README.md" })).toHaveCount(0);
+
+  // A new folder and a new file in it are written to the folder.
+  await atTop(page);
+  await page.getByRole("menuitem", { name: "New folder…" }).click();
+  await dialog(page).getByLabel(/^In /).fill("drafts");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "drafts" })).toBeVisible();
+  await tree(page).getByRole("button", { name: "drafts" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "New file…" }).click();
+  await dialog(page).getByLabel("Name").fill("todo");
+  await choose(dialog(page).getByLabel("Kind"), "XQuery");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await replaceText(page, "Query", '"to do"');
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect.poll(() => onDisk(page, "edition/drafts/todo.xq")).toBe('"to do"');
+
+  // A file whose name is taken is not created over the old one.
+  await tree(page).getByRole("button", { name: "drafts" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "New file…" }).click();
+  await dialog(page).getByLabel("Name").fill("todo");
+  await choose(dialog(page).getByLabel("Kind"), "XQuery");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("There is a file named todo.xq there.");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+  expect(await onDisk(page, "edition/drafts/todo.xq")).toBe('"to do"');
+
+  // Renaming a file moves it on disk; a kind the folder cannot hold is
+  // refused.
+  await tree(page).getByRole("button", { name: "todo.xq" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await dialog(page).getByLabel("Name").fill("todo.txt");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("XQuery, XPath, XML and XSLT files only");
+  await dialog(page).getByLabel("Name").fill("later.xq");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(tree(page).getByRole("button", { name: "later.xq" })).toBeVisible();
+  await expect.poll(() => onDisk(page, "edition/drafts/later.xq")).toBe('"to do"');
+  expect(await page.evaluate(() => navigator.storage.getDirectory().then((d) => d.getDirectoryHandle("edition")).then((d) => d.getDirectoryHandle("drafts")).then((d) => d.getFileHandle("todo.xq")).then(() => true, () => false))).toBe(false);
+
+  // Renaming a folder moves everything in it.
+  await tree(page).getByRole("button", { name: "letters" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await dialog(page).getByLabel("Name").fill("correspondence");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(tree(page).getByRole("button", { name: "correspondence" })).toBeVisible();
+  await expect.poll(() => onDisk(page, "edition/correspondence/one.xml")).toBe("<letter n='1'/>");
+
+  // A folder holding only files Studio shows is deleted with them.
+  await tree(page).getByRole("button", { name: "drafts" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Delete…" }).click();
+  await dialog(page).getByRole("button", { name: "Delete folder" }).click();
+  await expect(tree(page).getByRole("button", { name: "drafts" })).toHaveCount(0);
+  expect(await page.evaluate(() => navigator.storage.getDirectory().then((d) => d.getDirectoryHandle("edition")).then((d) => d.getDirectoryHandle("drafts")).then(() => true, () => false))).toBe(false);
+
+  // What Studio does not show is still there.
+  expect(await onDisk(page, "edition/README.md")).toBe("The edition.");
+  expect(await onDisk(page, "edition/.git/HEAD")).toBe("ref: refs/heads/main");
+});
