@@ -6,7 +6,9 @@
 # crates (sha2, hmac, pbkdf2) only work at matching versions, so they
 # always move together. `@types/node` follows the Node version CI runs
 # (22), and a TypeScript major is a migration of its own, so neither
-# gets major updates here. Dependabot's pull requests run CI like any
+# gets major updates here. criterion 0.8 builds C code (through
+# `alloca`), which the cross-compiled clippy jobs cannot do, so it stays
+# on 0.7 until those jobs can. Dependabot's pull requests run CI like any
 # other and skip only the changelog fragment check. Security fixes still
 # come at once, outside this schedule.
 version: 2
@@ -16,6 +18,9 @@ updates:
     schedule:
       interval: monthly
     open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: criterion
+        update-types: [version-update:semver-major]
     groups:
       rustcrypto:
         patterns: [sha2, hmac, pbkdf2, digest]

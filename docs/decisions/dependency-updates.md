@@ -10,7 +10,9 @@ folder holding every major update, which usually needs code changes and is
 taken up by hand. The RustCrypto crates (sha2, hmac, pbkdf2) move together,
 since they only work at matching versions. `@types/node` follows the Node
 version CI runs and TypeScript majors are migrations of their own, so
-neither gets major updates from Dependabot. Security fixes
+neither gets major updates from Dependabot. criterion stays on 0.7:
+0.8 builds C code, which the cross-compiled clippy jobs cannot do.
+Security fixes
 still arrive at once, outside the schedule, and `cargo deny` and
 `npm audit` keep checking advisories nightly.
 

@@ -26,7 +26,7 @@ urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
 urdr-storage-mem = { path = "../urdr-storage-mem" }
-criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "parse"
