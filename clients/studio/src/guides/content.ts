@@ -1,12 +1,17 @@
 // The user guide (docs/guide), read into Studio when it is built. The
 // guide's README lists the pages in order; a list item without a link is a
 // folder of the items under it, and a sub-folder of docs/guide is a folder
-// too. Pages the README does not list come last.
+// too. Pages the README does not list come last. A listed page is named in
+// the list by its link text, which is shorter than its title.
 
 export interface GuidePage {
   /** The file under docs/guide, such as `indexes.md` or `studio/tabs.md`. */
   file: string;
   title: string;
+  /** The page's name in the guide list: the README's link text, which is
+   * shorter than the title, or the title for a page the README does not
+   * list. */
+  label: string;
   text: string;
 }
 
@@ -27,7 +32,8 @@ export const PAGES: Map<string, GuidePage> = new Map(
   Object.entries(RAW)
     .map(([path, text]) => {
       const file = path.slice(PREFIX.length);
-      return [file, { file, title: titleOf(file, text), text }] as const;
+      const title = titleOf(file, text);
+      return [file, { file, title, label: title, text }] as const;
     })
     .sort(([a], [b]) => a.localeCompare(b)),
 );
@@ -51,6 +57,7 @@ function listed(readme: string, used: Set<string>): GuideItem[] {
       const page = PAGES.get(link[2]!);
       if (page && !used.has(page.file)) {
         used.add(page.file);
+        page.label = link[1]!.trim();
         parent.push({ page });
       }
     } else {
