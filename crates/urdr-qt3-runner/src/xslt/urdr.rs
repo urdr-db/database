@@ -349,6 +349,9 @@ impl XsltProcessor for UrdrXsltProcessor {
                         .map_err(|e| format!("cannot read {}: {e}", f.display()))?,
                     (None, None) => return Err("assert-serialization without a value".into()),
                 };
+                // Some expected files were written with CRLF line ends;
+                // the serializer writes LF, as the specification has it.
+                let expected = expected.replace("\r\n", "\n");
                 if actual == expected || actual.trim() == expected.trim() {
                     return Ok(true);
                 }
