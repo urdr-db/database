@@ -68,3 +68,79 @@ jobs:
           name: fuzz-artifacts-${{ matrix.target }}
           retention-days: 1
           path: fuzz/artifacts
+
+  # Test coverage (decision `coverage-tracking`, docs/testing/coverage.md):
+  # the share of lines the Rust tests, with all fetched test data, and the
+  # TypeScript client's unit and live tests run. Measures only and never
+  # fails on a number; the trend goes to the maintainer's chart notebook.
+  coverage:
+    name: Test coverage
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov,cargo-nextest
+      - name: Cache QT3 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Cache XSLT 3.0 suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/xslt30
+          key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
+      - name: Cache XQuery Update Test Suite
+        uses: actions/cache@v4
+        with:
+          path: testdata/xquts
+          key: xquts-${{ hashFiles('crates/urdr-qt3-runner/xquts-commit.txt') }}
+      - name: Fetch test data
+        run: bash scripts/fetch-testdata.sh
+      # Instrumented tests run several times slower, so the CI profile's
+      # 5-minute limit per test is not used here.
+      - name: Rust coverage
+        run: |
+          set -euo pipefail
+          cargo llvm-cov nextest --workspace --no-fail-fast --json --summary-only --output-path target/coverage/rust.json
+          cargo llvm-cov report --html --output-dir target/coverage
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: TypeScript client coverage
+        working-directory: clients/typescript
+        run: |
+          set -euo pipefail
+          cargo build -p urdr-server
+          npm ci
+          npx tsc -p tsconfig.test.json
+          node --test --test-concurrency=1 --experimental-test-coverage \
+            --test-coverage-exclude='build-test/test/**' --test-coverage-exclude='build-test/live/**' \
+            --test-reporter=lcov --test-reporter-destination=../../target/coverage/typescript.lcov \
+            --test-reporter=spec --test-reporter-destination=stdout \
+            "build-test/test/**/*.test.js" "build-test/live/**/*.test.js"
+      - name: Summary
+        run: python3 scripts/coverage-summary.py target/coverage/rust.json target/coverage/typescript.lcov target/coverage/summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          retention-days: 7
+          path: |
+            target/coverage/html
+            target/coverage/*.json
+            target/coverage/*.lcov
+      - name: Send to chart notebook
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
+          CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
+        run: bash scripts/chartbook.sh coverage target/coverage/summary.json
