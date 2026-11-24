@@ -1,1 +1,1 @@
-- `@urdr/client`: export `BUILTIN_FUNCTIONS`, the server's built-in functions for an editor's completion, generated from the server's function table and checked by the `urdr-xq-functions` test `function_catalog` (formerly `studio_catalog`, which wrote Studio's own copy; decision `studio-boundary`).
+- `ci`: a *Studio boundary* check fails pull requests that change Urðr Studio and the core (`crates/`, `spec/`) together, unless the maintainer adds the `studio: core approved` label.
