@@ -84,7 +84,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Cache QT3 suite
         uses: actions/cache@v4
@@ -293,7 +293,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
@@ -342,7 +342,7 @@ jobs:
           path: dist
       # Urðr Studio's schema validator (decision `offline-validation`),
       # which Studio's build takes from clients/studio/src/validator/pkg.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: validator
@@ -416,7 +416,7 @@ jobs:
           node-version: 22
       # Urðr Studio's schema validator (decision `offline-validation`),
       # which Studio's build takes from clients/studio/src/validator/pkg.
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           key: validator

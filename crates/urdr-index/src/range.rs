@@ -765,6 +765,8 @@ impl<F: Fs + Clone> RangeIndex<F> {
         if entries.is_empty() {
             return Ok(());
         }
+        let keys: Vec<&[u8]> = entries.iter().map(|(k, ..)| k.as_slice()).collect();
+        self.entries.prefetch(txn.database(), &keys).await?;
         for (k, flags, _, label) in &entries {
             self.entries
                 .put(txn, k, &Self::entry_value(*flags, label)?)
@@ -812,6 +814,8 @@ impl<F: Fs + Clone> RangeIndex<F> {
         };
         match entries {
             Some(entries) => {
+                let keys: Vec<&[u8]> = entries.iter().map(|(k, ..)| k.as_slice()).collect();
+                self.entries.prefetch(txn.database(), &keys).await?;
                 for (k, ..) in &entries {
                     self.entries.delete(txn, k).await?;
                 }

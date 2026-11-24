@@ -30,7 +30,7 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Run benchmarks
         run: cargo bench -p urdr-bench --bench parse
@@ -88,7 +88,7 @@ jobs:
       SIZE: ${{ github.event.schedule == '17 4 * * 0' && '1GB' || inputs.dictionary_size || '100MB' }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Free disk space
         # The 1 GB database needs more room than the runner leaves free.
