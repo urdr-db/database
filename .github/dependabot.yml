@@ -1,0 +1,77 @@
+# Monthly dependency updates (decision `dependency-updates`).
+#
+# One pull request per ecosystem and folder each month, with every minor
+# and patch update in it, so each step stays small. A major version, which
+# may need code changes, gets a pull request of its own. Dependabot's pull
+# requests run CI like any other and skip only the changelog fragment
+# check. Security fixes still come at once, outside this schedule.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      cargo:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: deps
+
+  - package-ecosystem: cargo
+    directory: /clients/desktop/src-tauri
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      desktop-cargo:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "clients/desktop"
+
+  - package-ecosystem: npm
+    directory: /clients/typescript
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      typescript-client:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "clients/typescript"
+
+  - package-ecosystem: npm
+    directory: /clients/studio
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 5
+    groups:
+      studio:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "clients/studio"
+
+  - package-ecosystem: npm
+    directory: /clients/desktop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+    groups:
+      desktop-npm:
+        update-types: [minor, patch]
+    commit-message:
+      prefix: "clients/desktop"
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        update-types: [minor, patch, major]
+    ignore:
+      # Names the pinned Rust release, which moves with
+      # `scripts/rust-toolchain.py bump` (decision `rust-toolchain-pin`).
+      - dependency-name: dtolnay/rust-toolchain
+    commit-message:
+      prefix: ci
