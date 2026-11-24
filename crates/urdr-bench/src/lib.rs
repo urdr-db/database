@@ -8,12 +8,15 @@
 //! - [`stats`] measures element and text ratios, to check generated data
 //!   against the fixtures.
 //! - `benches/parse.rs` is the parse-only baseline (criterion).
+//! - [`machine`] describes the machine a benchmark ran on, saved with
+//!   every result.
 //! - The `urdr-bench-collect` binary gathers criterion results into one
 //!   JSON file per commit for the nightly archive.
 #![forbid(unsafe_code)]
 
 pub mod dict;
 pub mod fixtures;
+pub mod machine;
 mod rng;
 pub mod stats;
 pub mod tei;

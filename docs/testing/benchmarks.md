@@ -70,7 +70,9 @@ Each lookup also reads the found nodes with a partial read of their documents (`
 
 ## Nightly archive
 
-`.github/workflows/bench.yml` runs every night at 02:17 UTC (and on demand) on `main`. It benchmarks scale factors 0.01, 0.1 and 1, gathers the criterion estimates with `urdr-bench-collect` into one JSON file (commit, date, runner, and mean, median and standard deviation per benchmark), uploads it as an artifact, and commits it to the orphan `bench-results` branch as `results/<date>-<commit>.json`. That branch is the long-term record; only this job has write access, and only for that push.
+`.github/workflows/bench.yml` runs every night at 02:17 UTC (and on demand) on `main`. It benchmarks scale factors 0.01, 0.1 and 1, gathers the criterion estimates with `urdr-bench-collect` into one JSON file (commit, date, runner, the machine, and mean, median and standard deviation per benchmark), uploads it as an artifact, and commits it to the orphan `bench-results` branch as `results/<date>-<commit>.json`. That branch is the long-term record; only this job has write access, and only for that push.
+
+Every result file (nightly, dictionary and comparison) records the machine it ran on under `machine`: the processor model, the logical cores and the total memory, from `urdr_bench::machine`. The dictionary and comparison reports also print it above their tables. Hosted runners vary from night to night, so compare results across days only when the machine matches; on 23 Nov 2026 a different runner made the load look 37% faster and prefix lookups 30% faster than the code was.
 
 The `dictionary` job of the same workflow runs `urdr-dictbench` at 100 MB every night and at 1 GB every Sunday at 04:17 UTC; a manual run takes the size as input. Its JSON goes to the same branch as `results/<date>-<commit>-dictionary-<size>.json` and into the job summary.
 

@@ -348,6 +348,11 @@ fn run(a: &Args) -> Result<bool, String> {
     let disagree = disagreements(&results, &lookups);
 
     println!();
+    println!(
+        "Machine: {}",
+        urdr_bench::machine::Machine::current().describe()
+    );
+    println!();
     print!("| Dictionary {:.0} MB |", corpus_bytes as f64 / 1e6);
     for r in &results {
         if r.relational {
@@ -411,6 +416,7 @@ fn run(a: &Args) -> Result<bool, String> {
     if let Some(out) = &a.out {
         let json = json!({
             "commit": std::env::var("GITHUB_SHA").ok(),
+            "machine": urdr_bench::machine::Machine::current().to_json(),
             "size": a.size_label,
             "corpus_bytes": corpus_bytes,
             "files": files.len(),
