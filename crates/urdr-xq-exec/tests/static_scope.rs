@@ -146,3 +146,30 @@ fn function_items_keep_the_context_they_were_made_in() {
         "http://example.org/lib/ http://example.org/main/ lib main"
     );
 }
+
+#[test]
+fn the_static_base_uri_pragma_sets_the_base_for_its_body() {
+    let none = Libraries(Vec::new());
+    // Folded functions, constructed nodes, and code outside the pragma.
+    assert_eq!(
+        run(
+            "declare base-uri 'http://example.com/m/'; \
+             (# urdr:static-base-uri http://example.com/x/ #) \
+               { static-base-uri(), resolve-uri('a'), base-uri(<e/>) }, \
+             resolve-uri('a'), base-uri(<e/>)",
+            &none
+        ),
+        "http://example.com/x/ http://example.com/x/a http://example.com/x/ \
+         http://example.com/m/a http://example.com/m/"
+    );
+    // A function called inside the pragma keeps the base of its own code.
+    assert_eq!(
+        run(
+            "declare base-uri 'http://example.com/m/'; \
+             declare function local:e() { <e/> }; \
+             (# urdr:static-base-uri http://example.com/x/ #) { base-uri(local:e()) }",
+            &none
+        ),
+        "http://example.com/m/"
+    );
+}
