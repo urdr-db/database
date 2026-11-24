@@ -38,6 +38,7 @@ members = [
     "crates/urdr-xq-lsp",
     "crates/urdr-xq-fmt",
     "crates/urdr-xq-test",
+    "crates/urdr-validate-wasm",
     "crates/urdr-qt3-runner",
     "crates/urdr-sim",
     "crates/urdr-crashtest",
@@ -75,3 +76,13 @@ manual_is_multiple_of = "allow"
 lto = "thin"
 codegen-units = 1
 debug = "line-tables-only"
+
+# Urðr Studio's validator module (`cargo xtask build-wasm`): small rather
+# than fast to build, as browsers download it.
+[profile.wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+debug = false
+strip = "debuginfo"
+panic = "abort"

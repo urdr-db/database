@@ -27,7 +27,7 @@ All five must pass before you open a pull request. CI runs them on Linux, macOS 
 - **Every tool gets the feature.** A package that adds a protocol request also adds the `urdr shell` command (or `urdr` subcommand) and the `urdr-client` method, covered by its acceptance tests. The TypeScript client and Studio alone are not done (decision `tool-parity`).
 - **No test-specific code paths.** Code must not detect that it is running a particular test.
 - **Respect layers.** Add a dependency only on a crate in your own or a lower layer. Update `layers.txt` only as part of a package that says so.
-- **No `unsafe`** outside `urdr-storage-page`, `urdr-bufmgr` and `urdr-io`. Inside them, every `unsafe` block needs a `// SAFETY:` comment and test coverage.
+- **No `unsafe`** outside `urdr-storage-page`, `urdr-bufmgr` and `urdr-io`, apart from the glue `wasm-bindgen` generates in `urdr-validate-wasm` (decision `offline-validation`). Inside them, every `unsafe` block needs a `// SAFETY:` comment and test coverage.
 - **New dependencies** must be maintained, widely used, and have a license on the `deny.toml` allowlist. Prefer the crates listed in the plan (quick-xml, tantivy, tokio, rustls, icu4x, regex, serde_json, bumpalo, crossbeam, rayon, proptest, criterion).
 - **Errors, not panics**, in library code. Use W3C error codes for query errors.
 - **Docs move with code.** Update rustdoc and `docs/` in the same change, and add one changelog fragment in `changelog.d/` (see its README). Never edit `CHANGELOG.md` directly.

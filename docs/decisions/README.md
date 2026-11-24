@@ -59,6 +59,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
+| [`offline-validation`](offline-validation.md) | 2026-11-24 | Studio validates documents without a server by running Urdr's own validators compiled to WebAssembly (`urdr-validate-wasm`), sharing the server's checking rules from `urdr_xml_validate::check` |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`own-privileges`](own-privileges.md) | 2026-11-21 | Any user may read their own roles and grants with `ShowPrivileges`, so clients offer only what they may do |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |

@@ -122,7 +122,7 @@ External variables arrive as protocol `Value`s and become XDM items in
 | `format.rs` | The data-format version each database records in the tree `urdr.format`; opening another version is `urdr:STOR0002`; `Engine::upgrade` backs up and then runs each upgrade step as a compaction | `format-upgrade` |
 | `keys.rs`, `index_list.rs`, `fulltext.rs` | Declared range indexes (key expressions run by the evaluator), index listings, full-text index definitions | 51, 56, `list-indexes` |
 | `transform.rs` | XSLT over stored documents (`urdr-xslt`); a stylesheet's base URI is `urdr:/database/path`, so imports resolve inside the database | `transform-request` |
-| `validation.rs`, `outline.rs` | The `Validate` and `DescribeSchema` requests | `validate-request`, `describe-schema` |
+| `validation.rs`, `outline.rs` | The `Validate` and `DescribeSchema` requests; the checking rules themselves are `urdr_xml_validate::check`, shared with Studio | `validate-request`, `describe-schema`, `offline-validation` |
 | `schemas.rs`, `fetch.rs`, `schema_store.rs` | Where schemas come from: stored documents, or web copies kept in `#schemas/` | `schema-sources` |
 | `names.rs` | Rules for database, collection and document names | 39 |
 

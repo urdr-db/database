@@ -637,3 +637,30 @@ validation.
 `urdr-xml-validate/tests/dtd_conformance.rs` runs the `valid` and
 `invalid` tests of the XML conformance suite (`docs/testing/dtd.md`):
 956 of 957 give the expected verdict.
+
+## Checking a document against its hints (`check`)
+
+The rules for checking a document against the schemas it names live in
+`check`, so the server's `Validate` request (`urdr-engine`) and Urðr
+Studio's offline check (`urdr-validate-wasm`, decision
+`offline-validation`) follow the same ones:
+
+- `all_hints` reads the hints in the order written: `xml-model`
+  processing instructions, the document element's `xsi:` attributes,
+  then the DOCTYPE. `kind_of` names each hint's language from
+  `schematypens`, then `type`, then the file extension.
+- `plan` orders the checks: every XSD hint together as one schema, then
+  the others one by one. A RELAX NG grammar runs the Schematron rules it
+  carries, unless a Schematron hint names the same grammar (as TEI
+  documents do), which runs them instead.
+- `language_of` reads a schema document's real language from its element,
+  since documents in the wild name an XSD with RELAX NG's namespace.
+- `schematron_rules` reads standalone rules or the rules a grammar
+  embeds.
+- `xsd_issues`, `rng_issues`, `schematron_issues` and `dtd_issues` turn
+  each validator's errors into `Issue`s, with paths in the form XSD gives
+  them (`canonical`) and Schematron roles as severities.
+
+Finding, downloading and caching the schema documents stays with the
+caller: the server reads the database and its schema sites, the browser a
+project's files and the web.

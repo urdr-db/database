@@ -119,6 +119,32 @@ jobs:
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --exclude urdr-compare --all-targets --target ${{ matrix.target }} -- -D warnings
 
+  # Urðr Studio's offline validator (decision `offline-validation`): builds
+  # urdr-validate-wasm for the browser and checks one document with it in
+  # Node, within its size budget.
+  wasm:
+    name: WebAssembly validator
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm
+      # The build tool must match the crate's pinned wasm-bindgen.
+      - run: cargo install wasm-bindgen-cli --version 0.2.130 --locked
+      - run: cargo xtask build-wasm "$RUNNER_TEMP/validator"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node crates/urdr-validate-wasm/smoke.mjs "$RUNNER_TEMP/validator"
+
   test:
     name: Test (ubuntu-latest)
     needs: changes

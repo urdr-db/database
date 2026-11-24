@@ -36,8 +36,12 @@ fn main() -> ExitCode {
             Some(version) => changelog::release(&workspace_root(), version),
             None => Err(vec!["usage: cargo xtask changelog-release <version>".into()]),
         },
+        Some("build-wasm") => match args.get(1) {
+            Some(out) => build_wasm(&workspace_root(), Path::new(out)),
+            None => Err(vec!["usage: cargo xtask build-wasm <out-dir>".into()]),
+        },
         _ => Err(vec![
-            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version>>"
+            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version> | build-wasm <out-dir>>"
                 .into(),
         ]),
     };
@@ -53,6 +57,75 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// The `wasm-bindgen` version `urdr-validate-wasm` pins; the build tool
+/// must be the same version.
+const WASM_BINDGEN: &str = "0.2.130";
+
+/// Builds `urdr-validate-wasm` for the browser into `out`: the module
+/// `urdr_validate_wasm_bg.wasm` and its JavaScript glue, as Urðr Studio
+/// loads them (decision `offline-validation`). Needs the
+/// `wasm32-unknown-unknown` target and `wasm-bindgen-cli` of the pinned
+/// version.
+fn build_wasm(root: &Path, out: &Path) -> Result<String, Vec<String>> {
+    let run = |cmd: &mut std::process::Command, what: &str| -> Result<(), Vec<String>> {
+        let status = cmd
+            .status()
+            .map_err(|e| vec![format!("cannot run {what}: {e}")])?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(vec![format!("{what} failed ({status})")])
+        }
+    };
+    let version = std::process::Command::new("wasm-bindgen")
+        .arg("--version")
+        .output()
+        .map_err(|e| {
+            vec![format!(
+                "cannot run wasm-bindgen ({e}); install it with \
+                 cargo install wasm-bindgen-cli --version {WASM_BINDGEN} --locked"
+            )]
+        })?;
+    let version = String::from_utf8_lossy(&version.stdout);
+    if !version.contains(WASM_BINDGEN) {
+        return Err(vec![format!(
+            "wasm-bindgen is {}, but the crate needs {WASM_BINDGEN}: \
+             cargo install wasm-bindgen-cli --version {WASM_BINDGEN} --locked",
+            version.trim()
+        )]);
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    run(
+        std::process::Command::new(&cargo).current_dir(root).args([
+            "build",
+            "-p",
+            "urdr-validate-wasm",
+            "--lib",
+            "--target",
+            "wasm32-unknown-unknown",
+            "--profile",
+            "wasm",
+        ]),
+        "cargo build",
+    )?;
+    let module = root.join("target/wasm32-unknown-unknown/wasm/urdr_validate_wasm.wasm");
+    run(
+        std::process::Command::new("wasm-bindgen")
+            .arg(&module)
+            .args([
+                "--target",
+                "web",
+                "--no-typescript",
+                "--remove-name-section",
+                "--remove-producers-section",
+                "--out-dir",
+            ])
+            .arg(out),
+        "wasm-bindgen",
+    )?;
+    Ok(format!("wrote the validator module to {}", out.display()))
 }
 
 fn workspace_root() -> PathBuf {

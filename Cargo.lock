@@ -3015,6 +3015,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "urdr-validate-wasm"
+version = "0.3.1"
+dependencies = [
+ "serde_json",
+ "tempfile",
+ "urdr-engine",
+ "urdr-xdm",
+ "urdr-xml-parse",
+ "urdr-xml-validate",
+ "urdr-xq-exec",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "urdr-wal"
 version = "0.3.1"
 dependencies = [

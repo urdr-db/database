@@ -17,7 +17,7 @@ The workspace is split into layers. A crate may depend only on crates in its own
 | 3. Storage | `urdr-storage-api`, `urdr-storage-mem`, `urdr-storage-page`, `urdr-wal`, `urdr-bufmgr`, `urdr-io` | Pages, log, buffer manager, platform I/O |
 | 4. Data services | `urdr-txn`, `urdr-nodestore`, `urdr-index`, `urdr-index-vector`, `urdr-fulltext`, `urdr-catalog` | MVCC, node encoding, indexes, metadata |
 | 5. Languages | `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-xq-functions`, `urdr-xq-update`, `urdr-xslt` | XPath, XQuery, Update, XSLT |
-| 6. Engine | `urdr-engine`, `urdr-security` | Embeddable API, auth, roles, sandbox |
+| 6. Engine | `urdr-engine`, `urdr-security`, `urdr-validate-wasm` | Embeddable API, auth, roles, sandbox; the validators for the browser |
 | 7. Interfaces | `urdr-protocol`, `urdr-server`, `urdr-http-api`, `urdr-shell` | Wire protocol, server, HTTP API, shell |
 | 8. Tooling | `urdr-xq-lsp`, `urdr-xq-fmt`, `urdr-xq-test` | Language server, formatter, test runner |
 | test | `urdr-qt3-runner`, `urdr-sim`, `urdr-crashtest`, `urdr-bench`, `urdr-difftest` | Conformance, simulation, crash, benchmarks, differential tests |
@@ -53,7 +53,7 @@ These hold at all times. A change that would break one is out of scope for a wor
 16. External entities are not resolved by default; entity expansion, nesting depth and attribute counts are limited.
 
 ### Code
-17. `unsafe` is allowed only in crates marked `unsafe` in `layers.txt` (`urdr-storage-page`, `urdr-bufmgr`, `urdr-io`). Every `unsafe` block has a `// SAFETY:` comment and is covered by fuzz or simulation tests. All other crates use `#![forbid(unsafe_code)]`.
+17. `unsafe` is allowed only in crates marked `unsafe` in `layers.txt` (`urdr-storage-page`, `urdr-bufmgr`, `urdr-io`, and `urdr-validate-wasm` for the export glue `wasm-bindgen` generates, with no unsafe blocks of its own; decision `offline-validation`). Every `unsafe` block has a `// SAFETY:` comment and is covered by fuzz or simulation tests. All other crates use `#![forbid(unsafe_code)]`.
 18. The server is MPL-2.0. Dependencies must be compatible: no GPL or AGPL crates. `deny.toml` holds the allowlist.
 19. Library crates do not panic on bad input. They return errors. `unwrap` is for tests and proven-unreachable cases with a comment.
 20. Public APIs of layer 6 and below are documented. `urdr-engine` is marked unstable until 1.0.
