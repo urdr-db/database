@@ -251,6 +251,77 @@ fn indexed_searches_read_only_the_documents_with_hits() {
     );
 }
 
+/// A query that only counts the hits of an indexed search, or asks
+/// whether there are any, gets the number from the index and reads no
+/// document, with the answer of a direct search.
+#[test]
+fn counting_hits_reads_no_document() {
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    // Each document is about 4 KB stored: this limit lets a query read
+    // none of them.
+    let (_small_dir, small) = setup(QueryLimits {
+        memory: Some(2_000),
+        ..QueryLimits::default()
+    });
+    let s = small.session("admin");
+    let direct = |q: &str| q.replace(UNITS, &format!("({UNITS})[true()]"));
+    for (q, want) in [
+        (format!("count(ft:search({UNITS}, 'neb*'))"), "6"),
+        (format!("count(ft:search({UNITS}, 'nebe OR pes'))"), "4"),
+        (format!("count(ft:search({UNITS}, 'zzz'))"), "0"),
+        (
+            format!("count(ft:search({UNITS}, 'neb*', map {{ 'limit': 2 }}))"),
+            "2",
+        ),
+        (format!("exists(ft:search({UNITS}, 'pes'))"), "true"),
+        (format!("empty(ft:search({UNITS}, 'pes'))"), "false"),
+        (format!("exists(ft:search({UNITS}, 'zzz'))"), "false"),
+        (format!("empty(ft:search({UNITS}, 'zzz'))"), "true"),
+        (
+            format!("count(ft:search({UNITS}, 'pes')) + count(ft:search({UNITS}, 'neb*'))"),
+            "8",
+        ),
+    ] {
+        let got = run(&s, &q).unwrap().join(" ");
+        assert_eq!(got, want, "{q}");
+        assert_eq!(run(&a, &direct(&q)).unwrap().join(" "), want, "{q}");
+    }
+    // An invalid query fails as it does without the index.
+    assert_eq!(
+        run(&s, &format!("count(ft:search({UNITS}, 'nebe AND'))"))
+            .err()
+            .unwrap()
+            .code
+            .to_string(),
+        "urdr:FTQY0001"
+    );
+    // Hits that are also used, or that part of the units filter, are
+    // read as nodes, and counted the same.
+    for (q, want) in [
+        (
+            format!("let $h := ft:search({UNITS}, 'neb*') return (count($h), $h[1] ! string())"),
+            "6 nebe",
+        ),
+        (
+            "count(ft:search(collection('db/dict')//example, 'neb*'))".to_owned(),
+            "4",
+        ),
+        (
+            format!("count(ft:search({UNITS}, 'neb*')[self::lemma])"),
+            "2",
+        ),
+    ] {
+        assert_eq!(run(&a, &q).unwrap().join(" "), want, "{q}");
+        assert_eq!(run(&a, &direct(&q)).unwrap().join(" "), want, "{q}");
+        assert_eq!(
+            run(&s, &q).err().unwrap().code.to_string(),
+            "urdr:LIMT0001",
+            "{q}"
+        );
+    }
+}
+
 /// Written through variables (the collection, the paths, the query, a
 /// function parameter), a search still uses the index and reads only the
 /// documents with hits, with the hits of the query written out.
@@ -480,9 +551,10 @@ fn a_few_passing_hits_read_the_best_hits_first() {
         assert_eq!(run(&l, &best(MANY, filter, n)).unwrap(), want, "{filter}");
         assert_eq!(run(&f, &best(MANY, filter, n)).unwrap(), want, "{filter}");
     }
-    // Reading every hit does not fit in the limit.
+    // Reading every hit does not fit in the limit (counting them reads
+    // none, so this asks for each hit's name).
     assert_eq!(
-        run(&l, &format!("count(ft:search({MANY}, 'nebe'))"))
+        run(&l, &format!("count(ft:search({MANY}, 'nebe') ! name())"))
             .err()
             .unwrap()
             .code

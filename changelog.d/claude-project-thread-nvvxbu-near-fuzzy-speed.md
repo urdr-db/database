@@ -1,0 +1,2 @@
+- `urdr-fulltext`: fuzzy and wildcard words walk the index's words about twice as fast, reading a few records per seek instead of 32 (FT-04).
+- `urdr-fulltext-core`: `NEAR` and `"…"~N` keep each part's matches in flat vectors rather than a map entry per unit, so proximity of two common words costs about what a phrase does (FT-04).
