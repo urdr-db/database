@@ -15,11 +15,6 @@ updates:
     groups:
       cargo:
         update-types: [minor, patch]
-    ignore:
-      # rustyline 18 and later need a newer Rust than the minimum, 1.88
-      # (decision `rust-toolchain-pin`).
-      - dependency-name: rustyline
-        update-types: [version-update:semver-major]
     commit-message:
       prefix: deps
 
