@@ -70,26 +70,40 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await dialog(page).getByLabel("Name").fill("editors");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   const role = page.getByRole("region", { name: "Role editors" });
-  await role.getByRole("button", { name: "Add grant" }).click();
-  await choose(dialog(page).getByLabel("Privilege"), "write");
-  await dialog(page).getByLabel("Database", { exact: true }).fill("drafts");
-  await dialog(page).getByRole("button", { name: "Grant" }).click();
-  await expect(role.getByText("write on drafts")).toBeVisible();
+  await role.getByRole("radiogroup", { name: "Level of role editors on drafts" }).getByRole("radio", { name: "Write" }).click();
+  await expect(role.getByRole("radiogroup", { name: "Level of role editors on drafts" }).getByRole("radio", { name: "Write" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("row", { name: /editors/ })).toContainText("Write on drafts");
 
   // Lena joins it; a server grant given and taken back again.
   await sections(page).getByRole("button", { name: "Users" }).click();
+  await expect(page.getByRole("row", { name: /lena/ })).toContainText("no access");
   await page.getByRole("row", { name: /lena/ }).click();
   const lena = page.getByRole("region", { name: "User lena" });
-  await choose(lena.getByLabel("Role to add"), "editors");
-  await lena.getByRole("button", { name: "Add role" }).click();
-  await expect(lena.locator(".chip")).toHaveText(["editors"]);
-  await lena.getByRole("button", { name: "Add grant" }).click();
-  await choose(dialog(page).getByLabel("Privilege"), "create-database");
+  await lena.getByRole("switch", { name: "Role editors" }).click();
+  await expect(lena.getByRole("switch", { name: "Role editors" })).toHaveAttribute("aria-checked", "true");
+  // Her access table: write on drafts through the role, nothing of her own.
+  const drafts = lena.getByRole("list", { name: "Databases of lena" }).getByRole("listitem").filter({ hasText: /^drafts/ });
+  await expect(drafts).toContainText("Write through role editors");
+  await expect(drafts.getByRole("radio", { name: "None" })).toHaveAttribute("aria-checked", "true");
+  // An own grant on a collection, which the table then lists.
+  await lena.getByRole("button", { name: "Grant on a collection" }).click();
+  await choose(dialog(page).getByLabel("Privilege"), "manage");
+  await dialog(page).getByLabel("Database", { exact: true }).fill("drafts");
+  await dialog(page).getByLabel("Collection").fill("1750");
   await dialog(page).getByRole("button", { name: "Grant" }).click();
-  await expect(lena.getByText("create-database")).toBeVisible();
-  await lena.getByRole("button", { name: "Revoke create-database" }).click();
-  await expect(lena.getByText("create-database")).toHaveCount(0);
+  const coll = lena.getByRole("radiogroup", { name: "Level of lena on drafts/1750" });
+  await expect(coll.getByRole("radio", { name: "Manage" })).toHaveAttribute("aria-checked", "true");
+  await coll.getByRole("radio", { name: "None" }).click();
+  await expect(lena.getByRole("radiogroup", { name: "Level of lena on drafts/1750" })).toHaveCount(0);
+  // A server right switched on, and off again.
+  const create = lena.getByRole("switch", { name: "Create databases for lena" });
+  await create.click();
+  await expect(create).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("row", { name: /lena/ })).toContainText("+1 own");
+  await create.click();
+  await expect(create).toHaveAttribute("aria-checked", "false");
   await expect(page.getByRole("row", { name: /lena/ })).toContainText("editors");
+  await expect(page.getByRole("row", { name: /lena/ })).not.toContainText("own");
 
   // As lena: she may upload in drafts but not manage it, and has no
   // user administration.
@@ -413,6 +427,40 @@ test("shows each user's access, sign-ins and Studio's own preferences", async ({
   await account.getByRole("button", { name: "Log out" }).click();
   await expect(as.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
   await as.context().close();
+
+  // The user list: Otto's last sign-in, a new user with a generated password and a role.
+  await sections(page).getByRole("button", { name: "Users" }).click();
+  await expect(page.getByRole("row", { name: /otto/ })).toContainText(/now|min ago/);
+  await page.getByLabel("Filter users").fill("ott");
+  await expect(page.getByRole("table").getByRole("row")).toHaveCount(2);
+  await page.getByLabel("Filter users").fill("");
+  await page.getByRole("button", { name: "New user" }).click();
+  await dialog(page).getByLabel("Name").fill("pia");
+  await dialog(page).getByRole("button", { name: "Generate one" }).click();
+  await expect(dialog(page).getByLabel("Password", { exact: true })).toHaveValue(/^[A-Za-z0-9]{20}$/);
+  await dialog(page).getByRole("checkbox", { name: "note-readers" }).check();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(page.getByRole("row", { name: /pia/ })).toContainText("note-readers");
+  await expect(page.getByRole("region", { name: "User pia" }).getByRole("switch", { name: "Role note-readers" })).toHaveAttribute("aria-checked", "true");
+
+  // Roles: the built-in admin role first, members added and removed, a copy with the same grants.
+  await sections(page).getByRole("button", { name: "Roles" }).click();
+  await expect(page.getByRole("table").getByRole("row").nth(1)).toContainText("admin");
+  await expect(page.getByRole("table").getByRole("row").nth(1)).toContainText("Everything");
+  await page.getByRole("row", { name: /note-readers/ }).click();
+  const readers = page.getByRole("region", { name: "Role note-readers" });
+  await expect(readers.getByRole("list", { name: "Members of note-readers" }).getByRole("listitem")).toHaveText([/otto/, /pia/]);
+  await readers.getByRole("button", { name: "Remove pia" }).click();
+  await expect(readers.getByRole("list", { name: "Members of note-readers" }).getByRole("listitem")).toHaveCount(1);
+  await choose(readers.getByLabel("Member to add"), "pia");
+  await readers.getByRole("button", { name: "Add member" }).click();
+  await expect(readers.getByRole("list", { name: "Members of note-readers" }).getByRole("listitem")).toHaveCount(2);
+  await readers.getByRole("button", { name: "Duplicate" }).click();
+  await dialog(page).getByLabel("Name of the copy").fill("note-readers-2");
+  await dialog(page).getByRole("button", { name: "Duplicate" }).click();
+  const copy = page.getByRole("region", { name: "Role note-readers-2" });
+  await expect(copy.getByRole("radiogroup", { name: "Level of role note-readers-2 on ledger" }).getByRole("radio", { name: "Read" })).toHaveAttribute("aria-checked", "true");
+  await expect(copy).toContainText("No members yet.");
 
   // Studio's own preferences: the theme, saved servers' colours, the query history.
   await sections(page).getByRole("button", { name: "Studio" }).click();

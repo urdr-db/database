@@ -573,6 +573,24 @@ sections you may use.
 - **Studio** holds the choices kept in this browser only: the theme, the
   saved servers (give one another colour, or forget it) and the query
   history.
+- **Users** (for those who may manage users) lists everyone with their
+  roles; a user with no role and no grant is marked **no access**, and
+  administrators also see when each one last signed in since the server
+  started. Click a user to manage them: each role is a switch, and the
+  **Databases** table has a row for every database and for each collection
+  with a grant. In it you pick the user's own level (None, Read, Write or
+  Manage). Steps their roles already give are shaded green, since an own
+  grant can only add to them, and **Result** shows what they end up with.
+  **Grant on a collection** adds a row for one collection. Below, the
+  server-wide rights are switches. **New user** asks for a name and a
+  password, which Studio can generate for you to pass on, and the roles to
+  start with.
+- **Roles** lists each role with its members and what it allows, the
+  built-in **admin** role first (it allows everything and cannot be
+  changed). A role's panel adds and removes members, sets its level per
+  database and collection in the same table, and switches its server-wide
+  rights. **Duplicate** makes a new role with the same grants and no
+  members.
 
 ## Logs
 

@@ -6,12 +6,13 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
+import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { PanelHead } from "../components/PanelHead";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
-import { accessFrom, LEVEL_NAME, SERVER_PRIVILEGE_TEXT, SERVER_PRIVILEGES, sourceText, type Level, type Sourced } from "../lib/access";
+import { accessFrom, SERVER_PRIVILEGE_TEXT, SERVER_PRIVILEGES, sourceText, type Level, type ServerPrivilege, type Sourced } from "../lib/access";
 import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import type { Permissions } from "../lib/perms";
 import { forgetServer, loadServers, recolourServer, SERVER_COLOURS, type SavedServer } from "../lib/servers";
@@ -58,6 +59,7 @@ type Modal =
   | { kind: "grant"; holder: GrantHolder }
   | { kind: "drop-user"; name: string }
   | { kind: "drop-role"; name: string }
+  | { kind: "duplicate-role"; role: RoleInfo }
   | { kind: "backup" }
   | { kind: "restore"; backup: BackupInfo }
   | { kind: "delete-backup"; backup: BackupInfo }
@@ -103,6 +105,10 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
   const [schemas, setSchemas] = useState<SchemaState>();
   const [databases, setDatabases] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
+  const [filter, setFilter] = useState("");
+  /** For administrators: each user's latest sign-in since the server started. */
+  const [lastSeen, setLastSeen] = useState<Map<string, Date>>();
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
   const load = useCallback(async () => {
@@ -120,6 +126,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
         setUsers(u);
         setRoles(r);
         setDatabases(d);
+        if (section === "users" && admin) setLastSeen(await lastSignIns(client).catch(() => undefined));
       }
       if (section === "backups") {
         const [b, d] = await Promise.all([client.listBackups(), client.listDatabases()]);
@@ -140,11 +147,24 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
     setSection(s);
     setSelected(undefined);
     setNotice(undefined);
+    setFilter("");
   };
+
+  /** Sets a holder's own level on a scope: revokes what differs, grants the new level. */
+  const setLevel = (holder: GrantHolder, own: Grant[], scope: Scope, level: Level) =>
+    change(async () => {
+      const { revoke, grant } = levelChange(own, scope, level);
+      for (const g of revoke) await client.revoke(holder, g);
+      if (grant) await client.grant(holder, grant);
+    });
+
+  const setServerRight = (holder: GrantHolder, privilege: ServerPrivilege, on: boolean) =>
+    change(() => (on ? client.grant(holder, { privilege }) : client.revoke(holder, { privilege })));
 
   /** Runs a change, then reloads the section and the user's permissions. */
   const change = async (run: () => Promise<unknown>, done?: string) => {
     setNotice(undefined);
+    setBusy(true);
     try {
       await run();
       if (done) setNotice({ kind: "ok", text: done });
@@ -152,6 +172,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
       setNotice({ kind: "error", text: message(e) });
     }
     await load();
+    setBusy(false);
     onChanged();
   };
 
@@ -216,10 +237,16 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
       )}
       {section !== "indexes" && section !== "account" && section !== "studio" && (
         <main className="browse">
-          <section className="panel listing" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
+          <section className={section === "users" ? "panel listing people-list" : "panel listing"} aria-label={SECTIONS.find((s) => s.id === section)?.label}>
             <div className="listing-head">
               <h1 className="section-title">{SECTIONS.find((s) => s.id === section)?.label}</h1>
               <span className="actions">
+                {section === "users" && (
+                  <label className="filter-field">
+                    <Icon name="search" size={13} />
+                    <input aria-label="Filter users" placeholder="Filter users" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
+                  </label>
+                )}
                 {section === "users" && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "new-user" })}>
                     <Icon name="user" badge="plus" size={14} />
@@ -275,22 +302,48 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                     <tr>
                       <th>User</th>
                       <th>Roles</th>
-                      <th>Own grants</th>
+                      {lastSeen && <th>Last sign-in</th>}
                     </tr>
                   </thead>
                   <tbody>
-                    {users.map((u) => (
-                      <tr key={u.name} className="clickable" aria-selected={selected === u.name} onClick={() => setSelected(u.name)}>
-                        <td>
-                          <button type="button" className="cell-name">
-                            <Icon name="user" size={15} />
-                            <span>{u.name}</span>
-                          </button>
-                        </td>
-                        <td>{u.roles.join(", ") || "—"}</td>
-                        <td>{u.grants.length || "—"}</td>
-                      </tr>
-                    ))}
+                    {users
+                      .filter((u) => !filter.trim() || u.name.toLowerCase().includes(filter.trim().toLowerCase()) || u.roles.some((r) => r.includes(filter.trim())))
+                      .map((u) => {
+                        const builtIn = u.name === "admin";
+                        const nothing = !builtIn && u.roles.length === 0 && u.grants.length === 0;
+                        const seen = lastSeen?.get(u.name);
+                        return (
+                          <tr key={u.name} className="clickable" aria-selected={selected === u.name} onClick={() => setSelected(u.name)}>
+                            <td>
+                              <button type="button" className="cell-name">
+                                <Avatar name={u.name} size={22} />
+                                <span>{u.name}</span>
+                                {builtIn && <span className="chip accent small">built-in</span>}
+                                {nothing && (
+                                  <span className="chip copper small" title="No roles and no grants: this user can log in but open nothing">
+                                    no access
+                                  </span>
+                                )}
+                              </button>
+                            </td>
+                            <td>
+                              <span className="chips tight">
+                                {u.roles.map((r) => (
+                                  <span key={r} className="chip small">
+                                    {r}
+                                  </span>
+                                ))}
+                                {u.grants.length > 0 && (
+                                  <span className="chip small ghost" title="Grants of the user's own, outside any role">
+                                    +{u.grants.length} own
+                                  </span>
+                                )}
+                              </span>
+                            </td>
+                            {lastSeen && <td className="muted">{seen ? ago(seen) : "—"}</td>}
+                          </tr>
+                        );
+                      })}
                   </tbody>
                 </table>
               </div>
@@ -302,25 +355,41 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                     <tr>
                       <th>Role</th>
                       <th>Members</th>
-                      <th>Grants</th>
+                      <th>Allows</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {roles.map((r) => (
-                      <tr key={r.name} className="clickable" aria-selected={selected === r.name} onClick={() => setSelected(r.name)}>
-                        <td>
-                          <button type="button" className="cell-name">
-                            <Icon name="shield" size={15} />
-                            <span>{r.name}</span>
-                          </button>
-                        </td>
-                        <td>{users?.filter((u) => u.roles.includes(r.name)).length || "—"}</td>
-                        <td>{r.grants.length || "—"}</td>
-                      </tr>
-                    ))}
+                    {[{ name: "admin", grants: [] as Grant[] }, ...roles].map((r) => {
+                      const builtIn = r.name === "admin" && !roles.includes(r as RoleInfo);
+                      const members = users?.filter((u) => u.roles.includes(r.name)).map((u) => u.name) ?? [];
+                      return (
+                        <tr key={r.name} className="clickable" aria-selected={selected === r.name} onClick={() => setSelected(r.name)}>
+                          <td>
+                            <button type="button" className="cell-name">
+                              <Icon name="shield" size={15} />
+                              <span>{r.name}</span>
+                              {builtIn && <span className="chip accent small">built-in</span>}
+                            </button>
+                          </td>
+                          <td>
+                            {members.length ? (
+                              <span className="stack" title={members.join(", ")}>
+                                {members.slice(0, 5).map((m) => (
+                                  <Avatar key={m} name={m} size={22} />
+                                ))}
+                                {members.length > 5 && <span className="more">+{members.length - 5}</span>}
+                              </span>
+                            ) : (
+                              <span className="faint">No members</span>
+                            )}
+                          </td>
+                          <td className="muted">{builtIn ? "Everything" : roleSummary(accessFrom(r.grants.map((grant) => ({ grant }))))}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
-                {roles.length === 0 && <div className="placeholder">No roles yet. The built-in admin role is not listed.</div>}
+                {roles.length === 0 && <div className="placeholder">No roles of your own yet. A role gives several people the same access.</div>}
               </div>
             )}
             {section === "backups" && backups && (
@@ -385,45 +454,62 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
             )}
           </section>
           {user && (
-            <Holder
+            <UserPanel
               key={`user:${user.name}`}
-              kind="user"
-              name={user.name}
-              builtIn={user.name === "admin"}
-              roles={user.roles}
-              allRoles={roles?.map((r) => r.name) ?? []}
-              grants={user.grants}
-              onAddRole={(r) => change(() => client.addRole(user.name, r))}
-              onRemoveRole={(r) => change(() => client.removeRole(user.name, r))}
-              onRevoke={(g) => change(() => client.revoke({ user: user.name }, g))}
-              onGrant={() => setModal({ kind: "grant", holder: { user: user.name } })}
+              user={user}
+              roles={roles ?? []}
+              databases={databases}
+              seen={lastSeen ? (lastSeen.get(user.name) ?? null) : undefined}
+              busy={busy}
+              onRole={(r, on) => change(() => (on ? client.addRole(user.name, r) : client.removeRole(user.name, r)))}
+              onLevel={(scope, level) => setLevel({ user: user.name }, user.grants, scope, level)}
+              onServer={(p, on) => setServerRight({ user: user.name }, p, on)}
+              onCollection={() => setModal({ kind: "grant", holder: { user: user.name } })}
               onPassword={() => setModal({ kind: "password", user: user.name, own: false })}
               onDrop={() => setModal({ kind: "drop-user", name: user.name })}
             />
           )}
+          {section === "roles" && selected === "admin" && !role && (
+            <section className="panel preview detail-panel" aria-label="Role admin">
+              <div className="detail-head">
+                <span className="role-badge">
+                  <Icon name="shield" size={20} />
+                </span>
+                <div className="who">
+                  <h2 className="name">admin</h2>
+                  <span className="detail">Built-in role</span>
+                </div>
+              </div>
+              <p className="admin-note">
+                The built-in admin role allows every action, including reading the server log, and cannot be changed or dropped.
+                Its members: {users?.filter((u) => u.roles.includes("admin")).map((u) => u.name).join(", ") || "none"}.
+              </p>
+            </section>
+          )}
           {role && (
-            <Holder
+            <RolePanel
               key={`role:${role.name}`}
-              kind="role"
-              name={role.name}
-              builtIn={false}
-              roles={users?.filter((u) => u.roles.includes(role.name)).map((u) => u.name) ?? []}
-              grants={role.grants}
-              onRevoke={(g) => change(() => client.revoke({ role: role.name }, g))}
-              onGrant={() => setModal({ kind: "grant", holder: { role: role.name } })}
+              role={role}
+              users={users ?? []}
+              databases={databases}
+              busy={busy}
+              onMember={(u, on) => change(() => (on ? client.addRole(u, role.name) : client.removeRole(u, role.name)))}
+              onLevel={(scope, level) => setLevel({ role: role.name }, role.grants, scope, level)}
+              onServer={(p, on) => setServerRight({ role: role.name }, p, on)}
+              onCollection={() => setModal({ kind: "grant", holder: { role: role.name } })}
+              onDuplicate={() => setModal({ kind: "duplicate-role", role })}
               onDrop={() => setModal({ kind: "drop-role", name: role.name })}
             />
           )}
         </main>
       )}
       {modal?.kind === "new-user" && (
-        <PasswordDialog
-          title="New user"
-          action="Create"
-          withName
+        <NewUserDialog
+          roles={roles?.map((r) => r.name) ?? []}
           onClose={() => setModal(undefined)}
-          onSubmit={async (name, password) => {
+          onSubmit={async (name, password, picked) => {
             await client.createUser(name, password);
+            for (const r of picked) await client.addRole(name, r);
             setSelected(name);
             await load();
           }}
@@ -453,9 +539,26 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
           }}
         />
       )}
+      {modal?.kind === "duplicate-role" && (
+        <NameDialog
+          title={`Duplicate role ${modal.role.name}`}
+          label="Name of the copy"
+          action="Duplicate"
+          initial={`${modal.role.name}-copy`}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            await client.createRole(name);
+            for (const g of modal.role.grants) await client.grant({ role: name }, g);
+            setSelected(name);
+            setNotice({ kind: "ok", text: `Role ${name} has the grants of ${modal.role.name}, and no members yet.` });
+            await load();
+          }}
+        />
+      )}
       {modal?.kind === "grant" && (
         <GrantDialog
           holder={modal.holder}
+          scopedOnly
           databases={databases}
           onClose={() => setModal(undefined)}
           onSubmit={async (g) => {
@@ -942,77 +1045,190 @@ function StudioPreferences({
   );
 }
 
-/** Up to two letters for an avatar: `haller` → HA, `anna.berg` → AB. */
-export function initials(name: string): string {
-  const parts = name.split(/[._@-]+/).filter(Boolean);
-  const letters = parts.length > 1 ? `${parts[0]!.charAt(0)}${parts[1]!.charAt(0)}` : name.slice(0, 2);
-  return letters.toUpperCase();
-}
-
-/** A level as three steps, read, write and manage, with its name. */
-export function LevelMeter({ level }: { level: Level }) {
+/** A role: its members, and its access per database and on the server. */
+function RolePanel({
+  role,
+  users,
+  databases,
+  busy,
+  onMember,
+  onLevel,
+  onServer,
+  onCollection,
+  onDuplicate,
+  onDrop,
+}: {
+  role: RoleInfo;
+  users: UserInfo[];
+  databases: string[];
+  busy: boolean;
+  onMember(user: string, on: boolean): void;
+  onLevel(scope: Scope, level: Level): void;
+  onServer(privilege: ServerPrivilege, on: boolean): void;
+  onCollection(): void;
+  onDuplicate(): void;
+  onDrop(): void;
+}) {
+  const [adding, setAdding] = useState("");
+  const members = users.filter((u) => u.roles.includes(role.name));
+  const others = users.filter((u) => u.name !== "admin" && !u.roles.includes(role.name));
+  const summary = roleSummary(accessFrom(role.grants.map((grant) => ({ grant }))));
   return (
-    <span className="level" data-level={level} title={LEVEL_NAME[level]}>
-      <span className="steps" aria-hidden="true">
-        <span />
-        <span />
-        <span />
-      </span>
-      <span className="level-name">{LEVEL_NAME[level]}</span>
-    </span>
+    <section className="panel preview detail-panel" aria-label={`Role ${role.name}`}>
+      <div className="detail-head">
+        <span className="role-badge">
+          <Icon name="shield" size={20} />
+        </span>
+        <div className="who">
+          <h2 className="name">{role.name}</h2>
+          <span className="detail">
+            {members.length === 1 ? "1 member" : `${members.length} members`} · {summary.charAt(0).toLowerCase() + summary.slice(1)}
+          </span>
+        </div>
+        <span className="tools">
+          <button type="button" className="btn small" onClick={onDuplicate}>
+            <Icon name="copy" size={14} />
+            Duplicate…
+          </button>
+          <button type="button" className="btn ghost icon" aria-label="Drop role" title="Drop role" onClick={onDrop}>
+            <Icon name="trash" size={15} />
+          </button>
+        </span>
+      </div>
+      <div className="settings">
+        <section className="settings-group" aria-labelledby="role-members">
+          <h2 id="role-members" className="settings-label">
+            Members
+          </h2>
+          <div className="settings-card">
+            <div role="list" aria-label={`Members of ${role.name}`}>
+              {members.map((u) => (
+                <div key={u.name} className="settings-row" role="listitem">
+                  <Avatar name={u.name} />
+                  <span className="text">
+                    <span className="title">{u.name}</span>
+                  </span>
+                  <button type="button" className="btn ghost small" disabled={busy} aria-label={`Remove ${u.name}`} onClick={() => onMember(u.name, false)}>
+                    Remove
+                  </button>
+                </div>
+              ))}
+              {members.length === 0 && (
+                <div className="settings-row">
+                  <Icon name="users" size={16} />
+                  <span className="text">
+                    <span className="detail">No members yet.</span>
+                  </span>
+                </div>
+              )}
+            </div>
+            {others.length > 0 && (
+              <form
+                className="access-foot"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (adding) {
+                    onMember(adding, true);
+                    setAdding("");
+                  }
+                }}
+              >
+                <Select small label="Member to add" placeholder="Choose a user…" value={adding} options={others.map((u) => ({ value: u.name, label: u.name }))} onChange={setAdding} />
+                <button type="submit" className="btn small" disabled={!adding || busy}>
+                  <Icon name="user" badge="plus" size={14} />
+                  Add member
+                </button>
+              </form>
+            )}
+          </div>
+        </section>
+        <section className="settings-group" aria-labelledby="role-databases">
+          <h2 id="role-databases" className="settings-label">
+            Databases
+          </h2>
+          <AccessTable holder={`role ${role.name}`} databases={databases} own={role.grants} busy={busy} onLevel={onLevel} onCollection={onCollection} />
+        </section>
+        <section className="settings-group" aria-labelledby="role-server">
+          <h2 id="role-server" className="settings-label">
+            On the server
+          </h2>
+          <ServerRights holder={`role ${role.name}`} own={role.grants} busy={busy} onChange={onServer} />
+        </section>
+      </div>
+    </section>
   );
 }
 
-/** The detail panel of a user or role: roles or members, grants, actions. */
-function Holder({
-  kind,
-  name,
-  builtIn,
+/** "now", "12 min ago", "3 h ago", "yesterday", or the date. */
+function ago(d: Date, now = Date.now()): string {
+  const min = Math.round((now - d.getTime()) / 60_000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.round(min / 60);
+  if (h < 24) return `${h} h ago`;
+  if (h < 48) return "yesterday";
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+}
+
+/** Each user's newest successful sign-in in the server log, which only administrators may read. */
+async function lastSignIns(client: Client): Promise<Map<string, Date>> {
+  const seen = new Map<string, Date>();
+  for (const e of (await client.readServerLog()).entries) {
+    if (e.request === "Login" && e.outcome === "ok") seen.set(e.user, e.started);
+  }
+  return seen;
+}
+
+/** A user: their roles as switches, their access per database and on the server. */
+function UserPanel({
+  user,
   roles,
-  allRoles = [],
-  grants,
-  onAddRole,
-  onRemoveRole,
-  onRevoke,
-  onGrant,
+  databases,
+  seen,
+  busy,
+  onRole,
+  onLevel,
+  onServer,
+  onCollection,
   onPassword,
   onDrop,
 }: {
-  kind: "user" | "role";
-  name: string;
-  builtIn: boolean;
-  /** A user's roles, or a role's members. */
-  roles: string[];
-  allRoles?: string[];
-  grants: Grant[];
-  onAddRole?: (role: string) => Promise<void>;
-  onRemoveRole?: (role: string) => Promise<void>;
-  onRevoke: (g: Grant) => Promise<void>;
-  onGrant: () => void;
-  onPassword?: () => void;
-  onDrop: () => void;
+  user: UserInfo;
+  roles: RoleInfo[];
+  databases: string[];
+  /** Their last sign-in; `null` when none since the server started, `undefined` when unknown. */
+  seen?: Date | null;
+  busy: boolean;
+  onRole(role: string, on: boolean): void;
+  onLevel(scope: Scope, level: Level): void;
+  onServer(privilege: ServerPrivilege, on: boolean): void;
+  onCollection(): void;
+  onPassword(): void;
+  onDrop(): void;
 }) {
-  const [adding, setAdding] = useState("");
-  const missing = allRoles.filter((r) => !roles.includes(r));
+  const builtIn = user.name === "admin";
+  const theirs = roles.filter((r) => user.roles.includes(r.name)).map((r) => ({ role: r.name, grants: r.grants }));
+  const summary = [
+    user.roles.length ? `${user.roles.length === 1 ? "Role" : "Roles"} ${user.roles.join(", ")}` : "No roles",
+    seen ? `signed in ${ago(seen)}` : seen === null ? "no sign-in since the server started" : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
   return (
-    <section className="panel preview" aria-label={`${kind === "user" ? "User" : "Role"} ${name}`}>
-      <div className="preview-head">
-        <Icon name={kind === "user" ? "user" : "shield"} size={16} />
-        <span className="title">{name}</span>
+    <section className="panel preview detail-panel" aria-label={`User ${user.name}`}>
+      <div className="detail-head">
+        <Avatar name={user.name} size={40} />
+        <div className="who">
+          <h2 className="name">{user.name}</h2>
+          <span className="detail">{builtIn ? "Built-in administrator" : summary}</span>
+        </div>
         {!builtIn && (
           <span className="tools">
-            {onPassword && (
-              <button type="button" className="btn ghost icon" aria-label="Set password" title="Set password" onClick={onPassword}>
-                <Icon name="key" size={15} />
-              </button>
-            )}
-            <button
-              type="button"
-              className="btn ghost icon"
-              aria-label={kind === "user" ? "Drop user" : "Drop role"}
-              title={kind === "user" ? "Drop user" : "Drop role"}
-              onClick={onDrop}
-            >
+            <button type="button" className="btn small" onClick={onPassword}>
+              <Icon name="key" size={14} />
+              Set password…
+            </button>
+            <button type="button" className="btn ghost icon" aria-label="Drop user" title="Drop user" onClick={onDrop}>
               <Icon name="trash" size={15} />
             </button>
           </span>
@@ -1021,57 +1237,176 @@ function Holder({
       {builtIn ? (
         <p className="admin-note">The built-in admin user may do everything. It cannot be changed or dropped here.</p>
       ) : (
-        <div className="admin-body">
-          <h2 className="label">{kind === "user" ? "Roles" : "Members"}</h2>
-          <div className="chips">
-            {roles.length === 0 && <span className="faint">None</span>}
-            {roles.map((r) => (
-              <span key={r} className="chip">
-                {r}
-                {onRemoveRole && (
-                  <button type="button" className="chip-x" aria-label={`Remove role ${r}`} title="Remove" onClick={() => void onRemoveRole(r)}>
-                    <Icon name="x" size={11} />
-                  </button>
-                )}
-              </span>
-            ))}
-          </div>
-          {onAddRole && missing.length > 0 && (
-            <form
-              className="inline-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (adding) void onAddRole(adding).then(() => setAdding(""));
-              }}
-            >
-              <Select small label="Role to add" placeholder="Choose a role…" value={adding} options={missing.map((r) => ({ value: r, label: r }))} onChange={setAdding} />
-              <button type="submit" className="btn" disabled={!adding}>
-                Add role
-              </button>
-            </form>
-          )}
-          <h2 className="label">{kind === "user" ? "Own grants" : "Grants"}</h2>
-          <ul className="grant-list">
-            {grants.length === 0 && <li className="faint">None</li>}
-            {grants.map((g) => (
-              <li key={grantLabel(g)}>
-                <span className="mono">{grantLabel(g)}</span>
-                <button type="button" className="btn ghost icon tiny" aria-label={`Revoke ${grantLabel(g)}`} title="Revoke" onClick={() => void onRevoke(g)}>
-                  <Icon name="x" size={13} />
-                </button>
-              </li>
-            ))}
-          </ul>
-          <div>
-            <button type="button" className="btn" onClick={onGrant}>
-              <Icon name="key" badge="plus" size={14} />
-              Add grant
-            </button>
-          </div>
+        <div className="settings">
+          <section className="settings-group" aria-labelledby="user-roles">
+            <h2 id="user-roles" className="settings-label">
+              Roles
+            </h2>
+            <div className="settings-card" role="list" aria-label={`Roles of ${user.name}`}>
+              {roles.map((r) => {
+                const access = accessFrom(r.grants.map((grant) => ({ grant })));
+                return (
+                  <div key={r.name} className="settings-row" role="listitem">
+                    <Icon name="shield" size={16} />
+                    <span className="text">
+                      <span className="title">{r.name}</span>
+                      <span className="detail">{roleSummary(access)}</span>
+                    </span>
+                    <Switch label={`Role ${r.name}`} checked={user.roles.includes(r.name)} disabled={busy} onChange={(on) => onRole(r.name, on)} />
+                  </div>
+                );
+              })}
+              {roles.length === 0 && (
+                <div className="settings-row">
+                  <Icon name="shield" size={16} />
+                  <span className="text">
+                    <span className="detail">No roles yet. Create one under Roles to give several people the same access.</span>
+                  </span>
+                </div>
+              )}
+            </div>
+          </section>
+          <section className="settings-group" aria-labelledby="user-databases">
+            <h2 id="user-databases" className="settings-label">
+              Databases
+            </h2>
+            <AccessTable holder={user.name} databases={databases} own={user.grants} roles={theirs} busy={busy} onLevel={onLevel} onCollection={onCollection} />
+          </section>
+          <section className="settings-group" aria-labelledby="user-server">
+            <h2 id="user-server" className="settings-label">
+              On the server
+            </h2>
+            <ServerRights holder={user.name} own={user.grants} roles={theirs} busy={busy} onChange={onServer} />
+          </section>
         </div>
       )}
     </section>
   );
+}
+
+/** What a role allows, in a few words: "Write on 2 databases, create databases". */
+export function roleSummary(access: ReturnType<typeof accessFrom>): string {
+  const parts: string[] = [];
+  for (const [level, word] of [
+    [3, "Manage"],
+    [2, "Write"],
+    [1, "Read"],
+  ] as const) {
+    const on = access.databases.filter((d) => d.level === level).map((d) => d.database);
+    const colls = access.databases.flatMap((d) => d.collections.filter((c) => c.level === level).map((c) => `${d.database}/${c.path}`));
+    const all = [...on, ...colls];
+    if (all.length === 1) parts.push(`${word} on ${all[0]}`);
+    else if (all.length > 1) parts.push(`${word} on ${all.length} ${colls.length ? "places" : "databases"}`);
+  }
+  for (const p of SERVER_PRIVILEGES) if (access.server.has(p)) parts.push(SERVER_PRIVILEGE_TEXT[p].title.toLowerCase());
+  const text = parts.join(", ");
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : "Allows nothing yet";
+}
+
+/** A new user: name, password (typed or generated) and roles. */
+function NewUserDialog({
+  roles,
+  onSubmit,
+  onClose,
+}: {
+  roles: string[];
+  onSubmit: (name: string, password: string, roles: string[]) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [again, setAgain] = useState("");
+  const [shown, setShown] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const short = password.length > 0 && [...password].length < MIN_PASSWORD;
+  const differ = !shown && again.length > 0 && again !== password;
+  const generate = () => {
+    const p = generatePassword();
+    setPassword(p);
+    setAgain(p);
+    setShown(true);
+  };
+  return (
+    <FormDialog
+      title="New user"
+      action="Create"
+      valid={!!name.trim() && [...password].length >= MIN_PASSWORD && (shown || again === password)}
+      onClose={onClose}
+      onSubmit={() => onSubmit(name.trim(), password, picked)}
+    >
+      <label className="field">
+        <span>Name</span>
+        <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
+      </label>
+      <FieldRow>
+        <div className="field">
+          <label htmlFor="new-user-password">Password</label>
+          <input
+            id="new-user-password"
+            className="input"
+            type={shown ? "text" : "password"}
+            autoComplete="new-password"
+            aria-describedby="new-user-password-hint"
+            value={password}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (shown) setAgain(e.target.value);
+            }}
+            spellCheck={false}
+          />
+          <span id="new-user-password-hint" className="hint">
+            At least {MIN_PASSWORD} characters.{" "}
+            <button type="button" className="btn link inline" onClick={generate}>
+              Generate one
+            </button>
+          </span>
+        </div>
+        {!shown && (
+          <label className="field">
+            <span>Password again</span>
+            <input className="input" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+          </label>
+        )}
+      </FieldRow>
+      {shown && password && (
+        <div className="hint">
+          Shown so you can pass it on.{" "}
+          <button type="button" className="btn link inline" onClick={() => void navigator.clipboard?.writeText(password)}>
+            Copy
+          </button>
+        </div>
+      )}
+      {(short || differ) && <div className="faint">{short ? "Too short." : "The passwords differ."}</div>}
+      {roles.length > 0 && (
+        <fieldset className="field role-picks">
+          <legend>Roles</legend>
+          {roles.map((r) => (
+            <label key={r} className="check">
+              <input
+                type="checkbox"
+                checked={picked.includes(r)}
+                onChange={(e) => setPicked(e.target.checked ? [...picked, r] : picked.filter((x) => x !== r))}
+              />
+              {r}
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </FormDialog>
+  );
+}
+
+/** A random password of 20 letters and digits, from the browser's secure random source. */
+export function generatePassword(length = 20): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+  const out: string[] = [];
+  const bytes = new Uint8Array(1);
+  while (out.length < length) {
+    crypto.getRandomValues(bytes);
+    // Reject the top of the range so every character is equally likely.
+    if (bytes[0]! < 256 - (256 % chars.length)) out.push(chars[bytes[0]! % chars.length]!);
+  }
+  return out.join("");
 }
 
 function PasswordDialog({
@@ -1135,11 +1470,14 @@ function PasswordDialog({
 function GrantDialog({
   holder,
   databases,
+  scopedOnly = false,
   onSubmit,
   onClose,
 }: {
   holder: GrantHolder;
   databases: string[];
+  /** Only a level on a collection: the access table sets the rest. */
+  scopedOnly?: boolean;
   onSubmit: (g: Grant) => Promise<void>;
   onClose: () => void;
 }) {
@@ -1150,9 +1488,9 @@ function GrantDialog({
   const to = "role" in holder ? `role ${holder.role}` : `user ${holder.user}`;
   return (
     <FormDialog
-      title={`Grant to ${to}`}
+      title={scopedOnly ? `Grant on a collection to ${to}` : `Grant to ${to}`}
       action="Grant"
-      valid={!scoped || !!database.trim()}
+      valid={!scoped || (!!database.trim() && (!scopedOnly || !!collection.trim().replace(/^\/+|\/+$/g, "")))}
       onClose={onClose}
       onSubmit={() => {
         const c = collection.trim().replace(/^\/+|\/+$/g, "");
@@ -1170,7 +1508,7 @@ function GrantDialog({
             value={privilege}
             options={[
               ...SCOPED.map((p) => ({ value: p, label: p, group: "On a database or collection" })),
-              ...SERVER.map((p) => ({ value: p, label: p, group: "On the server" })),
+              ...(scopedOnly ? [] : SERVER.map((p) => ({ value: p, label: p, group: "On the server" }))),
             ]}
             onChange={setPrivilege}
           />
@@ -1191,7 +1529,7 @@ function GrantDialog({
         <>
           <label className="field">
             <span>
-              Collection <span className="hint">· empty for the whole database</span>
+              Collection {!scopedOnly && <span className="hint">· empty for the whole database</span>}
             </span>
             <input className="input" value={collection} onChange={(e) => setCollection(e.target.value)} spellCheck={false} placeholder="1750/letters" />
           </label>

@@ -3892,3 +3892,307 @@ textarea.input.mono {
   border-radius: 5px;
   color: #fff;
 }
+
+/* ---------- settings: users and roles ---------- */
+.person-avatar {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.cell-name .person-avatar {
+  margin-right: 2px;
+}
+
+.chip.small {
+  height: 20px;
+  padding: 0 7px;
+  font-size: var(--xs);
+}
+
+.chip.ghost {
+  background: transparent;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.chips.tight {
+  gap: 4px;
+}
+
+.table td.muted {
+  color: var(--muted);
+}
+
+.filter-field {
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 180px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--faint);
+}
+
+.filter-field:focus-within {
+  box-shadow: var(--focus-glow);
+}
+
+.filter-field input {
+  width: 100%;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.browse > .listing.people-list {
+  flex: 1 1 400px;
+}
+
+.detail-panel {
+  flex: 1.5 1 560px;
+  overflow: auto;
+}
+
+.detail-panel .settings {
+  max-width: none;
+  gap: 18px;
+  padding: 4px 16px 24px;
+}
+
+.detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 16px 16px 12px;
+}
+
+.detail-head .who {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.detail-head .name {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.detail-head .detail {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.detail-head .tools {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* A role's mark: rounded, so a fill and no border. */
+.role-badge {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--tint);
+  color: var(--accent);
+}
+
+[data-theme="dark"] .role-badge {
+  color: var(--text);
+}
+
+/* An on/off switch. */
+.switch {
+  flex: none;
+  position: relative;
+  width: 30px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: var(--strong);
+}
+
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 7px;
+  background: #fff;
+  transition: left 0.12s ease;
+}
+
+.switch[aria-checked="true"] {
+  background: var(--accent);
+}
+
+.switch[aria-checked="true"]::after {
+  left: 14px;
+}
+
+.switch:disabled {
+  opacity: 0.6;
+}
+
+/* Steps of a level that a role already gives. */
+.seg-opt[data-inherited="true"] {
+  background: var(--tint);
+  color: var(--text);
+}
+
+.seg-opt[aria-checked="true"][data-inherited="true"] {
+  background: var(--surface);
+}
+
+.seg-opt:disabled {
+  cursor: default;
+}
+
+/* The access table of a user or role. */
+.access-head,
+.access-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 100px;
+  align-items: center;
+  gap: 12px;
+  padding: 0 14px;
+}
+
+.access-head.two,
+.access-row.two {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.access-head {
+  min-height: 32px;
+  font-size: var(--xs);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--faint);
+}
+
+.access-head:not(.two) span:last-child {
+  text-align: right;
+}
+
+.access-row {
+  box-sizing: border-box;
+  min-height: 50px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.access-row .db {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.access-row .db > svg {
+  flex: none;
+  color: var(--muted);
+}
+
+.access-row.coll .db {
+  padding-left: 14px;
+}
+
+.access-row .db .text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.access-row .db .title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.access-row .db .title.mono {
+  font-weight: 400;
+}
+
+.access-row .via {
+  font-size: var(--xs);
+  color: var(--muted);
+}
+
+.access-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px;
+}
+
+.access-foot .hint {
+  font-size: var(--xs);
+  color: var(--faint);
+}
+
+.btn.link.inline {
+  height: auto;
+  padding: 0;
+}
+
+.role-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.role-picks legend {
+  margin-bottom: 6px;
+  padding: 0;
+}
+
+.people-list th {
+  white-space: nowrap;
+}
+
+/* Members' avatars overlapping a little. */
+.stack {
+  display: inline-flex;
+  align-items: center;
+}
+
+.stack .person-avatar + .person-avatar {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--surface);
+}
+
+.stack .more {
+  margin-left: 6px;
+  font-size: var(--xs);
+  color: var(--muted);
+}
