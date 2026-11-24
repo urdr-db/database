@@ -1,0 +1,2 @@
+- `urdr-validate-wasm`: a new crate that runs Urdr's validators (XML Schema, RELAX NG, Schematron, DTD) compiled to WebAssembly, so Urðr Studio can check documents without a server; built with `cargo xtask build-wasm` (decision `offline-validation`).
+- `urdr-xml-validate`: the rules for checking a document against the schemas it names (`check`) moved here from `urdr-engine`, shared by the server and the browser; `Validate` reports are unchanged.

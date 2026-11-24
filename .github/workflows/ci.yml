@@ -119,6 +119,28 @@ jobs:
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --exclude urdr-compare --all-targets --target ${{ matrix.target }} -- -D warnings
 
+  # Urðr Studio's offline validator (decision `offline-validation`): builds
+  # urdr-validate-wasm for the browser and checks one document with it in
+  # Node, within its size budget.
+  wasm:
+    name: WebAssembly validator
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm
+      - uses: ./.github/actions/validator
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node crates/urdr-validate-wasm/smoke.mjs clients/studio/src/validator/pkg
+
   test:
     name: Test (ubuntu-latest)
     needs: changes

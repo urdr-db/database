@@ -19,18 +19,24 @@ use urdr_security::access::Action;
 use urdr_xdm::{NodeHandle, NodeKind};
 use urdr_xml_parse::doctype::DocumentType;
 use urdr_xml_parse::{ParseOptions, parse_document};
-use urdr_xml_validate::xsd::{self, ValidationErrorKind};
-use urdr_xml_validate::{dtd, rng, schematron};
+use urdr_xml_validate::check::{
+    self, Hint, Step, all_hints, has_schematron, language_of, named_schema,
+};
+pub use urdr_xml_validate::check::{IssueSeverity, SchemaLanguage};
+use urdr_xml_validate::{dtd, rng, schematron, xsd};
 use urdr_xq_exec::SchemaXPath;
 
 use crate::available::join;
 use crate::error::{EngineError, ErrorCode};
 use crate::schemas::{DtdSources, Sources, UriSources, resolve};
 
-const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
-const XS: &str = "http://www.w3.org/2001/XMLSchema";
-const RNG: &str = "http://relaxng.org/ns/structure/1.0";
-const SCH: &str = "http://purl.oclc.org/dsdl/schematron";
+/// One way the document breaks its schema: see [`check::Issue`].
+pub type ValidationIssue = check::Issue;
+
+/// The XSD locations a document names ([`check::xsd_hints`]).
+pub(crate) fn hints(doc: &NodeHandle) -> Vec<String> {
+    check::xsd_hints(doc)
+}
 
 /// How a [`Session::validate`](crate::Session::validate) check ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,67 +48,6 @@ pub enum ValidationStatus {
     /// No schema was named or found, so nothing was checked; the
     /// report's note says why.
     NoSchema,
-}
-
-/// The language of a schema.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaLanguage {
-    /// XML Schema.
-    Xsd,
-    /// RELAX NG, in XML or compact syntax.
-    RelaxNg,
-    /// ISO Schematron, standalone or embedded in a RELAX NG grammar.
-    Schematron,
-    /// A document type definition.
-    Dtd,
-}
-
-impl SchemaLanguage {
-    /// A short name: `xsd`, `relax-ng`, `schematron` or `dtd`.
-    #[must_use]
-    pub fn name(self) -> &'static str {
-        match self {
-            SchemaLanguage::Xsd => "xsd",
-            SchemaLanguage::RelaxNg => "relax-ng",
-            SchemaLanguage::Schematron => "schematron",
-            SchemaLanguage::Dtd => "dtd",
-        }
-    }
-}
-
-/// How much an issue matters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum IssueSeverity {
-    /// The document breaks the schema.
-    Error,
-    /// Advice: a Schematron check with the role `warning`, `warn` or
-    /// `nonfatal`. It does not make the document invalid.
-    Warning,
-    /// Information: a Schematron check with the role `info` or
-    /// `information`. It does not make the document invalid.
-    Info,
-}
-
-/// One way the document breaks its schema.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ValidationIssue {
-    /// The constraint broken: for XSD its name, such as
-    /// `cvc-complex-type.2.4`, empty for what the validator cannot check
-    /// yet; for Schematron the check's `id`, if it has one; empty for
-    /// RELAX NG and DTD.
-    pub constraint: String,
-    /// Where: the path of the element or attribute, with the position of
-    /// each element among its siblings of the same name, such as
-    /// `/letters[1]/letter[2]/@date`. Names in a namespace without a
-    /// prefix are written `Q{uri}local`. Every language gives paths in
-    /// this form; empty for an error in a DTD's declarations.
-    pub path: String,
-    /// What is wrong, for people.
-    pub message: String,
-    /// The language of the schema that found it.
-    pub language: SchemaLanguage,
-    /// How much it matters.
-    pub severity: IssueSeverity,
 }
 
 /// The result of checking a document against its schemas.
@@ -126,177 +71,6 @@ pub struct ValidationReport {
     /// them before. A client asks the user, telling them the dangers,
     /// and checks again agreeing.
     pub http_schemas: Vec<String>,
-}
-
-/// How a hint's schema is read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Xsd,
-    RelaxNg,
-    /// RELAX NG compact syntax.
-    Compact,
-    Schematron,
-    Dtd,
-    /// Named by the request without a telling extension: the document
-    /// element says.
-    Detect,
-    /// A language the server does not read.
-    Unknown,
-}
-
-/// A schema a document names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Hint {
-    pub(crate) kind: Kind,
-    /// Where, as written; empty for a DTD that is only an internal subset.
-    pub(crate) location: String,
-    /// The Schematron phase an `xml-model` processing instruction names.
-    pub(crate) phase: Option<String>,
-}
-
-/// The pseudo-attributes of a processing instruction, such as those of
-/// `xml-model`: `name="value"` or `name='value'`, until one does not read.
-pub(crate) fn pseudo_attributes(data: &str) -> Vec<(String, String)> {
-    let mut out = Vec::new();
-    let mut rest = data;
-    while let Some(eq) = rest.find('=') {
-        let name = rest[..eq].trim().to_owned();
-        let after = rest[eq + 1..].trim_start();
-        let Some(quote) = after.chars().next().filter(|q| *q == '"' || *q == '\'') else {
-            break;
-        };
-        let Some(end) = after[1..].find(quote).map(|e| e + 1) else {
-            break;
-        };
-        out.push((name, after[1..end].to_owned()));
-        rest = &after[end + 1..];
-    }
-    out
-}
-
-/// The kind of the schema at `href`, from an `xml-model`'s
-/// `schematypens`, else its `type`, else its file name.
-pub(crate) fn kind_of(href: &str, typens: Option<&str>, mime: Option<&str>) -> Kind {
-    let lower = href.to_ascii_lowercase();
-    let lower = lower.split(['#', '?']).next().unwrap_or_default();
-    match typens.map(str::trim) {
-        Some(XS) => return Kind::Xsd,
-        Some(RNG) if lower.ends_with(".rnc") => return Kind::Compact,
-        Some(RNG) => return Kind::RelaxNg,
-        Some(SCH) => return Kind::Schematron,
-        Some(t) if !t.is_empty() => return Kind::Unknown,
-        _ => {}
-    }
-    match mime.map(|m| m.trim().to_ascii_lowercase()).as_deref() {
-        Some("application/xml-dtd") => return Kind::Dtd,
-        Some("application/relax-ng-compact-syntax") => return Kind::Compact,
-        _ => {}
-    }
-    if lower.ends_with(".xsd") {
-        Kind::Xsd
-    } else if lower.ends_with(".rng") {
-        Kind::RelaxNg
-    } else if lower.ends_with(".rnc") {
-        Kind::Compact
-    } else if lower.ends_with(".sch") {
-        Kind::Schematron
-    } else if lower.ends_with(".dtd") {
-        Kind::Dtd
-    } else {
-        Kind::Unknown
-    }
-}
-
-/// The schema an `xml-model` processing instruction names.
-fn xml_model(data: &str) -> Option<Hint> {
-    let attrs = pseudo_attributes(data);
-    let get = |n: &str| attrs.iter().find(|(k, _)| k == n).map(|(_, v)| v.as_str());
-    let href = get("href")?.trim();
-    if href.is_empty() {
-        return None;
-    }
-    Some(Hint {
-        kind: kind_of(href, get("schematypens"), get("type")),
-        location: href.to_owned(),
-        phase: get("phase")
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .map(str::to_owned),
-    })
-}
-
-/// Every schema a document names, in the order written: `xml-model`
-/// processing instructions before the document element, then the
-/// document element's `xsi:` hints, then the DOCTYPE's external subset,
-/// or its internal subset when that declares elements.
-pub(crate) fn all_hints(doc: &NodeHandle, doctype: Option<&DocumentType>) -> Vec<Hint> {
-    let mut out = Vec::new();
-    let xsd = |location: &str| Hint {
-        kind: Kind::Xsd,
-        location: location.to_owned(),
-        phase: None,
-    };
-    for child in doc.children() {
-        match child.kind() {
-            NodeKind::ProcessingInstruction => {
-                if child.name().is_some_and(|n| n.local_name() == "xml-model")
-                    && let Some(hint) = xml_model(&child.string_value())
-                {
-                    out.push(hint);
-                }
-            }
-            NodeKind::Element => {
-                for a in child.attributes() {
-                    let Some(n) = a.name() else { continue };
-                    if n.namespace() != Some(XSI) {
-                        continue;
-                    }
-                    let value = a.string_value();
-                    match n.local_name() {
-                        "noNamespaceSchemaLocation" if !value.trim().is_empty() => {
-                            out.push(xsd(value.trim()));
-                        }
-                        // Pairs of namespace and location.
-                        "schemaLocation" => {
-                            let words: Vec<&str> = value.split_whitespace().collect();
-                            out.extend(words.chunks(2).filter_map(|p| p.get(1).map(|s| xsd(s))));
-                        }
-                        _ => {}
-                    }
-                }
-                break;
-            }
-            _ => {}
-        }
-    }
-    if let Some(dt) = doctype {
-        match dt.system_id.as_deref().map(str::trim) {
-            Some(system) if !system.is_empty() => out.push(Hint {
-                kind: Kind::Dtd,
-                location: system.to_owned(),
-                phase: None,
-            }),
-            // A DOCTYPE that only declares entities is no schema.
-            _ if !dt.elements.is_empty() => out.push(Hint {
-                kind: Kind::Dtd,
-                location: String::new(),
-                phase: None,
-            }),
-            _ => {}
-        }
-    }
-    out
-}
-
-/// The locations a document names for its XSD schema, in the order
-/// written: `xml-model` processing instructions before the document
-/// element, then the document element's `xsi:` hints.
-pub(crate) fn hints(doc: &NodeHandle) -> Vec<String> {
-    all_hints(doc, None)
-        .into_iter()
-        .filter(|h| h.kind == Kind::Xsd)
-        .map(|h| h.location)
-        .collect()
 }
 
 /// Checks `data` as the document at `path` of `database` would be stored,
@@ -344,15 +118,7 @@ pub(crate) fn validate(
     let named: Vec<Hint> = if schema.is_empty() {
         all_hints(&doc, doctype.as_ref())
     } else {
-        let kind = match kind_of(schema, None, None) {
-            Kind::Unknown => Kind::Detect,
-            k => k,
-        };
-        vec![Hint {
-            kind,
-            location: schema.to_owned(),
-            phase: None,
-        }]
+        vec![named_schema(schema)]
     };
     if named.is_empty() {
         return Ok(no_schema(
@@ -469,44 +235,28 @@ impl Run<'_, '_> {
         self.sources.failure.take().unwrap_or_else(make)
     }
 
-    /// Checks every hint: the XSD hints together, as one schema, then the
-    /// others one by one.
+    /// Checks every hint, in the order [`check::plan`] gives: the XSD
+    /// hints together, as one schema, then the others one by one.
     fn all(&mut self, named: &[Hint]) -> Result<(), EngineError> {
-        let xsd_locations: Vec<&str> = named
-            .iter()
-            .filter(|h| h.kind == Kind::Xsd)
-            .map(|h| h.location.as_str())
-            .collect();
-        if !xsd_locations.is_empty() {
-            let checked = self.xsd(&xsd_locations);
-            self.unless_agreement_needed(checked)?;
-        }
-        // A Schematron hint that names a grammar runs its embedded rules,
-        // so the grammar's own hint need not run them again.
-        let schematron_targets: Vec<String> = named
-            .iter()
-            .filter(|h| h.kind == Kind::Schematron)
-            .map(|h| resolve(&h.location, self.base).unwrap_or_else(|u| u))
-            .collect();
-        for hint in named.iter().filter(|h| h.kind != Kind::Xsd) {
-            let checked = match hint.kind {
-                Kind::Dtd => self.dtd(&hint.location),
-                Kind::RelaxNg => {
-                    let target = resolve(&hint.location, self.base).unwrap_or_else(|u| u);
-                    let embedded = !schematron_targets.contains(&target);
-                    self.relax_ng(&hint.location, embedded)
+        let base = self.base;
+        let steps = check::plan(named, |l| resolve(l, base).unwrap_or_else(|u| u));
+        for step in steps {
+            let checked = match &step {
+                Step::Xsd(locations) => {
+                    let locations: Vec<&str> = locations.iter().map(String::as_str).collect();
+                    self.xsd(&locations)
                 }
-                Kind::Compact => self.compact(&hint.location),
-                Kind::Schematron => self.schematron(&hint.location, hint.phase.as_deref()),
-                Kind::Detect => self.detect(&hint.location),
-                Kind::Unknown => {
+                Step::Dtd(location) => self.dtd(location),
+                Step::RelaxNg { location, embedded } => self.relax_ng(location, *embedded),
+                Step::Compact(location) => self.compact(location),
+                Step::Schematron { location, phase } => self.schematron(location, phase.as_deref()),
+                Step::Detect(location) => self.detect(location),
+                Step::Unknown(location) => {
                     self.notes.push(format!(
-                        "the schema {} is in a language the server does not read",
-                        hint.location
+                        "the schema {location} is in a language the server does not read"
                     ));
                     Ok(())
                 }
-                Kind::Xsd => Ok(()),
             };
             self.unless_agreement_needed(checked)?;
         }
@@ -548,14 +298,14 @@ impl Run<'_, '_> {
             self.not_stored(location);
             return Ok(());
         };
-        let namespace = element_namespace(&root);
+        let language = language_of(&root);
         // Read again by the language's own reader below, so it is listed
         // once.
         self.sources.used.borrow_mut().pop();
-        match namespace.as_deref() {
-            Some(XS) => self.xsd(&[location]),
-            Some(RNG) => self.relax_ng(location, true),
-            Some(SCH) => self.schematron(location, None),
+        match language {
+            Some(SchemaLanguage::Xsd) => self.xsd(&[location]),
+            Some(SchemaLanguage::RelaxNg) => self.relax_ng(location, true),
+            Some(SchemaLanguage::Schematron) => self.schematron(location, None),
             _ => Err(EngineError::new(
                 ErrorCode::SCHM0001,
                 format!(
@@ -644,22 +394,7 @@ impl Run<'_, '_> {
 
     fn xsd_issues(&mut self, compiled: &xsd::Schema) {
         if let Err(errors) = xsd::validate(compiled, self.doc) {
-            self.issues
-                .extend(errors.into_iter().map(|e| ValidationIssue {
-                    constraint: match e.kind {
-                        ValidationErrorKind::Invalid(c) => c.to_owned(),
-                        ValidationErrorKind::Unsupported => String::new(),
-                    },
-                    path: e.path,
-                    message: match e.kind {
-                        ValidationErrorKind::Invalid(_) => e.message,
-                        ValidationErrorKind::Unsupported => {
-                            format!("not checked: {}", e.message)
-                        }
-                    },
-                    language: SchemaLanguage::Xsd,
-                    severity: IssueSeverity::Error,
-                }));
+            self.issues.extend(check::xsd_issues(errors));
         }
     }
 
@@ -678,12 +413,12 @@ impl Run<'_, '_> {
         };
         // Documents in the wild name an XSD with RELAX NG's schematypens
         // (the TEI fixture does): the schema's own element decides.
-        match element_namespace(&root).as_deref() {
-            Some(XS) => {
+        match language_of(&root) {
+            Some(SchemaLanguage::Xsd) => {
                 self.sources.used.borrow_mut().pop();
                 return self.xsd(&[location]);
             }
-            Some(SCH) => {
+            Some(SchemaLanguage::Schematron) => {
                 self.sources.used.borrow_mut().pop();
                 return self.schematron(location, None);
             }
@@ -772,15 +507,7 @@ impl Run<'_, '_> {
 
     fn rng_issues(&mut self, schema: &rng::Schema) {
         if let Err(errors) = rng::validate(schema, self.doc) {
-            let doc = self.doc;
-            self.issues
-                .extend(errors.into_iter().map(|e| ValidationIssue {
-                    constraint: String::new(),
-                    path: canonical(doc, &e.path),
-                    message: e.message,
-                    language: SchemaLanguage::RelaxNg,
-                    severity: IssueSeverity::Error,
-                }));
+            self.issues.extend(check::rng_issues(self.doc, errors));
         }
     }
 
@@ -789,18 +516,7 @@ impl Run<'_, '_> {
             self.not_stored(location);
             return Ok(());
         };
-        let element = root
-            .children()
-            .find(|c| c.kind() == NodeKind::Element)
-            .unwrap_or_else(|| root.clone());
-        // Rules embedded in a RELAX NG grammar or an XSD's annotations.
-        let is_schematron = element.name().is_some_and(|n| n.namespace() == Some(SCH));
-        let loaded = if !is_schematron {
-            schematron::load_embedded(&element, &SchemaXPath, &self.uris)
-        } else {
-            schematron::load(&element, &SchemaXPath, &self.uris)
-        };
-        let rules = loaded.map_err(|e| {
+        let rules = check::schematron_rules(&root, &SchemaXPath, &self.uris).map_err(|e| {
             self.unusable(|| {
                 EngineError::new(
                     ErrorCode::SCHM0001,
@@ -819,15 +535,8 @@ impl Run<'_, '_> {
         match schematron::validate_with(rules, self.doc, &options, &self.uris) {
             Ok(report) => {
                 self.checked(SchemaLanguage::Schematron);
-                let doc = self.doc;
                 self.issues
-                    .extend(report.messages().map(|m| ValidationIssue {
-                        constraint: m.id.clone().unwrap_or_default(),
-                        path: canonical(doc, &m.location),
-                        message: m.text.clone(),
-                        language: SchemaLanguage::Schematron,
-                        severity: severity(m.role.as_deref()),
-                    }));
+                    .extend(check::schematron_issues(self.doc, &report));
             }
             // A rule that fails while it runs, such as on a value it
             // cannot cast, stops the check; the others still stand.
@@ -903,18 +612,7 @@ impl Run<'_, '_> {
             .map_or_else(|| self.doc.clone(), |t| t.root_handle());
         self.checked(SchemaLanguage::Dtd);
         if let Err(errors) = dtd::validate(&doctype, &node) {
-            self.issues
-                .extend(errors.into_iter().map(|e| ValidationIssue {
-                    constraint: String::new(),
-                    path: if e.path.is_empty() {
-                        String::new()
-                    } else {
-                        canonical(&node, &e.path)
-                    },
-                    message: e.message,
-                    language: SchemaLanguage::Dtd,
-                    severity: IssueSeverity::Error,
-                }));
+            self.issues.extend(check::dtd_issues(&node, errors));
         }
         Ok(())
     }
@@ -936,206 +634,5 @@ impl Run<'_, '_> {
             ErrorCode::SCHM0001,
             format!("the DTD {location} is not usable: {message}"),
         ))
-    }
-}
-
-/// The namespace of a schema document's element.
-fn element_namespace(root: &NodeHandle) -> Option<String> {
-    let element = match root.kind() {
-        NodeKind::Document => root.children().find(|c| c.kind() == NodeKind::Element)?,
-        _ => root.clone(),
-    };
-    element
-        .name()
-        .and_then(|n| n.namespace().map(str::to_owned))
-}
-
-/// Whether a RELAX NG grammar holds Schematron rules.
-fn has_schematron(node: &NodeHandle) -> bool {
-    node.children().any(|c| {
-        c.kind() == NodeKind::Element
-            && (c.name().is_some_and(|n| n.namespace() == Some(SCH)) || has_schematron(&c))
-    })
-}
-
-/// The severity of a Schematron message with `role` (decision
-/// `schematron-validity`).
-fn severity(role: Option<&str>) -> IssueSeverity {
-    match role.map(|r| r.trim().to_ascii_lowercase()).as_deref() {
-        Some("warning" | "warn" | "nonfatal") => IssueSeverity::Warning,
-        Some("info" | "information") => IssueSeverity::Info,
-        _ => IssueSeverity::Error,
-    }
-}
-
-/// `path`, as a validator wrote it, in the form XSD paths have:
-/// `prefix:local` or `Q{uri}local` (for a name in a default namespace) or
-/// `local`, with every element's position. Validators write names
-/// differently (RELAX NG and DTD as in the text, Schematron always as
-/// `Q{uri}local`), so the node is found first. A path that does not lead
-/// to a node is kept as written.
-fn canonical(doc: &NodeHandle, path: &str) -> String {
-    node_at(doc, path).map_or_else(|| path.to_owned(), |n| node_path(&n))
-}
-
-/// The steps of a path, split at slashes outside `Q{…}`.
-fn steps(path: &str) -> Option<Vec<&str>> {
-    let rest = path.strip_prefix('/')?;
-    let mut out = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0;
-    for (i, c) in rest.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            '/' if depth == 0 => {
-                out.push(&rest[start..i]);
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    out.push(&rest[start..]);
-    out.retain(|s| !s.is_empty());
-    Some(out)
-}
-
-/// Whether `node`'s name is the step's `name`: `Q{uri}local`,
-/// `prefix:local` or `local` (no prefix).
-fn named(node: &NodeHandle, name: &str) -> bool {
-    let Some(q) = node.name() else { return false };
-    if let Some(rest) = name.strip_prefix("Q{")
-        && let Some((ns, local)) = rest.split_once('}')
-    {
-        return q.namespace().unwrap_or("") == ns && q.local_name() == local;
-    }
-    match name.split_once(':') {
-        Some((prefix, local)) => q.prefix() == Some(prefix) && q.local_name() == local,
-        None => q.prefix().is_none_or(str::is_empty) && q.local_name() == name,
-    }
-}
-
-fn node_at(doc: &NodeHandle, path: &str) -> Option<NodeHandle> {
-    let mut cur = doc.clone();
-    let steps = steps(path)?;
-    let last = steps.len().checked_sub(1)?;
-    for (i, step) in steps.into_iter().enumerate() {
-        if let Some(name) = step.strip_prefix('@') {
-            if i != last {
-                return None;
-            }
-            return cur.attributes().find(|a| named(a, name));
-        }
-        let (name, position) = match step.strip_suffix(']').and_then(|s| s.rsplit_once('[')) {
-            Some((name, n)) => (name, n.parse::<usize>().ok()?),
-            None => (step, 1),
-        };
-        let next = cur
-            .children()
-            .filter(|c| c.kind() == NodeKind::Element && named(c, name))
-            .nth(position.checked_sub(1)?)?;
-        cur = next;
-    }
-    Some(cur)
-}
-
-/// The path of a node as XSD writes it: `/a[1]/b[2]/@c`.
-fn node_path(node: &NodeHandle) -> String {
-    let show = |n: &NodeHandle| n.name().map(|q| q.to_string()).unwrap_or_default();
-    let mut steps = Vec::new();
-    let mut n = Some(node.clone());
-    while let Some(cur) = n {
-        match cur.kind() {
-            NodeKind::Element => {
-                let name = cur.name();
-                let position = cur.parent().map_or(1, |p| {
-                    p.children()
-                        .take_while(|c| *c != cur)
-                        .filter(|c| c.kind() == NodeKind::Element && c.name() == name)
-                        .count()
-                        + 1
-                });
-                steps.push(format!("{}[{position}]", show(&cur)));
-            }
-            NodeKind::Attribute => steps.push(format!("@{}", show(&cur))),
-            _ => {}
-        }
-        n = cur.parent();
-    }
-    steps.reverse();
-    format!("/{}", steps.join("/"))
-}
-
-#[cfg(test)]
-mod tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use urdr_xml_parse::parse_tree;
-
-    #[test]
-    fn xml_model_names_the_language() {
-        let kind = |data: &str| xml_model(data).map(|h| (h.kind, h.location));
-        assert_eq!(
-            kind(r#"href="a.xsd" type="application/xml""#),
-            Some((Kind::Xsd, "a.xsd".to_owned()))
-        );
-        assert_eq!(
-            kind(&format!(r#"href='s' schematypens="{XS}""#)),
-            Some((Kind::Xsd, "s".to_owned()))
-        );
-        assert_eq!(
-            kind(&format!(r#"href="tei.rng" schematypens="{RNG}""#)).map(|k| k.0),
-            Some(Kind::RelaxNg)
-        );
-        assert_eq!(
-            kind(&format!(r#"href="tei.rnc" schematypens="{RNG}""#)).map(|k| k.0),
-            Some(Kind::Compact)
-        );
-        assert_eq!(
-            kind(&format!(r#"href="tei.rng" schematypens="{SCH}""#)).map(|k| k.0),
-            Some(Kind::Schematron)
-        );
-        assert_eq!(
-            kind(r#"href="x" type="application/xml-dtd""#).map(|k| k.0),
-            Some(Kind::Dtd)
-        );
-        assert_eq!(kind(r#"href="r.sch""#).map(|k| k.0), Some(Kind::Schematron));
-        assert_eq!(
-            kind(r#"href="x.nvdl" schematypens="http://purl.oclc.org/dsdl/nvdl/ns/structure/1.0""#)
-                .map(|k| k.0),
-            Some(Kind::Unknown)
-        );
-        assert_eq!(kind(r#"href="a.xsd" broken"#).map(|k| k.0), Some(Kind::Xsd));
-        assert_eq!(
-            xml_model(r#"href="r.sch" phase="quick""#)
-                .unwrap()
-                .phase
-                .as_deref(),
-            Some("quick")
-        );
-    }
-
-    #[test]
-    fn paths_take_the_form_xsd_gives_them() {
-        let tree = parse_tree(
-            br#"<TEI xmlns="urn:t" xmlns:p="urn:p"><text/><p:x a="1"/><text n="2"/></TEI>"#,
-            ParseOptions::default(),
-        )
-        .unwrap();
-        let doc = tree.root_handle();
-        // RELAX NG: names as written, no position on the root.
-        assert_eq!(
-            canonical(&doc, "/TEI/text[2]/@n"),
-            "/Q{urn:t}TEI[1]/Q{urn:t}text[2]/@n"
-        );
-        assert_eq!(canonical(&doc, "/TEI/p:x[1]"), "/Q{urn:t}TEI[1]/p:x[1]");
-        // Schematron: expanded names everywhere.
-        assert_eq!(
-            canonical(&doc, "/Q{urn:t}TEI[1]/Q{urn:p}x[1]/@Q{}a"),
-            "/Q{urn:t}TEI[1]/p:x[1]/@a"
-        );
-        // Nothing there: kept.
-        assert_eq!(canonical(&doc, "/TEI/body[1]"), "/TEI/body[1]");
-        assert_eq!(canonical(&doc, "/"), "/");
     }
 }
