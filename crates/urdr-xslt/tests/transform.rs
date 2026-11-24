@@ -516,3 +516,45 @@ fn computed_sort_attributes() {
     let body = r#"<xsl:template match="/"><xsl:for-each select="a/w"><xsl:sort select="(., .)"/>{.}</xsl:for-each></xsl:template>"#;
     assert_eq!(error(body, "<a><w/><w/></a>"), "XTTE1020");
 }
+
+#[test]
+fn result_documents_in_temporary_output_state() {
+    // In the content of a variable, a function or a template called from
+    // one, xsl:result-document is XTDE1480.
+    let rd = r#"<xsl:template name="r"><xsl:result-document href="x.xml"><x/></xsl:result-document>r</xsl:template>"#;
+    for main in [
+        r#"<xsl:variable name="v"><xsl:call-template name="r"/></xsl:variable><xsl:sequence select="$v"/>"#,
+        r#"<xsl:sequence select="f:f()" xmlns:f="urn:f"/>"#,
+        r#"<xsl:perform-sort select="1 to 2"><xsl:sort><xsl:call-template name="r"/></xsl:sort></xsl:perform-sort>"#,
+    ] {
+        let body = format!(
+            r#"{rd}<xsl:function name="f:f" xmlns:f="urn:f"><xsl:call-template name="r"/></xsl:function>
+               <xsl:template match="/">{main}</xsl:template>"#
+        );
+        assert_eq!(error(&body, "<a/>"), "XTDE1480", "{main}");
+    }
+    // In the content of an attribute it is allowed: the attribute gets
+    // the text, and the document is a secondary result.
+    let body = format!(
+        r#"{rd}<xsl:template name="xsl:initial-template"><b><xsl:attribute name="v"><xsl:call-template name="r"/></xsl:attribute></b></xsl:template>"#
+    );
+    let r = result(&body);
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap(),
+        r#"<b v="r"/>"#
+    );
+    assert_eq!(r.result_documents.len(), 1);
+}
+
+#[test]
+fn on_completion_has_no_focus() {
+    // The context item is absent in xsl:on-completion (XPDY0002).
+    let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:on-completion><xsl:value-of select="."/></xsl:on-completion>{.}</xsl:iterate></xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XPDY0002");
+    let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:param name="n" select="0"/><xsl:on-completion>{$n}</xsl:on-completion><xsl:next-iteration><xsl:with-param name="n" select="$n + ."/></xsl:next-iteration></xsl:iterate></xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "6");
+}

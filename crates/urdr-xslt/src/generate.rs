@@ -980,6 +980,13 @@ struct Gen<'s> {
     /// Whether a template body is being generated (`$tunnel` and the
     /// current mode exist).
     in_template: bool,
+    /// Whether the stylesheet has `xsl:result-document`, whose markers
+    /// must rise out of the content of nodes.
+    lift: bool,
+    /// The content of the instruction being generated, bound to a
+    /// variable whose `xsl:result-document` markers [`Gen::xsl`] puts
+    /// beside the node it makes.
+    pending_lift: Option<(Name, Expr)>,
     /// Whether the expressions being generated run in temporary output
     /// state (XSLT 3.0, section 25.2): inside the content of a variable
     /// or parameter, where `current-output-uri()` is empty.
@@ -1025,6 +1032,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         modes: Vec::new(),
         all_modes: Vec::new(),
         in_template: false,
+        lift: uses_result_documents(s),
+        pending_lift: None,
         temporary: false,
         current_mode: None,
         current_rule: None,
@@ -1945,15 +1954,21 @@ impl<'s> Gen<'s> {
                 string("")
             });
         }
-        let temporary = std::mem::replace(&mut self.temporary, true);
-        let value = self.constructor(&content);
-        self.temporary = temporary;
-        let value = value?;
+        let value = self.temporary_constructor(&content)?;
         Ok(if e.attr("as").is_some() {
             value
         } else {
             ex(ExprKind::CompDocument(Some(Box::new(value))))
         })
+    }
+
+    /// A sequence constructor evaluated in temporary output state (the
+    /// content of a variable, a sort key or a merge key).
+    fn temporary_constructor(&mut self, content: &[&Instr]) -> Result<Expr> {
+        let temporary = std::mem::replace(&mut self.temporary, true);
+        let value = self.constructor(content);
+        self.temporary = temporary;
+        value
     }
 
     /// An XPath expression from the stylesheet, made ready to run where
@@ -3145,14 +3160,22 @@ impl Gen<'_> {
         }
         let own = map_of(entries);
         Ok(if tunnel {
+            // Templates called in temporary output state (from the
+            // content of a variable, a function, a key...) run in it too.
+            let temporary = map_of(vec![(TEMPORARY_KEY.into(), fn_("true", Vec::new()))]);
             let inherited = if self.in_template && self.temporary {
-                // Templates called from the content of a variable run in
-                // temporary output state too.
-                call(MAP_NS, "remove", vec![gvar("tunnel"), string(OUTPUT_KEY)])
+                call(
+                    MAP_NS,
+                    "merge",
+                    vec![seq(vec![
+                        call(MAP_NS, "remove", vec![gvar("tunnel"), string(OUTPUT_KEY)]),
+                        temporary,
+                    ])],
+                )
             } else if self.in_template {
                 gvar("tunnel")
             } else {
-                map_of(Vec::new())
+                temporary
             };
             call(
                 MAP_NS,
@@ -3205,7 +3228,13 @@ impl Gen<'_> {
         let mut specs = Vec::new();
         let mut lets = Vec::new();
         for s in children(e, "sort") {
-            let key = self.x(s, "select")?.unwrap_or(ex(ExprKind::ContextItem));
+            // The key: `select`, else the content, else the item.
+            let content = body(s);
+            let key = match self.x(s, "select")? {
+                Some(sel) => sel,
+                None if !content.is_empty() => self.temporary_constructor(&content)?,
+                None => ex(ExprKind::ContextItem),
+            };
             // A sort key of more than one item is XTTE1020 (section
             // 13.1.2).
             let key = parse_template(
@@ -3539,6 +3568,9 @@ const IMPORTS_KEY: &str = "#imports";
 /// The hidden tunnel entry with the current output URI
 /// (`current-output-uri()`); absent in temporary output state.
 pub const OUTPUT_KEY: &str = "#output";
+/// The hidden tunnel entry that says templates run in temporary output
+/// state, where `xsl:result-document` is `XTDE1480`.
+pub const TEMPORARY_KEY: &str = "#temporary";
 /// The external variable with the base output URI, if there is one.
 pub const BASE_OUTPUT_VAR: &str = "base-output-uri";
 
@@ -3827,6 +3859,23 @@ impl Gen<'_> {
     }
 
     fn xsl(&mut self, x: &XslElement) -> Result<Expr> {
+        let e = self.xsl_instruction(x)?;
+        Ok(match self.pending_lift.take() {
+            Some((v, c)) => {
+                let markers = parse_template(
+                    &format!(
+                        "$Q{{{GEN_NS}}}{}[. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}')]",
+                        v.local
+                    ),
+                    Vec::new(),
+                )?;
+                let_(v, c, seq(vec![e, markers]))
+            }
+            None => e,
+        })
+    }
+
+    fn xsl_instruction(&mut self, x: &XslElement) -> Result<Expr> {
         self.names = x.settings.names.clone();
         self.collation = x.settings.default_collation.clone();
         self.base_uri.clone_from(&x.settings.base_uri);
@@ -3896,6 +3945,7 @@ impl Gen<'_> {
                     }
                     None => {
                         let c = content(self)?;
+                        let c = self.lift_content(c);
                         string_join_sep(c, sep.unwrap_or_else(|| string("")))
                     }
                 };
@@ -4105,6 +4155,7 @@ impl Gen<'_> {
                     Some(sel) => string_join_sep(sel, sep.unwrap_or_else(|| string(" "))),
                     None => {
                         let c = content(self)?;
+                        let c = self.lift_content(c);
                         string_join_sep(c, sep.unwrap_or_else(|| string("")))
                     }
                 };
@@ -4153,7 +4204,7 @@ impl Gen<'_> {
                 } else {
                     c
                 };
-                let_(
+                let marker = let_(
                     h.clone(),
                     fn_("string", vec![href]),
                     map_of(vec![
@@ -4168,7 +4219,24 @@ impl Gen<'_> {
                         // output builds a tree.
                         ("value".into(), c),
                     ]),
-                )
+                );
+                // In temporary output state `xsl:result-document` is
+                // XTDE1480 (section 25.2): known here inside variables and
+                // functions, and from the tunnel map in a template.
+                let message = "xsl:result-document is evaluated in temporary output state";
+                if self.temporary || !self.in_template {
+                    error_call("XTDE1480", message)
+                } else {
+                    if_(
+                        call(
+                            MAP_NS,
+                            "contains",
+                            vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+                        ),
+                        error_call("XTDE1480", message),
+                        marker,
+                    )
+                }
             }
             "iterate" => self.iterate(x)?,
             "analyze-string" => self.analyze_string(x)?,
@@ -4853,7 +4921,7 @@ impl Gen<'_> {
             for (j, k) in children(src, "merge-key").enumerate() {
                 let key = match self.x(k, "select")? {
                     Some(sel) => sel,
-                    None => self.constructor(&body(k))?,
+                    None => self.temporary_constructor(&body(k))?,
                 };
                 let key = map_op(var(item.clone()), key);
                 let data_type = match k.attr("data-type") {
@@ -5260,14 +5328,20 @@ impl Gen<'_> {
                     Some(s) => s,
                     None => self.constructor(&body(c))?,
                 };
-                if bind.is_empty() {
+                let v = if bind.is_empty() {
                     v
                 } else {
                     ex(ExprKind::Flwor {
                         clauses: vec![Clause::Let(bind)],
                         ret: Box::new(v),
                     })
-                }
+                };
+                // The focus is absent in xsl:on-completion (section 7.3),
+                // as in the body of an inline function.
+                ex(ExprKind::DynamicCall {
+                    base: Box::new(inline_fn(Vec::new(), v)),
+                    args: Vec::new(),
+                })
             }
             None => empty(),
         };
@@ -5563,9 +5637,29 @@ impl Gen<'_> {
             Some(sel) => string_join_sep(sel, string(" ")),
             None => {
                 let c = self.constructor(&body(x))?;
+                let c = self.lift_content(c);
                 string_join_sep(c, string(""))
             }
         })
+    }
+
+    /// The content `c` of a node made from its string value, without the
+    /// `xsl:result-document` markers in it, which [`Gen::xsl`] then puts
+    /// beside the node (they are not part of its value).
+    fn lift_content(&mut self, c: Expr) -> Expr {
+        if !self.lift {
+            return c;
+        }
+        let v = self.fresh("content");
+        self.pending_lift = Some((v.clone(), c));
+        let kept = parse_template(
+            &format!(
+                "$Q{{{GEN_NS}}}{}[not(. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}'))]",
+                v.local
+            ),
+            Vec::new(),
+        );
+        kept.unwrap_or_else(|_| var(v))
     }
 }
 
