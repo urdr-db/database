@@ -304,6 +304,24 @@ only one occurs, so a script can always read `book[0]`, and `?json=w3c`
 gives each element as a string of its XML instead (see the
 [HTTP API reference](../http-api.md)).
 
+A query can also make a whole page or file rather than a list of
+results: an HTML report, plain text, a CSV export. Add `?output=raw` to
+the address, and the answer is the result written out the way the query
+itself declares, with the matching type (`text/html` for
+`declare option output:method "html"`, `text/plain` for `"text"`,
+`application/xml` when the query declares nothing):
+
+```sh
+curl --cacert $CA -u "admin:$URDR_PASSWORD" \
+  -H 'Content-Type: application/json' \
+  -d '{"query": "declare option output:method \"html\"; <html><body><h1>{count(collection(\"library/books\")//book)} books</h1></body></html>"}' \
+  'https://localhost:7878/v1/query?output=raw'
+```
+
+Without `?output=raw` nothing changes. The details, including the
+headers that keep a browser from running scripts in such a page, are in
+the [HTTP API reference](../http-api.md).
+
 Pass user input as `variables`, as here, never by pasting it into the
 query text: that keeps a stray quote in the input from changing the
 query. Storing a document is a `PUT`:
