@@ -1,0 +1,1 @@
+- `urdr-server`: stop cleanly on SIGTERM as on Ctrl-C, so `docker stop` and `systemctl stop` close the databases instead of killing the server and leaving the next start to replay the log (30 to 80 s after a 1 GB import). The compose file gives the server 2 minutes to stop.
