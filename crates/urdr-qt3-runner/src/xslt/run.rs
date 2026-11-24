@@ -243,6 +243,13 @@ fn grade_execution(
                     Err(format!("expected error {code}, got {message}"))
                 }
             }
+            // A serialization error is raised when the result is
+            // serialized.
+            Execution::Value(v) if code.starts_with("SE") => match v.serialize() {
+                Err(actual) if error_matches(code, &actual) => Ok(()),
+                Err(actual) => Err(format!("expected error {code}, got {actual}")),
+                Ok(_) => Err(format!("expected error {code}, got a result")),
+            },
             Execution::Value(_) => Err(format!("expected error {code}, got a result")),
             Execution::Unsupported(why) => Err(format!("not supported: {why}")),
         }),

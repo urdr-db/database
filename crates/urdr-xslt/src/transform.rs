@@ -404,14 +404,24 @@ fn split_result_documents(
                 }
             };
             let mut settings = output_settings(stylesheet, format.as_ref())?;
+            // Made explicitly, so an XHTML `html` takes the `xhtml` method
+            // whatever the stylesheet's version.
+            settings.xhtml_by_default = true;
             if let Some(Item::Map(sm)) = get(m, "settings").and_then(|s| s.iter().next().cloned()) {
                 for (k, v) in sm.iter() {
                     let k = urdr_xsd_types::to_string(k);
-                    let v = text(Some(v.clone()));
-                    if k == "use-character-maps" {
+                    if k == "parameter-document" {
+                        if let Some(Item::Node(d)) = v.iter().next() {
+                            settings.add_document(d.clone(), &names)?;
+                        }
                         continue;
                     }
-                    settings.add(&k, &v, &names)?;
+                    let v = text(Some(v.clone()));
+                    if k == "use-character-maps" {
+                        settings.add_character_maps(stylesheet, &v, &names)?;
+                    } else {
+                        settings.add(&k, &v, &names)?;
+                    }
                 }
             }
             Ok(settings)

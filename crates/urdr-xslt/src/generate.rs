@@ -4679,6 +4679,18 @@ impl Gen<'_> {
                         settings.push((a.to_owned(), fn_("string", vec![v])));
                     }
                 }
+                // The parameter document, read when the instruction runs,
+                // its URI resolved against the instruction's base URI.
+                if let Some(v) = self.avt_attr(x, "parameter-document")? {
+                    let doc = parse_template(
+                        &format!(
+                            "doc(resolve-uri($Q{{{GEN_NS}}}_u, '{}'))",
+                            x.settings.base_uri.replace('\'', "''")
+                        ),
+                        vec![("_u", fn_("string", vec![v]))],
+                    )?;
+                    settings.push(("parameter-document".to_owned(), doc));
+                }
                 self.result_document_names.push(x.settings.names.clone());
                 // In the content, `current-output-uri()` is `href`
                 // resolved against the base output URI.

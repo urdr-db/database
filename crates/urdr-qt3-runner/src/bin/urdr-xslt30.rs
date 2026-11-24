@@ -1,7 +1,7 @@
 //! Runs the W3C XSLT 3.0 test suite and writes reports.
 //!
 //! ```text
-//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--stub]
+//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select WHICH] [--budget SECS] [--stub]
 //! ```
 //!
 //! Tests run on `urdr-xslt` ([`UrdrXsltProcessor`]). Until the template
@@ -14,6 +14,7 @@
 //! are named on stderr, except in a holdout run, whose case names stay
 //! secret.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -25,12 +26,13 @@ use urdr_qt3_runner::xslt::{
 };
 use urdr_qt3_runner::{Detail, RunInfo, Selection, write_suite_reports};
 
-const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--stub]";
+const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select all|visible|holdout] [--budget SECS] [--stub]";
 
 struct Args {
     out: PathBuf,
     suite: PathBuf,
     sets: Vec<String>,
+    cases: Vec<String>,
     selection: Selection,
     budget: Duration,
     stub: bool,
@@ -41,6 +43,7 @@ fn parse_args() -> Result<Args, String> {
         out: PathBuf::from("target/xslt30-report"),
         suite: xslt30_dir(),
         sets: Vec::new(),
+        cases: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
         stub: false,
@@ -55,6 +58,7 @@ fn parse_args() -> Result<Args, String> {
             "--out" => args.out = PathBuf::from(value()?),
             "--suite" => args.suite = PathBuf::from(value()?),
             "--set" => args.sets.push(value()?),
+            "--case" => args.cases.push(value()?),
             "--select" => args.selection = value()?.parse()?,
             "--budget" => {
                 let secs: u64 = value()?
@@ -123,6 +127,14 @@ fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // `--case` narrows the run to the named test cases, within the selection.
+    if !args.cases.is_empty() {
+        let named: BTreeSet<String> = args.cases.iter().cloned().collect();
+        options.cases = Some(match options.cases.take() {
+            Some(selected) => selected.intersection(&named).cloned().collect(),
+            None => named,
+        });
+    }
     let detail = if args.selection == Selection::Holdout {
         Detail::CountsOnly
     } else {

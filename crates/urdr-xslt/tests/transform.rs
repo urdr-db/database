@@ -269,6 +269,58 @@ fn result_documents() {
     assert_eq!(e.code(), "XTDE1490");
 }
 
+/// Serves one parameter document.
+struct ParameterDocument;
+
+impl urdr_xslt::ModuleLoader for ParameterDocument {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        (uri == "file:///s/params.xml")
+            .then(|| {
+                br#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><omit-xml-declaration value="yes"/><use-character-maps><character-map character="a" map-string="AAA"/></use-character-maps></serialization-parameters>"#.to_vec()
+            })
+            .ok_or_else(|| format!("no document {uri}"))
+    }
+}
+
+#[test]
+fn output_definitions() {
+    // A parameter document on xsl:output, read with the module loader.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0"><xsl:output parameter-document="params.xml" omit-xml-declaration="no"/><xsl:template name="xsl:initial-template"><t>a</t></xsl:template></xsl:stylesheet>"#
+    );
+    let options = CompileOptions {
+        loader: Some(&ParameterDocument),
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let r = transform(&s, TransformOptions::default()).unwrap();
+    assert_eq!(serialized(&r.principal, &r.output), "<t>AAA</t>");
+    // Character maps named on xsl:result-document; a zero-length
+    // doctype-system is none.
+    let r = result(
+        r#"
+        <xsl:output doctype-system="old.dtd"/>
+        <xsl:character-map name="m"><xsl:output-character character="b" string="BB"/></xsl:character-map>
+        <xsl:template name="xsl:initial-template">
+          <xsl:result-document href="b.xml" use-character-maps="m" doctype-system="" omit-xml-declaration="yes"><b>b</b></xsl:result-document>
+        </xsl:template>
+    "#,
+    );
+    let b = &r.result_documents[0];
+    assert_eq!(serialized(&b.value, &b.output), "<b>BB</b>");
+    // An XHTML html element takes the xhtml method.
+    let r = result(
+        r#"
+        <xsl:output omit-xml-declaration="yes" include-content-type="no" indent="no"/>
+        <xsl:template name="xsl:initial-template"><html xmlns="http://www.w3.org/1999/xhtml"><br/></html></xsl:template>
+    "#,
+    );
+    assert_eq!(
+        serialized(&r.principal, &r.output),
+        "<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><br /></html>"
+    );
+}
+
 #[test]
 fn build_tree() {
     // The json method serializes the raw result, a map here.

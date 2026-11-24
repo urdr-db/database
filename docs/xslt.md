@@ -169,6 +169,18 @@ stylesheet text
    or, when the output definition sets an `item-separator`, by the
    serializer's sequence normalization: the separator between items,
    atomic values as text (section 2.3.6).
+8. **Output definitions** (`output.rs`). `xsl:output` and the attributes
+   of `xsl:result-document` become serializer parameters. Without a
+   `method`, a result whose first element is an `html` in no namespace
+   takes `html`, and one in the XHTML namespace takes `xhtml` (except in
+   the principal result of a 1.0 stylesheet), otherwise `xml`. A
+   `parameter-document` on `xsl:output` is read with the module loader
+   when the stylesheet is compiled; one on `xsl:result-document` is read
+   with `fn:doc` when the instruction runs. Its parameters override the
+   attributes of the same element. `use-character-maps` on
+   `xsl:result-document` adds to the maps of the output definition. A
+   zero-length `doctype-system` or `doctype-public` is the same as none,
+   so it can override an imported value (erratum E31).
 
 ## `fn:transform` and the database
 
