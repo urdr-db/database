@@ -1,8 +1,9 @@
 //! The machine a benchmark ran on, saved with each result so that a
 //! change of machine is not mistaken for a change in speed. Hosted CI
-//! runners differ from night to night: on 23 Nov 2026 one ran the
-//! dictionary load 37% slower and its lookups 30% faster than the
-//! nights before and after, with no change in the code they measured.
+//! runners differ from night to night: on 23 Nov 2026 one took 136 s
+//! for the dictionary load against 85 s the nights before and after,
+//! with prefix lookups about 40% faster, though the code they measured
+//! had not changed.
 
 use serde_json::{Value, json};
 
