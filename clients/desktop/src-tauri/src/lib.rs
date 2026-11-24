@@ -1,0 +1,303 @@
+//! Urðr Studio as a desktop app (work package ST-15).
+//!
+//! A window that shows the desktop build of Studio (`vite build --mode
+//! desktop` in `clients/studio`), plus the few things a web page cannot do
+//! well, offered to it as commands:
+//!
+//! - [`socket`]: connections to servers opened here, which send no web
+//!   origin, so servers need no `--allow-origin`;
+//! - [`trust`]: self-signed certificates accepted once per server, after a
+//!   system dialog shows their fingerprint;
+//! - [`folders`]: projects kept in real folders, on every system.
+//!
+//! The app changes nothing on the server side and speaks the same protocol
+//! as Studio in a browser.
+
+pub mod folders;
+pub mod socket;
+pub mod trust;
+
+use std::sync::Arc;
+
+use serde::Serialize;
+use tauri::ipc::{Channel, InvokeBody, InvokeResponseBody, Request, Response};
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+use folders::{Entry, FolderError, Folders, Stat};
+use socket::{ConnectError, SocketEvent, Sockets, Tls};
+
+/// An open socket: its number and the subprotocol the server chose.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Opened {
+    id: u32,
+    protocol: String,
+}
+
+/// Asks the user a yes-or-no question in a system dialog, which the page
+/// can neither draw nor answer.
+async fn ask(app: &AppHandle, title: &str, text: String, yes: &str, warning: bool) -> bool {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .message(text)
+        .title(title)
+        .kind(if warning {
+            MessageDialogKind::Warning
+        } else {
+            MessageDialogKind::Info
+        })
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            yes.into(),
+            "Cancel".into(),
+        ))
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    rx.await.unwrap_or(false)
+}
+
+/// Opens a WebSocket to a server. A certificate the system does not trust
+/// is shown to the user, who may accept it for this server.
+#[tauri::command]
+async fn socket_open(
+    app: AppHandle,
+    url: String,
+    protocol: String,
+    on_data: Channel<InvokeResponseBody>,
+    on_event: Channel<SocketEvent>,
+    tls: State<'_, Tls>,
+    sockets: State<'_, Arc<Sockets>>,
+) -> Result<Opened, ConnectError> {
+    let (socket, chosen) = match socket::connect(&url, &protocol, &tls).await {
+        Ok(open) => open,
+        Err(ConnectError::Untrusted {
+            server,
+            fingerprint,
+            changed,
+            reason,
+        }) => {
+            let text = if changed {
+                format!(
+                    "The certificate of {server} has CHANGED since you accepted it.\n\n\
+                     Someone may be intercepting the connection. Accept the new \
+                     certificate only if you know the server's certificate was replaced, \
+                     and its fingerprint matches:\n\n{fingerprint}"
+                )
+            } else {
+                format!(
+                    "Your system does not trust the certificate of {server} ({reason}).\n\n\
+                     A server set up with `urdr init --self-signed` has a certificate of its \
+                     own. Accept it only if this fingerprint matches the server's, which \
+                     `openssl x509 -noout -fingerprint -sha256 -in tls/server.crt` shows in \
+                     its data folder:\n\n{fingerprint}")
+            };
+            let title = if changed {
+                "Server certificate changed"
+            } else {
+                "Trust this server?"
+            };
+            if !ask(&app, title, text, "Trust", changed).await {
+                return Err(ConnectError::Untrusted {
+                    server,
+                    fingerprint,
+                    changed,
+                    reason: "you did not accept the certificate".into(),
+                });
+            }
+            tls.pins
+                .set(&server, &fingerprint)
+                .map_err(|e| ConnectError::Failed { message: e })?;
+            socket::connect(&url, &protocol, &tls).await?
+        }
+        Err(e) => return Err(e),
+    };
+    let id = sockets.start(
+        socket,
+        move |bytes| {
+            let _ = on_data.send(InvokeResponseBody::Raw(bytes));
+        },
+        move |event| {
+            let _ = on_event.send(event);
+        },
+    );
+    Ok(Opened {
+        id,
+        protocol: chosen,
+    })
+}
+
+/// Sends one binary message: the request's body, to the socket its
+/// `socket` header names.
+#[tauri::command]
+fn socket_send(request: Request<'_>, sockets: State<'_, Arc<Sockets>>) -> Result<(), String> {
+    let id = request
+        .headers()
+        .get("socket")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .ok_or("no socket header")?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err("the message must be bytes".into());
+    };
+    sockets.send(id, bytes.clone())
+}
+
+#[tauri::command]
+fn socket_close(id: u32, sockets: State<'_, Arc<Sockets>>) {
+    sockets.close(id);
+}
+
+/// A folder the user picked.
+#[derive(Serialize)]
+struct Picked {
+    path: String,
+    name: String,
+}
+
+/// Lets the user pick a folder in the system's dialog; Studio may then
+/// read and write inside it.
+#[tauri::command]
+async fn folder_pick(
+    app: AppHandle,
+    folders: State<'_, Folders>,
+) -> Result<Option<Picked>, FolderError> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Open a folder as a project")
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked.and_then(|p| p.into_path().ok()));
+        });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let root = folders.add(&path)?;
+    let name = root.file_name().map_or_else(
+        || root.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    Ok(Some(Picked {
+        path: root.to_string_lossy().into_owned(),
+        name,
+    }))
+}
+
+#[tauri::command]
+fn folder_list(path: String, folders: State<'_, Folders>) -> Result<Vec<Entry>, FolderError> {
+    folders.list(&path)
+}
+
+#[tauri::command]
+fn folder_stat(path: String, folders: State<'_, Folders>) -> Result<Stat, FolderError> {
+    folders.stat(&path)
+}
+
+#[tauri::command]
+fn folder_read(path: String, folders: State<'_, Folders>) -> Result<Response, FolderError> {
+    folders.read(&path).map(Response::new)
+}
+
+/// Writes the request's body to the file its `path` header names,
+/// percent-encoded.
+#[tauri::command]
+fn folder_write(request: Request<'_>, folders: State<'_, Folders>) -> Result<(), FolderError> {
+    let bad = |message: &str| FolderError {
+        name: "TypeError",
+        message: message.into(),
+    };
+    let path = request
+        .headers()
+        .get("path")
+        .and_then(|v| v.to_str().ok())
+        .and_then(percent_decode)
+        .ok_or_else(|| bad("no path header"))?;
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(bad("the file must be bytes"));
+    };
+    folders.write(&path, bytes)
+}
+
+#[tauri::command]
+fn folder_mkdir(path: String, folders: State<'_, Folders>) -> Result<(), FolderError> {
+    folders.make_dir(&path)
+}
+
+#[tauri::command]
+fn folder_remove(
+    path: String,
+    recursive: bool,
+    folders: State<'_, Folders>,
+) -> Result<(), FolderError> {
+    folders.remove(&path, recursive)
+}
+
+/// Decodes `encodeURIComponent`'s output; `None` if it is not UTF-8.
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Starts the app.
+///
+/// # Panics
+/// The window cannot be created, as when the system has no web view.
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let config = app.path().app_config_dir().ok();
+            let provider = Arc::new(rustls::crypto::ring::default_provider());
+            app.manage(Tls {
+                roots: trust::system_roots(&provider),
+                provider,
+                pins: trust::Pins::load(
+                    config.as_ref().map(|d| d.join("trusted-certificates.json")),
+                ),
+            });
+            app.manage(Folders::load(
+                config.as_ref().map(|d| d.join("folders.json")),
+            ));
+            app.manage(Arc::new(Sockets::default()));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            socket_open,
+            socket_send,
+            socket_close,
+            folder_pick,
+            folder_list,
+            folder_stat,
+            folder_read,
+            folder_write,
+            folder_mkdir,
+            folder_remove,
+        ])
+        .run(tauri::generate_context!())
+        .expect("cannot start Urðr Studio");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(
+            super::percent_decode("/a%20b/%C3%B0.xq").as_deref(),
+            Some("/a b/ð.xq")
+        );
+        assert_eq!(super::percent_decode("%zz"), None);
+        assert_eq!(super::percent_decode("%C3"), None);
+    }
+}

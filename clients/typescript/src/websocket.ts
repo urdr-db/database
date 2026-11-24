@@ -17,6 +17,15 @@ export interface WebSocketConnectOptions extends Credentials {
   url: string | URL;
   /** Largest frame payload this client accepts; 16 MiB by default. */
   maxFrameSize?: number;
+  /**
+   * Opens the socket in place of the standard `WebSocket` constructor, for
+   * hosts that connect another way, such as a desktop app whose native
+   * code holds the connection. It gets the endpoint and the subprotocol and
+   * returns an object that behaves as a `WebSocket` does: `binaryType`,
+   * `protocol`, `url`, `send`, `close` and the `onopen`, `onmessage`,
+   * `onerror` and `onclose` handlers.
+   */
+  openSocket?: (url: URL, protocol: string) => WebSocket;
 }
 
 class WebSocketTransport implements Transport {
@@ -68,7 +77,8 @@ export function websocketUrl(url: string | URL): URL {
 
 /** Opens a WebSocket to the server and logs in with SCRAM-SHA-256. */
 export async function connectWebSocket(options: WebSocketConnectOptions): Promise<Client> {
-  const socket = new WebSocket(websocketUrl(options.url), SUBPROTOCOL);
+  const url = websocketUrl(options.url);
+  const socket = options.openSocket ? options.openSocket(url, SUBPROTOCOL) : new WebSocket(url, SUBPROTOCOL);
   socket.binaryType = "arraybuffer";
   await new Promise<void>((resolve, reject) => {
     socket.onopen = () => resolve();

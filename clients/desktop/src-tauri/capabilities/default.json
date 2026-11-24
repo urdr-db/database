@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What Studio's window may call: the core only. The app's own commands (connections and folders) are checked in Rust.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

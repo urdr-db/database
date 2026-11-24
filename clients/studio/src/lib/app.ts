@@ -5,13 +5,20 @@
 // and can be installed as an app. A Studio served by a server is not
 // this build and always asks for a login first.
 
-/** Whether this is the offline app build. */
-export const OFFLINE_APP = import.meta.env.MODE === "app";
+/** Whether this is the desktop app's build (`vite build --mode desktop`,
+ * work package ST-15): the offline app inside the desktop window, whose
+ * connections and folders go through the app's native code
+ * (`src/lib/desktop.ts`). It keeps no service worker: the app holds its
+ * files itself. */
+export const DESKTOP = import.meta.env.MODE === "desktop";
+
+/** Whether this is the offline app build, in a browser or the desktop app. */
+export const OFFLINE_APP = import.meta.env.MODE === "app" || DESKTOP;
 
 /** Keeps a copy of the app in the browser, so it opens with no network.
  * A new version takes over the next time the app starts. */
 export function keepOffline(): void {
-  if (!OFFLINE_APP || !("serviceWorker" in navigator)) return;
+  if (import.meta.env.MODE !== "app" || !("serviceWorker" in navigator)) return;
   window.addEventListener("load", () => {
     navigator.serviceWorker.register("./sw.js").catch(() => {
       // Without it the app still works; it just needs the network to open.

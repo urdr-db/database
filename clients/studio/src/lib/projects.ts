@@ -13,6 +13,8 @@
 // file operation below goes to the folder.
 
 import * as disk from "./folderStore";
+import { DESKTOP } from "./app";
+import { revive } from "./desktop";
 import { SERVER_COLOURS } from "./servers";
 
 /** What a file holds, and so how its tab edits and runs it. */
@@ -291,6 +293,9 @@ function clean(p: Project): Project {
     color: PROJECT_COLOURS.some((c) => c.value === p.color) ? p.color : PROJECT_COLOURS[0]!.value,
     folders: Array.isArray(p.folders) ? p.folders : [],
     bookmarks: Array.isArray(p.bookmarks) ? p.bookmarks : [],
+    // The desktop app's folder handles come back from IndexedDB as plain
+    // records (`desktop.ts`).
+    ...(p.folder && DESKTOP ? { folder: { ...p.folder, handle: revive(p.folder.handle) } } : {}),
   };
 }
 

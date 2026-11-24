@@ -1,6 +1,8 @@
 import { connectWebSocket, UrdrError, type Client } from "@urdr/client";
 import { begin, failure, logged } from "./requests";
 import { serverUrl } from "./servers";
+import { DESKTOP } from "./app";
+import { NativeSocket } from "./desktop";
 
 export interface Session {
   client: Client;
@@ -18,17 +20,22 @@ export type Secret = { password: string } | { token: string };
 export async function openSession(name: string, address: string, user: string, secret: Secret, color: string): Promise<Session> {
   const resumed = "token" in secret;
   const end = begin({ action: resumed ? "Log in again" : "Log in", detail: `${user} at ${address.trim()}` });
+  // The desktop app opens the connection in its native code (ST-15).
+  let native: NativeSocket | undefined;
   try {
     const client = await connectWebSocket({
       url: serverUrl(address),
       username: user,
       ...(resumed ? { password: "", token: secret.token } : { password: secret.password }),
+      ...(DESKTOP ? { openSocket: (url: URL, protocol: string) => (native = new NativeSocket(url, protocol)) as unknown as WebSocket } : {}),
     });
     end({ outcome: "ok" });
     return { client: logged(client), name, address, user, color };
   } catch (e) {
-    end({ ...failure(e), error: describeError(e) });
-    throw e;
+    // The app says why a connection failed; a browser never does.
+    const err = native?.failure ? new Error(native.failure) : e;
+    end({ ...failure(err), error: describeError(err) });
+    throw err;
   }
 }
 

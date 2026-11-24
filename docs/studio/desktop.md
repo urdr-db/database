@@ -1,0 +1,140 @@
+# Urðr Studio desktop app
+
+The desktop app is Urðr Studio in a window of its own, with no server
+needed to start it (work package ST-15, `clients/desktop`). It is the
+offline app (see "The offline app" in `running.md`) wrapped in
+[Tauri](https://tauri.app): a small Rust program that shows Studio in the
+system's own web view (WebView2 on Windows, WebKit on macOS and Linux) and
+does three things a web page cannot do well.
+
+| | Studio in a browser | The desktop app |
+| --- | --- | --- |
+| Connecting to a server | The browser's WebSocket, which carries the page's origin; the server must list it with `--allow-origin` unless it serves Studio itself | Opened by the app's Rust code, which sends no origin, as `urdr shell` does; any server works unchanged |
+| Self-signed certificates | Accepted once on the server's HTTPS page, with no explanation when it fails | Shown in a system dialog with their fingerprint, and remembered per server (below) |
+| Projects in folders on disk | Chrome and Edge only (File System Access API) | Every system, in folders picked in the system's dialog |
+
+Everything else is the same Studio: the app speaks the same protocol, and
+the server cannot tell it from `urdr shell` or another client.
+
+## Certificates
+
+A certificate the system trusts (one from a public certificate authority,
+or one you added to the system's store) is always accepted. Any other, such
+as the one `urdr init --self-signed` makes, is trusted on first use, as SSH
+does with host keys:
+
+1. The first time, the app shows the certificate's SHA-256 fingerprint in a
+   system dialog. Compare it with the server's before you click **Trust**:
+   `openssl x509 -noout -fingerprint -sha256 -in tls/server.crt` in the
+   server's data folder prints it.
+2. The app remembers the fingerprint for that `host:port` and connects
+   without asking from then on.
+3. If the server ever presents another certificate, the app warns that it
+   **changed**, which is what an attacker in the middle would cause, and
+   connects only if you accept the new one.
+
+The page cannot draw or answer the dialog: it is the system's, shown by the
+app's Rust code. The accepted fingerprints are kept in
+`trusted-certificates.json` in the app's settings folder (`~/Library/Application Support/org.urdr.studio`
+on macOS, `%APPDATA%\org.urdr.studio` on Windows, `~/.config/org.urdr.studio`
+on Linux); delete an entry there to forget it.
+
+## Folders
+
+**Open folder…** on the Projects page opens the system's folder dialog. The
+app then lets Studio read and write inside that folder, and nowhere else: a
+path outside every picked folder, one that climbs out with `..`, or a link
+that leads outside is refused. The picked folders are kept in
+`folders.json` in the app's settings folder, so folder projects open again
+after a restart. Studio never deletes a picked folder itself, and, as in the
+browser, shows only XQuery, XPath, XML and XSLT files and refuses to move or
+delete a folder that also holds other files. Files are written through a
+temporary file and renamed into place, so a crash never leaves half a file.
+
+Projects kept in the app, as in the browser, work as before.
+
+## Building
+
+The app needs Rust, Node.js 22, and on Linux the web view's development
+packages:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+```
+
+Build the TypeScript client and Studio's schema validator first, as for
+Studio (`clients/studio/README.md`), then:
+
+```sh
+cd clients/desktop
+npm ci
+npm run dev      # Studio's development server in the app's window
+npm run build    # builds Studio (`npm run build:desktop`) and the installers
+```
+
+The installers are in `src-tauri/target/release/bundle`. The app's Rust code
+is its own Cargo workspace, so `cargo build --workspace` at the top does not
+build it; `cargo test` in `clients/desktop/src-tauri` runs its tests.
+
+## Releases and signing
+
+`.github/workflows/desktop.yml` checks the app on Linux for every pull
+request that changes it, Studio or the TypeScript client (format, clippy,
+tests and `cargo deny` with the repository's `deny.toml`). It builds the
+installers for macOS (one universal app for Apple silicon and Intel),
+Windows (`.msi` and `.exe`) and Linux (`.AppImage`, `.deb` and `.rpm`) when
+a `v*` tag is pushed, or when started by hand from the Actions tab. They
+are kept as the run's artifacts for 14 days; attach them to the GitHub
+release by hand.
+
+The builds are **not signed** for now (decision ST-D31):
+
+- **macOS** builds are ad-hoc signed, which lets them run on Apple silicon,
+  but macOS blocks a downloaded copy on first open. The user opens it once
+  from **System Settings › Privacy & Security › Open Anyway**.
+- **Windows** shows SmartScreen's "Windows protected your PC"; **More info ›
+  Run anyway** opens it.
+- **Linux** needs no signing.
+
+### Signing on a Mac, until CI can
+
+With a Developer ID Application certificate in your keychain, sign and
+notarize the CI build of the macOS app (the `urdr-studio-VERSION-macos.app.tar.gz`
+artifact) on your Mac:
+
+```sh
+# Once: keep the notarization login in the keychain.
+xcrun notarytool store-credentials urdr-notary \
+  --apple-id YOU@EXAMPLE.ORG --team-id TEAMID --password APP-SPECIFIC-PASSWORD
+
+clients/desktop/scripts/sign-macos.sh urdr-studio-VERSION-macos.app.tar.gz
+```
+
+It signs the app with the hardened runtime, makes a `.dmg`, signs that,
+sends it to Apple's notary service, staples the ticket and checks the
+result with `spctl`. Notarization needs an Apple ID with an app-specific
+password (appleid.apple.com › Sign-In and Security) or an App Store Connect
+API key; the certificate alone is not enough. Upload the `.dmg` it writes to
+the release in place of the unsigned one.
+
+### Signing in CI, later
+
+Add these repository secrets and the macOS job signs and notarizes by
+itself, with no change to the workflow:
+
+| Secret | What |
+| --- | --- |
+| `APPLE_CERTIFICATE` | The Developer ID Application certificate and key, exported as `.p12`, in base64 (`base64 -i cert.p12`) |
+| `APPLE_CERTIFICATE_PASSWORD` | The `.p12` file's password |
+| `APPLE_SIGNING_IDENTITY` | Its name, such as `Developer ID Application: Name (TEAMID)` |
+| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | For notarization: the Apple ID, an app-specific password and the team ID |
+| or `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_P8` | For notarization with an App Store Connect API key: the issuer ID, the key ID and the `.p8` file's text |
+
+Windows signing (an Azure Trusted Signing account or a code signing
+certificate) and auto-update are later steps of ST-15.
+
+## Versions
+
+`cargo xtask set-version` sets the app's version with the rest
+(`clients/desktop/package.json`, `package-lock.json`, `src-tauri/Cargo.toml`
+and `Cargo.lock`), so the app's version is the release's.
