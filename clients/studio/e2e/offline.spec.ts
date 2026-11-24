@@ -28,6 +28,12 @@ test("the offline app edits a project with no server, and runs it after a login"
   await expect(page.getByText("Not logged in", { exact: true })).toBeVisible();
   await expect(rail(page, "Browse")).toHaveCount(0);
   await expect(rail(page, "Settings")).toHaveCount(0);
+  // Home works without a server: the projects in place of the databases,
+  // the saved servers to log in to, and no Server band.
+  await expect(page.getByRole("heading", { name: /^Good (morning|afternoon|evening)$/ })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Projects", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Your servers" })).toContainText("Servers you log in to appear here.");
+  await expect(page.getByRole("region", { name: "Server", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill("Field notes");
   await dialog(page).getByRole("button", { name: "Create" }).click();

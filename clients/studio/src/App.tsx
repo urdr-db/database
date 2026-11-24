@@ -13,6 +13,7 @@ import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
 import { Guides } from "./screens/Guides";
 import { Home } from "./screens/Home";
+import type { SavedServer } from "./lib/servers";
 import { Logs } from "./screens/Logs";
 import { TAB_LANGUAGES, Workbench, type LanguagePick, type OpenRequest } from "./screens/Workbench";
 import { Select } from "./components/Select";
@@ -86,6 +87,8 @@ export function App() {
   // login, and the login screen shown over it.
   const [offline, setOffline] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
+  // The saved server Home's "Your servers" asked to log in to.
+  const [loginServer, setLoginServer] = useState<SavedServer>();
   const [connected, setConnected] = useState(true);
   const [status, setStatus] = useState("Ready");
   const [language, setLanguage] = useState<{ label: string; pick?: LanguagePick }>({ label: "XQuery 3.1" });
@@ -197,6 +200,7 @@ export function App() {
       return [
         { label: "New query", words: "tab xquery", icon: "query", badge: "plus", run: () => openQuery("", null) },
         { label: "New stylesheet", words: "xslt transform tab", icon: "transform", badge: "plus", run: () => newStylesheet() },
+        go("Go to Home", "home", "home"),
         go("Go to Query", "query", "query", "workbench editor"),
         go("Go to Projects", "projects", "project", "files folders own"),
         { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
@@ -313,7 +317,9 @@ export function App() {
 
   const login = (
     <Connect
+      server={loginServer}
       onConnected={(s) => {
+        setLoginServer(undefined);
         setSession(s);
         setLoggingIn(false);
         // Logging in from the offline app keeps the page that was open; a
@@ -330,7 +336,7 @@ export function App() {
               setOffline(true);
               setLoggingIn(false);
               if (id) openProject(id);
-              else setPage("projects");
+              else setPage("home");
             }
           : undefined
       }
@@ -352,7 +358,7 @@ export function App() {
     setOffline(false);
   };
   // Without a server only the pages that work offline show.
-  const shown = !session && (page === "home" || page === "browse" || page === "admin" || page === "logs") ? "projects" : page;
+  const shown = !session && (page === "browse" || page === "admin" || page === "logs") ? "projects" : page;
 
   return (
     <>
@@ -400,15 +406,9 @@ export function App() {
       </header>
       <div className="body">
         <nav className="rail" aria-label="Main">
-          {session ? (
-            <button type="button" className="mark" aria-label="Home" title="Home" aria-current={page === "home" ? "page" : undefined} onClick={() => setPage("home")}>
-              <Mark size={20} />
-            </button>
-          ) : (
-            <span className="mark" aria-hidden="true">
-              <Mark size={20} />
-            </span>
-          )}
+          <button type="button" className="mark" aria-label="Home" title="Home" aria-current={shown === "home" ? "page" : undefined} onClick={() => setPage("home")}>
+            <Mark size={20} />
+          </button>
           <button type="button" className="item" aria-label="Query" title="Query" aria-current={shown === "query" ? "page" : undefined} onClick={() => setPage("query")}>
             <Icon name="query" size={18} />
           </button>
@@ -433,14 +433,18 @@ export function App() {
           </button>
           <span className="bottom">{themeButton}</span>
         </nav>
-        {session && page === "home" && (
+        {shown === "home" && (
           <div className="page">
             <Home
-              client={session.client}
-              user={session.user}
-              address={session.address}
-              roles={perms.roles}
-              canCreateDatabase={perms.canCreateDatabase()}
+              server={session && { client: session.client, user: session.user, address: session.address, perms }}
+              projects={projects}
+              openProject={project}
+              onOpenProject={openProject}
+              onProjects={showProjects}
+              onLogIn={(server) => {
+                setLoginServer(server);
+                setLoggingIn(true);
+              }}
               onQuery={(text) => openQuery(text, null)}
               onNewQuery={() => openQuery("", null)}
               onLogs={() => setPage("logs")}
