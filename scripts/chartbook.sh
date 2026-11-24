@@ -9,6 +9,7 @@
 #   scripts/chartbook.sh qt3-reference <report-dir>...  # from urdr-compare-qt3
 #   scripts/chartbook.sh compare <compare.json>        # from urdr-compare --out
 #   scripts/chartbook.sh xsd <report-dir>              # URDR_XSDTESTS_REPORT of the xsdtests harness
+#   scripts/chartbook.sh coverage <coverage.json>      # from scripts/coverage-summary.py
 #
 # Environment:
 #   CHARTBOOK_URL    base address, ending before /{identifier}
@@ -350,6 +351,25 @@ compare() {
   done
 }
 
+# Test coverage (decision coverage-tracking): one chart with the Rust
+# workspace and the TypeScript client, and one with a line per crate.
+coverage() {
+  local summary="$1" crate
+  if ! jq -e '.rust.lines > 0' "$summary" >/dev/null 2>&1; then
+    warn "no coverage summary in $summary"
+    return 0
+  fi
+  pct() { jq "$1 | if . == null or .lines == 0 then null else 1000 * .covered / .lines | round / 10 end" "$summary"; }
+  chart coverage-lines "Share of lines that run in tests" % \
+    rust "Rust workspace" coverage "$(pct .rust)"
+  chart coverage-lines "Share of lines that run in tests" % \
+    typescript-client "TypeScript client" coverage "$(pct '.["typescript-client"]')"
+  for crate in $(jq -r '.crates | keys[]' "$summary"); do
+    chart coverage-crate-lines "Share of lines that run in tests, per crate" % \
+      "$crate" "$crate" coverage "$(pct ".crates[\"$crate\"]")"
+  done
+}
+
 case "${1:-}" in
   bench) [ $# -eq 2 ] && bench "$2" || warn "usage: chartbook.sh bench <results.json>" ;;
   dictionary) [ $# -eq 2 ] && dictionary "$2" || warn "usage: chartbook.sh dictionary <dictionary.json>" ;;
@@ -357,6 +377,7 @@ case "${1:-}" in
   qt3-reference) shift; [ $# -ge 1 ] && qt3_reference "$@" || warn "usage: chartbook.sh qt3-reference <report-dir>..." ;;
   compare) [ $# -eq 2 ] && compare "$2" || warn "usage: chartbook.sh compare <compare.json>" ;;
   xsd) [ $# -eq 2 ] && xsd "$2" || warn "usage: chartbook.sh xsd <report-dir>" ;;
-  *) warn "usage: chartbook.sh bench|dictionary|qt3|qt3-reference|compare|xsd ..." ;;
+  coverage) [ $# -eq 2 ] && coverage "$2" || warn "usage: chartbook.sh coverage <coverage.json>" ;;
+  *) warn "usage: chartbook.sh bench|dictionary|qt3|qt3-reference|compare|xsd|coverage ..." ;;
 esac
 exit 0
