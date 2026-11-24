@@ -265,11 +265,68 @@ button:disabled {
   color: var(--muted);
 }
 
-.check input {
-  accent-color: var(--accent);
+/* Studio's own check box, not the browser's: a 16 px rounded square
+   on the surface with a neutral hairline; checked, it is solid phthalo
+   with a white tick, and its border goes clear (no coloured line on a
+   rounded box). The input stays a real checkbox, so keys, forms and
+   screen readers work as with any other. */
+.check input[type="checkbox"],
+.cm-search-option input[type="checkbox"] {
+  appearance: none;
+  flex: none;
+  display: grid;
+  place-content: center;
   width: 16px;
   height: 16px;
   margin: 0;
+  border: 1px solid var(--strong);
+  border-radius: 4px;
+  background: var(--surface);
+  color: #fff;
+  outline: 0;
+}
+
+.check input[type="checkbox"]::before,
+.cm-search-option input[type="checkbox"]::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  background: currentColor;
+  clip-path: polygon(14% 52%, 0 66%, 38% 100%, 100% 22%, 86% 8%, 38% 72%);
+  transform: scale(0);
+  transition: transform 0.08s ease-out;
+}
+
+.check input[type="checkbox"]:checked,
+.cm-search-option input[type="checkbox"]:checked {
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.check input[type="checkbox"]:checked::before,
+.cm-search-option input[type="checkbox"]:checked::before {
+  transform: scale(1);
+}
+
+.check input[type="checkbox"]:hover:not(:checked):not(:disabled),
+.cm-search-option input[type="checkbox"]:hover:not(:checked) {
+  background: var(--hover);
+}
+
+.check input[type="checkbox"]:focus-visible,
+.cm-search-option input[type="checkbox"]:focus-visible {
+  box-shadow: var(--focus-glow);
+}
+
+.check input[type="checkbox"]:disabled {
+  opacity: 0.5;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .check input[type="checkbox"]::before,
+  .cm-search-option input[type="checkbox"]::before {
+    transition: none;
+  }
 }
 
 .chip {
@@ -1572,12 +1629,6 @@ button:disabled {
   color: var(--muted);
   font-size: var(--sm);
   white-space: nowrap;
-}
-
-.cm-editor .cm-panel.cm-search input[type="checkbox"] {
-  width: 16px;
-  height: 16px;
-  accent-color: var(--accent);
 }
 
 .cm-editor .cm-panel.cm-search .cm-search-close {
