@@ -306,10 +306,48 @@ fn whole_value<'a>(folded_key: &'a [u8], flags: u8, exact: &'a [u8]) -> Option<&
     std::str::from_utf8(bytes).ok()
 }
 
+/// The start of the exact value an entry holds when it holds only the
+/// first [`MAX_KEY_VALUE`] bytes of it: `None` when it holds all of it.
+fn value_start<'a>(folded_key: &'a [u8], flags: u8, exact: &'a [u8]) -> Option<&'a str> {
+    let (bytes, cut) = if flags & HAS_EXACT != 0 {
+        (exact, flags & EXACT_TRUNCATED != 0)
+    } else {
+        (folded_key, flags & TRUNCATED != 0)
+    };
+    if !cut {
+        return None;
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s),
+        Err(e) => std::str::from_utf8(bytes.get(..e.valid_up_to())?).ok(),
+    }
+}
+
+/// What an entry holds of a hit's exact string value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HitValue<'a> {
+    /// All of it.
+    Whole(&'a str),
+    /// Only its first [`MAX_KEY_VALUE`] bytes or so: the value is longer.
+    Start(&'a str),
+    /// Nothing: a wrapper element's marker.
+    Unknown,
+}
+
+impl<'a> HitValue<'a> {
+    /// The whole value, if the entry holds it.
+    pub fn whole(self) -> Option<&'a str> {
+        match self {
+            HitValue::Whole(v) => Some(v),
+            _ => None,
+        }
+    }
+}
+
 /// Hands the nodes of entry `k`, `v` that `test` accepts to `f`, with
-/// their whole exact values where the entry holds them, unless the entry
-/// is of another document than `doc`.
-fn take_entry<G: FnMut(ValueHit, Option<&str>)>(
+/// what the entry holds of their exact values, unless the entry is of
+/// another document than `doc`.
+fn take_entry<G: FnMut(ValueHit, HitValue<'_>)>(
     k: &[u8],
     v: &[u8],
     test: Test<'_>,
@@ -327,7 +365,11 @@ fn take_entry<G: FnMut(ValueHit, Option<&str>)>(
                     posting: Posting { doc: d, label },
                     certain,
                 },
-                whole_value(&folded, flags, exact),
+                match whole_value(&folded, flags, exact) {
+                    Some(v) => HitValue::Whole(v),
+                    None => value_start(&folded, flags, exact)
+                        .map_or(HitValue::Unknown, HitValue::Start),
+                },
             );
         }
     })
@@ -685,8 +727,9 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// (followed by the terminator when `whole`), keeps those `test`
     /// accepts, and adds every wrapper marker on `path` as a candidate,
     /// all of document `doc` if given.
-    /// Each hit goes to `f` with the node's whole exact string value when
-    /// the entry holds all of it, or `None` (a cut value, or a marker).
+    /// Each hit goes to `f` with what the entry holds of the node's exact
+    /// string value ([`HitValue`]): all of it, its start (a cut value), or
+    /// nothing (a marker).
     /// The value is borrowed from the entry, so a caller that keeps few
     /// hits copies few values.
     ///
@@ -695,7 +738,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// `true`, only the entries still to come whose folded key, at the
     /// first byte where it differs from that one, has a byte above `z`
     /// are read ([`ValueIndex::starts_with_until`]).
-    async fn lookup<G: FnMut(ValueHit, Option<&str>)>(
+    async fn lookup<G: FnMut(ValueHit, HitValue<'_>)>(
         &self,
         snapshot: &Snapshot,
         path: PathId,
@@ -804,7 +847,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
                         posting: Posting { doc: d, label },
                         certain: false,
                     },
-                    None,
+                    HitValue::Unknown,
                 );
             })?;
         }
@@ -865,6 +908,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         doc: Option<u64>,
         mut f: impl FnMut(ValueHit, Option<&str>),
     ) -> Result<()> {
+        let mut f = |h: ValueHit, v: HitValue<'_>| f(h, v.whole());
         let folded = fold(value);
         let (key, long) = cut(&folded);
         let test = match form {
@@ -933,8 +977,9 @@ impl<F: Fs + Clone> ValueIndex<F> {
         prefix: &str,
         form: KeyForm,
         doc: Option<u64>,
-        f: impl FnMut(ValueHit, Option<&str>),
+        mut f: impl FnMut(ValueHit, Option<&str>),
     ) -> Result<()> {
+        let f = |h: ValueHit, v: HitValue<'_>| f(h, v.whole());
         self.starts_with_lookup(snapshot, paths, prefix, form, doc, f, None)
             .await
     }
@@ -948,7 +993,11 @@ impl<F: Fs + Clone> ValueIndex<F> {
     ///
     /// A top-N lookup in a collation with a
     /// [`FoldedBound`](urdr_collation::FoldedBound) stops this way once no
-    /// entry it skips can sort before the last of the first N.
+    /// entry it skips can sort before the last of the first N. Unlike
+    /// [`starts_with_each`](Self::starts_with_each), each hit comes with
+    /// the start of a value the index holds only in part
+    /// ([`HitValue::Start`]), so such a lookup can leave out long values
+    /// whose start already sorts after the last of the first N.
     #[allow(clippy::too_many_arguments)]
     pub async fn starts_with_until(
         &self,
@@ -957,7 +1006,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         prefix: &str,
         form: KeyForm,
         doc: Option<u64>,
-        f: impl FnMut(ValueHit, Option<&str>),
+        f: impl FnMut(ValueHit, HitValue<'_>),
         mut past: impl FnMut(&[u8], usize) -> bool,
     ) -> Result<()> {
         self.starts_with_lookup(snapshot, paths, prefix, form, doc, f, Some(&mut past))
@@ -972,7 +1021,7 @@ impl<F: Fs + Clone> ValueIndex<F> {
         prefix: &str,
         form: KeyForm,
         doc: Option<u64>,
-        mut f: impl FnMut(ValueHit, Option<&str>),
+        mut f: impl FnMut(ValueHit, HitValue<'_>),
         mut past: Option<Past<'_>>,
     ) -> Result<()> {
         let folded = match form {
@@ -1271,6 +1320,23 @@ mod tests {
             None
         );
         assert_eq!(whole_value(b"x", HAS_EXACT, &[0xFF]), None);
+    }
+
+    #[test]
+    fn cut_values_give_their_start() {
+        assert_eq!(value_start(b"auto", 0, b""), None);
+        assert_eq!(value_start(b"long", TRUNCATED, b""), Some("long"));
+        assert_eq!(
+            value_start(b"cert a", HAS_EXACT | EXACT_TRUNCATED, "Čert a".as_bytes()),
+            Some("Čert a")
+        );
+        // A start cut inside a character keeps the whole ones before it.
+        let cut = &"ač".as_bytes()[..2];
+        assert_eq!(
+            value_start(b"ac", HAS_EXACT | EXACT_TRUNCATED, cut),
+            Some("a")
+        );
+        assert_eq!(value_start(b"x", HAS_EXACT, "ž".as_bytes()), None);
     }
 
     #[test]
@@ -1612,7 +1678,7 @@ mod tests {
                         "c",
                         KeyForm::Folded,
                         None,
-                        |h, v| got.push((h.certain, v.map(str::to_owned))),
+                        |h, v| got.push((h.certain, v.whole().map(str::to_owned))),
                         |key, fixed| {
                             asked.push((String::from_utf8(key.to_vec()).unwrap(), fixed));
                             true

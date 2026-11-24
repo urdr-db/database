@@ -278,7 +278,15 @@ the first `N` (`crates/urdr-engine/src/topn.rs`). It reads the hits it
 cannot order this way too (a long value, a wrapper element's
 candidates), and the query orders them with those `N`: a hit it can
 order but did not keep is behind `N` hits that match, so it cannot be
-among the first `N`. Ties are broken by
+among the first `N`. In an ascending order in a collation with a
+folded bound (see "Stopping early" below), a long value whose stored
+start (its first 200 bytes) already sorts after the last of the first
+`N` is left out too, unread: the part of the start before its last
+white space is compared at primary strength, and nothing after white
+space can move a string before a primary difference already found
+(`FoldedBound::start_sorts_after`). At 1 GB the lemma prefix `rid`,
+which also finds 17,000 long lemmas starting `řidč.` (after every
+`rid…` in Czech), went from 2 to 4 s to about 40 ms. Ties are broken by
 document path and document order, which is the order the evaluator
 receives the hits in; its sort is stable, so it then gives the same
 first `N` it would have given from all of them. The engine keeps the
