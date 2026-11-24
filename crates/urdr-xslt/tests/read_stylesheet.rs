@@ -185,12 +185,12 @@ fn element_syntax_errors() {
         )),
         "XTSE0350"
     );
-    // Urdr is not schema-aware.
+    // default-validation is only preserve or strip.
     assert_eq!(
         code(&format!(
             r#"<xsl:stylesheet {XSL} version="3.0" default-validation="strict"/>"#
         )),
-        "XTSE1660"
+        "XTSE0020"
     );
 }
 

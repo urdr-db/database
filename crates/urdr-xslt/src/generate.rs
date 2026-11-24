@@ -215,6 +215,9 @@ pub(crate) enum Validation {
     Lax,
     /// Validated against the type `Q{uri}local`.
     Type(String),
+    /// `type="xs:untypedAtomic"`: untyped, and an element must have no
+    /// element children.
+    UntypedAtomic,
 }
 
 impl Validation {
@@ -229,8 +232,18 @@ impl Validation {
         schema: Option<&std::sync::Arc<urdr_xml_validate::xsd::Schema>>,
     ) -> Result<Self> {
         if let Some(t) = ty {
-            let q = crate::xpath::resolve_qname(t, names, None)
+            // An unprefixed type name is in the xpath-default-namespace.
+            let q = crate::xpath::resolve_qname(t, names, Some(&names.default_element_namespace))
                 .map_err(|e| XsltError::new("XTSE1520", e.message().to_owned()))?;
+            // `xs:untyped` and `xs:untypedAtomic` are not schema types,
+            // but name the annotations of untyped nodes.
+            if q.uri == crate::schema::XS {
+                match q.local.as_str() {
+                    "untyped" => return Ok(Self::Strip),
+                    "untypedAtomic" => return Ok(Self::UntypedAtomic),
+                    _ => {}
+                }
+            }
             // The type must be built in or imported (XTSE1520).
             if urdr_xq_plan::type_named(
                 schema.map_or(&[][..], std::slice::from_ref),
@@ -254,6 +267,24 @@ impl Validation {
         })
     }
 
+    /// Whether this is a `type` that names a complex type.
+    fn is_complex_type(
+        &self,
+        schema: Option<&std::sync::Arc<urdr_xml_validate::xsd::Schema>>,
+    ) -> bool {
+        use urdr_xml_validate::xsd::{TypeKind, TypeRef};
+        let Self::Type(t) = self else { return false };
+        let Some((uri, local)) = t.strip_prefix("Q{").and_then(|r| r.split_once('}')) else {
+            return false;
+        };
+        urdr_xq_plan::type_named(schema.map_or(&[][..], std::slice::from_ref), uri, local)
+            .is_some_and(|r| match r.ty {
+                TypeRef::AnyType => true,
+                TypeRef::Defined(id) => matches!(r.schema.type_def(id).kind, TypeKind::Complex(_)),
+                TypeRef::AnySimpleType | TypeRef::Builtin(_) => false,
+            })
+    }
+
     /// The content of a constructor with this validation: its own
     /// constructors and copies strip types unless they say otherwise.
     fn content(&self, c: Expr) -> Expr {
@@ -266,11 +297,23 @@ impl Validation {
     /// `e`, the nodes an instruction made, annotated as this validation
     /// says. Validation errors become the XSLT ones: `XTTE1510` (strict),
     /// `XTTE1512` (no declaration), `XTTE1515` (lax), `XTTE1540` (a
-    /// type), `XTTE1550` (a document without exactly one element).
+    /// type), `XTTE1550` (a document without exactly one element),
+    /// `XTTE1545` (an attribute validated against a QName or NOTATION
+    /// type), `XTTE1535` (an attribute given a complex type).
     fn apply(&self, e: Expr) -> Result<Expr> {
         let (mode, invalid) = match self {
             Self::Strip => return Ok(e),
             Self::Preserve => return Ok(construction(false, e)),
+            Self::UntypedAtomic => {
+                let text = format!(
+                    "$Q{{{GEN_NS}}}_nodes ! (if (. instance of element() and exists(*)) \
+                       then error(QName('{}', 'err:XTTE1540'), \
+                         'an element of type xs:untypedAtomic has element children') \
+                       else .)",
+                    crate::names::ERR_NS
+                );
+                return parse_template(&text, vec![("_nodes", e)]);
+            }
             Self::Strict => ("strict", "XTTE1510"),
             Self::Lax => ("lax", "XTTE1515"),
             Self::Type(t) => (t.as_str(), "XTTE1540"),
@@ -288,12 +331,18 @@ impl Validation {
                  or . instance of attribute()) \
                then try {{ Q{{{}}}validate(., '{mode}') }} \
                  catch err:XQDY0027 {{ if (. instance of document-node() \
-                     and matches($err:description, '^cvc-(id|identity)')) then {} else {} }} \
+                     and matches($err:description, '^cvc-(id|identity)')) then {} \
+                   else if (matches($err:description, '^lone-attribute-qname')) then {} \
+                   else if (. instance of attribute() \
+                     and matches($err:description, '^cvc-type\\.3\\.1\\.1')) then {} \
+                   else {} }} \
                  catch err:XQDY0084 {{ {} }} \
                  catch err:XQDY0061 {{ {} }} \
                else .)",
             urdr_xq_functions::URDR_NAMESPACE,
             err("XTTE1555"),
+            err("XTTE1545"),
+            err("XTTE1535"),
             err(invalid),
             err("XTTE1512"),
             err("XTTE1550"),
@@ -594,8 +643,63 @@ fn quote(s: &str) -> String {
 /// string literal (those were replaced by their values already) by code
 /// that resolves the name when the call runs, with the namespaces in
 /// scope where the call is.
-fn dynamic_xslt_functions(e: &mut Expr, names: &crate::xpath::NameContext) {
+fn dynamic_xslt_functions(
+    e: &mut Expr,
+    names: &crate::xpath::NameContext,
+    schema: Option<&urdr_xml_validate::xsd::Schema>,
+) {
+    // A cast to a type of the imported schema (a constructor function
+    // call, `cast as` or `castable as`) runs with the namespaces of the
+    // stylesheet element, for types derived from xs:QName or
+    // xs:NOTATION. The cast just wrapped is not wrapped again.
+    let mut wrapped = false;
     let _ = walk_exprs(e, &mut |x| {
+        if std::mem::take(&mut wrapped) {
+            return Ok(());
+        }
+        let sensitive = |uri: Option<&str>, local: &str| {
+            schema.is_some_and(|s| {
+                s.type_named(uri.unwrap_or_default(), local)
+                    .is_some_and(|t| s.is_namespace_sensitive(t))
+            })
+        };
+        let schema_cast = match &x.kind {
+            ExprKind::CastAs(_, t) | ExprKind::CastableAs(_, t) => {
+                t.name.uri.as_deref() != Some(XS_NS)
+                    && sensitive(t.name.uri.as_deref(), &t.name.local)
+            }
+            ExprKind::FunctionCall { name, args } => {
+                args.len() == 1
+                    && name.uri.as_deref() != Some(XS_NS)
+                    && sensitive(name.uri.as_deref(), &name.local)
+            }
+            _ => false,
+        };
+        if schema_cast {
+            let contents = names
+                .namespaces
+                .iter()
+                .filter(|(p, u)| !p.is_empty() && !u.is_empty())
+                .map(|(p, u)| format!("{p}={u}"))
+                .chain(
+                    (!names.default_element_namespace.is_empty())
+                        .then(|| format!("={}", names.default_element_namespace)),
+                )
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !contents.is_empty() {
+                let cast = std::mem::replace(x, ex(ExprKind::ContextItem));
+                *x = ex(ExprKind::Extension {
+                    pragmas: vec![urdr_xq_syntax::ast::Pragma {
+                        name: name(urdr_xq_functions::URDR_NAMESPACE, "namespaces"),
+                        contents,
+                    }],
+                    body: Some(Box::new(cast)),
+                });
+                wrapped = true;
+            }
+            return Ok(());
+        }
         // A cast to xs:QName resolves a prefix with the namespaces of the
         // stylesheet element, which the engine does not know.
         let cast_to_qname = match &x.kind {
@@ -1697,6 +1801,61 @@ struct Mode {
     /// only typed elements and attributes (`XTTE3100`); `Some(false)` for
     /// `no`, which accepts only untyped ones (`XTTE3110`).
     typed: Option<bool>,
+    /// `typed="strict"` (`Some(true)`) or `"lax"` (`Some(false)`): an
+    /// element name that begins a pattern of the mode means
+    /// `schema-element(name)` when the schema declares it (section 6.7.4).
+    implicit_schema_elements: Option<bool>,
+}
+
+/// Rewrites `p`, a pattern of a mode with `typed="strict"` (`strict`) or
+/// `"lax"`: the first step of each path that tests an element name on the
+/// child axis becomes `schema-element(name)` if `schema` declares the
+/// element (section 6.7.4). Under `strict` an undeclared name is
+/// `XTSE3105`.
+fn implicit_schema_elements(
+    p: &mut Expr,
+    schema: Option<&urdr_xml_validate::xsd::Schema>,
+    strict: bool,
+) -> Result<()> {
+    use urdr_xq_syntax::ast::Axis;
+    match &mut p.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Union | BinaryOp::Intersect | BinaryOp::Except,
+            lhs,
+            rhs,
+        } => {
+            implicit_schema_elements(lhs, schema, strict)?;
+            implicit_schema_elements(rhs, schema, strict)
+        }
+        ExprKind::Path { steps, .. } => {
+            if let Some(Step {
+                kind:
+                    StepKind::Axis {
+                        axis: Axis::Child,
+                        test,
+                        ..
+                    },
+                ..
+            }) = steps.first_mut()
+                && let NodeTest::Name(NameTest::Name(n)) = test
+            {
+                let uri = n.uri.as_deref().unwrap_or_default();
+                if schema.is_some_and(|s| s.element(uri, &n.local).is_some()) {
+                    *test = NodeTest::Kind(KindTest::SchemaElement(n.clone()));
+                } else if strict {
+                    return Err(err(
+                        "XTSE3105",
+                        format!(
+                            "a pattern of a mode with typed=\"strict\" names the element Q{{{uri}}}{}, which the schema does not declare",
+                            n.local
+                        ),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 struct Gen<'s> {
@@ -2442,7 +2601,7 @@ impl<'s> Gen<'s> {
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
                 xslt_function_refs(&mut p);
                 let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
-                dynamic_xslt_functions(&mut p, &self.names);
+                dynamic_xslt_functions(&mut p, &self.names, self.s.schema.as_deref());
                 xslt_functions(&mut p, &self.base_uri);
                 if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
                     unknown_extension_functions(&mut p, ns);
@@ -2493,6 +2652,11 @@ impl<'s> Gen<'s> {
                         self.modes[i].1.typed = match v.trim() {
                             "yes" | "true" | "1" | "strict" | "lax" => Some(true),
                             "no" | "false" | "0" => Some(false),
+                            _ => None,
+                        };
+                        self.modes[i].1.implicit_schema_elements = match v.trim() {
+                            "strict" => Some(true),
+                            "lax" => Some(false),
                             _ => None,
                         };
                     }
@@ -2596,11 +2760,17 @@ impl<'s> Gen<'s> {
                 self.mode_index(Some(n));
             }
         }
+        let schema = self.s.schema.as_deref();
         for (_, m) in &mut self.modes {
             m.rules.extend(all.iter().map(|r| Rule {
                 pattern: r.pattern.clone(),
                 ..*r
             }));
+            if let Some(strict) = m.implicit_schema_elements {
+                for r in &mut m.rules {
+                    implicit_schema_elements(&mut r.pattern, schema, strict)?;
+                }
+            }
             // Best first: higher precedence, then higher priority, then
             // later in the stylesheet.
             m.rules.sort_by(|a, b| {
@@ -2912,7 +3082,7 @@ impl<'s> Gen<'s> {
     fn prepare_with(&mut self, mut e: Expr, out: &Expr) -> Expr {
         xslt_function_refs(&mut e);
         let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
-        dynamic_xslt_functions(&mut e, &self.names);
+        dynamic_xslt_functions(&mut e, &self.names, self.s.schema.as_deref());
         xslt_functions(&mut e, &self.base_uri);
         if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
             unknown_extension_functions(&mut e, ns);
@@ -3574,9 +3744,10 @@ impl Gen<'_> {
                         ty: None,
                     },
                 ),
-                (Axis::Attribute, NodeTest::Kind(k @ KindTest::Attribute { .. })) => {
-                    instance_of(x.clone(), k.clone())
-                }
+                (
+                    Axis::Attribute,
+                    NodeTest::Kind(k @ (KindTest::Attribute { .. } | KindTest::SchemaAttribute(_))),
+                ) => instance_of(x.clone(), k.clone()),
                 (Axis::Attribute, _) => false_(),
                 (Axis::Child, NodeTest::Kind(KindTest::AnyKind)) => fn_(
                     "not",
@@ -3594,7 +3765,11 @@ impl Gen<'_> {
                 ),
                 (
                     Axis::Child,
-                    NodeTest::Kind(KindTest::Document(_) | KindTest::Attribute { .. }),
+                    NodeTest::Kind(
+                        KindTest::Document(_)
+                        | KindTest::Attribute { .. }
+                        | KindTest::SchemaAttribute(_),
+                    ),
                 ) => false_(),
                 (_, NodeTest::Name(nt)) => instance_of(
                     x.clone(),
@@ -4162,6 +4337,23 @@ impl Gen<'_> {
                 Some(Box::new(c)),
             ))
         }))
+    }
+
+    /// `docs`, the documents `xsl:source-document` or `xsl:merge-source`
+    /// `x` reads, annotated as its `validation` or `type` attribute says;
+    /// without them the documents are used as they are.
+    fn validate_sources(&self, x: &XslElement, docs: Expr) -> Result<Expr> {
+        if x.text("validation").is_none() && x.text("type").is_none() {
+            return Ok(docs);
+        }
+        Validation::of(
+            x.text("validation"),
+            x.text("type"),
+            None,
+            &x.settings.names,
+            self.s.schema.as_ref(),
+        )?
+        .apply(docs)
     }
 
     /// The effective validation of instruction `x` (section 25.4).
@@ -5178,7 +5370,8 @@ impl Gen<'_> {
                     .into_iter()
                     .filter(|c| !matches!(c, Instr::Xsl(f) if f.name == "fallback"))
                     .collect();
-                self.for_each(fn_("doc", vec![href]), &b)?
+                let doc = self.validate_sources(x, fn_("doc", vec![href]))?;
+                self.for_each(doc, &b)?
             }
             // The results of its children, in order: this processor runs
             // them one after another (section 20.2).
@@ -5442,6 +5635,12 @@ impl Gen<'_> {
                     }
                 };
                 let validation = self.validation(x)?;
+                if validation.is_complex_type(self.s.schema.as_ref()) {
+                    return Err(XsltError::new(
+                        "XTSE1530",
+                        "the type of an xsl:attribute must be a simple type",
+                    ));
+                }
                 validation.apply(ex(ExprKind::CompAttribute(
                     CompName::Expr(Box::new(q)),
                     Some(Box::new(value)),
@@ -6245,6 +6444,16 @@ impl Gen<'_> {
                     "an xsl:merge-source cannot have both for-each-item and for-each-source",
                 ));
             }
+            // `validation` and `type` apply to the documents
+            // `for-each-source` reads (section 15.3).
+            if src.attr("for-each-source").is_none()
+                && (src.attr("validation").is_some() || src.attr("type").is_some())
+            {
+                return Err(err(
+                    "XTSE0020",
+                    "validation and type are allowed on an xsl:merge-source only with for-each-source",
+                ));
+            }
             let inputs = if let Some(each) = self.x(src, "for-each-item")? {
                 map_op(each, arr(sel))
             } else if let Some(uris) = self.x(src, "for-each-source")? {
@@ -6253,6 +6462,7 @@ impl Gen<'_> {
                     "for $u in $Q{urn:urdr:xslt}_u return doc(resolve-uri(string($u), $Q{urn:urdr:xslt}_b))",
                     vec![("_u", uris), ("_b", string(&base))],
                 )?;
+                let docs = self.validate_sources(src, docs)?;
                 map_op(docs, arr(sel))
             } else {
                 arr(sel)

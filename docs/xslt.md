@@ -289,8 +289,18 @@ and `default-validation`) become `generate::Validation`:
   elements, documents and attributes as XSLT does: an element without
   cross-checking its IDs, an attribute on its own. Its errors become
   `XTTE1510` (strict), `XTTE1512` (no declaration), `XTTE1515` (lax),
-  `XTTE1540` (a type), `XTTE1550` (a document without one element) and
-  `XTTE1555` (a document whose IDs or identity constraints fail).
+  `XTTE1540` (a type), `XTTE1550` (a document without one element),
+  `XTTE1555` (a document whose IDs or identity constraints fail),
+  `XTTE1545` (an attribute validated on its own against a QName or
+  NOTATION type, which has no namespaces to resolve it) and `XTTE1535`
+  (an attribute given a complex type).
+
+`type="xs:untyped"` builds untyped nodes, and `type="xs:untypedAtomic"`
+also rejects an element with element children (`XTTE1540`); neither is a
+schema type. An unprefixed type name is in the `xpath-default-namespace`.
+`xsl:attribute` with a complex type is `XTSE1530`. On
+`xsl:source-document` and `xsl:merge-source` (with `for-each-source`;
+elsewhere `XTSE0020`) `validation` and `type` validate the documents read.
 
 `type` and `validation` together are `XTSE1505`, a type that is neither
 built in nor imported `XTSE1520`. A temporary tree keeps the types of the
@@ -298,8 +308,22 @@ nodes its content made (section 9.4). Patterns such as
 `schema-element(E)` and `element(E, T)` have priority 0.25, and
 `element(*, T)` 0. A mode with `typed="yes"`, `strict` or `lax` raises
 `XTTE3100` for an untyped element or attribute, one with `typed="no"`
-`XTTE3110` for a typed one. `system-property('xsl:is-schema-aware')` is
-`yes`.
+`XTTE3110` for a typed one. In a mode with `typed="strict"` or `"lax"`
+an element name that begins a pattern (`E`, `//E`, `E/F`) means
+`schema-element(E)` when the schema declares `E`; under `strict` an
+undeclared name is `XTSE3105`. `schema-attribute(A)` patterns match on
+the attribute axis. `input-type-annotations="strip"` in any module strips
+the types of the source documents: the initial match selection, the
+global context item and every document `doc()`, `document()` and
+`collection()` read, each tree through one untyped view
+(`urdr_xdm::strip_type_annotations`) so that its nodes stay identical.
+
+A cast to a schema type derived from `xs:QName` or `xs:NOTATION` (`cast
+as`, `castable as` or the constructor function) runs inside the pragma
+`urdr:namespaces`, which gives it the namespaces of the stylesheet element
+(see [evaluation](query/evaluation.md)). `xs:QName` and `xs:NOTATION`
+values cast to such types as they are, and a NOTATION casts to `xs:QName`.
+`system-property('xsl:is-schema-aware')` is `yes`.
 
 ## `fn:transform` and the database
 

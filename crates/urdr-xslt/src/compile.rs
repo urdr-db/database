@@ -316,6 +316,9 @@ pub struct Stylesheet {
     /// The schema components `xsl:import-schema` declarations import, if
     /// any (section 3.15).
     pub schema: Option<Arc<urdr_xml_validate::xsd::Schema>>,
+    /// Whether a module has `input-type-annotations="strip"`: the source
+    /// documents lose their type annotations (section 4.4.1).
+    pub strip_input_types: bool,
 }
 
 impl Stylesheet {
@@ -350,6 +353,7 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     c.principal(text, uri)?;
     c.link()?;
     c.out.schema = crate::schema::build(&c.schema_imports, options.loader)?;
+    c.out.strip_input_types = c.input_type_annotations.as_deref() == Some("strip");
     // A stylesheet must not keep abstract components (section 3.5.3.3).
     if let Some(a) = c
         .out

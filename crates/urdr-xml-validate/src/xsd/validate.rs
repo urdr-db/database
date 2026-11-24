@@ -1702,6 +1702,28 @@ impl Validator<'_> {
     /// [`validate_with`]). Its ID is not checked against other IDs.
     fn lone_attribute(&mut self, a: &NodeHandle, mode: ValidationMode) {
         let name = expanded(a);
+        // A parentless attribute has no namespaces in scope, so its value
+        // cannot be a QName or NOTATION (XSLT 3.0, XTTE1545).
+        let governing = match mode {
+            ValidationMode::Type(t) => Some(t),
+            ValidationMode::Strict | ValidationMode::Lax => self
+                .schema
+                .lax_attribute_decl(&name)
+                .map(|id| self.schema.attribute_decl(id).type_def),
+        };
+        if let Some(t) = governing
+            && self.schema.is_namespace_sensitive(t)
+        {
+            self.error(
+                a,
+                "lone-attribute-qname",
+                format!(
+                    "{} is validated on its own, without namespaces, against a QName or NOTATION type",
+                    show(a)
+                ),
+            );
+            return;
+        }
         match mode {
             ValidationMode::Type(t) => {
                 if matches!(self.value_type(t), Some(Some(_)))

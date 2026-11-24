@@ -879,7 +879,13 @@ body, as the prolog declaration does for the whole module:
 pragma `urdr:construction` (`strip` or `preserve`) sets the construction
 mode for the constructors in its body, as `declare construction` does for
 the module; XSLT uses it for `validation="preserve"` and for temporary
-trees, which keep the types of their nodes.
+trees, which keep the types of their nodes. The pragma `urdr:namespaces`
+adds namespace bindings, written `prefix=uri` and separated by
+whitespace (`=uri` for the default), to the statically known namespaces
+of its body: `(# urdr:namespaces n=urn:n #) { $s cast as my:notation }`
+(`XQST0013` for other contents). XSLT uses it for casts to schema types
+derived from `xs:QName` or `xs:NOTATION`, which resolve prefixes with the
+namespaces of the stylesheet element.
 
 An element's in-scope namespaces are those declared by its own and its
 enclosing direct constructors' namespace declaration attributes, plus

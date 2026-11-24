@@ -29,10 +29,16 @@ const SCHEMA: &str = r#"<xsl:import-schema>
 /// Runs `body` (the children of `xsl:stylesheet`, after [`SCHEMA`]) on
 /// `<doc/>` and serializes the result, or returns the error code.
 fn run(body: &str) -> Result<String, String> {
+    run_on(body, "", "<doc/>")
+}
+
+/// Runs `body` with the `xsl:stylesheet` attributes `attrs` on the source
+/// `source`, validated against the imported schema unless it is `<doc/>`.
+fn run_on(body: &str, attrs: &str, source: &str) -> Result<String, String> {
     let text = format!(
         r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
              xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs"
-             version="3.0" expand-text="yes">
+             version="3.0" expand-text="yes" {attrs}>
            {SCHEMA}{body}</xsl:stylesheet>"#
     );
     let s = read_stylesheet(
@@ -41,9 +47,18 @@ fn run(body: &str) -> Result<String, String> {
         &CompileOptions::default(),
     )
     .map_err(|e| e.code().to_owned())?;
-    let tree = parse_source(b"<doc/>", ParseOptions::default(), &SpaceRules::of(&s)).unwrap();
+    let tree = parse_source(
+        source.as_bytes(),
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let mut root = tree.root_handle();
+    if source != "<doc/>" {
+        root = urdr_xml_validate::xsd::validate(s.schema.as_ref().unwrap(), &root).unwrap();
+    }
     let options = TransformOptions {
-        context_item: Some(Item::Node(tree.root_handle())),
+        context_item: Some(Item::Node(root)),
         ..TransformOptions::default()
     };
     let result = transform(&s, options)
@@ -135,4 +150,59 @@ fn static_errors() {
     )
     .unwrap_err();
     assert_eq!(e.code(), "XTSE0215");
+}
+
+#[test]
+fn constructed_attributes_and_types() {
+    // A parentless attribute cannot hold a QName: XTTE1545.
+    let qname = r#"<xsl:template match="/"><out><xsl:attribute name="q" type="xs:QName">xs:date</xsl:attribute></out></xsl:template>"#;
+    assert_eq!(run(qname).unwrap_err(), "XTTE1545");
+    // xsl:attribute with a complex type: XTSE1530.
+    let complex = r#"<xsl:template match="/"><out><xsl:attribute name="q" type="xs:anyType">1</xsl:attribute></out></xsl:template>"#;
+    assert_eq!(run(complex).unwrap_err(), "XTSE1530");
+    // type="xs:untyped" makes an untyped element; xs:untypedAtomic one
+    // without element children.
+    let untyped = r#"<xsl:template match="/">
+        <xsl:variable name="e" as="element()"><e xsl:type="xs:untyped" a="1"/></xsl:variable>
+        <out>{$e instance of element(*, xs:untyped)} {$e/@a instance of attribute(*, xs:untypedAtomic)}</out>
+      </xsl:template>"#;
+    assert_eq!(run(untyped).unwrap(), "<out>true true</out>");
+    let atomic =
+        r#"<xsl:template match="/"><e xsl:type="xs:untypedAtomic"><f/></e></xsl:template>"#;
+    assert_eq!(run(atomic).unwrap_err(), "XTTE1540");
+}
+
+#[test]
+fn input_type_annotations_strip() {
+    let body = r#"<xsl:template match="/"><out>{list/n[1] instance of element(*, xs:untyped)}</out></xsl:template>"#;
+    let source = "<list><n>1</n></list>";
+    assert_eq!(run_on(body, "", source).unwrap(), "<out>false</out>");
+    assert_eq!(
+        run_on(body, r#"input-type-annotations="strip""#, source).unwrap(),
+        "<out>true</out>"
+    );
+}
+
+#[test]
+fn typed_modes_and_attribute_patterns() {
+    let source = r#"<list><n id="a">1</n><n>2</n></list>"#;
+    // typed="strict": an element name begins a pattern as
+    // schema-element(name); an undeclared one is XTSE3105.
+    let strict = r#"<xsl:mode typed="strict"/>
+      <xsl:template match="list"><out><xsl:apply-templates select="n"/></out></xsl:template>
+      <xsl:template match="n">{. + 1}</xsl:template>"#;
+    assert_eq!(run_on(strict, "", source).unwrap(), "<out>23</out>");
+    let undeclared = r#"<xsl:mode typed="strict"/><xsl:template match="m"/>"#;
+    assert_eq!(run(undeclared).unwrap_err(), "XTSE3105");
+    // schema-attribute() matches a validated attribute.
+    let attribute = r#"<xsl:template match="/">
+        <xsl:variable name="a" as="attribute()"><xsl:attribute name="code" validation="strict">7</xsl:attribute></xsl:variable>
+        <out><xsl:apply-templates select="$a, //@*"/></out>
+      </xsl:template>
+      <xsl:template match="schema-attribute(code)">code </xsl:template>
+      <xsl:template match="@*">other</xsl:template>"#;
+    assert_eq!(
+        run_on(attribute, "", r#"<list><n id="a">1</n></list>"#).unwrap(),
+        "<out>code other</out>"
+    );
 }
