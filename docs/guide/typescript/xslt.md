@@ -158,9 +158,11 @@ const [page] = await db.transform(
 The source can be sent the same way, for example the unsaved text from
 an editor: `source: { text: "<catalog>...</catalog>" }`.
 
-Always give a `database` and `path` with a sent stylesheet, even a
-made-up one: a stylesheet sent without them cannot read any stored
-document with `doc()` (it fails with `err:FODC0005`). The whole request
+A sent stylesheet may also leave out `database` and `path`
+(`{ text: draft }`). It can still read stored documents by their full
+name, `doc('/library/books/catalog.xml')`, but it has no folder of its
+own, so relative names such as `doc('catalog.xml')` and its imports
+find nothing. Give the path whenever the stylesheet uses them. The whole request
 travels as one message, so a sent stylesheet and source together must
 stay under 16 MiB.
 

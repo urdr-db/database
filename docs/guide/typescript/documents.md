@@ -99,7 +99,11 @@ const bytes = await db.retrieveDocument("library", "books/catalog.xml");    // U
 
 You get back the document as you stored it, as UTF-8: comments, processing
 instructions, CDATA sections and the DOCTYPE come back as written. Only
-whitespace inside tags and between top-level nodes may differ.
+whitespace inside tags and between top-level nodes may differ. A document
+stored in another encoding, such as ISO-8859-1, comes back with
+`encoding="UTF-8"` in its XML declaration, so the declaration matches
+the bytes you receive and any XML parser reads its accented letters
+correctly.
 
 To fetch *part* of a document, use a query instead:
 `db.query('doc("library/books/catalog.xml")//book[@id = "b1"]')`. Only
