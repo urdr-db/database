@@ -84,6 +84,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`static-typing`](static-typing.md) | 2026-11-21 | Every query gets sure-fail type checks; strict static typing (the QT3 `staticTyping` feature) applies when a query asks for it |
 | [`stored-modules`](stored-modules.md) | 2026-11-23 | `import module` on the server loads library modules stored in a database, with `read` on them, re-analysed when they change |
 | [`studio-backends`](studio-backends.md) | 2026-11-23 | Studio talks only to Urdr, keeping its server calls in one layer so another backend stays possible |
+| [`studio-boundary`](studio-boundary.md) | 2026-11-24 | A pull request that changes Studio must not change `crates/` or `spec/` unless the maintainer labels it; Studio moves to its own repository later, not now |
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
 | [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |

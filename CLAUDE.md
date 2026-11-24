@@ -33,6 +33,10 @@ All five must pass before you open a pull request. CI runs them on Linux, macOS 
 - **Docs move with code.** Update rustdoc and `docs/` in the same change, and add one changelog fragment in `changelog.d/` (see its README). Never edit `CHANGELOG.md` directly.
 - **Small pull requests.** One work package, or one coherent part of one, per pull request.
 
+## Studio and the core
+
+Urðr Studio (`clients/studio`) stays separate from the database core. A pull request that changes Studio must not also change `crates/` or `spec/`; the `Studio boundary` check fails it. When Studio needs something from the server, engine, protocol or storage, propose it in its own pull request and wait for the maintainer's review. Only the maintainer's `studio: core approved` label lets a mixed pull request through; never add it yourself. The TypeScript client, docs and other files may change together with Studio.
+
 ## Changes that need the maintainer's review
 
 Open the pull request and wait for review before merging any change to:

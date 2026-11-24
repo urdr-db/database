@@ -1,0 +1,1 @@
+- `ci`: a *Studio boundary* check fails pull requests that change Urðr Studio and the core (`crates/`, `spec/`) together, unless the maintainer adds the `studio: core approved` label.

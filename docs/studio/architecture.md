@@ -23,6 +23,15 @@ may not do (`lib/perms.ts`), but that is only courtesy: the server
 enforces it. That is also why each new feature must reach the Rust
 client and the shell too, not only Studio (decision `tool-parity`).
 
+Studio is kept apart from the database core (decision
+`studio-boundary`). The CI check *Studio boundary*
+(`.github/workflows/studio-boundary.yml`) fails a pull request that
+changes `clients/studio/` together with `crates/` or `spec/`; a core
+change Studio needs goes in its own pull request for the maintainer to
+review, unless the maintainer adds the `studio: core approved` label.
+Keeping that line now is what lets Studio move to its own repository
+later without untangling it.
+
 ## Layout of the code
 
 | Folder | What is there |
