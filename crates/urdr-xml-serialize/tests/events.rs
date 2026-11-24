@@ -54,3 +54,32 @@ fn hand_made_markup_is_kept() {
     // The defaulted attribute is not written out.
     assert!(!written.contains("lang="), "{written}");
 }
+
+#[test]
+fn the_declaration_names_the_encoding_written() {
+    // Stored as ISO-8859-1, written as UTF-8: the declaration must say so,
+    // or a parser reads the UTF-8 bytes of "é" as two Latin-1 letters.
+    let input = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n<r>caf\xe9</r>";
+    let events = parse_to_events(input, ParseOptions::default()).unwrap();
+    let written = write_events(&events);
+    assert!(
+        written.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>"),
+        "{written}"
+    );
+    let again = parse_tree(written.as_bytes(), ParseOptions::default()).unwrap();
+    let a = parse_tree(input, ParseOptions::default()).unwrap();
+    assert_eq!(canonical(&a.root_handle()), canonical(&again.root_handle()));
+    assert!(canonical(&again.root_handle()).contains("café"));
+    // A UTF-8 declaration stays as written.
+    let lower = write_events(
+        &parse_to_events(
+            b"<?xml version='1.0' encoding='utf-8'?><r/>",
+            ParseOptions::default(),
+        )
+        .unwrap(),
+    );
+    assert!(
+        lower.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>"),
+        "{lower}"
+    );
+}
