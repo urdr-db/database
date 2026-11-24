@@ -2,7 +2,8 @@
 //! archive: `urdr-bench-collect <criterion-dir> <output-file>`.
 //!
 //! The commit, run date and runner are read from `GITHUB_SHA`,
-//! `URDR_BENCH_DATE` and `RUNNER_OS` when set.
+//! `URDR_BENCH_DATE` and `RUNNER_OS` when set; the machine (processor,
+//! cores, memory) is read from the system.
 
 use std::path::Path;
 use std::process::ExitCode;
@@ -65,6 +66,7 @@ fn main() -> ExitCode {
         "commit": env("GITHUB_SHA"),
         "date": env("URDR_BENCH_DATE"),
         "runner": env("RUNNER_OS"),
+        "machine": urdr_bench::machine::Machine::current().to_json(),
         "results": results,
     });
     let text = match serde_json::to_string_pretty(&doc) {
