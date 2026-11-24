@@ -73,5 +73,11 @@ export default defineConfig(({ mode }) => ({
   server: { fs: { allow: [".", "../typescript", "../../docs/guide"] } },
   // One bundle of about 700 kB (230 kB compressed): served locally, so
   // splitting it buys little. The offline app goes to its own folder.
-  build: { outDir: mode === "app" ? "dist-app" : "dist", sourcemap: true, chunkSizeWarningLimit: 1000 },
+  // The desktop app's build (ST-15) has its own folder too, which
+  // clients/desktop packs into the app.
+  build: {
+    outDir: mode === "app" ? "dist-app" : mode === "desktop" ? "dist-desktop" : "dist",
+    sourcemap: mode !== "desktop",
+    chunkSizeWarningLimit: 1000,
+  },
 }));

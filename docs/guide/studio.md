@@ -331,6 +331,23 @@ a copy of itself, so it opens with no network at all.
 Studio served by a server is not the offline app: it always asks for a
 login first.
 
+### The desktop app
+
+The desktop app is the offline app as a program you install, for macOS,
+Windows and Linux. It works as the offline app does, with three
+differences:
+
+- **Any server, unchanged.** The app connects the way `urdr shell` does,
+  not as a web page, so servers need no `--allow-origin` for it.
+- **Self-signed certificates.** The first time a server's certificate is
+  not one your system trusts, the app shows its fingerprint and asks
+  whether to trust it. Compare it with the server's before you click
+  **Trust**; the app then remembers it, and warns if it ever changes.
+- **Folders on every system.** **Open folder…** on the Projects page works
+  on macOS and Linux too, not only in Chrome and Edge.
+
+How it is built, signed and released: `docs/studio/desktop.md`.
+
 ### Project files and their schemas
 
 Studio checks an XML file in a project against the schemas it names in

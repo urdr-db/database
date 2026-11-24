@@ -41,16 +41,18 @@ from pathlib import Path
 # under docs/. Other files under docs/ are not documentation: a Rust test
 # reads docs/http-api.openapi.json.
 DOCS = re.compile(r"^changelog\.d/|\.md$|(^|/)LICENSE[^/]*$|^docs/.*\.(png|svg|jpe?g|gif|webp)$")
-# Files no Rust build or test reads: the TypeScript client, Studio, the
-# slice 1 scenarios (Node scripts) and the Docker files.
+# Files no Rust build or test of the workspace reads: the TypeScript client,
+# Studio, the desktop app (its own Cargo workspace, checked by desktop.yml),
+# the slice 1 scenarios (Node scripts) and the Docker files.
 NOT_RUST = re.compile(
-    r"^(clients/typescript/|clients/studio/|tests/slice1/|Dockerfile$|\.dockerignore$|docker-compose\.yml$)"
+    r"^(clients/typescript/|clients/studio/|clients/desktop/|tests/slice1/|Dockerfile$|\.dockerignore$|docker-compose\.yml$)"
 )
 # Files every build reads: a change to one of them runs every job.
 SHARED = re.compile(
     r"^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/|\.config/|\.github/|scripts/)"
 )
-DENY = re.compile(r"(^|/)Cargo\.(toml|lock)$|^deny\.toml$")
+# The desktop app's manifests are checked by desktop.yml.
+DENY = re.compile(r"^(?!clients/desktop/)(.*/)?Cargo\.(toml|lock)$|^deny\.toml$")
 # Studio builds the user guide (docs/guide) into its Guides page, so a guide
 # change runs the TypeScript job even though it is Markdown.
 TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")

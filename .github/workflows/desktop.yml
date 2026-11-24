@@ -1,0 +1,218 @@
+name: Desktop app
+
+# Urðr Studio as a desktop app (work package ST-15, `clients/desktop`): a
+# Tauri window around Studio's desktop build. The app has its own Cargo
+# workspace, so ci.yml does not check it; this workflow does.
+#
+# Pull requests that change the app, Studio or the TypeScript client run
+# the Linux checks only: format, clippy, the app's tests and cargo deny.
+# Installers for macOS, Windows and Linux are built when a `v*` tag is
+# pushed, or by hand from the Actions tab (macOS minutes cost 10x and
+# Windows 2x Linux minutes on private repositories). They are kept as
+# workflow artifacts; see docs/studio/desktop.md for releasing them.
+#
+# Signing (decision: unsigned at first). The macOS app is ad-hoc signed,
+# so it runs on Apple silicon, but macOS warns on first open. Once the
+# repository has the secrets below, the macOS job signs and notarizes with
+# them, with no change here:
+#   APPLE_CERTIFICATE (base64 .p12), APPLE_CERTIFICATE_PASSWORD,
+#   APPLE_SIGNING_IDENTITY, and for notarization either APPLE_ID,
+#   APPLE_PASSWORD (app-specific) and APPLE_TEAM_ID, or APPLE_API_ISSUER,
+#   APPLE_API_KEY and APPLE_API_KEY_P8 (the .p8 file's text).
+# Until then, sign on a Mac with clients/desktop/scripts/sign-macos.sh.
+
+on:
+  pull_request:
+    paths:
+      - "clients/desktop/**"
+      - "clients/studio/**"
+      - "clients/typescript/**"
+      - ".github/workflows/desktop.yml"
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  # Studio's desktop build, made once and packed into every installer.
+  studio:
+    name: Studio (desktop build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: validator
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: ./.github/actions/validator
+      - run: npm ci && npm run build
+        working-directory: clients/typescript
+      - run: npm ci && npm run build:desktop
+        working-directory: clients/studio
+      - uses: actions/upload-artifact@v4
+        with:
+          name: studio-desktop
+          retention-days: 1
+          path: clients/studio/dist-desktop
+          if-no-files-found: error
+
+  check:
+    name: Format, clippy, tests, deny
+    needs: studio
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: clients/desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-desktop
+          path: clients/studio/dist-desktop
+      - name: Install the web view and its build tools
+        working-directory: .
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      # Licences and advisories, with the repository's deny.toml (found
+      # by walking up from the manifest).
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: clients/desktop/src-tauri/Cargo.toml
+
+  bundle:
+    name: Installer (${{ matrix.name }})
+    needs: [studio, check]
+    if: github.event_name != 'pull_request'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            out: target/universal-apple-darwin/release/bundle
+          - name: Windows
+            os: windows-latest
+            args: ""
+            out: target/release/bundle
+          # The oldest supported Ubuntu, so the AppImage runs on more systems.
+          - name: Linux
+            os: ubuntu-22.04
+            args: ""
+            out: target/release/bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      SECRET_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      SECRET_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      SECRET_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+      SECRET_APPLE_ID: ${{ secrets.APPLE_ID }}
+      SECRET_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+      SECRET_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      SECRET_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+      SECRET_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      SECRET_APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: clients/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: studio-desktop
+          path: clients/studio/dist-desktop
+      - name: Install the web view and its build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: clients/desktop/src-tauri
+          key: ${{ matrix.name }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      # Signs and notarizes only when the secrets exist (see the top).
+      # Tauri reads these variables; an empty one would make it try.
+      - name: Signing, if set up
+        if: runner.os == 'macOS'
+        run: |
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY \
+                   APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_ISSUER APPLE_API_KEY; do
+            secret=SECRET_$v
+            if [ -n "${!secret}" ]; then
+              echo "::add-mask::${!secret}"
+              echo "$v=${!secret}" >> "$GITHUB_ENV"
+            fi
+          done
+          if [ -n "$SECRET_APPLE_API_KEY_P8" ]; then
+            key="$RUNNER_TEMP/AuthKey.p8"
+            printf '%s' "$SECRET_APPLE_API_KEY_P8" > "$key"
+            echo "APPLE_API_KEY_PATH=$key" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$SECRET_APPLE_SIGNING_IDENTITY" ]; then
+            echo "Signing as the identity in APPLE_SIGNING_IDENTITY."
+          else
+            echo "::notice::No signing secrets: the macOS app is ad-hoc signed and macOS will warn on first open."
+          fi
+      # Studio is built already: skip the app's own build of it.
+      - name: Build the installers
+        run: |
+          echo '{"build":{"beforeBuildCommand":""}}' > "$RUNNER_TEMP/prebuilt.json"
+          npx tauri build ${{ matrix.args }} --config "$RUNNER_TEMP/prebuilt.json"
+      # The .app as well as the .dmg, for signing on a Mac
+      # (scripts/sign-macos.sh); tar keeps its file modes.
+      - name: Pack the macOS app
+        if: runner.os == 'macOS'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          cd "src-tauri/${{ matrix.out }}/macos"
+          tar -czf "urdr-studio-$version-macos.app.tar.gz" *.app
+      - uses: actions/upload-artifact@v4
+        with:
+          name: urdr-studio-desktop-${{ matrix.name }}
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            clients/desktop/src-tauri/${{ matrix.out }}/dmg/*.dmg
+            clients/desktop/src-tauri/${{ matrix.out }}/macos/*.app.tar.gz
+            clients/desktop/src-tauri/${{ matrix.out }}/nsis/*.exe
+            clients/desktop/src-tauri/${{ matrix.out }}/msi/*.msi
+            clients/desktop/src-tauri/${{ matrix.out }}/appimage/*.AppImage
+            clients/desktop/src-tauri/${{ matrix.out }}/deb/*.deb
+            clients/desktop/src-tauri/${{ matrix.out }}/rpm/*.rpm

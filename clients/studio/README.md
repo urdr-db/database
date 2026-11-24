@@ -22,6 +22,7 @@ Studio uses the TypeScript client from this repository, so build that first:
 npm ci
 npm run dev          # http://localhost:5173
 npm run build        # type-checks and writes dist/, and the offline app to dist-app/
+npm run build:desktop  # the desktop app's build, to dist-desktop/ (clients/desktop)
 ```
 
 `npm run build` first builds Studio's schema validator (`npm run validator`): Urdr's validators compiled to WebAssembly, which check project files against their schemas in the browser (decision `offline-validation`). It needs Rust, the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`) and `wasm-bindgen-cli` of the version the crate pins (`cargo install wasm-bindgen-cli --version 0.2.130 --locked`). Run `npm run validator` once before `npm run dev` to have the check there too; without it, project files are not checked against their schemas.
@@ -44,7 +45,7 @@ npm run e2e
 - `src/screens`: the connect screen, the workbench, the browser and the admin screens.
 - `src/guides`: the user guide read at build time, a Markdown renderer, and the examples Studio can open.
 - `src/editor`: the CodeMirror setup, and highlighting shared by the editor and the results.
-- `src/lib`: themes, saved servers, the session, permissions, and what is kept in the browser.
+- `src/lib`: themes, saved servers, the session, permissions, and what is kept in the browser; `desktop.ts` is what the desktop app (`clients/desktop`) does in place of the browser.
 - `src/components`: icons, dialogs, menus, drop-downs, splitters, the mark and the login illustration.
 - `src/styles`: design tokens (`tokens.css`) and the interface (`app.css`).
 - `e2e`: Playwright tests.

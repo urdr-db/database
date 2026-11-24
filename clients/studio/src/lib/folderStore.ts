@@ -10,6 +10,8 @@
 // folder that holds any, rather than lose them. A file changed on disk
 // since Studio read it is not overwritten without asking.
 import { MANIFEST, type Bookmark, type FileLink } from "./projects";
+import { DESKTOP } from "./app";
+import { pickNativeFolder } from "./desktop";
 
 /** The parts of the File System Access API Studio uses that TypeScript's
  * DOM types leave out. */
@@ -27,6 +29,8 @@ declare global {
 
 /** Whether this browser can keep a project in a folder on disk. */
 export function foldersSupported(): boolean {
+  // The desktop app opens folders on every system (ST-15).
+  if (DESKTOP) return true;
   return typeof window !== "undefined" && typeof window.showDirectoryPicker === "function";
 }
 
@@ -60,6 +64,7 @@ export class ChangedOnDiskError extends Error {
 }
 
 export async function pickFolder(): Promise<FileSystemDirectoryHandle> {
+  if (DESKTOP) return pickNativeFolder();
   if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders on disk. Chrome and Edge can.");
   return window.showDirectoryPicker({ id: "urdr-project", mode: "readwrite" });
 }

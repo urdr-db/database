@@ -2,6 +2,9 @@
 **/node_modules
 **/dist
 **/dist-app
+**/dist-desktop
+clients/desktop/src-tauri/target
+clients/desktop/src-tauri/gen
 *.swp
 .DS_Store
 .idea/
