@@ -189,6 +189,17 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
         }
         OpKind::Insert { source, target, .. } => vec![source, target],
         OpKind::Delete(target) => vec![target],
+        OpKind::FtScore(e) => vec![e],
+        OpKind::FtContains {
+            expr,
+            selection,
+            ignore,
+        } => {
+            let mut out = vec![expr.as_ref()];
+            out.extend(selection.exprs());
+            out.extend(ignore.as_deref());
+            out
+        }
         OpKind::ReplaceNode {
             target,
             replacement: other,
@@ -254,6 +265,16 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
     }
     let kind = match op.kind {
         OpKind::Sequence(ops) => OpKind::Sequence(ops.into_iter().map(&mut *f).collect()),
+        OpKind::FtContains {
+            expr,
+            selection,
+            ignore,
+        } => OpKind::FtContains {
+            expr: r!(expr),
+            selection: Box::new(selection.map(&mut *f)),
+            ignore: ignore.map(|i| r!(i)),
+        },
+        OpKind::FtScore(e) => OpKind::FtScore(r!(e)),
         OpKind::Concat(ops) => OpKind::Concat(ops.into_iter().map(&mut *f).collect()),
         OpKind::Call { function, args } => OpKind::Call {
             function,
@@ -623,12 +644,14 @@ pub(crate) fn map_clause(c: Clause, f: &mut impl FnMut(Op) -> Op) -> Clause {
         Clause::For {
             var,
             position,
+            score,
             allowing_empty,
             ty,
             input,
         } => Clause::For {
             var,
             position,
+            score,
             allowing_empty,
             ty,
             input: f(input),

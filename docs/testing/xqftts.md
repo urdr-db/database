@@ -14,7 +14,7 @@ This downloads the suite at the commit pinned in `crates/urdr-qt3-runner/xqftts-
 
 ## In CI
 
-`crates/urdr-qt3-runner/tests/xqftts.rs` checks on every pull request that the whole catalog loads with the pinned counts and that the engine runs every test case without a harness error. A pass-rate gate (85%) is added once the engine supports Full Text.
+`crates/urdr-qt3-runner/tests/xqftts.rs` checks on every pull request that the whole catalog loads with the pinned counts, that the engine runs every test case without a harness error, and that it passes at least 85% of applicable tests (`engine_passes_enough_of_the_suite`).
 
 Pinned now: `ef604a68ed841234ff640d98ee97c196d364e1f3`. Its catalog has 692 test cases in 85 groups that hold test cases.
 
@@ -39,3 +39,5 @@ Options as for the XQUTS runner: `--out`, `--suite`, `--set PREFIX` (test groups
 ### Where Urdr stands
 
 Before Full Text is parsed (24 Nov 2026): 27 of 692 pass (3.9%), the tests that expect a syntax error.
+
+With `contains text` evaluated (24 Nov 2026): 685 of 692 pass (99.0%). 31 of the passes are `Inspect` tests, mostly scores, which pass whenever the query succeeds; without them, 654 of 661 pass (98.9%). The 7 failures: two tests use the suite's default stop-word list, which Urdr does not have; one expects `AIDS` not to stem to `AID`; two search Chinese text, which Urdr does not cut into words, and expect either `FTST0009` or the reference implementation's words; two (`xquery-xpath-composability-queries-results-q9` and `q9b`) find a different set of books for a `window` with stemming.

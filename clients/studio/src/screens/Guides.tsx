@@ -23,6 +23,12 @@ export interface GuidesProps {
 }
 
 /** A group is known by its name, and remembered open by its path of names. */
+/** How far each level of the list is indented. A page's name lines up with
+ * a group's name beside it, past the group's chevron (12px and a 6px gap). */
+const STEP = 16;
+const FOLDER_INDENT = 6;
+const PAGE_INDENT = FOLDER_INDENT + 12 + 6;
+
 const itemKey = (i: GuideItem) => ("page" in i ? i.page.file : i.folder.name);
 
 export function Guides({ goto, onQuery, onPage }: GuidesProps) {
@@ -142,10 +148,10 @@ export function Guides({ goto, onQuery, onPage }: GuidesProps) {
           type="button"
           className="row guide"
           aria-current={i.page.file === file ? "page" : undefined}
-          style={{ paddingLeft: 10 + depth * 18 }}
+          style={{ paddingLeft: PAGE_INDENT + depth * STEP }}
           onClick={() => open(i.page.file)}
         >
-          <span className="name">{i.page.title}</span>
+          <span className="name">{i.page.label}</span>
         </button>
       );
     const isOpen = opened.has(key);
@@ -155,7 +161,7 @@ export function Guides({ goto, onQuery, onPage }: GuidesProps) {
           type="button"
           className="row folder"
           aria-expanded={isOpen}
-          style={{ paddingLeft: 6 + depth * 18 }}
+          style={{ paddingLeft: FOLDER_INDENT + depth * STEP }}
           onClick={() =>
             setOpened((o) => {
               const n = new Set(o);
@@ -181,7 +187,7 @@ export function Guides({ goto, onQuery, onPage }: GuidesProps) {
           <Icon name="search" size={13} />
           <input type="search" aria-label="Search the guides" placeholder="Search the guides" value={search} onChange={(e) => setSearch(e.target.value)} />
         </label>
-        <nav aria-label="Guide pages" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        <nav aria-label="Guide pages" className="guide-pages">
           {q
             ? found.map((p) => item({ page: p }, 0, p.file))
             : GUIDE.map((i) => item(i, 0, itemKey(i)))}
