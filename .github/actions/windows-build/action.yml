@@ -1,0 +1,35 @@
+name: Faster Windows builds
+description: >-
+  On a Windows runner, keeps Microsoft Defender from scanning the build
+  and toolchain folders, and links with rust-lld instead of link.exe. Does
+  nothing on other systems.
+inputs:
+  lld:
+    description: Link with rust-lld; "false" keeps MSVC's link.exe
+    default: "true"
+runs:
+  using: composite
+  steps:
+    # Defender scans every file the compiler and linker write, which is
+    # most of a Rust build's time on Windows runners. The runner is thrown
+    # away after the job, so nothing is left unscanned on a machine that
+    # lives on.
+    - name: Leave the build folders out of Defender's scans
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $paths = @(
+          $env:GITHUB_WORKSPACE,
+          "$env:USERPROFILE\.cargo",
+          "$env:USERPROFILE\.rustup",
+          $env:RUNNER_TEMP
+        )
+        Add-MpPreference -ExclusionPath $paths
+        Add-MpPreference -ExclusionProcess @('cargo.exe', 'rustc.exe', 'rust-lld.exe', 'link.exe')
+    # rust-lld ships with the Rust toolchain and links several times
+    # faster than MSVC's link.exe, which matters for the workspace's many
+    # test binaries.
+    - name: Link with rust-lld
+      if: runner.os == 'Windows' && inputs.lld == 'true'
+      shell: bash
+      run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> "$GITHUB_ENV"

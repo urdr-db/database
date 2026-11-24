@@ -1,0 +1,3 @@
+- Release workflow: a Windows build or test failure no longer stops a release. Linux, macOS, Docker, npm and Studio are published, the draft release says the Windows binary is pending, and the new *Release (Windows)* workflow adds it to the release later, from the tag or a later commit with the same version (decision `release-windows-later`).
+- Release workflow: a published release starts the desktop app's build for its tag, which a tag made by the workflow did not do by itself.
+- CI: Windows jobs leave the build folders out of Microsoft Defender's scans and link with rust-lld, to make Windows tests and builds faster.

@@ -259,15 +259,15 @@ jobs:
             test_os='["ubuntu-latest"]'
             targets="[$linux]"
           else
-            test_os='["ubuntu-latest","macos-latest","windows-latest"]'
+            # Windows is tested and built by release-windows.yml, whose
+            # failure does not stop the release (decision
+            # `release-windows-later`).
+            test_os='["ubuntu-latest","macos-latest"]'
             # x86_64-apple-darwin is built on an Apple silicon runner and
-            # cannot run there (cross). The Windows build links the C runtime
-            # in, so no Visual C++ redistributable is needed.
+            # cannot run there (cross).
             targets=$(jq -c -n --argjson linux "$linux" '[$linux,
               {target: "aarch64-apple-darwin", os: "macos-latest"},
-              {target: "x86_64-apple-darwin", os: "macos-latest", cross: true},
-              {target: "x86_64-pc-windows-msvc", os: "windows-latest",
-               rustflags: "-C target-feature=+crt-static"}]')
+              {target: "x86_64-apple-darwin", os: "macos-latest", cross: true}]')
           fi
           {
             echo "test-os=$test_os"
@@ -326,6 +326,22 @@ jobs:
           retention-days: 1
           path: dist/*
           if-no-files-found: error
+
+  # Tests and builds Windows. Its failure does not stop the release: the
+  # draft then says the Windows binary is pending, and release-windows.yml
+  # started by hand adds it later (decision `release-windows-later`).
+  windows:
+    name: Windows
+    needs: version
+    if: needs.version.outputs.binaries == 'true'
+    # Its `attach` job (only when started by hand) writes to releases; a
+    # called workflow may not ask for more than its caller allows.
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release-windows.yml
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+      version: ${{ needs.version.outputs.version }}
 
   docker:
     name: Docker image
@@ -448,16 +464,26 @@ jobs:
   release:
     name: Release
     # Parts that were not asked for are skipped jobs, which would otherwise
-    # skip this one too.
+    # skip this one too. Every part must pass except Windows, whose
+    # failure only leaves its binary out (decision `release-windows-later`).
     if: >-
-      needs.version.outputs.publish == 'true' && !cancelled() && !failure()
-    needs: [version, test, binaries, docker, npm, studio]
+      needs.version.outputs.publish == 'true' && !cancelled()
+      && needs.version.result == 'success'
+      && contains(fromJSON('["success","skipped"]'), needs.test.result)
+      && contains(fromJSON('["success","skipped"]'), needs.binaries.result)
+      && contains(fromJSON('["success","skipped"]'), needs.docker.result)
+      && contains(fromJSON('["success","skipped"]'), needs.npm.result)
+      && contains(fromJSON('["success","skipped"]'), needs.studio.result)
+    needs: [version, test, binaries, windows, docker, npm, studio]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
       packages: write
+      # To start the desktop app's workflow for the new tag.
+      actions: write
     env:
+      WINDOWS: ${{ needs.windows.result }}
       VERSION: ${{ needs.version.outputs.version }}
       TAG: ${{ needs.version.outputs.tag }}
       DOCKER: ${{ needs.version.outputs.docker }}
@@ -513,6 +539,9 @@ jobs:
           # The Linux binary is built for the image even when the binaries
           # were not asked for; attach it only when they were.
           [ "$BINARIES" = true ] || rm -f urdr-*-x86_64-unknown-linux-musl.tar.gz
+          # The Windows binary is built beside its tests; it goes on the
+          # release only when they passed too (decision `release-windows-later`).
+          [ "$WINDOWS" = success ] || rm -f urdr-*-x86_64-pc-windows-msvc.zip
           sha256sum * > SHA256SUMS && cat SHA256SUMS
       - name: Push the image to GHCR
         if: env.DOCKER == 'true'
@@ -539,9 +568,22 @@ jobs:
           ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
           ls dist/urdr-studio-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`.")
           ls dist/urdr-studio-app-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-app-$VERSION.zip\` is the offline Studio, which needs no server: publish it on an HTTPS site (docs/studio/running.md).")
+          if [ "$BINARIES" = true ] && [ "$WINDOWS" != success ]; then
+            notes+=("**Windows binary pending:** the Windows tests or build did not pass in this run. It will be added to this release with the *Release (Windows)* workflow (docs/releasing.md).")
+            echo "::warning::Windows did not pass; the release has no Windows binary yet. Add it later with the Release (Windows) workflow."
+          fi
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
             --notes "${notes[*]}"
+      # The desktop app's installers, built from the tag for signing on a
+      # Mac (scripts/sign-macos.sh). The tag above was made with the
+      # workflow's token, which starts no `push` workflows, so the run is
+      # started here; a tag pushed by hand starts desktop.yml by itself.
+      - name: Start the desktop app build
+        if: github.ref_type != 'tag' && env.ATTACH == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh workflow run desktop.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
 
   cleanup:
     name: Remove the release branch

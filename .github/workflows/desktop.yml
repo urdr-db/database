@@ -151,6 +151,11 @@ jobs:
         with:
           name: studio-desktop
           path: clients/studio/dist-desktop
+      # Defender only: the installer's Windows resources are linked as
+      # Tauri expects, with link.exe.
+      - uses: ./.github/actions/windows-build
+        with:
+          lld: "false"
       - name: Install the web view and its build tools
         if: runner.os == 'Linux'
         run: |
