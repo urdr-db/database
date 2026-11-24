@@ -370,12 +370,17 @@ async fn resources() {
     assert_eq!(doc.status, StatusCode::OK);
     assert!(doc.content_type.starts_with("application/xml"));
     assert_eq!(doc.text(), "<entry num=\"1\"><lemma>všemír</lemma></entry>");
+    // Stored XML may hold XHTML scripts; the API shares Studio's origin,
+    // so a browser must not run them or guess another type.
+    assert_eq!(doc.headers["x-content-type-options"], "nosniff");
+    assert_eq!(doc.headers["content-security-policy"], "sandbox");
     let bin = get("/v1/databases/dict/documents/haller/scan.png").await;
     assert_eq!(bin.content_type, "application/octet-stream");
     assert_eq!(bin.body, png);
     let missing = get("/v1/databases/dict/documents/haller/2.xml").await;
     assert_eq!(missing.status, StatusCode::NOT_FOUND);
     assert_eq!(missing.json()["code"], "urdr:RES0001");
+    assert_eq!(missing.headers["content-security-policy"], "sandbox");
 
     // Listings, in JSON and XML.
     assert_eq!(
