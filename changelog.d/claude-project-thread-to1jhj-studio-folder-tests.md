@@ -1,1 +1,0 @@
-- Studio: an end-to-end test for projects kept in a folder on disk: new files and folders, a taken name, renaming files and folders, refusing a kind the folder cannot hold, and deleting a folder, with files Studio does not show left untouched.

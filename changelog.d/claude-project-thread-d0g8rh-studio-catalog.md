@@ -1,1 +1,0 @@
-- Urðr Studio: completion in query tabs takes the server's built-in functions from the TypeScript client's `BUILTIN_FUNCTIONS`; Studio's own `functions.json` is gone (decision `studio-boundary`).

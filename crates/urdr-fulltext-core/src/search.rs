@@ -45,6 +45,109 @@ pub fn cut_term(term: &str) -> &str {
     &term[..end]
 }
 
+/// What a pair term starts with: a character no word has, so pair terms
+/// sort before every word and are never a word, nor start with a prefix.
+/// Unlike [`LEMMA_MARK`], so a pair is never taken for a lemma.
+const PAIR_MARK: char = '\u{2}';
+
+/// The first term past every lemma key and pair term: walks through the
+/// words in order start here or after.
+pub const KEYS_END: &str = "\u{3}";
+
+/// `from`, or [`KEYS_END`] when `from` sorts before it, so a walk through
+/// the words from there leaves out the lemma keys and pair terms.
+pub fn past_keys(from: &str) -> &str {
+    if from < KEYS_END { KEYS_END } else { from }
+}
+
+/// Puts in `out` the term an index keeps for common words `first` and
+/// `second` one right after the other, at the position of `first`; false,
+/// leaving `out` empty, when it would be longer than [`MAX_TERM`].
+fn pair_term_into(first: &str, second: &str, out: &mut String) -> bool {
+    out.clear();
+    if PAIR_MARK.len_utf8() + first.len() + 1 + second.len() > MAX_TERM {
+        return false;
+    }
+    out.push(PAIR_MARK);
+    out.push_str(first);
+    out.push(' ');
+    out.push_str(second);
+    true
+}
+
+/// Finds, word by word, each two common words one right after the other
+/// (stop words of any language, [`AnalysisConfig::is_common`]), which an
+/// index also keeps as one pair term at the position of the first. A
+/// phrase of common words, such as `a a` or `k tomu`, then reads the
+/// pair's short postings instead of each word's long ones (decision
+/// `fulltext-common-pairs`).
+#[derive(Debug, Default)]
+pub struct Pairs {
+    /// The position of the last word, when it was common.
+    last: Option<u32>,
+    last_term: String,
+    pair: String,
+}
+
+impl Pairs {
+    /// Forgets the last word, as a new unit starts.
+    pub fn clear(&mut self) {
+        self.last = None;
+    }
+
+    /// Word `term` (cut to [`MAX_TERM`]) at `position` of the unit: the
+    /// pair term it ends, with the position of the word before, if any.
+    pub fn next(
+        &mut self,
+        config: &AnalysisConfig,
+        term: &str,
+        position: u32,
+    ) -> Option<(&str, u32)> {
+        if !config.is_common(term) {
+            self.last = None;
+            return None;
+        }
+        let before = self.last.replace(position);
+        let found = match before {
+            Some(p) if p.checked_add(1) == Some(position) => {
+                pair_term_into(&self.last_term, term, &mut self.pair).then_some(p)
+            }
+            _ => None,
+        };
+        self.last_term.clear();
+        self.last_term.push_str(term);
+        found.map(|p| (self.pair.as_str(), p))
+    }
+}
+
+/// The terms phrase `seq` (search forms, cut to [`MAX_TERM`]) is looked
+/// up by, each with its offset from the phrase's first word, in order of
+/// offset: the pair term of each two common words one right after the
+/// other ([`Pairs`]), and every other word alone. They occur at those
+/// offsets exactly where the phrase does.
+pub fn phrase_terms(config: &AnalysisConfig, seq: &[(String, bool)]) -> Vec<(String, u32)> {
+    let mut out: Vec<(String, u32)> = Vec::with_capacity(seq.len());
+    let mut covered = vec![false; seq.len()];
+    let mut pair = String::new();
+    for (i, w) in seq.windows(2).enumerate() {
+        if config.is_common(&w[0].0)
+            && config.is_common(&w[1].0)
+            && pair_term_into(&w[0].0, &w[1].0, &mut pair)
+        {
+            out.push((std::mem::take(&mut pair), i as u32));
+            covered[i] = true;
+            covered[i + 1] = true;
+        }
+    }
+    for (i, (t, _)) in seq.iter().enumerate() {
+        if !covered[i] {
+            out.push((t.clone(), i as u32));
+        }
+    }
+    out.sort_by_key(|&(_, o)| o);
+    out
+}
+
 /// The analyzers of one full-text definition, for reading and searching
 /// units.
 #[derive(Clone)]
@@ -281,11 +384,14 @@ impl TextSearch {
     pub fn search_units(&self, units: &[UnitText], query: &FtQuery) -> Result<Vec<(usize, f64)>> {
         let mut all: BTreeMap<String, BTreeMap<UnitKey, Vec<u32>>> = BTreeMap::new();
         let mut words = 0u64;
+        let mut pairs = Pairs::default();
         for (i, u) in units.iter().enumerate() {
             let key = (0, u32::try_from(i).unwrap_or(u32::MAX));
             words += u.tokens.len() as u64;
+            pairs.clear();
             for t in &u.tokens {
-                all.entry(cut_term(&t.term).to_owned())
+                let term = cut_term(&t.term);
+                all.entry(term.to_owned())
                     .or_default()
                     .entry(key)
                     .or_default()
@@ -296,6 +402,13 @@ impl TextSearch {
                         .entry(key)
                         .or_default()
                         .push(t.position);
+                }
+                if let Some((pair, at)) = pairs.next(&self.config, term, t.position) {
+                    all.entry(pair.to_owned())
+                        .or_default()
+                        .entry(key)
+                        .or_default()
+                        .push(at);
                 }
             }
         }
@@ -339,7 +452,12 @@ impl TextSearch {
                 let words = expand(
                     &p,
                     MAX_PREFIX_TERMS,
-                    |from| Ok(all.range(from.to_owned()..).next().map(|(t, _)| t.clone())),
+                    |from| {
+                        Ok(all
+                            .range(past_keys(from).to_owned()..)
+                            .next()
+                            .map(|(t, _)| t.clone()))
+                    },
                     || too_many_pattern_terms(&p),
                 )?;
                 for t in words {
@@ -599,7 +717,8 @@ impl Needed {
         match query {
             FtQuery::Words(_) | FtQuery::Lemma(_) => {
                 for seq in index.word_forms(query) {
-                    self.terms.extend(seq.into_iter().map(|(t, _)| t));
+                    let terms = phrase_terms(index.analysis(), &seq);
+                    self.terms.extend(terms.into_iter().map(|(t, _)| t));
                 }
             }
             FtQuery::Prefix(text) => {
@@ -743,7 +862,8 @@ pub fn combine<T: TermPostings>(
             let mut stop = true;
             for seq in index.word_forms(query) {
                 stop &= seq.len() == 1 && seq[0].1;
-                let terms: Vec<&T> = seq
+                let plan = phrase_terms(index.analysis(), &seq);
+                let terms: Vec<&T> = plan
                     .iter()
                     .map(|(t, _)| lookups.terms.get(t).unwrap_or(&no_term))
                     .collect();
@@ -778,14 +898,16 @@ pub fn combine<T: TermPostings>(
                         for (i, &w) in order.iter().enumerate() {
                             place[w] = i;
                         }
-                        let lists: Vec<&Postings> = place
+                        let lists: Vec<(&Postings, u32)> = place
                             .iter()
-                            .map(
-                                |&i| match i.checked_sub(1).and_then(|i| narrowed[i].as_ref()) {
+                            .zip(&plan)
+                            .map(|(&i, &(_, offset))| {
+                                let p = match i.checked_sub(1).and_then(|i| narrowed[i].as_ref()) {
                                     Some(p) => p,
                                     None => smallest,
-                                },
-                            )
+                                };
+                                (p, offset)
+                            })
                             .collect();
                         phrases(&lists, add);
                     }
@@ -1019,7 +1141,8 @@ fn part_size<T: TermPostings>(index: &TextSearch, part: &FtQuery, lookups: &Look
             .word_forms(part)
             .iter()
             .map(|seq| {
-                seq.iter()
+                phrase_terms(index.analysis(), seq)
+                    .iter()
                     .map(|(t, _)| lookups.terms.get(t).map_or(0, TermPostings::size))
                     .min()
                     .unwrap_or(0)
@@ -1042,14 +1165,19 @@ fn spans<T: TermPostings>(
     lookups: &Lookups<T>,
     keep: Option<&Postings>,
 ) -> std::result::Result<Spans, T::Error> {
-    let of_postings = |p: &Postings| {
+    // Each position of `p` starts a match `last` words long, less one.
+    let of_postings = |p: &Postings, last: u32| {
         let mut out = Spans::default();
         let mut within = keep.map(Within::new);
         for (i, (u, ps)) in p.iter().enumerate() {
             if within.as_mut().is_some_and(|w| !w.has(u)) {
                 continue;
             }
-            out.push(u, p.words(i), ps.iter().map(|&x| (x, x)));
+            out.push(
+                u,
+                p.words(i),
+                ps.iter().map(|&x| (x, x.saturating_add(last))),
+            );
         }
         out
     };
@@ -1058,8 +1186,9 @@ fn spans<T: TermPostings>(
         FtQuery::Words(_) | FtQuery::Lemma(_) => {
             let no_term = T::empty();
             for seq in index.word_forms(part) {
-                let mut terms: Vec<Cow<'_, Postings>> = Vec::with_capacity(seq.len());
-                for (t, _) in &seq {
+                let plan = phrase_terms(index.analysis(), &seq);
+                let mut terms: Vec<Cow<'_, Postings>> = Vec::with_capacity(plan.len());
+                for (t, _) in &plan {
                     let t = lookups.terms.get(t).unwrap_or(&no_term);
                     terms.push(match keep {
                         Some(k) => Cow::Owned(t.within(k)?),
@@ -1070,11 +1199,12 @@ fn spans<T: TermPostings>(
                 let Some((head, rest)) = terms.split_first() else {
                     continue;
                 };
+                // The phrase's last word, from its first.
+                let n = u32::try_from(seq.len().saturating_sub(1)).unwrap_or(u32::MAX);
                 if rest.is_empty() {
-                    out = out.union(of_postings(head));
+                    out = out.union(of_postings(head, n));
                     continue;
                 }
-                let n = rest.len() as u32;
                 let mut at = vec![0usize; rest.len()];
                 let mut found = Spans::default();
                 'unit: for (i, (u, ps)) in head.iter().enumerate() {
@@ -1091,12 +1221,11 @@ fn spans<T: TermPostings>(
                         head.words(i),
                         ps.iter()
                             .filter(|&&p| {
-                                others
-                                    .iter()
-                                    .enumerate()
-                                    .all(|(j, qs)| qs.binary_search(&(p + 1 + j as u32)).is_ok())
+                                others.iter().zip(&plan[1..]).all(|(qs, &(_, d))| {
+                                    qs.binary_search(&p.saturating_add(d)).is_ok()
+                                })
                             })
-                            .map(|&p| (p, p + n)),
+                            .map(|&p| (p, p.saturating_add(n))),
                     );
                 }
                 out = out.union(found);
@@ -1104,12 +1233,12 @@ fn spans<T: TermPostings>(
         }
         FtQuery::Prefix(text) => {
             if let Some(p) = lookups.prefixes.get(text) {
-                out = of_postings(p);
+                out = of_postings(p, 0);
             }
         }
         FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
             if let Some(p) = pattern_key(part).and_then(|k| lookups.patterns.get(&k)) {
-                out = of_postings(p);
+                out = of_postings(p, 0);
             }
         }
         FtQuery::Or(parts) => {
@@ -1355,6 +1484,134 @@ mod tests {
             want.truncate(n);
             proptest::prop_assert_eq!(best_by(ranked, n, rank), want);
         }
+    }
+
+    /// Common words of Czech (`a`, `k`, `tomu`), English (`the`) and
+    /// Latin (`et`), and words common in none.
+    const PAIR_WORDS: [&str; 7] = ["a", "k", "tomu", "the", "et", "pes", "les"];
+
+    /// A unit of `words`, read by the analyzer of `language`.
+    fn unit_of(words: &[&str], language: Language) -> UnitText {
+        let text = words.join(" ");
+        let a = crate::analysis::Analyzer::new(language);
+        UnitText {
+            tokens: a.analyze(&text),
+            text,
+            marks: Vec::new(),
+        }
+    }
+
+    /// The units where some search form of `phrase` occurs, word after
+    /// word, checking every position.
+    fn units_with_phrase(index: &TextSearch, units: &[UnitText], phrase: &str) -> Vec<usize> {
+        let forms = index.forms(phrase);
+        (0..units.len())
+            .filter(|&i| {
+                let ts = &units[i].tokens;
+                forms.iter().any(|seq| {
+                    ts.iter().any(|t| {
+                        seq.iter().enumerate().all(|(j, (term, _))| {
+                            ts.iter().any(|u| {
+                                u.position == t.position + j as u32 && cut_term(&u.term) == term
+                            })
+                        })
+                    })
+                })
+            })
+            .collect()
+    }
+
+    proptest::proptest! {
+        /// A phrase found through pair terms of common words is found
+        /// exactly where its words occur one after the other, whatever
+        /// the languages of the text.
+        #[test]
+        fn phrases_with_pairs_match_a_check_of_every_position(
+            units in proptest::collection::vec(
+                (proptest::collection::vec(0..PAIR_WORDS.len(), 0..12), 0..Language::ALL.len()),
+                1..8,
+            ),
+            phrase in proptest::collection::vec(0..PAIR_WORDS.len(), 1..5),
+        ) {
+            let index = TextSearch::new(FullTextDef::elements("e"));
+            let units: Vec<UnitText> = units
+                .iter()
+                .map(|(ws, l)| {
+                    let ws: Vec<&str> = ws.iter().map(|&w| PAIR_WORDS[w]).collect();
+                    unit_of(&ws, Language::ALL[*l])
+                })
+                .collect();
+            let phrase: Vec<&str> = phrase.iter().map(|&w| PAIR_WORDS[w]).collect();
+            let phrase = phrase.join(" ");
+            let mut got: Vec<usize> = index
+                .search_units(&units, &FtQuery::Words(phrase.clone()))
+                .unwrap()
+                .into_iter()
+                .map(|(i, _)| i)
+                .collect();
+            got.sort_unstable();
+            proptest::prop_assert_eq!(got, units_with_phrase(&index, &units, &phrase));
+        }
+    }
+
+    #[test]
+    fn pairs_of_common_words_count_each_occurrence() {
+        let index = TextSearch::new(FullTextDef::elements("e"));
+        let units = [
+            unit_of(&["a", "a", "a", "pes"], Language::Czech),
+            unit_of(&["a", "a", "les", "pes"], Language::Czech),
+        ];
+        let found = index
+            .search_units(&units, &FtQuery::Words("a a".into()))
+            .unwrap();
+        // Twice in the first unit, once in the second, at equal length.
+        assert_eq!(found.iter().map(|f| f.0).collect::<Vec<_>>(), [0, 1]);
+        assert!(found[0].1 > found[1].1);
+    }
+
+    #[test]
+    fn a_pair_of_common_words_spans_both_in_near() {
+        let index = TextSearch::new(FullTextDef::elements("e"));
+        let units = [
+            unit_of(&["k", "tomu", "pes"], Language::Czech),
+            unit_of(&["k", "tomu", "les", "pes"], Language::Czech),
+        ];
+        let near = |distance| FtQuery::Near {
+            parts: vec![
+                FtQuery::Words("k tomu".into()),
+                FtQuery::Words("pes".into()),
+            ],
+            distance,
+            ordered: true,
+        };
+        let found = |q| -> Vec<usize> {
+            index
+                .search_units(&units, &q)
+                .unwrap()
+                .into_iter()
+                .map(|f| f.0)
+                .collect()
+        };
+        assert_eq!(found(near(0)), [0]);
+        let mut both = found(near(1));
+        both.sort_unstable();
+        assert_eq!(both, [0, 1]);
+    }
+
+    #[test]
+    fn pair_terms_sort_before_every_word() {
+        let config = AnalysisConfig::default();
+        let seq = |ws: &[&str]| -> Vec<(String, bool)> {
+            ws.iter().map(|w| ((*w).to_owned(), false)).collect()
+        };
+        let terms = phrase_terms(&config, &seq(&["pes", "a", "a", "les"]));
+        assert_eq!(terms.len(), 3);
+        assert_eq!(terms[0], ("pes".to_owned(), 0));
+        assert_eq!(terms[2], ("les".to_owned(), 3));
+        assert!(terms[1].0.as_str() < KEYS_END && terms[1].1 == 1);
+        assert_eq!(past_keys(&terms[1].0), KEYS_END);
+        assert_eq!(past_keys(""), KEYS_END);
+        assert_eq!(past_keys("a"), "a");
     }
 
     #[test]

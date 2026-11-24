@@ -1,1 +1,0 @@
-- `urdr-http-api`: a `PUT` of a binary resource with `Urdr-Transaction` is now a step of that transaction instead of `501`, and `GET` in a transaction returns binary resources too.

@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: run the W3C XQuery Full Text Test Suite (XQFTTS) with `urdr-xqftts`, fetched by `scripts/fetch-xqftts.sh`; unsupported-feature errors never count as passes (FT-06).

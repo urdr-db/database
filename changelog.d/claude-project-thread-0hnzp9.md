@@ -1,2 +1,0 @@
-- `urdr-engine`: queries run on the server can `import schema` an XML Schema stored in a database or kept from a listed schema site, named by its `at` location (relative to the context document), and use `validate { }` and the schema's types; the schema is read with the caller's permissions, and compiled schemas are kept server-wide by content, so a schema compiles once and an edit takes effect at once (SA-08).
-- `urdr-xq-analyze`: `SchemaImportError::NotFound` lets a host say why no schema was found; it is reported as `XQST0059` with the reason (SA-08).

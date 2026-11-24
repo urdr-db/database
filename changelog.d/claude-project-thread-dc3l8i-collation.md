@@ -1,2 +1,0 @@
-- `urdr-xq-plan`, `urdr-xq-exec`: the pragma `(# urdr:default-collation URI #) { ... }` gives one expression its own default collation, used by comparisons, string functions, `order by`, `group by` and `default-collation()` (X-04).
-- `urdr-xslt`: `[xsl:]default-collation` on any element applies to every expression inside it, comparison operators included (X-04).

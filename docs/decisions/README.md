@@ -40,6 +40,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`format-upgrade`](format-upgrade.md) | 2026-11-22 | Each database records a data-format version; old ones are refused until `urdr upgrade` backs them up and copies them into the new format |
 | [`fulltext-boost-facets`](fulltext-boost-facets.md) | 2026-11-24 | `ft:search` gets a `boost` option by element name; facets are a documented `group by` recipe, not a function |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
+| [`fulltext-common-pairs`](fulltext-common-pairs.md) | 2026-11-24 | The full-text index also keeps each two common words next to each other as one term, so phrases of common words read short lists |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
