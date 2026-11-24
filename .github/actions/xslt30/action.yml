@@ -101,3 +101,36 @@ runs:
         retention-days: ${{ inputs.retention-days }}
         path: target/xslt30-holdout
         if-no-files-found: ignore
+    # Conformance guard (decision `conformance-guard`,
+    # docs/testing/conformance-guard.md): a pull request fails if a case
+    # that passes on main no longer passes. On main it only warns, then
+    # records this run's passing cases as the next baseline.
+    - name: Fetch the conformance baseline
+      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: bash scripts/conformance-baseline.sh xslt30-passing target/xslt30-baseline
+    - name: Compare with main (XSLT 3.0)
+      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -f target/xslt30-baseline/passing.txt ]; then exit 0; fi
+        if [ "$GITHUB_EVENT_NAME" = push ]; then
+          python3 scripts/conformance-guard.py compare target/xslt30-baseline/passing.txt target/xslt30-report target/xslt30-holdout \
+            || echo "::warning::XSLT 3.0 cases that passed on the previous main run fail now; see the run summary"
+        else
+          python3 scripts/conformance-guard.py compare target/xslt30-baseline/passing.txt target/xslt30-report target/xslt30-holdout
+        fi
+    - name: Record passing cases
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: python3 scripts/conformance-guard.py record target/xslt30-report target/xslt30-holdout target/xslt30-passing/passing.txt
+    - uses: actions/upload-artifact@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        name: xslt30-passing
+        retention-days: 30
+        path: target/xslt30-passing

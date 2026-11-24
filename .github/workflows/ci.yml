@@ -187,6 +187,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.qt3 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -207,13 +211,18 @@ jobs:
         run: bash scripts/chartbook.sh qt3 target/qt3-report target/qt3-holdout
 
   # The XSLT 3.0 suite, visible set and holdout (counts only), as the QT3
-  # report does for XQuery. Measures and never fails on a pass rate; the
-  # run summary compares the two rates.
+  # report does for XQuery. Never fails on a pass rate; the run summary
+  # compares the two rates. Like QT3, it fails a pull request that breaks a
+  # case passing on main (the conformance guard).
   xslt30-report:
     name: XSLT 3.0 report
     needs: changes
     if: needs.changes.outputs.xslt30 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
