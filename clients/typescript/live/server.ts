@@ -60,7 +60,9 @@ export async function serve(dataDir: string): Promise<LiveServer> {
     process: child,
     stop: () =>
       new Promise<void>((resolve) => {
-        if (child.exitCode !== null) return resolve();
+        // Stopped already: by an earlier stop (a kill sets signalCode, not
+        // exitCode) or on its own.
+        if (child.exitCode !== null || child.signalCode !== null) return resolve();
         child.once("exit", () => resolve());
         child.kill("SIGKILL");
       }),
