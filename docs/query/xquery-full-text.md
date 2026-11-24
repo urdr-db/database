@@ -59,4 +59,6 @@ Urdr offers every optional part of Full Text, so it never raises the errors by w
 
 **Limits.** Combining matches can multiply them (`ftand` takes every pair, `occurs` and `ftnot` every combination), so an evaluation step that would hold more than 100,000 matches stops with `urdr:LIMT0001`. `occurs … times` is computed without the exponential construction of the formal semantics but gives the same answers.
 
+The server reports Full Text in the protocol handshake as `XQFT30` in `Welcome.languages` (invariant 12, spec/protocol §4), as Update is reported as `XQUF30`.
+
 Unsupported-feature errors never count as passes in the test suite (decision [`xqft-scoring`](../decisions/xqft-scoring.md)). The suite gate (`engine_passes_enough_of_the_suite` in `urdr-qt3-runner/tests/xqftts.rs`) requires 85% of applicable tests.

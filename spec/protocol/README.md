@@ -216,6 +216,10 @@ An item larger than the frame limit is split: every piece but the last has `cont
 
 From 1.2 the server lists `XQUF30` in `Welcome.languages`: XQuery queries may use the XQuery Update Facility 3.0, `fn:put`, and the updating functions `urdr:delete-document` and `urdr:rename-document`. An updating query works out its changes in one snapshot and saves them all in one transaction, or nothing. It fails with `urdr:TXN0001` if another transaction changed one of its documents first; nothing is changed then, and running it again is safe. Its changes must stay in one database (`urdr:TXN0002`), and it may not name one document in two of `fn:put`, `urdr:delete-document` and `urdr:rename-document` (`urdr:UPD0001`). It needs `write` on each collection it changes. A server that does not list `XQUF30` rejects update syntax with `err:XPST0003`. Update queries can also be steps of a transaction (§4e).
 
+### Full Text
+
+The server lists `XQFT30` in `Welcome.languages` when queries may use XQuery and XPath Full Text 3.0: `contains text` with its match options and positional filters, and score variables (`for $x score $s`, `let score $s`). Thesauri and stop-word lists named in a query are documents in the database, found by URI. This is a value of an existing field, so it needs no new protocol version; a server that does not list `XQFT30` rejects `contains text` with `err:XPST0003` or `urdr:NIMP0001`.
+
 ### Cancellation
 
 `Cancel` carries the request id of the request to stop in its frame header. The server stops that request and ends it with `Error` `urdr:CANC0001`. If the request has already finished, the server ignores the `Cancel`. `Cancel` gets no reply of its own.

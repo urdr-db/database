@@ -2552,6 +2552,12 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         "{:?}",
         w.languages
     );
+    // XQuery and XPath Full Text 3.0 (FT-06, invariant 12).
+    assert!(
+        w.languages.iter().any(|l| l == "XQFT30"),
+        "{:?}",
+        w.languages
+    );
 }
 
 #[tokio::test]
