@@ -327,6 +327,7 @@ impl<'s> Checker<'s> {
             ));
         }
         self.conflicts("mode", "XTSE0545", &["name", "use-accumulators"])?;
+        self.mode_accumulators()?;
         self.conflicts(
             "output",
             "XTSE1560",
@@ -348,7 +349,12 @@ impl<'s> Checker<'s> {
     /// names a single item (`XTSE0020`), and an absent context item has
     /// no type (`XTSE3088`).
     fn context_items(&self) -> Result<()> {
-        for d in self.s.declarations.iter().filter(|d| d.element.name == "template") {
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "template")
+        {
             for c in xsl_children(&d.element, "context-item") {
                 let used = c.text("use").map_or("optional", str::trim);
                 if d.element.attr("name").is_none() && used != "required" {
@@ -425,6 +431,54 @@ impl<'s> Checker<'s> {
         Ok(())
     }
 
+    /// `XTSE0545`: `xsl:mode` declarations of one name and the highest
+    /// precedence that name different sets of accumulators.
+    fn mode_accumulators(&self) -> Result<()> {
+        type Set = Vec<(String, String)>;
+        let mut seen: HashMap<Option<Name>, Vec<(u32, Set, Pos)>> = HashMap::new();
+        for d in self
+            .s
+            .declarations
+            .iter()
+            .filter(|d| d.element.name == "mode")
+        {
+            let Some(text) = d.element.text("use-accumulators") else {
+                continue;
+            };
+            let mut set: Set = text
+                .split_whitespace()
+                .map(
+                    |t| match resolve_qname(t, &d.element.settings.names, None) {
+                        Ok(q) if t != "#all" => (q.uri, q.local),
+                        _ => (String::new(), t.to_owned()),
+                    },
+                )
+                .collect();
+            set.sort();
+            set.dedup();
+            seen.entry(name(&d.element, "name")).or_default().push((
+                d.precedence,
+                set,
+                d.element.pos,
+            ));
+        }
+        for (n, values) in seen {
+            let top = values.iter().map(|v| v.0).max().unwrap_or(0);
+            let at_top: Vec<_> = values.iter().filter(|v| v.0 == top).collect();
+            if let Some(other) = at_top.iter().find(|v| v.1 != at_top[0].1) {
+                let what = n
+                    .as_ref()
+                    .map_or_else(|| "the unnamed one".to_owned(), display);
+                return Err(self.err(
+                    "XTSE0545",
+                    format!("xsl:mode declarations for {what} name different accumulators"),
+                    other.2,
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `XTSE1222`: keys of one name that disagree on `composite`.
     /// `XTSE0270`: a name test in both `xsl:strip-space` and
     /// `xsl:preserve-space` at one precedence.
@@ -446,7 +500,10 @@ impl<'s> Checker<'s> {
             {
                 return Err(self.err(
                     "XTSE1210",
-                    format!("the collation '{c}' of key {} is not supported", display(&n)),
+                    format!(
+                        "the collation '{c}' of key {} is not supported",
+                        display(&n)
+                    ),
                     d.element.pos,
                 ));
             }

@@ -63,16 +63,25 @@ stylesheet text
    are copied into one buffer and each is parsed from its own range of
    it, so parser and analyzer spans map back to line and column in the
    right module. A pattern is parsed as XPath and then checked against
-   the narrower pattern grammar.
-5. **Cross-checks** (`analyze.rs`): names that must be unique, references
-   that must resolve (templates, attribute sets, character maps, modes),
-   rules tying an element to its parent or siblings.
+   the narrower pattern grammar. The parsed expression no longer shows
+   parentheses, so a predicate pattern must start its text with `.`
+   (after any comments): `(.[...])` is `XTSE0340`, as is `/key(...)`.
+5. **Cross-checks** (`analyze.rs`): names that must be unique (accumulators
+   included, `XTSE3350`), references that must resolve (templates,
+   attribute sets, character maps, modes), rules tying an element to its
+   parent or siblings, the collations of keys (`XTSE1210`, `XTSE1220`)
+   and the accumulators that declarations of one mode name
+   (`XTSE0545`). An unknown XSLT instruction without `xsl:fallback` is
+   `XTSE0010` even in forwards-compatible mode, and modules may not
+   disagree on `input-type-annotations` (`XTSE0265`).
 6. **Generation** (`generate.rs`). This is where XSLT becomes XQuery:
    - each **template** becomes a function in a private namespace, taking
      the node it runs on, the focus position and size, a map of
      parameters and a map of tunnel parameters;
    - each **mode** becomes a dispatcher function that tries the rules'
-     patterns best first, then falls back to the mode's built-in rule;
+     patterns best first, then falls back to the mode's built-in rule.
+     A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
+     element and attribute, which are all untyped here;
    - a pattern step with predicates is tested by selecting the
      candidates from the node's parent and checking that the node is
      among them, so positional predicates count siblings; a node without
@@ -90,10 +99,14 @@ stylesheet text
      templates with holes for the stylesheet's own expressions;
      `xsl:analyze-string` calls the engine function
      `urdr:analyze-string`, which allows a regex that matches an empty
-     string, as XSLT 3.0 does (decision `analyze-string-zero-length`);
+     string, as XSLT 3.0 does (decision `analyze-string-zero-length`).
+     Templates called in `xsl:matching-substring` read the captured
+     substrings for `regex-group()` from a hidden `#regex` tunnel entry,
+     which `xsl:non-matching-substring` removes;
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
-     as secondary results.
+     as secondary results; a marker in the content of another (a nested
+     `xsl:result-document`) becomes a result document of its own.
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
@@ -115,7 +128,13 @@ stylesheet text
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of
-     the modules must agree (`XTSE3087`);
+     the modules must agree (`XTSE3087`, types compared without spans).
+     With `use="absent"` each global variable's value is the body of a
+     function item called at once, so its focus is absent;
+   - `xsl:context-item` checks the template's context item with
+     `instance of`, without converting it (`XTTE0590`); with
+     `use="absent"` the body runs without a focus. Its static rules
+     (`XTSE0020`, `XTSE3088`) are in `analyze.rs`;
    - a template parameter converts a supplied value to its type with
      `XTTE0590` and its default with `XTTE0600`. A parameter with an
      `as` type that excludes the empty sequence and no default is
@@ -212,6 +231,16 @@ stylesheet text
      namespace on an element in no namespace is `XTDE0440`, bad
      document content `XTDE0420`, sort keys that cannot be compared
      `XTDE1030`, and a function result of the wrong type `XTTE0780`.
+   - `key()` searches only trees whose root is a document node
+     (`XTDE1270`), and `current-grouping-key()` in a group made by
+     `group-starting-with` or `group-ending-with` is `XTDE1071`;
+   - `document()` resolves a relative reference against the base URI of
+     its second argument, `XTDE1162` when that has none; without one it
+     uses the node's base URI, else the stylesheet's. Spaces in the
+     reference are escaped;
+   - with XSLT 1.0 behaviour, `xsl:value-of` with a `separator` keeps
+     every item, and a key declared in that mode compares its values as
+     strings.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

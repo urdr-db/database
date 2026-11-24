@@ -394,17 +394,36 @@ fn split_result_documents(
     let mut documents: Vec<ResultDocument> = Vec::new();
     let mut principal = Vec::new();
     let mut replaced: Option<ResultDocument> = None;
+    // The markers with their content, outermost first; a marker in the
+    // content of another (a nested xsl:result-document) is a result
+    // document of its own.
+    let is_marker = |i: &Item| matches!(i, Item::Map(m) if get(m, RESULT_DOCUMENT_KEY).is_some());
+    let mut markers: Vec<(urdr_xdm::XdmMap, Vec<Item>)> = Vec::new();
+    let mut pending: Vec<Item> = Vec::new();
     for item in raw.iter() {
-        let Item::Map(m) = item else {
+        if is_marker(item) {
+            pending.push(item.clone());
+        } else {
             principal.push(item.clone());
-            continue;
-        };
-        let Some(href) = get(m, RESULT_DOCUMENT_KEY) else {
-            principal.push(item.clone());
-            continue;
-        };
-        let href = text(Some(href));
-        let value = get(m, "value").unwrap_or_default();
+        }
+    }
+    pending.reverse();
+    while let Some(Item::Map(m)) = pending.pop() {
+        let mut own = Vec::new();
+        let mut nested = Vec::new();
+        for i in get(&m, "value").unwrap_or_default().iter() {
+            if is_marker(i) {
+                nested.push(i.clone());
+            } else {
+                own.push(i.clone());
+            }
+        }
+        markers.push((m, own));
+        pending.extend(nested.into_iter().rev());
+    }
+    for (m, value) in &markers {
+        let href = text(get(m, RESULT_DOCUMENT_KEY));
+        let value: Sequence = value.iter().cloned().collect();
         let index = text(get(m, "names")).parse::<usize>().unwrap_or(0);
         let names = generated_names.get(index).cloned().unwrap_or_default();
         let format = text(get(m, "format"));
