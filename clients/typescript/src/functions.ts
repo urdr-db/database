@@ -202,7 +202,7 @@ export const BUILTIN_FUNCTIONS: readonly BuiltinFunction[] = [
   {"prefix":"array","name":"sort","arities":[1,2,3],"since":"3.1"},
   {"prefix":"array","name":"subarray","arities":[2,3],"since":"3.1"},
   {"prefix":"array","name":"tail","arities":[1],"since":"3.1"},
-  {"prefix":"ft","name":"locate","arities":[2],"since":"1.0"},
+  {"prefix":"ft","name":"locate","arities":[2,3],"since":"1.0"},
   {"prefix":"ft","name":"score","arities":[1],"since":"1.0"},
   {"prefix":"ft","name":"search","arities":[2,3],"since":"1.0"},
   {"prefix":"ft","name":"snippet","arities":[2,3],"since":"1.0"},

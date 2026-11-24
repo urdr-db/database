@@ -920,6 +920,8 @@ async fn dispatch<B: Backend>(
                 skip: m.skip,
                 language: m.language,
                 no_latin_rules: m.no_latin_rules,
+                // The protocol has no lemma field yet (FT-07 part 2).
+                lemmas: false,
             };
             b.create_fulltext_index(u, &m.database, &m.collection, &m.name, &spec)
         }),

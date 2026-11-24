@@ -1241,9 +1241,16 @@ impl Resources {
             let coll = doc.path.rsplit_once('/').map_or("", |(c, _)| c);
             (doc.database.clone(), coll.to_owned())
         });
-        // Each candidate's database, collection and paths.
-        let mut by_db: BTreeMap<String, Vec<(usize, String, Vec<urdr_xq_plan::IndexPath>)>> =
-            BTreeMap::new();
+        // Each candidate's number, collection, paths, whether it searches
+        // by lemma and its `language` option, per database.
+        type Wanted = (
+            usize,
+            String,
+            Vec<urdr_xq_plan::IndexPath>,
+            bool,
+            Option<urdr_fulltext::Language>,
+        );
+        let mut by_db: BTreeMap<String, Vec<Wanted>> = BTreeMap::new();
         let candidates = fulltext_candidates(&plan);
         if candidates.is_empty() {
             return Ok(plan);
@@ -1262,10 +1269,13 @@ impl Resources {
             let Some(coll) = available::search_collection(&over, &readable[&db]) else {
                 continue;
             };
-            by_db
-                .entry(db)
-                .or_default()
-                .push((i, coll, c.paths.clone()));
+            by_db.entry(db).or_default().push((
+                i,
+                coll,
+                c.paths.clone(),
+                c.lemma,
+                c.language.as_deref().map(urdr_fulltext::Language::from_tag),
+            ));
         }
         let mut chosen: HashMap<usize, String> = HashMap::new();
         for (db, wants) in by_db {
@@ -1275,7 +1285,7 @@ impl Resources {
                     let mut out = Vec::new();
                     let mut indexes: HashMap<String, Vec<urdr_catalog::FullTextInfo>> =
                         HashMap::new();
-                    for (i, coll, paths) in wants {
+                    for (i, coll, paths, lemma, language) in wants {
                         if !indexes.contains_key(&coll) {
                             let found = match ctx.catalog.fulltext_indexes(&snapshot, &coll).await {
                                 Ok(f) => f,
@@ -1284,7 +1294,17 @@ impl Resources {
                             };
                             indexes.insert(coll.clone(), found);
                         }
-                        if let Some(info) = available::choose_index(&indexes[&coll], &paths) {
+                        // A search by lemma needs an index with lemmas
+                        // (FT-07), and a search with option `language` an
+                        // index of that default language; without one the
+                        // nodes are searched directly, as asked.
+                        let usable: Vec<urdr_catalog::FullTextInfo> = indexes[&coll]
+                            .iter()
+                            .filter(|info| !lemma || info.def.lemmas)
+                            .filter(|info| language.is_none_or(|l| l == info.def.language))
+                            .cloned()
+                            .collect();
+                        if let Some(info) = available::choose_index(&usable, &paths) {
                             out.push((i, info.name.clone()));
                         }
                     }

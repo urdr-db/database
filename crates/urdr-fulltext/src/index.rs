@@ -42,8 +42,8 @@ use urdr_fulltext_core::analysis::{ANALYZER_VERSION, AnalysisConfig, Analyzer};
 use urdr_fulltext_core::pattern::TermPattern;
 use urdr_fulltext_core::postings::{Postings, UnitKey, Within};
 use urdr_fulltext_core::search::{
-    Lookups, MAX_PREFIX_TERMS, Needed, TermPostings, TextSearch, best_by, combine, cut_term, rank,
-    too_many_pattern_terms, too_many_prefix_terms,
+    Lookups, MAX_PREFIX_TERMS, Needed, TermPostings, TextSearch, best_by, combine, cut_term,
+    lemma_key, rank, too_many_pattern_terms, too_many_prefix_terms,
 };
 use urdr_fulltext_core::unit::{Langs, Out, Words};
 use urdr_fulltext_core::{FtQuery, FullTextDef, UnitText};
@@ -458,9 +458,17 @@ struct UnitWords<'a, T> {
 }
 
 impl<T: Terms> Words for UnitWords<'_, T> {
-    fn word(&mut self, _: &Analyzer, term: &str, _: usize, _: usize, position: u32) {
+    fn word(&mut self, analyzer: &Analyzer, term: &str, _: usize, _: usize, position: u32) {
         self.count += 1;
         self.terms.add(self.unit, cut_term(term), position);
+        // Lemma keys at the word's position (FT-07); they are not words,
+        // so the unit's length leaves them out.
+        if analyzer.has_lemmatizer() {
+            for l in analyzer.lemmas(term) {
+                self.terms
+                    .add(self.unit, &lemma_key(cut_term(&l)), position);
+            }
+        }
     }
 }
 

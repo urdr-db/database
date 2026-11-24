@@ -36,6 +36,12 @@ pub struct FullTextCandidate<'a> {
     /// The `limit` option, when the options are a map constructor whose
     /// `limit` entry is a non-negative integer literal.
     pub limit: Option<usize>,
+    /// Whether the search is by lemma (option `lemma`, FT-07): only an
+    /// index with lemmas can answer it.
+    pub lemma: bool,
+    /// The `language` option, an `xml:lang` tag: only an index of that
+    /// default language can answer the search.
+    pub language: Option<String>,
 }
 
 /// An [`OpKind::FullTextScan`] of a plan, as listed by [`fulltext_scans`].
@@ -53,6 +59,8 @@ pub struct FullTextScanRef<'a> {
     pub query: &'a Op,
     /// The `limit` option, if the plan shows it.
     pub limit: Option<usize>,
+    /// Whether the search is by lemma (option `lemma`).
+    pub lemma: bool,
 }
 
 /// The source and paths of `op` if it is an index scan from a document
@@ -119,6 +127,70 @@ pub fn options_may_boost(options: &Op) -> bool {
     })
 }
 
+/// The value of option `key` of `ft:search` options `options`: `Some(None)`
+/// without options or without the key, `Some(Some(value))` when the
+/// options are a map constructor with literal keys, and `None` when the
+/// plan cannot tell.
+fn option_entry<'a>(options: Option<&'a Op>, key: &str) -> Option<Option<&'a Op>> {
+    let Some(options) = options else {
+        return Some(None);
+    };
+    let OpKind::MapConstructor(entries) = &options.kind else {
+        return None;
+    };
+    let mut found = None;
+    for (k, v) in entries {
+        let OpKind::Literal(k) = &k.kind else {
+            return None;
+        };
+        if k.as_str() == Some(key) {
+            found = Some(v);
+        }
+    }
+    Some(found)
+}
+
+/// The `lemma` option of `ft:search` options `options` (FT-07):
+/// `Some(false)` without options or without the key, `Some(b)` when the
+/// options are a map constructor with literal keys whose `lemma` is
+/// `true()`, `false()` or a boolean literal, and `None` when the plan
+/// cannot tell.
+#[must_use]
+pub fn literal_lemma(options: Option<&Op>) -> Option<bool> {
+    let Some(v) = option_entry(options, "lemma")? else {
+        return Some(false);
+    };
+    match &v.kind {
+        OpKind::Literal(v) => match v.payload() {
+            Payload::Boolean(b) => Some(*b),
+            _ => None,
+        },
+        OpKind::Call { function, args }
+            if args.is_empty()
+                && function.namespace == Namespace::Fn
+                && matches!(function.local, "true" | "false") =>
+        {
+            Some(function.local == "true")
+        }
+        _ => None,
+    }
+}
+
+/// The `language` option of `ft:search` options `options` (FT-07), the
+/// language of text without `xml:lang`: `Some(None)` without it,
+/// `Some(Some(tag))` when it is a string literal in a map constructor
+/// with literal keys, and `None` when the plan cannot tell.
+#[must_use]
+pub fn literal_language(options: Option<&Op>) -> Option<Option<String>> {
+    let Some(v) = option_entry(options, "language")? else {
+        return Some(None);
+    };
+    match &v.kind {
+        OpKind::Literal(v) => v.as_str().map(|t| Some(t.to_owned())),
+        _ => None,
+    }
+}
+
 /// `op` as a candidate, if it is a call of `ft:search` an index could
 /// answer.
 fn candidate(op: &Op) -> Option<FullTextCandidate<'_>> {
@@ -139,10 +211,17 @@ fn candidate(op: &Op) -> Option<FullTextCandidate<'_>> {
                 ..
             }
     );
+    // Whether to search by lemma must be known to pick an index with
+    // lemmas; otherwise the nodes are searched directly.
+    let lemma = literal_lemma(args.get(2))?;
+    // So must the language of text without `xml:lang`.
+    let language = literal_language(args.get(2))?;
     host_value.then(|| FullTextCandidate {
         source,
         paths,
         query,
+        lemma,
+        language,
         limit: args
             .get(2)
             .filter(|o| !options_may_boost(o))
@@ -236,6 +315,7 @@ fn collect_scans<'a>(op: &'a Op, out: &mut Vec<FullTextScanRef<'a>>) {
         source,
         paths,
         query,
+        options,
         limit,
         ..
     } = &op.kind
@@ -247,6 +327,7 @@ fn collect_scans<'a>(op: &'a Op, out: &mut Vec<FullTextScanRef<'a>>) {
             paths,
             query,
             limit: *limit,
+            lemma: literal_lemma(options.as_deref()).unwrap_or(false),
         });
     }
     for c in children(op) {
