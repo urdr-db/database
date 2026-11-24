@@ -29,6 +29,7 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
+import { checkOffline, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
@@ -188,6 +189,34 @@ interface SchemaCheck {
   status: "valid" | "invalid" | "unchecked";
   schemas: string[];
   note: string;
+}
+
+/** One issue of a schema check, from the server or the browser. */
+interface SchemaIssue {
+  constraint: string;
+  path: string;
+  message: string;
+  language: string;
+  severity: string;
+}
+
+/** A schema check's issues as the editor's problems, each at its line. */
+function schemaProblems(text: string, issues: readonly SchemaIssue[]): Problem[] {
+  return issues.map((i) => ({
+    // Schematron advice is a warning, and so is an XSD issue without a
+    // constraint: a part of the schema that could not be checked. RELAX NG
+    // and DTD errors have no constraint.
+    severity: i.severity === "error" && (i.language !== "xsd" || i.constraint) ? "error" : "warning",
+    message: i.message,
+    constraint: i.constraint || undefined,
+    source: "schema",
+    ...(locate(text, i.path) ?? { line: 1, column: 1 }),
+  }));
+}
+
+/** A schema's address as the user knows it: a project file by its path. */
+function projectName(uri: string): string {
+  return uri.startsWith(PROJECT_SCHEME) ? decodeURI(uri.slice(PROJECT_SCHEME.length)) : uri;
 }
 
 function basename(path: string): string {
@@ -1339,26 +1368,32 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
     validate: async (id, text) => {
-      const ref = tabs.find((t) => t.id === id)?.document;
-      if (!ref || !client) return { problems: [], languages: [] };
+      const tab = tabs.find((t) => t.id === id);
+      const ref = tab?.document;
+      // A project file is checked in the browser, logged in or not: the
+      // server cannot see it (decision `offline-validation`).
+      const file = tab?.file;
+      if (!file && (!ref || !client)) return { problems: [], languages: [] };
       let schema: SchemaCheck;
       let problems: Problem[] = [];
       let languages: readonly string[] = [];
       try {
-        const report = await client.validate(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" });
-        if (report.httpSchemas.length > 0 && httpAnswer.current === undefined) setHttpAsk((asked) => asked ?? report.httpSchemas);
-        schema = { status: report.status === "no-schema" ? "unchecked" : report.status, schemas: report.schemas, note: report.note };
+        let report: { status: string; schemas: readonly string[]; note: string; languages: readonly string[]; issues: readonly SchemaIssue[] };
+        if (file) {
+          if (!VALIDATOR_BUILT) return { problems: [], languages: [] };
+          report = await checkOffline(file.project, file.path, text);
+        } else {
+          const r = await client!.validate(ref!.database, ref!.path, text, { allowHttp: httpAnswer.current === "allowed" });
+          if (r.httpSchemas.length > 0 && httpAnswer.current === undefined) setHttpAsk((asked) => asked ?? r.httpSchemas);
+          report = r;
+        }
+        schema = {
+          status: report.status === "no-schema" ? "unchecked" : report.status === "valid" ? "valid" : "invalid",
+          schemas: file ? report.schemas.map(projectName) : [...report.schemas],
+          note: report.note,
+        };
         languages = report.languages;
-        problems = report.issues.map((i) => ({
-          // Schematron advice is a warning, and so is an XSD issue
-          // without a constraint: a part of the schema the server could
-          // not check. RELAX NG and DTD errors have no constraint.
-          severity: i.severity === "error" && (i.language !== "xsd" || i.constraint) ? "error" : "warning",
-          message: i.message,
-          constraint: i.constraint || undefined,
-          source: "schema",
-          ...(locate(text, i.path) ?? { line: 1, column: 1 }),
-        }));
+        problems = schemaProblems(text, report.issues);
       } catch (e) {
         // A schema that does not load or may not be read, or a server
         // without Validate: the text is still well-formed, so say why
@@ -1366,7 +1401,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
       }
       patch(id, () => ({ schema }));
-      refreshOutline(id, ref, text, schema.schemas.join("\n"));
+      if (ref && client) refreshOutline(id, ref, text, schema.schemas.join("\n"));
       return { problems, languages };
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,

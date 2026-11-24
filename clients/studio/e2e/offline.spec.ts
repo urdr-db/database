@@ -73,3 +73,62 @@ test("the offline app edits a project with no server, and runs it after a login"
   await run.click();
   await expect(page.getByRole("region", { name: "Results" })).toContainText("3");
 });
+
+const GRAMMAR = `<grammar xmlns="http://relaxng.org/ns/structure/1.0" xmlns:sch="http://purl.oclc.org/dsdl/schematron">
+  <start><element name="letters"><oneOrMore><element name="letter">
+    <attribute name="n"/>
+    <sch:pattern><sch:rule context="letter"><sch:assert test="@n castable as xs:integer">n must be a number</sch:assert></sch:rule></sch:pattern>
+    <text/>
+  </element></oneOrMore></element></start>
+</grammar>`;
+
+async function replaceDocument(page: Page, text: string) {
+  const editor = page.getByRole("textbox", { name: "Document" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  // Inserted whole, as a paste would, so the editor's closing of tags as
+  // they are typed does not double them.
+  await page.keyboard.insertText(text);
+}
+
+async function newFile(page: Page, name: string) {
+  await panel(page).getByRole("button", { name: "New file" }).click();
+  await dialog(page).getByLabel("Name").fill(name);
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+}
+
+test("the offline app checks a project file against its schema with no server", async ({ page, context }) => {
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Letters");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  // No network at all: the validator comes from the app's own copy.
+  await context.setOffline(true);
+
+  await newFile(page, "letters.rng");
+  await replaceDocument(page, GRAMMAR);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+
+  await newFile(page, "one.xml");
+  const hint = `<?xml-model href="letters.rng" schematypens="http://relaxng.org/ns/structure/1.0"?>`;
+  await replaceDocument(page, `${hint}\n<letters><letter n="x">Dear Ada</letter><note/></letters>`);
+  const checks = page.getByRole("region", { name: "Checks" });
+  await page.getByRole("button", { name: "Problems", exact: true }).click();
+  // The grammar's error and the rule it carries, each at its place.
+  await expect(checks).toContainText("n must be a number");
+  await expect(checks.locator(".message.problem")).toHaveCount(2);
+
+  // Fixed, the document is valid against the project's schema.
+  await replaceDocument(page, `${hint}\n<letters><letter n="1">Dear Ada</letter></letters>`);
+  await expect(checks.locator(".message.problem")).toHaveCount(0);
+  await expect(checks).toContainText("valid against letters.rng");
+  await context.setOffline(false);
+});

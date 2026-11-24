@@ -40,6 +40,8 @@ runs:
         node --test tests/slice1/scenario.mjs
         # The same scenario over the HTTP API (P1-23).
         node --test tests/slice1/http.mjs
+    # Urðr Studio's schema validator (decision `offline-validation`).
+    - uses: ./.github/actions/validator
     # Urðr Studio on the client just built (clients/studio, ST-03).
     - shell: bash
       working-directory: clients/studio

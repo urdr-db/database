@@ -24,6 +24,8 @@ npm run dev          # http://localhost:5173
 npm run build        # type-checks and writes dist/, and the offline app to dist-app/
 ```
 
+`npm run build` first builds Studio's schema validator (`npm run validator`): Urdr's validators compiled to WebAssembly, which check project files against their schemas in the browser (decision `offline-validation`). It needs Rust, the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`) and `wasm-bindgen-cli` of the version the crate pins (`cargo install wasm-bindgen-cli --version 0.2.130 --locked`). Run `npm run validator` once before `npm run dev` to have the check there too; without it, project files are not checked against their schemas.
+
 `npm run dev` serves Studio from its own origin, so start the server with `--allow-origin http://localhost:5173` to let it connect (decision `websocket-origin`). Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
 
 Saved servers, the open tabs, the query history and the panel sizes live in the browser's local storage. Studio never saves a password there: the browser's own password manager can remember it, and any password an older Studio saved is deleted the next time Studio starts.

@@ -109,6 +109,21 @@ in flight, and very long texts are not checked. The checks go through
 the unlogged client (`unlogged` in `lib/requests.ts`), so they stay out
 of the Logs page.
 
+**Checking project files against their schemas** (`offlineCheck.ts`,
+`validator/`, decision `offline-validation`). A project file is checked
+in the browser, with or without a login, by `urdr-validate-wasm`: the
+server's validators compiled to WebAssembly, run in a worker
+(`validator/worker.ts`) so a large schema does not freeze the editor.
+`npm run build` builds the module first (`npm run validator`, which runs
+`cargo xtask build-wasm src/validator/pkg`; it needs Rust, the
+`wasm32-unknown-unknown` target and the pinned `wasm-bindgen-cli`). A
+development server without the module runs, and checks no project file
+against a schema (`VALIDATOR_BUILT`). A check is a conversation: the
+validator lists the schema addresses it needed and was not given, and
+`checkOffline` finds them (a project file for `project:/` addresses,
+else a download over https kept in the `urdr-schemas` cache) and asks
+again. Documents stored in Urðr are still checked by the server.
+
 ## Where the user is
 
 `lib/route.ts` turns Studio's place (the page, Browse's database,

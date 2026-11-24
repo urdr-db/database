@@ -58,10 +58,11 @@ docker run -d --name urdr -p 127.0.0.1:7878:7878 -v urdr-data:/data ghcr.io/sile
 
 To bind-mount a host folder instead of a volume, create it owned by uid 65532 with mode `0700`, or run the container as the folder's owner with `--user`: the server refuses a data directory that other accounts can write.
 
-Building the image yourself takes the Linux binary first (the image builds Studio, but not the server):
+Building the image yourself takes the Linux binary and Studio's schema validator first (the image builds Studio, but not the server or the validator, which need Rust; `clients/studio/README.md` lists what the validator needs):
 
 ```sh
 cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
+cargo xtask build-wasm clients/studio/src/validator/pkg
 docker build -t urdr .
 ```
 
