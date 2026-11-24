@@ -210,6 +210,7 @@ pub fn parse_source(
         builder.event(e)?;
     }
     flush(&mut builder, &mut pending, &mut pending_text, false)?;
+    builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
 }
 

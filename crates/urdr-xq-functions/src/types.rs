@@ -1064,6 +1064,18 @@ static TYPES: &[Entry] = &[
         &["xs:string", "map(*)"],
         "item()*",
     ),
+    (
+        Namespace::Urdr,
+        "unparsed-entity-public-id",
+        &["xs:string", "node()"],
+        "xs:string",
+    ),
+    (
+        Namespace::Urdr,
+        "unparsed-entity-uri",
+        &["xs:string", "node()"],
+        "xs:anyURI",
+    ),
 ];
 
 #[cfg(test)]

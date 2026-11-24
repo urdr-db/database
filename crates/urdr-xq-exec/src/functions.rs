@@ -828,7 +828,7 @@ pub(crate) fn builtin(
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
-        Namespace::Math => None,
+        Namespace::Math | Namespace::Urdr => None,
         Namespace::Ft => return crate::fulltext::call(f.local, &args, cx, span),
         Namespace::Validate => return crate::validation::call(f.local, &args, cx, span),
         Namespace::Xpath => return crate::evaluate::evaluate(&args, cx, span),

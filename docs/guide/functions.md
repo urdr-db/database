@@ -18,7 +18,7 @@ prefixes below are already declared in every query, so you can write
 | `ft` | `urn:urdr:ft` | Full-text search |
 | `validate` | `urn:urdr:validate` | RELAX NG and Schematron checks |
 | `xpath` | `urn:urdr:xpath` | Running XPath given as a string |
-| `urdr` | `urn:urdr` | Deleting and renaming documents in update queries |
+| `urdr` | `urn:urdr` | Unparsed entities of a document; deleting and renaming documents in update queries |
 
 ## Full-text search (`ft:`)
 
@@ -81,6 +81,24 @@ For example,
 counts the Czech entries of `$dict`. The expression runs with the query's
 own permissions and limits. A mistake in it fails with its own error
 code, such as `err:XPST0003` for a syntax error.
+
+## Unparsed entities (`urdr:`)
+
+A DTD can declare an **unparsed entity**, a name for a file that is not
+XML, such as an image: `<!ENTITY logo SYSTEM "logo.gif" NDATA gif>`. An
+attribute then names the entity, as in `<figure src="logo"/>`. These
+functions find the file for such a name.
+
+| Function | What it gives |
+| --- | --- |
+| `urdr:unparsed-entity-uri($name, $node)` | The location of the entity `$name` of the document `$node` is in, as an absolute URI, such as `http://example.com/docs/logo.gif`. |
+| `urdr:unparsed-entity-public-id($name, $node)` | The entity's public identifier, if it has one. |
+
+Both give an empty string when there is no such entity. They work on
+documents read with `fn:doc` or `fn:parse-xml`; documents stored in a
+database keep no DTD, so for them the answer is always empty. For
+example, `$doc//figure ! urdr:unparsed-entity-uri(@src, .)` lists the
+files a document's figures show.
 
 ## Deleting and moving documents (`urdr:`)
 

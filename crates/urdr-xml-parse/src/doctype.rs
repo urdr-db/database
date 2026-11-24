@@ -179,6 +179,20 @@ pub struct NotationDecl {
     pub system_id: Option<String>,
 }
 
+/// An unparsed entity (`<!ENTITY name SYSTEM "..." NDATA notation>`), as
+/// XDM keeps it in the `unparsed-entities` property of a document node
+/// (XDM 3.1, section 6.1.2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnparsedEntity {
+    /// The entity name.
+    pub name: String,
+    /// The system identifier, resolved against the base URI of the entity
+    /// the declaration is in when it is relative.
+    pub system_id: String,
+    /// The public identifier, if one is declared.
+    pub public_id: Option<String>,
+}
+
 /// `<!ENTITY name ...>`, a general entity.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityDecl {

@@ -680,6 +680,36 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
 /// their definitions.
 fn xslt_functions(e: &mut Expr, base_uri: &str) {
     let _ = walk_exprs(e, &mut |x| {
+        // A reference to `unparsed-entity-uri#1` or `#2` (or the
+        // public-id one) becomes an inline function that calls it with
+        // two arguments, the first form with the context node at the
+        // time of the reference.
+        if let ExprKind::NamedFunctionRef { name, arity } = &x.kind
+            && (name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none())
+            && matches!(
+                name.local.as_str(),
+                "unparsed-entity-uri" | "unparsed-entity-public-id"
+            )
+            && matches!(arity.as_str(), "1" | "2")
+        {
+            let f = &name.local;
+            let text = if arity == "1" {
+                format!(
+                    "let $Q{{{GEN_NS}}}c := try {{ . }} catch Q{{{ERR_NS}}}XPDY0002 {{ () }} \
+                     return function($Q{{{GEN_NS}}}e as Q{{{XS_NS}}}string) {{ \
+                       Q{{{FN_NS}}}{f}($Q{{{GEN_NS}}}e, $Q{{{GEN_NS}}}c) }}"
+                )
+            } else {
+                format!(
+                    "function($Q{{{GEN_NS}}}e as Q{{{XS_NS}}}string, $Q{{{GEN_NS}}}c as node()) {{ \
+                       Q{{{FN_NS}}}{f}($Q{{{GEN_NS}}}e, $Q{{{GEN_NS}}}c) }}"
+                )
+            };
+            if let Ok(t) = parse_template(&text, Vec::new()) {
+                *x = t;
+            }
+            return Ok(());
+        }
         let ExprKind::FunctionCall { name, args } = &x.kind else {
             return Ok(());
         };
@@ -725,7 +755,48 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                     Err(_) => return Ok(()),
                 }
             }
-            ("unparsed-entity-uri" | "unparsed-entity-public-id", 1 | 2) => string(""),
+            // The engine functions `urdr:unparsed-entity-uri` and
+            // `urdr:unparsed-entity-public-id` (decision
+            // `unparsed-entity-functions`), with the checks of sections 20.1.1
+            // and 20.1.2: no context node, or a tree whose root is not a
+            // document node, is XTDE1370 or XTDE1380.
+            (f @ ("unparsed-entity-uri" | "unparsed-entity-public-id"), 1 | 2) => {
+                let Some(entity) = arg(0) else { return Ok(()) };
+                let (code, what) = if f == "unparsed-entity-uri" {
+                    ("XTDE1370", "unparsed-entity-uri()")
+                } else {
+                    ("XTDE1380", "unparsed-entity-public-id()")
+                };
+                // Without a second argument, the context node: absent in
+                // a function body.
+                let node = arg(1).unwrap_or_else(|| {
+                    parse_template(
+                        "try { . } catch Q{http://www.w3.org/2005/xqt-errors}XPDY0002 { () }",
+                        Vec::new(),
+                    )
+                    .unwrap_or_else(|_| empty())
+                });
+                let n = format!("$Q{{{GEN_NS}}}n");
+                let text = format!(
+                    "let {n} := $Q{{{GEN_NS}}}_node return \
+                     if ({n} instance of node() and root({n}) instance of document-node()) \
+                     then Q{{{URDR}}}{f}($Q{{{GEN_NS}}}_entity, {n}) \
+                     else if (empty({n}) or {n} instance of node()) then $Q{{{GEN_NS}}}_error \
+                     else root({n})",
+                    URDR = urdr_xq_functions::URDR_NAMESPACE,
+                );
+                let error = error_call(
+                    code,
+                    &format!("{what} needs a context node or a node whose root is a document node"),
+                );
+                match parse_template(
+                    &text,
+                    vec![("_node", node), ("_entity", entity), ("_error", error)],
+                ) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
             // The base URI of the stylesheet element the expression is
             // in, which differs between modules (section 5.1.1).
             ("static-base-uri", 0) if !base_uri.is_empty() => {

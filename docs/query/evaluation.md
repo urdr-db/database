@@ -1104,6 +1104,16 @@ most 256 of them), so evaluating the same expression again with other
 values only calls it. Static errors keep their own codes (`XPST0003`,
 `XPST0008`, `XPST0017`); options of the wrong type are `XPTY0004`.
 
+`urdr:unparsed-entity-uri($name, $node)` and
+`urdr:unparsed-entity-public-id($name, $node)` (decision
+`unparsed-entity-functions`, module `builtins/urdr.rs` of `urdr-xq-functions`)
+read the `unparsed-entities` property of the document node at the root
+of `$node` through `TreeSource::unparsed_entity`. The in-memory tree
+keeps the property for documents the parser built (`fn:doc`,
+`fn:parse-xml`, XSLT sources); other trees, constructed and stored ones
+among them, have none. A missing entity, a missing public identifier or
+a root that is not a document node gives a zero-length value.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 

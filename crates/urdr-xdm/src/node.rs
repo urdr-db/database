@@ -168,6 +168,15 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The unparsed entity `name` of a document node (the
+    /// `unparsed-entities` property, XDM 3.1, section 6.1.2), as its
+    /// absolute system identifier and its public identifier. `None` when
+    /// the document declares no such entity, for other nodes, and by
+    /// default, for trees that keep no DTD.
+    fn unparsed_entity(&self, _node: NodeKey, _name: &str) -> Option<UnparsedEntity> {
+        None
+    }
+
     /// For a namespace node that [`NodeHandle::namespace_nodes`] made, its
     /// element and its prefix. `None` for every node of an ordinary tree,
     /// which is the default.
@@ -175,6 +184,10 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
         None
     }
 }
+
+/// An unparsed entity of a document: `(system identifier, public
+/// identifier)`, the system identifier an absolute URI.
+pub type UnparsedEntity = (Arc<str>, Option<Arc<str>>);
 
 /// The namespace nodes of one element, made on demand for the namespace
 /// axis. Trees do not store namespace nodes; an element's in-scope
@@ -422,6 +435,12 @@ impl NodeHandle {
     /// Whether the node is an IDREF or IDREFS.
     pub fn is_idrefs(&self) -> bool {
         self.tree.is_idrefs(self.key)
+    }
+
+    /// The unparsed entity `name` of this document node; see
+    /// [`TreeSource::unparsed_entity`].
+    pub fn unparsed_entity(&self, name: &str) -> Option<UnparsedEntity> {
+        self.tree.unparsed_entity(self.key, name)
     }
 }
 
