@@ -55,7 +55,8 @@ the file's folder.
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
 1024). Times are seconds, or a string ending in `ms`, `s`, `m` (or `min`)
 or `h`, such as `"90s"` or `"5m"`. The sandbox settings and the query limits are explained in
-[Users, security and limits](security.md).
+[Users, security and limits](security.md), and values to pick for your
+machine in [Running a server in production](production.md).
 
 A complete example file:
 

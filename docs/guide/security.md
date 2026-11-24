@@ -141,6 +141,9 @@ rough estimate, meant to stop a runaway query before it takes the server
 down, not to bill exactly. Results already sent stay sent when the result
 limit is hit. Either way the connection stays open.
 
+For values to pick on your machine, see
+[Recommended limits](production.md#recommended-limits).
+
 ## Connection limits
 
 | Limit | Default | Set with |

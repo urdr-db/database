@@ -66,6 +66,9 @@ you want the full detail, but you should not need to.
     grows, how compaction shrinks it, and when it runs.
   - [Users, security and limits](security.md): logging in, users and
     roles, the sandbox, login rate limits and query limits.
+  - [Running a server in production](production.md): recommended
+    limits for small, medium and large machines, and a certificate that
+    browsers trust (Let's Encrypt or your university's IT).
   - [Monitoring a server](monitoring.md): the server's own log and its
     metrics, in Studio and for Prometheus.
   - [Upgrading Urdr](upgrading.md): data-format versions and

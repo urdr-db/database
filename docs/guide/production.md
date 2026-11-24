@@ -1,0 +1,273 @@
+# Running a server in production
+
+This page is for the step from "it runs on my laptop" to "other people
+use it every day": how much memory and how many queries to allow on your
+machine, and how to get a certificate that browsers trust. Every setting
+named here is described in the [configuration reference](configuration.md);
+what each limit does when it is reached is in
+[Users, security and limits](security.md#query-limits).
+
+## Recommended limits
+
+### Why limits matter
+
+A limit is a promise about the worst case. Without one, a single query
+that builds a huge result, or a script that opens hundreds of connections,
+can take all of the machine's memory, and then the operating system stops
+the server for everyone. With limits, that one query fails with an error
+and everyone else carries on. Think of the fuses in a house: each circuit
+may draw only so much, so a faulty kettle trips its own fuse instead of
+burning the wiring.
+
+The limits are not a reservation. A server allowed 32 GiB for queries
+uses only what its queries actually hold, usually far less. The numbers
+below are chosen so that even the worst case, every allowed query holding
+its whole allowance at once, still fits in memory.
+
+### Where the memory goes
+
+Urdr's memory use adds up from a few parts. Each has its own setting
+under `[limits]` or `[storage]` in `urdr.toml`:
+
+| Part | Worst case | Setting |
+| --- | --- | --- |
+| Queries running at once | `running_queries` x `query_memory` | `[limits]` |
+| Page cache of each open database | `cache` per database, filled only as pages are read | `[storage] cache` |
+| Uploads arriving in pieces | `upload_buffer` per connection, and only for users who may write | `[limits]` |
+| A document being stored | its size; at most `document_size` | `[limits]` |
+| The in-memory request log | `keep` x about 5 KB (50 MB by default) | `[log] keep` |
+
+The first line is the big one, so it is the one to size against your
+memory. A rule of thumb: keep `running_queries` x `query_memory` at or
+below **half the machine's memory**. The other half covers the page
+caches, uploads, the operating system and its file cache (which makes
+reading the database files fast). The memory count per query is a rough
+estimate, meant to stop a runaway query rather than to measure exactly,
+so the headroom matters.
+
+### For an 8-core server with 64 GB of memory
+
+```toml
+[limits]
+query_memory = "1GiB"        # default
+running_queries = 32         # default: 4 per core
+query_time = "1m"            # default 5m
+connections = 512            # default
+connections_per_address = 32 # default 64
+upload_buffer = "256MiB"     # default 512MiB
+document_size = "512MiB"     # default
+
+[storage]
+cache = "2GiB"               # default 1GiB, per database
+```
+
+What this gives, in the worst case: 32 queries x 1 GiB = 32 GiB for
+queries, plus 2 GiB of page cache for each database you open (8 GiB for
+four databases), which leaves well over 16 GB for uploads, the operating
+system and its file cache.
+
+Why these values, and what each costs:
+
+- **Queries at once: keep 32 (4 per core).** Fewer, such as 16 (2 per
+  core) with 2 GiB each, bounds memory just as well, but it makes quick
+  lookups wait in line behind slow searches: when Urdr was measured at
+  2 per core, the slowest 5% of quick dictionary lookups took about 40%
+  longer (decision `server-limits`). Lower it only if most of your
+  queries are heavy and few are quick.
+- **Memory per query: keep 1 GiB.** Typical queries on an edition or a
+  dictionary hold a few megabytes. 1 GiB still leaves room for large
+  reports over a whole corpus. If a legitimate query fails with
+  `urdr:LIMT0001`, raise it to 2 GiB and lower `running_queries` to 16
+  so the product stays at 32 GiB.
+- **Time per query: 1 minute.** Five minutes is long for a public site:
+  a runaway query holds its turn and its memory for that long. Pages a
+  visitor waits for should answer in seconds, so one minute catches
+  mistakes early. The catch: the limit applies to every user, admins
+  included, and to update queries. Before a long batch job (correcting a
+  whole corpus with XQuery Update, say), restart the server with a longer
+  `--max-query-time`, or run the job in smaller pieces. Importing files
+  and building indexes are not queries and are not affected.
+- **Connections from one address: 32.** Studio in a browser uses a
+  handful of connections, the shell and clients one each, so 32 is far
+  above normal use while keeping one address from taking all 512. Do not
+  go much lower if many of your users sit behind one university or
+  office network address (NAT), since they all count as one address.
+- **Upload buffer: 256 MiB.** Only users who may write can fill it, and
+  each connection may hold this much at once. 32 connections from one
+  address x 256 MiB is 8 GiB at most, instead of 32 GiB with the
+  defaults.
+- **Page cache: 2 GiB per database.** More of each database stays in
+  memory, so repeated queries read the disk less. With many large
+  databases, keep 1 GiB each and let the operating system's file cache
+  do the rest.
+
+### Small, medium and large machines
+
+| Setting | Small: 2 cores, 4 GB | Medium: 4 cores, 16 GB | Large: 8 cores, 64 GB |
+| --- | --- | --- | --- |
+| `running_queries` | 8 (default) | 16 (default) | 32 (default) |
+| `query_memory` | `256MiB` | `512MiB` | `1GiB` (default) |
+| Queries' worst case | 2 GiB | 8 GiB | 32 GiB |
+| `query_time` | `"30s"` | `"1m"` | `"1m"` |
+| `connections` | 128 | 256 | 512 (default) |
+| `connections_per_address` | 16 | 32 | 32 |
+| `upload_buffer` | `64MiB` | `128MiB` | `256MiB` |
+| `document_size` | `64MiB` | `256MiB` | `512MiB` (default) |
+| `[storage] cache` | `256MiB` | `1GiB` (default) | `2GiB` |
+
+`running_queries` follows the number of cores by itself (4 per core), so
+leave it out of `urdr.toml` unless you want a different number. Inside a
+container with a CPU limit, the server counts the cores it is allowed to
+use. On the small machine, keep `document_size` above your largest
+document: storing one holds it whole in memory.
+
+### Behind a reverse proxy
+
+The server sees the address each connection comes from and uses it for
+three things: the connection cap per address, the back-off after failed
+logins, and the request log. Behind a reverse proxy (nginx, Caddy, a load
+balancer), every connection comes from the proxy's address. Then one
+person guessing passwords makes everyone wait to log in, the per-address
+cap has to be turned off (`connections_per_address = 0`), and the log
+shows only the proxy. Urdr does not read `X-Forwarded-For` or similar
+headers. So when you can, let people connect to Urdr directly, with the
+certificate described below.
+
+### How Urdr compares with BaseX
+
+People coming from BaseX often ask about its limits. BaseX's defaults
+([Options](https://docs.basex.org/main/Options)):
+
+| | BaseX | Urdr |
+| --- | --- | --- |
+| Queries at once | `PARALLEL`: 32 transactions that use databases | `running_queries`: 4 per core (32 on 8 cores) |
+| Time per query | `TIMEOUT`: 30 s; not applied to admins or to running updates | `query_time`: 5 minutes, applied to everyone |
+| Memory per query | none; all queries share the Java heap | `query_memory`: 1 GiB each |
+| Memory in total | the Java heap: the start scripts set no `-Xmx`, so Java's default applies (a quarter of the machine's memory, 16 GB on 64 GB) unless you set `BASEX_JVM` | the sum of the parts above |
+| Idle clients | `KEEPALIVE`: dropped after 10 minutes | open transactions rolled back after `transaction_idle_time` (5 minutes) |
+
+The main difference: in BaseX one query that grows too big fills the
+shared heap and can make every query fail with `OutOfMemoryError`, while
+in Urdr that query fails on its own.
+
+## A certificate browsers trust
+
+### What a certificate is for
+
+The server always speaks TLS, the encryption behind `https://`. TLS has
+two jobs: keeping what is sent secret, and proving to the browser that it
+is talking to the real server and not to someone in between. The
+certificate does the second job. It is like an ID card: anyone can print
+one for themselves (a *self-signed* certificate, which is what
+`urdr init --self-signed` and the compose file make), but a browser only
+accepts cards issued by an authority it knows (a *certificate
+authority*). A self-signed certificate encrypts just as well, but every
+browser shows a warning, and people who learn to click through warnings
+cannot tell when a real attacker is in between.
+
+For a server other people use, get a certificate from an authority for
+the name people type, such as `urdr.example.org`. That name must exist
+in DNS and point at the server first. There are three ways to get one.
+
+### Option 1: Let's Encrypt with certbot
+
+[Let's Encrypt](https://letsencrypt.org) gives certificates free and
+automatically. They last 90 days, and `certbot` renews them by itself.
+It needs the server to be reachable from the internet on port 80 while
+it proves that you control the name.
+
+```sh
+sudo apt install certbot
+sudo certbot certonly --standalone -d urdr.example.org
+```
+
+The certificate and key land in `/etc/letsencrypt/live/urdr.example.org/`
+as `fullchain.pem` and `privkey.pem`. Urdr reads them only when it
+starts, so after each renewal copy them where Urdr can read them and
+restart it. A deploy hook does that after every renewal; save it as
+`/etc/letsencrypt/renewal-hooks/deploy/urdr.sh` and make it executable:
+
+```sh
+#!/bin/sh
+set -e
+install -d -m 0750 /etc/urdr/tls
+install -m 0644 "$RENEWED_LINEAGE/fullchain.pem" /etc/urdr/tls/fullchain.pem
+# The Docker image runs as uid 65532; without Docker, use the server's account.
+install -m 0600 -o 65532 "$RENEWED_LINEAGE/privkey.pem" /etc/urdr/tls/privkey.pem
+chown 65532 /etc/urdr/tls
+docker restart urdr        # or: systemctl restart urdr
+```
+
+Run it once by hand after the first `certbot certonly`, with
+`RENEWED_LINEAGE=/etc/letsencrypt/live/urdr.example.org`, and
+`sudo certbot renew --dry-run` to check renewal works. A restart breaks
+open connections; Studio and the clients connect again, but a running
+query is lost, so certbot's renewal timer running at night is fine.
+
+If the server is not reachable from the internet, Let's Encrypt can
+still check a DNS record instead (`--preferred-challenges dns`), but that
+needs a way to change your DNS from a script, which a university's DNS
+rarely offers. Then use option 2.
+
+### Option 2: from your university's IT
+
+Most universities issue certificates for their own names. In Europe this
+is usually through GÉANT's Trusted Certificate Service (in Czechia via
+CESNET), and browsers trust them like any other. Ask your IT department
+for a server certificate for `urdr.example.org`; they usually want a
+certificate signing request, which you make like this:
+
+```sh
+openssl req -new -newkey rsa:3072 -nodes \
+  -keyout privkey.pem -out urdr.csr -subj "/CN=urdr.example.org"
+```
+
+Send them `urdr.csr` and keep `privkey.pem` private. Ask for the
+certificate *with the full chain* (your certificate followed by the
+intermediate certificates) in PEM form; that is the file to pass as
+`--cert`. These certificates last months rather than years now (200 days
+at most from March 2026), so put the renewal date in a calendar.
+
+### Option 3: a reverse proxy that handles certificates
+
+Caddy and nginx with certbot can get and renew the certificate for you
+and pass connections on to Urdr. Read [Behind a reverse
+proxy](#behind-a-reverse-proxy) first: Urdr then sees every user as the
+proxy. The proxy must also pass WebSocket upgrades on `/ratatoskr`, and
+connect to Urdr over TLS, since Urdr speaks nothing else (trust Urdr's
+self-signed `server.crt` in the proxy for that hop).
+
+### Using the certificate
+
+Point Urdr at the two files, with the flags `--cert` and `--key` or in
+`urdr.toml`:
+
+```toml
+listen = "0.0.0.0:7878"
+cert = "/etc/urdr/tls/fullchain.pem"
+key = "/etc/urdr/tls/privkey.pem"
+```
+
+With Docker Compose, mount the folder into the container and name the
+config file. Arguments in `command` replace the image's default command,
+so give all of it:
+
+```yaml
+  urdr:
+    image: ghcr.io/silencesys/urdr:VERSION
+    command: ["serve", "--data-dir", "/data", "--config", "/etc/urdr/urdr.toml",
+              "--studio", "/usr/share/urdr/studio"]
+    ports:
+      - "7878:7878"
+    volumes:
+      - urdr-data:/data
+      - /etc/urdr:/etc/urdr:ro
+    restart: unless-stopped
+```
+
+Here `/etc/urdr/urdr.toml` holds the `listen`, `cert` and `key` lines
+above and the limits from the first half of this page. Leave `--hostname`
+and `--self-signed` in the `init` service as they are: they only matter
+when no certificate is given. Open the port in the firewall only to the
+networks that need it, and see [Running Urðr Studio](../studio/running.md#opening-it-to-a-network)
+for the rest of the checklist before opening the server to a network.

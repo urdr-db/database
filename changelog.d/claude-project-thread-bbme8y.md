@@ -1,0 +1,1 @@
+- `docs`: add "Running a server in production" to the user guide: recommended limits with a memory budget and small, medium and large profiles, a comparison with BaseX's defaults, and how to get a trusted TLS certificate from Let's Encrypt or a university's IT.
