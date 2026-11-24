@@ -139,6 +139,26 @@ fn xml_and_json_values() {
     assert_eq!(run(&s, &r).unwrap(), [r#"{"a":[1,true]}"#]);
 }
 
+/// A query sent again reuses its compiled plan, with the new values; an
+/// XPath expression sent with other declared variables is compiled again.
+#[test]
+fn queries_sent_again_take_their_new_values() {
+    let (_dir, s) = setup();
+    let q = "declare variable $word external;\n//lemma[. = $word]/ancestor::entry/@num";
+    for _ in 0..2 {
+        assert_eq!(run(&s, &request(q, word("všemír"))).unwrap(), [r#""1""#]);
+        assert!(run(&s, &request(q, word("nic"))).unwrap().is_empty());
+    }
+    let x = |vars| QueryRequest {
+        language: QueryLanguage::XPath,
+        ..request("count(//lemma[. = $word])", vars)
+    };
+    assert_eq!(run(&s, &x(word("všemír"))).unwrap(), ["1"]);
+    let err = run(&s, &x(Vec::new())).unwrap_err();
+    assert_eq!(err.code.to_string(), "err:XPST0008", "{err:?}");
+    assert_eq!(run(&s, &x(word("všemír"))).unwrap(), ["1"]);
+}
+
 fn admin_only() -> std::sync::Arc<urdr_engine::AccessControl> {
     let admin = urdr_engine::ScramCredential::new("admin password", 4096).unwrap();
     std::sync::Arc::new(urdr_engine::AccessControl::in_memory(admin))

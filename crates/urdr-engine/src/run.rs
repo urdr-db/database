@@ -377,6 +377,24 @@ fn plan(
     language: Language,
     variables: &HashMap<VarName, Sequence>,
 ) -> Result<(Op, OutputDeclarations), EngineError> {
+    let declared = || {
+        variables
+            .keys()
+            .map(|n| (n.namespace.to_string(), n.local.to_string()))
+            .collect::<Vec<_>>()
+    };
+    let key = crate::plans::PlanKey::new(
+        &request.query,
+        language,
+        if language == Language::XPath {
+            declared()
+        } else {
+            Vec::new()
+        },
+    );
+    if let Some(found) = key.as_ref().and_then(|k| resources.plans.get(k)) {
+        return Ok(found);
+    }
     let mut static_context = StaticContext::new(language, Version::V3_1);
     // XQuery queries may update stored documents (U-04).
     static_context.update = language == Language::XQuery;
@@ -413,7 +431,16 @@ fn plan(
     // Every path the path index can answer uses it (maintainer's choice);
     // declared range indexes are added with the context document's
     // collection, where only exact answers use them (decision 56).
-    Ok((use_path_index(plan), outputs))
+    let planned = (use_path_index(plan), outputs);
+    // Imported modules and schemas depend on what is stored and on the
+    // user, so only plans without them are kept.
+    if let Some(key) = key
+        && program.libraries.is_empty()
+        && program.schemas.is_empty()
+    {
+        resources.plans.put(key, planned.clone());
+    }
+    Ok(planned)
 }
 
 /// The plan the query would run with, as indented text, without running

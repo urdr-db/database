@@ -220,8 +220,52 @@ pub(crate) struct Resources {
     /// Compiled XSLT stylesheets, known by their content (work package
     /// X-03, decision `stylesheet-cache`).
     pub(crate) stylesheets: urdr_xslt::StylesheetCache,
+    /// Compiled query plans, known by their text ([`crate::plans`]).
+    pub(crate) plans: crate::plans::PlanCache,
     /// Threads an index build uses; 0 for the default.
     build_threads: usize,
+}
+
+/// The paths of every collection of the database, as one snapshot shows
+/// them.
+async fn collection_names(ctx: &Ctx) -> Result<Vec<String>, EngineError> {
+    let snapshot = ctx.db.snapshot();
+    let all = ctx.catalog.collections(&snapshot).await;
+    Ok(all
+        .map_err(catalog_error)?
+        .into_iter()
+        .map(|c| c.name)
+        .collect())
+}
+
+/// The collections of `all`, of `database`, that `user` may read, in path
+/// order; `urdr:PERM0001` if there are none and the user may not manage
+/// the database ([`Resources::collections`]).
+fn readable(
+    access: &AccessControl,
+    user: &str,
+    database: &str,
+    all: Vec<String>,
+) -> Result<Vec<String>, EngineError> {
+    let mut out: Vec<String> = all
+        .into_iter()
+        .filter(|c| {
+            access.allowed(
+                user,
+                &Action::Read {
+                    database,
+                    collection: c,
+                },
+            )
+        })
+        .collect();
+    if out.is_empty() && !access.allowed(user, &Action::DropDatabase(database)) {
+        access
+            .check(user, &Action::DropDatabase(database))
+            .map_err(access_error)?;
+    }
+    out.sort();
+    Ok(out)
 }
 
 pub(crate) fn not_found(what: &str, name: &str) -> EngineError {
@@ -438,6 +482,7 @@ impl Resources {
             databases: Mutex::new(databases),
             cache_pages,
             stylesheets: urdr_xslt::StylesheetCache::default(),
+            plans: crate::plans::PlanCache::default(),
             build_threads,
         })
     }
@@ -1106,43 +1151,27 @@ impl Resources {
         user: &str,
         database: &str,
     ) -> Result<Vec<String>, EngineError> {
+        if let Some(denied) = self.unknown_database(user, database)? {
+            return Err(denied);
+        }
+        let all = self.call(database, |ctx| Box::pin(collection_names(ctx)))?;
+        readable(&self.access, user, database, all)
+    }
+
+    /// Checks `database`'s name, and the error a user who may not manage
+    /// it gets when it is not open ([`collections`](Self::collections)),
+    /// so the answer does not reveal database names.
+    fn unknown_database(
+        &self,
+        user: &str,
+        database: &str,
+    ) -> Result<Option<EngineError>, EngineError> {
         names::database(database)?;
         let manager = self.access.allowed(user, &Action::DropDatabase(database));
-        let denied = || {
-            self.check(user, &Action::DropDatabase(database))
-                .map(|()| Vec::new())
-        };
         if !manager && self.worker(database).is_err() {
-            return denied();
+            return Ok(self.check(user, &Action::DropDatabase(database)).err());
         }
-        let all = self.call(database, move |ctx| {
-            Box::pin(async move {
-                let snapshot = ctx.db.snapshot();
-                let all = ctx.catalog.collections(&snapshot).await;
-                Ok(all
-                    .map_err(catalog_error)?
-                    .into_iter()
-                    .map(|c| c.name)
-                    .collect::<Vec<_>>())
-            })
-        })?;
-        let mut out: Vec<String> = all
-            .into_iter()
-            .filter(|c| {
-                self.access.allowed(
-                    user,
-                    &Action::Read {
-                        database,
-                        collection: c,
-                    },
-                )
-            })
-            .collect();
-        if out.is_empty() && !manager {
-            return denied();
-        }
-        out.sort();
-        Ok(out)
+        Ok(None)
     }
 
     /// The documents and binary resources directly in `collection`, by
@@ -1366,15 +1395,18 @@ impl Resources {
         let values = Arc::new(values);
         for (db, mut w) in wanted.databases {
             let is_context = w.context.is_some();
-            w.readable = match self.collections(user, &db) {
-                Ok(c) => c.into_iter().collect(),
-                Err(e) if !is_context => {
-                    out.failed
-                        .insert(db.clone(), available::database_error(&db, &e));
-                    continue;
+            // The collections the user may read, then the read, in one
+            // job of the database's thread: each job is two thread
+            // switches, a good part of a short lookup's time.
+            let unknown = self.unknown_database(user, &db)?;
+            if let Some(e) = unknown {
+                if is_context {
+                    return Err(e);
                 }
-                Err(e) => return Err(e),
-            };
+                out.failed
+                    .insert(db.clone(), available::database_error(&db, &e));
+                continue;
+            }
             let job_plan = if is_context { plan.take() } else { None };
             let values = Arc::clone(&values);
             let name = db.clone();
@@ -1383,12 +1415,38 @@ impl Resources {
                 _ => Scope::Auto,
             };
             let user = user.to_owned();
+            let access = Arc::clone(&self.access);
             let result = self.call(&db, move |ctx| {
                 Box::pin(async move {
+                    let all = match collection_names(ctx).await {
+                        Ok(all) => all,
+                        Err(e) => return Ok(Err(e)),
+                    };
+                    w.readable = match readable(&access, &user, &name, all) {
+                        Ok(c) => c.into_iter().collect(),
+                        Err(e) => return Ok(Err(e)),
+                    };
                     let p = job_plan.map(|p| (p, &*values));
-                    available::read(ctx, &name, &w, memory, p, (scope, &user)).await
+                    available::read(ctx, &name, &w, memory, p, (scope, &user))
+                        .await
+                        .map(Ok)
                 })
             });
+            // A failure to list the collections, as before this read was
+            // one job: the database fails, or the query if it is the
+            // context's.
+            let result = match result {
+                Ok(Err(e)) => {
+                    if is_context {
+                        return Err(e);
+                    }
+                    out.failed
+                        .insert(db.clone(), available::database_error(&db, &e));
+                    continue;
+                }
+                Ok(Ok(read)) => Ok(read),
+                Err(e) => Err(e),
+            };
             match result {
                 Ok((got, rewritten)) => {
                     if let Some(p) = rewritten {
