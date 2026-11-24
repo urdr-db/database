@@ -42,8 +42,8 @@ use urdr_fulltext_core::analysis::{ANALYZER_VERSION, AnalysisConfig, Analyzer};
 use urdr_fulltext_core::pattern::TermPattern;
 use urdr_fulltext_core::postings::{Postings, UnitKey, Within};
 use urdr_fulltext_core::search::{
-    Lookups, MAX_PREFIX_TERMS, Needed, TermPostings, TextSearch, best_by, combine, cut_term,
-    lemma_key, rank, too_many_pattern_terms, too_many_prefix_terms,
+    Lookups, MAX_PREFIX_TERMS, Needed, Pairs, TermPostings, TextSearch, best_by, combine, cut_term,
+    lemma_key, past_keys, rank, too_many_pattern_terms, too_many_prefix_terms,
 };
 use urdr_fulltext_core::unit::{Langs, Out, Words};
 use urdr_fulltext_core::{FtQuery, FullTextDef, UnitText};
@@ -69,8 +69,9 @@ pub const BUILD_MEMORY: usize = 64 << 20;
 pub(crate) const RECORD_BYTES: usize = 640;
 /// Most positions written in one piece of a postings record.
 const PIECE_POSITIONS: usize = 64;
-/// Version of the entry layout.
-const LAYOUT_VERSION: u32 = 3;
+/// Version of the entry layout; 4 added the pair terms of common words
+/// (decision `fulltext-common-pairs`).
+const LAYOUT_VERSION: u32 = 4;
 const VERSION_KEY: &[u8] = b"version";
 
 /// What `is_current` compares: the fold, analyzer and layout versions.
@@ -450,9 +451,12 @@ impl Terms for DocTerms {
     }
 }
 
-/// Gives the words of one unit to [`Terms`], counting them.
+/// Gives the words of one unit to [`Terms`], counting them, and the pair
+/// term of each two common words one right after the other ([`Pairs`]).
 struct UnitWords<'a, T> {
     terms: &'a mut T,
+    config: &'a AnalysisConfig,
+    pairs: Pairs,
     unit: usize,
     count: usize,
 }
@@ -460,7 +464,8 @@ struct UnitWords<'a, T> {
 impl<T: Terms> Words for UnitWords<'_, T> {
     fn word(&mut self, analyzer: &Analyzer, term: &str, _: usize, _: usize, position: u32) {
         self.count += 1;
-        self.terms.add(self.unit, cut_term(term), position);
+        let cut = cut_term(term);
+        self.terms.add(self.unit, cut, position);
         // Lemma keys at the word's position (FT-07); they are not words,
         // so the unit's length leaves them out.
         if analyzer.has_lemmatizer() {
@@ -468,6 +473,9 @@ impl<T: Terms> Words for UnitWords<'_, T> {
                 self.terms
                     .add(self.unit, &lemma_key(cut_term(&l)), position);
             }
+        }
+        if let Some((pair, at)) = self.pairs.next(self.config, cut, position) {
+            self.terms.add(self.unit, pair, at);
         }
     }
 }
@@ -494,6 +502,8 @@ pub(crate) fn read_units(
     let mut langs = Langs::default();
     let mut out = Out::new(UnitWords {
         terms,
+        config: index.analysis(),
+        pairs: Pairs::default(),
         unit: 0,
         count: 0,
     });
@@ -504,6 +514,7 @@ pub(crate) fn read_units(
             .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
         out.words.unit = i;
         out.words.count = 0;
+        out.words.pairs.clear();
         index.text().read_into(doc, node, &mut langs, &mut out);
         let count = out.words.count;
         out.words.terms.unit_done(i, count);
@@ -998,7 +1009,7 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         const BATCH: usize = 32;
         let id = post_id(index.id);
         let mut start = id.clone();
-        put_escaped(&mut start, from.as_bytes());
+        put_escaped(&mut start, past_keys(from).as_bytes());
         let end = prefix_end(&id);
         let mut terms: Vec<Vec<u8>> = Vec::new();
         // The last term read from a tree that has more after it: terms

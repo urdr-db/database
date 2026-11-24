@@ -469,17 +469,29 @@ impl Analyzer {
 pub struct AnalysisConfig {
     default_language: Language,
     analyzers: Vec<Analyzer>,
+    /// The stop words of every language, in each one's search form.
+    common: HashSet<String, foldhash::fast::RandomState>,
 }
 
 impl Default for AnalysisConfig {
     /// Text without `xml:lang` is [`Language::Other`]; Latin uses the
     /// medieval rules.
     fn default() -> Self {
+        let analyzers: Vec<Analyzer> = Language::ALL.iter().map(|&l| Analyzer::new(l)).collect();
         AnalysisConfig {
             default_language: Language::Other,
-            analyzers: Language::ALL.iter().map(|&l| Analyzer::new(l)).collect(),
+            common: common_words(&analyzers),
+            analyzers,
         }
     }
+}
+
+/// The stop words of every one of `analyzers`.
+fn common_words(analyzers: &[Analyzer]) -> HashSet<String, foldhash::fast::RandomState> {
+    analyzers
+        .iter()
+        .flat_map(|a| a.stop_words.iter().cloned())
+        .collect()
 }
 
 impl AnalysisConfig {
@@ -499,6 +511,7 @@ impl AnalysisConfig {
         let mut a = Analyzer::with_rules(language, rules);
         a.lemmatizer = lemmatizer;
         self.analyzers[language.index()] = a;
+        self.common = common_words(&self.analyzers);
         self
     }
 
@@ -529,6 +542,15 @@ impl AnalysisConfig {
     /// The language for text without `xml:lang`.
     pub fn default_language(&self) -> Language {
         self.default_language
+    }
+
+    /// Whether `term` (in search form) is a stop word of any language.
+    /// Unlike [`Analyzer::is_stop`], the answer does not depend on the
+    /// language of the text, so an index can decide from the terms alone
+    /// which pairs of words it keeps whole (decision
+    /// `fulltext-common-pairs`).
+    pub fn is_common(&self, term: &str) -> bool {
+        self.common.contains(term)
     }
 
     /// The analyzer for `language`.
