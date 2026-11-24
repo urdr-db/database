@@ -4,6 +4,94 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.4.0
+
+- `urdr-http-api`: every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so stored XHTML or a stylesheet result opened in a browser cannot run scripts on the Studio origin (security sweep 2026-11-24, M7).
+- `@urdr/client`: the README links to the user guide by full address, so the links work on npmjs.com too.
+- `studio`: `Dockerfile.studio` puts a Studio built from the checkout on an
+  existing server image, any published tag (`URDR_TAG`, `latest` by
+  default) or another image (`URDR_BASE`), so trying Studio in Docker
+  needs no Rust; a rebuild after a Studio change takes seconds (decision
+  `studio-docker-layer`). The new "Studio image" workflow checks it on
+  pull requests and, run by hand, builds onto a chosen tag and keeps the
+  image as an artifact. The main `Dockerfile` installs npm packages in a
+  cached layer of their own.
+- `studio`: design mode. `npm run design` opens Studio logged in to a
+  stand-in server with sample data, so its look can be worked on without
+  Rust, a running server or Docker (decision `studio-design-mode`).
+  `?as=reader` and the other sample users show what users with fewer
+  rights see.
+- `urdr-client`: when the server's name has several addresses, each
+  connection attempt gets only its share of the connect timeout, so an
+  address that does not answer no longer uses it all up. On Windows,
+  connecting to `localhost` when the server listens on IPv4 only failed
+  with "no answer" after the timeout.
+- `urdr-engine`: schema downloads keep to their time limit on Windows. The
+  read and write timeouts are now also set on the connection itself, not
+  only on a cloned handle, which Windows does not share them with.
+- Release workflow: a one-click release no longer fails when pull requests
+  are merged into `main` while it runs. `main` is fast-forwarded to the
+  release commit when it has not moved, and the release commit is merged
+  into it otherwise; the tag stays on the tested commit.
+- `studio`: the Logs metrics end-to-end test accepts a pre-release server version such as 0.3.2-rc.1.
+- `studio`: check boxes are drawn by Studio (a rounded square, solid
+  phthalo with a white tick when checked) instead of the browser's, in
+  dialogs, the transform options, index settings and the editor's find
+  bar; the grant dialog's database field suggests databases with Studio's
+  own list instead of the browser's.
+- `studio`: focus no longer glows. A focused field (text field, text area,
+  drop-down, search or filter box) shows it by its own border turning
+  green; anything else focused gets a 1 px green ring.
+- `studio`: the login screen's server colours share the form's full width
+  as 36 px tiles again; a later style for Settings had shrunk them to 18 px.
+- `studio`: the Projects page lists projects as one-line rows (mark, name,
+  then what is in them), with room above the list and the buttons kept
+  apart on the right.
+- `studio`: editor tabs that do not fit scroll sideways and keep the open
+  tab in view.
+- `studio`: every dialog shares one layout: a lead line, a close button,
+  36 px buttons, and a field's problem shown under that field. The project
+  dialog's icon and colour tiles, drawn at 18 px by a clashing style, are
+  36 px again.
+- `urdr-engine`: `count`, `exists` and `empty` of an `ft:search` that a
+  full-text index answers over all its units take the number of hits from
+  the index without reading any document (68,000 hits at 1 GB: 3.3 s to
+  0.35 s).
+- `urdr-fulltext`: keep each two common words next to each other (such as
+  "a a" or "k tomu") as one more term, so phrases of common words read one
+  short list: at the 1 GB dictionary the first 20 hits of "a a" take 23 ms
+  instead of 70. Full-text indexes are rebuilt once on upgrade (decision
+  `fulltext-common-pairs`).
+- `urdr-bufmgr`: read ahead the B+tree pages a batch of keys leads to, 16
+  reads at a time (`BufferManager::prefetch`, `BTree::prefetch`). The
+  value, range and full-text indexes use it before writing a document's
+  entries, so storing one document into a large database no longer waits
+  for thousands of index pages one read after another.
+- `urdr-bench`: the dictionary benchmark defers the value index during the
+  load as `urdr import` does, and times storing 8 more files one at a time
+  into the loaded database ("store one more file").
+- `urdr-server`: list `XQFT30` in `Welcome.languages`, reporting XQuery and
+  XPath Full Text 3.0 in the handshake (FT-06, invariant 12).
+- `urdr-fulltext`: fuzzy and wildcard words walk the index's words about twice as fast, reading a few records per seek instead of 32 (FT-04).
+- `urdr-fulltext-core`: `NEAR` and `"…"~N` keep each part's matches in flat vectors rather than a map entry per unit, so proximity of two common words costs about what a phrase does (FT-04).
+- CI: Dependabot groups all major updates per folder into one pull request,
+  moves the RustCrypto crates together, and leaves `@types/node` and
+  TypeScript majors alone (decision `dependency-updates`).
+- CI: Dependabot opens grouped dependency update pull requests once a
+  month for the Rust workspace, the TypeScript client, Studio, the desktop
+  app and GitHub Actions; they skip only the changelog fragment check
+  (decision `dependency-updates`).
+- CI: Rust is pinned to 1.100.0 in `rust-toolchain.toml` and in every
+  workflow, moved with `scripts/rust-toolchain.py bump` (decision
+  `rust-toolchain-pin`). The minimum supported Rust rises from 1.88 to
+  1.95, which the code already needed, and the MSRV job now really builds
+  with it.
+- `urdr-security`, `urdr-http-api`, `urdr-xslt`, `urdr-compare`,
+  `urdr-qt3-runner` and the desktop app: move to sha2 0.11, hmac 0.13 and
+  pbkdf2 0.13 together; SCRAM logins work as before.
+- `urdr-engine`: the schema cache docs now say that schema-defined types are freed when their schema is dropped (security finding L7).
+
+
 ## 0.3.2-rc.1
 
 - `urdr-engine`: XML Schemas whose documents import or include each other, as TEI's `tei_all.xsd` and `tei_all_teix.xsd` do, no longer recurse until the server runs out of stack or memory when validating or importing them; each schema document is read once per check (SA-08).
