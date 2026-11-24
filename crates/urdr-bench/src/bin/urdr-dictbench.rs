@@ -266,6 +266,16 @@ fn peak_rss_mb() -> Option<f64> {
     status_mb("VmHWM:")
 }
 
+/// Prints the peak resident memory since the last mark and starts a new
+/// peak, so each phase of the run reports its own (Linux only).
+fn mark_peak(phase: &str) {
+    if let Some(peak) = peak_rss_mb() {
+        eprintln!("  peak resident memory, {phase}: {peak:.0} MB");
+    }
+    // Writing 5 to clear_refs resets VmHWM to the current RSS.
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+}
+
 fn status_mb(field: &str) -> Option<f64> {
     let s = std::fs::read_to_string("/proc/self/status").ok()?;
     let line = s.lines().find(|l| l.starts_with(field))?;
@@ -348,22 +358,28 @@ fn run(a: &Args) -> Result<(), String> {
         t.commit().await.map_err(|e| e.to_string())?;
 
         // Bulk load: one transaction per file, as `urdr import` does,
-        // with the value index deferred and built once at the end
-        // (decision `bulk-import`).
+        // with the value, full-text and range indexes deferred and built
+        // once at the end (decision `bulk-import`).
         let log_start = db.trees().wal().end_lsn().0;
         let start = Instant::now();
         let mut checkpoints = 0u32;
+        let (mut t_store, mut t_commit, mut t_ckpt) =
+            (Duration::ZERO, Duration::ZERO, Duration::ZERO);
+        mark_peak("before the load");
         cat.defer_value_index("dict")
             .await
             .map_err(|e| e.to_string())?;
         for (i, f) in files.iter().enumerate() {
             let xml = std::fs::read(f).map_err(|e| e.to_string())?;
+            let t0 = Instant::now();
             let t = db.begin().await.map_err(|e| e.to_string())?;
             let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("x");
             cat.store_xml(&t, "dict", name, &xml)
                 .await
                 .map_err(|e| format!("{name}: {e}"))?;
+            let t1 = Instant::now();
             t.commit().await.map_err(|e| e.to_string())?;
+            let t2 = Instant::now();
             // Checkpoints reclaim old versions during the load, as the
             // server's do between requests.
             if a.checkpoint_mb > 0
@@ -374,6 +390,9 @@ fn run(a: &Args) -> Result<(), String> {
             {
                 checkpoints += 1;
             }
+            t_store += t1 - t0;
+            t_commit += t2 - t1;
+            t_ckpt += t2.elapsed();
             if i % 500 == 499 {
                 eprintln!(
                     "  loaded {} files in {:.1} s",
@@ -382,8 +401,20 @@ fn run(a: &Args) -> Result<(), String> {
                 );
             }
         }
+        eprintln!(
+            "  storing {:.1} s, commits {:.1} s, checkpoints {:.1} s",
+            t_store.as_secs_f64(),
+            t_commit.as_secs_f64(),
+            t_ckpt.as_secs_f64()
+        );
+        mark_peak("storing the files");
+        let t0 = Instant::now();
         cat.build_value_indexes().await.map_err(|e| e.to_string())?;
+        eprintln!("  index build {:.1} s", t0.elapsed().as_secs_f64());
+        mark_peak("index build");
+        let t0 = Instant::now();
         db.checkpoint().await.map_err(|e| e.to_string())?;
+        eprintln!("  final checkpoint {:.1} s", t0.elapsed().as_secs_f64());
         let load = start.elapsed();
         let loaded_disk = dir_size(&db_dir);
         let log_written = db.trees().wal().end_lsn().0 - log_start;
@@ -404,6 +435,7 @@ fn run(a: &Args) -> Result<(), String> {
             cat.pack_fulltext().await.map_err(|e| e.to_string())?;
             db.checkpoint().await.map_err(|e| e.to_string())?;
             eprintln!("full-text packing: {:.1} s", t0.elapsed().as_secs_f64());
+            mark_peak("full-text packing");
             drop(cat);
             let target = db_dir.join("compact");
             std::fs::create_dir(&target).map_err(|e| e.to_string())?;
@@ -415,6 +447,7 @@ fn run(a: &Args) -> Result<(), String> {
                 .await
                 .map_err(|e| e.to_string())?;
             let took = t0.elapsed();
+            mark_peak("compaction");
             std::fs::remove_dir_all(&target).map_err(|e| e.to_string())?;
             let cat = Catalog::open(&db, Rc::new(SystemClock))
                 .await

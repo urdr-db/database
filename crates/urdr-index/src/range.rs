@@ -27,6 +27,7 @@ use urdr_xsd_types::{NoPrefixes, cast};
 use crate::path::{
     IndexError, NameTest, NodeTest, PathIndex, Posting, Result, Step, StepAxis, corrupt,
 };
+use crate::sort::{Merged, Sorter};
 use crate::value::ValueHit;
 
 /// Most bytes of one string key field; longer values are cut and lookups
@@ -782,6 +783,34 @@ impl<F: Fs + Clone> RangeIndex<F> {
         Ok(())
     }
 
+    /// Starts adding many documents to `index` at once, such as all of a
+    /// collection's when the index is declared or after a bulk import
+    /// (decision `bulk-import`). Unlike [`add`](Self::add), which writes
+    /// each document's entries where their keys fall, all over the index,
+    /// a build sorts the entries first, in memory up to about `memory`
+    /// bytes and in run files in the database directory beyond that, and
+    /// writes them in key order, so each page of the index is filled
+    /// once. See [`RangeBuild`].
+    ///
+    /// The run files are those of a value index rebuild: run one at a
+    /// time.
+    ///
+    /// # Errors
+    /// Storage errors removing the runs an earlier sort left.
+    pub async fn build<'a>(
+        &'a self,
+        index: &'a RangeIndexHandle,
+        memory: usize,
+    ) -> Result<RangeBuild<'a, F>> {
+        let sorter = Sorter::new(self.db.fs().clone(), self.db.dir(), memory).await?;
+        Ok(RangeBuild {
+            ranges: self,
+            index,
+            sorter,
+            last_doc: None,
+        })
+    }
+
     fn by_doc_key(index: u64, doc: u64) -> [u8; 16] {
         let mut k = [0u8; 16];
         k[..8].copy_from_slice(&index.to_be_bytes());
@@ -975,6 +1004,118 @@ impl<F: Fs + Clone> RangeIndex<F> {
                 from.push(0);
             }
         }
+    }
+}
+
+/// A build of a range index over many documents, started with
+/// [`RangeIndex::build`]. Documents go in with [`add`](Self::add), in
+/// increasing ID order; [`finish`](Self::finish) writes their entries in
+/// key order. The index holds the same entries as if each document had
+/// been added with [`RangeIndex::add`].
+pub struct RangeBuild<'a, F: Fs + Clone> {
+    ranges: &'a RangeIndex<F>,
+    index: &'a RangeIndexHandle,
+    sorter: Sorter<F>,
+    last_doc: Option<u64>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for RangeBuild<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeBuild")
+            .field("index", &self.index.id)
+            .field("last_doc", &self.last_doc)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
+    /// Computes the entries of `doc` and writes its summary in `txn`; the
+    /// entries are written at [`finish`](Self::finish). Fails when a key
+    /// expression fails on one of its nodes, or when documents come out
+    /// of ID order.
+    pub async fn add(
+        &mut self,
+        txn: &Txn<F>,
+        eval: &dyn KeyEvaluator,
+        paths: &PathIndex<F>,
+        doc: &Arc<StoredDocument>,
+    ) -> Result<()> {
+        let id = doc.doc_id();
+        if self.last_doc.is_some_and(|d| d >= id) {
+            return Err(corrupt(
+                "documents added to a range index build out of order",
+            ));
+        }
+        self.last_doc = Some(id);
+        let entries = self.ranges.entries_of(self.index, eval, paths, doc).await?;
+        if entries.is_empty() {
+            return Ok(());
+        }
+        for (k, flags, _, label) in &entries {
+            self.sorter
+                .push(k, &RangeIndex::<F>::entry_value(*flags, label)?)
+                .await?;
+        }
+        // In document ID order, so these go in order too.
+        self.ranges
+            .by_doc
+            .put(
+                txn,
+                &RangeIndex::<F>::by_doc_key(self.index.id, id),
+                &summary(&entries),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Writes every entry in key order in `txn`.
+    pub async fn finish(self, txn: &Txn<F>) -> Result<()> {
+        let mut w = self.into_writer().await?;
+        while !w.write(txn, usize::MAX).await? {}
+        w.close().await
+    }
+
+    /// Sorts the entries and returns a writer that writes them in key
+    /// order, a batch at a time, so a caller that need not add them in
+    /// one transaction can commit between batches: each transaction holds
+    /// a lock, a copy of the key, for every entry it writes.
+    pub async fn into_writer(self) -> Result<RangeWriter<'a, F>> {
+        Ok(RangeWriter {
+            ranges: self.ranges,
+            merged: self.sorter.finish().await?,
+        })
+    }
+}
+
+/// The sorted entries of a [`RangeBuild`], written in key order by
+/// [`write`](Self::write). [`close`](Self::close) removes the run files.
+pub struct RangeWriter<'a, F: Fs + Clone> {
+    ranges: &'a RangeIndex<F>,
+    merged: Merged<F>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for RangeWriter<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeWriter").finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> RangeWriter<'_, F> {
+    /// Writes up to `max` more entries in `txn`; returns whether all are
+    /// written.
+    pub async fn write(&mut self, txn: &Txn<F>, max: usize) -> Result<bool> {
+        for _ in 0..max {
+            match self.merged.next().await? {
+                Some((k, v)) => self.ranges.entries.put(txn, &k, &v).await?,
+                None => return Ok(true),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Removes the run files.
+    pub async fn close(self) -> Result<()> {
+        self.merged.close().await
     }
 }
 

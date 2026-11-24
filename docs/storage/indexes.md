@@ -181,6 +181,25 @@ clearing is logged after the swap, so it is never durable without it.
 The mark is not transactional: an import's aborted transactions leave
 it, and so does a crash; `Catalog::open` builds what is still marked.
 
+The mark of `defer_value_index` also defers the collection's full-text
+and range indexes (mark value `[1]`; the empty value that
+`set_value_index` writes, and every mark written before, defers the value
+index alone). While it stands, `store_xml` writes no full-text or range
+entries for the collection either, removing a document removes none, and
+`CollectionInfo::indexes_deferred` is true, so the engine neither rewrites
+the collection's `ft:search` calls into index scans nor uses its range
+indexes: searches read the units' text (`FullTextHandle::search_units`)
+and comparisons walk the nodes, with the same answers. After the value
+index rebuild, `build_value_indexes` clears each such index and builds it
+from the collection's documents in one transaction: the full-text index
+with `FullTextIndex::build`, whose postings go straight into packed shared
+records, and each range index with `RangeIndex::build`, which sorts the
+entries (in memory, then in run files like the value index rebuild) and
+writes them in key order. Only then are those marks cleared, so a crash
+in between leaves them, and the next open builds again. A database thread
+runs one job at a time and the value rebuild starts only when no
+transaction runs, so no document is stored between the two builds.
+
 The engine and the client use this for imports of 16 MB of XML or more
 (`Bulk::Auto`, `BULK_IMPORT_BYTES`): the import defers each collection it
 creates or fills, stores the documents and builds the indexes before it

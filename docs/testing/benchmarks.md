@@ -57,7 +57,7 @@ URDR_BENCH_SCALES=0.01,0.1,1 cargo bench -p urdr-bench # also 1.0
 cargo run --release -p urdr-bench --bin urdr-dictbench -- 100MB target/dictbench --out dictionary.json
 ```
 
-It generates the corpus under the work directory (reused across runs), creates a fresh database in `<work-dir>/db` with the automatic path and value index, a range index on `//lemma` in Czech collation order and a full-text index whose units are `//lemma` and `//example` (Czech by default), and loads one file per transaction as `urdr import` does: the value index is deferred during the load and built once at its end (decision `bulk-import`), inside the load time. It then times four lookups over a fixed sample of headwords (`--samples`, default 1000), first once to warm the cache and then measured:
+It generates the corpus under the work directory (reused across runs), creates a fresh database in `<work-dir>/db` with the automatic path and value index, a range index on `//lemma` in Czech collation order and a full-text index whose units are `//lemma` and `//example` (Czech by default), and loads one file per transaction as `urdr import` does: the value, full-text and range indexes are deferred during the load and built once at its end (decision `bulk-import`), inside the load time. On standard error it reports how the load time splits into storing, commits, checkpoints and the index build, and, on Linux, the peak resident memory of each step (storing, index build, full-text packing, compaction). It then times four lookups over a fixed sample of headwords (`--samples`, default 1000), first once to warm the cache and then measured:
 
 | Lookup | API |
 | --- | --- |

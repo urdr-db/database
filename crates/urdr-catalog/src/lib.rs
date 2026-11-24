@@ -19,7 +19,7 @@
 #![forbid(unsafe_code)]
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -147,6 +147,22 @@ impl Default for CollectionSettings {
     }
 }
 
+/// How many entries a build of deferred indexes writes per transaction
+/// (`Catalog::build_deferred`).
+const DEFERRED_BATCH: usize = 50_000;
+
+/// How many documents a build of deferred indexes reads per transaction.
+const DEFERRED_BATCH_DOCS: usize = 16;
+
+/// The value of a deferred-index mark that defers the value index alone,
+/// as [`Catalog::set_value_index`] sets it. Marks written before full-text
+/// and range indexes could be deferred are all of this kind.
+const DEFER_VALUES: &[u8] = &[];
+
+/// The value of a deferred-index mark that defers every index of the
+/// collection, as [`Catalog::defer_value_index`] sets it for a bulk import.
+const DEFER_ALL: &[u8] = &[1];
+
 /// A collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionInfo {
@@ -165,6 +181,11 @@ pub struct CollectionInfo {
     /// documents are stored without value entries, and lookups in the
     /// collection must not use the index.
     pub values_deferred: bool,
+    /// The full-text and range indexes are off for a bulk import too, until
+    /// the same build: documents are stored without their entries, and
+    /// searches and lookups in the collection must not use them. They then
+    /// read the text instead, with the same answers.
+    pub indexes_deferred: bool,
 }
 
 impl CollectionInfo {
@@ -397,6 +418,7 @@ impl CollectionInfo {
                 collation,
             },
             values_deferred: false,
+            indexes_deferred: false,
         })
     }
 }
@@ -765,15 +787,19 @@ impl<F: Fs + Clone> Catalog<F> {
         let h = self.range_handle(index)?;
         let eval = self.evaluator.borrow().clone();
         let s = txn.snapshot().clone();
-        for d in self.documents(&s, &coll.name).await? {
-            if d.kind != DocumentKind::Xml {
-                continue;
-            }
+        // In ID order, as a build takes them; the build writes the entries
+        // in key order at the end.
+        let mut docs = self.documents(&s, &coll.name).await?;
+        docs.retain(|d| d.kind == DocumentKind::Xml);
+        docs.sort_unstable_by_key(|d| d.id);
+        let mut build = self.ranges.build(&h, REBUILD_MEMORY).await?;
+        for d in docs {
             if let Some(doc) = self.nodes.read(&s, d.id).await? {
                 let doc = Arc::new(doc);
-                self.ranges.add(txn, &h, &*eval, &self.paths, &doc).await?;
+                build.add(txn, &*eval, &self.paths, &doc).await?;
             }
         }
+        build.finish(txn).await?;
         Ok(())
     }
 
@@ -923,7 +949,7 @@ impl<F: Fs + Clone> Catalog<F> {
             return Ok(false);
         }
         self.deferred_tree
-            .put(self.db.trees(), &c.id.to_be_bytes(), &[])
+            .put(self.db.trees(), &c.id.to_be_bytes(), DEFER_ALL)
             .await?;
         Ok(true)
     }
@@ -948,9 +974,12 @@ impl<F: Fs + Clone> Catalog<F> {
         if c.settings.path_index == on {
             return Ok(false);
         }
-        self.deferred_tree
-            .put(self.db.trees(), &c.id.to_be_bytes(), &[])
-            .await?;
+        // A bulk import's mark, deferring every index, stays as it is.
+        if self.deferral(c.id).await?.is_none() {
+            self.deferred_tree
+                .put(self.db.trees(), &c.id.to_be_bytes(), DEFER_VALUES)
+                .await?;
+        }
         c.settings.path_index = on;
         c.changed = self.clock.now_micros();
         self.meta
@@ -997,7 +1026,7 @@ impl<F: Fs + Clone> Catalog<F> {
             if !c.settings.path_index {
                 continue;
             }
-            let build = all || marks.contains(&c.id);
+            let build = all || marks.contains_key(&c.id);
             for d in self.documents(&s, &c.name).await? {
                 if d.kind != DocumentKind::Xml {
                     continue;
@@ -1020,23 +1049,121 @@ impl<F: Fs + Clone> Catalog<F> {
         // logged after the swap, so it is never durable without it. A mark
         // set meanwhile stays.
         let trees = self.db.trees();
-        for id in &marks {
+        for (id, _) in marks.iter().filter(|(_, all)| !**all) {
             self.deferred_tree.delete(trees, &id.to_be_bytes()).await?;
         }
         trees.flush_log().await?;
         drop(rebuild);
+        let all: BTreeSet<u64> = marks
+            .iter()
+            .filter(|(_, all)| **all)
+            .map(|(id, _)| *id)
+            .collect();
+        if !all.is_empty() {
+            self.build_deferred(&all).await?;
+        }
         Ok(())
     }
 
-    /// The IDs of the collections whose value index is deferred.
-    async fn deferred(&self) -> Result<BTreeSet<u64>> {
-        let mut out = BTreeSet::new();
+    /// Builds the full-text and range indexes of the collections in `ids`,
+    /// which a bulk import deferred, from their documents, then clears
+    /// their marks. Each index is cleared first, so a build cut short is
+    /// simply done again. Until the marks are cleared nothing reads these
+    /// indexes, so the build commits every few documents or entries
+    /// ([`DEFERRED_BATCH`]): one transaction for all of them would hold a
+    /// lock, a copy of the key, for every entry it writes, gigabytes for a
+    /// large collection. The caller makes sure no other transaction
+    /// stores into these collections meanwhile: a document stored while
+    /// the mark is still there would get no entries.
+    /// [`rebuild_values`](Self::rebuild_values) calls it right after the
+    /// value index rebuild, which needs no transaction to be running, and
+    /// a database thread runs one job at a time.
+    async fn build_deferred(&self, ids: &BTreeSet<u64>) -> Result<()> {
+        let s = self.db.snapshot();
+        for c in self.collections(&s).await? {
+            if !ids.contains(&c.id) {
+                continue;
+            }
+            let mut docs = self.documents(&s, &c.name).await?;
+            docs.retain(|d| d.kind == DocumentKind::Xml);
+            docs.sort_unstable_by_key(|d| d.id);
+            for i in self.fulltexts_of(&s, c.id).await? {
+                let txn = self.db.begin().await?;
+                self.fulltext.clear(&txn, i.id).await?;
+                txn.commit().await?;
+                let h = self.fulltext_handle(&i)?;
+                // Read after the snapshot, so it has every name its
+                // documents use.
+                let names = self.nodes.name_table().await?;
+                let mut build = self.fulltext.build(&h, BUILD_MEMORY);
+                if let Some(n) = self.build_threads() {
+                    build = build.threads(n);
+                }
+                let mut txn = self.db.begin().await?;
+                for (n, d) in docs.iter().enumerate() {
+                    if let Some(doc) = self.nodes.read_encoded(&s, d.id).await? {
+                        let doc = BuildDoc::Encoded(doc, names.clone());
+                        build.add(&txn, &self.paths, doc).await?;
+                    }
+                    if n % DEFERRED_BATCH_DOCS == DEFERRED_BATCH_DOCS - 1 {
+                        txn.commit().await?;
+                        txn = self.db.begin().await?;
+                    }
+                }
+                build.finish(&txn).await?;
+                txn.commit().await?;
+            }
+            let eval = self.evaluator.borrow().clone();
+            for i in self.indexes_of(&s, c.id).await? {
+                let txn = self.db.begin().await?;
+                self.ranges.clear(&txn, i.id).await?;
+                txn.commit().await?;
+                let h = self.range_handle(&i)?;
+                let mut build = self.ranges.build(&h, REBUILD_MEMORY).await?;
+                let mut txn = self.db.begin().await?;
+                for (n, d) in docs.iter().enumerate() {
+                    if let Some(doc) = self.nodes.read(&s, d.id).await? {
+                        build.add(&txn, &*eval, &self.paths, &Arc::new(doc)).await?;
+                    }
+                    if n % DEFERRED_BATCH_DOCS == DEFERRED_BATCH_DOCS - 1 {
+                        txn.commit().await?;
+                        txn = self.db.begin().await?;
+                    }
+                }
+                txn.commit().await?;
+                let mut w = build.into_writer().await?;
+                loop {
+                    let txn = self.db.begin().await?;
+                    let done = w.write(&txn, DEFERRED_BATCH).await?;
+                    txn.commit().await?;
+                    if done {
+                        break;
+                    }
+                }
+                w.close().await?;
+            }
+        }
+        drop(s);
+        // Cleared only once the entries are committed: a crash before
+        // leaves the marks, and the next open builds again.
+        let trees = self.db.trees();
+        for id in ids {
+            self.deferred_tree.delete(trees, &id.to_be_bytes()).await?;
+        }
+        trees.flush_log().await?;
+        Ok(())
+    }
+
+    /// The IDs of the collections whose value index is deferred, each with
+    /// whether their full-text and range indexes are deferred too.
+    async fn deferred(&self) -> Result<BTreeMap<u64, bool>> {
+        let mut out = BTreeMap::new();
         let mut bad = false;
         self.deferred_tree
-            .scan(self.db.trees(), &[], |k, _| {
+            .scan(self.db.trees(), &[], |k, v| {
                 match <[u8; 8]>::try_from(k) {
                     Ok(b) => {
-                        out.insert(u64::from_be_bytes(b));
+                        out.insert(u64::from_be_bytes(b), v == DEFER_ALL);
                     }
                     Err(_) => bad = true,
                 }
@@ -1049,12 +1176,15 @@ impl<F: Fs + Clone> Catalog<F> {
         Ok(out)
     }
 
-    async fn is_deferred(&self, coll: u64) -> Result<bool> {
+    /// Whether the value index of collection `coll` is deferred: `None`
+    /// when not, otherwise whether its full-text and range indexes are
+    /// deferred too.
+    async fn deferral(&self, coll: u64) -> Result<Option<bool>> {
         Ok(self
             .deferred_tree
             .get(self.db.trees(), &coll.to_be_bytes())
             .await?
-            .is_some())
+            .map(|v| v == DEFER_ALL))
     }
 
     /// The node store holding the XML documents.
@@ -1117,6 +1247,7 @@ impl<F: Fs + Clone> Catalog<F> {
             changed: now,
             settings,
             values_deferred: false,
+            indexes_deferred: false,
         };
         self.meta.put(txn, &coll_key(name), &info.encode()).await?;
         Ok(info)
@@ -1131,7 +1262,9 @@ impl<F: Fs + Clone> Catalog<F> {
         match self.meta.get(&self.db, snapshot, &coll_key(name)).await? {
             Some(v) => {
                 let mut c = CollectionInfo::decode(name.to_owned(), &v)?;
-                c.values_deferred = self.is_deferred(c.id).await?;
+                let mark = self.deferral(c.id).await?;
+                c.values_deferred = mark.is_some();
+                c.indexes_deferred = mark == Some(true);
                 Ok(Some(c))
             }
             None => Ok(None),
@@ -1152,7 +1285,9 @@ impl<F: Fs + Clone> Catalog<F> {
             let name =
                 String::from_utf8(k[1..].to_vec()).map_err(|_| corrupt("name is not UTF-8"))?;
             let mut c = CollectionInfo::decode(name, &v)?;
-            c.values_deferred = deferred.contains(&c.id);
+            let mark = deferred.get(&c.id).copied();
+            c.values_deferred = mark.is_some();
+            c.indexes_deferred = mark == Some(true);
             out.push(c);
         }
         Ok(out)
@@ -1251,7 +1386,15 @@ impl<F: Fs + Clone> Catalog<F> {
     async fn remove_entries(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
         if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
             let doc = Arc::new(doc);
-            let indexes = self.indexes_of(txn.snapshot(), d.collection).await?;
+            let mark = self.deferral(d.collection).await?;
+            // Deferred indexes are cleared and built from the documents
+            // still there, so they need no removals now.
+            let all_deferred = mark == Some(true);
+            let indexes = if all_deferred {
+                Vec::new()
+            } else {
+                self.indexes_of(txn.snapshot(), d.collection).await?
+            };
             if !indexes.is_empty() {
                 let eval = self.evaluator.borrow().clone();
                 for i in &indexes {
@@ -1261,13 +1404,15 @@ impl<F: Fs + Clone> Catalog<F> {
                         .await?;
                 }
             }
-            for i in &self.fulltexts_of(txn.snapshot(), d.collection).await? {
-                let h = self.fulltext_handle(i)?;
-                self.fulltext.remove(txn, &h, &self.paths, &doc).await?;
+            if !all_deferred {
+                for i in &self.fulltexts_of(txn.snapshot(), d.collection).await? {
+                    let h = self.fulltext_handle(i)?;
+                    self.fulltext.remove(txn, &h, &self.paths, &doc).await?;
+                }
             }
             // A deferred index drops the entries of documents
             // that are gone when it is built.
-            if !self.is_deferred(d.collection).await? {
+            if mark.is_none() {
                 self.values.remove(txn, &self.paths, &doc).await?;
             }
             self.paths.remove(txn, &doc).await?;
@@ -1408,6 +1553,11 @@ impl<F: Fs + Clone> Catalog<F> {
         self.paths.add(txn, &doc).await?;
         if coll.has_value_index() {
             self.values.add(txn, &self.paths, &doc).await?;
+        }
+        // A bulk import's documents get these entries when the deferred
+        // indexes are built.
+        if coll.indexes_deferred {
+            return Ok(());
         }
         for i in &self.fulltexts_of(txn.snapshot(), coll.id).await? {
             let h = self.fulltext_handle(i)?;

@@ -116,7 +116,7 @@ External variables arrive as protocol `Value`s and become XDM items in
 
 | Module | What it does | Decision |
 | --- | --- | --- |
-| `import.rs`, `bulk.rs` | Imports files and folders; a large import defers each collection's value index and builds it once at the end | 65, `bulk-import` |
+| `import.rs`, `bulk.rs` | Imports files and folders; a large import defers each collection's value, full-text and range indexes and builds them once at the end | 65, `bulk-import` |
 | `compact.rs` | Compaction on request and after large imports | 77, `compaction-schedule` |
 | `backup.rs` | Backups under `<backups>/<database>/<id>/`, made under a `~` name and renamed once durable, and restores into new databases | `database-backup` |
 | `format.rs` | The data-format version each database records in the tree `urdr.format`; opening another version is `urdr:STOR0002`; `Engine::upgrade` backs up and then runs each upgrade step as a compaction | `format-upgrade` |
