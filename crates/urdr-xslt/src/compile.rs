@@ -313,6 +313,12 @@ pub struct Stylesheet {
     /// The serialization parameter documents `xsl:output` declarations
     /// name, by absolute URI.
     pub parameter_documents: Vec<(String, Arc<[u8]>)>,
+    /// The schema components `xsl:import-schema` declarations import, if
+    /// any (section 3.15).
+    pub schema: Option<Arc<urdr_xml_validate::xsd::Schema>>,
+    /// Whether a module has `input-type-annotations="strip"`: the source
+    /// documents lose their type annotations (section 4.4.1).
+    pub strip_input_types: bool,
 }
 
 impl Stylesheet {
@@ -346,6 +352,8 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     let mut c = Compiler::new(options, Vec::new(), 0);
     c.principal(text, uri)?;
     c.link()?;
+    c.out.schema = crate::schema::build(&c.schema_imports, options.loader)?;
+    c.out.strip_input_types = c.input_type_annotations.as_deref() == Some("strip");
     // A stylesheet must not keep abstract components (section 3.5.3.3).
     if let Some(a) = c
         .out
@@ -458,6 +466,8 @@ struct Compiler<'a, 'o> {
     /// The `input-type-annotations` a module set to `strip` or
     /// `preserve`; another module setting the other value is XTSE0265.
     input_type_annotations: Option<String>,
+    /// The `xsl:import-schema` declarations read so far.
+    schema_imports: Vec<crate::schema::SchemaImport>,
     /// Names of the packages being compiled, outermost first, to detect
     /// cycles.
     packages: Vec<String>,
@@ -732,6 +742,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             imported: 0,
             static_depth: HashMap::new(),
             input_type_annotations: None,
+            schema_imports: Vec::new(),
             packages,
             uses,
         };
@@ -927,7 +938,6 @@ impl<'a, 'o> Compiler<'a, 'o> {
         }
         if let Some(a) = get("default-validation") {
             let v = a.value.trim();
-            self.schema_aware_only("default-validation", v, a.pos)?;
             if v != "preserve" && v != "strip" {
                 return Err(self.at(
                     err("XTSE0020", format!("default-validation cannot be '{v}'")),
@@ -1526,13 +1536,9 @@ impl<'a, 'o> Compiler<'a, 'o> {
             ));
         }
         if local == "import-schema" {
-            return Err(self.at(
-                err(
-                    "XTSE1650",
-                    "xsl:import-schema needs a schema-aware processor",
-                ),
-                el.pos,
-            ));
+            let import = crate::schema::SchemaImport::read(&el).map_err(|e| self.at(e, el.pos))?;
+            self.schema_imports.push(import);
+            return Ok(());
         }
         if matches!(local.as_str(), "param" | "variable")
             && el.value("static").and_then(parse_yes_no) == Some(true)
@@ -1555,6 +1561,24 @@ impl<'a, 'o> Compiler<'a, 'o> {
         settings: &Settings,
     ) -> Result<()> {
         let Some(syntax) = syntax else { return Ok(()) };
+        // `type` and `validation` together (section 25.4).
+        let both = |uri: &str| {
+            let has = |l: &str| {
+                e.attrs
+                    .iter()
+                    .any(|a| a.name.uri == uri && a.name.local == l)
+            };
+            has("type") && has("validation")
+        };
+        if both("") || both(XSLT_NS) {
+            return Err(self.at(
+                err(
+                    "XTSE1505",
+                    format!("xsl:{} cannot have both type and validation", syntax.name),
+                ),
+                e.pos,
+            ));
+        }
         for a in &e.attrs {
             if a.name.uri == XSLT_NS {
                 return Err(self.at(
@@ -1895,11 +1919,6 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 ),
                 e.pos,
             ));
-        }
-        for a in &e.attrs {
-            if a.name.uri.is_empty() {
-                self.schema_aware_only(&a.name.local, &a.value, a.pos)?;
-            }
         }
         self.check_attributes(&e, Some(syntax), settings)?;
         if place != Place::TopLevel {
@@ -2405,6 +2424,20 @@ impl<'a, 'o> Compiler<'a, 'o> {
         ];
         let mut attrs = Vec::new();
         let mut xsl_attrs = Vec::new();
+        let has = |l: &str| {
+            el.attrs
+                .iter()
+                .any(|a| a.name.uri == XSLT_NS && a.name.local == l)
+        };
+        if has("type") && has("validation") {
+            return Err(self.at(
+                err(
+                    "XTSE1505",
+                    "a literal result element cannot have both xsl:type and xsl:validation",
+                ),
+                el.pos,
+            ));
+        }
         for a in &el.attrs {
             if a.name.uri == XSLT_NS {
                 if !known_xsl_attrs.contains(&a.name.local.as_str())
@@ -2421,7 +2454,6 @@ impl<'a, 'o> Compiler<'a, 'o> {
                         a.pos,
                     ));
                 }
-                self.schema_aware_only(&a.name.local, &a.value, a.pos)?;
                 match a.name.local.as_str() {
                     "validation"
                         if !["strict", "lax", "preserve", "strip"].contains(&a.value.trim()) =>
@@ -2478,29 +2510,6 @@ impl<'a, 'o> Compiler<'a, 'o> {
             fallbacks,
             pos: el.pos,
         }))
-    }
-
-    /// `type` attributes and strict or lax validation need a schema-aware
-    /// processor, which Urdr is not (XTSE1660).
-    fn schema_aware_only(&self, local: &str, value: &str, pos: Pos) -> Result<()> {
-        let needs_schema = match local {
-            "type" => true,
-            "validation" | "default-validation" => value.trim() == "strict",
-            _ => false,
-        };
-        if needs_schema {
-            return Err(self.at(
-                err(
-                    "XTSE1660",
-                    format!(
-                        "{local}=\"{}\" needs a schema-aware processor",
-                        value.trim()
-                    ),
-                ),
-                pos,
-            ));
-        }
-        Ok(())
     }
 
     /// Elements that may have a `select` attribute or content, not both.

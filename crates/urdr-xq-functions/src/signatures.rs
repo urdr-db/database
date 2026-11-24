@@ -418,6 +418,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Urdr, "analyze-string", 0b1100, None),
     sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),
     sig(Namespace::Urdr, "unparsed-entity-uri", 0b100, None),
+    sig(Namespace::Urdr, "validate", 0b100, None),
 ];
 
 #[cfg(test)]
@@ -468,7 +469,7 @@ mod tests {
         );
         assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`, 2 of `urdr`.
-        assert_eq!(FUNCTIONS.len(), 209);
+        // 1 of `xpath`, 4 of `urdr`.
+        assert_eq!(FUNCTIONS.len(), 210);
     }
 }

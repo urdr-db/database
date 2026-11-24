@@ -37,6 +37,7 @@ pub mod node;
 pub mod numeric;
 pub mod qname;
 pub mod sequence;
+pub mod untyped;
 
 pub use annotation::{
     ContentVariety, MAX_SCHEMA_TYPES, RegisteredType, SchemaType, SchemaTypeId, TooManySchemaTypes,
@@ -53,3 +54,4 @@ pub use node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource, UnparsedEntity
 pub use numeric::{Decimal, Integer};
 pub use qname::QName;
 pub use sequence::{Sequence, SequenceBuilder};
+pub use untyped::strip_type_annotations;

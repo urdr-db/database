@@ -579,6 +579,31 @@ impl Schema {
         &self.types[id.0]
     }
 
+    /// Whether values of the simple type `t` (or of the simple content of
+    /// the complex type `t`) depend on namespace bindings: `t` is derived
+    /// from `xs:QName` or `xs:NOTATION`, or is a list or union with such
+    /// an item or member type.
+    #[must_use]
+    pub fn is_namespace_sensitive(&self, t: TypeRef) -> bool {
+        match t {
+            TypeRef::Builtin(a) => matches!(a, AtomicType::QName | AtomicType::Notation),
+            TypeRef::Defined(id) => match &self.type_def(id).kind {
+                TypeKind::Simple(st) => match &st.variety {
+                    Variety::Atomic(a) => matches!(a, AtomicType::QName | AtomicType::Notation),
+                    Variety::List(item) => self.is_namespace_sensitive(*item),
+                    Variety::Union(members) => {
+                        members.iter().any(|m| self.is_namespace_sensitive(*m))
+                    }
+                },
+                TypeKind::Complex(ct) => match ct.content {
+                    Content::Simple(st) => self.is_namespace_sensitive(st),
+                    _ => false,
+                },
+            },
+            TypeRef::AnyType | TypeRef::AnySimpleType => false,
+        }
+    }
+
     /// The annotation object of a type reference.
     pub fn annotation(&self, t: TypeRef) -> TypeAnnotation {
         match t {

@@ -112,6 +112,19 @@ ended is not reported. For example,
 `urdr:analyze-string("a\n\nb", "^$", "m")` has a non-match `a\n`, an
 empty match and a non-match `\nb`. XSLT's `xsl:analyze-string` runs on it.
 
+## Validating as XSLT does (`urdr:validate`)
+
+`urdr:validate($node, $mode)` returns a copy of a document, element or
+attribute node, validated against the in-scope schema definitions the way
+XSLT validates the nodes its instructions build. `$mode` is `strict`,
+`lax`, or a type as an EQName such as `Q{http://www.w3.org/2001/XMLSchema}date`.
+Unlike the `validate { }` expression it takes an attribute on its own,
+and an element's IDs and IDREFs are not checked against each other (a
+document's are). `urdr:validate(attribute code { '7' }, 'Q{http://www.w3.org/2001/XMLSchema}integer')`
+gives an attribute whose typed value is the integer 7. An invalid node is
+`XQDY0027`, `strict` on an element without a declaration `XQDY0084`.
+XSLT's `validation` and `type` attributes run on it.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,

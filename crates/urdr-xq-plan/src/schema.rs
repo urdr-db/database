@@ -273,7 +273,17 @@ impl SchemaTypeRef {
                 ty: m,
             }
             .builtin();
-            let cast = match urdr_xsd_types::cast(v, builtin, prefixes) {
+            // A QName or NOTATION casts to a type derived from
+            // xs:NOTATION, which is abstract, through its own value.
+            let qname_like = |t: AtomicType| {
+                matches!(t, AtomicType::QName) || t.is_subtype_of(AtomicType::Notation)
+            };
+            let cast = if builtin == AtomicType::Notation && qname_like(from) {
+                Ok(v.clone())
+            } else {
+                urdr_xsd_types::cast(v, builtin, prefixes)
+            };
+            let cast = match cast {
                 Ok(c) => c,
                 Err(e) => {
                     if e.code() != "XPTY0004" {

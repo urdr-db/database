@@ -476,6 +476,7 @@ pub const TARGET_FEATURES: &[&str] = &[
     "dynamic_evaluation",
     "higher_order_functions",
     "namespace_axis",
+    "schema_aware",
     "serialization",
     "streaming-fallback",
     "XPath_3.1",

@@ -57,7 +57,10 @@ pub fn validate(schema: &Schema, node: &NodeHandle) -> Result<NodeHandle, Vec<Va
 }
 
 /// Validates a document or element node against `schema` as [`validate`]
-/// does, starting as `mode` says.
+/// does, starting as `mode` says. An attribute node is validated on its
+/// own, as XSLT validates the attributes it constructs: against the type
+/// `mode` names, or its global declaration (`Strict`, required; `Lax`, if
+/// there is one); ID and IDREF values are not checked across nodes.
 ///
 /// # Errors
 /// As [`validate`].
@@ -66,7 +69,32 @@ pub fn validate_with(
     node: &NodeHandle,
     mode: ValidationMode,
 ) -> Result<NodeHandle, Vec<ValidationError>> {
+    run(schema, node, mode, true)
+}
+
+/// Validates a node as XSLT validates the nodes its instructions
+/// construct (XSLT 3.0, section 25.4): as [`validate_with`] does, except
+/// that IDs and IDREFs are checked against each other (cvc-id) only when
+/// `node` is a document node.
+///
+/// # Errors
+/// As [`validate`].
+pub fn validate_constructed(
+    schema: &Schema,
+    node: &NodeHandle,
+    mode: ValidationMode,
+) -> Result<NodeHandle, Vec<ValidationError>> {
+    run(schema, node, mode, node.kind() == NodeKind::Document)
+}
+
+fn run(
+    schema: &Schema,
+    node: &NodeHandle,
+    mode: ValidationMode,
+    check_ids: bool,
+) -> Result<NodeHandle, Vec<ValidationError>> {
     let mut v = Validator {
+        check_ids,
         schema,
         info: HashMap::new(),
         errors: Vec::new(),
@@ -106,11 +134,30 @@ pub fn validate_with(
             }
         }
         NodeKind::Element => node.clone(),
+        // An attribute on its own (XSLT 3.0, section 25.4.2): against
+        // its type, or its global declaration (strict), or that if
+        // there is one (lax).
+        NodeKind::Attribute => {
+            v.lone_attribute(node, mode);
+            if !v.errors.is_empty() {
+                return Err(v.errors);
+            }
+            let inner = Arc::clone(node.tree());
+            let added = Added::new(&inner, Vec::new());
+            let tree: Arc<dyn TreeSource> = Arc::new(ValidatedTree {
+                id: TreeId::fresh(),
+                inner,
+                info: std::mem::take(&mut v.info),
+                added,
+                element_only: HashSet::new(),
+            });
+            return Ok(NodeHandle::new(tree, node.key()));
+        }
         _ => {
             v.error(
                 node,
                 "cvc-elt.1",
-                "only documents and elements are validated",
+                "only documents, elements and attributes are validated",
             );
             return Err(v.errors);
         }
@@ -133,7 +180,7 @@ pub fn validate_with(
         ),
     }
     for (node, id) in std::mem::take(&mut v.idrefs) {
-        if !v.ids.contains_key(&id) {
+        if v.check_ids && !v.ids.contains_key(&id) {
             v.error(
                 &node,
                 "cvc-id.1",
@@ -333,6 +380,8 @@ struct Validator<'s> {
     schema: &'s Schema,
     info: HashMap<NodeKey, NodeInfo>,
     errors: Vec<ValidationError>,
+    /// Whether IDs and IDREFs are checked against each other (cvc-id).
+    check_ids: bool,
     /// IDs and the element each belongs to.
     ids: HashMap<String, Option<NodeKey>>,
     /// IDREF values and where they occur, checked once every ID is known.
@@ -1252,6 +1301,7 @@ impl Validator<'_> {
     fn register_id(&mut self, owner: Option<NodeKey>, node: &NodeHandle, id: String) {
         if let Some(previous) = self.ids.insert(id.clone(), owner)
             && previous != owner
+            && self.check_ids
         {
             self.error(
                 node,
@@ -1648,6 +1698,62 @@ impl Validator<'_> {
 
     /// Attributes in lax content: by their global declaration when there
     /// is one.
+    /// Validates an attribute that is not on an element (see
+    /// [`validate_with`]). Its ID is not checked against other IDs.
+    fn lone_attribute(&mut self, a: &NodeHandle, mode: ValidationMode) {
+        let name = expanded(a);
+        // A parentless attribute has no namespaces in scope, so its value
+        // cannot be a QName or NOTATION (XSLT 3.0, XTTE1545).
+        let governing = match mode {
+            ValidationMode::Type(t) => Some(t),
+            ValidationMode::Strict | ValidationMode::Lax => self
+                .schema
+                .lax_attribute_decl(&name)
+                .map(|id| self.schema.attribute_decl(id).type_def),
+        };
+        if let Some(t) = governing
+            && self.schema.is_namespace_sensitive(t)
+        {
+            self.error(
+                a,
+                "lone-attribute-qname",
+                format!(
+                    "{} is validated on its own, without namespaces, against a QName or NOTATION type",
+                    show(a)
+                ),
+            );
+            return;
+        }
+        match mode {
+            ValidationMode::Type(t) => {
+                if matches!(self.value_type(t), Some(Some(_)))
+                    && !matches!(t, TypeRef::Defined(id) if matches!(self.schema.type_def(id).kind, TypeKind::Complex(_)))
+                {
+                    self.attribute(a, t, None);
+                } else {
+                    self.error(
+                        a,
+                        "cvc-type.3.1.1",
+                        format!("{} cannot have a complex type", show(a)),
+                    );
+                }
+            }
+            ValidationMode::Strict => match self.schema.lax_attribute_decl(&name) {
+                Some(id) => {
+                    let decl = self.schema.attribute_decl(id);
+                    self.attribute(a, decl.type_def, decl.value.as_ref());
+                }
+                None => self.error(
+                    a,
+                    "cvc-assess-attr.1",
+                    format!("no global attribute declaration for {}", show(a)),
+                ),
+            },
+            ValidationMode::Lax => self.lax_attribute(a),
+        }
+        self.idrefs.clear();
+    }
+
     fn lax_attribute(&mut self, a: &NodeHandle) {
         let name = expanded(a);
         if let Some(id) = self.schema.lax_attribute_decl(&name) {

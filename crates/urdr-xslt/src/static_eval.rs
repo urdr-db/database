@@ -51,7 +51,8 @@ pub fn system_property(local: &str) -> &'static str {
         "vendor-url" => "https://github.com/silencesys/dh--urdr",
         "product-name" => "Urdr",
         "product-version" => env!("CARGO_PKG_VERSION"),
-        "is-schema-aware" | "supports-streaming" => "no",
+        "is-schema-aware" => "yes",
+        "supports-streaming" => "no",
         "supports-serialization"
         | "supports-namespace-axis"
         | "supports-backwards-compatibility"

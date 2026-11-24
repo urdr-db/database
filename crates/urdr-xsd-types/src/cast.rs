@@ -89,7 +89,11 @@ pub fn cast(
             Payload::Binary(b.clone())
         }
         (Payload::String(s), AtomicType::AnyUri) => Payload::String(s.clone()),
-        (Payload::QName(q), AtomicType::QName) if sp == AtomicType::QName => {
+        // A NOTATION casts to xs:QName (Functions and Operators 3.1,
+        // section 19.1.2); casts to NOTATION types need a schema type.
+        (Payload::QName(q), AtomicType::QName)
+            if matches!(sp, AtomicType::QName | AtomicType::Notation) =>
+        {
             Payload::QName(q.clone())
         }
         _ => return Err(not_allowed(source, target)),

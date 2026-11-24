@@ -74,7 +74,18 @@ pub(crate) fn validate(
         cx,
         span,
     )?;
-    match xsd::validate_with(&schema, &copy, mode) {
+    validated(&copy, mode, span, |n, m| xsd::validate_with(&schema, n, m))
+}
+
+/// `node` validated by `validate` as `mode` says: `XQDY0027` when it is
+/// not valid.
+fn validated(
+    node: &NodeHandle,
+    mode: ValidationMode,
+    span: Span,
+    validate: impl FnOnce(&NodeHandle, ValidationMode) -> Result<NodeHandle, Vec<xsd::ValidationError>>,
+) -> R<Vec<Item>> {
+    match validate(node, mode) {
         Ok(validated) => Ok(vec![Item::Node(validated)]),
         Err(errors) => {
             if let Some(e) = errors
@@ -118,5 +129,113 @@ fn document_element(doc: &NodeHandle, span: Span) -> R<NodeHandle> {
             "a document to validate needs exactly one element child and no text",
             span,
         )
+    })
+}
+
+/// `urdr:validate($node, $mode)`: a copy of a document, element or
+/// attribute node validated against the in-scope schema definitions as
+/// XSLT validates the nodes its instructions construct (XSLT 3.0, section
+/// 25.4): an element without checking its IDs and IDREFs against each
+/// other, an attribute on its own. `$mode` is `strict` (the global
+/// declaration of the node's name, `XQDY0084` for an element without
+/// one), `lax` (its declaration if there is one) or a type as an EQName,
+/// `Q{uri}local`. `XQDY0027` when the node is not valid, `XQDY0061` for a
+/// document without exactly one element, `XPTY0004` for an argument that
+/// is not one such node.
+pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let node = match args.first().map(Vec::as_slice) {
+        Some([Item::Node(n)])
+            if matches!(
+                n.kind(),
+                NodeKind::Document | NodeKind::Element | NodeKind::Attribute
+            ) =>
+        {
+            n
+        }
+        _ => {
+            return Err(DynamicError::w3c(
+                "XPTY0004",
+                "urdr:validate validates one document, element or attribute node",
+                span,
+            ));
+        }
+    };
+    let mode = args
+        .get(1)
+        .and_then(|a| match a.as_slice() {
+            [Item::Atomic(v)] => v.as_str().map(str::to_owned),
+            _ => None,
+        })
+        .unwrap_or_default();
+    let schemas = &cx.scope().schemas;
+    let attribute = node.kind() == NodeKind::Attribute;
+    let named = match node.kind() {
+        NodeKind::Document => document_element(node, span)?,
+        _ => node.clone(),
+    };
+    let name = named.name();
+    let (ns, local) = name
+        .as_ref()
+        .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
+        .unwrap_or_default();
+    let declaring = schemas.0.iter().find(|s| {
+        if attribute {
+            s.attribute(ns, local).is_some()
+        } else {
+            s.element(ns, local).is_some()
+        }
+    });
+    let any = || {
+        declaring
+            .or(schemas.0.first())
+            .cloned()
+            .unwrap_or_else(xsd::builtin_schema)
+    };
+    let (schema, mode) = match mode.trim() {
+        // The `xml:` attributes are declared in every schema.
+        "strict" if attribute => (any(), ValidationMode::Strict),
+        "strict" => match declaring {
+            Some(s) => (Arc::clone(s), ValidationMode::Strict),
+            None => {
+                return Err(DynamicError::w3c(
+                    "XQDY0084",
+                    format!(
+                        "strict validation needs a declaration of {}, and there is none",
+                        name.map_or_else(String::new, |n| n.to_string())
+                    ),
+                    span,
+                ));
+            }
+        },
+        "lax" => (any(), ValidationMode::Lax),
+        eqname => {
+            let found = eqname
+                .strip_prefix("Q{")
+                .and_then(|r| r.split_once('}'))
+                .and_then(|(uri, local)| urdr_xq_plan::type_named(&schemas.0, uri, local));
+            match found {
+                Some(t) => (Arc::clone(&t.schema), ValidationMode::Type(t.ty)),
+                None => {
+                    return Err(DynamicError::w3c(
+                        "XQST0104",
+                        format!("{eqname} is not a type of the in-scope schema definitions"),
+                        span,
+                    ));
+                }
+            }
+        }
+    };
+    // The result is a new node, without the operand's parent.
+    let copy = deep_copy(
+        node,
+        CopyNamespaces {
+            preserve: true,
+            inherit: true,
+        },
+        cx,
+        span,
+    )?;
+    validated(&copy, mode, span, |n, m| {
+        xsd::validate_constructed(&schema, n, m)
     })
 }

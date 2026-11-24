@@ -241,6 +241,8 @@ stays fast.
 ## Not yet
 
 - Running a stylesheet from Studio.
-- Streaming (`xsl:stream`) and schema-aware XSLT.
+- Streaming (`xsl:stream`).
+- Some of schema-aware XSLT: validating `xsl:result-document`, and
+  `xsl:copy` with `validation="preserve"` keeping the original's type.
 - Packages in another database than the stylesheet's, and running a
   package directly (`fn:transform`'s `"package-name"`).

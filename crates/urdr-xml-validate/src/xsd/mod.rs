@@ -28,4 +28,4 @@ pub use read::{
     MAX_DEPTH, MAX_DOCUMENTS, NoDocuments, SchemaResolver, builtin_schema, load, load_with,
     load_with_xpath,
 };
-pub use validate::{ValidationMode, validate, validate_with};
+pub use validate::{ValidationMode, validate, validate_constructed, validate_with};

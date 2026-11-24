@@ -201,6 +201,9 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
     let mut module = generated.module;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
+    // The imported schema is the in-scope schema definitions (section
+    // 3.15).
+    sc.schema.clone_from(&stylesheet.schema);
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules).map_err(|e| {
         let code = match e.code() {
             // An unknown collation in the `order by` of `xsl:sort` or
@@ -218,12 +221,20 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             base_uri: Some(&base),
             default_collation: None,
             libraries: &[],
-            schemas: &[],
+            schemas: stylesheet.schema.as_slice(),
             collations: &[],
-            no_builtin_schemas: true,
+            no_builtin_schemas: false,
         },
     )
-    .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
+    .map_err(|e| {
+        let code = match e.code {
+            // A `type` attribute that names no type of the imported
+            // schema.
+            "XQST0104" => "XTSE1520",
+            c => c,
+        };
+        XsltError::new(code, e.message.clone())
+    })?;
     Ok(Prepared {
         plan,
         params: generated.params.into_iter().collect(),
@@ -240,8 +251,11 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
 pub fn run(
     stylesheet: &Stylesheet,
     prepared: &Prepared,
-    options: TransformOptions,
+    mut options: TransformOptions,
 ) -> Result<TransformResult> {
+    if stylesheet.strip_input_types {
+        strip_inputs(&mut options);
+    }
     let mut variables = HashMap::new();
     for (i, ((uri, local), required)) in prepared.params.iter().enumerate() {
         // A static parameter keeps the value it had when the stylesheet
@@ -576,4 +590,114 @@ pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequenc
         let code = if code == "XQTY0105" { "SENR0001" } else { code };
         XsltError::new(code.to_owned(), e.message.clone())
     })
+}
+
+/// Strips the type annotations of the source documents (section 4.4.1):
+/// the trees of the initial match selection and of the global context
+/// item, and the documents and collections the stylesheet reads.
+fn strip_inputs(options: &mut TransformOptions) {
+    let stripper = Arc::new(Stripper::default());
+    let strip_item = |i: Item| match i {
+        Item::Node(n) => Item::Node(stripper.node(&n)),
+        other => other,
+    };
+    options.context_item = options.context_item.take().map(strip_item);
+    if let Some(select) = options.select.take() {
+        options.select = Some(select.iter().cloned().map(strip_item).collect());
+    }
+    if let Some(inner) = options.documents.take() {
+        options.documents = Some(Arc::new(StrippedDocuments {
+            inner,
+            stripper: Arc::clone(&stripper),
+        }));
+    }
+}
+
+/// Untyped copies of trees, one for each tree, so that nodes of one tree
+/// stay identical.
+#[derive(Debug, Default)]
+struct Stripper(std::sync::Mutex<HashMap<urdr_xdm::TreeId, urdr_xdm::NodeHandle>>);
+
+impl Stripper {
+    fn node(&self, n: &urdr_xdm::NodeHandle) -> urdr_xdm::NodeHandle {
+        let id = n.tree().tree_id();
+        let mut trees = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let root = trees.entry(id).or_insert_with(|| {
+            let root = urdr_xdm::NodeHandle::new(Arc::clone(n.tree()), n.tree().root());
+            urdr_xdm::strip_type_annotations(&root)
+        });
+        urdr_xdm::NodeHandle::new(Arc::clone(root.tree()), n.key())
+    }
+}
+
+/// The documents of `inner`, without type annotations.
+#[derive(Debug)]
+struct StrippedDocuments {
+    inner: Arc<dyn AvailableDocuments>,
+    stripper: Arc<Stripper>,
+}
+
+impl AvailableDocuments for StrippedDocuments {
+    fn doc(
+        &self,
+        uri: &str,
+    ) -> std::result::Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
+        self.inner.doc(uri).map(|n| self.stripper.node(&n))
+    }
+
+    fn doc_available(&self, uri: &str) -> bool {
+        self.inner.doc_available(uri)
+    }
+
+    fn collection(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<urdr_xdm::NodeHandle>, urdr_xq_exec::DynamicError> {
+        Ok(self
+            .inner
+            .collection(uri)?
+            .iter()
+            .map(|n| self.stripper.node(n))
+            .collect())
+    }
+
+    fn collection_items(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<Item>, urdr_xq_exec::DynamicError> {
+        Ok(self
+            .inner
+            .collection_items(uri)?
+            .into_iter()
+            .map(|i| match i {
+                Item::Node(n) => Item::Node(self.stripper.node(&n)),
+                other => other,
+            })
+            .collect())
+    }
+
+    fn uri_collection(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<String>, urdr_xq_exec::DynamicError> {
+        self.inner.uri_collection(uri)
+    }
+
+    fn unparsed_text(
+        &self,
+        uri: &str,
+        encoding: Option<&str>,
+    ) -> std::result::Result<String, urdr_xq_exec::DynamicError> {
+        self.inner.unparsed_text(uri, encoding)
+    }
+
+    fn resource_bytes(
+        &self,
+        uri: &str,
+    ) -> std::result::Result<Vec<u8>, urdr_xq_exec::DynamicError> {
+        self.inner.resource_bytes(uri)
+    }
 }
