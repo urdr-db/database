@@ -66,6 +66,8 @@ cargo xtask build-wasm clients/studio/src/validator/pkg
 docker build -t urdr .
 ```
 
+The image installs Studio's npm packages in a layer of their own, with npm's cache kept between builds, so a rebuild after a change to Studio's code does not install them again. To put a Studio from the checkout on an image that is already built, without building the server, use `Dockerfile.studio` ("Studio on a built server image" in `docs/studio/running.md`).
+
 ## Data directory
 
 | Path | Contents |

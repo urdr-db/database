@@ -18,6 +18,22 @@ Then open <https://localhost:7878/studio/> and log in as `admin` with that passw
 - **Data.** Everything lives in the `urdr-data` volume. `docker compose down` keeps it; `docker compose down --volumes` deletes it.
 - **Another version.** `URDR_IMAGE=ghcr.io/silencesys/urdr:VERSION docker compose up -d` runs that release. To run your own build, build the image as in `docs/server.md` ("Docker") and set `URDR_IMAGE=urdr`.
 
+## Studio on a built server image
+
+To try a change to Studio inside the server's Docker image, there is no need to build the server. `Dockerfile.studio` builds Studio from the checkout and puts it on top of a server image that already exists, replacing the Studio inside (decision `studio-docker-layer`):
+
+```sh
+docker build -f Dockerfile.studio -t urdr-studio .
+URDR_IMAGE=urdr-studio URDR_ADMIN_PASSWORD='a long passphrase' docker compose up -d
+```
+
+- **Fast.** It needs Node only, no Rust. The packages are installed in a layer of their own and npm's cache is kept between builds, so after the first build a change to Studio's code rebuilds in seconds.
+- **The server is the base image's.** By default that is the latest release, `ghcr.io/silencesys/urdr:latest`, not the server in your checkout. A Studio change that needs a newer server does not work on it. `--build-arg URDR_BASE=urdr` uses an image built from the checkout with the main `Dockerfile` instead, and `--build-arg URDR_BASE=ghcr.io/silencesys/urdr:VERSION` a given release. Pulling from GHCR needs `docker login ghcr.io` while the package is private.
+- **The schema validator** goes in only if it was built beforehand (`cargo xtask build-wasm clients/studio/src/validator/pkg`); without it the build says so, and that Studio does not check project files against their schemas.
+- **Not a release.** The build skips the type check and the offline app; CI checks those. Files of the base image's Studio that the new build no longer has stay in the image, unused.
+
+To work on Studio's look with no Docker and no server at all, use design mode (`npm run design`, see `clients/studio/README.md`).
+
 ## Without Docker
 
 Each release attaches `urdr-studio-VERSION.zip`. Unpack it and name the folder:

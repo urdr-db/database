@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 # The urdr server image (P1-26, decision 73), with Urðr Studio (ST-05).
 #
 # The image holds the static Linux binary that the release workflow
@@ -15,12 +16,20 @@
 
 FROM node:22-bookworm-slim AS studio
 WORKDIR /src
+# Packages first, in their own layer, so a change to Studio's or the
+# client's code does not install them again; the npm cache also stays
+# between builds.
+COPY clients/typescript/package.json clients/typescript/package-lock.json clients/typescript/
+COPY clients/studio/package.json clients/studio/package-lock.json clients/studio/
+RUN --mount=type=cache,target=/root/.npm \
+    cd clients/typescript && npm ci --no-audit --no-fund \
+ && cd ../studio && npm ci --no-audit --no-fund
 COPY clients/typescript clients/typescript
-COPY clients/studio clients/studio
+RUN cd clients/typescript && npm run build
 # Studio's Guides page is built from the user guide.
 COPY docs/guide docs/guide
-RUN cd clients/typescript && npm ci && npm run build \
- && cd ../studio && npm ci && npm run build
+COPY clients/studio clients/studio
+RUN cd clients/studio && npm run build
 
 FROM busybox:1.37 AS layout
 RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
