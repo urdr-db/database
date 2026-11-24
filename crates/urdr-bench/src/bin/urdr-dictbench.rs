@@ -439,7 +439,15 @@ fn run(a: &Args) -> Result<(), String> {
             drop(cat);
             let target = db_dir.join("compact");
             std::fs::create_dir(&target).map_err(|e| e.to_string())?;
-            db.compact_into(&fs, &target, config)
+            // The copy's cache as the server sizes it
+            // (`urdr_engine::worker::copy_pages`): the default 128 MiB, or
+            // the database's own cache if smaller.
+            let mut copy_config = config;
+            copy_config.buffer.capacity = config
+                .buffer
+                .capacity
+                .min(DbConfig::default().buffer.capacity);
+            db.compact_into(&fs, &target, copy_config)
                 .await
                 .map_err(|e| e.to_string())?;
             drop(db);

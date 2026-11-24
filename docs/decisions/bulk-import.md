@@ -32,3 +32,37 @@ The work comes in four pull requests: the rebuild of a versioned tree
 (`urdr-txn`, `urdr-bufmgr`), the value index rebuild from the documents,
 the "building" state of a collection's index, and the protocol requests
 the import uses.
+
+## Extended: full-text and range indexes (24 Nov 2026, Martin)
+
+A bulk import's mark now defers the collection's full-text and range
+indexes too. Documents are stored without their entries; searches read
+the units' text and range comparisons walk the nodes, with the same
+answers, until the build. The build runs after the value index rebuild:
+each full-text index is cleared and built from the documents straight
+into packed shared records (`FullTextIndex::build`), and each range index
+is cleared and built by sorting its entries first and writing them in key
+order (`RangeIndex::build`). Nothing reads these indexes until the mark
+is cleared, so the build commits every 16 documents or 50,000 entries: one
+transaction for all of it held a lock, a copy of the key, for every entry
+and took the 1 GB load to 3.5 GB of memory. The mark is cleared only
+after the last commit, so a crash in between builds again at the next
+open. A value index turned on or off with `set_value_index` still defers
+the value index alone.
+
+Why: with only the value index deferred, at 100 MB of dictionary XML the
+full-text index's writes took about 37 of the load's 63 s and the lemma
+range index about 17 s, and once the indexes outgrew the page cache at
+1 GB nearly every write waited for the disk. On the 1 GB dictionary on a
+4-core test machine, the load went from 1,651 s to 423 s, and since the
+full-text index now comes out packed, packing went from 620 s to 0 and
+compaction from 135 s to 91 s. Peak memory went from 3.25 GB to 1.34 GB,
+partly because the benchmark now gives the compaction copy the 128 MiB
+cache the server gives it, not the database's 1 GiB.
+
+Chosen over keeping each file's full-text and range entries as it is
+stored (searches stay fast during an import, but the load stays several
+times slower) and over a separate index for newly stored documents merged
+later (fast searches and loads, but a large new storage design). The
+cost: during a large import, full-text searches and range lookups in that
+collection are slow.
