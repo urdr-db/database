@@ -59,6 +59,8 @@ To try it on your own machine, serve the folder on localhost, for example `npx s
 
 ## Opening it to a network
 
+If only a few administrators need Studio on a remote server, you may not need to open the port at all: an SSH tunnel reaches a server whose port is closed to the internet ([Reaching Studio and the shell](../guide/production.md#reaching-studio-and-the-shell)).
+
 Studio is safe to open to other machines only as far as the server is. Before you do:
 
 1. **Use a real certificate** for the name people will type, such as `urdr.example.org`, and pass it with `--cert` and `--key` (or `cert` and `key` in `urdr.toml`). A self-signed certificate teaches people to click through warnings, which is how a man in the middle gets in. For a self-signed certificate on a private network, make it for that name with `urdr init --self-signed --hostname urdr.example.org` and give people `server.crt` to trust. [Running a server in production](../guide/production.md#a-certificate-browsers-trust) shows how to get one from Let's Encrypt or your university.

@@ -271,3 +271,213 @@ and `--self-signed` in the `init` service as they are: they only matter
 when no certificate is given. Open the port in the firewall only to the
 networks that need it, and see [Running Urðr Studio](../studio/running.md#opening-it-to-a-network)
 for the rest of the checklist before opening the server to a network.
+
+## Urdr behind your own application
+
+A common setup is a web application that keeps its data in Urdr, with a
+proxy such as Caddy in front that gets the public certificate. Only the
+application should face the internet; Urdr should be reachable from the
+application and nothing else.
+
+### How the pieces talk
+
+Docker Compose gives the services of one file their own private
+network, like an office's internal phone line: they reach each other by
+service name (`urdr`, `app`), and nothing outside reaches a service
+unless you publish one of its ports. So Urdr gets no `ports:`, and the
+application connects to it directly, at `urdr:7878`.
+
+Caddy is not in that path, and cannot be: the clients speak Urdr's own
+protocol over TLS (the ALPN id `ratatoskr/1`), not HTTP, so an HTTP
+proxy has nothing to pass on. Caddy only sits between the internet and
+your application.
+
+### The certificate on the inside
+
+Urdr always speaks TLS, also on a private network; there is no setting
+for plain connections. That costs little: the self-signed certificate
+that `urdr init --self-signed` makes is enough here, because only your
+application needs to trust it, and you hand it that one file.
+
+The client checks two things about the certificate:
+
+1. **That it trusts it.** Pass the certificate as `ca` (TypeScript) or
+   `ca_pem` (Rust). Do not turn checking off instead: the login never
+   sends the password, but an unchecked connection lets anyone in
+   between read the queries and results.
+2. **That the name on it is the name you connected to.** `init` writes
+   the names given with `--hostname` (repeatable) into the certificate,
+   `localhost` when none is given. The application connects to `urdr`,
+   so make the certificate with `--hostname urdr`. For a data volume made
+   earlier with only `localhost`, `init --exists-ok` does not make a new
+   certificate; keep it and tell the client which name to expect with
+   `servername: "localhost"` instead.
+
+### The compose file
+
+```yaml
+services:
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    networks: [edge]
+    restart: unless-stopped
+
+  app:
+    build: ./app
+    environment:
+      URDR_HOST: urdr
+      URDR_USER: app
+      URDR_PASSWORD_FILE: /run/secrets/urdr_app_password
+    secrets: [urdr_app_password]
+    volumes:
+      - ./certs/urdr.crt:/certs/urdr.crt:ro
+    networks: [edge, backend]
+    depends_on: [urdr]
+    restart: unless-stopped
+
+  # Sets up the data volume on the first start; does nothing later.
+  init:
+    image: ghcr.io/silencesys/urdr:VERSION
+    command: ["init", "--data-dir", "/data", "--self-signed",
+              "--hostname", "urdr", "--hostname", "localhost", "--exists-ok"]
+    environment:
+      URDR_ADMIN_PASSWORD: ${URDR_ADMIN_PASSWORD:-}
+    volumes:
+      - urdr-data:/data
+    networks: [backend]
+
+  urdr:
+    image: ghcr.io/silencesys/urdr:VERSION
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    # No ports: only services on `backend` can reach it.
+    volumes:
+      - urdr-data:/data
+    networks: [backend]
+    restart: unless-stopped
+    stop_grace_period: 2m
+
+networks:
+  edge: {}
+  # internal: no route to the internet, in or out.
+  backend:
+    internal: true
+
+secrets:
+  urdr_app_password:
+    file: ./secrets/urdr_app_password
+
+volumes:
+  caddy-data:
+  urdr-data:
+```
+
+`internal: true` also stops Urdr from reaching the internet. Leave it
+out if your queries download schemas or fetch from other hosts
+([Configuration](configuration.md)).
+
+The Caddyfile sends the public site to the application only:
+
+```text
+example.org {
+    reverse_proxy app:3000
+}
+```
+
+After the first start, copy the certificate out once for the
+application. It is the public half only; the key stays in the volume.
+
+```sh
+mkdir -p certs
+docker compose cp urdr:/data/tls/server.crt certs/urdr.crt
+docker compose restart app
+```
+
+### The application
+
+Give the application its own user with only the grants it needs, never
+`admin` ([Permissions](../security/permissions.md)). Then, with
+`@urdr/client`:
+
+```ts
+import { readFileSync } from "node:fs";
+import { connect } from "@urdr/client";
+
+const db = await connect({
+  host: process.env.URDR_HOST,          // "urdr", the service name
+  port: 7878,
+  username: process.env.URDR_USER,
+  password: readFileSync(process.env.URDR_PASSWORD_FILE!, "utf8").trim(),
+  ca: readFileSync("/certs/urdr.crt", "utf8"),
+  // servername: "localhost",           // only for a certificate without `urdr`
+});
+```
+
+`ca` trusts only the files you pass, not the system's list as well, which
+is right here. `NODE_EXTRA_CA_CERTS` is not needed for the client; it
+matters only if the application also calls Urdr's HTTP API with
+`fetch`. With the Rust client, `urdr_client::ConnectOptions` takes the
+same file as `ca_pem`, and the expected name as `server_name`. See [Connecting from
+TypeScript](typescript/connecting.md) for login tokens and the other
+settings.
+
+### Reaching Studio and the shell
+
+With no published port, Studio and `urdr shell` cannot reach the server
+from outside either. The simplest way in is an SSH tunnel: think of it
+as a private extension cord that makes a port on your computer lead to
+a port on the server, carried inside your SSH login. Publish Urdr's port
+on the server's loopback address only, so it is still closed to the
+internet:
+
+```yaml
+  urdr:
+    ports: ["127.0.0.1:7878:7878"]
+```
+
+Then, on your computer, keep this running while you work:
+
+```sh
+ssh -N -L 7878:localhost:7878 you@server
+```
+
+Now `localhost:7878` on your computer is Urdr. The certificate names
+`localhost` (the second `--hostname` above), so it fits as it is:
+
+- **The desktop app** ([Studio on the desktop](../studio/desktop.md#certificates))
+  connects to `localhost:7878`. The first time, it shows the
+  certificate's fingerprint and asks whether to trust it; it remembers
+  the answer, and warns if the certificate ever changes. Before you
+  click **Trust**, compare the fingerprint with the server's:
+  `openssl x509 -noout -fingerprint -sha256 -in certs/urdr.crt`.
+- **Studio in the browser** is at `https://localhost:7878/studio/`. The
+  browser has no such dialog: add `certs/urdr.crt` to the system's
+  trusted certificates (on macOS, Keychain Access with "Always Trust";
+  on Windows, "Trusted Root Certification Authorities"; Firefox keeps
+  its own list, under Settings → Certificates), or accept the warning
+  once.
+- **The shell:** `urdr shell --ca certs/urdr.crt`.
+
+Everyone who uses Studio this way needs an SSH login on the server. That
+suits one or two administrators. When more people need Studio, there
+are two other ways, each with a cost:
+
+- **Open the port to known networks only.** Publish `7878:7878`, allow
+  it in the firewall only from, for example, your university's address
+  range, and give Urdr a real certificate for a name such as
+  `urdr.example.org` ([A certificate browsers trust](#a-certificate-browsers-trust)).
+  Nobody needs a tunnel or has to trust anything by hand, and both the
+  desktop app and the browser work. The port is then visible to those
+  networks, so follow the checklist in
+  [Running Urðr Studio](../studio/running.md#opening-it-to-a-network).
+- **A second Caddy site for Studio**, which forwards to
+  `https://urdr:7878` and trusts `certs/urdr.crt`, while Caddy gets the
+  public certificate. Only the browser can use it: the desktop app and
+  the shell speak Urdr's own protocol, which Caddy cannot forward. And
+  Urdr sees every Studio user as Caddy's address; read [Behind a reverse
+  proxy](#behind-a-reverse-proxy) for what that costs.
