@@ -148,6 +148,24 @@ stylesheet text
      `XTTE3165`, `XTDE0030`), turns a static error of the target
      expression into `XTDE3160` and converts the result to the `as`
      type;
+   - `fn:stream-available` is true when `fn:doc-available` is: without
+     streaming, `xsl:source-document` reads a document as `fn:doc` does
+     (section 18.4);
+   - `fn:transform` in a stylesheet runs on the processor the caller
+     passes in `TransformOptions::transformer` (the QT3 runner passes its
+     own); without one it is `urdr:NIMP0001`, as in a stylesheet that
+     `fn:transform` itself runs;
+   - `exsl:node-set` (EXSLT's common module), which XSLT 1.0
+     stylesheets such as DocBook's call on result tree fragments, returns
+     nodes as they are and other items as text nodes;
+     `function-available('exsl:node-set')` is true;
+   - in backwards- or forwards-compatible mode, a call to a function in
+     a namespace that neither the engine nor the stylesheet has functions
+     in raises `XTDE1425` when it is evaluated, not `XPST0017` when the
+     stylesheet is compiled, so calls guarded by `function-available`
+     work (sections 3.9 and 24.1.2). An extension instruction runs the
+     content of its `xsl:fallback` children, and a reserved namespace in
+     `extension-element-prefixes` is `XTSE0800`;
    - `xsl:comment` puts a space after each `-` that another `-` follows
      or that ends the text, and `xsl:processing-instruction` one between
      the `?` and `>` of `?>`, where XQuery's constructors would raise an

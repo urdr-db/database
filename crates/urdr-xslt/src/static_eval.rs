@@ -227,6 +227,8 @@ pub(crate) fn substitute_xslt_functions(e: &mut Expr, ctx: &NameContext, strict:
                                     && arity.is_none_or(|a| a == 1))
                                 || urdr_xq_functions::lookup(FN_NS, &qname.local, Version::V3_1)
                                     .is_some_and(|f| arity.is_none_or(|a| f.accepts(a)))
+                        } else if qname.uri == crate::generate::EXSLT_COMMON_NS {
+                            qname.local == "node-set" && arity.is_none_or(|a| a == 1)
                         } else {
                             urdr_xq_functions::lookup(&qname.uri, &qname.local, Version::V3_1)
                                 .is_some_and(|f| arity.is_none_or(|a| f.accepts(a)))

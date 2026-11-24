@@ -282,6 +282,73 @@ fn comment_and_processing_instruction_text_is_fixed_up() {
     );
 }
 
+#[test]
+fn stream_available_is_document_availability() {
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><r>{stream-available('no-such-file.xml')} {stream-available(())} {function-available('stream-available', 1)}</r></xsl:template>"#,
+            "<r/>"
+        ),
+        "<r>false false true</r>"
+    );
+}
+
+#[test]
+fn extension_functions_and_instructions() {
+    // In backwards-compatible mode an unknown extension function fails
+    // only when called; exsl:node-set is available.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="1.0" xmlns:ext="urn:ext" xmlns:exsl="http://exslt.org/common" exclude-result-prefixes="ext exsl">
+             <xsl:template match="/">
+               <r a="{{function-available('ext:f')}}" n="{{function-available('exsl:node-set')}}">
+                 <xsl:if test="false()"><xsl:value-of select="ext:f()"/></xsl:if>
+                 <xsl:variable name="t"><x/><y/></xsl:variable>
+                 <xsl:value-of select="count(exsl:node-set($t)/*)"/>
+               </r>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let tree = parse_source(b"<d/>", ParseOptions::default(), &SpaceRules::of(&s)).unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let r = transform(&s, options).unwrap();
+    assert_eq!(
+        urdr_xml_serialize::serialize(
+            &r.principal,
+            &urdr_xml_serialize::Params {
+                omit_xml_declaration: true,
+                ..urdr_xml_serialize::Params::default()
+            }
+        )
+        .unwrap(),
+        r#"<r a="false" n="true">2</r>"#
+    );
+    // An extension instruction runs its xsl:fallback.
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><r><e:x xmlns:e="urn:e" xsl:extension-element-prefixes="e"><xsl:fallback>fell back</xsl:fallback></e:x></r></xsl:template>"#,
+            "<d/>"
+        ),
+        "<r>fell back</r>"
+    );
+    // A reserved namespace cannot hold extension instructions.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><r xmlns:xs="http://www.w3.org/2001/XMLSchema" xsl:extension-element-prefixes="xs"/></xsl:template>"#,
+            "<d/>"
+        ),
+        "XTSE0800"
+    );
+}
+
 /// Serves one parameter document.
 struct ParameterDocument;
 

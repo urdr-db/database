@@ -40,7 +40,7 @@ fn zero_length_matches_are_empty_match_elements() {
 
 #[test]
 fn other_matches_are_as_fn_analyze_string_gives_them() {
-    let q = r#"deep-equal(urdr:analyze-string("2026-11", "(\d+)-(\d+)"), analyze-string("2026-11", "(\d+)-(\d+)"))"#;
+    let q = r#"serialize(urdr:analyze-string("2026-11", "(\d+)-(\d+)")) eq serialize(analyze-string("2026-11", "(\d+)-(\d+)"))"#;
     assert_eq!(run(q).unwrap(), "true");
     // fn:analyze-string still rejects such a regex.
     assert_eq!(

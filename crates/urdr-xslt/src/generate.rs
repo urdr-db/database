@@ -43,6 +43,9 @@ use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
 /// The namespace of the functions and variables the generated module
 /// adds.
 pub const GEN_NS: &str = "urn:urdr:xslt";
+
+/// The namespace of EXSLT's common module (`exsl:node-set`).
+pub(crate) const EXSLT_COMMON_NS: &str = "http://exslt.org/common";
 /// The namespace of maps (`map:merge`, `map:get`...).
 const MAP_NS: &str = "http://www.w3.org/2005/xpath-functions/map";
 /// The namespace of `xpath:evaluate`, which `xsl:evaluate` runs on.
@@ -650,6 +653,7 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
             format!(
                 "let {a} := {arities} return \
                  ({u} = ({xslt}, {}) and ({xslt_functions})) or \
+                 ({u} eq '{EXSLT_COMMON_NS}' and {l} eq 'node-set' and {a} = 1) or \
                  (some {n} in {a} satisfies exists(function-lookup(QName({u}, {l}), {n})))",
                 quote(FN_NS)
             )
@@ -714,6 +718,22 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
         let ExprKind::FunctionCall { name, args } = &x.kind else {
             return Ok(());
         };
+        // EXSLT's `exsl:node-set`, which XSLT 1.0 stylesheets call to
+        // use a result tree fragment as nodes: in XSLT 2.0 and later a
+        // temporary tree already is one, so nodes pass through and other
+        // items become text nodes.
+        if name.uri.as_deref() == Some(EXSLT_COMMON_NS)
+            && name.local == "node-set"
+            && let [Argument::Expr(a)] = args.as_slice()
+        {
+            if let Ok(t) = parse_template(
+                "$Q{urn:urdr:xslt}_v ! (if (. instance of node()) then . else text { string(.) })",
+                vec![("_v", a.clone())],
+            ) {
+                *x = t;
+            }
+            return Ok(());
+        }
         if !(name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none()) {
             return Ok(());
         }
@@ -1305,6 +1325,61 @@ fn public_functions(s: &Stylesheet) -> Vec<(QName, usize)> {
     out
 }
 
+/// The namespaces of the stylesheet's functions, or `None` when it uses
+/// packages, whose functions it does not list.
+fn function_namespaces(s: &Stylesheet) -> Option<Vec<String>> {
+    let mut out = Vec::new();
+    for d in &s.declarations {
+        match d.element.name {
+            "use-package" => return None,
+            "function" => {
+                if let Some(n) = qname_of(&d.element, "name")
+                    && !out.contains(&n.0)
+                {
+                    out.push(n.0);
+                }
+            }
+            _ => {}
+        }
+    }
+    Some(out)
+}
+
+/// In backwards- or forwards-compatible mode, a call to a function in a
+/// namespace neither the engine nor the stylesheet has functions in is
+/// an extension function this processor does not have: an error only
+/// when it is evaluated (`XTDE1425`, sections 3.9 and 24.1.2), so a call
+/// guarded by `function-available` is fine. Elsewhere it stays the
+/// static error `XPST0017`.
+fn unknown_extension_functions(e: &mut Expr, stylesheet_namespaces: &[String]) {
+    let _ = walk_exprs(e, &mut |x| {
+        let ExprKind::FunctionCall { name, args } = &x.kind else {
+            return Ok(());
+        };
+        let Some(uri) = name.uri.as_deref() else {
+            return Ok(());
+        };
+        let known = uri.is_empty()
+            || crate::analyze::RESERVED.contains(&uri)
+            || uri == crate::names::ERR_NS
+            || uri == GEN_NS
+            || stylesheet_namespaces.iter().any(|n| n == uri)
+            || urdr_xq_functions::Namespace::from_uri(uri).is_some();
+        if known {
+            return Ok(());
+        }
+        *x = error_call(
+            "XTDE1425",
+            &format!(
+                "Q{{{uri}}}{}#{} is an extension function this processor does not have",
+                name.local,
+                args.len()
+            ),
+        );
+        Ok(())
+    });
+}
+
 /// Raises `XTDE0700` for the parameter `local` that has no value.
 fn missing_param(local: &str) -> Expr {
     fn_(
@@ -1406,6 +1481,14 @@ struct Gen<'s> {
     /// The stylesheet functions an `xsl:evaluate` expression may call:
     /// those with public or final visibility, by name and arity.
     public_functions: Vec<(QName, usize)>,
+    /// Namespaces of extension functions this processor does not have:
+    /// any but the engine's and those of stylesheet functions. `None`
+    /// when a used package may bring functions of its own.
+    function_namespaces: Option<Vec<String>>,
+    /// Whether the element being generated is in backwards- or
+    /// forwards-compatible mode, where a call to an unknown extension
+    /// function is an error only when evaluated.
+    compat: bool,
 }
 
 /// Generates the module for a stylesheet.
@@ -1440,6 +1523,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         fresh: 0,
         aliases: namespace_aliases(s)?,
         public_functions: public_functions(s),
+        function_namespaces: function_namespaces(s),
+        compat: false,
     };
     g.collect()?;
     for d in &s.declarations {
@@ -2012,12 +2097,16 @@ impl<'s> Gen<'s> {
             for r in 0..self.modes[m].1.rules.len() {
                 let t = self.templates[self.modes[m].1.rules[r].template];
                 self.names = t.settings.names.clone();
+                self.compat = t.settings.backwards_compatible() || t.settings.forwards_compatible();
                 self.collation = t.settings.default_collation.clone();
                 self.base_uri.clone_from(&t.settings.base_uri);
                 let mut p = self.modes[m].1.rules[r].pattern.clone();
                 let _ = crate::static_eval::substitute_xslt_functions(&mut p, &self.names, false);
                 dynamic_xslt_functions(&mut p, &self.names);
                 xslt_functions(&mut p, &self.base_uri);
+                if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
+                    unknown_extension_functions(&mut p, ns);
+                }
                 self.bind_keys(&mut p);
                 self.modes[m].1.rules[r].pattern = p;
             }
@@ -2433,6 +2522,9 @@ impl<'s> Gen<'s> {
         let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
         dynamic_xslt_functions(&mut e, &self.names);
         xslt_functions(&mut e, &self.base_uri);
+        if let (true, Some(ns)) = (self.compat, &self.function_namespaces) {
+            unknown_extension_functions(&mut e, ns);
+        }
         bind_output_uri(&mut e, out);
         self.bind_keys(&mut e);
         self.bind_accumulators(&mut e);
@@ -3179,6 +3271,7 @@ impl Gen<'_> {
     /// An attribute holding an expression, prepared to run.
     fn x(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         self.names = e.settings.names.clone();
+        self.compat = e.settings.backwards_compatible() || e.settings.forwards_compatible();
         self.collation = e.settings.default_collation.clone();
         self.base_uri.clone_from(&e.settings.base_uri);
         Ok(expr_attr(e, attr)?.map(|x| {
@@ -3434,7 +3527,15 @@ impl Gen<'_> {
                         ),
                     ))
                 } else {
-                    let f: Vec<&Instr> = u.fallbacks.iter().collect();
+                    // The content of each xsl:fallback, in order.
+                    let f: Vec<&Instr> = u
+                        .fallbacks
+                        .iter()
+                        .flat_map(|i| match i {
+                            Instr::Xsl(x) if x.name == "fallback" => x.children.iter().collect(),
+                            other => vec![other],
+                        })
+                        .collect();
                     self.constructor(&f)
                 }
             }
@@ -3444,6 +3545,7 @@ impl Gen<'_> {
 
     fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
         self.names = l.settings.names.clone();
+        self.compat = l.settings.backwards_compatible() || l.settings.forwards_compatible();
         self.collation = l.settings.default_collation.clone();
         self.base_uri.clone_from(&l.settings.base_uri);
         let mut content = Vec::new();
@@ -4094,6 +4196,7 @@ impl Gen<'_> {
         let mut parts = Vec::new();
         for d in decls {
             self.names = d.settings.names.clone();
+            self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
             self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
             parts.push(self.use_attribute_sets(d, d.text("use-attribute-sets"))?);
@@ -4226,6 +4329,7 @@ impl Gen<'_> {
         let mut tests = Vec::new();
         for d in decls {
             self.names = d.settings.names.clone();
+            self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
             self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
             let Some(Value::Pattern(pattern)) = d.attr("match").map(|a| &a.value) else {
@@ -4377,6 +4481,7 @@ impl Gen<'_> {
 
     fn xsl_instruction(&mut self, x: &XslElement) -> Result<Expr> {
         self.names = x.settings.names.clone();
+        self.compat = x.settings.backwards_compatible() || x.settings.forwards_compatible();
         self.collation = x.settings.default_collation.clone();
         self.base_uri.clone_from(&x.settings.base_uri);
         let content = |g: &mut Self| g.constructor(&body(x));
@@ -5174,6 +5279,7 @@ impl Gen<'_> {
             let mut chain = gvar("v");
             for (_, _, pattern, r) in rules.into_iter().rev() {
                 self.names = r.settings.names.clone();
+                self.compat = r.settings.backwards_compatible() || r.settings.forwards_compatible();
                 self.collation = r.settings.default_collation.clone();
                 self.base_uri.clone_from(&r.settings.base_uri);
                 let test = self.matches(&pattern, gvar("n"));
@@ -5238,6 +5344,7 @@ impl Gen<'_> {
             span: sp(),
         });
         self.names = a.settings.names.clone();
+        self.compat = a.settings.backwards_compatible() || a.settings.forwards_compatible();
         self.collation = a.settings.default_collation.clone();
         self.base_uri.clone_from(&a.settings.base_uri);
         let initial = self.x(a, "initial-value")?.unwrap_or_else(empty);

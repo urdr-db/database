@@ -930,6 +930,20 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     }
                     let prefix = if token == "#default" { "" } else { token };
                     match e.namespace(prefix) {
+                        // An extension instruction cannot be in a reserved
+                        // namespace (section 24.2).
+                        Some(u)
+                            if local == "extension-element-prefixes"
+                                && crate::analyze::RESERVED.contains(&u) =>
+                        {
+                            return Err(self.at(
+                                err(
+                                    "XTSE0800",
+                                    format!("the reserved namespace {u} cannot hold extension instructions"),
+                                ),
+                                a.pos,
+                            ));
+                        }
                         Some(u) if !u.is_empty() => list.push(u.to_owned()),
                         _ => {
                             let code = match (local, prefix) {
