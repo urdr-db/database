@@ -62,6 +62,10 @@ export const editorTheme = EditorView.theme({
   // A problem in a tooltip is marked by a tinted fill, not CodeMirror's
   // coloured bar along its edge.
   ".cm-diagnostic, .cm-diagnostic-error, .cm-diagnostic-warning, .cm-diagnostic-info, .cm-diagnostic-hint": { borderLeft: "none" },
+  // The kind of problem under its message (well-formedness, references,
+  // schema, or a query's error code): CodeMirror draws it at 70 %, under
+  // 9 px here, which was too small to read.
+  ".cm-diagnosticSource": { marginTop: "2px", fontSize: "var(--xs)", opacity: "1", color: "var(--muted)" },
   ".cm-lintRange-error": {
     backgroundImage: "none",
     textDecoration: "underline wavy var(--danger)",

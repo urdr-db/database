@@ -81,15 +81,16 @@ because writes to the whole database wait while it is built; otherwise
 the server builds it once the database has been idle for five minutes,
 and the index lists show it as deferred until then.
 
-**Big imports:** an import of 16 MB of XML or more turns the value index
-of each collection it fills off while it stores the documents, and builds
-it in one step at the end, which is several times faster than adding
+**Big imports:** an import of 16 MB of XML or more turns the value index,
+full-text indexes and range indexes of each collection it fills off while
+it stores the documents, and builds them in one step at the end, which is several times faster than adding
 each document's values one by one (decision
 [`bulk-import`](../decisions/bulk-import.md)). Think of filing a stack of
 cards: sorting the whole stack once and slotting it in beats walking to
 the drawer for every card. Meanwhile each document can be queried as soon
-as it is stored, and lookups in those collections give the same answers,
-only more slowly. An import cut short leaves the index off until the
+as it is stored, and lookups and full-text searches in those collections
+give the same answers, only more slowly: they read the text instead of an
+index. An import cut short leaves the index off until the
 database has been idle for five minutes or next opens, or until
 `\reindex` in the shell (`Session::build_value_indexes`) builds it.
 `urdr import --no-bulk` keeps the index on throughout. Embedding
@@ -174,9 +175,12 @@ Keeping the value index up to date for every stored document is the
 biggest cost of a large load. A program that loads a lot at once can
 **defer** a collection's value index instead: documents are then stored
 without value entries, and the index is built once at the end, the same
-bulk way as a rebuild. While it is deferred, every document is visible as
-soon as it is stored and queries in that collection still give correct
-answers, but take the slower path-index route, as with `path_index` off.
+bulk way as a rebuild. The collection's full-text and range indexes wait
+too, and are built at the same time, each in key order. While they are
+deferred, every document is visible as soon as it is stored and queries in
+that collection still give correct answers, but take the slower route:
+value lookups go through the path index, as with `path_index` off,
+full-text searches read the text, and range comparisons walk the nodes.
 If the server stops before the build, the next open of the database
 finishes it.
 
@@ -184,7 +188,8 @@ finishes it.
 off and `build_value_indexes` / `buildValueIndexes` build every deferred
 index; Studio's index screen has **Defer for an import** and **Build
 now**. In Rust, `Catalog::defer_value_index(collection)`,
-`Catalog::build_value_indexes()` and `CollectionInfo::values_deferred`. `urdr import` and
+`Catalog::build_value_indexes()`, `CollectionInfo::values_deferred` and
+`CollectionInfo::indexes_deferred`. `urdr import` and
 `\import` do this for you for imports of 16 MB or more (see
 [Indexes on big imports](#value-index-automatic-can-be-switched-off)
 above), and `\indexes DB` in the shell shows a deferred index as

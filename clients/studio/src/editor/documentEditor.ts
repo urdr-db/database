@@ -16,6 +16,7 @@ import { checkReferences, mergeProblems } from "./xmlrefs";
 import { completion } from "./complete";
 import { editingKeys } from "./keys";
 import { documentCompletions } from "./xmlComplete";
+import { attributeHover } from "./xmlHover";
 import type { SchemaOutline } from "@urdr/client";
 
 export interface DocumentHandlers {
@@ -101,6 +102,8 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     xml(),
     // Overrides the XML support's own source, which knows no names.
     completion([documentCompletions(() => handlers.current.outline?.(tab))]),
+    // Pointing at an attribute shows the values it may take.
+    attributeHover(() => handlers.current.outline?.(tab)),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),

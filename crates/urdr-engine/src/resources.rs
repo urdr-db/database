@@ -1245,6 +1245,17 @@ impl Resources {
         self.call(database, move |ctx| {
             Box::pin(async move {
                 let snapshot = ctx.db.snapshot();
+                // A bulk import defers the indexes (decision
+                // `bulk-import`): the plan walks until they are built.
+                if ctx
+                    .catalog
+                    .collection(&snapshot, &collection)
+                    .await
+                    .map_err(catalog_error)?
+                    .is_some_and(|c| c.indexes_deferred)
+                {
+                    return Ok(plan);
+                }
                 let indexes = ctx
                     .catalog
                     .indexes(&snapshot, &collection)
@@ -1319,10 +1330,23 @@ impl Resources {
                         HashMap::new();
                     for (i, coll, paths, lemma, language) in wants {
                         if !indexes.contains_key(&coll) {
-                            let found = match ctx.catalog.fulltext_indexes(&snapshot, &coll).await {
-                                Ok(f) => f,
-                                Err(CatalogError::NotFound(_)) => Vec::new(),
-                                Err(e) => return Err(catalog_error(e)),
+                            // A bulk import defers the indexes (decision
+                            // `bulk-import`): the nodes are searched
+                            // directly until they are built.
+                            let deferred = ctx
+                                .catalog
+                                .collection(&snapshot, &coll)
+                                .await
+                                .map_err(catalog_error)?
+                                .is_some_and(|c| c.indexes_deferred);
+                            let found = if deferred {
+                                Vec::new()
+                            } else {
+                                match ctx.catalog.fulltext_indexes(&snapshot, &coll).await {
+                                    Ok(f) => f,
+                                    Err(CatalogError::NotFound(_)) => Vec::new(),
+                                    Err(e) => return Err(catalog_error(e)),
+                                }
                             };
                             indexes.insert(coll.clone(), found);
                         }

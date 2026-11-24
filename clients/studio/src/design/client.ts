@@ -34,7 +34,7 @@ import {
   type TransformResult,
   type ValidationReport,
 } from "@urdr/client";
-import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, PLAN, ROLES, SCHEMAS, serverLog, USERS } from "./fixtures";
+import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, LETTER_OUTLINE, PLAN, ROLES, SCHEMAS, serverLog, USERS } from "./fixtures";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -304,8 +304,11 @@ class DesignServer {
     } as unknown as ValidationReport;
   }
 
-  async describeSchema(): Promise<SchemaOutline> {
+  async describeSchema(_database: string, _path: string, content: string | Uint8Array): Promise<SchemaOutline> {
     await wait();
+    const text = typeof content === "string" ? content : decoder.decode(content);
+    // The sample letters name the stand-in's one outlined schema.
+    if (text.includes('href="/schemas/letter.rng"')) return clone(LETTER_OUTLINE);
     return { found: false, schemas: [], elements: [], note: "the design stand-in describes no schemas", httpSchemas: [] };
   }
 

@@ -123,6 +123,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/windows-build
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:

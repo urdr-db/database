@@ -78,9 +78,15 @@ browser on data the server sends.
 
 **Keys** (`keys.ts`, decision ST-D14) follow VS Code: wrapping pairs,
 Emmet on Ctrl/⌘E, paired tag renames, comments, line moves, several
-cursors, find and replace. While the editor has focus it takes keys the
+cursors, find and replace. Ctrl/⌘. or Ctrl+Space opens suggestions
+for wherever the cursor is. While the editor has focus it takes keys the
 browser also uses (Ctrl/⌘ D, E, F, G, H, L). Elsewhere the browser keeps
 them.
+
+**Attribute cards** (`xmlHover.ts`). Pointing at an attribute in a
+document tab shows the values the schema outline allows, the document's
+ids for a reference, or the values the document already uses, from the
+same data completion has. No server request of its own.
 
 **Checking XML** (`xmlcheck.ts`). The browser's own XML parser checks
 well-formedness as you type, and the server's `Validate` request checks

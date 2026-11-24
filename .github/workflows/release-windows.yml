@@ -1,0 +1,207 @@
+name: Release (Windows)
+
+# Tests and builds the Windows binary of a release (decision
+# `release-windows-later`).
+#
+# release.yml calls it for every release with the binaries. A failure here
+# does not stop that release: Linux, macOS, Docker, npm and Studio are
+# published, and the draft release says the Windows binary is pending.
+#
+# Started by hand from the Actions tab with a release's tag, it tests and
+# builds the Windows binary of that tag and adds it to the release,
+# updating SHA256SUMS. If the tag itself fails on Windows, give `ref` too:
+# a later commit with the fix (it must carry the same version, so the
+# binary's `urdr --version` matches the release).
+
+on:
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test and build
+        type: string
+        required: true
+      version:
+        description: Version the archive is named after
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release to add the Windows binary to, such as v0.4.0"
+        type: string
+        required: true
+      ref:
+        description: "Build this commit or branch instead of the tag (a Windows fix after the release). Leave empty to build the tag."
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  what:
+    name: What to build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ref: ${{ steps.what.outputs.ref }}
+      version: ${{ steps.what.outputs.version }}
+    steps:
+      - name: What to build
+        id: what
+        env:
+          CALL_REF: ${{ inputs.ref }}
+          CALL_VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          # Called from release.yml there is no tag input. (github.event_name
+          # is the caller's event there, so it cannot tell the two apart.)
+          if [ -n "$TAG" ]; then
+            if [[ "$TAG" != v* ]]; then
+              echo "::error::give a release tag such as v0.4.0, not '$TAG'"
+              exit 1
+            fi
+            ref=${CALL_REF:-$TAG}
+            version=${TAG#v}
+          else
+            ref=$CALL_REF
+            version=$CALL_VERSION
+          fi
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v7
+        if: inputs.tag != ''
+        with:
+          ref: ${{ steps.what.outputs.ref }}
+      - name: Check the version
+        if: inputs.tag != ''
+        env:
+          VERSION: ${{ steps.what.outputs.version }}
+        run: |
+          have=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "urdr-server") | .version')
+          if [ "$have" != "$VERSION" ]; then
+            echo "::error::release $VERSION, but $(git rev-parse --short HEAD)'s Cargo.toml says $have"
+            exit 1
+          fi
+
+  test:
+    name: Windows (tests)
+    needs: what
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.what.outputs.ref }}
+      - uses: ./.github/actions/windows-build
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache QT3 suite
+        uses: actions/cache@v6
+        with:
+          path: testdata/qt3
+          key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
+      - name: Cache XSLT 3.0 suite
+        uses: actions/cache@v6
+        with:
+          path: testdata/xslt30
+          key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
+      - name: Fetch QT3 suite
+        shell: bash
+        run: bash scripts/fetch-testdata.sh
+      - run: cargo test --workspace
+        env:
+          URDR_REQUIRE_TESTDATA: "1"
+      - name: Storage crash simulation, 10,000 seeds
+        shell: bash
+        run: |
+          cargo test --release -p urdr-wal --test crash
+          cargo test --release -p urdr-storage-page --test crash
+          cargo test --release -p urdr-bufmgr --test btree crash
+        env:
+          URDR_SIM_RUNS: "10000"
+
+  # Built beside the tests, so a release waits no longer for Windows; it
+  # is published only when the tests pass too.
+  build:
+    name: Windows (build)
+    needs: what
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.what.outputs.ref }}
+      - uses: ./.github/actions/windows-build
+      - uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-pc-windows-msvc
+      # The C runtime is linked in, so no Visual C++ redistributable is
+      # needed.
+      - name: Build the binary
+        shell: bash
+        env:
+          RUSTFLAGS: -D warnings -C target-feature=+crt-static
+          CARGO_PROFILE_RELEASE_DEBUG: "0"
+          CARGO_PROFILE_RELEASE_STRIP: symbols
+        run: cargo build --release --locked -p urdr-server --target x86_64-pc-windows-msvc
+      - name: Package
+        shell: bash
+        env:
+          VERSION: ${{ needs.what.outputs.version }}
+        run: |
+          name=urdr-$VERSION-x86_64-pc-windows-msvc
+          exe=target/x86_64-pc-windows-msvc/release/urdr.exe
+          "$exe" --version
+          mkdir -p "dist/$name"
+          cp "$exe" LICENSE README.md "dist/$name/"
+          cd dist
+          7z a -bd "$name.zip" "$name" > /dev/null
+          rm -r "$name"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binary-x86_64-pc-windows-msvc
+          retention-days: 1
+          path: dist/*
+          if-no-files-found: error
+
+  # Only when started by hand: put the binary on the release.
+  attach:
+    name: Add to the release
+    needs: [test, build]
+    if: inputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binary-x86_64-pc-windows-msvc
+          path: dist
+      - name: Upload the binary and the new checksums
+        working-directory: dist
+        run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS
+          zip=$(ls urdr-*-x86_64-pc-windows-msvc.zip)
+          # Drop an older line for the same file, then add this one.
+          grep -v " $zip\$" SHA256SUMS > SHA256SUMS.new || true
+          sha256sum "$zip" >> SHA256SUMS.new
+          sort -k2 SHA256SUMS.new > SHA256SUMS && rm SHA256SUMS.new
+          cat SHA256SUMS
+          gh release upload "$TAG" "$zip" SHA256SUMS --clobber --repo "$GITHUB_REPOSITORY"
+          echo "::notice::Added $zip to $TAG. Remove the 'Windows binary pending' line from the release notes if it has one."
