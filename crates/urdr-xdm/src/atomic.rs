@@ -345,11 +345,13 @@ impl AtomicValue {
     }
 
     /// The value's type: its schema-defined type, or its built-in type.
+    /// A value that outlives the schema it was validated against (which
+    /// lets go of its types once nothing uses them, see [`SchemaTypeId`])
+    /// has its built-in type.
     pub fn annotation(&self) -> TypeAnnotation {
-        match self.schema_type {
-            Some(t) => t.annotation(),
-            None => TypeAnnotation::Atomic(self.ty),
-        }
+        self.schema_type
+            .and_then(SchemaTypeId::annotation)
+            .unwrap_or(TypeAnnotation::Atomic(self.ty))
     }
 
     /// The same value as a value of the schema-defined type `t`, which must
