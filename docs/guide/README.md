@@ -21,6 +21,8 @@ you want the full detail, but you should not need to.
   documents, query them, search the text, add a user, use HTTP.
 - [Using Studio](studio.md): the web app: the query workbench, browsing
   data, right-click menus, and opening the guide's examples as queries.
+- [What works today](what-works.md): which features you can use, and from
+  which tool (shell, HTTP, TypeScript or Rust client).
 - Tutorials
   - [Load a TEI corpus](tutorials/tei-corpus.md): import a small corpus
     of letters, get past the namespace trap, and ask first questions:
@@ -38,8 +40,39 @@ you want the full detail, but you should not need to.
   - [Keep an edition's files in a Studio project](tutorials/studio-projects.md):
     queries and stylesheets kept together, linked to the database, and
     shared as a zip or a folder.
-- [What works today](what-works.md): which features you can use, and from
-  which tool (shell, HTTP, TypeScript or Rust client).
+- Querying
+  - [Searching collections](collections.md): querying many documents at
+    once with `collection()` and `doc()`, and which lookups stay fast.
+  - [Indexes](indexes.md): which indexes exist, which are automatic, and
+    what you can switch or declare.
+  - [Full-text search](full-text.md): how text becomes searchable words,
+    and the options per index: units, inline elements, skipped elements,
+    TEI `choice`, languages, Latin spelling rules and stop words.
+  - [Running XSLT stylesheets](xslt.md): turning stored XML into HTML,
+    text or other XML with a stored or sent stylesheet, and getting back
+    every file it writes.
+  - [Checking documents against a schema](validation.md): XML Schema
+    validation of stored documents and drafts, from the shell, HTTP and
+    the clients.
+  - [Changing documents](updates.md): update queries that change stored
+    documents in place, and transactions that save several steps
+    together or not at all.
+- Running a server
+  - [Backups and restore](backups.md): packed copies of a database kept in
+    the data directory, and new databases restored from them.
+  - [Compaction and disk space](compaction.md): why the database file
+    grows, how compaction shrinks it, and when it runs.
+  - [Users, security and limits](security.md): logging in, users and
+    roles, the sandbox, login rate limits and query limits.
+  - [Running a server in production](production.md): recommended
+    limits for small, medium and large machines, and a certificate that
+    browsers trust (Let's Encrypt or your university's IT).
+  - [Monitoring a server](monitoring.md): the server's own log and its
+    metrics, in Studio and for Prometheus.
+  - [Upgrading Urdr](upgrading.md): data-format versions and
+    `urdr upgrade`, which brings old databases up to date.
+  - [Configuration reference](configuration.md): every server setting,
+    flag, config-file key and environment variable, with defaults.
 - Building an app in TypeScript
   - [Connecting from TypeScript](typescript/connecting.md): installing
     `@urdr/client`, certificates (self-signed ones too), logging in, and
@@ -59,46 +92,14 @@ you want the full detail, but you should not need to.
     small Node.js web service that puts it all together.
   - [Client reference](typescript/reference.md): every method in one
     table.
-- Querying
-  - [Searching collections](collections.md): querying many documents at
-    once with `collection()` and `doc()`, and which lookups stay fast.
-  - [Indexes](indexes.md): which indexes exist, which are automatic, and
-    what you can switch or declare.
-  - [Full-text search](full-text.md): how text becomes searchable words,
-    and the options per index: units, inline elements, skipped elements,
-    TEI `choice`, languages, Latin spelling rules and stop words.
-  - [Running XSLT stylesheets](xslt.md): turning stored XML into HTML,
-    text or other XML with a stored or sent stylesheet, and getting back
-    every file it writes.
-  - [Checking documents against a schema](validation.md): XML Schema
-    validation of stored documents and drafts, from the shell, HTTP and
-    the clients.
-  - [Changing documents](updates.md): update queries that change stored
-    documents in place, and transactions that save several steps
-    together or not at all.
-- Running a server
-  - [Configuration reference](configuration.md): every server setting,
-    flag, config-file key and environment variable, with defaults.
-  - [Backups and restore](backups.md): packed copies of a database kept in
-    the data directory, and new databases restored from them.
-  - [Compaction and disk space](compaction.md): why the database file
-    grows, how compaction shrinks it, and when it runs.
-  - [Users, security and limits](security.md): logging in, users and
-    roles, the sandbox, login rate limits and query limits.
-  - [Running a server in production](production.md): recommended
-    limits for small, medium and large machines, and a certificate that
-    browsers trust (Let's Encrypt or your university's IT).
-  - [Monitoring a server](monitoring.md): the server's own log and its
-    metrics, in Studio and for Prometheus.
-  - [Upgrading Urdr](upgrading.md): data-format versions and
-    `urdr upgrade`, which brings old databases up to date.
-- [Urdr's own functions](functions.md): `ft:` for full-text search,
-  `validate:` for RELAX NG and Schematron, `urdr:` for deleting and
-  renaming documents.
-- [Error codes](errors.md): what each `err:` and `urdr:` code means and
-  what to do about it.
-- [How Urdr is measured](measurements.md): the disk size target, speed
-  benchmarks and W3C conformance pass rates, and where to see them.
+- Reference
+  - [Urdr's own functions](functions.md): `ft:` for full-text search,
+    `validate:` for RELAX NG and Schematron, `urdr:` for deleting and
+    renaming documents.
+  - [Error codes](errors.md): what each `err:` and `urdr:` code means and
+    what to do about it.
+  - [How Urdr is measured](measurements.md): the disk size target, speed
+    benchmarks and W3C conformance pass rates, and where to see them.
 
 Read the pages in this order, or jump to the one you need. The guide is
 plain Markdown, meant to be read on GitHub (decision `user-guide`). Urðr
