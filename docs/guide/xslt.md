@@ -130,7 +130,11 @@ return fn:transform(map {
 The answer is a map: the main result under `"output"`, and each
 `xsl:result-document` under its `href`. Give `"base-output-uri"` and the
 keys become full addresses resolved from it, with the main result under
-the base address itself. `"delivery-format"` says what the values are:
+the base address itself. It is also what `current-output-uri()` returns in the
+stylesheet; inside `xsl:result-document` that function returns the
+document's `href` resolved against it. Without it, `current-output-uri()`
+is empty, as it is in functions, global variables and the content of
+variables. `"delivery-format"` says what the values are:
 `"document"` (the default) gives XML trees you can query further,
 `"serialized"` gives text as the output definition says, and `"raw"`
 gives the stylesheet's result as it is.

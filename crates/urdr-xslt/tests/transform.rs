@@ -445,3 +445,116 @@ fn default_collation_of_an_element_applies_to_its_comparisons() {
         "<out>true true <i>false</i></out>"
     );
 }
+
+#[test]
+fn current_output_uri_follows_the_output_state() {
+    // The base output URI in final output state, the resolved `href`
+    // inside xsl:result-document, and empty in temporary output state
+    // (variable content, functions, patterns).
+    let body = r#"
+        <xsl:function name="f:uri" xmlns:f="urn:f"><xsl:sequence select="current-output-uri()"/></xsl:function>
+        <xsl:template name="xsl:initial-template" xmlns:f="urn:f" exclude-result-prefixes="f">
+          <xsl:variable name="v"><xsl:call-template name="t"/></xsl:variable>
+          <out a="{current-output-uri()}" v="{$v}" f="{empty(f:uri())}" s="{empty($s())}"><xsl:call-template name="t"/></out>
+          <xsl:result-document href="sub/r.xml"><r><xsl:call-template name="t"/></r></xsl:result-document>
+        </xsl:template>
+        <xsl:variable name="s" select="current-output-uri#0"/>
+        <xsl:template name="t">[{current-output-uri()}]</xsl:template>"#;
+    let options = TransformOptions {
+        entry: Some(Entry::Template((
+            "http://www.w3.org/1999/XSL/Transform".to_owned(),
+            "initial-template".to_owned(),
+        ))),
+        base_output_uri: Some("file:///out/main.xml".to_owned()),
+        ..TransformOptions::default()
+    };
+    let text =
+        format!(r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let r = transform(&s, options).unwrap();
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap(),
+        r#"<out a="file:///out/main.xml" v="[]" f="true" s="true">[file:///out/main.xml]</out>"#
+    );
+    let doc = &r.result_documents[0];
+    assert_eq!(doc.href, "sub/r.xml");
+    assert_eq!(
+        urdr_xml_serialize::serialize(&doc.value, &params).unwrap(),
+        "<r>[file:///out/sub/r.xml]</r>"
+    );
+    // Without a base output URI it is empty.
+    let body = r#"<xsl:template match="/"><out>{empty(current-output-uri())}</out></xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "<out>true</out>");
+}
+
+#[test]
+fn computed_sort_attributes() {
+    // `order`, `data-type` and `collation` given as attribute value
+    // templates, evaluated once with the focus of the instruction.
+    let body = r#"
+        <xsl:template match="/">
+          <out>
+            <xsl:for-each select="a/w"><xsl:sort select="." order="{/a/@o}" data-type="{/a/@t}"/>{.} </xsl:for-each>
+            <xsl:for-each select="a/w"><xsl:sort select="." collation="{/a/@c}"/>{.} </xsl:for-each>
+          </out>
+        </xsl:template>"#;
+    let source = r#"<a o="descending" t="number" c="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive"><w>9</w><w>10</w><w>B</w><w>a</w></a>"#;
+    assert_eq!(run(body, source), "<out>10 9 B a 10 9 a B </out>");
+    // An order that is neither ascending nor descending.
+    let body = r#"<xsl:template match="/"><xsl:for-each select="a/w"><xsl:sort select="." order="{'up'}"/>{.}</xsl:for-each></xsl:template>"#;
+    assert_eq!(error(body, "<a><w/></a>"), "XTDE0030");
+    // A sort key of two items.
+    let body = r#"<xsl:template match="/"><xsl:for-each select="a/w"><xsl:sort select="(., .)"/>{.}</xsl:for-each></xsl:template>"#;
+    assert_eq!(error(body, "<a><w/><w/></a>"), "XTTE1020");
+}
+
+#[test]
+fn result_documents_in_temporary_output_state() {
+    // In the content of a variable, a function or a template called from
+    // one, xsl:result-document is XTDE1480.
+    let rd = r#"<xsl:template name="r"><xsl:result-document href="x.xml"><x/></xsl:result-document>r</xsl:template>"#;
+    for main in [
+        r#"<xsl:variable name="v"><xsl:call-template name="r"/></xsl:variable><xsl:sequence select="$v"/>"#,
+        r#"<xsl:sequence select="f:f()" xmlns:f="urn:f"/>"#,
+        r#"<xsl:perform-sort select="1 to 2"><xsl:sort><xsl:call-template name="r"/></xsl:sort></xsl:perform-sort>"#,
+    ] {
+        let body = format!(
+            r#"{rd}<xsl:function name="f:f" xmlns:f="urn:f"><xsl:call-template name="r"/></xsl:function>
+               <xsl:template match="/">{main}</xsl:template>"#
+        );
+        assert_eq!(error(&body, "<a/>"), "XTDE1480", "{main}");
+    }
+    // In the content of an attribute it is allowed: the attribute gets
+    // the text, and the document is a secondary result.
+    let body = format!(
+        r#"{rd}<xsl:template name="xsl:initial-template"><b><xsl:attribute name="v"><xsl:call-template name="r"/></xsl:attribute></b></xsl:template>"#
+    );
+    let r = result(&body);
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap(),
+        r#"<b v="r"/>"#
+    );
+    assert_eq!(r.result_documents.len(), 1);
+}
+
+#[test]
+fn on_completion_has_no_focus() {
+    // The context item is absent in xsl:on-completion (XPDY0002).
+    let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:on-completion><xsl:value-of select="."/></xsl:on-completion>{.}</xsl:iterate></xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XPDY0002");
+    let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:param name="n" select="0"/><xsl:on-completion>{$n}</xsl:on-completion><xsl:next-iteration><xsl:with-param name="n" select="$n + ."/></xsl:next-iteration></xsl:iterate></xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "6");
+}
