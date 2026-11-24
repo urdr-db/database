@@ -68,6 +68,15 @@ export function NewDocumentDialog({
         const path = folder ? `${folder}/${full}` : full;
         const binary = kindInfo(state.kind).file === "xquery" || kindInfo(state.kind).file === "xpath";
         const text = starterFor(full);
+        // A collection typed here that does not exist yet is made, level by
+        // level; one that exists already is left as it is.
+        if (!place && folder) {
+          let at = "";
+          for (const part of folder.split("/").filter(Boolean)) {
+            at = at ? `${at}/${part}` : part;
+            await client.createCollection(database, at).catch(() => undefined);
+          }
+        }
         if (binary) await client.storeBinary(database, path, text, { mode: "create" });
         else await client.storeDocument(database, path, text, { mode: "create" });
         await onCreated(binary ? { database, path, binary } : { database, path });

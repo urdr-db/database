@@ -1881,14 +1881,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               run={
                 active.stylesheet &&
                 (running ? (
-                  <button type="button" className="btn" onClick={cancel}>
+                  <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
                     <Icon name="stop" size={14} />
-                    Cancel <span className="kbd">Esc</span>
+                    Cancel
                   </button>
                 ) : (
-                  <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
+                  <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                     <Icon name="play" size={14} />
-                    Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                    Run
                   </button>
                 ))
               }
@@ -2009,14 +2009,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 Explain
               </button>
               {running ? (
-                <button type="button" className="btn" onClick={cancel}>
+                <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
                   <Icon name="stop" size={14} />
-                  Cancel <span className="kbd">Esc</span>
+                  Cancel
                 </button>
               ) : (
-                <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
+                <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                   <Icon name="play" size={14} />
-                  Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                  Run
                 </button>
               )}
             </span>
@@ -2479,9 +2479,9 @@ function DocumentBar({
           Format
         </button>
         {ref && (
-          <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
+          <button type="button" className={run ? "btn" : "btn primary"} title={`Save (${mac ? "⌘S" : "Ctrl+S"})`} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
             <Icon name="save" size={14} />
-            {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+            {tab.saving ? "Saving…" : "Save"}
           </button>
         )}
         {onSaveToProject && (

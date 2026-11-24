@@ -1258,8 +1258,11 @@ textarea.input.mono {
   color: var(--text);
 }
 
+/* + and the chevrons share the tabs' centre line: they sit at the foot
+   of the strip like the 34 px tabs, (34 - 24) / 2 above it. */
 .tabstrip .add {
-  align-self: center;
+  align-self: flex-end;
+  margin-bottom: 5px;
   margin-left: 6px;
   width: 24px;
   height: 24px;
@@ -4724,9 +4727,20 @@ body[data-resizing="y"] {
   color: var(--faint);
 }
 
+/* A link inside a sentence: its colour alone marks it, with no border,
+   fill or underline. */
 .btn.link.inline {
   height: auto;
   padding: 0;
+  border: 0;
+  background: transparent;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.btn.link.inline:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
 }
 
 .people-list th {
@@ -5008,7 +5022,8 @@ body[data-resizing="y"] {
   position: relative;
   z-index: 2;
   flex: none;
-  align-self: center;
+  align-self: flex-end;
+  margin-bottom: 5px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -5031,7 +5046,8 @@ body[data-resizing="y"] {
 }
 
 .tab-scroll.left {
-  margin: 0 4px 0 6px;
+  margin-left: 6px;
+  margin-right: 4px;
 }
 
 .tab-scroll.left svg {

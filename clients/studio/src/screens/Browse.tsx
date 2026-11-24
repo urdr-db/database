@@ -255,9 +255,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const onUpload = async (files: FileList | null) => {
     const place = uploadTo.current ?? at;
     uploadTo.current = undefined;
+    // Copied first: clearing the input empties its live file list.
+    const list = files ? Array.from(files) : [];
     if (upload.current) upload.current.value = "";
-    if (!files || !place || !place.path) return;
-    await storeFiles(place, Array.from(files));
+    if (!list.length || !place || !place.path) return;
+    await storeFiles(place, list);
   };
 
   /** Stores files in a collection, as Upload does, and says how it went. */

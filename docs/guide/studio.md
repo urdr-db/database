@@ -559,7 +559,8 @@ next to the data, in stylesheet tabs of the query workbench.
   in VS Code, to be saved later. **XML document**, **RELAX NG schema**,
   **Schematron schema** and **XML Schema** need a place: with a project
   open they open its **New file** with that kind picked, and without one
-  **New document**, which asks for the database and collection too and
+  **New document**, which asks for the database and collection too (a
+  collection that does not exist yet is made) and
   stores the document there. A tab's language is on the right of the
   status line: a tab opened as XQuery stays XQuery 3.1 until you paste or
   type a stylesheet, which makes it XSLT 3.0 by itself. Pick the language
