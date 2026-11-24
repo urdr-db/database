@@ -93,6 +93,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-boundary`](studio-boundary.md) | 2026-11-24 | A pull request that changes Studio must not change `crates/` or `spec/` unless the maintainer labels it; Studio moves to its own repository later, not now |
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
+| [`studio-design-mode`](studio-design-mode.md) | 2026-11-24 | `npm run design` opens Studio logged in to a stand-in server with sample data in the page, so its look can be worked on without Rust, a server or Docker |
 | [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
 | [`studio-home`](studio-home.md) | 2026-11-24 | Studio's Home is one launchpad that works without a server and adds a Server band, database sizes and backups and the server log when logged in; read on open and with Refresh, never polled |
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
