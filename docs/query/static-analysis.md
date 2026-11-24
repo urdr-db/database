@@ -160,7 +160,8 @@ The pragma `urdr:xpath1-compatibility` turns the mode on (`yes`) or off
 A function called inside it keeps the mode of the code around its own
 body. XSLT uses it for an element whose `[xsl:]version` differs from the
 stylesheet's (XSLT 3.0, section 3.9). The pragmas `urdr:default-collation`
-(see `collations.md`) and `urdr:copy-namespaces` (see `evaluation.md`)
+(see `collations.md`), `urdr:copy-namespaces` and `urdr:static-base-uri`
+(see `evaluation.md`)
 are the others recognized. Other pragmas are not
 recognized, and their extension expression runs its body as written.
 

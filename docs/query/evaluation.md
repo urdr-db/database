@@ -253,6 +253,13 @@ segment of a relative reference) raises `FORG0002`, and so does a relative
 3986 (`urdr_xml_parse::uri`, shared with `xml:base`). Constructed elements
 and documents take the static base URI as their base URI.
 
+The pragma `urdr:static-base-uri` gives the code in its body another
+static base URI, for all of the above:
+`(# urdr:static-base-uri http://example.com/a/ #) { resolve-uri('b'), <e/> }`.
+A function called in the body keeps the base URI of its own module. XSLT
+uses it for an `xml:base` on a stylesheet element (XSLT 3.0, section
+5.1.1).
+
 ### Top-N lookups
 
 A query that sorts an index scan's hits and keeps the first few,

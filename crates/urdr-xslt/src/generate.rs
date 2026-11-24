@@ -1217,6 +1217,10 @@ struct Gen<'s> {
     collation: Option<String>,
     /// The static base URI of the element being generated.
     base_uri: String,
+    /// The static base URI the generated code runs with: the
+    /// stylesheet's, or that of an enclosing `urdr:static-base-uri`
+    /// pragma.
+    running_base: String,
     /// Rule chains `m{mode}-r{k}` that `xsl:next-match` or
     /// `xsl:apply-imports` call.
     chains: Vec<(usize, usize)>,
@@ -1258,6 +1262,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         names: crate::xpath::NameContext::default(),
         collation: None,
         base_uri: s.settings.base_uri.clone(),
+        running_base: s.settings.base_uri.clone(),
         chains: Vec::new(),
         fresh: 0,
         aliases: namespace_aliases(s)?,
@@ -2172,6 +2177,11 @@ impl<'s> Gen<'s> {
     /// The value of a variable or parameter element: its `select`, or its
     /// content (a document node unless `as` is given), or `""`.
     fn variable_value(&mut self, e: &XslElement) -> Result<Expr> {
+        let base = e.settings.base_uri.clone();
+        self.with_base(&base, |g| g.variable_value_here(e))
+    }
+
+    fn variable_value_here(&mut self, e: &XslElement) -> Result<Expr> {
         if is_abstract(e) {
             return Ok(abstract_call(e));
         }
@@ -3206,6 +3216,34 @@ impl Gen<'_> {
     }
 
     fn instruction(&mut self, i: &Instr) -> Result<Expr> {
+        let base = match i {
+            Instr::Literal(l) => l.settings.base_uri.clone(),
+            Instr::Xsl(x) => x.settings.base_uri.clone(),
+            _ => String::new(),
+        };
+        self.with_base(&base, |g| g.instruction_here(i))
+    }
+
+    /// What `f` generates, run with the static base URI `base` (section
+    /// 5.1.1: an `xml:base` in the stylesheet changes it for the elements
+    /// within), which nodes constructed in it get.
+    fn with_base(&mut self, base: &str, f: impl FnOnce(&mut Self) -> Result<Expr>) -> Result<Expr> {
+        if base.is_empty() || base == self.running_base {
+            return f(self);
+        }
+        let outer = std::mem::replace(&mut self.running_base, base.to_owned());
+        let e = f(self);
+        self.running_base = outer;
+        Ok(ex(ExprKind::Extension {
+            pragmas: vec![urdr_xq_syntax::ast::Pragma {
+                name: name(urdr_xq_functions::URDR_NAMESPACE, "static-base-uri"),
+                contents: base.to_owned(),
+            }],
+            body: Some(Box::new(e?)),
+        }))
+    }
+
+    fn instruction_here(&mut self, i: &Instr) -> Result<Expr> {
         match i {
             Instr::Text(t, _) => Ok(ex(ExprKind::CompText(Some(Box::new(string(t)))))),
             Instr::TextTemplate(parts, _) => {

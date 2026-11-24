@@ -1478,6 +1478,45 @@ impl<'m> Lower<'m> {
                     self.copy = outer;
                     return body;
                 }
+                // `urdr:static-base-uri URI` lowers and runs its body with
+                // that static base URI: `fn:static-base-uri`, one-argument
+                // `fn:resolve-uri`, relative URIs of `fn:doc` and the like,
+                // and the base URI of constructed nodes follow it.
+                if let Some(p) = pragmas.iter().rev().find(|p| {
+                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
+                        && p.name.local == "static-base-uri"
+                }) {
+                    let uri: Arc<str> = Arc::from(p.contents.trim());
+                    let rest: Vec<_> = pragmas
+                        .iter()
+                        .filter(|q| !std::ptr::eq(*q, p))
+                        .cloned()
+                        .collect();
+                    let inner = Expr::new(
+                        ExprKind::Extension {
+                            pragmas: rest,
+                            body: body.clone(),
+                        },
+                        e.span,
+                    );
+                    let outer = self.base_uri.replace(Arc::clone(&uri));
+                    let body = self.expr(&inner);
+                    self.base_uri = outer;
+                    let scope = StaticScope {
+                        base_uri: Some(uri),
+                        ..self
+                            .scopes
+                            .get(self.module)
+                            .map_or_else(StaticScope::predeclared, |s| (**s).clone())
+                    };
+                    return Ok(Op::new(
+                        OpKind::Scope {
+                            scope: Arc::new(scope),
+                            body: Box::new(body?),
+                        },
+                        e.span,
+                    ));
+                }
                 // `urdr:xpath1-compatibility` is the other pragma
                 // recognized; others leave the body as written.
                 let body = self.optional(body.as_deref(), e.span)?;

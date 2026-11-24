@@ -879,3 +879,17 @@ fn copied_elements_keep_the_namespaces_asked_for() {
         r#"<out v=" s xml" w=" d xml" y=" s xml" x="uri:a"/>"#
     );
 }
+
+#[test]
+fn xml_base_in_the_stylesheet_sets_the_static_base_uri() {
+    let body = r#"
+        <xsl:template match="/" xml:base="http://example.com/t/">
+          <xsl:variable name="v" xml:base="v/"><e/></xsl:variable>
+          <out r="{resolve-uri('a')}" v="{base-uri($v)}" e="{base-uri($v/e)}"/>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, "<a/>"),
+        r#"<out r="http://example.com/t/a" v="http://example.com/t/v/" e="http://example.com/t/v/"/>"#
+    );
+}

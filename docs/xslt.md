@@ -120,6 +120,10 @@ stylesheet text
      and in `xsl:iterate` it is the static error `XTSE3520`;
    - `xsl:map` merges its content with duplicates rejected: an item that
      is not a map is `XTTE3375`, a repeated key `XTDE3365`;
+   - an instruction or variable whose base URI differs from the code
+     around it (an `xml:base` in the stylesheet) runs under the pragma
+     `urdr:static-base-uri`, so that `resolve-uri`, `doc` and the nodes it
+     constructs use that base URI;
    - a literal result element carries the stylesheet's namespaces as
      namespace nodes, the default namespace included when its own name
      has a prefix. `inherit-namespaces="no"` on it, `xsl:element` or
