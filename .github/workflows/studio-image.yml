@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Choose the base image
         id: base
         env:
@@ -97,7 +97,7 @@ jobs:
         env:
           TAG: ${{ steps.base.outputs.tag }}
         run: docker save "urdr-studio:$TAG" | gzip > urdr-studio-image.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' && inputs.keep
         with:
           name: urdr-studio-image-${{ steps.base.outputs.tag }}
