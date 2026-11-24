@@ -129,6 +129,67 @@ impl TextSearch {
         out
     }
 
+    /// The term sequences a word or phrase leaf stands for: [`forms`]
+    /// of [`FtQuery::Words`], [`lemma_forms`] of [`FtQuery::Lemma`], none
+    /// for other queries.
+    ///
+    /// [`forms`]: Self::forms
+    /// [`lemma_forms`]: Self::lemma_forms
+    pub fn word_forms(&self, query: &FtQuery) -> Vec<Vec<(String, bool)>> {
+        match query {
+            FtQuery::Words(text) => self.forms(text),
+            FtQuery::Lemma(text) => self.lemma_forms(text),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The term sequences that find `text` by lemma: each word stands for
+    /// its own form and its lemmas, each both as a word (a base form
+    /// written in the text) and as a lemma key (a form whose lemma it
+    /// is), in every language's analyzer; without a lemmatizer, a word
+    /// stands for itself. At most [`MAX_LEMMA_FORMS`] sequences.
+    pub fn lemma_forms(&self, text: &str) -> Vec<Vec<(String, bool)>> {
+        let mut out: Vec<Vec<(String, bool)>> = Vec::new();
+        for l in Language::ALL {
+            let a = self.config.analyzer(l);
+            let tokens = a.analyze(text);
+            if tokens.is_empty() {
+                continue;
+            }
+            let mut seqs: Vec<Vec<(String, bool)>> = vec![Vec::new()];
+            for t in &tokens {
+                let term = cut_term(&t.term).to_owned();
+                let mut alts = vec![term.clone()];
+                if a.has_lemmatizer() {
+                    alts.push(lemma_key(&term));
+                    for lemma in a.lemmas(&term) {
+                        let lemma = cut_term(&lemma).to_owned();
+                        alts.push(lemma_key(&lemma));
+                        alts.push(lemma);
+                    }
+                }
+                let mut next = Vec::new();
+                'seqs: for seq in &seqs {
+                    for alt in &alts {
+                        if next.len() >= MAX_LEMMA_FORMS {
+                            break 'seqs;
+                        }
+                        let mut s = seq.clone();
+                        s.push((alt.clone(), t.stop));
+                        next.push(s);
+                    }
+                }
+                seqs = next;
+            }
+            for seq in seqs {
+                if !out.iter().any(|s| same_terms(s, &seq)) {
+                    out.push(seq);
+                }
+            }
+        }
+        out
+    }
+
     /// The search forms of prefix `text`, without repeats.
     pub fn prefix_forms(&self, text: &str) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
@@ -193,8 +254,8 @@ impl TextSearch {
 
     fn collect_terms(&self, query: &FtQuery, out: &mut HighlightTerms) {
         match query {
-            FtQuery::Words(text) => {
-                for seq in self.forms(text) {
+            FtQuery::Words(_) | FtQuery::Lemma(_) => {
+                for seq in self.word_forms(query) {
                     out.exact.extend(seq.into_iter().map(|(t, _)| t));
                 }
             }
@@ -229,6 +290,13 @@ impl TextSearch {
                     .entry(key)
                     .or_default()
                     .push(t.position);
+                for l in &t.lemmas {
+                    all.entry(lemma_key(cut_term(l)))
+                        .or_default()
+                        .entry(key)
+                        .or_default()
+                        .push(t.position);
+                }
             }
         }
         let unit_words = |u: &UnitKey| {
@@ -314,6 +382,10 @@ pub enum FtQuery {
     /// Units not matching the part; only inside [`And`](Self::And) with at
     /// least one part that is not a `Not`.
     Not(Box<FtQuery>),
+    /// Words by their lemmas (FT-07): a word, or a phrase, whose words
+    /// have the lemmas of these, so `nebe` finds `nebi` and `nebesa`.
+    /// Units read without lemmas match only on the words' own forms.
+    Lemma(String),
     /// Every word fitting a wildcard pattern: `?` is any one character,
     /// `*` any number (`n?bi`, `ne*e`).
     Wildcard(String),
@@ -332,6 +404,22 @@ pub enum FtQuery {
         ordered: bool,
     },
 }
+
+/// Marks a lemma key in the index: `\u{1}nebe` files the units with a
+/// word whose lemma is `nebe` (FT-07). Search forms never start with it.
+pub const LEMMA_MARK: char = '\u{1}';
+
+/// The index key of lemma `lemma` (in search form).
+pub fn lemma_key(lemma: &str) -> String {
+    let mut k = String::with_capacity(lemma.len() + 1);
+    k.push(LEMMA_MARK);
+    k.push_str(lemma);
+    k
+}
+
+/// Most term sequences a [`FtQuery::Lemma`] stands for: a phrase of many
+/// words with several lemmas each keeps only the first so many.
+pub const MAX_LEMMA_FORMS: usize = 256;
 
 /// Most parts a [`FtQuery::Near`] in any order may have.
 pub const MAX_NEAR_PARTS: usize = 6;
@@ -359,6 +447,16 @@ pub struct HighlightTerms {
 }
 
 impl HighlightTerms {
+    /// Whether word `token` is highlighted: by its search form, or by one
+    /// of its lemmas that a lemma search looks for.
+    pub fn matches_token(&self, token: &crate::analysis::Token) -> bool {
+        self.matches(&token.term)
+            || token
+                .lemmas
+                .iter()
+                .any(|l| self.exact.contains(&lemma_key(cut_term(l))))
+    }
+
     /// Whether a word with search form `term` is highlighted.
     pub fn matches(&self, term: &str) -> bool {
         self.exact.contains(term)
@@ -390,7 +488,7 @@ pub fn snippet(unit: &UnitText, terms: &HighlightTerms, width: usize) -> Snippet
     let hits: Vec<Range<usize>> = unit
         .tokens
         .iter()
-        .filter(|t| terms.matches(&t.term))
+        .filter(|t| terms.matches_token(t))
         .map(|t| at[t.start]..at[t.end])
         .collect();
     let mut start = hits
@@ -499,8 +597,8 @@ impl Needed {
 
     fn collect(&mut self, index: &TextSearch, query: &FtQuery) {
         match query {
-            FtQuery::Words(text) => {
-                for seq in index.forms(text) {
+            FtQuery::Words(_) | FtQuery::Lemma(_) => {
+                for seq in index.word_forms(query) {
                     self.terms.extend(seq.into_iter().map(|(t, _)| t));
                 }
             }
@@ -639,11 +737,11 @@ pub fn combine<T: TermPostings>(
     let none = Postings::new();
     let no_term = T::empty();
     match query {
-        FtQuery::Words(text) => {
+        FtQuery::Words(_) | FtQuery::Lemma(_) => {
             // Per unit: how often the words occur, and its number of words.
             let mut units: BTreeMap<UnitKey, (u32, u32)> = BTreeMap::new();
             let mut stop = true;
-            for seq in index.forms(text) {
+            for seq in index.word_forms(query) {
                 stop &= seq.len() == 1 && seq[0].1;
                 let terms: Vec<&T> = seq
                     .iter()
@@ -814,8 +912,8 @@ type Spans = BTreeMap<UnitKey, (u32, Vec<(u32, u32)>)>;
 /// the smallest part first.
 fn part_size<T: TermPostings>(index: &TextSearch, part: &FtQuery, lookups: &Lookups<T>) -> usize {
     match part {
-        FtQuery::Words(text) => index
-            .forms(text)
+        FtQuery::Words(_) | FtQuery::Lemma(_) => index
+            .word_forms(part)
             .iter()
             .map(|seq| {
                 seq.iter()
@@ -853,9 +951,9 @@ fn spans<T: TermPostings>(
         }
     };
     match part {
-        FtQuery::Words(text) => {
+        FtQuery::Words(_) | FtQuery::Lemma(_) => {
             let no_term = T::empty();
-            for seq in index.forms(text) {
+            for seq in index.word_forms(part) {
                 let mut terms: Vec<Cow<'_, Postings>> = Vec::with_capacity(seq.len());
                 for (t, _) in &seq {
                     let t = lookups.terms.get(t).unwrap_or(&no_term);

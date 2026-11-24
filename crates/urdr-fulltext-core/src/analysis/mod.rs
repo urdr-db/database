@@ -26,6 +26,7 @@
 //! an [`AnalysisConfig`] holds one analyzer per language for a collection.
 //! A [`Lemmatizer`] can add base forms next to each word (FT-07).
 
+pub mod lemma;
 mod stop;
 mod words;
 
@@ -39,7 +40,8 @@ use urdr_collation::fold_into;
 /// built-in spelling rules and stop-word lists. An index stores it next to
 /// `urdr_collation::FOLD_VERSION` and rebuilds when either changes. Bump it
 /// whenever [`Analyzer::analyze`] would give other terms for the same text
-/// (the golden tests in `tests/golden.rs` fail when that happens).
+/// (the golden tests in `tests/golden.rs` fail when that happens), or the
+/// built-in lemma lists would give other lemmas.
 pub const ANALYZER_VERSION: u32 = 2;
 
 /// How many times rules are applied at most until the term stops changing.
@@ -424,23 +426,32 @@ impl Analyzer {
         });
     }
 
+    /// Whether it has a lemmatizer.
+    pub fn has_lemmatizer(&self) -> bool {
+        self.lemmatizer.is_some()
+    }
+
+    /// The base forms of the word whose search form is `term`, in search
+    /// form, sorted, without `term` itself; none without a lemmatizer.
+    pub fn lemmas(&self, term: &str) -> Vec<String> {
+        let Some(l) = &self.lemmatizer else {
+            return Vec::new();
+        };
+        let mut ls: Vec<String> = l
+            .lemmas(self.language, term)
+            .iter()
+            .map(|w| self.normalize(w))
+            .filter(|w| !w.is_empty() && w != term)
+            .collect();
+        ls.sort();
+        ls.dedup();
+        ls
+    }
+
     /// The token of a word whose search form is `term`, with its byte
     /// range and position: whether it is a stop word, and its base forms.
     pub(crate) fn token(&self, term: &str, start: usize, end: usize, position: u32) -> Token {
-        let lemmas = match &self.lemmatizer {
-            Some(l) => {
-                let mut ls: Vec<String> = l
-                    .lemmas(self.language, term)
-                    .iter()
-                    .map(|w| self.normalize(w))
-                    .filter(|w| !w.is_empty() && w != term)
-                    .collect();
-                ls.sort();
-                ls.dedup();
-                ls
-            }
-            None => Vec::new(),
-        };
+        let lemmas = self.lemmas(term);
         Token {
             term: term.to_owned(),
             position,
@@ -497,6 +508,22 @@ impl AnalysisConfig {
             a.lemmatizer = Some(lemmatizer.clone());
         }
         self
+    }
+
+    /// Adds the built-in Czech and Latin lemmas
+    /// ([`lemma::ListLemmatizer::built_in`]), in the search forms of these
+    /// analyzers: set the spelling rules first (FT-07).
+    pub fn with_lemmas(self) -> AnalysisConfig {
+        let l = lemma::ListLemmatizer::built_in(
+            self.analyzer(Language::Czech),
+            self.analyzer(Language::Latin),
+        );
+        self.with_lemmatizer(Arc::new(l))
+    }
+
+    /// Whether its analyzers give lemmas.
+    pub fn has_lemmas(&self) -> bool {
+        self.analyzers.iter().any(Analyzer::has_lemmatizer)
     }
 
     /// The language for text without `xml:lang`.

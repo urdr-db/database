@@ -323,3 +323,79 @@ fn boosts_weigh_units_by_name() {
         );
     }
 }
+
+#[test]
+fn lemmas_find_every_form_of_a_word() {
+    // FT-07: with `lemma: true()`, a word finds the forms whose lemma it
+    // shares, in text whose language has a list.
+    let doc = r#"let $d := document { <dict xml:lang="cs">
+      <example n="1">Hvězdy na nebi září.</example>
+      <example n="2">Otevřela se nebesa.</example>
+      <example n="3">Pes štěká na psa.</example>
+      <example n="4" xml:lang="la">Caeli enarrant gloriam Dei.</example>
+      <example n="5" xml:lang="und">Hvězdy na nebi.</example>
+    </dict> } return "#;
+    let v = |q: &str| run(&format!("{doc}{q}")).unwrap_or_else(|e| panic!("{q}: {e}"));
+    let on = "map { 'lemma': true() }";
+    let found = |q: &str, options: &str| {
+        v(&format!(
+            "ft:search($d//example, '{q}', {options}) ! string(@n)"
+        ))
+    };
+    assert_eq!(found("nebe", on), "2 1");
+    assert_eq!(found("nebe", "map {}"), "");
+    assert_eq!(found("nebe", "map { 'lemma': false() }"), "");
+    // Text in a language without a list finds only the word itself.
+    assert_eq!(found("nebi", on), "1 2 5");
+    assert_eq!(found("psi", on), "3");
+    // A phrase by lemma: each word stands for its forms.
+    assert_eq!(found("\"hvězda na nebe\"", on), "1");
+    assert_eq!(found("\"nebe zářit\"", on), "1");
+    assert_eq!(found("\"zářit nebe\"", on), "");
+    assert_eq!(found("caelum", on), "4");
+    // Snippets and locations mark the forms the search found.
+    assert_eq!(
+        v(&format!("ft:snippet($d//example[@n = 2], 'nebe', {on})")),
+        "<snippet>Otevřela se <mark>nebesa</mark>.</snippet>"
+    );
+    assert_eq!(
+        v(&format!(
+            "ft:locate($d//example[@n = 1], 'nebe', {on}) ! string()"
+        )),
+        "nebi"
+    );
+    // Option `language` gives text without `xml:lang` a language.
+    let found_in = |q: &str, options: &str| {
+        value(&format!(
+            "ft:search($d//example, '{q}', {options}) ! string(../@n)"
+        ))
+    };
+    assert_eq!(found_in("nebe", on), "2 5");
+    assert_eq!(
+        found_in("nebe", "map { 'lemma': true(), 'language': 'cs' }"),
+        "1 2 5 3"
+    );
+    assert_eq!(
+        found_in("nebe", "map { 'lemma': true(), 'language': 'cze' }"),
+        "1 2 5 3"
+    );
+    // `xml:lang` still wins: the Latin example is read as Latin.
+    assert_eq!(
+        found_in("caelum", "map { 'lemma': true(), 'language': 'cs' }"),
+        "4"
+    );
+    for bad in [
+        "map { 'lemma': 'yes' }",
+        "map { 'lemma': (true(), true()) }",
+        "map { 'language': 1 }",
+        "map { 'language': ('cs', 'la') }",
+    ] {
+        assert_eq!(
+            run(&format!("{doc}ft:search($d//example, 'nebe', {bad})"))
+                .unwrap_err()
+                .prefixed_code(),
+            "err:XPTY0004",
+            "{bad}"
+        );
+    }
+}

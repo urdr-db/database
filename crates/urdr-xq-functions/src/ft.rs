@@ -397,15 +397,40 @@ fn join(parts: Vec<FtQuery>, make: fn(Vec<FtQuery>) -> FtQuery) -> Option<FtQuer
     Some(make(flat))
 }
 
+/// `query` searching words and phrases by their lemmas (option `lemma`,
+/// FT-07): each [`FtQuery::Words`] becomes [`FtQuery::Lemma`]; prefixes,
+/// patterns and fuzzy words stay as they are.
+#[must_use]
+pub fn by_lemma(query: FtQuery) -> FtQuery {
+    match query {
+        FtQuery::Words(w) => FtQuery::Lemma(w),
+        FtQuery::And(parts) => FtQuery::And(parts.into_iter().map(by_lemma).collect()),
+        FtQuery::Or(parts) => FtQuery::Or(parts.into_iter().map(by_lemma).collect()),
+        FtQuery::Not(inner) => FtQuery::Not(Box::new(by_lemma(*inner))),
+        FtQuery::Near {
+            parts,
+            distance,
+            ordered,
+        } => FtQuery::Near {
+            parts: parts.into_iter().map(by_lemma).collect(),
+            distance,
+            ordered,
+        },
+        other => other,
+    }
+}
+
 /// Checks that every `NOT` is a part of an `AND` with a part to subtract
 /// from; `in_and` says whether `q` is such a part.
 fn check(q: &FtQuery, in_and: bool) -> Result<(), String> {
     const NOT_ALONE: &str =
         "NOT needs a part to subtract from, joined with AND, as in 'nebe NOT země'";
     match q {
-        FtQuery::Words(_) | FtQuery::Prefix(_) | FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
-            Ok(())
-        }
+        FtQuery::Words(_)
+        | FtQuery::Lemma(_)
+        | FtQuery::Prefix(_)
+        | FtQuery::Wildcard(_)
+        | FtQuery::Fuzzy(..) => Ok(()),
         FtQuery::Near { parts, .. } => parts.iter().try_for_each(near_part),
         FtQuery::Not(inner) => {
             if !in_and {
@@ -430,9 +455,11 @@ fn check(q: &FtQuery, in_and: bool) -> Result<(), String> {
 /// wildcard or fuzzy word, or `OR` of them.
 fn near_part(q: &FtQuery) -> Result<(), String> {
     match q {
-        FtQuery::Words(_) | FtQuery::Prefix(_) | FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
-            Ok(())
-        }
+        FtQuery::Words(_)
+        | FtQuery::Lemma(_)
+        | FtQuery::Prefix(_)
+        | FtQuery::Wildcard(_)
+        | FtQuery::Fuzzy(..) => Ok(()),
         FtQuery::Or(parts) => parts.iter().try_for_each(near_part),
         _ => Err(
             "NEAR joins words, phrases, prefixes, wildcards and fuzzy words, or OR of them in parentheses"

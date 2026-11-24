@@ -1,0 +1,3 @@
+- `urdr-fulltext-core`: a lemmatizer from Czech and Latin word lists built from open treebanks (CC BY-SA 4.0), right for 96–98% of words on the treebanks' test parts; other lists plug in with `ListLemmatizer::from_lists` (FT-07, decision `lemma-lists`).
+- `urdr-xq-exec`: `ft:search`, `ft:snippet` and `ft:locate` take option `lemma`, so `nebe` finds `nebi` and `nebesa`, and option `language` for text without `xml:lang`; `ft:locate` gains an options argument (FT-07).
+- `urdr-fulltext`: a full-text index can file words under their lemmas too (`FullTextDef::lemmas`, off by default), and then answers lemma searches (FT-07).

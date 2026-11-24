@@ -25,6 +25,9 @@ pub struct FullTextSpec {
     pub language: String,
     /// Whether to turn off the medieval Latin spelling rules.
     pub no_latin_rules: bool,
+    /// Whether the index also files each word under its lemmas, for
+    /// `ft:search` with `lemma: true()` (FT-07).
+    pub lemmas: bool,
 }
 
 fn invalid(message: String) -> EngineError {
@@ -127,6 +130,7 @@ impl FullTextSpec {
             }
             .to_owned(),
             no_latin_rules: !def.latin_rules,
+            lemmas: def.lemmas,
         }
     }
 
@@ -170,6 +174,7 @@ impl FullTextSpec {
             },
         };
         def.latin_rules = !self.no_latin_rules;
+        def.lemmas = self.lemmas;
         def.check()
             .map_err(|e| invalid(format!("invalid full-text index: {e}")))?;
         Ok(def)
@@ -212,6 +217,7 @@ mod tests {
                 skip: vec!["Q{http://www.tei-c.org/ns/1.0}note".into(), "Q{u}*".into()],
                 language: "la".into(),
                 no_latin_rules: true,
+                lemmas: true,
                 ..FullTextSpec::default()
             },
             FullTextSpec {

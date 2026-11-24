@@ -225,6 +225,8 @@ pub(crate) struct Search {
     pub(crate) query: String,
     /// How many hits the query uses, if the plan says.
     pub(crate) limit: Option<usize>,
+    /// Whether words are searched by lemma (option `lemma`, FT-07).
+    pub(crate) lemma: bool,
     /// How many hits pass the filters the query needs, when it uses the
     /// hits only through `(SCAN[P])[position() le N]`
     /// ([`crate::topn::top_searches`]): the engine then reads the best
@@ -414,6 +416,7 @@ impl Plan {
                 paths: s.paths.to_vec(),
                 query,
                 limit: s.limit,
+                lemma: s.lemma,
                 top: top_searches.get(&s.id).copied(),
             });
         }
@@ -1516,6 +1519,11 @@ async fn search(
             limit: None,
             cut: false,
         }));
+    };
+    let query = if s.lemma {
+        urdr_xq_functions::ft::by_lemma(query)
+    } else {
+        query
     };
     let handle = catalog.fulltext_handle(&info).map_err(catalog_error)?;
     // How many of the best hits the query can use: those within its limit

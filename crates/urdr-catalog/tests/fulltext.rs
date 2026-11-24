@@ -99,7 +99,9 @@ fn terms(u: &Unit) -> Vec<String> {
 /// language's search form, a prefix likewise.
 fn matches(t: &[String], q: &FtQuery) -> bool {
     match q {
-        FtQuery::Words(text) => {
+        // Without lemmas in the index, a lemma search finds the words'
+        // own forms.
+        FtQuery::Words(text) | FtQuery::Lemma(text) => {
             let words: Vec<&str> = text.split_whitespace().collect();
             [fold, latin].iter().any(|f| {
                 let seq: Vec<String> = words.iter().map(|w| f(w)).collect();
@@ -159,7 +161,7 @@ fn spans(t: &[String], q: &FtQuery) -> Vec<(usize, usize)> {
     let forms = [fold, latin];
     let mut out = BTreeSet::new();
     match q {
-        FtQuery::Words(text) => {
+        FtQuery::Words(text) | FtQuery::Lemma(text) => {
             let words: Vec<&str> = text.split_whitespace().collect();
             for f in forms {
                 let seq: Vec<String> = words.iter().map(|w| f(w)).collect();
@@ -292,6 +294,7 @@ fn queries() -> Vec<FtQuery> {
             FtQuery::Or(vec![w("us"), w("vec")]),
             FtQuery::Not(Box::new(p("c"))),
         ]),
+        FtQuery::Lemma("pes kocka".into()),
         // FT-04: wildcards, fuzzy words and proximity.
         FtQuery::Wildcard("p?s".into()),
         FtQuery::Wildcard("*us".into()),
