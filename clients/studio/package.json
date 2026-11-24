@@ -7,6 +7,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "design": "vite --mode design",
     "build": "npm run validator && npm run typecheck && npm run check-css && vite build && vite build --mode app",
     "build:desktop": "npm run validator && npm run typecheck && vite build --mode desktop",
     "check-css": "node scripts/check-css.mjs",
