@@ -14,9 +14,7 @@ workspace = true
 [dependencies]
 clap = { version = "4", features = ["derive", "env"] }
 rpassword = "7"
-# 17: rustyline 18 and later need a newer Rust than our minimum, 1.88
-# (decision `rust-toolchain-pin`).
-rustyline = { version = "17", default-features = false, features = ["with-file-history"] }
+rustyline = { version = "19", default-features = false, features = ["with-file-history"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt", "signal", "sync"] }
 urdr-client = { path = "../urdr-client" }

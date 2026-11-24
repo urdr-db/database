@@ -256,20 +256,20 @@ jobs:
           retention-days: ${{ github.event_name == 'push' && 7 || 1 }}
 
   msrv:
-    name: Minimum supported Rust (1.88)
+    name: Minimum supported Rust (1.95)
     needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.88
+      - uses: dtolnay/rust-toolchain@1.95
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # `+1.88.0` wins over rust-toolchain.toml; without it this job
+      # `+1.95.0` wins over rust-toolchain.toml; without it this job
       # checked with the pinned release, not the minimum.
-      - run: cargo +1.88.0 check --workspace --all-targets
+      - run: cargo +1.95.0 check --workspace --all-targets
 
   deny:
     name: Licenses and advisories

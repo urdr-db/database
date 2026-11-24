@@ -52,7 +52,7 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.3.1"
 edition = "2024"
-rust-version = "1.88"
+rust-version = "1.95"
 license = "MPL-2.0"
 repository = "https://github.com/silencesys/dh--urdr"
 publish = false
