@@ -26,14 +26,11 @@ echo "Fetching the Schematron conformance suite at $commit into $dest"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git -c init.defaultBranch=main -C "$tmp" init -q
-# A partial clone: only the blobs of the files checked out are downloaded.
-# Missing blobs come from the promisor remote, which must be a named
-# remote: newer git (as on the Windows runners) does not fetch them from
-# a URL given only to `git fetch` (see fetch-rngtests.sh).
+# A partial clone: only the blobs of the files checked out are downloaded,
+# fetched up front by fetch-blobs.sh.
 git -C "$tmp" remote add origin https://github.com/Schematron/schematron-conformance.git
-git -C "$tmp" config remote.origin.promisor true
-git -C "$tmp" config remote.origin.partialclonefilter blob:none
 git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
+bash "$root/scripts/fetch-blobs.sh" "$tmp" "$dir"
 git -C "$tmp" -c core.autocrlf=false -c gc.auto=0 checkout -q FETCH_HEAD -- "$dir"
 rm -rf "$dest"
 mkdir -p "$dest"

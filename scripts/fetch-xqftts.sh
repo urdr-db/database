@@ -30,13 +30,11 @@ git -C "$tmp" sparse-checkout set --no-cone /TestSuiteStagingArea/XQFTTSCatalog.
   /TestSuiteStagingArea/Queries/XQuery/ /TestSuiteStagingArea/ExpectedTestResults/ \
   /TestSuiteStagingArea/TestSources/
 # core.autocrlf=false keeps queries and results byte-identical on Windows.
-# Missing blobs come from the promisor remote, which must be a named
-# remote: newer git (as on the Windows runners) does not fetch them from
-# a URL given only to `git fetch` (see fetch-rngtests.sh).
 git -C "$tmp" remote add origin https://github.com/LeoWoerteler/XQFTTS.git
-git -C "$tmp" config remote.origin.promisor true
-git -C "$tmp" config remote.origin.partialclonefilter blob:none
 git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
+bash "$root/scripts/fetch-blobs.sh" "$tmp" TestSuiteStagingArea/XQFTTSCatalog.xml \
+  TestSuiteStagingArea/Queries/XQuery TestSuiteStagingArea/ExpectedTestResults \
+  TestSuiteStagingArea/TestSources
 git -C "$tmp" -c core.autocrlf=false -c advice.detachedHead=false checkout -q FETCH_HEAD
 mv "$tmp/TestSuiteStagingArea" "$dest"
 rm -rf "$tmp"
