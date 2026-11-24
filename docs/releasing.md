@@ -66,3 +66,71 @@ Or set the version yourself first:
 To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
+
+## Signing the macOS files
+
+A Mac warns about, or refuses to open, programs from the internet unless Apple knows who made them. Two things make it trust them:
+
+- **Signing** stamps the file with your Developer ID certificate, like a wax seal: it says who made it and shows that nobody changed it since.
+- **Notarizing** sends the signed file to Apple, which scans it for malware and records a "ticket" for it. **Stapling** glues that ticket onto an app or `.dmg`, so the Mac can check it even offline. A bare program like `urdr` cannot hold a ticket; the Mac looks it up online instead.
+
+The release workflow does neither, and CI holds no Apple secrets. Instead, sign on your own Mac after the release is made, while it is still a draft, with `scripts/sign-macos.sh`. It signs:
+
+| File | Where it comes from | What the script does |
+| --- | --- | --- |
+| `urdr-VERSION-aarch64-apple-darwin.tar.gz`, `urdr-VERSION-x86_64-apple-darwin.tar.gz` | The release | Signs the `urdr` binary inside each, notarizes both in one submission, packs them again under the same names |
+| `urdr-studio-VERSION-macos.dmg` | Made from `urdr-studio-VERSION-macos.app.tar.gz`, the artifact of the **Desktop app** workflow run for the tag's commit | Signs the app, makes a `.dmg`, signs, notarizes and staples it (with `clients/desktop/scripts/sign-macos.sh`) |
+
+Then it updates `SHA256SUMS` and uploads the files to the release with `gh release upload --clobber`, replacing the unsigned archives. The `.dmg` is new on the release: the desktop app is otherwise only a workflow artifact (`docs/studio/desktop.md`).
+
+### One-time setup
+
+1. **Certificate.** Join the Apple Developer Program, then in Xcode open **Settings › Accounts › Manage Certificates** and add a **Developer ID Application** certificate (or make one at developer.apple.com and double-click the downloaded file). Check it is there:
+
+   ```sh
+   security find-identity -v -p codesigning   # lists "Developer ID Application: Your Name (TEAMID)"
+   ```
+
+2. **Notarization login.** Store it once in the keychain under the profile name `urdr-notary`, in one of two ways:
+
+   ```sh
+   # With your Apple ID and an app-specific password
+   # (account.apple.com › Sign-In and Security › App-Specific Passwords):
+   xcrun notarytool store-credentials urdr-notary \
+     --apple-id you@example.org --team-id TEAMID --password abcd-efgh-ijkl-mnop
+
+   # Or with an App Store Connect API key
+   # (appstoreconnect.apple.com › Users and Access › Integrations › Team Keys,
+   # role Developer; download the .p8 file once):
+   xcrun notarytool store-credentials urdr-notary \
+     --key ~/AuthKey_KEYID.p8 --key-id KEYID --issuer ISSUER-UUID
+   ```
+
+   The app-specific password is simplest. The API key does not depend on your Apple ID password or two-factor login, and can be revoked on its own.
+
+3. **Tools.** Xcode's command line tools (`xcode-select --install`) and the GitHub CLI, logged in (`brew install gh && gh auth login`).
+
+### Each release
+
+1. Make the release as above, with **binaries** ticked, and leave it as a draft.
+2. Make sure the **Desktop app** workflow has run on the tag's commit. A pushed `v*` tag starts it; a tag made by **Release** from the Actions tab does not (tags pushed by a workflow start no other workflows), so start it by hand: `gh workflow run desktop.yml --ref vVERSION`. Its artifact is kept for 14 days.
+3. From a checkout of the repository on your Mac:
+
+   ```sh
+   scripts/sign-macos.sh v0.4.0
+   ```
+
+   It checks the certificate, the notarization login and the release first, and stops with a clear message at the first step that fails. If Apple rejects a file, it prints Apple's log. Notarization usually takes a few minutes per submission. The signed files are kept in `./signed-v0.4.0`.
+4. Publish the draft.
+
+Options: `--identity NAME` picks a certificate when there are several (the default is the first Developer ID Application one), `--profile NAME` another keychain profile, `--studio FILE` signs a local `urdr-studio-VERSION-macos.app.tar.gz` instead of downloading the artifact, `--no-server` or `--no-studio` signs only one of them, and `--no-upload` leaves the release alone. `scripts/sign-macos.sh --help` lists them all.
+
+To check a signed file on any Mac:
+
+```sh
+codesign --verify --strict --verbose=2 urdr                  # the signature
+spctl --assess --type open --context context:primary-signature -v urdr-studio-0.4.0-macos.dmg   # Gatekeeper accepts it
+xcrun stapler validate urdr-studio-0.4.0-macos.dmg           # the ticket is stapled
+```
+
+Neither part needs extra entitlements (special permissions written into the signature): `urdr` is a plain program, and the desktop app's web view runs its JavaScript in Apple's own processes, which have their own.
