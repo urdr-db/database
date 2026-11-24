@@ -159,6 +159,16 @@ impl OutputSettings {
         set.unwrap_or(!matches!(self.method(), Some("json" | "adaptive")))
     }
 
+    /// The `item-separator`, when one is set.
+    #[must_use]
+    pub fn item_separator(&self) -> Option<String> {
+        self.pairs
+            .iter()
+            .rev()
+            .find(|(n, _, _)| n == "item-separator")
+            .map(|(_, v, _)| v.clone())
+    }
+
     /// Whether `method` is set.
     fn method(&self) -> Option<&str> {
         self.pairs

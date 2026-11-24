@@ -149,7 +149,11 @@ stylesheet text
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing
    (`space.rs`), so stripped text nodes never exist and node identity and
-   document order stay as the parser made them.
+   document order stay as the parser made them. With `build-tree`, the
+   raw result becomes a document node as `xsl:document` would make it,
+   or, when the output definition sets an `item-separator`, by the
+   serializer's sequence normalization: the separator between items,
+   atomic values as text (section 2.3.6).
 
 ## `fn:transform` and the database
 

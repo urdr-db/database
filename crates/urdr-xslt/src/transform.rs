@@ -419,7 +419,7 @@ fn split_result_documents(
         let (value, output) = match output {
             Ok(settings) => {
                 let value = if settings.build_tree() && !raw_results {
-                    document(value)?
+                    document(value, settings.item_separator())?
                 } else {
                     value
                 };
@@ -457,7 +457,7 @@ fn split_result_documents(
             match output_settings(stylesheet, None) {
                 Ok(settings) => {
                     let principal = if settings.build_tree() && !raw_results {
-                        document(principal)?
+                        document(principal, settings.item_separator())?
                     } else {
                         principal
                     };
@@ -483,9 +483,22 @@ const XSLT_NS_INITIAL: (&str, &str) = (crate::names::XSLT_NS, "initial-template"
 ///
 /// # Errors
 /// `SENR0001` for a map or function item in the value.
-fn document(value: Sequence) -> Result<Sequence> {
-    let text =
+/// The result tree made from a raw result. With an `item-separator`, it
+/// is made by sequence normalization (Serialization 3.1, section 2): the
+/// separator as text between items, atomic values as text; without one,
+/// as `xsl:document` would (XSLT 3.0, section 2.3.6).
+fn document(value: Sequence, separator: Option<String>) -> Result<Sequence> {
+    let joined = "declare variable $Q{urn:urdr:xslt}value external; \
+         declare variable $Q{urn:urdr:xslt}separator external; \
+         document { \
+           for $Q{urn:urdr:xslt}i at $Q{urn:urdr:xslt}p in $Q{urn:urdr:xslt}value ! \
+             (if (. instance of array(*)) then array:flatten(.) else .) \
+           return (if ($Q{urn:urdr:xslt}p gt 1) then text { $Q{urn:urdr:xslt}separator } else (), \
+                   if ($Q{urn:urdr:xslt}i instance of xs:anyAtomicType) \
+                   then text { string($Q{urn:urdr:xslt}i) } else $Q{urn:urdr:xslt}i) }";
+    let plain =
         "declare variable $Q{urn:urdr:xslt}value external; document { $Q{urn:urdr:xslt}value }";
+    let text = if separator.is_some() { joined } else { plain };
     let mut module = urdr_xq_syntax::parse(text, urdr_xq_syntax::ParseOptions::default())
         .map_err(|e| XsltError::new(e.code(), e.message().to_owned()))?;
     let sc = StaticContext::new(Language::XQuery, Version::V3_1);
@@ -504,8 +517,15 @@ fn document(value: Sequence) -> Result<Sequence> {
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
+    let mut variables = HashMap::from([(var_name(GEN_NS, "value"), value)]);
+    if let Some(sep) = separator {
+        variables.insert(
+            var_name(GEN_NS, "separator"),
+            Sequence::from(vec![Item::Atomic(urdr_xdm::AtomicValue::string(sep))]),
+        );
+    }
     let dc = DynamicContext {
-        variables: HashMap::from([(var_name(GEN_NS, "value"), value)]),
+        variables,
         ..DynamicContext::default()
     };
     evaluate_to_sequence(&plan, &dc).map_err(|e| {

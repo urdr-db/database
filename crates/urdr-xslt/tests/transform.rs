@@ -893,3 +893,34 @@ fn xml_base_in_the_stylesheet_sets_the_static_base_uri() {
         r#"<out r="http://example.com/t/a" v="http://example.com/t/v/" e="http://example.com/t/v/"/>"#
     );
 }
+
+#[test]
+fn the_result_tree_takes_the_item_separator() {
+    let body = r#"
+        <xsl:output method="text" item-separator="&#x0a;"/>
+        <xsl:template match="/"><xsl:sequence select="1 to 3, 'x'"/></xsl:template>
+    "#;
+    let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let tree = parse_source(
+        b"<a/>".as_slice(),
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap();
+    let params = result.output.unwrap();
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result.principal, &params).unwrap(),
+        "1\n2\n3\nx"
+    );
+}
