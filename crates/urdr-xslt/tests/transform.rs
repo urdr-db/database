@@ -431,3 +431,17 @@ fn context_item_types_and_unknown_accumulators() {
         "XTDE3340"
     );
 }
+
+#[test]
+fn default_collation_of_an_element_applies_to_its_comparisons() {
+    // [xsl:]default-collation on any element sets the default collation
+    // of the expressions inside it, comparison operators included.
+    let body = r#"
+        <xsl:template match="/" default-collation="http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive">
+          <out>{a/@x eq a/@y} {a/@x = a/@y} <i xsl:default-collation="http://www.w3.org/2005/xpath-functions/collation/codepoint">{a/@x eq a/@y}</i></out>
+        </xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<a x="Hello" y="hELLO"/>"#),
+        "<out>true true <i>false</i></out>"
+    );
+}

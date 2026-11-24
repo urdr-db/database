@@ -633,7 +633,9 @@ impl Checker {
                 };
                 SType::one(ItemTest::Node(test))
             }
-            OpKind::Scope { body, .. } | OpKind::Compat { body, .. } => self.infer(body, focus)?,
+            OpKind::Scope { body, .. }
+            | OpKind::Compat { body, .. }
+            | OpKind::Collation { body, .. } => self.infer(body, focus)?,
             OpKind::Program {
                 functions, body, ..
             } => {
