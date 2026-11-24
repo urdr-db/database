@@ -73,6 +73,9 @@ pub const FEATURES: &[&str] = &[
     // it.
     "fn-transform-XSLT",
     "fn-transform-XSLT30",
+    // IANA time zone names in the `$place` of `fn:format-dateTime`, from
+    // the IANA database Urdr carries.
+    "olson-timezone",
 ];
 
 /// The namespace of the functions, and of the XML form of JSON.

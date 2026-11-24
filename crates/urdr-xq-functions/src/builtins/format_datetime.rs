@@ -346,7 +346,7 @@ struct Fields {
     has_time: bool,
     /// The name of the value's timezone at the `$place` given, if Urdr
     /// knows one.
-    zone_name: Option<&'static str>,
+    zone_name: Option<String>,
 }
 
 fn iso_weekday(v: &DateTime) -> u8 {
@@ -513,10 +513,10 @@ fn format_component(m: &Marker, f: &Fields, s: &Settings) -> XdmResult<String> {
         's' => i64::from(v.second),
         'f' => return fraction(v.nanosecond, first, m),
         'Z' => {
-            if let (Some(case), Some(name)) = (name_case(first), f.zone_name) {
+            if let (Some(case), Some(name)) = (name_case(first), &f.zone_name) {
                 return Ok(match case {
                     Case::Lower => name.to_lowercase(),
-                    _ => name.to_owned(),
+                    _ => name.clone(),
                 });
             }
             return Ok(timezone(v.timezone, first, m.second, ""));
@@ -734,14 +734,14 @@ fn format(args: &[Sequence], ty: AtomicType) -> XdmResult<Sequence> {
 /// The value as it is shown at `place` (F&O 3.1, section 9.8.4.8), with
 /// the name of its timezone there. An IANA timezone name, such as
 /// `America/New_York`, moves a value with a timezone to the time in force
-/// there; a country code, such as `us`, only chooses the name. A place
-/// Urdr does not know changes nothing. A time of day without a date is in
+/// there (from the IANA database); a country code, such as `us`, only
+/// chooses the name. A place Urdr does not know changes nothing. A time of day without a date is in
 /// standard time.
 fn at_place(
     v: DateTime,
     has_date: bool,
     place: Option<&str>,
-) -> XdmResult<(DateTime, Option<&'static str>)> {
+) -> XdmResult<(DateTime, Option<String>)> {
     let (Some(place), Some(tz)) = (place.map(str::trim), v.timezone) else {
         return Ok((v, None));
     };
