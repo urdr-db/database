@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<test-suite xmlns="http://www.w3.org/2005/02/query-test-full-text"
+            version="mini" SourceOffsetPath="./" ResultOffsetPath="ExpectedTestResults/"
+            XQueryQueryOffsetPath="Queries/XQuery/" XQueryFileExtension=".xq">
+  <sources>
+    <source ID="doc" FileName="TestSources/doc.xml" Creator="urdr"/>
+    <stopwords ID="sw" uri="http://example.com/sw" FileName="TestSources/sw.txt" Creator="urdr"/>
+    <stopwords ID="swdef" uri="##default" FileName="TestSources/sw.txt" Creator="urdr"/>
+    <thesaurus ID="missing" uri="http://example.com/missing" FileName="TestSources/intentionally-missing.xml" Creator="urdr"/>
+    <stemming-dictionary ID="english" FileName="TestSources/stems.txt" Creator="urdr"/>
+  </sources>
+  <test-group name="Toy">
+    <GroupInfo><title>Toy</title></GroupInfo>
+    <test-case name="toy-count" FilePath="T/" scenario="standard" is-XPath2="false" Creator="urdr">
+      <description>Counts paragraphs.</description>
+      <query name="count"/>
+      <input-file role="principal-data" variable="input-context">doc</input-file>
+      <output-file role="principal" compare="Fragment">count.txt</output-file>
+    </test-case>
+    <test-case name="toy-error" FilePath="T/" scenario="runtime-error" is-XPath2="false" Creator="urdr">
+      <description>Raises an error.</description>
+      <query name="error"/>
+      <expected-error>FOER0000</expected-error>
+    </test-case>
+    <test-group name="Strict">
+      <GroupInfo><title>Strict</title></GroupInfo>
+      <test-case name="toy-unsupported" FilePath="T/" scenario="standard" is-XPath2="true" Creator="urdr">
+        <description>Says it lacks a feature: never a pass.</description>
+        <query name="unsupported"/>
+        <contextItem>doc</contextItem>
+        <aux-URI role="stopwords">sw</aux-URI>
+        <aux-URI role="thesaurus">missing</aux-URI>
+        <aux-URI role="stemming-dictionary">english</aux-URI>
+        <output-file role="principal" compare="Text">count.txt</output-file>
+        <expected-error>FTST0004</expected-error>
+      </test-case>
+      <test-case name="toy-stopwords" FilePath="T/" scenario="standard" is-XPath2="false" Creator="urdr">
+        <description>Reads the stop-word list by its URI.</description>
+        <query name="stopwords"/>
+        <aux-URI role="stopwords">sw</aux-URI>
+        <output-file role="principal" compare="Text">stopwords.txt</output-file>
+      </test-case>
+    </test-group>
+  </test-group>
+</test-suite>
