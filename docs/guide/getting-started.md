@@ -10,7 +10,9 @@ There is no released version yet, so you build Urdr from its source code.
 That needs two things:
 
 - **Rust**, the language Urdr is written in. Install it with
-  [rustup](https://rustup.rs); any stable version from 1.88 on works.
+  [rustup](https://rustup.rs); any stable version from 1.95 on works.
+  Inside the source folder, rustup fetches the release that CI uses
+  (`rust-toolchain.toml`) the first time you build.
 - **A C compiler**, for one cryptography library and the memory
   allocator the `urdr` program uses. Linux usually has one
   (`gcc` or `clang`); on macOS run `xcode-select --install`; on Windows
