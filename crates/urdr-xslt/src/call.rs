@@ -282,6 +282,7 @@ pub fn call_transform(
             current_datetime: None,
             messages: None,
             assertions: false,
+            base_output_uri: base_output.clone(),
         },
     )
     .map_err(|e| match interrupt.reason() {

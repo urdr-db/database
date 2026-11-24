@@ -61,6 +61,12 @@ pub struct TransformOptions {
     /// Check `xsl:assert` instructions. Off by default, as the
     /// specification asks (section 23.2).
     pub assertions: bool,
+    /// The base output URI (XSLT 3.0, section 2.3.6): where the principal
+    /// result goes, which `current-output-uri()` returns and against
+    /// which `current-output-uri()` resolves the `href` of
+    /// `xsl:result-document`. An absolute URI; `None` leaves it absent.
+    /// The `href` of each [`ResultDocument`] stays as written.
+    pub base_output_uri: Option<String>,
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
@@ -280,10 +286,25 @@ pub fn run(
         var_name(GEN_NS, "entry-params"),
         param_map(&options.template_params),
     );
-    variables.insert(
-        var_name(GEN_NS, "entry-tunnel"),
-        param_map(&options.tunnel_params),
-    );
+    let mut tunnel = param_map(&options.tunnel_params);
+    if let Some(base) = &options.base_output_uri {
+        let uri = urdr_xdm::AtomicValue::any_uri(base.as_str());
+        variables.insert(
+            var_name(GEN_NS, crate::generate::BASE_OUTPUT_VAR),
+            Sequence::one(uri.clone()),
+        );
+        // The initial template or mode starts in final output state, at
+        // the base output URI.
+        if let Some(Item::Map(m)) = tunnel.get(0) {
+            let mut m = m.clone();
+            m.insert(
+                urdr_xdm::AtomicValue::string(crate::generate::OUTPUT_KEY),
+                Sequence::one(uri),
+            );
+            tunnel = Sequence::one(Item::Map(m));
+        }
+    }
+    variables.insert(var_name(GEN_NS, "entry-tunnel"), tunnel);
     for (i, arg) in options.function_params.iter().enumerate() {
         variables.insert(var_name(GEN_NS, &format!("arg{}", i + 1)), arg.clone());
     }

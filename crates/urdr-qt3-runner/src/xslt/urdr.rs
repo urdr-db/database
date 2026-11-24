@@ -642,6 +642,17 @@ impl UrdrXsltProcessor {
                 Some(Entry::Function(resolve(name)?, ps.len()))
             }
         };
+        // The base output URI: the test's `output/@file`, relative to the
+        // test set; `#absent` or no file leaves it absent.
+        let base_output_uri = test
+            .output
+            .as_ref()
+            .and_then(|o| o.file.as_deref())
+            .filter(|f| *f != "#absent")
+            .map(|f| {
+                let set = file_uri(&request.test_set.file);
+                urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
+            });
         let result = urdr_xslt::transform(
             stylesheet,
             TransformOptions {
@@ -663,7 +674,10 @@ impl UrdrXsltProcessor {
                 messages: Some(Arc::clone(messages)),
                 // The suite's `enable_assertions` dependency is met.
                 assertions: true,
-                ..TransformOptions::default()
+                base_output_uri,
+                // `output/@tree="no"`: the raw result, without building
+                // a result tree from it (XSLT 3.0, section 2.3.6).
+                raw: test.output.as_ref().and_then(|o| o.tree) == Some(false),
             },
         )?;
         // The principal is already a result tree unless `build-tree`

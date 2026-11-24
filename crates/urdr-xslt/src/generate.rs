@@ -36,7 +36,7 @@ use urdr_xq_syntax::ast::{
 
 use crate::compile::{Instr, LiteralElement, Stylesheet, Value, XslElement};
 use crate::error::{Result, XsltError};
-use crate::names::{FN_NS, XSLT_NS};
+use crate::names::{ERR_NS, FN_NS, XS_NS, XSLT_NS};
 use crate::package::ComponentKind;
 use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
 
@@ -757,6 +757,33 @@ fn bind_regex_group(e: &mut Expr, seg: Option<&Name>) {
     });
 }
 
+/// Replaces `current-output-uri()` in `e` by `out`. Inside an inline
+/// function, and through a function reference, it is empty: a function
+/// body runs in temporary output state (XSLT 3.0, section 25.2).
+fn bind_output_uri(e: &mut Expr, out: &Expr) {
+    match &e.kind {
+        ExprKind::FunctionCall { name, args }
+            if args.is_empty() && is_fn(name, "current-output-uri") =>
+        {
+            *e = out.clone();
+            return;
+        }
+        ExprKind::NamedFunctionRef { name, arity }
+            if arity == "0" && is_fn(name, "current-output-uri") =>
+        {
+            *e = inline_fn(Vec::new(), empty());
+            return;
+        }
+        ExprKind::InlineFunction { .. } => {
+            let none = empty();
+            for_each_operand(e, &mut |x| bind_output_uri(x, &none));
+            return;
+        }
+        _ => {}
+    }
+    for_each_operand(e, &mut |x| bind_output_uri(x, out));
+}
+
 /// Replaces `current-group()` and `current-grouping-key()` by the errors
 /// they raise where no group is being processed.
 fn unbound_group_functions(e: &mut Expr) {
@@ -834,6 +861,17 @@ fn bind_merge(e: &mut Expr, g: &Name) {
         }
         Ok(())
     });
+}
+
+/// Variables and their values, bound in order.
+type Bindings = Vec<(Name, Expr)>;
+
+/// `e` with the variables `bindings` bound around it.
+fn lets(bindings: Bindings, e: Expr) -> Expr {
+    bindings
+        .into_iter()
+        .rev()
+        .fold(e, |e, (n, v)| let_(n, v, e))
 }
 
 /// `function($a, $b, ...) { body }`.
@@ -942,6 +980,10 @@ struct Gen<'s> {
     /// Whether a template body is being generated (`$tunnel` and the
     /// current mode exist).
     in_template: bool,
+    /// Whether the expressions being generated run in temporary output
+    /// state (XSLT 3.0, section 25.2): inside the content of a variable
+    /// or parameter, where `current-output-uri()` is empty.
+    temporary: bool,
     /// The mode `#current` names while generating a template body.
     current_mode: Option<usize>,
     /// The index of the rule being generated in its mode, for
@@ -983,6 +1025,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         modes: Vec::new(),
         all_modes: Vec::new(),
         in_template: false,
+        temporary: false,
         current_mode: None,
         current_rule: None,
         rule_absent: false,
@@ -1022,6 +1065,14 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         ty: None,
         external: true,
         value: None,
+        span: sp(),
+    });
+    prolog.push(PrologDecl::Variable {
+        annotations: Vec::new(),
+        name: gname(BASE_OUTPUT_VAR),
+        ty: None,
+        external: true,
+        value: Some(empty()),
         span: sp(),
     });
     prolog.push(PrologDecl::Variable {
@@ -1894,7 +1945,10 @@ impl<'s> Gen<'s> {
                 string("")
             });
         }
-        let value = self.constructor(&content)?;
+        let temporary = std::mem::replace(&mut self.temporary, true);
+        let value = self.constructor(&content);
+        self.temporary = temporary;
+        let value = value?;
         Ok(if e.attr("as").is_some() {
             value
         } else {
@@ -1905,7 +1959,8 @@ impl<'s> Gen<'s> {
     /// An XPath expression from the stylesheet, made ready to run where
     /// it is: `current()` bound to the context item.
     fn prepare(&mut self, e: Expr) -> Expr {
-        let mut e = self.prepare_pattern(e);
+        let out = self.current_output_uri();
+        let mut e = self.prepare_with(e, &out);
         if let Some(c) = self.collation.clone() {
             default_collation(&mut e, &c);
         }
@@ -1938,10 +1993,17 @@ impl<'s> Gen<'s> {
     /// [`Gen::prepare`] for a pattern, which [`Gen::matches`] then tests:
     /// `current()` stays, since in a pattern it is the item being matched
     /// (section 5.5.4), which `matches` binds.
-    fn prepare_pattern(&mut self, mut e: Expr) -> Expr {
+    /// `current-output-uri()` in a pattern is empty (section 25.2).
+    fn prepare_pattern(&mut self, e: Expr) -> Expr {
+        self.prepare_with(e, &empty())
+    }
+
+    /// [`Gen::prepare_pattern`], with `out` for `current-output-uri()`.
+    fn prepare_with(&mut self, mut e: Expr, out: &Expr) -> Expr {
         let _ = crate::static_eval::substitute_xslt_functions(&mut e, &self.names, false);
         dynamic_xslt_functions(&mut e, &self.names);
         xslt_functions(&mut e, &self.base_uri);
+        bind_output_uri(&mut e, out);
         self.bind_keys(&mut e);
         self.bind_accumulators(&mut e);
         e
@@ -2403,6 +2465,8 @@ impl Gen<'_> {
     fn matches(&mut self, p: &Expr, x: Expr) -> Expr {
         let mut p = p.clone();
         self.bind_accumulators(&mut p);
+        // `current-output-uri()` is empty in a pattern (section 25.2).
+        bind_output_uri(&mut p, &empty());
         let current = self.fresh("current");
         let bound = bind_current(&mut p, &current);
         let test = self.match_expr(&p, x.clone());
@@ -3081,7 +3145,11 @@ impl Gen<'_> {
         }
         let own = map_of(entries);
         Ok(if tunnel {
-            let inherited = if self.in_template {
+            let inherited = if self.in_template && self.temporary {
+                // Templates called from the content of a variable run in
+                // temporary output state too.
+                call(MAP_NS, "remove", vec![gvar("tunnel"), string(OUTPUT_KEY)])
+            } else if self.in_template {
                 gvar("tunnel")
             } else {
                 map_of(Vec::new())
@@ -3105,57 +3173,136 @@ impl Gen<'_> {
             return Ok(select);
         }
         let item = self.fresh("item");
-        let specs = self.sort_specs(e, &var(item.clone()))?;
-        Ok(ex(ExprKind::Flwor {
-            clauses: vec![
-                Clause::For(vec![ForBinding {
-                    var: item.clone(),
-                    ty: None,
-                    allowing_empty: false,
-                    position: None,
-                    expr: select,
-                }]),
-                Clause::OrderBy {
-                    stable: true,
-                    specs,
-                },
-            ],
-            ret: Box::new(var(item)),
-        }))
+        let (specs, computed) = self.sort_specs(e, &var(item.clone()))?;
+        Ok(lets(
+            computed,
+            ex(ExprKind::Flwor {
+                clauses: vec![
+                    Clause::For(vec![ForBinding {
+                        var: item.clone(),
+                        ty: None,
+                        allowing_empty: false,
+                        position: None,
+                        expr: select,
+                    }]),
+                    Clause::OrderBy {
+                        stable: true,
+                        specs,
+                    },
+                ],
+                ret: Box::new(var(item)),
+            }),
+        ))
     }
 
     /// The `order by` specs of the `xsl:sort` children of `e`, with each
-    /// sort key evaluated with `item` as the context item.
-    fn sort_specs(&mut self, e: &XslElement, item: &Expr) -> Result<Vec<OrderSpec>> {
+    /// sort key evaluated with `item` as the context item, and the
+    /// variables they use for the attribute value templates of `order`,
+    /// `data-type` and `collation`. Those are evaluated once, with the
+    /// focus of the sorting instruction (section 13.1.1), so the caller
+    /// binds them around the whole instruction ([`lets`]).
+    fn sort_specs(&mut self, e: &XslElement, item: &Expr) -> Result<(Vec<OrderSpec>, Bindings)> {
         let mut specs = Vec::new();
+        let mut lets = Vec::new();
         for s in children(e, "sort") {
             let key = self.x(s, "select")?.unwrap_or(ex(ExprKind::ContextItem));
-            let data_type = avt_text(s, "data-type");
-            let order = match s.attr("order") {
-                Some(_) => Some(avt_text(s, "order").ok_or_else(|| nimp("a computed sort order"))?),
-                None => None,
-            };
+            // A sort key of more than one item is XTTE1020 (section
+            // 13.1.2).
+            let key = parse_template(
+                &format!(
+                    "let $Q{{{GEN_NS}}}k := data($Q{{{GEN_NS}}}_key) return \
+                     if (count($Q{{{GEN_NS}}}k) gt 1) then error(QName('{ERR_NS}', 'err:XTTE1020'), \
+                       'a sort key has more than one item') else $Q{{{GEN_NS}}}k"
+                ),
+                vec![("_key", key)],
+            )?;
             let mut key = map_op(item.clone(), key);
-            key = match data_type.as_deref() {
-                Some("number") => fn_("number", vec![fn_("data", vec![key])]),
-                Some("text") => fn_("string", vec![key]),
-                _ => key,
+            // A computed attribute: a variable bound to its value.
+            let mut computed = |g: &mut Self, attr: &str, check: &str| -> Result<Option<Expr>> {
+                if s.attr(attr).is_none() || avt_text(s, attr).is_some() {
+                    return Ok(None);
+                }
+                let Some(v) = g.avt_attr(s, attr)? else {
+                    return Ok(None);
+                };
+                let n = g.fresh(attr);
+                lets.push((n.clone(), parse_template(check, vec![("_v", v)])?));
+                Ok(Some(var(n)))
             };
-            let collation = match s.attr("collation") {
-                Some(_) => match avt_text(s, "collation") {
-                    Some(c) => Some(c),
-                    None => return Err(nimp("a computed collation")),
+            let dt = computed(self, "data-type", "normalize-space($Q{urn:urdr:xslt}_v)")?;
+            key = match dt {
+                Some(dt) => parse_template(
+                    &format!(
+                        "let $Q{{{GEN_NS}}}k := $Q{{{GEN_NS}}}_key return \
+                         if ($Q{{{GEN_NS}}}_dt eq 'number') then number(data($Q{{{GEN_NS}}}k)) \
+                         else if ($Q{{{GEN_NS}}}_dt eq 'text') then string($Q{{{GEN_NS}}}k) \
+                         else $Q{{{GEN_NS}}}k"
+                    ),
+                    vec![("_key", key), ("_dt", dt)],
+                )?,
+                None => match avt_text(s, "data-type").as_deref() {
+                    Some("number") => fn_("number", vec![fn_("data", vec![key])]),
+                    Some("text") => fn_("string", vec![key]),
+                    _ => key,
                 },
-                None => s.settings.default_collation.clone(),
             };
-            specs.push(OrderSpec {
-                expr: key,
-                descending: Some(order.as_deref() == Some("descending")),
-                empty_greatest: Some(false),
-                collation,
-            });
+            // A computed collation: strings compare by their collation
+            // keys, which order as the collation does.
+            let c = computed(self, "collation", "string($Q{urn:urdr:xslt}_v)")?;
+            let collation = match c {
+                Some(c) => {
+                    key = parse_template(
+                        &format!(
+                            "let $Q{{{GEN_NS}}}k := $Q{{{GEN_NS}}}_key return \
+                             if ($Q{{{GEN_NS}}}k instance of Q{{{XS_NS}}}string \
+                                 or $Q{{{GEN_NS}}}k instance of Q{{{XS_NS}}}untypedAtomic \
+                                 or $Q{{{GEN_NS}}}k instance of Q{{{XS_NS}}}anyURI) \
+                             then collation-key(string($Q{{{GEN_NS}}}k), $Q{{{GEN_NS}}}_c) \
+                             else $Q{{{GEN_NS}}}k"
+                        ),
+                        vec![("_key", key), ("_c", c)],
+                    )?;
+                    None
+                }
+                None => match avt_text(s, "collation") {
+                    Some(c) => Some(c),
+                    None => s.settings.default_collation.clone(),
+                },
+            };
+            let check = format!(
+                "let $Q{{{GEN_NS}}}o := normalize-space($Q{{{GEN_NS}}}_v) return \
+                 if ($Q{{{GEN_NS}}}o = ('ascending', 'descending')) then $Q{{{GEN_NS}}}o \
+                 else error(QName('{ERR_NS}', 'err:XTDE0030'), \
+                   'the sort order ''' || $Q{{{GEN_NS}}}o || ''' is neither ascending nor descending')"
+            );
+            match computed(self, "order", &check)? {
+                // A computed order: a spec for each direction, of which
+                // only the chosen one has keys.
+                Some(o) => {
+                    let descending = binary(BinaryOp::ValEq, o, string("descending"));
+                    for d in [false, true] {
+                        let test = if d {
+                            descending.clone()
+                        } else {
+                            fn_("not", vec![descending.clone()])
+                        };
+                        specs.push(OrderSpec {
+                            expr: if_(test, key.clone(), empty()),
+                            descending: Some(d),
+                            empty_greatest: Some(false),
+                            collation: collation.clone(),
+                        });
+                    }
+                }
+                None => specs.push(OrderSpec {
+                    expr: key,
+                    descending: Some(avt_text(s, "order").as_deref() == Some("descending")),
+                    empty_greatest: Some(false),
+                    collation,
+                }),
+            }
         }
-        Ok(specs)
+        Ok((specs, lets))
     }
 
     /// `xsl:for-each-group` (section 19): the groups are found by
@@ -3164,20 +3311,30 @@ impl Gen<'_> {
     fn for_each_group(&mut self, x: &XslElement) -> Result<Expr> {
         let sel = self.x(x, "select")?.unwrap_or_else(empty);
         let composite = yes(x, "composite");
-        let collation = match x.attr("collation") {
-            Some(_) => Some(avt_text(x, "collation").ok_or_else(|| nimp("a computed collation"))?),
-            None => x.settings.default_collation.clone(),
-        };
-        let [s, n, kl, ks, starts, order, j, grp, key, pos, last] = [
-            "s", "n", "kl", "ks", "st", "order", "j", "grp", "key", "pos", "last",
+        let [s, n, kl, ks, starts, order, j, grp, key, pos, last, cv] = [
+            "s", "n", "kl", "ks", "st", "order", "j", "grp", "key", "pos", "last", "coll",
         ]
         .map(|b| self.fresh(b));
         let q = |v: &Name| format!("$Q{{{GEN_NS}}}{}", v.local);
         let (sv, nv, klv, ksv, stv, jv) = (q(&s), q(&n), q(&kl), q(&ks), q(&starts), q(&j));
-        let coll = collation
-            .as_deref()
-            .map(|c| format!(", '{}'", c.replace('\'', "''")))
-            .unwrap_or_default();
+        // A computed collation is evaluated once, before grouping.
+        let mut computed_collation = None;
+        let coll = match x.attr("collation") {
+            Some(_) => match avt_text(x, "collation") {
+                Some(c) => format!(", '{}'", c.replace('\'', "''")),
+                None => {
+                    let c = self.avt_attr(x, "collation")?.unwrap_or_else(empty);
+                    computed_collation = Some((cv.clone(), fn_("string", vec![c])));
+                    format!(", {}", q(&cv))
+                }
+            },
+            None => x
+                .settings
+                .default_collation
+                .as_deref()
+                .map(|c| format!(", '{}'", c.replace('\'', "''")))
+                .unwrap_or_default(),
+        };
         let mut holes = vec![("_sel", sel)];
         // The keys of each item, as an array per position.
         let mut keyed = |g: &mut Self, attr: &str, adjacent: bool| -> Result<()> {
@@ -3266,7 +3423,7 @@ impl Gen<'_> {
         };
         // Sort the groups, then run the body on each.
         let first = parse_template(&format!("{}[1]", q(&grp)), Vec::new())?;
-        let mut specs = self.sort_specs(x, &first)?;
+        let (mut specs, computed) = self.sort_specs(x, &first)?;
         for spec in &mut specs {
             bind_group(&mut spec.expr, &grp, &key);
         }
@@ -3321,7 +3478,11 @@ impl Gen<'_> {
             ks_hole = hole_or_empty(&holes, "_ks"),
             st_hole = hole_or_empty(&holes, "_st"),
         );
-        parse_template(&text, holes)
+        let grouped = parse_template(&text, holes)?;
+        Ok(lets(
+            computed_collation.into_iter().chain(computed).collect(),
+            grouped,
+        ))
     }
 
     /// `for $n at $pos in $s return $n ! body`, with `position()` and
@@ -3375,6 +3536,11 @@ pub const ASSERTIONS_VAR: &str = "assertions";
 const MODE_KEY: &str = "#mode";
 const NEXT_KEY: &str = "#next";
 const IMPORTS_KEY: &str = "#imports";
+/// The hidden tunnel entry with the current output URI
+/// (`current-output-uri()`); absent in temporary output state.
+pub const OUTPUT_KEY: &str = "#output";
+/// The external variable with the base output URI, if there is one.
+pub const BASE_OUTPUT_VAR: &str = "base-output-uri";
 
 impl Gen<'_> {
     /// Whether a named template (no mode of its own) is being generated
@@ -3598,6 +3764,18 @@ impl Gen<'_> {
             self.chains.push((m, from));
         }
         chain_fn(m, from)
+    }
+
+    /// What `current-output-uri()` returns where expressions are being
+    /// generated: the entry the tunnel map carries in a template outside
+    /// temporary output state, else the empty sequence (in functions,
+    /// global variables, keys and the content of variables).
+    fn current_output_uri(&self) -> Expr {
+        if self.in_template && !self.temporary {
+            call(MAP_NS, "get", vec![gvar("tunnel"), string(OUTPUT_KEY)])
+        } else {
+            empty()
+        }
     }
 
     /// `tunnel` with the hidden entries a named template needs: the
@@ -3954,19 +4132,43 @@ impl Gen<'_> {
                     }
                 }
                 self.result_document_names.push(x.settings.names.clone());
+                // In the content, `current-output-uri()` is `href`
+                // resolved against the base output URI.
+                let h = self.fresh("href");
                 let c = content(self)?;
-                map_of(vec![
-                    (RESULT_DOCUMENT_KEY.into(), fn_("string", vec![href])),
-                    ("format".into(), fn_("string", vec![format])),
-                    ("settings".into(), map_of(settings)),
-                    (
-                        "names".into(),
-                        integer(self.result_document_names.len() - 1),
-                    ),
-                    // Wrapped in a document node in `transform` when the
-                    // output builds a tree.
-                    ("value".into(), c),
-                ])
+                let c = if self.in_template && !self.temporary {
+                    let out = parse_template(
+                        &format!(
+                            "let $Q{{{GEN_NS}}}b := $Q{{{GEN_NS}}}{BASE_OUTPUT_VAR} return \
+                             if (exists($Q{{{GEN_NS}}}b)) then resolve-uri($Q{{{GEN_NS}}}_h, $Q{{{GEN_NS}}}b) \
+                             else if ($Q{{{GEN_NS}}}_h eq '') then () else Q{{http://www.w3.org/2001/XMLSchema}}anyURI($Q{{{GEN_NS}}}_h)"
+                        ),
+                        vec![("_h", var(h.clone()))],
+                    )?;
+                    let_(
+                        gname("tunnel"),
+                        call(MAP_NS, "put", vec![gvar("tunnel"), string(OUTPUT_KEY), out]),
+                        c,
+                    )
+                } else {
+                    c
+                };
+                let_(
+                    h.clone(),
+                    fn_("string", vec![href]),
+                    map_of(vec![
+                        (RESULT_DOCUMENT_KEY.into(), var(h)),
+                        ("format".into(), fn_("string", vec![format])),
+                        ("settings".into(), map_of(settings)),
+                        (
+                            "names".into(),
+                            integer(self.result_document_names.len() - 1),
+                        ),
+                        // Wrapped in a document node in `transform` when the
+                        // output builds a tree.
+                        ("value".into(), c),
+                    ]),
+                )
             }
             "iterate" => self.iterate(x)?,
             "analyze-string" => self.analyze_string(x)?,

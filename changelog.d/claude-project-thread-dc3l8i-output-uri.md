@@ -1,0 +1,3 @@
+- `urdr-xslt`: `current-output-uri()`, from the new `TransformOptions::base_output_uri` (and `fn:transform`'s `base-output-uri`), changing inside `xsl:result-document` and empty in temporary output state (X-04).
+- `urdr-xslt`: `order`, `data-type` and `collation` of `xsl:sort`, and `collation` of `xsl:for-each-group`, may be attribute value templates; a sort key of more than one item is `XTTE1020` (X-04).
+- `urdr-qt3-runner`: the XSLT runner passes a test's `output/@file` as the base output URI and honours `output/@tree="no"` (X-04).

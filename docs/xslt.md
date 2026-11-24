@@ -86,6 +86,17 @@ stylesheet text
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results.
+   - `current-output-uri()` reads another hidden tunnel entry, set to the
+     base output URI for the initial template or mode and to the
+     resolved `href` inside `xsl:result-document`. The content of a
+     variable or parameter passes the tunnel on without it (temporary
+     output state); in functions, global variables, keys and patterns the
+     call is simply `()`;
+   - a computed `order`, `data-type` or `collation` on `xsl:sort` is
+     evaluated once around the instruction; a computed order becomes two
+     `order by` keys, one per direction, of which only the chosen one is
+     not empty, and a computed collation sorts strings by
+     `collation-key`.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing
