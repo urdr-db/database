@@ -9,9 +9,13 @@
 //! `cargo xtask changelog-check <base-ref>` and
 //! `cargo xtask changelog-release <version>` manage changelog fragments; see
 //! `changelog.d/README.md`.
+//!
+//! `cargo xtask set-version <VERSION | patch | minor | major>` sets the
+//! release version in every file a release checks (docs/releasing.md).
 #![forbid(unsafe_code)]
 
 mod changelog;
+mod version;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -36,8 +40,14 @@ fn main() -> ExitCode {
             Some(version) => changelog::release(&workspace_root(), version),
             None => Err(vec!["usage: cargo xtask changelog-release <version>".into()]),
         },
+        Some("set-version") => match args.get(1) {
+            Some(target) => version::set(&workspace_root(), target),
+            None => Err(vec![
+                "usage: cargo xtask set-version <VERSION | patch | minor | major>".into(),
+            ]),
+        },
         _ => Err(vec![
-            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version>>"
+            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version> | set-version <VERSION | patch | minor | major>>"
                 .into(),
         ]),
     };

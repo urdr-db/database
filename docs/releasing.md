@@ -25,9 +25,17 @@ Start **Release** by hand from the Actions tab with **publish** left unticked. T
 
 ## Making a release
 
-1. Set the same version in `Cargo.toml` (`[workspace.package] version`), `clients/typescript/package.json` (with `CLIENT_VERSION` in `clients/typescript/src/client.ts`, which the client reports to the server) and `clients/studio/package.json`, update both `package-lock.json` files and `Cargo.lock`, and run `cargo xtask changelog-release VERSION`. Merge that.
+The quickest way is one run from the Actions tab that also sets the version:
+
+1. Open **Release**, choose **Run workflow** on `main`, tick the parts to release (see the table below), tick **publish**, and choose **bump**: `patch` (0.3.1 to 0.3.2), `minor` (0.3.1 to 0.4.0) or `major` (0.3.1 to 1.0.0). For a pre-release or any other exact version, leave **bump** at `none` and type it in **version** instead, such as `0.4.0-alpha.1`.
+
+   The workflow then runs `cargo xtask set-version` and `cargo xtask changelog-release` on the latest `main`, commits the result as `Release VERSION` on a temporary `release/vVERSION` branch, and tests and builds that commit. Only when everything has passed does it fast-forward `main` to that commit, create the tag `vVERSION` on it and publish. If `main` gained commits during the run, moving it fails before anything is published: run the release again. A failed run, or a dry run, leaves `main` and the tags as they were, and the branch is deleted at the end either way. Moving `main` needs the workflow's `GITHUB_TOKEN` to be allowed to push to `main`; if a branch rule blocks it, use the steps below instead.
+
+Or set the version yourself first:
+
+1. Run `cargo xtask set-version VERSION` (or `patch`, `minor` or `major`). It sets the version in `Cargo.toml` (`[workspace.package] version`) and the workspace's crates in `Cargo.lock`, `clients/typescript/package.json`, its `package-lock.json` and `CLIENT_VERSION` in `clients/typescript/src/client.ts` (which the client reports to the server), and `clients/studio/package.json` and its `package-lock.json`. Then run `cargo xtask changelog-release VERSION`. Merge that.
 2. Start the release, either way:
-   - **From the Actions tab:** open **Release**, choose **Run workflow** on `main`, tick the parts to release, tick **publish** and set **version** to `0.1.0`. The parts are:
+   - **From the Actions tab:** open **Release**, choose **Run workflow** on `main`, tick the parts to release, tick **publish**, leave **bump** at `none` and set **version** to `0.1.0`. The parts are:
 
      | Part | What it makes |
      | --- | --- |
@@ -54,6 +62,6 @@ Start **Release** by hand from the Actions tab with **publish** left unticked. T
 
 ## Image-only release
 
-To publish only the Docker image, after step 1 above run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
+To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.

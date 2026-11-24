@@ -16,7 +16,12 @@ name: Release
 # ticked (Docker image, Studio zip, binaries, npm package); with `publish`
 # ticked it also creates the tag `vVERSION` on the tested commit once
 # everything has passed and publishes those parts; without it, it is a dry
-# run that keeps them as workflow artifacts. See docs/releasing.md.
+# run that keeps them as workflow artifacts. With `bump` (or a `version`
+# other than the one in Cargo.toml) it first sets the new version in every
+# file and folds the changelog, as one commit on a temporary
+# `release/vVERSION` branch, and tests and builds that commit; a published
+# release then fast-forwards main to it before tagging it, so a run that
+# fails, or a dry run, leaves main as it was. See docs/releasing.md.
 
 on:
   push:
@@ -43,8 +48,13 @@ on:
         description: "Publish: tag the commit vVERSION and release the parts above. Leave off for a dry run."
         type: boolean
         default: false
+      bump:
+        description: "Set the next version first: patch (0.3.1 to 0.3.2), minor (0.4.0) or major (1.0.0)"
+        type: choice
+        options: [none, patch, minor, major]
+        default: none
       version:
-        description: "Version to publish, such as 0.1.0. Must match Cargo.toml and package.json."
+        description: "Or the exact version, such as 0.4.0 or 0.4.0-alpha.1. Leave empty to use bump, or the version already in Cargo.toml."
         type: string
         required: false
 
@@ -71,6 +81,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache QT3 suite
@@ -102,8 +114,13 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
+    permissions:
+      # To push the release/vVERSION branch of a bump.
+      contents: write
     outputs:
+      sha: ${{ steps.bump.outputs.sha }}
+      branch: ${{ steps.bump.outputs.branch }}
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       publish: ${{ steps.version.outputs.publish }}
@@ -116,11 +133,53 @@ jobs:
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
       - uses: actions/checkout@v4
+      - name: Set the version
+        id: bump
+        env:
+          BUMP: ${{ inputs.bump }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          sha=$GITHUB_SHA branch=
+          target=$INPUT_VERSION
+          [ -z "$target" ] && [ -n "$BUMP" ] && [ "$BUMP" != none ] && target=$BUMP
+          current=$(cargo metadata --no-deps --format-version 1 \
+            | jq -r '.packages[] | select(.name == "urdr-server") | .version')
+          if [ "$GITHUB_REF_TYPE" != tag ] && [ -n "$target" ] && [ "$target" != "$current" ]; then
+            if [ -n "$INPUT_VERSION" ] && [ -n "$BUMP" ] && [ "$BUMP" != none ]; then
+              echo "::error::give either bump or version, not both"
+              exit 1
+            fi
+            if [ "$GITHUB_REF" != refs/heads/main ]; then
+              echo "::error::versions are set on main, not $GITHUB_REF"
+              exit 1
+            fi
+            version=$(cargo xtask set-version "$target")
+            # Refuse before pushing anything, so a refused run leaves no branch.
+            for t in "v$version" "image-v$version"; do
+              if git ls-remote --exit-code --tags origin "refs/tags/$t" > /dev/null; then
+                echo "::error::tag $t already exists"
+                exit 1
+              fi
+            done
+            cargo xtask changelog-release "$version"
+            branch=release/v$version
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -qam "Release $version"
+            git push origin "HEAD:refs/heads/$branch"
+            sha=$(git rev-parse HEAD)
+            echo "Set version $version as $sha on $branch"
+            echo "VERSION=$version" >> "$GITHUB_ENV"
+          fi
+          {
+            echo "sha=$sha"
+            echo "branch=$branch"
+          } >> "$GITHUB_OUTPUT"
       - name: Check the version and choose the parts
         id: version
         env:
           PUBLISH: ${{ inputs.publish }}
-          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_VERSION: ${{ env.VERSION || inputs.version }}
           DOCKER: ${{ inputs.docker }}
           STUDIO: ${{ inputs.studio }}
           BINARIES: ${{ inputs.binaries }}
@@ -229,6 +288,8 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
@@ -270,6 +331,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: actions/download-artifact@v4
         with:
           name: binary-x86_64-unknown-linux-musl
@@ -280,7 +343,7 @@ jobs:
           docker build --build-arg URDR_BINARY=dist/urdr \
             --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
             --label org.opencontainers.image.version=${{ needs.version.outputs.version }} \
-            --label org.opencontainers.image.revision=${{ github.sha }} \
+            --label org.opencontainers.image.revision=${{ needs.version.outputs.sha }} \
             --label org.opencontainers.image.licenses=Apache-2.0 \
             -t urdr:release .
       # Phase 1 slice 1 (tests/slice1) against the image.
@@ -311,6 +374,8 @@ jobs:
         working-directory: clients/typescript
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -334,6 +399,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.version.outputs.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -372,7 +439,19 @@ jobs:
       DOCKER: ${{ needs.version.outputs.docker }}
       BINARIES: ${{ needs.version.outputs.binaries }}
       ATTACH: ${{ needs.version.outputs.attach }}
+      SHA: ${{ needs.version.outputs.sha }}
+      BRANCH: ${{ needs.version.outputs.branch }}
     steps:
+      # A bump is on its own branch until now. Moving main to it fails if
+      # main gained commits during the run, before anything is published;
+      # run the release again then.
+      - name: Move main to the release commit
+        if: env.BRANCH != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+            -f sha="$SHA" -F force=false
       # A release started by hand tags the tested commit only now, after
       # every check has passed, so a failed run leaves no tag behind. (A tag
       # pushed with GITHUB_TOKEN does not start this workflow again.)
@@ -382,7 +461,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/refs" \
-            -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+            -f ref="refs/tags/$TAG" -f sha="$SHA"
       - uses: actions/download-artifact@v4
         if: env.ATTACH == 'true'
         with:
@@ -428,3 +507,19 @@ jobs:
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
             --notes "${notes[*]}"
+
+  cleanup:
+    name: Remove the release branch
+    # The bump's branch is only for this run: main holds the commit once
+    # it is released, and a dry run or a failed run discards it.
+    if: always() && needs.version.outputs.branch != ''
+    needs: [version, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ needs.version.outputs.branch }}
+        run: gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$BRANCH"
