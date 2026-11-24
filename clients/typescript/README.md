@@ -2,6 +2,8 @@
 
 TypeScript client for Urdr, the only official driver (decision 13). Pre-alpha. Licensed under Apache-2.0.
 
+For a step-by-step guide to building an application with it (connecting, queries, results, XSLT, documents, errors and a complete example), see [Building an app in TypeScript](../../docs/guide/typescript/connecting.md) in the user guide.
+
 ```sh
 npm install @urdr/client
 ```
