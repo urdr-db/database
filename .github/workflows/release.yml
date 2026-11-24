@@ -477,9 +477,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main"                -f sha="$SHA" -F force=false > /dev/null 2>&1; then
+          if out=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+               -f sha="$SHA" -F force=false 2>&1); then
             echo "main fast-forwarded to $SHA"
           else
+            echo "$out"
             echo "main has moved since the run started; merging $SHA into it"
             gh api "repos/$GITHUB_REPOSITORY/merges" -f base=main -f head="$SHA" \
               -f commit_message="Merge release $VERSION into main" --jq '.sha // empty'
