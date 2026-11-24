@@ -90,7 +90,8 @@ async fn socket_open(
                      A server set up with `urdr init --self-signed` has a certificate of its \
                      own. Accept it only if this fingerprint matches the server's, which \
                      `openssl x509 -noout -fingerprint -sha256 -in tls/server.crt` shows in \
-                     its data folder:\n\n{fingerprint}")
+                     its data folder:\n\n{fingerprint}"
+                )
             };
             let title = if changed {
                 "Server certificate changed"
