@@ -436,7 +436,7 @@ test("shows each user's access, sign-ins and Studio's own preferences", async ({
   await page.getByLabel("Filter users").fill("");
   await page.getByRole("button", { name: "New user" }).click();
   await dialog(page).getByLabel("Name").fill("pia");
-  await dialog(page).getByRole("button", { name: "Generate one" }).click();
+  await dialog(page).getByRole("button", { name: "Generate a password" }).click();
   await expect(dialog(page).getByLabel("Password", { exact: true })).toHaveValue(/^[A-Za-z0-9]{20}$/);
   await dialog(page).getByRole("checkbox", { name: "note-readers" }).check();
   await dialog(page).getByRole("button", { name: "Create" }).click();

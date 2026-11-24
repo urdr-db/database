@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
 import { Marble } from "../components/Marble";
+import { CheckingWords } from "../components/Checking";
 import { ProjectMark, useProjects } from "../components/Projects";
 import {
   defaultAddress,
@@ -29,9 +30,12 @@ export interface ConnectProps {
   /** A saved server to pick instead of the most recent one, as Home's
    * "Your servers" asks. */
   server?: SavedServer;
+  /** Studio is still checking a kept login: the words say so and the form
+   * waits off to the side, sliding in when the check ends. */
+  checking?: boolean;
 }
 
-export function Connect({ onConnected, onOffline, server }: ConnectProps) {
+export function Connect({ onConnected, onOffline, server, checking = false }: ConnectProps) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
   const first = server ?? servers[0];
   const [address, setAddress] = useState(first?.address ?? defaultAddress());
@@ -94,17 +98,24 @@ export function Connect({ onConnected, onOffline, server }: ConnectProps) {
   };
 
   return (
-    <div className="connect">
-      <section className="hero" aria-label="Urðr">
+    <div className={checking ? "connect checking" : "connect"}>
+      {/* The ink fills the window behind the words and the form, so it
+          stays put as the form slides in. */}
+      <div className="connect-ink">
         <Marble />
+      </div>
+      <section className="hero" aria-label="Urðr">
         <div className="brand">Urðr Studio</div>
-        <div className="words">
-          <span className="wordmark">Urðr</span>
-          <span className="tagline">Pour in XML. Draw up answers.</span>
-          <span className="ribbon">XQuery 3.1 · XPath 3.1</span>
-        </div>
+        {checking ? (
+          <CheckingWords />
+        ) : (
+          <div className="words">
+            <span className="wordmark">Urðr</span>
+            <span className="tagline">Pour in XML. Draw up answers.</span>
+          </div>
+        )}
       </section>
-      <main>
+      <main inert={checking || undefined} aria-hidden={checking || undefined}>
         <div className="start">
         <form onSubmit={submit} aria-label="Connect to a server">
           <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>

@@ -48,9 +48,27 @@ export function FieldError({ children }: { children: ReactNode }) {
 }
 
 /** The buttons at the foot of a dialog: Cancel, then the action. */
-function Buttons({ cancel = "Cancel", action, kind, disabled, onClose, onAct }: { cancel?: string; action: string; kind: "primary" | "danger"; disabled: boolean; onClose(): void; onAct?(): void }) {
+function Buttons({
+  cancel = "Cancel",
+  action,
+  kind,
+  disabled,
+  aside,
+  onClose,
+  onAct,
+}: {
+  cancel?: string;
+  action: string;
+  kind: "primary" | "danger";
+  disabled: boolean;
+  /** A short note at the row's left, such as the name a file is saved as. */
+  aside?: ReactNode;
+  onClose(): void;
+  onAct?(): void;
+}) {
   return (
     <div className="buttons">
+      {aside && <div className="buttons-aside">{aside}</div>}
       <button type="button" className="btn form" onClick={onClose}>
         {cancel}
       </button>
@@ -189,6 +207,7 @@ export function FormDialog({
   action,
   valid = true,
   danger = false,
+  aside,
   children,
   onSubmit,
   onClose,
@@ -199,6 +218,8 @@ export function FormDialog({
   action: string;
   valid?: boolean;
   danger?: boolean;
+  /** A short note beside the buttons, at the left of their row. */
+  aside?: ReactNode;
   children: ReactNode;
   onSubmit: () => Promise<void>;
   onClose: () => void;
@@ -229,7 +250,7 @@ export function FormDialog({
             {error}
           </div>
         )}
-        <Buttons action={action} kind={danger ? "danger" : "primary"} disabled={busy || !valid} onClose={onClose} />
+        <Buttons action={action} kind={danger ? "danger" : "primary"} disabled={busy || !valid} aside={aside} onClose={onClose} />
       </form>
     </Dialog>
   );

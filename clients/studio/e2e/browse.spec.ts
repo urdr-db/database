@@ -183,3 +183,34 @@ test("uploads a folder into the open collection, and again to update it", async 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("makes a new document of any kind Studio edits in the open collection", async ({ page }) => {
+  const db = await admin();
+  // A fresh database each run, so the documents made here are new.
+  const name = `drafts${Date.now()}`;
+  await db.createDatabase(name);
+  await db.createCollection(name, "notes");
+  await login(page);
+  await tree(page).getByRole("button", { name }).click();
+  await page.getByRole("row", { name: /notes Collection/ }).click();
+
+  // An XML document opens in a document tab, stored as XML.
+  await page.getByRole("button", { name: "New document" }).click();
+  await expect(dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio", { name: "XML" })).toHaveAttribute("aria-checked", "true");
+  await dialog(page).getByLabel("Name").fill("first");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<root/>");
+  expect(await db.retrieveDocumentText(name, "notes/first.xml")).toContain("<root/>");
+
+  // A query is stored as written, and opens in a tab that runs it.
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("button", { name: "New document" }).click();
+  await dialog(page).getByLabel("Name").fill("count");
+  await dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio", { name: "XQuery", exact: true }).click();
+  await expect(dialog(page)).toContainText("Saved as count.xq");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(page.getByRole("textbox", { name: "Query" })).toContainText('xquery version "3.1";');
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await expect(page.getByRole("row", { name: /count\.xq/ })).toBeVisible();
+  await expect(page.getByRole("row", { name: /first\.xml/ })).toBeVisible();
+});

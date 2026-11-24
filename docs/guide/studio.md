@@ -22,6 +22,9 @@ new tab, or the same tab once closed, asks for the password again.
 **Disconnect** ends the token on the server. Changing your password ends
 every token, so other tabs ask for it on their next reload. An older server
 without tokens (protocol before 1.9) logs you out on a reload, as before.
+While Studio checks the kept login after a reload, the window shows the
+marbled ink with a line after the old Norse poems; a quick check passes
+before it appears.
 
 If the server uses a self-signed certificate, the browser refuses the
 connection without saying why. Studio then links to the server's own
@@ -166,7 +169,8 @@ A query may change stored documents with XQuery Update (`insert node`,
 changes at once, all of them or none, and **Results** says how many
 documents it changed. Messages keeps a line for each such run.
 
-To try changes before saving them, click **Begin transaction** and name
+To try changes before saving them, pick **Begin transaction** from the
+toolbar's **…** menu and name
 the database. A copper bar under the toolbar then shows that the tab's
 runs go into the transaction: each run sees the changes of the runs
 before it, but nobody else sees them, and the bar counts the steps and
@@ -207,7 +211,10 @@ in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
 - **The Projects page** (the box icon on the left rail) lists your
-  projects. **New project** asks for a name, an icon and a colour. Each
+  projects. **New project** asks for a name, an icon and a colour, and,
+  where the browser can open folders, whether to keep the files in this
+  browser or in a folder on this computer (you pick an empty folder
+  next). Right-click the open project to **Close** it. Each
   card shows the project's name, then what is in it and when it changed,
   then its buttons: **Edit** changes the name, icon and colour, **Export**
   downloads it as a zip, and **Delete** deletes the project with its files.
@@ -217,7 +224,8 @@ sees it; it only sees what you later choose to save into it.
   icon and colour show in
   the title bar. Click the name to switch to another project, edit the
   open one (its name, icon and colour, also for a project in a folder on
-  disk), close it, or go to all projects. With no project open, the panel offers to make
+  disk), close it, or go to all projects; right-click it, in the panel or
+  in the title bar, for **Close project**. With no project open, the panel offers to make
   or open one.
 - **Each project has its own tabs.** Switching projects puts away one
   project's tabs and brings back the other's, as you left them. Queries
@@ -225,20 +233,27 @@ sees it; it only sees what you later choose to save into it.
 - **Files and folders.** **New file** and **New folder** in the panel
   head add to the folder you last clicked; right-click a folder or file
   for the same, and for **Rename** and **Delete**, and right-click the
-  empty space below the files to add at the top. A new file's **Kind**
-  gives it an extension if its name has none. The extension decides how
+  empty space below the files to add at the top. A new file's kind,
+  picked under its name, gives it an extension if its name has none:
+  **XQuery** (`.xq`), **XPath** (`.xpath`), **XML** (`.xml`), **XSLT**
+  (`.xsl`) or **Schema**, which offers **RELAX NG** (`.rng`),
+  **Schematron** (`.sch`) and **XML Schema** (`.xsd`). Each starts from a
+  small skeleton of its kind. The same kinds are offered by **+** on the
+  tab bar and by **New document** in Browse. The extension decides how
   its tab works: an XQuery or XPath file runs with **Run** (an XPath file
-  as XPath), an XML file is checked as you type and can be formatted, and
-  an XSLT file runs as a stylesheet.
+  as XPath), an XML file or schema is checked as you type and can be
+  formatted, and an XSLT file runs as a stylesheet.
 - **Keeping.** What you type is kept in the project a moment later;
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
 - **Save to project.** A query or stylesheet tab that is not a project
-  file yet has **Save to project** while a project is open, in its
-  toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
+  file yet has **Save to project** while a project is open, as the save
+  icon in its toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
   Give it a name (a query gets `.xq` and a stylesheet `.xsl` if the name
   has none) and, if the project has folders, a folder. The tab then edits
-  that file. A stored document's tab offers **Save a copy to project**,
+  that file. A project kept in a folder on your computer saves it there, as
+  an ordinary file; one kept in the browser saves it in the browser's
+  storage. A stored document's tab offers **Save a copy to project**,
   which opens the copy in a tab of its own and leaves the stored document
   as it is.
 - **Renaming to another kind.** The extension always decides the kind, so
@@ -250,12 +265,13 @@ sees it; it only sees what you later choose to save into it.
   over the editor says what the text looks like and which extension fits
   it. Any extension other than those of XQuery, XPath and XSLT is XML, so
   a `.xsd` file is edited and checked as XML; a project in a folder on
-  disk keeps only the extensions listed above.
+  disk keeps only the extensions listed above and `.xml`, `.rng`, `.sch`
+  and `.xsd`.
 - **Databases in a project.** A project lists the databases, collections
   and documents you work with under **In the database** in the project
   panel. Add them in either place:
   - In Query, **Add databases** (the database icon at the head of the
-    section, or the button while it is empty) lists the server's
+    section, or the link while it is empty) lists the server's
     databases: tick the ones the project works with, untick the ones it
     no longer does.
   - In Browse, the **Add to project** button (the project icon with a
@@ -438,10 +454,20 @@ do with it. For a document:
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
 
+**New document** in a collection makes a document there, of any kind
+Studio edits, with the kinds of a project's New file: XML, an XSLT
+stylesheet or a schema is stored as XML, and an XQuery or XPath file
+exactly as written, as a binary resource. It opens in a tab right away.
+
 **Upload** in a collection stores files from your computer: XML
 documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
 `.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
 `.xpath` and the like) exactly as written, as binary resources.
+
+You can also drag files from your computer anywhere onto a collection's
+table: they are stored as Upload stores them. A folder dragged there is
+imported as Upload folder imports one; several folders dropped together
+keep their names as sub-collections.
 
 **Upload folder** in a collection imports a whole folder from your
 computer into it, as `urdr import` does: the folder's files go straight
@@ -557,11 +583,20 @@ A stylesheet is a recipe that turns one XML document into another, such
 as a TEI letter into a web page. Studio runs stylesheets on the server,
 next to the data, in stylesheet tabs of the query workbench.
 
-- **+** above the editor opens a new tab, as in VS Code. Its language is
-  on the right of the status line: XQuery 3.1 until you paste or type a
-  stylesheet, which makes the tab XSLT 3.0 by itself. Pick the language
-  there to set it yourself; from then on the tab keeps it, whatever you
-  type. An empty tab picked as XSLT 3.0 gets a stylesheet that copies its
+- **+** above the editor offers the same kinds as a project's New file.
+  **XQuery**, **XPath** and **XSLT stylesheet** open a new tab at once, as
+  in VS Code, to be saved later. **XML document**, **RELAX NG schema**,
+  **Schematron schema** and **XML Schema** need a place: with a project
+  open they open its **New file** with that kind picked, and without one
+  **New document**, which asks for the database and collection too (a
+  collection that does not exist yet is made) and
+  stores the document there. A tab's language is on the right of the
+  status line: a tab opened as XQuery stays XQuery 3.1 until you paste or
+  type a stylesheet, which makes it XSLT 3.0 by itself. Pick the language
+  there (XQuery 3.1, XPath 3.1 or XSLT 3.0) to set it yourself; from then
+  on the tab keeps it, whatever you type. While there are more tabs than
+  fit, a small chevron at either end of the tab bar scrolls them; the
+  wheel and a trackpad do too. An empty tab picked as XSLT 3.0 gets a stylesheet that copies its
   source unchanged, to start from, as does *New stylesheet* in the
   search. Studio keeps the tab in your browser like a query.
 - **Open as stylesheet**, in the right-click menu of a stored `.xsl` or
@@ -718,7 +753,8 @@ nothing of it.
 **Metrics**, also for administrators, shows what the server has counted
 since it started: how long it has run, how many connections are open,
 how many requests came in and how many failed, and how much disk each
-database takes. A table lists each kind of request with how many there
+database takes, each as a card: the headline figures large, with bars
+for the requests of each kind and the size of each database. A table lists each kind of request with how many there
 were, how many failed, and how long they took: on average, for half of
 them (the median) and for 95 in 100 (the 95th percentile). The figures
 refresh every few seconds while the page shows. The same figures can go

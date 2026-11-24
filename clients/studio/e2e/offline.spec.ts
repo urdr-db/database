@@ -36,6 +36,8 @@ test("the offline app edits a project with no server, and runs it after a login"
   await expect(page.getByRole("region", { name: "Server", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill("Field notes");
+  // Kept in the browser: a test cannot answer the folder picker.
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await panel(page).getByRole("button", { name: "New file" }).click();
@@ -110,6 +112,8 @@ test("the offline app checks a project file against its schema with no server", 
   await start(page).getByRole("button", { name: "Start without a server" }).click();
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill("Letters");
+  // Kept in the browser: a test cannot answer the folder picker.
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await page.evaluate(async () => {

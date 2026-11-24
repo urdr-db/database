@@ -76,19 +76,6 @@ export function Logs({ client, canReadServer, onQuery }: LogsProps) {
             )}
           </div>
           <span className="actions">
-            {canReadServer && (
-              <span className="segmented" role="radiogroup" aria-label="Log">
-                <button type="button" role="radio" aria-checked={source === "studio"} onClick={() => setSource("studio")}>
-                  Studio
-                </button>
-                <button type="button" role="radio" aria-checked={onServer} onClick={() => setSource("server")}>
-                  Server
-                </button>
-                <button type="button" role="radio" aria-checked={onMetrics} onClick={() => setSource("metrics")}>
-                  Metrics
-                </button>
-              </span>
-            )}
             <span className="segmented" role="radiogroup" aria-label="Show" hidden={onMetrics}>
               <button type="button" role="radio" aria-checked={!errorsOnly} onClick={() => setErrorsOnly(false)}>
                 All
@@ -104,6 +91,20 @@ export function Logs({ client, canReadServer, onQuery }: LogsProps) {
             <button type="button" className="btn" hidden={onMetrics} disabled={list.length === 0} onClick={onServer ? server.clear : clearRequests}>
               Clear
             </button>
+            {/* Last, so it keeps its place as the buttons before it come and go. */}
+            {canReadServer && (
+              <span className="segmented" role="radiogroup" aria-label="Log">
+                <button type="button" role="radio" aria-checked={source === "studio"} onClick={() => setSource("studio")}>
+                  Studio
+                </button>
+                <button type="button" role="radio" aria-checked={onServer} onClick={() => setSource("server")}>
+                  Server
+                </button>
+                <button type="button" role="radio" aria-checked={onMetrics} onClick={() => setSource("metrics")}>
+                  Metrics
+                </button>
+              </span>
+            )}
           </span>
         </div>
         {onMetrics && (
