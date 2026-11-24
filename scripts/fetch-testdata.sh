@@ -6,8 +6,9 @@
 # Schematron conformance suite into testdata/schematron/
 # (fetch-schematron-tests.sh), TEI's
 # tei_all schemas into testdata/tei/ (fetch-tei.sh), the
-# XSLT 3.0 test suite into testdata/xslt30/ (fetch-xslt30.sh) and the
-# XQuery Update Test Suite into testdata/xquts/ (fetch-xquts.sh).
+# XSLT 3.0 test suite into testdata/xslt30/ (fetch-xslt30.sh), the
+# XQuery Update Test Suite into testdata/xquts/ (fetch-xquts.sh) and the
+# Full Text Test Suite into testdata/xqftts/ (fetch-xqftts.sh).
 #
 # The commit lives in crates/urdr-qt3-runner/qt3-commit.txt. Set
 # URDR_QT3_DIR to download somewhere else. The suite is never committed.
@@ -16,7 +17,8 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # The XML conformance suite (P0-12), the XSD and RELAX NG test suites and
-# the TEI schemas (SA-00), the XSLT 3.0 test suite (X-00) and XQUTS (U-00) come along with QT3.
+# the TEI schemas (SA-00), the XSLT 3.0 test suite (X-00), XQUTS (U-00) and
+# XQFTTS (FT-06) come along with QT3.
 bash "$root/scripts/fetch-xmlconf.sh"
 bash "$root/scripts/fetch-xsdtests.sh"
 bash "$root/scripts/fetch-rngtests.sh"
@@ -26,6 +28,7 @@ bash "$root/scripts/fetch-schematron-tests.sh"
 bash "$root/scripts/fetch-tei.sh" || echo "WARNING: TEI schemas not fetched; the TEI test will skip" >&2
 bash "$root/scripts/fetch-xslt30.sh"
 bash "$root/scripts/fetch-xquts.sh"
+bash "$root/scripts/fetch-xqftts.sh"
 commit="$(tr -d '[:space:]' < "$root/crates/urdr-qt3-runner/qt3-commit.txt")"
 dest="${URDR_QT3_DIR:-$root/testdata/qt3}"
 marker="$dest/.urdr-commit"
