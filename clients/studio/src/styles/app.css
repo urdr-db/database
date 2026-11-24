@@ -457,23 +457,6 @@ textarea.input.mono {
   color: rgba(228, 237, 232, 0.86);
 }
 
-.hero .ribbon {
-  align-self: flex-start;
-  display: inline-flex;
-  align-items: center;
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(18px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  font-family: var(--font-code);
-  font-size: var(--sm);
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: rgba(228, 237, 232, 0.9);
-}
-
 .connect main {
   flex: 1 1 520px;
   min-width: 0;
@@ -1275,8 +1258,11 @@ textarea.input.mono {
   color: var(--text);
 }
 
+/* + and the chevrons share the tabs' centre line: they sit at the foot
+   of the strip like the 34 px tabs, (34 - 24) / 2 above it. */
 .tabstrip .add {
-  align-self: center;
+  align-self: flex-end;
+  margin-bottom: 5px;
   margin-left: 6px;
   width: 24px;
   height: 24px;
@@ -3058,27 +3044,131 @@ body[data-resizing="y"] {
   padding: 12px 16px 16px;
 }
 
-.metrics-summary {
+/* Bento: tiles of different widths in one grid, so the headline figures
+   read at a glance and the breakdowns get the room they need. */
+.bento {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 8px 24px;
-  margin: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
 }
 
-.metrics-summary dt {
+.tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--line);
+}
+
+.tile.wide {
+  grid-column: span 2;
+}
+
+.tile .label {
+  margin: 0;
   color: var(--muted);
   font-size: var(--sm);
+  font-weight: 500;
 }
 
-.metrics-summary dd {
-  margin: 2px 0 0;
+.tile .big {
+  font-size: var(--xxl);
+  font-weight: 600;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.tile .sub {
+  color: var(--muted);
+  font-size: var(--sm);
   font-variant-numeric: tabular-nums;
 }
 
-.metrics-title {
-  margin: 8px 0 0;
+.tile .sub .big {
+  color: var(--text);
+  margin-right: 4px;
+}
+
+.tile .meter {
+  height: 6px;
+  margin: 4px 0 2px;
+  border-radius: 3px;
+  background: var(--hover);
+  overflow: hidden;
+}
+
+.tile .meter > span {
+  display: block;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--danger);
+}
+
+.tile td.bar,
+.tile th.bar {
+  width: 30%;
+}
+
+.tile td.bar > span {
+  display: block;
+  height: 6px;
+  min-width: 2px;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+/* Succeeded, then failed: two parts with a hairline gap between them. */
+.tile td.bar > .stack {
+  display: flex;
+  gap: 2px;
+  background: none;
+}
+
+.tile td.bar > .stack > span {
+  flex-basis: 0;
+  min-width: 3px;
+  height: 100%;
+  border-radius: 3px;
+  background: var(--accent);
+}
+
+.tile td.bar > .stack > .failed {
+  background: var(--danger);
+}
+
+.bars {
+  width: 100%;
+  border-collapse: collapse;
   font-size: var(--sm);
-  font-weight: 600;
+}
+
+.bars td {
+  padding: 3px 0;
+}
+
+.bars td.name {
+  width: 30%;
+  padding-right: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bars td.num {
+  width: 1%;
+  padding-left: 12px;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 900px) {
+  .bento {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .metrics-table td.num,
@@ -4637,9 +4727,20 @@ body[data-resizing="y"] {
   color: var(--faint);
 }
 
+/* A link inside a sentence: its colour alone marks it, with no border,
+   fill or underline. */
 .btn.link.inline {
   height: auto;
   padding: 0;
+  border: 0;
+  background: transparent;
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.btn.link.inline:hover:not(:disabled) {
+  background: transparent;
+  color: var(--accent);
 }
 
 .people-list th {
@@ -4661,4 +4762,303 @@ body[data-resizing="y"] {
   margin-left: 6px;
   font-size: var(--xs);
   color: var(--muted);
+}
+
+/* Files dragged over a collection's listing: the whole area under its
+   head takes them. */
+.drop-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.drop-hint {
+  position: absolute;
+  /* Inside the panel's 10 px corner, with the same curve. */
+  inset: 6px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border-radius: 6px;
+  background: linear-gradient(var(--tint), var(--tint)), color-mix(in srgb, var(--surface) 60%, transparent);
+  backdrop-filter: blur(2px);
+  color: var(--accent);
+  font-weight: 600;
+  pointer-events: none;
+}
+
+/* A segmented choice across a dialog's width, such as where a new
+   project keeps its files. */
+.segmented.wide {
+  display: flex;
+  height: 34px;
+}
+
+.segmented.wide button {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+/* ---------- checking a kept login (components/Checking.tsx) ---------- */
+/* The ink fills the window behind the login screen, so the form can slide
+   in over it without the ink moving. */
+.connect {
+  position: relative;
+  overflow-x: hidden;
+}
+
+.connect-ink {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: #020908;
+}
+
+.connect .hero {
+  background: transparent;
+  /* Presses fall through to the ink, which they stir. */
+  pointer-events: none;
+}
+
+.connect main {
+  position: relative;
+  z-index: 1;
+  background: var(--bg);
+  transition:
+    transform 0.6s cubic-bezier(0.2, 0.8, 0.2, 1),
+    opacity 0.45s ease;
+}
+
+.connect.checking main {
+  transform: translateX(100%);
+  opacity: 0;
+}
+
+.checking-words {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 640px;
+}
+
+.checking-what {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-code);
+  font-size: var(--sm);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(228, 237, 232, 0.78);
+}
+
+.checking-what::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+  background: #4cc9a4;
+  animation: checking-pulse 1.6s ease-in-out infinite;
+}
+
+.checking-line {
+  margin: 0;
+  min-height: 2.5em;
+  font-family: var(--font-mark);
+  font-style: italic;
+  font-size: 34px;
+  line-height: 1.25;
+  color: rgba(228, 237, 232, 0.9);
+  animation: checking-in 0.9s ease both;
+}
+
+@keyframes checking-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes checking-pulse {
+  50% {
+    opacity: 0.3;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .checking-line,
+  .checking-what::before {
+    animation: none;
+  }
+
+  .connect main {
+    transition: none;
+  }
+}
+
+/* A field's label with a small action at its right end, such as the New
+   user dialog's Generate. */
+.label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* Plain text, so its right edge lines up with the field's. */
+.btn.link.label-action {
+  height: 20px;
+  margin: -2px 0;
+  padding: 0;
+  gap: 5px;
+  border: 0;
+  background: transparent;
+  font-weight: 500;
+}
+
+.btn.link.label-action:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.place-note {
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
+/* Eight to a row, sharing the dialog's width: the project icons fill two
+   rows and the colours one. */
+.pick-grid.fill.rows-8 {
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+}
+
+/* "Saved as" beside a dialog's buttons; a long name loses its middle. */
+.buttons-aside {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+}
+
+.saved-as {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: var(--sm);
+  white-space: nowrap;
+}
+
+.saved-as .name {
+  display: flex;
+  min-width: 0;
+  color: var(--text);
+}
+
+.saved-as .start {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.saved-as .end {
+  flex: none;
+}
+
+/* A dialog's lead naming a project by its mark, such as New file's. */
+.dialog-place {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.dialog-place .folder {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+/* New file's kinds, closer to the name above them than the form's gap. */
+.dialog-form .kind-field {
+  margin-top: -8px;
+}
+
+/* A destructive action kept apart from the others in a head's actions. */
+.listing-head .actions .apart {
+  margin-right: 12px;
+}
+
+/* The schema languages, under Schema in a new file's kinds. */
+.segmented.wide.sub {
+  height: 30px;
+  margin-top: 6px;
+}
+
+/* A kind in the tab bar's + menu, with its icon. */
+.kind-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kind-item svg {
+  color: var(--muted);
+}
+
+/* The chevrons at either end of the tabs while they scroll. */
+.tab-scroll {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  align-self: flex-end;
+  margin-bottom: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.tab-scroll:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tab-scroll:disabled {
+  opacity: 0.35;
+}
+
+.tab-scroll.left {
+  margin-left: 6px;
+  margin-right: 4px;
+}
+
+.tab-scroll.left svg {
+  transform: scaleX(-1);
+}
+
+.tab-scroll.right {
+  margin-left: 4px;
+}
+
+/* With the left chevron in front, no tab meets the sheet's left edge. */
+.tabstrip:has(> .tab-scroll.left):has(> .tabs > .tab[aria-selected="true"]:first-child)::before {
+  content: "";
 }

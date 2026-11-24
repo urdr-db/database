@@ -38,11 +38,13 @@ import { UrdrError, type Client, type DocumentRef, type OutputMethod, type Query
 import { ConfirmDialog, Dialog } from "../components/Dialog";
 import { ChangedOnDiskError, FolderAccessError } from "../lib/folderStore";
 import { iconFor, SaveToProjectDialog, useProjectTree } from "../components/Projects";
+import { KindIcon, kindInfo } from "../components/NewKind";
+import { NewDocumentDialog } from "../components/NewDocument";
 import { Sections } from "../components/Sections";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton } from "../components/PanelHead";
-import { useContextMenu } from "../components/Menu";
+import { Menu, useContextMenu, type MenuEntry } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Combobox, rank, type Suggestion } from "../components/Combobox";
@@ -55,7 +57,7 @@ import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { createFile, fileKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { createFile, fileKind, NEW_KINDS, type NewKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { textActions } from "../lib/editmenu";
 import { pathAt } from "../editor/pathAt";
@@ -67,7 +69,7 @@ import { parseVariables } from "../lib/variables";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** The languages a tab that is not a file or a document can be. */
-export type TabLanguage = "xquery" | "xslt";
+export type TabLanguage = "xquery" | "xpath" | "xslt";
 
 /** The status line's language picker for the active tab. */
 export interface LanguagePick {
@@ -77,6 +79,7 @@ export interface LanguagePick {
 
 export const TAB_LANGUAGES: { value: TabLanguage; label: string }[] = [
   { value: "xquery", label: "XQuery 3.1" },
+  { value: "xpath", label: "XPath 3.1" },
   { value: "xslt", label: "XSLT 3.0" },
 ];
 
@@ -421,6 +424,11 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [closingTx, setClosingTx] = useState<number>();
   const [beginOpen, setBeginOpen] = useState(false);
   const beginButton = useRef<HTMLButtonElement>(null);
+  /** Where the toolbar's More menu opens, while it is open. */
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number }>();
+  const [addAt, setAddAt] = useState<{ x: number; y: number }>();
+  /** New document's dialog, from the tab bar's + without a project. */
+  const [newDocument, setNewDocument] = useState<NewKind>();
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs(scope).map((t) => {
@@ -462,6 +470,29 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
   }, [activeId, tabs.length]);
 
+  // While the tabs scroll, a chevron at either end says there are more
+  // that way, and scrolls to them.
+  const [overflow, setOverflow] = useState({ some: false, left: false, right: false });
+  const measureTabs = useCallback(() => {
+    const list = tabList.current;
+    if (!list) return;
+    // The list's own 9 px of room for the last tab's curve is not overflow.
+    const some = list.scrollWidth - 10 > list.clientWidth;
+    const left = some && list.scrollLeft > 1;
+    const right = some && list.scrollLeft + list.clientWidth < list.scrollWidth - 10;
+    setOverflow((o) => (o.some === some && o.left === left && o.right === right ? o : { some, left, right }));
+  }, []);
+  useEffect(() => {
+    const list = tabList.current;
+    if (!list) return;
+    measureTabs();
+    const ro = new ResizeObserver(measureTabs);
+    ro.observe(list);
+    return () => ro.disconnect();
+  }, [measureTabs]);
+  useEffect(measureTabs, [tabs, activeId, measureTabs]);
+  const scrollTabs = (by: number) => tabList.current?.scrollBy({ left: by * Math.max(120, (tabList.current?.clientWidth ?? 0) * 0.6), behavior: "smooth" });
+
   const patch = useCallback((id: number, f: (t: Tab) => Partial<Tab>) => {
     setTabs((all) => all.map((t) => (t.id === id ? { ...t, ...f(t) } : t)));
   }, []);
@@ -472,13 +503,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, xpath }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, xpath, text: keep ? text : "" };
         }),
         scope,
       );
@@ -507,7 +538,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     setBeginOpen(false);
   };
 
-  const addTab = (text = "", context?: StoredTab["context"]) => {
+  const addTab = (text = "", context?: StoredTab["context"], xpath?: boolean) => {
     leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, newState(text, extensions));
@@ -519,6 +550,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       {
         id,
         title: `Query ${n}`,
+        xpath: xpath || undefined,
+        kindPicked: xpath || undefined,
         context: context === undefined ? active.context : context,
         output: active.output,
         timeoutMs: active.timeoutMs,
@@ -570,8 +603,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const t = tabsRef.current.find((x) => x.id === id);
     if (!t || t.file || t.document) return;
     const toXslt = kind === "xslt";
+    const toXpath = kind === "xpath";
     if (!!t.stylesheet === toXslt) {
-      if (picked && !t.kindPicked) patch(id, () => ({ kindPicked: true }));
+      // Between XQuery and XPath only how the text runs changes.
+      if ((picked && !t.kindPicked) || !!t.xpath !== toXpath) patch(id, () => ({ kindPicked: picked || t.kindPicked, xpath: toXpath || undefined }));
       return;
     }
     if (view.current && id === activeRef.current) states.current.set(id, view.current.state);
@@ -599,6 +634,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               ...x,
               title,
               stylesheet: toXslt || undefined,
+              xpath: toXpath || undefined,
               kindPicked: picked || x.kindPicked,
               output: toXslt ? "auto" : x.output,
               run: IDLE,
@@ -1110,7 +1146,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (tab.context) options.context = tab.context;
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
-    if (tab.file && fileKind(tab.file.path) === "xpath") options.language = "xpath";
+    if (tab.xpath || (tab.file && fileKind(tab.file.path) === "xpath")) options.language = "xpath";
     setHistory(pushHistory(text));
     const title = tab.named ? tab.title : tabName(text) || tab.title;
     // Explain runs nothing, so it does not need the transaction.
@@ -1443,15 +1479,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     ? "XSLT"
     : isXml(active)
       ? "XML"
-      : fileKind(active.file?.path ?? active.document?.path ?? "") === "xpath"
+      : active.xpath || fileKind(active.file?.path ?? active.document?.path ?? "") === "xpath"
         ? "XPath 3.1"
         : "XQuery 3.1";
   const scratch = !active.file && !active.document;
   const retypeRef = useRef(retype);
   retypeRef.current = retype;
   const pick = useMemo<LanguagePick>(
-    () => ({ value: active.stylesheet ? "xslt" : "xquery", set: (kind) => retypeRef.current(activeRef.current, kind, true) }),
-    [active.stylesheet],
+    () => ({ value: active.stylesheet ? "xslt" : active.xpath ? "xpath" : "xquery", set: (kind) => retypeRef.current(activeRef.current, kind, true) }),
+    [active.stylesheet, active.xpath],
   );
   useEffect(() => onLanguage?.(language, scratch ? pick : undefined), [language, scratch, pick, onLanguage]);
 
@@ -1486,7 +1522,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
     checker: () => currentChecker(checker),
-    language: () => (active.file && fileKind(active.file.path) === "xpath" ? "xpath" : "xquery"),
+    language: () => (active.xpath || (active.file && fileKind(active.file.path) === "xpath") ? "xpath" : "xquery"),
     lister,
   };
 
@@ -1542,6 +1578,66 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const a = Object.assign(document.createElement("a"), { href: url, download: `${active.title}.${ext}` });
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  /** The tab bar's + menu: the same kinds as a project's New file. A
+   * query or a stylesheet opens in a tab right away, to be saved later; a
+   * document or a schema needs a place, so it is made as a file of the open
+   * project or, without one, in the database. */
+  const addMenu = (): MenuEntry[] => {
+    const item = (kind: NewKind, onSelect: () => void, hint?: string, disabled?: boolean): MenuEntry => ({
+      label: (
+        <span className="kind-item">
+          <KindIcon kind={kind} />
+          {kindInfo(kind).long}
+          {hint !== undefined && "…"}
+        </span>
+      ),
+      hint,
+      disabled,
+      onSelect,
+    });
+    const placed = (kind: NewKind) =>
+      project && projectParts.newFile
+        ? item(kind, () => projectParts.newFile!(kind), `in ${project.name}`)
+        : item(kind, () => setNewDocument(kind), client ? "in the database" : "Log in or open a project", !client);
+    return [
+      item("xquery", () => addTab()),
+      item("xpath", () => addTab("", undefined, true)),
+      item("xslt", () => addStylesheet()),
+      "-",
+      ...NEW_KINDS.filter((k) => k.file === "xml").map((k) => placed(k.value)),
+    ];
+  };
+
+  /** The query toolbar's More menu: the transaction, then the tab's
+   * editing and result actions that also sit on right-click menus. */
+  const moreMenu = (): MenuEntry[] => {
+    const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
+    const command = (run: (v: EditorView) => boolean) => () => {
+      const v = view.current;
+      if (!v) return;
+      v.focus();
+      run(v);
+    };
+    const entries: (MenuEntry | false)[] = [
+      !!client?.supportsUpdates && !active.tx && !running && { label: "Begin transaction…", onSelect: () => setBeginOpen(true) },
+      "-",
+      { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
+      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      "-",
+      { label: "Duplicate tab", onSelect: () => addTab(tabText(active.id), active.context) },
+      { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(active.id)) },
+      "-",
+      run.items.length > 0 && { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      run.items.length > 0 && { label: "Download results", onSelect: download },
+    ];
+    // No separator first, last or twice in a row.
+    const out: MenuEntry[] = [];
+    for (const e of entries) if (e && !(e === "-" && (!out.length || out[out.length - 1] === "-"))) out.push(e);
+    while (out[out.length - 1] === "-") out.pop();
+    return out;
   };
 
   // The explorer's sections: the open project's files and bookmarks, and
@@ -1601,11 +1697,26 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           ]}
         />
         {projectParts.overlays}
+        {newDocument && client && (
+          <NewDocumentDialog
+            client={client}
+            kind={newDocument}
+            onClose={() => setNewDocument(undefined)}
+            onCreated={(ref) => openDocument(ref)}
+          />
+        )}
       </div>
       <Splitter axis="x" label="Resize the explorer" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       <main className="workbench">
         <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
           <div className="tabstrip">
+            {/* While the tabs scroll, a chevron at either end; both stay
+                while they do, so the tabs never shift. */}
+            {overflow.some && (
+              <button type="button" className="tab-scroll left" tabIndex={-1} aria-label="Scroll the tabs left" disabled={!overflow.left} onClick={() => scrollTabs(-1)}>
+                <Icon name="chev" size={14} />
+              </button>
+            )}
             <div
               className="tabs"
               role="tablist"
@@ -1615,6 +1726,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onWheel={(e) => {
                 if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
               }}
+              onScroll={measureTabs}
             >
               {tabs.map((t) => (
                 <div
@@ -1680,11 +1792,28 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 </div>
               ))}
             </div>
-            {/* One way to open a tab, as in VS Code: its language follows
-                its text, or is picked in the status line. */}
-            <button type="button" className="btn ghost add icon" aria-label="New tab" title="New tab (its language is in the status line)" onClick={() => addTab()}>
+            {overflow.some && (
+              <button type="button" className="tab-scroll right" tabIndex={-1} aria-label="Scroll the tabs right" disabled={!overflow.right} onClick={() => scrollTabs(1)}>
+                <Icon name="chev" size={14} />
+              </button>
+            )}
+            {/* The same kinds as a project's New file: a query or a
+                stylesheet opens right away, a document asks where it goes. */}
+            <button
+              type="button"
+              className="btn ghost add icon"
+              aria-label="New tab"
+              title="New tab"
+              aria-haspopup="menu"
+              aria-expanded={!!addAt}
+              onClick={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                setAddAt((m) => (m ? undefined : { x: r.left, y: r.bottom + 4 }));
+              }}
+            >
               <Icon name="plus" size={14} />
             </button>
+            {addAt && <Menu label="New tab" x={addAt.x} y={addAt.y} items={addMenu()} onClose={() => setAddAt(undefined)} />}
           </div>
           {editsXml(active) ? (
             <DocumentBar
@@ -1752,14 +1881,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               run={
                 active.stylesheet &&
                 (running ? (
-                  <button type="button" className="btn" onClick={cancel}>
+                  <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
                     <Icon name="stop" size={14} />
-                    Cancel <span className="kbd">Esc</span>
+                    Cancel
                   </button>
                 ) : (
-                  <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
+                  <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                     <Icon name="play" size={14} />
-                    Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                    Run
                   </button>
                 ))
               }
@@ -1809,31 +1938,44 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
-              {client?.supportsUpdates && !active.tx && (
-                <span style={{ position: "relative" }}>
-                  <button
-                    ref={beginButton}
-                    type="button"
-                    className="btn"
-                    title="Run the next queries as one transaction, saved only when you commit"
-                    aria-expanded={beginOpen}
-                    disabled={running}
-                    onClick={() => setBeginOpen((o) => !o)}
-                  >
-                    Begin transaction
-                  </button>
-                  {beginOpen && (
-                    <BeginForm
-                      trigger={beginButton}
-                      database={active.context?.database ?? ""}
-                      onDone={(database) => {
-                        setBeginOpen(false);
-                        if (database) void begin(database);
-                      }}
-                    />
-                  )}
-                </span>
-              )}
+              <span style={{ position: "relative" }}>
+                {/* What the toolbar has no room for: the tab's less frequent
+                    actions, and the transaction. */}
+                <button
+                  ref={beginButton}
+                  type="button"
+                  className="btn icon"
+                  aria-label="More"
+                  title="More"
+                  aria-haspopup="menu"
+                  aria-expanded={!!moreAt || beginOpen}
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    setMoreAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
+                  }}
+                >
+                  <Icon name="more" size={14} />
+                </button>
+                {moreAt && (
+                  <Menu
+                    label="More"
+                    x={moreAt.x}
+                    y={moreAt.y}
+                    items={moreMenu()}
+                    onClose={() => setMoreAt(undefined)}
+                  />
+                )}
+                {beginOpen && (
+                  <BeginForm
+                    trigger={beginButton}
+                    database={active.context?.database ?? ""}
+                    onDone={(database) => {
+                      setBeginOpen(false);
+                      if (database) void begin(database);
+                    }}
+                  />
+                )}
+              </span>
               {active.document && (
                 <button
                   type="button"
@@ -1847,9 +1989,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 </button>
               )}
               {project && !active.file && !active.document && (
-                <button type="button" className="btn" title={`Save this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`} onClick={() => setSavingTo(active.id)}>
+                <button
+                  type="button"
+                  className="btn icon"
+                  aria-label="Save to project"
+                  title={`Save to project: keep this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`}
+                  onClick={() => setSavingTo(active.id)}
+                >
                   <Icon name="save" size={14} />
-                  Save to project
                 </button>
               )}
               {active.file && (
@@ -1862,14 +2009,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 Explain
               </button>
               {running ? (
-                <button type="button" className="btn" onClick={cancel}>
+                <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
                   <Icon name="stop" size={14} />
-                  Cancel <span className="kbd">Esc</span>
+                  Cancel
                 </button>
               ) : (
-                <button type="button" className="btn primary" title={client ? undefined : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
+                <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
                   <Icon name="play" size={14} />
-                  Run <span className="kbd">{navigator.platform.startsWith("Mac") ? "⌘↵" : "Ctrl ↵"}</span>
+                  Run
                 </button>
               )}
             </span>
@@ -2332,15 +2479,20 @@ function DocumentBar({
           Format
         </button>
         {ref && (
-          <button type="button" className={run ? "btn" : "btn primary"} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
+          <button type="button" className={run ? "btn" : "btn primary"} title={`Save (${mac ? "⌘S" : "Ctrl+S"})`} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
             <Icon name="save" size={14} />
-            {tab.saving ? "Saving…" : "Save"} <span className="kbd">{mac ? "⌘S" : "Ctrl S"}</span>
+            {tab.saving ? "Saving…" : "Save"}
           </button>
         )}
         {onSaveToProject && (
-          <button type="button" className="btn" title={`Save this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`} onClick={onSaveToProject}>
+          <button
+            type="button"
+            className="btn icon"
+            aria-label="Save to project"
+            title={`Save to project: keep this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`}
+            onClick={onSaveToProject}
+          >
             <Icon name="save" size={14} />
-            Save to project
           </button>
         )}
         {file && onSaveToDatabase && (

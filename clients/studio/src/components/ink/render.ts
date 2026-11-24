@@ -10,7 +10,7 @@
 //
 // Both passes are a single full-screen triangle; the CPU only uploads the
 // pull grid while a press or drag is settling.
-import { GX, GY } from "./pull";
+import { CELL, type Pull } from "./pull";
 import { H, W, type InkSettings } from "./settings";
 
 const QUAD = `#version 300 es
@@ -40,6 +40,7 @@ uniform vec4 uView;        // left, top, width, height of the visible picture (u
 uniform vec2 uRes;         // this pass's size, in pixels
 uniform float uT, uScale, uStretch, uWarp, uTilt, uDrift;
 uniform sampler2D uPull;   // how far presses and drags moved the ink (units)
+uniform vec2 uPullSize;    // the units the pull grid covers, from the view's corner
 out vec4 o;
 ${NOISE}
 vec2 toField(vec2 u) {
@@ -65,7 +66,7 @@ void main() {
   uv.y = 1.0 - uv.y;
   vec2 u = uView.xy + uv * uView.zw;
   // The ink here came from where a press or drag pulled it from.
-  u -= texture(uPull, u / vec2(${W}.0, ${H}.0)).xy;
+  u -= texture(uPull, (u - uView.xy) / uPullSize).xy;
   vec2 p = toField(u);
   float f = field(p);
   // The flow runs along the contours of a smoother version of the field,
@@ -186,6 +187,8 @@ export class InkPainter {
   private height = 1;
   private fieldW = 1;
   private fieldH = 1;
+  private gx = 1;
+  private gy = 1;
   private view: [number, number, number, number] = [0, 0, W, H];
   quality: Quality = { field: 0.25, steps: 14 };
 
@@ -209,7 +212,7 @@ export class InkPainter {
     this.fieldTex = texture(gl, gl.CLAMP_TO_EDGE);
     this.fieldFb = gl.createFramebuffer();
     this.pullTex = texture(gl, gl.CLAMP_TO_EDGE);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, GX, GY, 0, gl.RG, gl.FLOAT, new Float32Array(GX * GY * 2));
+    this.pullGrid(W / CELL, H / CELL);
   }
 
   /** A painter on `gl`, or null when the shaders do not compile. */
@@ -219,10 +222,20 @@ export class InkPainter {
     return field && ink ? new InkPainter(gl, field, ink) : null;
   }
 
-  /** The canvas is `width` × `height` pixels and shows the picture's `view`
-   * (left, top, width, height in units). */
-  resize(width: number, height: number, view: [number, number, number, number]) {
+  /** An empty pull grid `gx` × `gy` patches large. */
+  private pullGrid(gx: number, gy: number) {
     const gl = this.gl;
+    this.gx = gx;
+    this.gy = gy;
+    gl.bindTexture(gl.TEXTURE_2D, this.pullTex);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RG16F, gx, gy, 0, gl.RG, gl.FLOAT, new Float32Array(gx * gy * 2));
+  }
+
+  /** The canvas is `width` × `height` pixels and shows the picture's `view`
+   * (left, top, width, height in units), with `pull`'s grid over it. */
+  resize(width: number, height: number, view: [number, number, number, number], pull: Pull) {
+    const gl = this.gl;
+    if (pull.gx !== this.gx || pull.gy !== this.gy) this.pullGrid(pull.gx, pull.gy);
     this.width = width;
     this.height = height;
     this.view = view;
@@ -245,10 +258,10 @@ export class InkPainter {
   }
 
   /** Hand over the pull grid (`Pull.shown`). */
-  pull(shown: Float32Array) {
+  pull(pull: Pull) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.pullTex);
-    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, GX, GY, gl.RG, gl.FLOAT, shown);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, this.gx, this.gy, gl.RG, gl.FLOAT, pull.shown);
   }
 
   /** Draw the ink at `time` seconds. */
@@ -268,6 +281,7 @@ export class InkPainter {
     gl.uniform1f(f.u("uWarp"), s.warp);
     gl.uniform1f(f.u("uTilt"), (s.tilt * Math.PI) / 180);
     gl.uniform1f(f.u("uDrift"), s.drift);
+    gl.uniform2f(f.u("uPullSize"), this.gx * CELL, this.gy * CELL);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, this.pullTex);
     gl.uniform1i(f.u("uPull"), 0);

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connect, type Client } from "@urdr/client";
 import { PASSWORD } from "./server";
+import { newTab } from "./controls";
 
 let db: Client;
 
@@ -48,7 +49,9 @@ async function run(page: Page, query: string) {
 }
 
 async function begin(page: Page, database: string) {
-  await page.getByRole("button", { name: "Begin transaction" }).click();
+  // Begin transaction is in the toolbar's More menu.
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Begin transaction…" }).click();
   const form = page.getByRole("form", { name: "Begin a transaction" });
   await form.getByLabel("Database").fill(database);
   await form.getByRole("button", { name: "Begin" }).click();
@@ -126,7 +129,7 @@ test("a write conflict is explained, and ends the tab's transaction", async ({ p
 test("closing a tab with an open transaction asks first and rolls it back", async ({ page }) => {
   await db.storeDocument("notes", "c/close.xml", "<c/>");
   await login(page);
-  await page.getByRole("button", { name: "New tab" }).click();
+  await newTab(page);
   await begin(page, "notes");
   await run(page, "insert node <x/> into doc('notes/c/close.xml')/c");
   await expect(bar(page)).toContainText("1 step");

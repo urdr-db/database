@@ -44,16 +44,23 @@ const queryTabs = (page: Page) => page.locator(".page:not([hidden])").getByRole(
 async function newProject(page: Page, name: string, icon: string, colour: string) {
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill(name);
+  // Kept in the browser: a test cannot answer the folder picker.
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
   await dialog(page).getByRole("radio", { name: icon }).click();
   await dialog(page).getByRole("radio", { name: colour }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page)).toHaveCount(0);
 }
 
+/** Picks a new file's kind from the chips under its name. */
+async function pickKind(page: Page, kind: string) {
+  await dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio", { name: kind, exact: true }).click();
+}
+
 async function newFile(page: Page, name: string, kind?: string) {
   await panel(page).getByRole("button", { name: "New file" }).click();
   await dialog(page).getByLabel("Name").fill(name);
-  if (kind) await choose(dialog(page).getByLabel("Kind"), kind);
+  if (kind) await pickKind(page, kind);
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page)).toHaveCount(0);
 }
@@ -83,6 +90,8 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await panel(page).getByRole("button", { name: "New project" }).click();
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
   await dialog(page).getByLabel("Name").fill("Letters");
+  // Kept in the browser: a test cannot answer the folder picker.
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
   await dialog(page).getByRole("radio", { name: "Letter" }).click();
   await dialog(page).getByRole("radio", { name: "Plum" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
@@ -116,7 +125,7 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await atTop(page);
   await page.getByRole("menuitem", { name: "New file…" }).click();
   await dialog(page).getByLabel("Name").fill("draft");
-  await choose(dialog(page).getByLabel("Kind"), "XML");
+  await pickKind(page, "XML");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.locator(".statusline")).toContainText("XML");
   await replaceText(page, "Document", "<letter><to>Ada</to>");
@@ -191,6 +200,77 @@ test("keeps a project's folders and files in the browser and runs them as their 
 // Tabs kept only in Studio save into the open project, and a file's kind
 // follows its extension when it is renamed (ST-D25), with a warning while
 // its text does not fit.
+test("New file and the tab bar's + offer every kind Studio edits, schemas included", async ({ page }) => {
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Schemas", "Seal", "Slate");
+
+  // Schema opens a second row with the schema languages; the extension
+  // follows the one picked.
+  await panel(page).getByRole("button", { name: "New file" }).click();
+  const kinds = dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio");
+  await expect(kinds).toHaveText(["XQuery", "XPath", "XML", "XSLT", "Schema"]);
+  await dialog(page).getByLabel("Name").fill("letters");
+  await pickKind(page, "Schema");
+  const schemas = dialog(page).getByRole("radiogroup", { name: "Schema language" }).getByRole("radio");
+  await expect(schemas).toHaveText(["RELAX NG", "Schematron", "XML Schema"]);
+  await expect(dialog(page)).toContainText("Saved as letters.rng");
+  await schemas.filter({ hasText: "Schematron" }).click();
+  await expect(dialog(page)).toContainText("Saved as letters.sch");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "letters.sch" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("http://purl.oclc.org/dsdl/schematron");
+  await expect(page.locator(".statusline")).toContainText("XML");
+
+  // The tab bar's + lists the same kinds; a document goes into the project.
+  await page.locator(".page:not([hidden])").getByRole("button", { name: "New tab" }).click();
+  const menu = page.getByRole("menu", { name: "New tab" });
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "XQuery",
+    "XPath",
+    "XSLT stylesheet",
+    /^XML document…\s*in Schemas$/,
+    /^RELAX NG schema…\s*in Schemas$/,
+    /^Schematron schema…\s*in Schemas$/,
+    /^XML Schema…\s*in Schemas$/,
+  ]);
+  await menu.getByRole("menuitem", { name: /^XML Schema…/ }).click();
+  await expect(dialog(page).getByRole("radiogroup", { name: "Schema language" }).getByRole("radio", { name: "XML Schema" })).toHaveAttribute("aria-checked", "true");
+  await dialog(page).getByLabel("Name").fill("letters");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "letters.xsd" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("xs:schema");
+});
+
+test("closes the open project from its right-click menus", async ({ page }) => {
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Atlas", "Map", "Slate");
+  const title = page.locator(".titlebar .title-project");
+  await expect(title).toHaveText("Atlas");
+
+  // The title bar's project.
+  await title.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close project" }).click();
+  await expect(title).toHaveCount(0);
+
+  // The project panel's name.
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("button", { name: "Open Atlas" }).click();
+  await panel(page).getByRole("button", { name: "Project Atlas" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close project" }).click();
+  await expect(panel(page)).toContainText("No project is open.");
+
+  // The Projects page: the open project's menu closes it, and the page stays.
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("button", { name: "Open Atlas" }).click();
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("listitem", { name: "Atlas" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close", exact: true }).click();
+  await expect(title).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+});
+
 test("saves editor tabs into the open project, and a rename changes the kind", async ({ page }) => {
   await login(page);
   await rail(page, "Projects").click();
@@ -597,7 +677,7 @@ test("creates, renames and deletes files and folders in a folder on disk", async
   await tree(page).getByRole("button", { name: "drafts" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "New file…" }).click();
   await dialog(page).getByLabel("Name").fill("todo");
-  await choose(dialog(page).getByLabel("Kind"), "XQuery");
+  await pickKind(page, "XQuery");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page)).toHaveCount(0);
   await replaceText(page, "Query", '"to do"');
@@ -608,7 +688,7 @@ test("creates, renames and deletes files and folders in a folder on disk", async
   await tree(page).getByRole("button", { name: "drafts" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "New file…" }).click();
   await dialog(page).getByLabel("Name").fill("todo");
-  await choose(dialog(page).getByLabel("Kind"), "XQuery");
+  await pickKind(page, "XQuery");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(dialog(page).getByRole("alert")).toContainText("There is a file named todo.xq there.");
   await dialog(page).getByRole("button", { name: "Cancel" }).click();

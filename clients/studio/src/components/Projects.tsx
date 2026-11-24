@@ -15,10 +15,11 @@ import { FieldRow } from "./Form";
 import { Icon, type IconName } from "./Icon";
 import { hoverItem, leaveMenu, menuKey, useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
+import { iconFor, NameAndKind, useNewName } from "./NewKind";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDIT_LIMIT } from "../editor/documentEditor";
-import { FolderAccessError } from "../lib/folderStore";
+import { FolderAccessError, foldersSupported } from "../lib/folderStore";
 import {
   badName,
   createFile,
@@ -42,9 +43,10 @@ import {
   sameBookmark,
   setLink,
   updateProject,
-  starter,
+  starterFor,
   tree,
   type FileKind,
+  type NewKind,
   type FileRef,
   type FileInfo,
   type Project,
@@ -53,12 +55,6 @@ import {
   type Bookmark,
 } from "../lib/projects";
 
-const KINDS: { value: FileKind; label: string }[] = [
-  { value: "xquery", label: "XQuery" },
-  { value: "xpath", label: "XPath" },
-  { value: "xml", label: "XML" },
-  { value: "xslt", label: "XSLT stylesheet" },
-];
 
 const ICON_NAMES: Record<ProjectIcon, string> = {
   book: "Book",
@@ -73,9 +69,16 @@ const ICON_NAMES: Record<ProjectIcon, string> = {
   star: "Star",
   flag: "Flag",
   archive: "Archive",
+  anchor: "Anchor",
+  compass: "Compass",
+  music: "Music",
+  crown: "Crown",
 };
 
 const OPEN_KEY = "urdr-studio.projects-open";
+
+/** Where a new project keeps its files. */
+export type ProjectPlace = "browser" | "folder";
 
 /** The projects, kept current as any of them changes. */
 export function useProjects(): { projects?: Project[]; error?: string } {
@@ -110,15 +113,21 @@ export function ProjectDialog({
   title,
   action,
   initial,
+  askPlace,
   onSubmit,
   onClose,
 }: {
   title: string;
   action: string;
   initial: Pick<Project, "name" | "icon" | "color" | "httpSchemas">;
-  onSubmit(v: Pick<Project, "name" | "icon" | "color" | "httpSchemas">): Promise<void>;
+  /** A new project: asks whether it is kept in this browser or in a
+   * folder on the computer, where folders can be opened. */
+  askPlace?: boolean;
+  onSubmit(v: Pick<Project, "name" | "icon" | "color" | "httpSchemas"> & { place: ProjectPlace }): Promise<void>;
   onClose(): void;
 }) {
+  // A folder on the computer is preferred, where the browser can open one.
+  const [place, setPlace] = useState<ProjectPlace>(() => (foldersSupported() ? "folder" : "browser"));
   const [name, setName] = useState(initial.name);
   const [icon, setIcon] = useState(initial.icon);
   const [color, setColor] = useState(initial.color);
@@ -127,14 +136,30 @@ export function ProjectDialog({
   const answered = initial.httpSchemas !== undefined;
   const httpSchemas = answered ? (http ? "allowed" : "refused") : undefined;
   return (
-    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color, httpSchemas })}>
+    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color, httpSchemas, place })}>
       <label className="field">
         <span>Name</span>
         <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
       </label>
+      {askPlace && foldersSupported() && (
+        <div className="field">
+          <span id="project-place">Keep its files</span>
+          <span className="segmented wide" role="radiogroup" aria-labelledby="project-place">
+            <button type="button" role="radio" aria-checked={place === "folder"} onClick={() => setPlace("folder")}>
+              <Icon name="folder" size={14} />
+              A folder on this computer
+            </button>
+            <button type="button" role="radio" aria-checked={place === "browser"} onClick={() => setPlace("browser")}>
+              <Icon name="globe" size={14} />
+              This browser
+            </button>
+          </span>
+          {place === "folder" && <span className="place-note">Choose an empty folder, or one that already holds your files, next.</span>}
+        </div>
+      )}
       <div className="field">
         <span id="project-icon">Icon</span>
-        <div className="pick-grid" role="radiogroup" aria-labelledby="project-icon">
+        <div className="pick-grid fill rows-8" role="radiogroup" aria-labelledby="project-icon">
           {PROJECT_ICONS.map((i) => (
             <button
               key={i}
@@ -154,7 +179,7 @@ export function ProjectDialog({
       </div>
       <div className="field">
         <span id="project-colour">Colour</span>
-        <div className="pick-grid" role="radiogroup" aria-labelledby="project-colour">
+        <div className="pick-grid fill rows-8" role="radiogroup" aria-labelledby="project-colour">
           {PROJECT_COLOURS.map((c) => (
             <button
               key={c.value}
@@ -183,7 +208,7 @@ export function ProjectDialog({
 }
 
 type Modal =
-  | { kind: "new-file"; at: string }
+  | { kind: "new-file"; at: string; start?: NewKind }
   | { kind: "new-folder"; at: string }
   | { kind: "rename"; path: string; folder: boolean }
   | { kind: "delete"; path: string; folder: boolean }
@@ -239,6 +264,9 @@ export interface ProjectParts {
   /** The head of the bookmarks' section: Add databases, when logged in. */
   bookmarkTools?: ReactNode;
   overlays: ReactNode;
+  /** Asks for a new file of the open project, of `kind` to start with, in
+   * the folder selected in the tree. */
+  newFile?(kind: NewKind): void;
 }
 
 export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps): ProjectParts {
@@ -399,6 +427,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
   const where = project.folder ? `the folder ${project.folder.name} on disk` : "this browser";
 
   return {
+    newFile: (start) => setModal({ kind: "new-file", at, start }),
     title: (
         <span style={{ position: "relative", minWidth: 0, display: "flex" }}>
           <button
@@ -411,7 +440,11 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
             onClick={() => setSwitching((s) => !s)}
             onContextMenu={(e) =>
               menu.open(e, project.name, [
+                { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: "" }) },
+                { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: "" }) },
+                "-",
                 { label: "Edit project…", hint: "Name, icon, colour", onSelect: () => setModal({ kind: "edit-project" }) },
+                { label: "Close project", onSelect: () => onSwitch(undefined) },
                 { label: "All projects…", onSelect: () => onManage() },
               ])
             }
@@ -478,9 +511,9 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
         <div className="empty project-empty">
           <span>Add the databases this project works with, to keep them at hand here. A collection or document is added from its right-click menu in Browse.</span>
           {client && (
-            <span className="buttons">
-              <button type="button" className="btn" onClick={() => setModal({ kind: "add-databases" })}>
-                <Icon name="db" badge="plus" size={14} />
+            <span>
+              {/* A link in the sentence, marked by its colour alone. */}
+              <button type="button" className="btn link inline" onClick={() => setModal({ kind: "add-databases" })}>
                 Add databases…
               </button>
             </span>
@@ -542,11 +575,13 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
       {modal?.kind === "add-databases" && client && <DatabasesDialog client={client} project={project} onClose={() => setModal(undefined)} />}
       {modal?.kind === "new-file" && (
         <NewFileDialog
-          where={modal.at ? `${project.name} / ${modal.at}` : project.name}
+          project={project}
+          at={modal.at}
+          kind={modal.start}
           onClose={() => setModal(undefined)}
           onSubmit={async (name) => {
             const ref = { project: project.id, path: join(modal.at, name) };
-            await createFile(ref, starter(fileKind(name)));
+            await createFile(ref, starterFor(name));
             for (let p = parentOf(ref.path); p; p = parentOf(p)) toggle(p, true);
             onOpen(ref);
           }}
@@ -914,21 +949,55 @@ function bookmarkName(b: Bookmark): string {
   return b.path ? nameOf(b.path) : b.database;
 }
 
-export function iconFor(kind: FileKind) {
-  return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
+export { iconFor };
+
+/** "Saved as" and the file's name, under the name field: a long name is
+ * cut in the middle, so its end and extension stay in sight. */
+export function SavedAs({ name }: { name: string }) {
+  const dot = name.lastIndexOf(".");
+  // The last few letters of the name stay with the extension.
+  const cut = Math.max(0, (dot > 0 ? dot : name.length) - 6);
+  return (
+    <span className="saved-as" title={name}>
+      Saved as{" "}
+      <span className="mono name">
+        <span className="start">{name.slice(0, cut)}</span>
+        <span className="end">{name.slice(cut)}</span>
+      </span>
+    </span>
+  );
 }
 
-function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose(): void; onSubmit(name: string): Promise<void> }) {
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState<FileKind>("xquery");
-  // A name without an extension gets the kind's.
-  const full = name.trim() && !name.trim().includes(".") ? `${name.trim()}.${EXTENSION[kind]}` : name.trim();
+export function NewFileDialog({
+  project,
+  at,
+  kind = "xquery",
+  onClose,
+  onSubmit,
+}: {
+  project: Project;
+  at: string;
+  /** The kind picked to start with, such as the one the tab bar's + chose. */
+  kind?: NewKind;
+  onClose(): void;
+  onSubmit(name: string): Promise<void>;
+}) {
+  const state = useNewName(kind);
+  const { full } = state;
   return (
     <FormDialog
       title="New file"
-      lead={`In ${where}`}
+      lead={
+        // Where it goes: the project, as its mark shows it, and the folder.
+        <span className="dialog-place">
+          <ProjectMark project={project} size={12} />
+          <span>{project.name}</span>
+          {at && <span className="folder">/ {at}</span>}
+        </span>
+      }
       action="Create"
-      valid={!!name.trim()}
+      valid={!!state.name.trim()}
+      aside={full && <SavedAs name={full} />}
       onClose={onClose}
       onSubmit={async () => {
         const wrong = badName(full);
@@ -936,27 +1005,7 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
         await onSubmit(full);
       }}
     >
-      <FieldRow>
-        <label className="field">
-          <span>Name</span>
-          <input
-            className="input"
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
-            }}
-            required
-            spellCheck={false}
-            autoCapitalize="off"
-          />
-        </label>
-        <label className="field">
-          <span>Kind</span>
-          <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
-        </label>
-      </FieldRow>
-      {full && full !== name.trim() && <div className="dialog-note">Saved as <span className="mono">{full}</span></div>}
+      <NameAndKind state={state} />
     </FormDialog>
   );
 }

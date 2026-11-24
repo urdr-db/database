@@ -5,11 +5,12 @@
 // and "query this". A
 // right-click on a database, collection or document lists what can be done
 // with it.
-import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS } from "@urdr/client";
 import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
+import { NewDocumentDialog } from "../components/NewDocument";
 import { AddToProjectDialog } from "../components/Projects";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
@@ -70,6 +71,7 @@ interface Place {
 type Modal =
   | { kind: "new-database" }
   | { kind: "new-collection"; place: Place }
+  | { kind: "new-document"; place: Place }
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
   | { kind: "compact"; database: string }
@@ -257,10 +259,18 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const onUpload = async (files: FileList | null) => {
     const place = uploadTo.current ?? at;
     uploadTo.current = undefined;
-    if (!files || !place || !place.path) return;
+    // Copied first: clearing the input empties its live file list.
+    const list = files ? Array.from(files) : [];
+    if (upload.current) upload.current.value = "";
+    if (!list.length || !place || !place.path) return;
+    await storeFiles(place, list);
+  };
+
+  /** Stores files in a collection, as Upload does, and says how it went. */
+  const storeFiles = async (place: Place, files: File[]) => {
     let stored = 0;
     const failed: string[] = [];
-    for (const f of Array.from(files)) {
+    for (const f of files) {
       if (!UPLOADS.test(f.name)) {
         failed.push(`${f.name}: only XML documents, schemas, stylesheets and XQuery or XPath files can be uploaded`);
         continue;
@@ -275,7 +285,6 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
         failed.push(`${f.name}: ${message(e)}`);
       }
     }
-    if (upload.current) upload.current.value = "";
     await refresh(place);
     setNotice(
       failed.length
@@ -315,6 +324,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       size: f.size,
       read: async () => new Uint8Array(await f.arrayBuffer()),
     }));
+    await importEntries(place, root, entries);
+  };
+
+  /** Imports a folder's files into a collection, as Upload folder does. */
+  const importEntries = async (place: Place, root: string, entries: ImportEntry[]) => {
     const stop = new AbortController();
     setImporting(stop);
     setNotice({ kind: "ok", text: `Importing ${root}…` });
@@ -332,6 +346,63 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     }
     await refresh(place);
     setNotice(error ? { kind: "error", text: error } : { kind: report!.failed.length ? "error" : "ok", text: importSummary(root, report!) });
+  };
+
+  /** Whether files are being dragged over the listing, which takes them. */
+  const [dropping, setDropping] = useState(false);
+  const canDrop = !!at?.path && perms.canWrite(at.database, at.path) && !importing;
+  const dragsFiles = (e: DragEvent) => e.dataTransfer.types.includes("Files");
+  const dropHandlers = canDrop
+    ? {
+        onDragEnter: (e: DragEvent<HTMLElement>) => {
+          if (!dragsFiles(e)) return;
+          e.preventDefault();
+          setDropping(true);
+        },
+        onDragOver: (e: DragEvent<HTMLElement>) => {
+          if (!dragsFiles(e)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        },
+        onDragLeave: (e: DragEvent<HTMLElement>) => {
+          // Leaving for a row inside the zone is not leaving it.
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false);
+        },
+        onDrop: (e: DragEvent<HTMLElement>) => {
+          e.preventDefault();
+          setDropping(false);
+          if (at) void dropped(at, e.dataTransfer);
+        },
+      }
+    : {};
+
+  /** Files dropped on the listing are uploaded; a folder is imported as
+   * Upload folder does it: its contents, without its own name. */
+  const dropped = async (place: Place, data: DataTransfer) => {
+    const items = Array.from(data.items)
+      .filter((i) => i.kind === "file")
+      .map((i) => i.webkitGetAsEntry?.())
+      .filter((e): e is FileSystemEntry => !!e);
+    const folders = items.filter((e): e is FileSystemDirectoryEntry => e.isDirectory);
+    const files = folders.length ? [] : Array.from(data.files);
+    if (!folders.length) {
+      if (files.length) await storeFiles(place, files);
+      return;
+    }
+    // One folder alone: its contents, as Upload folder takes them. Several
+    // things at once: each folder keeps its name, so their files stay
+    // apart, and plain files go at the top.
+    const loose = items.filter((e): e is FileSystemFileEntry => e.isFile);
+    const alone = folders.length === 1 && !loose.length;
+    try {
+      const entries: ImportEntry[] = [
+        ...(await Promise.all(loose.map((f) => fileEntry(f, f.name)))),
+        ...(await Promise.all(folders.map((d) => walkEntry(d, alone ? "" : d.name)))).flat(),
+      ];
+      await importEntries(place, alone ? folders[0]!.name : `${items.length} dropped items`, entries);
+    } catch (e) {
+      setNotice({ kind: "error", text: `The dropped folder could not be read: ${message(e)}` });
+    }
   };
 
   const backUp = async (database: string) => {
@@ -389,6 +460,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       { label: "Check against schema…", onSelect: () => setChecking({ ...p, document: false }) },
       "-",
       canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
+      !!p.path && perms.canWrite(p.database, p.path) && { label: "New document…", onSelect: () => setModal({ kind: "new-document", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
       canUploadFolder(p) && { label: "Upload folder…", onSelect: () => startFolderUpload(p) },
       !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
@@ -553,7 +625,20 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                     </span>
                   )}
                 </div>
+                {/* Dropping first, away from the rest; the main action last, at
+                    the right, where a dialog's is. */}
                 <span className="actions">
+                  {perms.canManage(at.database) && (
+                    <button
+                      type="button"
+                      className="btn danger icon apart"
+                      aria-label={at.path ? "Drop collection" : "Drop database"}
+                      title={at.path ? "Drop collection" : "Drop database"}
+                      onClick={() => setModal({ kind: "drop", place: at })}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  )}
                   <button type="button" className="btn" onClick={() => onQuery(collectionQuery(at), null)}>
                     <Icon name="query" size={14} />
                     Query this {at.path ? "collection" : "database"}
@@ -574,9 +659,9 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                     </button>
                   )}
                   {at.path && perms.canWrite(at.database, at.path) && (
-                    <button type="button" className="btn primary" onClick={() => startUpload(at)}>
-                      <Icon name="upload" size={14} />
-                      Upload
+                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-document", place: at })}>
+                      <Icon name="file" badge="plus" size={14} />
+                      New document
                     </button>
                   )}
                   {canUploadFolder(at) && (
@@ -597,15 +682,10 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                       </button>
                     </>
                   )}
-                  {perms.canManage(at.database) && (
-                    <button
-                      type="button"
-                      className="btn danger icon"
-                      aria-label={at.path ? "Drop collection" : "Drop database"}
-                      title={at.path ? "Drop collection" : "Drop database"}
-                      onClick={() => setModal({ kind: "drop", place: at })}
-                    >
-                      <Icon name="trash" size={15} />
+                  {at.path && perms.canWrite(at.database, at.path) && (
+                    <button type="button" className="btn primary" onClick={() => startUpload(at)}>
+                      <Icon name="upload" size={14} />
+                      Upload
                     </button>
                   )}
                 </span>
@@ -626,69 +706,79 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                 </div>
               )}
               {listing && (
-                <div className="table-wrap">
-                  <table className="table">
-                    <thead>
-                      <tr>
-                        <th>Name</th>
-                        <th>Kind</th>
-                        <th className="num">Size</th>
-                        <th>Changed</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {listing.collections.map((c) => (
-                        <tr
-                          key={c}
-                          className="clickable"
-                          onClick={() => void show({ database: at.database, path: c })}
-                          onContextMenu={(e) => placeMenu(e, { database: at.database, path: c })}
-                        >
-                          <td>
-                            <button type="button" className="cell-name">
-                              <Icon name="folder" size={15} />
-                              <span>{last(c)}</span>
-                            </button>
-                          </td>
-                          <td>Collection</td>
-                          <td className="num">—</td>
-                          <td>—</td>
-                        </tr>
-                      ))}
-                      {resources.map((r) => (
-                        <tr
-                          key={r.name}
-                          className="clickable"
-                          aria-selected={doc?.name === r.name}
-                          onClick={() => setDoc(r)}
-                          // A double-click opens what the editor can open; a
-                          // file it cannot stays in the preview.
-                          onDoubleClick={() => {
-                            if (!editable(r)) return;
-                            const ref = { database: at.database, path: join(at.path, r.name) };
-                            onEdit(r.kind === "xml" ? ref : { ...ref, binary: true });
-                          }}
-                          onContextMenu={(e) => {
-                            setDoc(r);
-                            documentMenu(e, at, r);
-                          }}
-                        >
-                          <td>
-                            <button type="button" className="cell-name">
-                              <Icon name={r.kind === "xml" ? "xml" : queryFile(r.name) ? "query" : "file"} size={15} />
-                              <span>{r.name}</span>
-                            </button>
-                          </td>
-                          <td>{r.kind === "xml" ? "XML" : queryFile(r.name) ? (fileKind(r.name) === "xpath" ? "XPath" : "XQuery") : "Binary"}</td>
-                          <td className="num">{formatSize(r.size)}</td>
-                          <td>{formatDate(r.changed)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                  {listing.collections.length === 0 && resources.length === 0 && (
-                    <div className="placeholder">{at.path ? "This collection is empty." : "This database has no collections yet."}</div>
+                // The drop area holds the scrolling table, so the hint over it
+                // stays put and inside the panel's rounded edge.
+                <div className="drop-area" {...dropHandlers}>
+                  {dropping && (
+                    <div className="drop-hint" aria-hidden="true">
+                      <Icon name="upload" size={18} />
+                      Drop to upload into {at.path}
+                    </div>
                   )}
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>Name</th>
+                          <th>Kind</th>
+                          <th className="num">Size</th>
+                          <th>Changed</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {listing.collections.map((c) => (
+                          <tr
+                            key={c}
+                            className="clickable"
+                            onClick={() => void show({ database: at.database, path: c })}
+                            onContextMenu={(e) => placeMenu(e, { database: at.database, path: c })}
+                          >
+                            <td>
+                              <button type="button" className="cell-name">
+                                <Icon name="folder" size={15} />
+                                <span>{last(c)}</span>
+                              </button>
+                            </td>
+                            <td>Collection</td>
+                            <td className="num">—</td>
+                            <td>—</td>
+                          </tr>
+                        ))}
+                        {resources.map((r) => (
+                          <tr
+                            key={r.name}
+                            className="clickable"
+                            aria-selected={doc?.name === r.name}
+                            onClick={() => setDoc(r)}
+                            // A double-click opens what the editor can open; a
+                            // file it cannot stays in the preview.
+                            onDoubleClick={() => {
+                              if (!editable(r)) return;
+                              const ref = { database: at.database, path: join(at.path, r.name) };
+                              onEdit(r.kind === "xml" ? ref : { ...ref, binary: true });
+                            }}
+                            onContextMenu={(e) => {
+                              setDoc(r);
+                              documentMenu(e, at, r);
+                            }}
+                          >
+                            <td>
+                              <button type="button" className="cell-name">
+                                <Icon name={r.kind === "xml" ? "xml" : queryFile(r.name) ? "query" : "file"} size={15} />
+                                <span>{r.name}</span>
+                              </button>
+                            </td>
+                            <td>{r.kind === "xml" ? "XML" : queryFile(r.name) ? (fileKind(r.name) === "xpath" ? "XPath" : "XQuery") : "Binary"}</td>
+                            <td className="num">{formatSize(r.size)}</td>
+                            <td>{formatDate(r.changed)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                    {listing.collections.length === 0 && resources.length === 0 && (
+                      <div className="placeholder">{at.path ? "This collection is empty." : "This database has no collections yet."}</div>
+                    )}
+                  </div>
                 </div>
               )}
             </>
@@ -748,6 +838,19 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             await client.createCollection(p.database, join(p.path, name));
             if (at && key(at) === key(p)) await refresh();
             else await list(p).catch(() => undefined);
+          }}
+        />
+      )}
+      {modal?.kind === "new-document" && (
+        <NewDocumentDialog
+          client={client}
+          place={modal.place}
+          onClose={() => setModal(undefined)}
+          onCreated={async (ref) => {
+            const p = modal.place;
+            if (at && key(at) === key(p)) await refresh();
+            else await list(p).catch(() => undefined);
+            onEdit(ref);
           }}
         />
       )}
@@ -924,4 +1027,30 @@ function Preview({
       </div>
     </section>
   );
+}
+
+/** A dropped file as an import entry at `path`. */
+function fileEntry(entry: FileSystemFileEntry, path: string): Promise<ImportEntry> {
+  return new Promise((resolve, reject) =>
+    entry.file((f) => resolve({ path, size: f.size, read: async () => new Uint8Array(await f.arrayBuffer()) }), reject),
+  );
+}
+
+/** Every file under a dropped folder, with paths inside it. */
+async function walkEntry(dir: FileSystemDirectoryEntry, prefix: string): Promise<ImportEntry[]> {
+  const reader = dir.createReader();
+  const children: FileSystemEntry[] = [];
+  // A reader hands out a folder's entries in batches until one is empty.
+  for (;;) {
+    const batch = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+    if (!batch.length) break;
+    children.push(...batch);
+  }
+  const out: ImportEntry[] = [];
+  for (const c of children) {
+    const path = prefix ? `${prefix}/${c.name}` : c.name;
+    if (c.isDirectory) out.push(...(await walkEntry(c as FileSystemDirectoryEntry, path)));
+    else if (c.isFile) out.push(await fileEntry(c as FileSystemFileEntry, path));
+  }
+  return out;
 }

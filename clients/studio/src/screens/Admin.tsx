@@ -1342,7 +1342,15 @@ function NewUserDialog({
       </label>
       <FieldRow>
         <div className="field">
-          <label htmlFor="new-user-password">Password</label>
+          {/* Generate sits on the label's line: it costs no room and does not
+              narrow the field. */}
+          <span className="label-row">
+            <label htmlFor="new-user-password">Password</label>
+            <button type="button" className="btn link label-action" aria-label="Generate a password" title="Generate a strong password" onClick={generate}>
+              <Icon name="key" size={13} />
+              Generate
+            </button>
+          </span>
           <input
             id="new-user-password"
             className="input"
@@ -1360,10 +1368,7 @@ function NewUserDialog({
             <FieldError>Too short.</FieldError>
           ) : (
             <span id="new-user-password-hint" className="hint">
-              At least {MIN_PASSWORD} characters.{" "}
-              <button type="button" className="btn link inline" onClick={generate}>
-                Generate one
-              </button>
+              At least {MIN_PASSWORD} characters.
             </span>
           )}
         </div>

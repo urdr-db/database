@@ -35,7 +35,7 @@ export function foldersSupported(): boolean {
 }
 
 /** The extensions of the files a folder project shows. */
-const SHOWN = /\.(xq|xqy|xquery|xql|xqm|xpath|xp|xsl|xslt|xml)$/i;
+const SHOWN = /\.(xq|xqy|xquery|xql|xqm|xpath|xp|xsl|xslt|xml|rng|sch|xsd)$/i;
 
 /** Whether a folder project shows, and so may hold, a file of this name. */
 export function shownInFolder(name: string): boolean {

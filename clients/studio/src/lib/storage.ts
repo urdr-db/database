@@ -33,10 +33,13 @@ export interface StoredTab {
    * the file's extension says how the tab runs it. */
   file?: FileRef;
   /** A tab that is neither a file nor a stored document whose language,
-   * XQuery or XSLT, was chosen: by the status line's picker or by New
-   * stylesheet. Until then the tab follows its text (a stylesheet is
+   * XQuery, XPath or XSLT, was chosen: by the status line's picker or by
+   * the tab bar's +. Until then the tab follows its text (a stylesheet is
    * XSLT, anything else XQuery). */
   kindPicked?: boolean;
+  /** A tab that is neither a file nor a stored document whose text is
+   * XPath, so it runs as XPath rather than XQuery. */
+  xpath?: boolean;
 }
 
 export interface StoredDocument extends DocumentRef {

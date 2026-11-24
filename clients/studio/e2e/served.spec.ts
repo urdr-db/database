@@ -16,8 +16,8 @@ test("the server serves Studio, which connects to it", async ({ page }) => {
   expect(response?.headers()["content-security-policy"]).toContain("frame-ancestors 'none'");
   await expect(page.getByLabel("Address")).toHaveValue(host);
   // The login screen's ink draws under the policy.
-  await expect(page.locator(".hero canvas")).toHaveAttribute("data-ink", /still|moving/);
-  await expect(page.locator(".hero canvas")).toHaveCSS("opacity", "1");
+  await expect(page.locator(".connect-ink canvas")).toHaveAttribute("data-ink", /still|moving/);
+  await expect(page.locator(".connect-ink canvas")).toHaveCSS("opacity", "1");
   await page.getByLabel("User").fill("admin");
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Connect", exact: true }).click();

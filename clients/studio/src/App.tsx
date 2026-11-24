@@ -21,7 +21,7 @@ import { ProjectsPage } from "./screens/ProjectsPage";
 import { ProjectMark, useProjects } from "./components/Projects";
 import { openProjectId, setOpenProjectId } from "./lib/projects";
 import { forgetTabs } from "./lib/storage";
-import { OFFLINE_APP } from "./lib/app";
+import { DESIGN, OFFLINE_APP } from "./lib/app";
 import { fromHash, sameExceptDocument, toHash, type Route } from "./lib/route";
 
 /** The place the address named when Studio opened, shown after the
@@ -57,12 +57,22 @@ function CursorPosition() {
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
 const THEME_NAME = { system: "System", light: "Light", dark: "Dark" } as const;
 
+const DESIGN_CHECKING = DESIGN && new URLSearchParams(globalThis.location?.search ?? "").has("checking");
+
 export function App() {
   const [theme, setTheme] = useTheme();
   const [session, setSession] = useState<Session>();
   // A reload logs in again with the token this tab kept (decision
   // `login-tokens`); the login screen waits for that.
-  const [resuming, setResuming] = useState(hasKeptSession);
+  // Design mode shows the check for a few seconds with `?checking`, then
+  // the login, to look at both.
+  const [holdCheck, setHoldCheck] = useState(DESIGN_CHECKING);
+  useEffect(() => {
+    if (!holdCheck) return;
+    const timer = setTimeout(() => setHoldCheck(false), 5000);
+    return () => clearTimeout(timer);
+  }, [holdCheck]);
+  const [resuming, setResuming] = useState(() => hasKeptSession() && !DESIGN_CHECKING);
   useEffect(() => {
     if (!resuming) return;
     void resumeSession().then((s) => {
@@ -106,6 +116,12 @@ export function App() {
     setOpenProjectId(id);
     setWorkbenches((w) => (w.includes(id ?? "") ? w : [...w, id ?? ""]));
     setPage("query");
+  };
+  /** Back to the scratch space; the page shown stays. */
+  const closeProject = () => {
+    setProjectId(undefined);
+    setOpenProjectId(undefined);
+    setWorkbenches((w) => (w.includes("") ? w : [...w, ""]));
   };
   const projectDeleted = (id: string) => {
     forgetTabs(id);
@@ -318,6 +334,7 @@ export function App() {
   const login = (
     <Connect
       server={loginServer}
+      checking={resuming || holdCheck}
       onConnected={(s) => {
         setLoginServer(undefined);
         setSession(s);
@@ -342,8 +359,9 @@ export function App() {
       }
     />
   );
-  if (resuming) return null;
-  if (!session && !offline) {
+  // While a kept login is checked the login screen shows, its form aside;
+  // the same screen stays if the check fails, so its ink does not restart.
+  if (resuming || holdCheck || (!session && !offline)) {
     return (
       <div style={{ display: "contents" }} onContextMenu={onContextMenu}>
         {fallbackMenu.menu}
@@ -379,7 +397,20 @@ export function App() {
             <span className="address">No server</span>
           )}
           {project && (
-            <button type="button" className="title-project" title="Open the Projects page" onClick={() => setPage("projects")}>
+            <button
+              type="button"
+              className="title-project"
+              title="Open the Projects page"
+              onClick={() => setPage("projects")}
+              onContextMenu={(e) =>
+                fallbackMenu.open(e, project.name, [
+                  { label: "Open in Query", onSelect: () => setPage("query") },
+                  { label: "All projects…", onSelect: () => setPage("projects") },
+                  "-",
+                  { label: "Close project", onSelect: closeProject },
+                ])
+              }
+            >
               <ProjectMark project={project} size={12} />
               <span>{project.name}</span>
             </button>
@@ -491,7 +522,7 @@ export function App() {
         })}
         {shown === "projects" && (
           <div className="page">
-            <ProjectsPage open={projectId} create={creating} onCreating={() => setCreating(0)} onOpen={openProject} onDeleted={projectDeleted} />
+            <ProjectsPage open={projectId} create={creating} onCreating={() => setCreating(0)} onOpen={openProject} onClose={closeProject} onDeleted={projectDeleted} />
           </div>
         )}
         {session && browsed && (

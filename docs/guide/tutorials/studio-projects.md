@@ -29,8 +29,8 @@ can always tell which project you are in.
 ## 2. Keep the corpus check as a file
 
 In the project panel, click **New folder** and name it `queries`. With
-the folder selected, click **New file**, name it `check` and choose
-**XQuery** as its **Kind**. Studio adds the extension, so the file is
+the folder selected, click **New file**, name it `check` and pick
+**XQuery** under the name. Studio adds the extension, so the file is
 `queries/check.xq`, and opens it in a tab.
 
 Paste in the report from the
