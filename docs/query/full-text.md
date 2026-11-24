@@ -131,6 +131,36 @@ space) and its words with byte ranges, for snippets.
   `MAX_PREFIX_TERMS` (10,000) different words.
 - `And`, `Or`, and `Not` inside `And` (`Not` alone has nothing to
   subtract from and is an error).
+- `Wildcard("n?bi")`: units with a word fitting the pattern, `?` one
+  character and `*` any number; `Fuzzy("vesmyr", edits)`: units with a
+  word at most `edits` edits away (one character added, removed or
+  changed), by default none up to 2 characters, 1 up to 5 and 2 above
+  (`TermPattern::auto_edits`). Both stand for at most 10,000 different
+  words (FT-04).
+- `Near { parts, distance, ordered }`: units where one match of each part
+  follows the one before with at most `distance` other words between, in
+  the order given when `ordered` and in any order otherwise (at most
+  `MAX_NEAR_PARTS`, 6, parts). Parts are words, phrases, prefixes,
+  wildcards, fuzzy words, or `Or` of them. The matches counted are those
+  of the first part that start such a run.
+
+**Patterns.** A wildcard or fuzzy word is first expanded into the words of
+the index that fit it, then looked up like a prefix's words. The
+expansion walks the index's words in order without reading each one: the
+pattern is a small automaton (`urdr_fulltext_core::pattern::TermPattern`),
+and for each word found it says whether the word fits and the smallest
+later word that could, so the walk seeks straight past runs of words that
+cannot. A pattern starting with letters reads only words starting with
+them; a leading `*` or `?` looks at every word, and a fuzzy word with 2
+edits at several thousand places, so it costs a few tens of milliseconds
+on a large dictionary. Searching units without an index expands the
+pattern over their words the same way.
+
+**Proximity.** Each part's matches are read with their positions, from
+the smallest part on, each later part only in the units of the ones
+before (as a phrase reads its words), and a run is found by taking, for
+each match of the first part, the earliest match of the next part after
+it.
 
 Query text is analyzed by every language's analyzer, and a unit matches
 when any of their search forms does, so a Latin `caelum` in the query also
@@ -219,7 +249,7 @@ is read by `urdr_xq_functions::ft::parse_query`.
 | Function | Returns |
 | --- | --- |
 | `ft:search($nodes as node()*, $query as xs:string)` | The nodes that match, best first by BM25, ties in document order, without duplicates |
-| `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many |
+| `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many, and option `boost` (a map from names to factors) weighs units by name |
 | `ft:score($node as node()?) as xs:double?` | The best score an `ft:search` of this query gave the node; 0 if none found it; empty for `()` |
 | `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element (with the `page`, `column` and `line` of its first matching word, when the text marks them) with about 160 bytes of the node's text around its first matching word, whitespace runs made one space, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
 | `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes |
@@ -270,18 +300,49 @@ differently in a different set.
 | `nebe OR ráj` | either |
 | `nebe NOT země` | the first and not the second; `NOT` only inside `AND`, with a part to subtract from |
 | `(nebe OR ráj) AND země` | grouping |
+| `n?bi`, `ne*e`, `*bi` | a word fitting the pattern: `?` is one letter, `*` any number (FT-04) |
+| `vesmyr~`, `vesmyr~1` | a word at most so many edits away (a letter added, left out or changed): `~` alone allows none for words up to 2 letters, 1 up to 5 letters and 2 above; `~0` to `~2` set it |
+| `"nebe země"~5` | the words in this order, at most 5 other words between one and the next; `~0` is the phrase |
+| `nebe NEAR/5 země` | both, at most 5 words apart, in either order; `NEAR` alone allows 10; `a NEAR/5 b NEAR/5 c` joins three |
 
-`NOT` binds tightest, then `AND`, then `OR`. Operators are written in
+`NOT` binds tightest, then `NEAR`, then `AND`, then `OR` (decision
+`fulltext-search-syntax`). Operators are written in
 capitals; `and`, `or` and `not` are words. A bare word with punctuation
 inside, such as `Rakousko-Uhersko`, is a phrase of its words. Text with no
-letter or digit is left out. An invalid query (unbalanced quotes or
-parentheses, an operator without an operand, `NOT` alone or inside `OR`,
-`NOT NOT`, a misplaced `*`, no word at all) raises `urdr:FTQY0001`, as does
-a prefix matching more than 10,000 different words.
+letter or digit is left out. A `?` or `*` inside a word makes it a
+pattern, so a question typed with its `?` (`proč?`) searches for words one
+letter longer. Parts of `NEAR` are words, phrases, prefixes, patterns,
+fuzzy words, or `OR` of them in parentheses. An invalid query (unbalanced
+quotes or parentheses, an operator without an operand, `NOT` alone or
+inside `OR`, `NOT NOT`, a pattern with punctuation or no letter, `~` with
+more than 2 edits, `"…"~` or `NEAR/` without a number, a run of `NEAR`
+with different distances, `NEAR` joining `AND` or `NOT`, no word at all)
+raises `urdr:FTQY0001`, as does a prefix or pattern matching more than
+10,000 different words, or `NEAR` in any order with more than 6 parts.
+
+**Boosts.** Option `boost` is a map from local names of the unit
+elements (or attributes) to factors of 0 or more, which multiply the
+scores of units with that name, so a headword hit can rank above an
+example hit: `map { "boost": map { "lemma": 3 } }`. Hits are then put
+best first again, ties in document order, before `limit` applies, and
+`ft:score` gives the boosted score (decision `fulltext-boost-facets`).
+When an index answers a search whose options may boost, it gives every
+hit, not only the best few.
+
+**Facets.** Counting hits by a value, such as the part of speech of each
+entry found, is grouping, which XQuery does itself (decision
+`fulltext-boost-facets`):
+
+```xquery
+for $hit in ft:search(collection("dict/dict")//example, 'nebe')
+group by $pos := $hit/ancestor::entry/@pos
+order by count($hit) descending
+return <facet pos="{ $pos }" hits="{ count($hit) }"/>
+```
 
 **Errors.** `$nodes` holding an atomic value, or `$query` that is not one
 string, raise `err:XPTY0004`; so does an option of the wrong type.
-A negative `limit` or `width` raises `err:FORG0001`. Other option keys are
+A negative `limit`, `width` or boost raises `err:FORG0001`. Other option keys are
 ignored, as Functions and Operators does for its options maps.
 
 **With an index.** In the server, `ft:search` over paths that are unit

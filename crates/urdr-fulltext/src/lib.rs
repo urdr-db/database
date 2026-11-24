@@ -18,6 +18,7 @@ mod index;
 mod shared;
 
 pub use urdr_fulltext_core::analysis;
+pub use urdr_fulltext_core::pattern;
 pub use urdr_fulltext_core::{
     ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, DEFAULT_CHOICE, DEFAULT_INLINE,
     DEFAULT_PREFER, FtQuery, FullTextDef, HighlightTerms, Language, Lemmatizer, Location, Locator,

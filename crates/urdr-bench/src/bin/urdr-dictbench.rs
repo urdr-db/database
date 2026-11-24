@@ -491,6 +491,48 @@ fn run(a: &Args) -> Result<(), String> {
                 target_ms: 50.0,
                 ..Timings::default()
             };
+            // FT-04: the two words of each phrase within five words of
+            // each other in either order, and one word misspelled.
+            let mut near = Timings {
+                name: "two words within 5 words (NEAR/5), top 20 with snippets",
+                target_ms: 50.0,
+                ..Timings::default()
+            };
+            let mut fuzzy = Timings {
+                name: "word with one letter wrong (fuzzy~), top 20 with snippets",
+                target_ms: 100.0,
+                ..Timings::default()
+            };
+            for p in &phrases {
+                let words: Vec<&str> = p.split_whitespace().collect();
+                let q = FtQuery::Near {
+                    parts: words
+                        .iter()
+                        .map(|w| FtQuery::Words((*w).to_owned()))
+                        .collect(),
+                    distance: 5,
+                    ordered: false,
+                };
+                // The longest word, as a reader misspells a real word.
+                let long = words
+                    .iter()
+                    .max_by_key(|w| w.chars().count())
+                    .copied()
+                    .unwrap_or("");
+                for (q, t) in [(q, &mut near), (misspelled(long), &mut fuzzy)] {
+                    let s = db.snapshot();
+                    let t0 = Instant::now();
+                    let hits = cat
+                        .fulltext()
+                        .search(&s, &text, &q, 20)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                    t.index.push(t0.elapsed());
+                    snippets(&cat, &s, &text, &q, &hits).await?;
+                    t.samples.push(t0.elapsed());
+                    t.hits += hits.len();
+                }
+            }
             for p in &phrases {
                 let s = db.snapshot();
                 let q = FtQuery::Words(p.clone());
@@ -556,7 +598,7 @@ fn run(a: &Args) -> Result<(), String> {
                 path.hits += hits.len();
             }
             if pass == 1 {
-                results = vec![exact, prefix, path, full];
+                results = vec![exact, prefix, path, full, near, fuzzy];
             }
         }
 
@@ -676,6 +718,18 @@ async fn read_hits(
         }
     }
     Ok(())
+}
+
+/// A fuzzy search for `word` with its middle letter changed, allowing the
+/// edits its length gives (`vesmyr~`): one edit away from the word as
+/// written.
+fn misspelled(word: &str) -> FtQuery {
+    let mut chars: Vec<char> = word.chars().collect();
+    let mid = chars.len() / 2;
+    if let Some(c) = chars.get_mut(mid) {
+        *c = if *c == 'x' { 'q' } else { 'x' };
+    }
+    FtQuery::Fuzzy(chars.into_iter().collect(), None)
 }
 
 /// Up to `n` two-word phrases from the `example` elements of the stored

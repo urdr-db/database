@@ -7,6 +7,7 @@
 //! own way, then ranks them with the same [`combine`] and [`rank`], so a
 //! search gives the same answer with or without an index.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
@@ -16,7 +17,8 @@ use urdr_xdm::{NodeKey, TreeSource};
 use crate::analysis::{AnalysisConfig, Language};
 use crate::def::FullTextDef;
 use crate::error::{Result, TextError};
-use crate::postings::{Postings, UnitKey, phrases};
+use crate::pattern::{TermPattern, expand};
+use crate::postings::{Postings, UnitKey, Within, phrases};
 use crate::unit::{self, Langs, NameLists, Out, UnitText, Words};
 
 /// Most bytes of a term in the index. Longer words are cut, on a character
@@ -140,6 +142,48 @@ impl TextSearch {
         out
     }
 
+    /// The patterns a wildcard or fuzzy word stands for, one per
+    /// language's search form, without repeats; none for other queries.
+    pub fn patterns(&self, query: &FtQuery) -> Vec<TermPattern> {
+        let mut out: Vec<TermPattern> = Vec::new();
+        match query {
+            FtQuery::Wildcard(text) => {
+                for l in Language::ALL {
+                    let a = self.config.analyzer(l);
+                    let mut form = String::new();
+                    let mut piece = String::new();
+                    for c in text.trim().chars() {
+                        if c == '?' || c == '*' {
+                            form.push_str(&a.normalize(&piece));
+                            piece.clear();
+                            form.push(c);
+                        } else {
+                            piece.push(c);
+                        }
+                    }
+                    form.push_str(&a.normalize(&piece));
+                    let p = TermPattern::wildcard(&form);
+                    if !out.contains(&p) {
+                        out.push(p);
+                    }
+                }
+            }
+            FtQuery::Fuzzy(text, edits) => {
+                for seq in self.forms(text) {
+                    if let [(term, _)] = seq.as_slice() {
+                        let e = edits.unwrap_or_else(|| TermPattern::auto_edits(term));
+                        let p = TermPattern::fuzzy(term, e);
+                        if !out.contains(&p) {
+                            out.push(p);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        out
+    }
+
     /// The words of `query` to highlight in a snippet.
     pub fn highlight_terms(&self, query: &FtQuery) -> HighlightTerms {
         let mut out = HighlightTerms::default();
@@ -155,7 +199,8 @@ impl TextSearch {
                 }
             }
             FtQuery::Prefix(text) => out.prefixes.extend(self.prefix_forms(text)),
-            FtQuery::And(qs) | FtQuery::Or(qs) => {
+            FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => out.patterns.extend(self.patterns(query)),
+            FtQuery::And(qs) | FtQuery::Or(qs) | FtQuery::Near { parts: qs, .. } => {
                 for q in qs {
                     self.collect_terms(q, out);
                 }
@@ -219,6 +264,28 @@ impl TextSearch {
             }
             lookups.prefixes.insert(text, found.finish());
         }
+        for (key, patterns) in needed.patterns {
+            let mut found = Postings::new();
+            let mut terms = HashSet::new();
+            for p in patterns {
+                let words = expand(
+                    &p,
+                    MAX_PREFIX_TERMS,
+                    |from| Ok(all.range(from.to_owned()..).next().map(|(t, _)| t.clone())),
+                    || too_many_pattern_terms(&p),
+                )?;
+                for t in words {
+                    terms.insert(t.clone());
+                    if terms.len() > MAX_PREFIX_TERMS {
+                        return Err(too_many_pattern_terms(&p));
+                    }
+                    for (u, positions) in all.get(&t).into_iter().flatten() {
+                        found.push(*u, unit_words(u), positions);
+                    }
+                }
+            }
+            lookups.patterns.insert(key, found.finish());
+        }
         let mut leaves = Vec::new();
         let found = combine(self, query, &lookups, &mut leaves)?;
         let ranked = rank(found, &leaves, units.len() as u64, words);
@@ -247,21 +314,56 @@ pub enum FtQuery {
     /// Units not matching the part; only inside [`And`](Self::And) with at
     /// least one part that is not a `Not`.
     Not(Box<FtQuery>),
+    /// Every word fitting a wildcard pattern: `?` is any one character,
+    /// `*` any number (`n?bi`, `ne*e`).
+    Wildcard(String),
+    /// Every word at most so many edits from this one, or as many as
+    /// [`TermPattern::auto_edits`] gives for its length (`vesmyr~`).
+    Fuzzy(String, Option<u8>),
+    /// Parts near each other: at most `distance` other words between one
+    /// part and the next, in the order given when `ordered`. Parts are
+    /// words, phrases, prefixes, wildcards, fuzzy words, or `Or` of them.
+    Near {
+        /// The parts, at least two.
+        parts: Vec<FtQuery>,
+        /// Most words between one part and the next.
+        distance: u32,
+        /// Whether the parts must come in this order.
+        ordered: bool,
+    },
 }
 
-/// The words a snippet highlights: exact search forms and prefixes.
+/// Most parts a [`FtQuery::Near`] in any order may have.
+pub const MAX_NEAR_PARTS: usize = 6;
+
+/// The key of a wildcard or fuzzy word in [`Needed::patterns`] and
+/// [`Lookups::patterns`].
+pub fn pattern_key(query: &FtQuery) -> Option<String> {
+    match query {
+        FtQuery::Wildcard(text) => Some(format!("?{text}")),
+        FtQuery::Fuzzy(text, edits) => Some(format!("~{edits:?}{text}")),
+        _ => None,
+    }
+}
+
+/// The words a snippet highlights: exact search forms, prefixes and
+/// patterns.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HighlightTerms {
     /// Search forms highlighted when equal.
     pub exact: BTreeSet<String>,
     /// Search forms highlighted when a word starts with them.
     pub prefixes: Vec<String>,
+    /// Patterns: search forms highlighted when they fit one.
+    pub patterns: Vec<TermPattern>,
 }
 
 impl HighlightTerms {
     /// Whether a word with search form `term` is highlighted.
     pub fn matches(&self, term: &str) -> bool {
-        self.exact.contains(term) || self.prefixes.iter().any(|p| term.starts_with(p.as_str()))
+        self.exact.contains(term)
+            || self.prefixes.iter().any(|p| term.starts_with(p.as_str()))
+            || self.patterns.iter().any(|p| p.matches(term))
     }
 }
 
@@ -383,6 +485,8 @@ pub struct Needed {
     pub terms: BTreeSet<String>,
     /// The search forms of each prefix, by the prefix's text.
     pub prefixes: BTreeMap<String, Vec<String>>,
+    /// The patterns of each wildcard or fuzzy word, by [`pattern_key`].
+    pub patterns: BTreeMap<String, Vec<TermPattern>>,
 }
 
 impl Needed {
@@ -405,7 +509,14 @@ impl Needed {
                     .entry(text.clone())
                     .or_insert_with(|| index.prefix_forms(text));
             }
-            FtQuery::And(parts) | FtQuery::Or(parts) => {
+            FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
+                if let Some(key) = pattern_key(query) {
+                    self.patterns
+                        .entry(key)
+                        .or_insert_with(|| index.patterns(query));
+                }
+            }
+            FtQuery::And(parts) | FtQuery::Or(parts) | FtQuery::Near { parts, .. } => {
                 for p in parts {
                     self.collect(index, p);
                 }
@@ -424,6 +535,9 @@ pub struct Lookups<T> {
     pub terms: HashMap<String, T>,
     /// For each prefix, by its text, every unit with a word starting with it.
     pub prefixes: HashMap<String, Postings>,
+    /// For each wildcard or fuzzy word, by [`pattern_key`], every unit
+    /// with a word fitting it.
+    pub patterns: HashMap<String, Postings>,
 }
 
 impl<T> Default for Lookups<T> {
@@ -431,6 +545,7 @@ impl<T> Default for Lookups<T> {
         Self {
             terms: HashMap::new(),
             prefixes: HashMap::new(),
+            patterns: HashMap::new(),
         }
     }
 }
@@ -498,6 +613,14 @@ impl TermPostings for Decoded {
 pub fn too_many_prefix_terms(prefix: &str) -> TextError {
     TextError::Definition(format!(
         "`{prefix}*` matches more than {MAX_PREFIX_TERMS} words"
+    ))
+}
+
+/// The error of a wildcard or fuzzy word that matches more than
+/// [`MAX_PREFIX_TERMS`] words.
+pub fn too_many_pattern_terms(pattern: &TermPattern) -> TextError {
+    TextError::Definition(format!(
+        "`{pattern}` matches more than {MAX_PREFIX_TERMS} words"
     ))
 }
 
@@ -572,8 +695,13 @@ pub fn combine<T: TermPostings>(
             }
             Ok(leaf(leaves, units, stop))
         }
-        FtQuery::Prefix(text) => {
-            let found = lookups.prefixes.get(text).unwrap_or(&none);
+        FtQuery::Prefix(_) | FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
+            let found = match (query, pattern_key(query)) {
+                (FtQuery::Prefix(text), _) => lookups.prefixes.get(text),
+                (_, Some(key)) => lookups.patterns.get(&key),
+                _ => None,
+            }
+            .unwrap_or(&none);
             let units = found
                 .iter()
                 .enumerate()
@@ -628,7 +756,239 @@ pub fn combine<T: TermPostings>(
             Ok(out)
         }
         FtQuery::Not(_) => Err(not_alone().into()),
+        FtQuery::Near {
+            parts,
+            distance,
+            ordered,
+        } => {
+            if !*ordered && parts.len() > MAX_NEAR_PARTS {
+                return Err(TextError::Definition(format!(
+                    "NEAR in any order joins at most {MAX_NEAR_PARTS} parts"
+                ))
+                .into());
+            }
+            // From the smallest part on, each part only in the units of
+            // the ones before, as a phrase reads its words.
+            let mut order: Vec<usize> = (0..parts.len()).collect();
+            order.sort_by_key(|&i| part_size(index, &parts[i], lookups));
+            let mut found: Vec<Spans> = vec![Spans::new(); parts.len()];
+            let mut keep: Option<Postings> = None;
+            for &i in &order {
+                let s = spans(index, &parts[i], lookups, keep.as_ref())?;
+                let mut k = Postings::with_capacity(s.len(), 0);
+                for (u, (words, _)) in &s {
+                    k.push(*u, *words, &[]);
+                }
+                keep = Some(k);
+                found[i] = s;
+            }
+            let lists = found;
+            let mut units = BTreeMap::new();
+            if let Some((first, rest)) = lists.split_first() {
+                'unit: for (unit, (words, _)) in first {
+                    let mut per_part = Vec::with_capacity(lists.len());
+                    per_part.push(first[unit].1.as_slice());
+                    for l in rest {
+                        match l.get(unit) {
+                            Some((_, s)) => per_part.push(s.as_slice()),
+                            None => continue 'unit,
+                        }
+                    }
+                    let tf = near_count(&per_part, *distance, *ordered);
+                    if tf > 0 {
+                        units.insert(*unit, (tf, *words));
+                    }
+                }
+            }
+            Ok(leaf(leaves, units, false))
+        }
     }
+}
+
+/// A part's matches in each unit: the unit's number of words and the
+/// first and last position of each match, sorted.
+type Spans = BTreeMap<UnitKey, (u32, Vec<(u32, u32)>)>;
+
+/// The matches of `part` of a [`FtQuery::Near`], with their positions.
+/// About how much reading `part` of a [`FtQuery::Near`] takes, to read
+/// the smallest part first.
+fn part_size<T: TermPostings>(index: &TextSearch, part: &FtQuery, lookups: &Lookups<T>) -> usize {
+    match part {
+        FtQuery::Words(text) => index
+            .forms(text)
+            .iter()
+            .map(|seq| {
+                seq.iter()
+                    .map(|(t, _)| lookups.terms.get(t).map_or(0, TermPostings::size))
+                    .min()
+                    .unwrap_or(0)
+            })
+            .sum(),
+        FtQuery::Prefix(text) => lookups.prefixes.get(text).map_or(0, Postings::len),
+        FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => pattern_key(part)
+            .and_then(|k| lookups.patterns.get(&k))
+            .map_or(0, Postings::len),
+        FtQuery::Or(parts) => parts.iter().map(|p| part_size(index, p, lookups)).sum(),
+        _ => usize::MAX,
+    }
+}
+
+/// The matches of `part` of a [`FtQuery::Near`] with their positions,
+/// only in the units of `keep` when given.
+fn spans<T: TermPostings>(
+    index: &TextSearch,
+    part: &FtQuery,
+    lookups: &Lookups<T>,
+    keep: Option<&Postings>,
+) -> std::result::Result<Spans, T::Error> {
+    let mut out = Spans::new();
+    let add_postings = |p: &Postings, out: &mut Spans| {
+        let mut within = keep.map(Within::new);
+        for (i, (u, ps)) in p.iter().enumerate() {
+            if within.as_mut().is_some_and(|w| !w.has(u)) {
+                continue;
+            }
+            let e = out.entry(u).or_insert_with(|| (p.words(i), Vec::new()));
+            e.1.extend(ps.iter().map(|&x| (x, x)));
+        }
+    };
+    match part {
+        FtQuery::Words(text) => {
+            let no_term = T::empty();
+            for seq in index.forms(text) {
+                let mut terms: Vec<Cow<'_, Postings>> = Vec::with_capacity(seq.len());
+                for (t, _) in &seq {
+                    let t = lookups.terms.get(t).unwrap_or(&no_term);
+                    terms.push(match keep {
+                        Some(k) => Cow::Owned(t.within(k)?),
+                        None => Cow::Borrowed(t.all()?),
+                    });
+                }
+                let terms: Vec<&Postings> = terms.iter().map(AsRef::as_ref).collect();
+                let Some((head, rest)) = terms.split_first() else {
+                    continue;
+                };
+                if rest.is_empty() {
+                    add_postings(head, &mut out);
+                    continue;
+                }
+                let n = rest.len() as u32;
+                let mut at = vec![0usize; rest.len()];
+                'unit: for (i, (u, ps)) in head.iter().enumerate() {
+                    let mut others = Vec::with_capacity(rest.len());
+                    for (j, list) in rest.iter().enumerate() {
+                        at[j] = list.seek(at[j], u);
+                        match list.get(at[j]) {
+                            Some((v, qs)) if v == u => others.push(qs),
+                            _ => continue 'unit,
+                        }
+                    }
+                    let found: Vec<(u32, u32)> = ps
+                        .iter()
+                        .filter(|&&p| {
+                            others
+                                .iter()
+                                .enumerate()
+                                .all(|(j, qs)| qs.binary_search(&(p + 1 + j as u32)).is_ok())
+                        })
+                        .map(|&p| (p, p + n))
+                        .collect();
+                    if !found.is_empty() {
+                        out.entry(u)
+                            .or_insert_with(|| (head.words(i), Vec::new()))
+                            .1
+                            .extend(found);
+                    }
+                }
+            }
+        }
+        FtQuery::Prefix(text) => {
+            if let Some(p) = lookups.prefixes.get(text) {
+                add_postings(p, &mut out);
+            }
+        }
+        FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
+            if let Some(p) = pattern_key(part).and_then(|k| lookups.patterns.get(&k)) {
+                add_postings(p, &mut out);
+            }
+        }
+        FtQuery::Or(parts) => {
+            for p in parts {
+                for (u, (words, s)) in spans(index, p, lookups, keep)? {
+                    out.entry(u)
+                        .or_insert_with(|| (words, Vec::new()))
+                        .1
+                        .extend(s);
+                }
+            }
+        }
+        _ => {
+            return Err(TextError::Definition(
+                "NEAR joins words, phrases, prefixes, wildcards and fuzzy words, or OR of them"
+                    .into(),
+            )
+            .into());
+        }
+    }
+    for (_, s) in out.values_mut() {
+        s.sort_unstable();
+        s.dedup();
+    }
+    Ok(out)
+}
+
+/// How many matches of the first part (in text order, or of any part
+/// when not `ordered`) start a run of every part, each at most `distance`
+/// words after the one before.
+fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool) -> u32 {
+    let chains = |order: &[usize], starts: &mut BTreeSet<u32>| {
+        let first = parts[order[0]];
+        for &(start, end) in first {
+            let mut end = end;
+            let mut ok = true;
+            for &k in &order[1..] {
+                let list = parts[k];
+                let i = list.partition_point(|s| s.0 <= end);
+                match list.get(i) {
+                    Some(&(s, e)) if s - end - 1 <= distance => end = e,
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                starts.insert(start);
+            }
+        }
+    };
+    let mut starts = BTreeSet::new();
+    let mut order: Vec<usize> = (0..parts.len()).collect();
+    if ordered {
+        chains(&order, &mut starts);
+    } else {
+        // Every order of the parts (Heap's algorithm).
+        let n = order.len();
+        let mut c = vec![0usize; n];
+        chains(&order, &mut starts);
+        let mut i = 1;
+        while i < n {
+            if c[i] < i {
+                if i % 2 == 0 {
+                    order.swap(0, i);
+                } else {
+                    order.swap(c[i], i);
+                }
+                chains(&order, &mut starts);
+                c[i] += 1;
+                i = 1;
+            } else {
+                c[i] = 0;
+                i += 1;
+            }
+        }
+    }
+    u32::try_from(starts.len()).unwrap_or(u32::MAX)
 }
 
 /// Scores the units `found` by BM25 among `n` units of `words` words in
