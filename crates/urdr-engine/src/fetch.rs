@@ -176,9 +176,15 @@ impl Fetcher {
         }
         let mut last = None;
         let mut tcp = None;
-        for a in &addresses {
+        for (i, a) in addresses.iter().enumerate() {
             let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
-            match TcpStream::connect_timeout(a, left.min(CONNECT_TIMEOUT)) {
+            // Leave the later addresses their share of the time: an
+            // address that never answers (on Windows, even one that
+            // refuses, such as `::1` for `localhost` when only IPv4
+            // listens) must not use up the whole download's deadline.
+            let tries_left = u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
+            let wait = (left / tries_left).clamp(Duration::from_millis(1), CONNECT_TIMEOUT);
+            match TcpStream::connect_timeout(a, wait) {
                 Ok(s) => {
                     tcp = Some(s);
                     break;
