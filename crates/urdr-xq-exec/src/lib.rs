@@ -44,6 +44,7 @@ mod schema_xpath;
 mod update;
 mod validate;
 mod validation;
+mod xqft;
 
 use std::collections::HashMap;
 use std::fmt;

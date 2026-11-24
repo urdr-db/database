@@ -22,6 +22,7 @@ pub mod path;
 pub mod postings;
 pub mod search;
 pub mod unit;
+pub mod xqft;
 
 pub use analysis::{
     ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, Language, Lemmatizer, Rule, Token,
