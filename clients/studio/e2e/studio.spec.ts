@@ -236,9 +236,9 @@ test.describe("with motion", () => {
   // The other tests keep the ink still (playwright.config.ts).
   test.use({ reducedMotion: "no-preference" });
 
-  test("a press or drag on the login screen's left half moves the ink", async ({ page, browser }) => {
+  test("a press or drag on the login screen's ink moves it", async ({ page, browser }) => {
     await page.goto("./");
-    const ink = page.locator(".hero canvas");
+    const ink = page.locator(".connect-ink canvas");
     await expect(ink).toHaveCSS("opacity", "1");
     await expect(ink).toHaveAttribute("data-motion", "running");
     await expect(ink).toHaveAttribute("data-ink", "still");
@@ -252,7 +252,8 @@ test.describe("with motion", () => {
     // It settles.
     await expect(ink).toHaveAttribute("data-ink", "still", { timeout: 8000 });
     // A click alone moves it too.
-    await page.locator(".hero").click({ position: { x: 300, y: 400 } });
+    // The words over the ink let presses through to it.
+    await page.mouse.click(box.x + 300, box.y + 400);
     await expect(ink).toHaveAttribute("data-ink", "moving");
 
     // Not with reduced motion: the ink is drawn once and stays still. The
@@ -261,11 +262,12 @@ test.describe("with motion", () => {
     await page.close();
     const still = await browser.newPage({ reducedMotion: "reduce" });
     await still.goto(url);
-    await expect(still.locator(".hero canvas")).toHaveCSS("opacity", "1");
-    await expect(still.locator(".hero canvas")).toHaveAttribute("data-motion", "still");
-    await still.locator(".hero").click({ position: { x: 300, y: 400 } });
+    await expect(still.locator(".connect-ink canvas")).toHaveCSS("opacity", "1");
+    await expect(still.locator(".connect-ink canvas")).toHaveAttribute("data-motion", "still");
+    const stillBox = (await still.locator(".hero").boundingBox())!;
+    await still.mouse.click(stillBox.x + 300, stillBox.y + 400);
     await still.waitForTimeout(300);
-    await expect(still.locator(".hero canvas")).toHaveAttribute("data-ink", "still");
+    await expect(still.locator(".connect-ink canvas")).toHaveAttribute("data-ink", "still");
     await still.close();
   });
 });

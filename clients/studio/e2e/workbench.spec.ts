@@ -218,10 +218,12 @@ test("the tab bar's + opens an XPath tab, and makes a document in the database w
   const form = page.getByRole("dialog");
   await choose(form.getByRole("combobox", { name: "Database" }), "fresh");
   await form.getByLabel("Collection").fill("made");
-  await form.getByLabel("Name").fill("fresh");
-  await expect(form).toContainText("Saved as fresh.xml");
+  // A new name each run, so the document is new.
+  const doc = `fresh${Date.now()}`;
+  await form.getByLabel("Name").fill(doc);
+  await expect(form).toContainText(`Saved as ${doc}.xml`);
   await form.getByRole("button", { name: "Create" }).click();
-  await expect(queryTabs(page).last()).toContainText("fresh.xml");
+  await expect(queryTabs(page).last()).toContainText(`${doc}.xml`);
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<root/>");
-  expect(await db.retrieveDocumentText("fresh", "made/fresh.xml")).toContain("<root/>");
+  expect(await db.retrieveDocumentText("fresh", `made/${doc}.xml`)).toContain("<root/>");
 });

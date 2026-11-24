@@ -186,10 +186,12 @@ test("uploads a folder into the open collection, and again to update it", async 
 
 test("makes a new document of any kind Studio edits in the open collection", async ({ page }) => {
   const db = await admin();
-  await db.createDatabase("drafts");
-  await db.createCollection("drafts", "notes");
+  // A fresh database each run, so the documents made here are new.
+  const name = `drafts${Date.now()}`;
+  await db.createDatabase(name);
+  await db.createCollection(name, "notes");
   await login(page);
-  await tree(page).getByRole("button", { name: "drafts" }).click();
+  await tree(page).getByRole("button", { name }).click();
   await page.getByRole("row", { name: /notes Collection/ }).click();
 
   // An XML document opens in a document tab, stored as XML.
@@ -198,7 +200,7 @@ test("makes a new document of any kind Studio edits in the open collection", asy
   await dialog(page).getByLabel("Name").fill("first");
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<root/>");
-  expect(await db.retrieveDocumentText("drafts", "notes/first.xml")).toContain("<root/>");
+  expect(await db.retrieveDocumentText(name, "notes/first.xml")).toContain("<root/>");
 
   // A query is stored as written, and opens in a tab that runs it.
   await page.getByRole("button", { name: "Browse", exact: true }).click();
