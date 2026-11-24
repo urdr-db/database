@@ -359,6 +359,19 @@ impl<'a> Parser<'a> {
         self.doctype_seen.then_some(&self.dtd.model)
     }
 
+    /// The unparsed entities the document's DTD declares, by name, each
+    /// by its first declaration; empty for a document without a DTD. A
+    /// relative system identifier is resolved against the base URI of the
+    /// entity that declares it.
+    #[must_use]
+    pub fn unparsed_entities(&self) -> Vec<crate::doctype::UnparsedEntity> {
+        if self.doctype_seen {
+            self.dtd.unparsed_entities()
+        } else {
+            Vec::new()
+        }
+    }
+
     /// How far the parser has read the document entity, in bytes. For UTF-8
     /// input this is an offset into the input after any byte order mark;
     /// for other encodings it counts the decoded text. Right

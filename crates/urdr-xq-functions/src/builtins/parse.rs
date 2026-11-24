@@ -7,7 +7,7 @@
 //! URI becomes the document's base URI; the document has no document URI.
 
 use urdr_xdm::{Item, Sequence, XdmError, XdmResult};
-use urdr_xml_parse::{Event, ParseOptions, TreeBuilder, parse_to_events};
+use urdr_xml_parse::{Event, ParseOptions, Parser, TreeBuilder, parse_to_events};
 
 use super::{Context, string_or_empty};
 
@@ -31,12 +31,21 @@ fn parse(args: &[Sequence], cx: &dyn Context, fragment: bool) -> XdmResult<Seque
     let base = cx.static_base_uri();
     let options = ParseOptions {
         xml11: cx.xml11(),
+        // The base for the unparsed entities' system identifiers.
+        base_uri: base.as_deref(),
         ..ParseOptions::default()
     };
+    let mut entities = Vec::new();
     let events = if fragment {
         fragment_events(&text)?
     } else {
-        parse_to_events(text.as_bytes(), options).map_err(|e| not_xml(&e))?
+        let mut parser = Parser::new(text.as_bytes(), options).map_err(|e| not_xml(&e))?;
+        let mut events = Vec::new();
+        while let Some(e) = parser.next_event().map_err(|e| not_xml(&e))? {
+            events.push(e);
+        }
+        entities = parser.unparsed_entities();
+        events
     };
     // A fragment's document node keeps text at its top level, which a
     // whole document's does not have.
@@ -53,6 +62,7 @@ fn parse(args: &[Sequence], cx: &dyn Context, fragment: bool) -> XdmResult<Seque
     if fragment {
         builder.end().map_err(|e| not_xml(&e))?;
     }
+    builder.unparsed_entities(entities);
     let tree = builder.finish().map_err(|e| not_xml(&e))?;
     Ok(Sequence::one(Item::Node(tree.root_handle())))
 }

@@ -39,4 +39,24 @@ Urdr offers every optional part of Full Text, so it never raises the errors by w
 
 ## Evaluation
 
-Not built yet: lowering a query with `contains text` or a score variable raises `urdr:NIMP0001`, and the protocol handshake does not report the Full Text feature until evaluation is complete.
+`urdr-xq-plan` keeps a selection in its syntax-tree shape with the expressions inside lowered (`OpKind::FtContains`); `let score` becomes `OpKind::FtScore` and `for … score` a score variable on the `for` clause. `urdr-xq-exec` evaluates the expressions inside a selection with the focus of the `contains text` expression, then matches it against each item with `urdr_fulltext_core::xqft`, which follows the specification's formal semantics (the *AllMatches* model) function by function. Nothing uses an index yet: each item's text is read and searched directly.
+
+**Text.** Words are cut at Unicode word boundaries (UAX #29), as the analyzers do. A sentence ends at `.`, `!` or `?` (and their full-width and other script forms). Markup inside running text does not split words or paragraphs: an element whose parent also has text of its own (mixed content, such as `<b>p</b>rototypes` inside a `<p>`) is read as part of that text. Every other element start or end is a paragraph break, so `<title>Web</title><p>Site</p>` holds two words in two paragraphs. Comments and processing instructions inside a node are not part of its text. An atomic item is searched as its string value.
+
+**Match options.**
+
+- `case insensitive` (the default) folds case; `lowercase` and `uppercase` match text written in that case.
+- `diacritics insensitive` (the default) ignores combining marks.
+- `stemming` uses the Snowball stemmer of the `language` option, English when there is none (decision [`english-stemming`](../decisions/english-stemming.md)). A language without a Snowball stemmer, such as Czech or Latin, matches words as written. The `language` option must be an `xs:language` (`XPTY0004`) with a two- or three-letter primary subtag (`FTST0009` otherwise).
+- `wildcards`: `.` is any character, with `.?`, `.*`, `.+` and `.{n,m}`; `\` escapes a character. Escaped punctuation at the end of a word is not part of it, as the text's words leave it out (`specialist\.` finds `specialist.`). A wrong pattern raises `FTDY0020`.
+- `thesaurus at "uri"` reads the document at that URI from the available documents (decision [`xqft-resources`](../decisions/xqft-resources.md)), in the format of the W3C suite's `thesaurus.xsd`: `entry` elements, each a `term` with `synonym`s, each a `term` with `relationship`s (`UF`, `NT`, `broader term`, … in short or long form). A term is searched with the terms it leads to, `relationship` and `levels` limiting which; a missing thesaurus raises `FTST0018`. Urdr has no default thesaurus, so `thesaurus default` uses none.
+- `stop words at "uri"` reads the text resource at that URI, words separated by white space; a missing list raises `FTST0008`. A stop word in the query matches any one word of the text. Urdr has no default stop words.
+- Extension options Urdr does not know are ignored.
+
+**Positional filters** follow the formal semantics: `window` and `distance` join the parts of a match into one span. As the Full Text 3.0 test suite expects, `ordered` applies before the other filters of the same selection, and `different sentence` (or `paragraph`) needs at least two parts, no two of them inside one and the same sentence. `entire content` needs every word of the text covered by parts that are each contiguous.
+
+**Scores** are between 0 and 1. A `contains text` that is false scores 0; one that is true scores `1 - 0.5 / n` for the `n` ways its selection matches the best item, so more occurrences score higher. `and` takes the lower score of its operands, `or` the higher, `fn:not` one minus the score. A path or filter scores the best of its items; in `for $x score $s in E`, an item a predicate chose has that predicate's score, any other item 1. Any other expression scores 1 if its effective boolean value is true and 0 otherwise. Weights must be between -1000 and 1000 (`FTDY0016`) and do not change scores yet.
+
+**Limits.** Combining matches can multiply them (`ftand` takes every pair, `occurs` and `ftnot` every combination), so an evaluation step that would hold more than 100,000 matches stops with `urdr:LIMT0001`. `occurs … times` is computed without the exponential construction of the formal semantics but gives the same answers.
+
+Unsupported-feature errors never count as passes in the test suite (decision [`xqft-scoring`](../decisions/xqft-scoring.md)). The suite gate (`engine_passes_enough_of_the_suite` in `urdr-qt3-runner/tests/xqftts.rs`) requires 85% of applicable tests.

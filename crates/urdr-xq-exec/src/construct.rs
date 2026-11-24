@@ -227,6 +227,10 @@ impl TreeSource for PreservedTree {
         self.inner.document_uri(node)
     }
 
+    fn unparsed_entity(&self, node: NodeKey, name: &str) -> Option<urdr_xdm::UnparsedEntity> {
+        self.inner.unparsed_entity(node, name)
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         self.inner.compare(a, b)
     }

@@ -158,8 +158,13 @@ fn loads_the_whole_suite_with_pinned_counts() {
     }
 }
 
+/// The share of applicable tests the engine must pass: FT-06's target.
+/// CI fails when a change drops the engine below it. Unsupported-feature
+/// errors never pass (decision `xqft-scoring`).
+const MIN_PASS_RATE: f64 = 0.85;
+
 #[test]
-fn engine_runs_the_whole_suite_without_harness_errors() {
+fn engine_passes_enough_of_the_suite() {
     let Some(catalog) = load_suite() else { return };
     // Deeply recursive test queries need more stack than a test thread
     // has, as in the `urdr-xqftts` binary.
@@ -177,12 +182,21 @@ fn engine_runs_the_whole_suite_without_harness_errors() {
         .unwrap();
     let cases: Vec<_> = results.iter().flat_map(|s| &s.cases).collect();
     assert_eq!(cases.len(), PINNED_TEST_CASES);
+    let (mut pass, mut applicable) = (0usize, 0usize);
     for c in cases {
-        assert!(
-            !matches!(c.outcome, Outcome::Error(_)),
-            "{}: harness error: {:?}",
-            c.name,
-            c.outcome
-        );
+        match &c.outcome {
+            Outcome::Pass => pass += 1,
+            Outcome::Fail(_) => {}
+            Outcome::Error(why) => panic!("{}: harness error: {why}", c.name),
+            Outcome::NotApplicable(_) => continue,
+        }
+        applicable += 1;
     }
+    let rate = pass as f64 / applicable as f64;
+    assert!(
+        rate >= MIN_PASS_RATE,
+        "{pass} of {applicable} applicable XQFTTS tests pass ({:.1}%), below {:.0}%",
+        rate * 100.0,
+        MIN_PASS_RATE * 100.0
+    );
 }

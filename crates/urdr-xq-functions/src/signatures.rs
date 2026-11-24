@@ -33,6 +33,12 @@ pub enum Namespace {
     /// `urn:urdr:xpath`, Urdr's dynamic XPath evaluation, which
     /// `xsl:evaluate` runs on (decision `xsl-evaluate`), prefix `xpath`.
     Xpath,
+    /// `urn:urdr`, Urdr's own functions, prefix `urdr`: the unparsed
+    /// entities of a document (decision `unparsed-entity-functions`). Its
+    /// updating functions, `urdr:delete-document` and
+    /// `urdr:rename-document` (decision U-D4), are not in the table: the
+    /// query layers handle them.
+    Urdr,
 }
 
 impl Namespace {
@@ -47,11 +53,12 @@ impl Namespace {
             Namespace::Ft => FT_NAMESPACE,
             Namespace::Validate => VALIDATE_NAMESPACE,
             Namespace::Xpath => XPATH_NAMESPACE,
+            Namespace::Urdr => URDR_NAMESPACE,
         }
     }
 
     /// The prefix the namespace is usually bound to: `fn`, `math`, `map`,
-    /// `array`, `ft`, `validate` or `xpath`.
+    /// `array`, `ft`, `validate`, `xpath` or `urdr`.
     #[must_use]
     pub fn prefix(self) -> &'static str {
         match self {
@@ -62,6 +69,7 @@ impl Namespace {
             Namespace::Ft => "ft",
             Namespace::Validate => "validate",
             Namespace::Xpath => "xpath",
+            Namespace::Urdr => "urdr",
         }
     }
 
@@ -76,6 +84,7 @@ impl Namespace {
             Namespace::Ft,
             Namespace::Validate,
             Namespace::Xpath,
+            Namespace::Urdr,
         ]
         .into_iter()
         .find(|ns| ns.uri() == uri)
@@ -92,9 +101,9 @@ pub const VALIDATE_NAMESPACE: &str = "urn:urdr:validate";
 /// `xsl-evaluate`).
 pub const XPATH_NAMESPACE: &str = "urn:urdr:xpath";
 
-/// `urn:urdr`, Urdr's own functions, prefix `urdr`: so far the document
-/// functions of XQuery Update (decision U-D4), which the query layers
-/// handle themselves.
+/// `urn:urdr`, Urdr's own functions, prefix `urdr`: the unparsed-entity
+/// functions, and the document functions of XQuery Update (decision U-D4),
+/// which the query layers handle themselves.
 pub const URDR_NAMESPACE: &str = "urn:urdr";
 
 /// One built-in function: a name and the arities it accepts.
@@ -406,6 +415,8 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Validate, "schematron", 0b1100, None),
     sig(Namespace::Validate, "schematron-report", 0b1100, None),
     sig(Namespace::Xpath, "evaluate", 0b110, None),
+    sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),
+    sig(Namespace::Urdr, "unparsed-entity-uri", 0b100, None),
 ];
 
 #[cfg(test)]
@@ -450,8 +461,13 @@ mod tests {
             lookup(XPATH_NAMESPACE, "evaluate", Version::V3_1)
                 .is_some_and(|f| f.accepts(1) && f.accepts(2) && !f.accepts(3))
         );
+        assert!(
+            lookup(URDR_NAMESPACE, "unparsed-entity-uri", Version::V3_1)
+                .is_some_and(|f| f.accepts(2) && !f.accepts(1))
+        );
+        assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`.
-        assert_eq!(FUNCTIONS.len(), 206);
+        // 1 of `xpath`, 2 of `urdr`.
+        assert_eq!(FUNCTIONS.len(), 208);
     }
 }

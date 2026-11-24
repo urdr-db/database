@@ -63,8 +63,10 @@ filled as the tools catch up. The shell reference
   line and column, never a wrong result.
 - **Full-text search** works through Urdr's own functions, `ft:search`,
   `ft:score` and `ft:snippet` ([Full-text search](full-text.md)), with
-  or without an index. The W3C Full Text syntax (`contains text`) is not
-  supported yet.
+  or without an index. The W3C Full Text syntax (`contains text`, with
+  score variables and thesauri) works too, searching the text directly
+  without an index
+  ([XQuery Full Text](../query/xquery-full-text.md)).
 - **XQuery Update** (`insert node`, `replace value of node`,
   `delete node`, `rename node`, `copy … modify`) changes stored
   documents from every tool, Studio included, either at once or as a

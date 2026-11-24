@@ -99,7 +99,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
-| [`unparsed-entity-functions`](unparsed-entity-functions.md) | 2026-11-24 | XSLT's unparsed-entity functions run on public `urdr:unparsed-entity-uri` and `urdr:unparsed-entity-public-id`, which queries may call |
+| [`unparsed-entity-functions`](unparsed-entity-functions.md) | 2026-11-24 | XSLT's unparsed-entity functions run on the public engine functions `urdr:unparsed-entity-uri` and `urdr:unparsed-entity-public-id`, which read the entities the in-memory tree keeps |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`user-type-values`](user-type-values.md) | 2026-11-21 | An atomic value links to its schema-defined type by a small number into a process-wide list, beside its built-in type |
 | [`validate-request`](validate-request.md) | 2026-11-21 | Clients check a text against its schema without storing it with `Validate` (protocol 1.1); issues name their node by path |
