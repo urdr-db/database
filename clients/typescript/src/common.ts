@@ -41,6 +41,7 @@ export {
   Client,
   CLIENT_NAME,
   CLIENT_VERSION,
+  DEFAULT_CONNECT_TIMEOUT_MS,
   type CollectionIndexes,
   ResultItem,
   type Credentials,

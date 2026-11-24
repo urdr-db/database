@@ -2,7 +2,7 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import * as tls from "node:tls";
-import { Client, type Credentials, type Transport } from "./client.js";
+import { Client, type Credentials, type Transport, withinConnectTimeout } from "./client.js";
 import { importKind, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
 
 /** ALPN protocol id of Ratatoskr 1. */
@@ -50,27 +50,33 @@ class TlsTransport implements Transport {
 /** Connects over TLS 1.3 and logs in with SCRAM-SHA-256-PLUS. */
 export async function connect(options: ConnectOptions): Promise<Client> {
   const host = options.host ?? "localhost";
-  const socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
-    const s = tls.connect({
-      host,
-      port: options.port ?? DEFAULT_PORT,
-      servername: options.servername ?? host,
-      ca: options.ca,
-      minVersion: "TLSv1.3",
-      ALPNProtocols: [ALPN],
+  const port = options.port ?? DEFAULT_PORT;
+  let socket: tls.TLSSocket | undefined;
+  const work = (async () => {
+    socket = await new Promise<tls.TLSSocket>((resolve, reject) => {
+      const s = tls.connect({
+        host,
+        port,
+        servername: options.servername ?? host,
+        ca: options.ca,
+        minVersion: "TLSv1.3",
+        ALPNProtocols: [ALPN],
+      });
+      socket = s;
+      // Requests are written in pieces and then answered: without this, the
+      // last piece of each can wait for the server's delayed acknowledgement
+      // (Nagle's algorithm).
+      s.setNoDelay(true);
+      s.once("secureConnect", () => resolve(s));
+      s.once("error", reject);
     });
-    // Requests are written in pieces and then answered: without this, the
-    // last piece of each can wait for the server's delayed acknowledgement
-    // (Nagle's algorithm).
-    s.setNoDelay(true);
-    s.once("secureConnect", () => resolve(s));
-    s.once("error", reject);
-  });
-  if (socket.alpnProtocol && socket.alpnProtocol !== ALPN) {
-    socket.destroy();
-    throw new Error(`server chose ALPN protocol ${socket.alpnProtocol}, not ${ALPN}`);
-  }
-  return Client.open(new TlsTransport(socket), options, options.maxFrameSize);
+    if (socket.alpnProtocol && socket.alpnProtocol !== ALPN) {
+      socket.destroy();
+      throw new Error(`server chose ALPN protocol ${socket.alpnProtocol}, not ${ALPN}`);
+    }
+    return Client.open(new TlsTransport(socket), options, options.maxFrameSize);
+  })();
+  return withinConnectTimeout(options.connectTimeoutMs, `${host}:${port}`, work, () => socket?.destroy());
 }
 
 /**

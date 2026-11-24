@@ -58,3 +58,18 @@ export class ConnectionClosedError extends Error {
     this.name = "ConnectionClosedError";
   }
 }
+
+/**
+ * Connecting and logging in took longer than the connect time limit
+ * (`connectTimeoutMs`, 30 s by default): the server accepted the
+ * connection but did not answer, or the network dropped it silently.
+ */
+export class ConnectTimeoutError extends Error {
+  constructor(
+    readonly where: string,
+    readonly limitMs: number,
+  ) {
+    super(`no answer from ${where} within ${limitMs % 1000 === 0 ? `${limitMs / 1000} s` : `${limitMs} ms`}`);
+    this.name = "ConnectTimeoutError";
+  }
+}
