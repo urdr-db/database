@@ -22,6 +22,9 @@ export interface StoredTab {
   parameters?: string;
   /** A stylesheet tab's initial template, such as `main`. */
   initialTemplate?: string;
+  /** Whether a stylesheet tab checks `xsl:assert` when it runs; off by
+   * default, as the XSLT specification asks. */
+  assertions?: boolean;
   /** Set on a tab that edits a file of a project (decision
    * `studio-projects`): its text is kept in the project, not here, and
    * the file's extension says how the tab runs it. */

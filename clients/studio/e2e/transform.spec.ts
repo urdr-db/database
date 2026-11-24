@@ -116,6 +116,59 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
   await expect(page.getByRole("button", { name: /^Parameters 1 set/ })).toBeVisible();
 });
 
+const TALKS = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template name="main">
+    <xsl:message>first note</xsl:message>
+    <xsl:message>second note</xsl:message>
+    <xsl:assert test="1 = 2">numbers disagree</xsl:assert>
+    <done/>
+  </xsl:template>
+</xsl:stylesheet>`;
+
+test("shows a stylesheet's messages and checks xsl:assert when asked", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await newStylesheetTab(page);
+  await page.getByRole("button", { name: /^Parameters none/ }).click();
+  let params = page.getByRole("form", { name: "Stylesheet parameters" });
+  await params.getByLabel("Initial template").fill("main");
+  await params.getByRole("button", { name: "Apply" }).click();
+  await typeAll(page, TALKS);
+  await page.getByRole("button", { name: /^Run/ }).click();
+
+  // Assertions are off: the run succeeds, and its messages are counted
+  // under Messages, in the order the stylesheet made them.
+  const results = page.getByRole("region", { name: "Results" });
+  await expect(results.locator(".output pre")).toContainText("<done/>");
+  const messagesTab = page.getByRole("tab", { name: /Messages/ });
+  await expect(messagesTab.locator(".count")).toHaveText("2");
+  await messagesTab.click();
+  await expect(results.locator(".message pre")).toHaveText(["first note", "second note"]);
+
+  // With assertions on, the false one stops the run; the messages made
+  // before it show under the error, and the assertion's own text too.
+  await page.getByRole("button", { name: /^Parameters template main/ }).click();
+  params = page.getByRole("form", { name: "Stylesheet parameters" });
+  await params.getByLabel(/Check xsl:assert/).check();
+  await params.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("button", { name: /^Parameters template main, assertions on/ })).toBeVisible();
+  await page.getByRole("button", { name: /^Run/ }).click();
+  await expect(results.getByRole("alert").locator(".code-name")).toHaveText(/XTMM9001/);
+  const texts = results.locator(".message pre");
+  await expect(texts).toHaveCount(4);
+  await expect(texts.nth(1)).toHaveText("first note");
+  await expect(texts.nth(2)).toHaveText("second note");
+  await expect(texts.nth(3)).toContainText("numbers disagree");
+
+  // The choice comes back after a reload.
+  // Tabs are kept a moment after the last change.
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("urdr-studio.tabs") ?? "")).toContain('"assertions":true');
+  await page.reload();
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await page.getByRole("tab", { name: /Stylesheet 1/ }).click();
+  await expect(page.getByRole("button", { name: /^Parameters template main, assertions on/ })).toBeVisible();
+});
+
 test("says a schema in a stylesheet tab is not a stylesheet, without running it", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Query", exact: true }).click();

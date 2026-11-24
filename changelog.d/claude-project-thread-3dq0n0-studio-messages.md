@@ -1,0 +1,1 @@
+- Studio: stylesheet tabs list `xsl:message` output and failed `xsl:assert` texts under Messages, also when a run stops, and Parameters has a Check xsl:assert switch, kept with the tab.

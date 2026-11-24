@@ -124,6 +124,9 @@ interface Message {
   span?: SourceSpan;
   /** What the error means for the user's data, in plain words. */
   hint?: string;
+  /** An `xsl:message`, or a failed `xsl:assert`, of the last stylesheet
+   * run; a new run replaces them. */
+  fromStylesheet?: boolean;
 }
 
 type Status = "idle" | "running" | "done" | "failed" | "cancelled";
@@ -423,13 +426,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, kindPicked }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, file, kindPicked }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, file, kindPicked, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, file, kindPicked, text: keep ? text : "" };
         }),
         scope,
       );
@@ -1169,24 +1172,32 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     aborts.current.get(id)?.abort();
     const abort = new AbortController();
     aborts.current.set(id, abort);
-    const options: TransformOptions = { signal: abort.signal, parameters };
+    // The stylesheet's messages, in the order it made them; shown also
+    // when it fails, so that a terminating message says why.
+    const said: Message[] = [];
+    const options: TransformOptions = {
+      signal: abort.signal,
+      parameters,
+      assertions: !!tab.assertions,
+      onMessage: (text) => said.push({ kind: "info", code: "xsl:message", text, fromStylesheet: true }),
+    };
     if (tab.context) options.source = { database: tab.context.database, path: tab.context.path };
     if (tab.initialTemplate?.trim()) options.initialTemplate = tab.initialTemplate.trim();
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     const sheet = tab.document ? { database: tab.document.database, path: tab.document.path, text } : { text };
-    patch(id, () => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results" }));
+    patch(id, (t) => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results", messages: t.messages.filter((m) => !m.fromStylesheet) }));
     onStatus("Transforming…");
     const started = performance.now();
     try {
       const results = await client.transform(sheet, options);
       const outputs = results.map((r) => ({ href: r.href, method: r.method, mediaType: r.mediaType, text: r.text() }));
       const elapsedMs = performance.now() - started;
-      patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs }, outputs }));
-      onStatus(`Done in ${formatMs(elapsedMs)}`);
+      patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs }, outputs, messages: [...said, ...t.messages] }));
+      onStatus(said.length ? `Done in ${formatMs(elapsedMs)}, ${said.length} ${said.length === 1 ? "message" : "messages"}` : `Done in ${formatMs(elapsedMs)}`);
     } catch (e) {
       const elapsedMs = performance.now() - started;
       if (abort.signal.aborted) {
-        patch(id, (t) => ({ run: { ...t.run, status: "cancelled", elapsedMs }, messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...t.messages] }));
+        patch(id, (t) => ({ run: { ...t.run, status: "cancelled", elapsedMs }, messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...said, ...t.messages] }));
         onStatus("Cancelled");
         return;
       }
@@ -1195,7 +1206,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         err instanceof UrdrError
           ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
           : { kind: "error", text: err.message };
-      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...t.messages] }));
+      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...said, ...t.messages] }));
       onStatus(m.code ? `Failed: ${m.code}` : "Failed");
       if (m.span && view.current && !m.span.moduleUri && id === activeRef.current) showError(view.current, m.span, m.text);
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
@@ -1651,6 +1662,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                           trigger={parametersButton}
                           parameters={active.parameters ?? ""}
                           initialTemplate={active.initialTemplate ?? ""}
+                          assertions={!!active.assertions}
                           onDone={(v) => {
                             if (v) patch(active.id, () => v);
                             setParametersOpen(false);
@@ -1812,7 +1824,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   {v === "problems" && !!active.problems?.length && <span className="count">{active.problems.length}</span>}
                   {v === "results" && run.items.length > 0 && <span className="count">{run.items.length}</span>}
                   {v === "results" && !!active.outputs?.length && <span className="count">{active.outputs.length}</span>}
-                  {v === "messages" && active.messages.some((m) => m.kind === "error") && <span className="count">{active.messages.length}</span>}
+                  {v === "messages" && active.messages.some((m) => m.kind === "error" || m.fromStylesheet) && <span className="count">{active.messages.length}</span>}
                 </button>
               ))}
             </div>
@@ -2439,29 +2451,34 @@ function contextSuggestions(lister: Lister | undefined) {
   };
 }
 
-/** "2 set", "main", or "none": what the Parameters picker shows. */
+/** "2 set", "template main", "assertions on", or "none": what the
+ * Parameters picker shows. */
 function parameterSummary(tab: Tab): string {
   const n = Object.keys(parseParameters(tab.parameters).parameters).length;
   const template = tab.initialTemplate?.trim();
-  const parts = [n ? `${n} set` : "", template ? `template ${template}` : ""].filter(Boolean);
+  const parts = [n ? `${n} set` : "", template ? `template ${template}` : "", tab.assertions ? "assertions on" : ""].filter(Boolean);
   return parts.length ? parts.join(", ") : "none";
 }
 
 /** The Parameters popover of a stylesheet tab: its `xsl:param` values,
- * one `name = value` per line, and the initial template. */
+ * one `name = value` per line, the initial template, and whether
+ * `xsl:assert` is checked. */
 function ParametersForm({
   trigger,
   parameters,
   initialTemplate,
+  assertions,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   parameters: string;
   initialTemplate: string;
-  onDone: (v: { parameters: string; initialTemplate: string } | undefined) => void;
+  assertions: boolean;
+  onDone: (v: { parameters: string; initialTemplate: string; assertions: boolean } | undefined) => void;
 }) {
   const [text, setText] = useState(parameters);
   const [template, setTemplate] = useState(initialTemplate);
+  const [checks, setChecks] = useState(assertions);
   const error = parseParameters(text).error;
   const form = useRef<HTMLFormElement>(null);
   useDismiss([form, trigger], () => onDone(undefined));
@@ -2474,7 +2491,7 @@ function ParametersForm({
       style={at && { left: at.left, top: at.top, width: at.width }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!error) onDone({ parameters: text, initialTemplate: template.trim() });
+        if (!error) onDone({ parameters: text, initialTemplate: template.trim(), assertions: checks });
       }}
     >
       <span style={{ color: "var(--muted)" }}>
@@ -2493,8 +2510,14 @@ function ParametersForm({
         <span>Initial template</span>
         <input className="input small mono" value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="none: apply templates to the source" spellCheck={false} />
       </label>
+      <label className="check">
+        <input type="checkbox" checked={checks} onChange={(e) => setChecks(e.target.checked)} />
+        <span>
+          Check <span className="mono">xsl:assert</span>: a false assertion stops the run, and its message shows under Messages
+        </span>
+      </label>
       <div className="buttons">
-        <button type="button" className="btn ghost" onClick={() => onDone({ parameters: "", initialTemplate: "" })}>
+        <button type="button" className="btn ghost" onClick={() => onDone({ parameters: "", initialTemplate: "", assertions: false })}>
           Clear
         </button>
         <button type="submit" className="btn primary" disabled={!!error}>
