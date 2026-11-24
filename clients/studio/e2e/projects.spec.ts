@@ -649,6 +649,15 @@ test("creates, renames and deletes files and folders in a folder on disk", async
   expect(await onDisk(page, "edition/.git/HEAD")).toBe("ref: refs/heads/main");
 });
 
+/** A folder's `.urdr-project.json`, or undefined while it is not written. */
+async function manifestOn(page: Page, folder: string): Promise<{ name?: string; bookmarks?: unknown[] } | undefined> {
+  try {
+    return JSON.parse((await onDisk(page, `${folder}/.urdr-project.json`))!) as { name?: string; bookmarks?: unknown[] };
+  } catch {
+    return undefined;
+  }
+}
+
 test("renames a folder project from the workbench, and adds databases to projects from Query and Browse", async ({ page }) => {
   const c = await connectClient({
     port: Number(process.env.URDR_PORT),
@@ -675,7 +684,7 @@ test("renames a folder project from the workbench, and adds databases to project
   await dialog(page).getByLabel("Name").fill("Charters");
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
   await expect(panel(page).getByRole("button", { name: "Project Charters" })).toBeVisible();
-  await expect.poll(async () => JSON.parse((await onDisk(page, "charters-work/.urdr-project.json"))!).name).toBe("Charters");
+  await expect.poll(async () => (await manifestOn(page, "charters-work"))?.name).toBe("Charters");
 
   // Add databases, in the "In the database" section, ticks databases in.
   const inDatabase = page.locator(".page:not([hidden])").getByRole("complementary", { name: "In the database" });
@@ -683,7 +692,7 @@ test("renames a folder project from the workbench, and adds databases to project
   await dialog(page).getByRole("checkbox", { name: "charters" }).check();
   await dialog(page).getByRole("button", { name: "Save", exact: true }).click();
   await expect(inDatabase.getByRole("list", { name: "Bookmarks" }).getByRole("listitem")).toHaveText([/charters/]);
-  await expect.poll(async () => JSON.parse((await onDisk(page, "charters-work/.urdr-project.json"))!).bookmarks).toEqual([{ kind: "database", database: "charters", path: "" }]);
+  await expect.poll(async () => (await manifestOn(page, "charters-work"))?.bookmarks).toEqual([{ kind: "database", database: "charters", path: "" }]);
 
   // Browse adds the database it shows to any project.
   await rail(page, "Browse").click();

@@ -558,9 +558,14 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                     <Icon name="query" size={14} />
                     Query this {at.path ? "collection" : "database"}
                   </button>
-                  <button type="button" className="btn" onClick={() => setModal({ kind: "add-to-project", place: placeBookmark(at) })}>
-                    <Icon name="project" badge="plus" size={14} />
-                    Add to project
+                  <button
+                    type="button"
+                    className="btn icon"
+                    aria-label="Add to project"
+                    title={`Add this ${at.path ? "collection" : "database"} to a project`}
+                    onClick={() => setModal({ kind: "add-to-project", place: placeBookmark(at) })}
+                  >
+                    <Icon name="project" badge="plus" size={15} />
                   </button>
                   {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
                     <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>

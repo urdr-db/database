@@ -240,7 +240,8 @@ sees it; it only sees what you later choose to save into it.
     section, or the button while it is empty) lists the server's
     databases: tick the ones the project works with, untick the ones it
     no longer does.
-  - In Browse, **Add to project** at the top of a database or collection
+  - In Browse, the **Add to project** button (the project icon with a
+    plus) at the top of a database or collection
     adds it to a project you pick, the open one first. Right-click a
     database, collection or XML document for **Add to** the open project,
     or **Add to another project…**.
