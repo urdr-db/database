@@ -28,10 +28,10 @@
   --accent-2: #a4521f;
   --accent-2-tint: rgba(164, 82, 31, 0.1);
   --accent-ring: rgba(15, 92, 76, 0.22);
-  /* Focus: a glow around the control, never a coloured line on its rounded
-     border; strong enough to stand 3:1 against the window. */
-  --focus-ring: rgba(15, 92, 76, 0.55);
-  --focus-glow: 0 0 0 1px rgba(15, 92, 76, 0.25), 0 0 8px 2px var(--focus-ring);
+  /* Focus: a focused field's own border turns `focus-border`; anything
+     else focused gets a 1 px ring in the same green, and no glow. */
+  --focus-line: 0 0 0 1px var(--focus-border);
+  --focus-border: #0f5c4c;
   --danger: #b3261e;
   --ok: #0f6b55;
   --glass: rgba(255, 255, 255, 0.72);
@@ -84,8 +84,9 @@
   --accent-2: #e08a4e;
   --accent-2-tint: rgba(224, 138, 78, 0.18);
   --accent-ring: rgba(23, 120, 95, 0.35);
-  --focus-ring: rgba(76, 201, 164, 0.6);
-  --focus-glow: 0 0 0 1px rgba(76, 201, 164, 0.25), 0 0 8px 2px var(--focus-ring);
+  --focus-line: 0 0 0 1px var(--focus-border);
+  /* Lighter than the dark accent, so it stands 3:1 on the dark surface. */
+  --focus-border: #2fa884;
   --danger: #f2857c;
   --ok: #4cc9a4;
   --glass: rgba(22, 34, 29, 0.72);
