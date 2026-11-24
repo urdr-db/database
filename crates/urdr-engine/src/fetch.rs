@@ -55,7 +55,7 @@ impl<T: Read + Write + Send> SchemaStream for T {}
 /// TLS for schema downloads: wraps a TCP connection the engine opened to
 /// an address it checked. The implementation must check the server's
 /// certificate for `host`. The engine sets the socket's timeouts itself,
-/// on its own handle to the same socket.
+/// on `tcp` before it is wrapped and on its own handle to the same socket.
 pub trait SchemaTls: Send + Sync + std::fmt::Debug {
     /// The TLS connection over `tcp` to `host`, a name or an IP address
     /// (IPv6 without brackets).
@@ -196,6 +196,14 @@ impl Fetcher {
             Some(t) => t,
             None => return Err(io(last.unwrap_or_else(timed_out))),
         };
+        // On the connection's own handle too: on Windows a timeout set on
+        // the clone below does not reach reads made through `tcp`, so
+        // without this a site that never answers holds the download past
+        // its limit. Each read then waits at most the time left now, and
+        // Deadline refuses to start one after the deadline.
+        let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
+        tcp.set_read_timeout(Some(left)).map_err(io)?;
+        tcp.set_write_timeout(Some(left)).map_err(io)?;
         let sock = tcp.try_clone().map_err(io)?;
         let inner: Box<dyn SchemaStream> = if target.secure {
             let tls = self

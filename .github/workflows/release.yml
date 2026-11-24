@@ -21,8 +21,9 @@ name: Release
 # other than the one in Cargo.toml) it first sets the new version in every
 # file and folds the changelog, as one commit on a temporary
 # `release/vVERSION` branch, and tests and builds that commit; a published
-# release then fast-forwards main to it before tagging it, so a run that
-# fails, or a dry run, leaves main as it was. See docs/releasing.md.
+# release then brings it into main (a fast-forward, or a merge when main
+# moved during the run) and tags it, so a run that fails, or a dry run,
+# leaves main as it was. See docs/releasing.md.
 
 on:
   push:
@@ -465,16 +466,26 @@ jobs:
       SHA: ${{ needs.version.outputs.sha }}
       BRANCH: ${{ needs.version.outputs.branch }}
     steps:
-      # A bump is on its own branch until now. Moving main to it fails if
-      # main gained commits during the run, before anything is published;
-      # run the release again then.
-      - name: Move main to the release commit
+      # A bump is on its own branch until now. Main is fast-forwarded to it
+      # when main has not moved; when other pull requests were merged during
+      # the run, the release commit is merged into main instead. The tag
+      # stays on the tested release commit either way. Only a conflict (both
+      # sides changed the same lines, such as a version) stops the release
+      # here, before anything is published; run it again then.
+      - name: Bring the release commit into main
         if: env.BRANCH != ''
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
-            -f sha="$SHA" -F force=false
+          if out=$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/main" \
+               -f sha="$SHA" -F force=false 2>&1); then
+            echo "main fast-forwarded to $SHA"
+          else
+            echo "$out"
+            echo "main has moved since the run started; merging $SHA into it"
+            gh api "repos/$GITHUB_REPOSITORY/merges" -f base=main -f head="$SHA" \
+              -f commit_message="Merge release $VERSION into main" --jq '.sha // empty'
+          fi
       # A release started by hand tags the tested commit only now, after
       # every check has passed, so a failed run leaves no tag behind. (A tag
       # pushed with GITHUB_TOKEN does not start this workflow again.)
