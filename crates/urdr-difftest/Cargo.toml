@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-quick-xml = "0.41.0"
+quick-xml = "0.42.0"
 serde_json = "1.0.154"
 urdr-bench = { path = "../urdr-bench" }
 urdr-engine = { path = "../urdr-engine" }

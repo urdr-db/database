@@ -232,10 +232,6 @@ fn quick(reader: Box<dyn BufRead + '_>) -> Reader<Box<dyn BufRead + '_>> {
     r
 }
 
-fn utf8(bytes: &[u8]) -> Result<&str> {
-    std::str::from_utf8(bytes).map_err(|_| crate::error::encoding("the input is not valid UTF-8"))
-}
-
 /// Checks the characters of text. In an XML 1.1 document text may hold C0
 /// controls from character references, but its restricted characters
 /// cannot be written literally (`literal`: the text is in the document
@@ -259,6 +255,7 @@ fn convert(e: &quick_xml::Error) -> XmlError {
             crate::error::encoding(io.to_string())
         }
         quick_xml::Error::Io(io) => XmlError::new(ErrorKind::Io, io.to_string()),
+        quick_xml::Error::Encoding(_) => crate::error::encoding("the input is not valid UTF-8"),
         other => wf(other.to_string()),
     }
 }
@@ -418,24 +415,24 @@ impl<'a> Parser<'a> {
                     ));
                 }
                 self.state = State::Prolog;
-                self.declaration(utf8(&d)?)
+                self.declaration(&d)
             }
             Raw::DocType(_) => {
                 let text = String::from_utf8(std::mem::take(&mut *self.tap.borrow_mut()))
                     .map_err(|_| crate::error::encoding("the input is not valid UTF-8"))?;
                 self.doctype(&text, document)
             }
-            Raw::Start(s) => self.start(utf8(&s)?, false),
-            Raw::Empty(s) => self.start(utf8(&s)?, true),
-            Raw::End(e) => self.end(utf8(&e)?),
-            Raw::Text(t) => self.text(utf8(&t)?),
+            Raw::Start(s) => self.start(&s, false),
+            Raw::Empty(s) => self.start(&s, true),
+            Raw::End(e) => self.end(&e),
+            Raw::Text(t) => self.text(&t),
             Raw::CData(c) => {
                 if self.elements.is_empty() {
                     return Err(wf(
                         "a CDATA section is only allowed inside the root element",
                     ));
                 }
-                let text = utf8(&c)?;
+                let text = &c;
                 check_chars(text, self.xml11, self.frames.len() == 1)?;
                 let text = self.newlines(text).into_owned();
                 self.note_content("a CDATA section", |k| k != ContentKind::Other);
@@ -443,7 +440,7 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Raw::Comment(c) => {
-                let text = utf8(&c)?;
+                let text = &c;
                 check_chars(text, self.xml11, self.frames.len() == 1)?;
                 if text.contains("--") || text.ends_with('-') {
                     return Err(wf("'--' is not allowed in a comment"));
@@ -453,7 +450,7 @@ impl<'a> Parser<'a> {
                 Ok(())
             }
             Raw::PI(p) => {
-                let (target, data) = check_pi(utf8(&p)?)?;
+                let (target, data) = check_pi(&p)?;
                 if self.options.namespaces && target.contains(':') {
                     return Err(ns(format!(
                         "the processing-instruction target '{target}' contains ':'"
@@ -463,7 +460,7 @@ impl<'a> Parser<'a> {
                     .push_back(Event::ProcessingInstruction { target, data });
                 Ok(())
             }
-            Raw::GeneralRef(r) => self.reference(utf8(&r)?),
+            Raw::GeneralRef(r) => self.reference(&r),
         }
     }
 

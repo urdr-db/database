@@ -144,11 +144,11 @@ impl Rows {
                 Event::Start(ref e) | Event::Empty(ref e) => {
                     let empty = matches!(ev, Event::Empty(_));
                     let name = e.local_name();
-                    if name.as_ref() == b"entry" && entry.is_none() {
+                    if name.as_ref() == "entry" && entry.is_none() {
                         let mut search = String::new();
                         for a in e.attributes() {
                             let a = a.map_err(|e| bad(&e))?;
-                            if a.key.as_ref() == b"search" {
+                            if a.key.as_ref() == "search" {
                                 search = a
                                     .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                     .map_err(|e| bad(&e))?
@@ -160,7 +160,7 @@ impl Rows {
                         } else {
                             entry = Some((start, search));
                         }
-                    } else if name.as_ref() == b"lemma" && lemma.is_none() {
+                    } else if name.as_ref() == "lemma" && lemma.is_none() {
                         if empty {
                             self.push_lemma("", &xml[start..end]);
                         } else {
@@ -174,11 +174,11 @@ impl Rows {
                 Event::End(ref e) => {
                     depth = depth.saturating_sub(1);
                     let name = e.local_name();
-                    if name.as_ref() == b"lemma" && lemma.as_ref().is_some_and(|l| l.2 == depth) {
+                    if name.as_ref() == "lemma" && lemma.as_ref().is_some_and(|l| l.2 == depth) {
                         if let Some((s, text, _)) = lemma.take() {
                             self.push_lemma(&text, &xml[s..end]);
                         }
-                    } else if name.as_ref() == b"entry" && lemma.is_none() {
+                    } else if name.as_ref() == "entry" && lemma.is_none() {
                         if let Some((s, search)) = entry.take() {
                             self.push_entry(file, &search, &xml[s..end]);
                         }
@@ -186,17 +186,17 @@ impl Rows {
                 }
                 Event::Text(t) => {
                     if let Some((_, text, _)) = &mut lemma {
-                        text.push_str(&t.decode().map_err(|e| bad(&e))?);
+                        text.push_str(&t);
                     }
                 }
                 Event::CData(t) => {
                     if let Some((_, text, _)) = &mut lemma {
-                        text.push_str(&t.decode().map_err(|e| bad(&e))?);
+                        text.push_str(&t);
                     }
                 }
                 Event::GeneralRef(r) => {
                     if let Some((_, text, _)) = &mut lemma {
-                        let name = r.decode().map_err(|e| bad(&e))?;
+                        let name = std::borrow::Cow::<str>::Borrowed(&r);
                         let c = reference(&name)
                             .ok_or_else(|| bad(&format!("unknown entity &{name};")))?;
                         text.push(c);
