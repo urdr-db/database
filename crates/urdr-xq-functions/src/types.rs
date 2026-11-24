@@ -1066,6 +1066,18 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "analyze-string",
+        &["xs:string?", "xs:string"],
+        "element(fn:analyze-string-result)",
+    ),
+    (
+        Namespace::Urdr,
+        "analyze-string",
+        &["xs:string?", "xs:string", "xs:string"],
+        "element(fn:analyze-string-result)",
+    ),
+    (
+        Namespace::Urdr,
         "unparsed-entity-public-id",
         &["xs:string", "node()"],
         "xs:string",

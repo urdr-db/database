@@ -310,6 +310,9 @@ pub struct Stylesheet {
     /// The components of the principal package with their visibility
     /// (section 3.5.3), hidden ones left out.
     pub components: Vec<Component>,
+    /// The serialization parameter documents `xsl:output` declarations
+    /// name, by absolute URI.
+    pub parameter_documents: Vec<(String, Arc<[u8]>)>,
 }
 
 impl Stylesheet {
@@ -927,6 +930,20 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     }
                     let prefix = if token == "#default" { "" } else { token };
                     match e.namespace(prefix) {
+                        // An extension instruction cannot be in a reserved
+                        // namespace (section 24.2).
+                        Some(u)
+                            if local == "extension-element-prefixes"
+                                && crate::analyze::RESERVED.contains(&u) =>
+                        {
+                            return Err(self.at(
+                                err(
+                                    "XTSE0800",
+                                    format!("the reserved namespace {u} cannot hold extension instructions"),
+                                ),
+                                a.pos,
+                            ));
+                        }
                         Some(u) if !u.is_empty() => list.push(u.to_owned()),
                         _ => {
                             let code = match (local, prefix) {
@@ -1846,7 +1863,31 @@ impl<'a, 'o> Compiler<'a, 'o> {
             settings: Arc::clone(settings),
         };
         self.check_select_and_content(&x)?;
+        if x.name == "output"
+            && let Some(href) = x.text("parameter-document")
+        {
+            self.parameter_document(href, &settings.base_uri, x.pos)?;
+        }
         Ok(Some(x))
+    }
+
+    /// Reads the serialization parameter document an `xsl:output` names,
+    /// with the module loader, so it is there when the output is
+    /// serialized (XSLT 3.0, section 26.1).
+    fn parameter_document(&mut self, href: &str, base: &str, pos: Pos) -> Result<()> {
+        let uri =
+            urdr_xml_parse::uri::resolve_reference(href, base).unwrap_or_else(|| href.to_owned());
+        if self.out.parameter_documents.iter().any(|(u, _)| *u == uri) {
+            return Ok(());
+        }
+        let text = self
+            .options
+            .loader
+            .ok_or_else(|| format!("parameter documents cannot be loaded here: {uri}"))
+            .and_then(|loader| loader.load(&uri))
+            .map_err(|m| self.at(err("SEPM0017", m), pos))?;
+        self.out.parameter_documents.push((uri, Arc::from(text)));
+        Ok(())
     }
 
     /// Compiles the content of an XSLT element and checks it against the

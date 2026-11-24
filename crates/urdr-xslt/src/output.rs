@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use urdr_xdm::{Item, NodeKind, Sequence};
+use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence};
 use urdr_xml_serialize::{Method, Params};
 
 use crate::compile::{Stylesheet, XslElement};
@@ -45,6 +45,15 @@ pub struct OutputSettings {
     pub pairs: Vec<(String, String, NameContext)>,
     /// The characters `use-character-maps` maps.
     pub character_maps: BTreeMap<char, String>,
+    /// Whether a result whose first element is an XHTML `html` takes the
+    /// `xhtml` method by default: always for `xsl:result-document`, and
+    /// for the principal result unless the stylesheet's version is 1.0
+    /// (XSLT 3.0, section 26.1).
+    pub xhtml_by_default: bool,
+    /// Parameter documents (`parameter-document`), each with the number
+    /// of [`pairs`](Self::pairs) before it: it overrides those, and later
+    /// pairs override it.
+    pub documents: Vec<(usize, NodeHandle)>,
 }
 
 impl OutputSettings {
@@ -72,6 +81,70 @@ impl OutputSettings {
         if let Some(maps) = e.text("use-character-maps") {
             self.use_character_maps(s, maps, names, &mut Vec::new())?;
         }
+        if let Some(href) = e.text("parameter-document") {
+            // The parameters in the document override the element's own
+            // attributes (XSLT 3.0, section 26.1).
+            let uri = urdr_xml_parse::uri::resolve_reference(href, &e.settings.base_uri)
+                .unwrap_or_else(|| href.to_owned());
+            let text = s
+                .parameter_documents
+                .iter()
+                .find(|(u, _)| *u == uri)
+                .map(|(_, t)| t)
+                .ok_or_else(|| {
+                    XsltError::new(
+                        "SEPM0017",
+                        format!("cannot read the parameter document {uri}"),
+                    )
+                })?;
+            let options = urdr_xml_parse::ParseOptions {
+                base_uri: Some(&uri),
+                ..urdr_xml_parse::ParseOptions::default()
+            };
+            let tree = urdr_xml_parse::parse_tree(text, options).map_err(|e| {
+                XsltError::new("SEPM0017", format!("the parameter document {uri}: {e}"))
+            })?;
+            self.add_document(tree.root_handle(), names)?;
+        }
+        Ok(())
+    }
+
+    /// Adds a serialization parameter document (`parameter-document`):
+    /// its parameters override the settings added before it, and those
+    /// added after it override its parameters.
+    ///
+    /// # Errors
+    /// `SEPM0016` for a method name that is not valid.
+    pub fn add_document(&mut self, document: NodeHandle, names: &NameContext) -> Result<()> {
+        // The settings that shape the result before it is serialized are
+        // read here as well.
+        let parameters: Vec<NodeHandle> = document
+            .children()
+            .filter(|c| c.kind() == NodeKind::Element)
+            .flat_map(|r| r.children().collect::<Vec<_>>())
+            .collect();
+        self.documents.push((self.pairs.len(), document));
+        for p in parameters {
+            let Some(qn) = p.name() else { continue };
+            let local = qn.local_name();
+            if qn.namespace() != Some(urdr_xml_serialize::OUTPUT_NAMESPACE)
+                || !matches!(local, "method" | "build-tree" | "item-separator")
+            {
+                continue;
+            }
+            if let Some(v) = p
+                .attributes()
+                .find(|a| a.name().is_some_and(|n| n.local_name() == "value"))
+            {
+                let v = v.string_value();
+                let v = if local == "method" {
+                    method_name(&v, &NameContext::default())?
+                } else {
+                    v
+                };
+                self.pairs.push((local.to_owned(), v, names.clone()));
+            }
+        }
         Ok(())
     }
 
@@ -90,6 +163,21 @@ impl OutputSettings {
         };
         self.pairs.push((name.to_owned(), value, names.clone()));
         Ok(())
+    }
+
+    /// Adds the character maps that `xsl:result-document`'s
+    /// `use-character-maps` names: they take precedence over the maps of
+    /// the output definition (XSLT 3.0, section 25.1).
+    ///
+    /// # Errors
+    /// `XTSE1590` when no character map has one of the names.
+    pub fn add_character_maps(
+        &mut self,
+        s: &Stylesheet,
+        list: &str,
+        names: &NameContext,
+    ) -> Result<()> {
+        self.use_character_maps(s, list, names, &mut Vec::new())
     }
 
     /// Adds the characters of the character maps `list` names, the maps
@@ -180,17 +268,20 @@ impl OutputSettings {
 
     /// The serialization parameters for `result`: the method is the one
     /// set, or `html` when the result's first element is an `html` in no
-    /// namespace, or `xml` (section 26). The HTML and XHTML methods indent
+    /// namespace, `xhtml` when it is an XHTML `html` and
+    /// [`xhtml_by_default`](Self::xhtml_by_default) holds, or `xml`
+    /// (section 26.1). The HTML and XHTML methods indent
     /// unless told otherwise.
     ///
     /// # Errors
     /// The serializer's errors for invalid values (`SEPM0016`,
     /// `SESU0007`...).
     pub fn params(&self, result: &Sequence) -> Result<Params> {
-        let method = match self.method() {
-            Some(m) => m.to_owned(),
-            None if is_html(result) => "html".to_owned(),
-            None => "xml".to_owned(),
+        let method = match (self.method(), first_html(result)) {
+            (Some(m), _) => m.to_owned(),
+            (None, Some(false)) => "html".to_owned(),
+            (None, Some(true)) if self.xhtml_by_default => "xhtml".to_owned(),
+            (None, _) => "xml".to_owned(),
         };
         let m = Method::from_name(&method).unwrap_or(Method::Xml);
         let mut params = Params::for_method(m);
@@ -199,7 +290,14 @@ impl OutputSettings {
         }
         let serr =
             |e: urdr_xdm::XdmError| XsltError::new(e.code().to_owned(), e.message().to_owned());
-        for (name, value, names) in &self.pairs {
+        let apply = |params: &mut Params, at: usize| -> Result<()> {
+            for (_, d) in self.documents.iter().filter(|(i, _)| *i == at) {
+                params.apply_document(d).map_err(serr)?;
+            }
+            Ok(())
+        };
+        for (at, (name, value, names)) in self.pairs.iter().enumerate() {
+            apply(&mut params, at)?;
             if name == "method" || name == "build-tree" {
                 continue;
             }
@@ -231,6 +329,16 @@ impl OutputSettings {
                 params.set(name, value, &resolve).map_err(serr)?;
             }
         }
+        apply(&mut params, self.pairs.len())?;
+        // A zero-length `doctype-system` or `doctype-public` is the same as
+        // leaving it out, and so overrides an imported value (XSLT 3.0,
+        // erratum E31).
+        if params.doctype_system.as_deref() == Some("") {
+            params.doctype_system = None;
+        }
+        if params.doctype_public.as_deref() == Some("") {
+            params.doctype_public = None;
+        }
         params.character_maps.extend(self.character_maps.clone());
         Ok(params)
     }
@@ -248,31 +356,37 @@ fn method_name(m: &str, names: &NameContext) -> Result<String> {
 }
 
 /// Whether the first element of `result`, with only whitespace text
-/// before it, is an `html` element in no namespace.
-fn is_html(result: &Sequence) -> bool {
+/// before it, is an `html` element: `Some(false)` in no namespace (any
+/// case), `Some(true)` in the XHTML namespace, `None` otherwise.
+fn first_html(result: &Sequence) -> Option<bool> {
     let mut nodes: Vec<urdr_xdm::NodeHandle> = Vec::new();
     for item in result.iter() {
         match item {
             Item::Node(n) if n.kind() == NodeKind::Document => nodes.extend(n.children()),
             Item::Node(n) => nodes.push(n.clone()),
-            _ => return false,
+            _ => return None,
         }
     }
     for n in nodes {
         match n.kind() {
             NodeKind::Element => {
-                return n.name().is_some_and(|q| {
-                    q.namespace().is_none_or(str::is_empty)
-                        && q.local_name().eq_ignore_ascii_case("html")
-                });
+                let q = n.name()?;
+                return match q.namespace() {
+                    None | Some("") if q.local_name().eq_ignore_ascii_case("html") => Some(false),
+                    Some(XHTML_NS) if q.local_name() == "html" => Some(true),
+                    _ => None,
+                };
             }
             NodeKind::Text if n.string_value().trim().is_empty() => {}
             NodeKind::Comment | NodeKind::ProcessingInstruction => {}
-            _ => return false,
+            _ => return None,
         }
     }
-    false
+    None
 }
+
+/// The XHTML namespace.
+const XHTML_NS: &str = "http://www.w3.org/1999/xhtml";
 
 /// The output definition named `name` (`None`: the unnamed one) of
 /// `stylesheet`: its `xsl:output` declarations, lowest precedence first,
@@ -282,7 +396,10 @@ fn is_html(result: &Sequence) -> bool {
 /// `XTDE1460` for a name no `xsl:output` declares, and `XTSE1590` for an
 /// unknown character map.
 pub fn output_settings(stylesheet: &Stylesheet, name: Option<&QName>) -> Result<OutputSettings> {
-    let mut out = OutputSettings::default();
+    let mut out = OutputSettings {
+        xhtml_by_default: !stylesheet.settings.backwards_compatible(),
+        ..OutputSettings::default()
+    };
     let mut found = name.is_none();
     for d in &stylesheet.declarations {
         let e = &d.element;

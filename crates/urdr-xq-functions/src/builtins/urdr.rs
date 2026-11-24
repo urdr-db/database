@@ -1,13 +1,17 @@
-//! Urdr's own functions on nodes, in `urn:urdr` (decision
-//! `unparsed-entity-functions`): the unparsed entities a document's DTD declares,
-//! which XSLT's `fn:unparsed-entity-uri` and `fn:unparsed-entity-public-id`
-//! run on.
+//! Urdr's own functions in `urn:urdr`: the unparsed entities a
+//! document's DTD declares, which XSLT's `fn:unparsed-entity-uri` and
+//! `fn:unparsed-entity-public-id` run on (decision
+//! `unparsed-entity-functions`), and `urdr:analyze-string`, which
+//! `xsl:analyze-string` runs on (decision `analyze-string-zero-length`).
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmResult};
 
 use super::{required_string, string, type_error};
 
 pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
+    if local == "analyze-string" {
+        return Some(super::analyze::analyze_string_zero_length(args));
+    }
     let uri = match local {
         "unparsed-entity-uri" => true,
         "unparsed-entity-public-id" => false,

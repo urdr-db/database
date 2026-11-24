@@ -288,7 +288,16 @@ impl Params {
             "cdata-section-elements" => {
                 self.cdata_section_elements = names(name, value, resolve)?;
             }
-            "doctype-public" => self.doctype_public = Some(trimmed.to_owned()),
+            "doctype-public" => {
+                // A public identifier holds only `PubidChar`s (XML 1.0,
+                // production 13).
+                let pubid =
+                    |c: char| c.is_ascii_alphanumeric() || " \r\n-'()+,./:=?;!*#@$_%".contains(c);
+                if !trimmed.chars().all(pubid) {
+                    return Err(bad_value(name, value));
+                }
+                self.doctype_public = Some(trimmed.to_owned());
+            }
             "doctype-system" => self.doctype_system = Some(value.to_owned()),
             "encoding" => {
                 crate::output::check_encoding(trimmed)?;

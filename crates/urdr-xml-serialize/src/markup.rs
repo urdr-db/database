@@ -145,11 +145,19 @@ fn needed(
     undeclare: bool,
     unprefixed: &[&str],
 ) -> (Scope, Scope) {
+    // A prefix bound to a namespace whose elements are written unprefixed
+    // is still declared where an attribute of the element uses it.
+    let attribute_prefix = |p: &str| {
+        node.attributes()
+            .any(|a| a.name().and_then(|n| n.prefix().map(|q| q == p)) == Some(true))
+    };
     let mut inner: Scope = node
         .tree()
         .in_scope_namespaces(node.key())
         .into_iter()
-        .filter(|(p, u)| &**p != "xml" && (p.is_empty() || !unprefixed.contains(&&**u)))
+        .filter(|(p, u)| {
+            &**p != "xml" && (p.is_empty() || !unprefixed.contains(&&**u) || attribute_prefix(p))
+        })
         .collect();
     if let Some((prefix, uri)) = own {
         // The element's own binding, in place so declarations keep their
@@ -400,7 +408,7 @@ impl<'o, 'p> Markup<'o, 'p> {
         let public = self.params.doctype_public.as_deref();
         let system = self.params.doctype_system.as_deref();
         let name = Self::lexical(info);
-        let is_html_root = info.local.eq_ignore_ascii_case("html");
+        let is_html_root = info.html && info.local.eq_ignore_ascii_case("html");
         let (written_name, public, system) = match self.method {
             Method::Xml => match system {
                 Some(_) => (name, public, system),
@@ -493,6 +501,13 @@ impl<'o, 'p> Markup<'o, 'p> {
                 self.out
                     .raw(node.name().as_ref().map_or("", |n| n.local_name()))?;
                 let data = node.string_value();
+                if self.method == Method::Html && data.contains('>') {
+                    // The HTML method ends a processing instruction at `>`.
+                    return Err(XdmError::new(
+                        "SERE0015",
+                        "a processing instruction written with the HTML method cannot contain '>'",
+                    ));
+                }
                 if !data.is_empty() {
                     self.out.push(" ");
                     self.out.raw(&data)?;
@@ -517,6 +532,8 @@ impl<'o, 'p> Markup<'o, 'p> {
         if s.is_empty() {
             return Ok(());
         }
+        // `normalization-form` applies inside CDATA sections too.
+        let s = &*self.out.normalize(s).into_owned();
         let mut open = false;
         let mut chars = s.char_indices().peekable();
         while let Some((i, c)) = chars.next() {
@@ -611,11 +628,11 @@ impl<'o, 'p> Markup<'o, 'p> {
             {
                 continue;
             }
-            let value = if info.html
+            let uri_escaped = info.html
                 && in_no_namespace
                 && self.params.escape_uri_attributes
-                && URI_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str())
-            {
+                && URI_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str());
+            let value = if uri_escaped {
                 let value = self.out.normalize(&value);
                 // A URI written from an IRI is in NFC (RFC 3987, section
                 // 3.1), unless another normalization form was asked for.
@@ -630,16 +647,19 @@ impl<'o, 'p> Markup<'o, 'p> {
                 value
             };
             self.out.push("=\"");
-            self.out.text(
-                &value,
-                if inherited_raw {
-                    Escape::None
-                } else if html_attrs {
-                    Escape::HtmlAttribute
-                } else {
-                    Escape::XmlAttribute
-                },
-            )?;
+            let escape = if inherited_raw {
+                Escape::None
+            } else if html_attrs {
+                Escape::HtmlAttribute
+            } else {
+                Escape::XmlAttribute
+            };
+            if uri_escaped {
+                // Character maps do not apply to an escaped URI attribute.
+                self.out.text_unmapped(&value, escape)?;
+            } else {
+                self.out.text(&value, escape)?;
+            }
             self.out.push("\"");
         }
         let content_type = is_head && self.params.include_content_type;

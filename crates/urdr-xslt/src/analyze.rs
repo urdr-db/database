@@ -12,7 +12,7 @@ use crate::tree::Pos;
 use crate::xpath::resolve_qname;
 
 /// Namespaces no user-defined name may use (section 3.7.1).
-const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     XSLT_NS,
     FN_NS,
     XS_NS,

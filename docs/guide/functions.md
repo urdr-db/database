@@ -100,6 +100,18 @@ database keep no DTD, so for them the answer is always empty. For
 example, `$doc//figure ! urdr:unparsed-entity-uri(@src, .)` lists the
 files a document's figures show.
 
+## Matches of zero length (`urdr:analyze-string`)
+
+`fn:analyze-string` refuses a regular expression that can match an empty
+string, such as `^\s*$` for an empty line (`err:FORX0003`), as XPath 3.1
+asks. `urdr:analyze-string($input, $regex, $flags)` takes the same
+arguments and gives the same `fn:analyze-string-result` element, but
+allows such matches, as XPath 4.0 and XSLT 3.0 do: each is an empty
+`fn:match` element. A zero-length match right where the previous match
+ended is not reported. For example,
+`urdr:analyze-string("a\n\nb", "^$", "m")` has a non-match `a\n`, an
+empty match and a non-match `\nb`. XSLT's `xsl:analyze-string` runs on it.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
