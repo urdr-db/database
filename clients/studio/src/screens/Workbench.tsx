@@ -1568,7 +1568,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           initial={{ files: 3, database: 2, history: 2 }}
           sections={[
             { id: "files", label: "Project", title: projectParts.title, tools: projectParts.tools, children: projectParts.files },
-            ...(projectParts.bookmarks ? [{ id: "database", label: "In the database", children: projectParts.bookmarks }] : []),
+            ...(projectParts.bookmarks ? [{ id: "database", label: "In the database", tools: projectParts.bookmarkTools, children: projectParts.bookmarks }] : []),
             {
               id: "history",
               label: "History",

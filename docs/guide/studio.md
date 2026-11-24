@@ -197,8 +197,9 @@ sees it; it only sees what you later choose to save into it.
 - **Query shows one project at a time.** Its files are in the first
   section of the panel on the left, under the project's name, and its
   icon and colour show in
-  the title bar. Click the name to switch to another project, close it,
-  or go to all projects. With no project open, the panel offers to make
+  the title bar. Click the name to switch to another project, edit the
+  open one (its name, icon and colour, also for a project in a folder on
+  disk), close it, or go to all projects. With no project open, the panel offers to make
   or open one.
 - **Each project has its own tabs.** Switching projects puts away one
   project's tabs and brings back the other's, as you left them. Queries
@@ -232,16 +233,27 @@ sees it; it only sees what you later choose to save into it.
   it. Any extension other than those of XQuery, XPath and XSLT is XML, so
   a `.xsd` file is edited and checked as XML; a project in a folder on
   disk keeps only the extensions listed above.
-- **Bookmarks.** In Browse, right-click a database, a collection or an
-  XML document and choose **Bookmark in** the open project. Bookmarks are
-  listed under **In the database** in the project panel: a document's
-  opens it, and a database's or collection's opens it in Browse.
+- **Databases in a project.** A project lists the databases, collections
+  and documents you work with under **In the database** in the project
+  panel. Add them in either place:
+  - In Query, **Add databases** (the database icon at the head of the
+    section, or the button while it is empty) lists the server's
+    databases: tick the ones the project works with, untick the ones it
+    no longer does.
+  - In Browse, **Add to project** at the top of a database or collection
+    adds it to a project you pick, the open one first. Right-click a
+    database, collection or XML document for **Add to** the open project,
+    or **Add to another project…**.
+
+  A document's entry opens it, and a database's or collection's opens it
+  in Browse.
   While you are logged in, the arrow in front of a database or collection
   bookmark shows what is in it right there: its collections, which open
   the same way, and its documents, which open in tabs with a click (a
   stored XQuery or XPath file opens in a query tab). The list is read from
-  the server each time you open it. Right-click a bookmark to remove it. A
-  bookmark only points at the database; nothing is copied.
+  the server each time you open it. Right-click an entry and choose
+  **Remove from project** to remove it. An entry only points at the
+  database; nothing is copied.
 - **Copy into the project.** Right-click an XML document, or a stored
   XQuery or XPath file, in Browse and choose **Copy into** the open
   project. The copy is a project file

@@ -10,6 +10,7 @@ import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS } from "@urdr/client";
 import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
+import { AddToProjectDialog } from "../components/Projects";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu, type MenuEntry } from "../components/Menu";
@@ -72,8 +73,11 @@ type Modal =
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
   | { kind: "compact"; database: string }
+  | { kind: "add-to-project"; place: Bookmark }
   | undefined;
 
+/** A database or collection as a project lists it. */
+const placeBookmark = (p: Place): Bookmark => ({ kind: p.path ? "collection" : "database", database: p.database, path: p.path });
 const key = (p: Place) => `${p.database}\u0000${p.path}`;
 const last = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 const join = (path: string, name: string) => (path ? `${path}/${name}` : name);
@@ -346,7 +350,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     if (!project) return;
     try {
       await addBookmark(project.id, b);
-      setNotice({ kind: "ok", text: `Bookmarked in ${project.name}.` });
+      setNotice({ kind: "ok", text: `Added to ${project.name}.` });
     } catch (e) {
       setNotice({ kind: "error", text: message(e) });
     }
@@ -390,7 +394,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
       !p.path && manage && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
       "-",
-      !!project && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: p.path ? "collection" : "database", database: p.database, path: p.path }) },
+      !!project && { label: `Add to ${project.name}`, onSelect: () => void bookmark(placeBookmark(p)) },
+      { label: project ? "Add to another project…" : "Add to project…", onSelect: () => setModal({ kind: "add-to-project", place: placeBookmark(p) }) },
       { label: "Copy path", hint: uri(p.database, p.path), onSelect: () => void navigator.clipboard?.writeText(uri(p.database, p.path)) },
       { label: <>Copy as <span className="mono">collection()</span></>, onSelect: () => void navigator.clipboard?.writeText(`collection("${uri(p.database, p.path)}")`) },
       { label: "Copy query", hint: "for $doc in collection(…)", onSelect: () => void navigator.clipboard?.writeText(collectionQuery(p)) },
@@ -431,7 +436,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       xml && !xsl && { label: "Transform with XSLT", onSelect: () => onTransform(ref) },
       xml && { label: "Check against schema…", onSelect: () => setChecking({ ...ref, document: true }) },
       "-",
-      project && xml && { label: `Bookmark in ${project.name}`, onSelect: () => void bookmark({ kind: "document", database: ref.database, path: ref.path }) },
+      project && xml && { label: `Add to ${project.name}`, onSelect: () => void bookmark({ kind: "document", database: ref.database, path: ref.path }) },
+      xml && { label: project ? "Add to another project…" : "Add to project…", onSelect: () => setModal({ kind: "add-to-project", place: { kind: "document", database: ref.database, path: ref.path } }) },
       project && (xml || queryFile(r.name)) && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
       xml && { label: <>Copy as <span className="mono">doc()</span></>, onSelect: () => void navigator.clipboard?.writeText(`doc("${uri(ref.database, ref.path)}")`) },
@@ -551,6 +557,10 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                   <button type="button" className="btn" onClick={() => onQuery(collectionQuery(at), null)}>
                     <Icon name="query" size={14} />
                     Query this {at.path ? "collection" : "database"}
+                  </button>
+                  <button type="button" className="btn" onClick={() => setModal({ kind: "add-to-project", place: placeBookmark(at) })}>
+                    <Icon name="project" badge="plus" size={14} />
+                    Add to project
                   </button>
                   {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
                     <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>
@@ -734,6 +744,14 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             if (at && key(at) === key(p)) await refresh();
             else await list(p).catch(() => undefined);
           }}
+        />
+      )}
+      {modal?.kind === "add-to-project" && (
+        <AddToProjectDialog
+          place={modal.place}
+          open={project?.id}
+          onClose={() => setModal(undefined)}
+          onAdded={(p) => setNotice({ kind: "ok", text: `Added to ${p.name}.` })}
         />
       )}
       {modal?.kind === "compact" && (
