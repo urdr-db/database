@@ -2532,11 +2532,11 @@ fn check_decimal_format(properties: &[(String, String)], span: Span) -> R {
 }
 
 /// What to write instead of an unknown full-text function: Urdr's own
-/// are `ft:search`, `ft:score` and `ft:snippet`. eXist-db's `ft:query`
+/// are `ft:search`, `ft:score`, `ft:snippet` and `ft:locate`. eXist-db's `ft:query`
 /// filters one node at a time; `ft:search` takes all the nodes at once.
 fn fulltext_hint(local: &str) -> String {
     let functions = "Urdr's full-text functions are ft:search($nodes, $query), \
-                     ft:score($node) and ft:snippet($node, $query)";
+                     ft:score($node), ft:snippet($node, $query) and ft:locate($node, $query)";
     if local == "query" {
         format!(
             ". Urdr has no ft:query: search all the nodes in one call, so instead of \

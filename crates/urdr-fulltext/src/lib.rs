@@ -20,9 +20,9 @@ mod shared;
 pub use urdr_fulltext_core::analysis;
 pub use urdr_fulltext_core::{
     ANALYZER_VERSION, AnalysisConfig, AnalysisError, Analyzer, DEFAULT_CHOICE, DEFAULT_INLINE,
-    DEFAULT_PREFER, FtQuery, FullTextDef, HighlightTerms, Language, Lemmatizer, MAX_DEF_BYTES,
-    MAX_PREFIX_TERMS, MAX_TERM, Rule, Snippet, TEI_NS, Token, UnitText, medieval_latin_rules,
-    read_unit, snippet,
+    DEFAULT_PREFER, FtQuery, FullTextDef, HighlightTerms, Language, Lemmatizer, Location, Locator,
+    MAX_DEF_BYTES, MAX_PREFIX_TERMS, MAX_TERM, Mark, MarkKind, Rule, Snippet, TEI_NS, Token,
+    UnitText, medieval_latin_rules, read_unit, snippet,
 };
 
 pub use build::FullTextBuild;

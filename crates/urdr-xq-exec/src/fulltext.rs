@@ -1,5 +1,6 @@
-//! `ft:search`, `ft:score` and `ft:snippet` (FT-03, decision
-//! `fulltext-functions`): full-text search over nodes.
+//! `ft:search`, `ft:score`, `ft:snippet` (FT-03, decision
+//! `fulltext-functions`) and `ft:locate` (FT-05, decision
+//! `fulltext-locations`): full-text search over nodes.
 //!
 //! Each node `ft:search` is given is one *unit*, read as a full-text index
 //! reads its units (`urdr_fulltext_core::read_unit`, with the default
@@ -11,7 +12,7 @@
 
 use std::sync::OnceLock;
 
-use urdr_fulltext_core::{FtQuery, FullTextDef, TextSearch, UnitText, snippet};
+use urdr_fulltext_core::{FtQuery, FullTextDef, Location, Locator, TextSearch, UnitText, snippet};
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Payload, QName, XdmMap};
 use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::Span;
@@ -38,6 +39,7 @@ pub(crate) fn call(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> 
         "search" => search(args, cx, span),
         "score" => score(&args[0], cx, span),
         "snippet" => snippet_of(args, cx, span),
+        "locate" => locate(args, cx, span),
         _ => Err(DynamicError::urdr(
             "NIMP0001",
             format!("ft:{local} is not implemented"),
@@ -214,13 +216,20 @@ fn snippet_of(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let width = count_option(options.as_ref(), "width", span)?.unwrap_or(SNIPPET_WIDTH);
     let handle = unindexed();
     let unit = read(&node, handle);
-    let s = snippet(&unit, &handle.highlight_terms(&q), width);
+    let terms = handle.highlight_terms(&q);
+    let s = snippet(&unit, &terms, width);
+    // Where the first matching word is, as the snippet starts there.
+    let location = unit
+        .tokens
+        .iter()
+        .find(|t| terms.matches(&t.term))
+        .map(|t| Locator::new(&**node.tree(), node.key(), &unit).at(t.start))
+        .unwrap_or_default();
     let failed = |e: urdr_xml_parse::XmlError| {
         DynamicError::w3c("FOER0000", format!("cannot build a snippet: {e}"), span)
     };
     let mut tree = TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b));
-    tree.start_element(QName::local("snippet"), Vec::new())
-        .map_err(failed)?;
+    start(&mut tree, "snippet", &location, None).map_err(failed)?;
     if s.cut_before {
         tree.text("…");
     }
@@ -240,4 +249,66 @@ fn snippet_of(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     tree.end().map_err(failed)?;
     let tree = tree.finish().map_err(failed)?;
     Ok(vec![Item::Node(tree.root_handle())])
+}
+
+/// Starts element `name` with the `page`, `column` and `line` attributes
+/// of `at`, those it has, and `word` when given.
+fn start(
+    tree: &mut TreeBuilder,
+    name: &str,
+    at: &Location,
+    word: Option<u32>,
+) -> Result<(), urdr_xml_parse::XmlError> {
+    tree.start_element(QName::local(name), Vec::new())?;
+    for (name, value) in [
+        ("page", &at.page),
+        ("column", &at.column),
+        ("line", &at.line),
+    ] {
+        if let Some(v) = value {
+            tree.attribute(QName::local(name), v)?;
+        }
+    }
+    if let Some(w) = word {
+        tree.attribute(QName::local("word"), &w.to_string())?;
+    }
+    Ok(())
+}
+
+/// `ft:locate($node, $query)`: a `location` element for each word of the
+/// node that matches the query (each word `ft:snippet` would mark), in
+/// text order. Each holds the word as written and has the attributes
+/// `page`, `column` and `line` it is on, those the text marks, and `word`,
+/// its number in the node counting from 1. Empty for an empty node
+/// argument.
+fn locate(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let node = match nodes(&args[0], "the node to locate words in", span)?.as_slice() {
+        [] => return Ok(Vec::new()),
+        [n] => n.clone(),
+        _ => return Err(type_error("ft:locate takes one node", span)),
+    };
+    let q = query(&args[1], span)?;
+    let handle = unindexed();
+    let unit = read(&node, handle);
+    let terms = handle.highlight_terms(&q);
+    let locator = Locator::new(&**node.tree(), node.key(), &unit);
+    let failed = |e: urdr_xml_parse::XmlError| {
+        DynamicError::w3c("FOER0000", format!("cannot build a location: {e}"), span)
+    };
+    let mut out = Vec::new();
+    for t in unit.tokens.iter().filter(|t| terms.matches(&t.term)) {
+        let mut tree = TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b));
+        start(
+            &mut tree,
+            "location",
+            &locator.at(t.start),
+            Some(t.position + 1),
+        )
+        .map_err(failed)?;
+        tree.text(&unit.text[t.start..t.end]);
+        tree.end().map_err(failed)?;
+        let tree = tree.finish().map_err(failed)?;
+        out.push(Item::Node(tree.root_handle()));
+    }
+    Ok(out)
 }

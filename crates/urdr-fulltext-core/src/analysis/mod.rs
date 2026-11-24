@@ -40,7 +40,7 @@ use urdr_collation::fold_into;
 /// `urdr_collation::FOLD_VERSION` and rebuilds when either changes. Bump it
 /// whenever [`Analyzer::analyze`] would give other terms for the same text
 /// (the golden tests in `tests/golden.rs` fail when that happens).
-pub const ANALYZER_VERSION: u32 = 1;
+pub const ANALYZER_VERSION: u32 = 2;
 
 /// How many times rules are applied at most until the term stops changing.
 const MAX_RULE_PASSES: usize = 8;

@@ -168,3 +168,61 @@ fn the_prefix_is_predeclared_and_function_items_work() {
         "4"
     );
 }
+
+/// A folio of an edition: two pages, a column and numbered and counted
+/// lines, a word broken across a line.
+const FOLIO: &str = r#"let $e := document { <body>
+  <pb n="47r"/>
+  <p>Ite male<lb break="no"/>dicti in ignem<lb/>eternum qui paratus<lb n="9"/>est diabolo</p>
+  <p>et angelis eius <cb n="b"/><lb/>Notandum quod <pb n="47v"/>homines diabolo</p>
+</body> } return "#;
+
+fn folio(q: &str) -> String {
+    let q = format!("{FOLIO}{q}");
+    run(&q).unwrap_or_else(|e| panic!("{q}: {e}"))
+}
+
+#[test]
+fn locations_give_page_column_and_line() {
+    // FT-05: each matching word, in text order.
+    assert_eq!(
+        folio("ft:locate(($e//p)[1], 'maledicti OR eternum OR diabolo')"),
+        concat!(
+            r#"<location page="47r" word="2">maledicti</location>"#,
+            // The `lb` inside "male-dicti" starts line 1.
+            r#"<location page="47r" line="2" word="5">eternum</location>"#,
+            r#"<location page="47r" line="9" word="9">diabolo</location>"#,
+        )
+    );
+    // The second paragraph starts where the first left off; a column
+    // restarts the line count and a page clears both.
+    assert_eq!(
+        folio("ft:locate(($e//p)[2], 'angelis notandum homines')"),
+        concat!(
+            r#"<location page="47r" line="9" word="2">angelis</location>"#,
+            r#"<location page="47r" column="b" line="1" word="4">Notandum</location>"#,
+            r#"<location page="47v" word="6">homines</location>"#,
+        )
+    );
+    // A phrase locates each of its words; nothing found, nothing located.
+    assert_eq!(folio("count(ft:locate(($e//p)[1], '\"in ignem\"'))"), "2");
+    assert_eq!(folio("ft:locate(($e//p)[1], 'pes')"), "");
+    assert_eq!(folio("ft:locate((), 'pes')"), "");
+}
+
+#[test]
+fn snippets_say_where_their_first_match_is() {
+    assert_eq!(
+        folio("ft:snippet(($e//p)[2], 'homines', map { 'width': 20 })"),
+        r#"<snippet page="47v">…Notandum quod <mark>homines</mark>…</snippet>"#
+    );
+    assert_eq!(
+        folio("ft:snippet(($e//p)[1], 'diabolo')/@line/string()"),
+        "9"
+    );
+    // Text without milestones gets no attributes.
+    assert_eq!(
+        value("ft:snippet(($d//example)[1], 'nebi')"),
+        "<snippet>Hvězdy na <mark>nebi</mark> září.</snippet>"
+    );
+}

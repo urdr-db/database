@@ -14,6 +14,7 @@ use urdr_xdm::{NodeKey, NodeKind, TreeSource};
 
 use crate::analysis::{AnalysisConfig, Analyzer, Scratch, Token};
 use crate::def::{FullTextDef, name_matches};
+use crate::milestone::{Mark, mark_of};
 
 /// The XML namespace, of `xml:lang`.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -25,6 +26,8 @@ pub struct UnitText {
     pub text: String,
     /// Its words, in order, with byte ranges into [`text`](Self::text).
     pub tokens: Vec<Token>,
+    /// The page, column and line breaks inside it, in order (FT-05).
+    pub marks: Vec<Mark>,
 }
 
 fn element_name<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> Option<(String, String)> {
@@ -160,6 +163,9 @@ pub struct Out<W> {
     pub text: String,
     /// Takes the words.
     pub words: W,
+    /// The page, column and line breaks, at byte offsets of
+    /// [`text`](Self::text).
+    pub marks: Vec<Mark>,
     scratch: Scratch,
 }
 
@@ -177,6 +183,7 @@ impl<W> Out<W> {
         Out {
             text: String::new(),
             words,
+            marks: Vec::new(),
             scratch: Scratch::default(),
         }
     }
@@ -188,12 +195,52 @@ struct Runs<'a, W> {
     run_start: usize,
     lang: Option<String>,
     position: u32,
+    /// After a milestone with `break="no"`: whitespace at the start of
+    /// the next text is dropped.
+    glue: bool,
 }
 
 impl<W: Words> Runs<'_, W> {
+    /// Appends text, dropping its leading whitespace after a milestone
+    /// with `break="no"`.
+    fn push_text(&mut self, text: &str) {
+        let text = if self.glue {
+            let t = text.trim_start();
+            if !t.is_empty() {
+                self.glue = false;
+            }
+            t
+        } else {
+            text
+        };
+        self.out.text.push_str(text);
+    }
+
+    /// Records milestone `k`, if it is one, at the end of the text so far.
+    fn mark<T: TreeSource + ?Sized>(&mut self, tree: &T, k: NodeKey) {
+        if let Some((kind, n)) = mark_of(tree, k) {
+            let at = self.out.text.len();
+            self.out.marks.push(Mark { at, kind, n });
+        }
+    }
+
+    /// A milestone with `break="no"`: the word before it goes on after
+    /// it. Whitespace and a hyphen at the end of the run so far are
+    /// dropped, and so is whitespace at the start of the next text.
+    fn join(&mut self) {
+        let text = &mut self.out.text;
+        let keep = text[self.run_start..]
+            .trim_end()
+            .trim_end_matches(HYPHENS)
+            .len();
+        text.truncate(self.run_start + keep);
+        self.glue = true;
+    }
+
     /// Ends the current run: analyzes it and starts the next after a
     /// space.
     fn flush(&mut self) {
+        self.glue = false;
         let out = &mut *self.out;
         if out.text.len() == self.run_start {
             return;
@@ -227,6 +274,33 @@ enum Frame {
     /// Leaving an element: whether it broke words, and the language
     /// outside it.
     Exit(bool, Option<String>),
+}
+
+/// Hyphens a transcription may keep at a line end inside a word, dropped
+/// before a milestone with `break="no"`.
+const HYPHENS: &[char] = &['-', '\u{2010}', '\u{00AC}', '\u{2E17}', '='];
+
+/// Milestone elements that may carry `break="no"` (TEI `att.breaking`).
+const MILESTONES: &[&str] = &["lb", "pb", "cb", "gb", "milestone"];
+
+/// Whether `k` is a TEI milestone (`lb`, `pb`, `cb`, `gb`, `milestone`,
+/// in the TEI namespace or none) with `break="no"`, inside a word.
+fn joins_words<T: TreeSource + ?Sized>(tree: &T, k: NodeKey) -> bool {
+    let Some(q) = tree.name(k) else { return false };
+    let uri = q.namespace().unwrap_or("");
+    if !(uri.is_empty() || uri == crate::def::TEI_NS) || !MILESTONES.contains(&q.local_name()) {
+        return false;
+    }
+    let mut a = tree.first_attribute(k);
+    while let Some(x) = a {
+        if let Some(n) = tree.name(x) {
+            if n.namespace().is_none_or(str::is_empty) && n.local_name() == "break" {
+                return tree.string_value(x).trim() == "no";
+            }
+        }
+        a = tree.next_attribute(x);
+    }
+    false
 }
 
 /// The children of choice element `k` that are read: the most preferred
@@ -289,6 +363,7 @@ pub fn read<T: TreeSource + ?Sized>(
     UnitText {
         text,
         tokens: out.words,
+        marks: out.marks,
     }
 }
 
@@ -305,12 +380,14 @@ pub fn read_into<T: TreeSource + ?Sized, W: Words>(
     out: &mut Out<W>,
 ) {
     out.text.clear();
+    out.marks.clear();
     let mut runs = Runs {
         config,
         out,
         run_start: 0,
         lang: None,
         position: 0,
+        glue: false,
     };
     match tree.kind(node) {
         NodeKind::Element | NodeKind::Document => {
@@ -327,17 +404,23 @@ pub fn read_into<T: TreeSource + ?Sized, W: Words>(
             while let Some(f) = stack.pop() {
                 match f {
                     Frame::Enter(k) => match tree.kind(k) {
-                        NodeKind::Text => runs.out.text.push_str(&tree.string_value(k)),
+                        NodeKind::Text => runs.push_text(&tree.string_value(k)),
                         NodeKind::Element => {
                             let on = lists.of_element(tree, k);
                             if on & SKIP != 0 {
                                 runs.flush();
                                 continue;
                             }
+                            if joins_words(tree, k) {
+                                runs.join();
+                                runs.mark(tree, k);
+                                continue;
+                            }
                             let breaks = on & INLINE == 0;
                             if breaks {
                                 runs.flush();
                             }
+                            runs.mark(tree, k);
                             let outside = runs.lang.clone();
                             if let Some(l) = own_lang(tree, k) {
                                 runs.set_lang(Some(l));

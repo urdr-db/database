@@ -131,3 +131,58 @@ fn positions_continue_across_runs_and_text_joins_runs_with_a_space() {
     assert!(unit.text.starts_with("pes n"), "{:?}", unit.text);
     assert!(!unit.text.ends_with(' '));
 }
+
+#[test]
+fn milestones_with_break_no_join_the_word_around_them() {
+    // FT-05: a word broken across a line, column or page.
+    assert_eq!(
+        terms("<entry>bene<lb break='no'/>dicite</entry>"),
+        ["benedicite"]
+    );
+    // Indentation and a transcribed hyphen around the break are dropped.
+    let xml = "<entry>bene-\n   <lb break='no'/>\n   dicite domino</entry>";
+    assert_eq!(terms(xml), ["benedicite", "domino"]);
+    for m in ["pb", "cb", "gb", "milestone"] {
+        let xml = format!("<entry>ne<{m} n='2' break='no'/>be</entry>");
+        assert_eq!(terms(&xml), ["nebe"], "{m}");
+    }
+    let tei = format!("<entry xmlns='{TEI_NS}'>ne<lb break='no'/>be</entry>");
+    assert_eq!(terms(&tei), ["nebe"]);
+    // The joined part may start inside an inline element.
+    assert_eq!(
+        terms("<entry>ne<lb break='no'/><hi>be</hi> a</entry>"),
+        ["nebe", "a"]
+    );
+    // Without `break="no"`, or with another value, milestones break words.
+    assert_eq!(terms("<entry>ne<lb/>be</entry>"), ["ne", "be"]);
+    assert_eq!(
+        terms("<entry>ne<lb break='maybe'/>be</entry>"),
+        ["ne", "be"]
+    );
+    assert_eq!(terms("<entry>ne<lb break='yes'/>be</entry>"), ["ne", "be"]);
+    // Another vocabulary's `lb` breaks.
+    assert_eq!(
+        terms("<entry xmlns='urn:x'>ne<lb break='no'/>be</entry>"),
+        ["ne", "be"]
+    );
+    // Whitespace after the joined word still separates the next one.
+    assert_eq!(
+        terms("<entry>ne<lb break='no'/>be  zeme</entry>"),
+        ["nebe", "zeme"]
+    );
+}
+
+#[test]
+fn joined_words_keep_byte_ranges_into_the_text() {
+    let tree = parse_tree(
+        b"<entry>v ne-\n  <lb break='no'/>  bi</entry>",
+        ParseOptions::default(),
+    )
+    .unwrap();
+    let root = tree.first_child(tree.root()).unwrap();
+    let def = FullTextDef::elements("entry");
+    let unit = read_unit(&*tree, root, &def, &def.analysis());
+    assert_eq!(unit.text, "v nebi");
+    let pos: Vec<u32> = unit.tokens.iter().map(|t| t.position).collect();
+    assert_eq!(pos, [0, 1]);
+}
