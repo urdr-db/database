@@ -406,7 +406,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Array, "sort", 0b1110, None).from(Version::V3_1),
     sig(Namespace::Array, "subarray", 0b1100, None).from(Version::V3_1),
     sig(Namespace::Array, "tail", 0b10, None).from(Version::V3_1),
-    sig(Namespace::Ft, "locate", 0b100, None),
+    sig(Namespace::Ft, "locate", 0b1100, None),
     sig(Namespace::Ft, "score", 0b10, None),
     sig(Namespace::Ft, "search", 0b1100, None),
     sig(Namespace::Ft, "snippet", 0b1100, None),

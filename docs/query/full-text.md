@@ -59,12 +59,27 @@ primary subtag as a two- or three-letter code (`cs`, `cze`, `ces`; `la`,
 (words and folding only) unless set. `AnalysisConfig` holds a collection's
 analyzers.
 
-**Lemmas.** A `Lemmatizer` can add base forms next to each word
-(`Token::lemmas`), the plug-in point for FT-07. There is none yet.
+**Lemmas (FT-07).** A `Lemmatizer` adds base forms (lemmas) next to each
+word (`Token::lemmas`): `nebe` for `nebi` and `nebesa`. The built-in one,
+`ListLemmatizer`, looks words up in Czech and Latin lists built from open
+treebanks (decision `lemma-lists`; the lists, their sources and their
+CC BY-SA 4.0 license are in `crates/urdr-fulltext-core/data/lemma/`). Each
+list is put in the search form of its language, so the medieval Latin
+rules turn `caelum` and its forms into `celum`. A word the list does not
+have is guessed from its ending: it gets the two most common changes of
+listed words with the same ending, and keeps itself as a lemma, since an
+unknown word is often a name. `ListLemmatizer::from_lists` takes other
+lists in the same format (`lemma<TAB>form form …` per line). Text in
+other languages, and text without `xml:lang` when the default language is
+"other", gets no lemmas. On the treebanks' own test parts, the lists give
+the right lemma for 97.6% (Czech CAC) and 96.7% (Czech PUD) of words,
+98.0% for Latin LLCT and 88.6% for Latin CIRCSE (classical Latin); the
+tests in `crates/urdr-fulltext/tests/lemma.rs` hold them at 95% and 85%.
 
 **Versions.** An index records `ANALYZER_VERSION` with
 `urdr_collation::FOLD_VERSION` and rebuilds when either changes. Any
-change that gives other terms for the same text bumps it.
+change that gives other terms for the same text bumps it, including a
+change to the lemma lists.
 
 **Tests.** `crates/urdr-fulltext/tests/golden.rs` pins the words of both
 fixtures per language (the edition's Czech, Latin and English parts, and
@@ -249,11 +264,12 @@ is read by `urdr_xq_functions::ft::parse_query`.
 | Function | Returns |
 | --- | --- |
 | `ft:search($nodes as node()*, $query as xs:string)` | The nodes that match, best first by BM25, ties in document order, without duplicates |
-| `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many, and option `boost` (a map from names to factors) weighs units by name |
+| `ft:search($nodes, $query, $options as map(*))` | The same; option `limit` (a non-negative integer) keeps only the best so many, option `boost` (a map from names to factors) weighs units by name, and option `lemma` (a boolean) searches words by their lemmas, and option `language` (an `xml:lang` tag such as `cs`) is the language of text without `xml:lang` |
 | `ft:score($node as node()?) as xs:double?` | The best score an `ft:search` of this query gave the node; 0 if none found it; empty for `()` |
 | `ft:snippet($node as node()?, $query as xs:string)` | A `snippet` element (with the `page`, `column` and `line` of its first matching word, when the text marks them) with about 160 bytes of the node's text around its first matching word, whitespace runs made one space, every matching word in a `mark` element, `…` where text was left out; empty for `()` |
-| `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes |
+| `ft:snippet($node, $query, $options as map(*))` | The same; option `width` sets the size in bytes, and option `lemma` marks the words a search by lemma finds |
 | `ft:locate($node as node()?, $query as xs:string)` | A `location` element for each word of the node that matches (each word `ft:snippet` would mark), in text order: the word as written, and attributes `page`, `column`, `line` and `word` (its number in the node, from 1) |
+| `ft:locate($node, $query, $options as map(*))` | The same; option `lemma` finds the words a search by lemma finds |
 
 **Folio and line (FT-05).** Hits say where they are in the source, as an
 edition is cited "folio 47r, line 12" (decision `fulltext-locations`).
@@ -329,6 +345,36 @@ best first again, ties in document order, before `limit` applies, and
 When an index answers a search whose options may boost, it gives every
 hit, not only the best few.
 
+**Lemmas.** Option `lemma` set to `true()` searches each word, also in
+phrases and in `NEAR`, by its lemmas: `nebe` finds `nebi`, `nebem` and
+`nebesa`, and `"hvězda na nebe"` finds "Hvězdy na nebi" (FT-07, decision
+`lemma-lists`). A query word stands for itself, its lemmas written as
+words, and the words of the text whose lemmas are among its own. Only text
+whose language has a list (Czech or Latin) is found by lemma; other text
+finds the word itself. Prefixes, patterns and fuzzy words are not changed.
+
+**Language.** Text takes its language from the inherited `xml:lang`, and
+text without one from option `language` (an `xml:lang` tag such as `cs`,
+`cze` or `la`; an unknown tag is "other"), or else from the index's
+default language, or else is "other". So a dictionary without `xml:lang`
+is searched by Czech lemmas with
+`map { "lemma": true(), "language": "cs" }`. `ft:snippet` and
+`ft:locate` take the option too. An index answers a search with option
+`language` only when its default language is that language, so the hits
+are those of a direct search (decision `lemma-lists`).
+
+```xquery
+ft:search(collection("dict/dict")//example, 'nebe', map { "lemma": true() })
+```
+
+An index answers such a search only when it files words under their
+lemmas: `FullTextDef::lemmas` (`FullTextSpec::lemmas`), off unless asked
+for (decision `lemma-lists`), since it adds a key for each lemma of each
+word.
+Otherwise the nodes are searched directly. Declaring a lemma index from
+the protocol, the shell and the clients comes in a later change; until
+then `Session::create_fulltext_index` (Rust) declares one.
+
 **Facets.** Counting hits by a value, such as the part of speech of each
 entry found, is grouping, which XQuery does itself (decision
 `fulltext-boost-facets`):
@@ -393,6 +439,12 @@ document and external variables, and shows in `EXPLAIN`;
 candidates. `crates/urdr-xq-exec/tests/fulltext.rs` covers words, phrases,
 prefixes, operators, Latin rules, ranking, limits, scores, snippets,
 locations, function items and errors;
+`crates/urdr-engine/tests/lemma.rs` finds `nebesa` and `nebi` for
+`nebe` in the Haller fixture through an index with lemmas, falls back to
+a direct search without them, and finds Czech and Latin lemmas in the
+sermon by `xml:lang`; `crates/urdr-fulltext/tests/phrases.rs` checks
+under its property test that searches by lemma through the index find
+what searching the units finds;
 `crates/urdr-fulltext/tests/milestones.rs` checks folio, column and line
 counting and finds the sermon's phrases across `quote` and `pb` with the
 right folio; the query syntax has unit tests in

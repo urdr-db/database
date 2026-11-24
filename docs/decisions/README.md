@@ -24,6 +24,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
 | [`conditional-store`](conditional-store.md) | 2026-11-21 | Every document has an opaque version; stores and deletes may require it and fail with `urdr:RES0004` (HTTP 412) when it changed |
 | [`conformance-guard`](conformance-guard.md) | 2026-11-24 | A pull request fails when a QT3 or XSLT 3.0 case that passes on `main` no longer passes; the list of passing cases is an artifact of the latest `main` run |
+| [`coverage-tracking`](coverage-tracking.md) | 2026-11-24 | Test coverage is measured nightly and charted, never enforced: Rust with all test data and the TypeScript client |
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs the `admin` role |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |

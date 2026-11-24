@@ -3,14 +3,15 @@
 //! same order: phrases of common and rare words, a word twice in a phrase,
 //! with postings in documents' own records, in shared records after
 //! packing, and in both after more documents come and some go; and units
-//! long enough for a word's positions to fill several pieces.
+//! long enough for a word's positions to fill several pieces; and, in
+//! a Czech index with lemmas, searches by lemma (FT-07).
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::Path;
 
 use proptest::prelude::*;
 use urdr_bufmgr::BufferConfig;
-use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, FullTextIndex, UnitText};
+use urdr_fulltext::{FtQuery, FullTextDef, FullTextHandle, FullTextIndex, Language, UnitText};
 use urdr_index::PathIndex;
 use urdr_nodestore::{NodeStore, OrdPath, StoredDocument};
 use urdr_sim::{Sim, SimFs};
@@ -19,16 +20,19 @@ use urdr_wal::WalConfig;
 
 /// Common words first: a document draws them most often.
 const WORDS: [&str; 5] = ["a", "i", "pes", "les", "ves"];
+/// The words of the index with lemmas: `nebi` and `nebesa` are forms of
+/// `nebe`, `psa` of `pes`.
+const LEMMA_WORDS: [&str; 5] = ["a", "nebi", "pes", "psa", "nebesa"];
 
 /// A document: its units, each a list of words.
 type Doc = Vec<Vec<u8>>;
 
-fn xml(units: &Doc) -> String {
+fn xml(units: &Doc, words: &[&str]) -> String {
     let mut out = String::from("<r>");
     for u in units {
         out.push_str("<e>");
         for w in u {
-            out.push_str(WORDS[usize::from(*w)]);
+            out.push_str(words[usize::from(*w)]);
             out.push(' ');
         }
         out.push_str("</e><x>a i</x>");
@@ -37,16 +41,27 @@ fn xml(units: &Doc) -> String {
     out
 }
 
-fn queries() -> Vec<FtQuery> {
+fn queries(lemmas: bool) -> Vec<FtQuery> {
     let mut out = Vec::new();
-    for a in WORDS {
+    let words = if lemmas { LEMMA_WORDS } else { WORDS };
+    for a in words {
         out.push(FtQuery::Words(a.into()));
-        for b in WORDS {
+        for b in words {
             out.push(FtQuery::Words(format!("{a} {b}")));
         }
     }
-    for q in ["a i a", "pes a i", "a a a", "i les ves", "a nic"] {
-        out.push(FtQuery::Words(q.into()));
+    if lemmas {
+        for a in words.into_iter().chain(["nebe"]) {
+            out.push(FtQuery::Lemma(a.into()));
+            for b in words {
+                out.push(FtQuery::Lemma(format!("{a} {b}")));
+            }
+        }
+        out.push(FtQuery::Lemma("nebe a pes a nebe".into()));
+    } else {
+        for q in ["a i a", "pes a i", "a a a", "i les ves", "a nic"] {
+            out.push(FtQuery::Words(q.into()));
+        }
     }
     out
 }
@@ -95,7 +110,7 @@ async fn same(
         }
     }
     let s = db.snapshot();
-    for q in queries() {
+    for q in queries(h.def().lemmas) {
         let got: Vec<(u64, OrdPath, f64)> = ft
             .search(&s, h, &q, usize::MAX)
             .await
@@ -114,7 +129,7 @@ async fn same(
     Ok(())
 }
 
-fn run(first: &[Doc], later: &[Doc], removed: &[bool]) -> Result<(), TestCaseError> {
+fn run(first: &[Doc], later: &[Doc], removed: &[bool], lemmas: bool) -> Result<(), TestCaseError> {
     let sim = Sim::new(1);
     let fs = sim.fs();
     sim.handle()
@@ -125,14 +140,21 @@ fn run(first: &[Doc], later: &[Doc], removed: &[bool]) -> Result<(), TestCaseErr
             let nodes = NodeStore::open(&db).await.unwrap();
             let paths = PathIndex::open(&db).await.unwrap();
             let ft = FullTextIndex::open(&db).await.unwrap();
-            let h = FullTextHandle::new(1, FullTextDef::elements("e")).unwrap();
+            let mut def = FullTextDef::elements("e");
+            let mut words = WORDS;
+            if lemmas {
+                def.language = Language::Czech;
+                def.lemmas = true;
+                words = LEMMA_WORDS;
+            }
+            let h = FullTextHandle::new(1, def).unwrap();
             let mut stored: Vec<StoredDocument> = Vec::new();
             let store = async |docs: &[Doc], stored: &mut Vec<StoredDocument>| {
                 let t = db.begin().await.unwrap();
                 for units in docs {
                     let id = stored.len() as u64 + 1;
                     let (_, doc) = nodes
-                        .store_xml_doc(&t, id, xml(units).as_bytes())
+                        .store_xml_doc(&t, id, xml(units, &words).as_bytes())
                         .await
                         .unwrap();
                     paths.add(&t, &doc).await.unwrap();
@@ -183,6 +205,15 @@ proptest! {
         later in proptest::collection::vec(doc(), 0..5),
         removed in proptest::collection::vec(any::<bool>(), 13),
     ) {
-        run(&first, &later, &removed)?;
+        run(&first, &later, &removed, false)?;
+    }
+
+    #[test]
+    fn index_searches_by_lemma_find_what_searching_the_units_finds(
+        first in proptest::collection::vec(doc(), 1..8),
+        later in proptest::collection::vec(doc(), 0..5),
+        removed in proptest::collection::vec(any::<bool>(), 13),
+    ) {
+        run(&first, &later, &removed, true)?;
     }
 }

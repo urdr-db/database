@@ -274,10 +274,14 @@ impl TermPattern {
         self.accepts(&s)
     }
 
-    /// The smallest word that could fit: where a walk of the index's
-    /// words starts.
+    /// Where a walk of the index's words starts: after the lemma keys,
+    /// which start with [`LEMMA_MARK`](crate::search::LEMMA_MARK) and are
+    /// not words. The index has no empty word, so the walk need not
+    /// start before them.
     pub fn first(&self) -> String {
-        String::new()
+        char::from_u32(u32::from(crate::search::LEMMA_MARK) + 1)
+            .map(String::from)
+            .unwrap_or_default()
     }
 
     /// Whether `term`, a word of the index, fits, and the smallest later
@@ -480,7 +484,8 @@ mod tests {
     proptest::proptest! {
         #[test]
         fn walks_find_what_matching_every_word_finds(
-            words in proptest::collection::btree_set("[abnč]{0,6}", 0..60),
+            // Index words are never empty.
+            words in proptest::collection::btree_set("[abnč]{1,6}", 0..60),
             pattern in "[abnč?*]{0,5}",
             word in "[abnč]{0,5}",
             edits in 0u8..=2,

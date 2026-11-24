@@ -13,7 +13,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-use urdr_fulltext_core::{FtQuery, FullTextDef, Location, Locator, TextSearch, UnitText, snippet};
+use urdr_fulltext_core::{
+    FtQuery, FullTextDef, Language, Location, Locator, TextSearch, UnitText, snippet,
+};
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Payload, QName, XdmMap};
 use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::Span;
@@ -24,10 +26,57 @@ use crate::eval::{Cx, R, atomize_all};
 /// Bytes of text a snippet holds by default.
 const SNIPPET_WIDTH: usize = 160;
 
-/// The analyzers of a search that no index answers.
-fn unindexed() -> &'static TextSearch {
-    static HANDLE: OnceLock<TextSearch> = OnceLock::new();
-    HANDLE.get_or_init(|| TextSearch::new(FullTextDef::new(Vec::new())))
+/// The analyzers of a search that no index answers: with the built-in
+/// lemmas when `lemma` (option `lemma`, FT-07), and `language` for text
+/// without `xml:lang` (option `language`).
+fn unindexed(lemma: bool, language: Language) -> &'static TextSearch {
+    static SEARCHES: [[OnceLock<TextSearch>; 4]; 2] = [
+        [const { OnceLock::new() }; 4],
+        [const { OnceLock::new() }; 4],
+    ];
+    let l = Language::ALL
+        .iter()
+        .position(|&l| l == language)
+        .unwrap_or(Language::ALL.len() - 1);
+    SEARCHES[usize::from(lemma)][l].get_or_init(|| {
+        let mut def = FullTextDef::new(Vec::new());
+        def.lemmas = lemma;
+        def.language = language;
+        TextSearch::new(def)
+    })
+}
+
+/// Option `language`: the language of text without `xml:lang`, as an
+/// `xml:lang` tag (`cs`, `la`, `en`); "other" when absent or unknown.
+fn language_option(options: Option<&XdmMap>, span: Span) -> R<Language> {
+    let Some(value) = options.and_then(|m| m.get(&AtomicValue::string("language"))) else {
+        return Ok(Language::Other);
+    };
+    let atoms = atomize_all(Box::new(value.iter().cloned().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [a] if a.type_annotation().is_subtype_of(AtomicType::String)
+            || a.type_annotation() == AtomicType::UntypedAtomic =>
+        {
+            Ok(Language::from_tag(a.as_str().unwrap_or_default()))
+        }
+        _ => Err(type_error("option 'language' must be one string", span)),
+    }
+}
+
+/// Option `lemma` (FT-07): whether words and phrases are searched by
+/// their lemmas. The query is turned into that search.
+fn lemma_option(options: Option<&XdmMap>, q: FtQuery, span: Span) -> R<(bool, FtQuery)> {
+    let Some(value) = options.and_then(|m| m.get(&AtomicValue::string("lemma"))) else {
+        return Ok((false, q));
+    };
+    let atoms = atomize_all(Box::new(value.iter().cloned().map(Ok)), span)?;
+    match atoms.as_slice() {
+        [a] if a.type_annotation().is_subtype_of(AtomicType::Boolean) => match a.payload() {
+            Payload::Boolean(true) => Ok((true, urdr_xq_functions::ft::by_lemma(q))),
+            _ => Ok((false, q)),
+        },
+        _ => Err(type_error("option 'lemma' must be one boolean", span)),
+    }
 }
 
 fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
@@ -191,16 +240,18 @@ fn read(node: &NodeHandle, handle: &TextSearch) -> UnitText {
 
 /// `ft:search($nodes, $query, $options?)`: the nodes matching the query,
 /// best first, ties in document order, without duplicates; option `limit`
-/// keeps only that many, and option `boost` multiplies the scores of
-/// units by their name.
+/// keeps only that many, option `boost` multiplies the scores of units
+/// by their name, option `lemma` searches by lemma and option `language`
+/// is the language of text without `xml:lang`.
 fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let mut units = nodes(&args[0], "the nodes to search", span)?;
     let q = query(&args[1], span)?;
     let options = options(args, 2, span)?;
     let limit = count_option(options.as_ref(), "limit", span)?;
+    let (lemma, q) = lemma_option(options.as_ref(), q, span)?;
     units.sort();
     units.dedup();
-    let handle = unindexed();
+    let handle = unindexed(lemma, language_option(options.as_ref(), span)?);
     let mut texts = Vec::with_capacity(units.len());
     for n in &units {
         cx.q.ctx.interrupt.check(span)?;
@@ -244,6 +295,10 @@ pub(crate) fn indexed(
     }
     let options = options(&args, 0, span)?;
     let limit = count_option(options.as_ref(), "limit", span)?;
+    // The host searched by lemma when the plan showed the option.
+    lemma_option(options.as_ref(), FtQuery::Words(String::new()), span)?;
+    // And picked an index of the option's language.
+    language_option(options.as_ref(), span)?;
     let boost = boost_option(options.as_ref(), span)?;
     let mut hits = hits?;
     if let Some(boost) = boost {
@@ -290,7 +345,8 @@ fn snippet_of(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let q = query(&args[1], span)?;
     let options = options(args, 2, span)?;
     let width = count_option(options.as_ref(), "width", span)?.unwrap_or(SNIPPET_WIDTH);
-    let handle = unindexed();
+    let (lemma, q) = lemma_option(options.as_ref(), q, span)?;
+    let handle = unindexed(lemma, language_option(options.as_ref(), span)?);
     let unit = read(&node, handle);
     let terms = handle.highlight_terms(&q);
     let s = snippet(&unit, &terms, width);
@@ -298,7 +354,7 @@ fn snippet_of(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let location = unit
         .tokens
         .iter()
-        .find(|t| terms.matches(&t.term))
+        .find(|t| terms.matches_token(t))
         .map(|t| Locator::new(&**node.tree(), node.key(), &unit).at(t.start))
         .unwrap_or_default();
     let failed = |e: urdr_xml_parse::XmlError| {
@@ -351,7 +407,7 @@ fn start(
     Ok(())
 }
 
-/// `ft:locate($node, $query)`: a `location` element for each word of the
+/// `ft:locate($node, $query, $options?)`: a `location` element for each word of the
 /// node that matches the query (each word `ft:snippet` would mark), in
 /// text order. Each holds the word as written and has the attributes
 /// `page`, `column` and `line` it is on, those the text marks, and `word`,
@@ -364,7 +420,9 @@ fn locate(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         _ => return Err(type_error("ft:locate takes one node", span)),
     };
     let q = query(&args[1], span)?;
-    let handle = unindexed();
+    let options = options(args, 2, span)?;
+    let (lemma, q) = lemma_option(options.as_ref(), q, span)?;
+    let handle = unindexed(lemma, language_option(options.as_ref(), span)?);
     let unit = read(&node, handle);
     let terms = handle.highlight_terms(&q);
     let locator = Locator::new(&**node.tree(), node.key(), &unit);
@@ -372,7 +430,7 @@ fn locate(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         DynamicError::w3c("FOER0000", format!("cannot build a location: {e}"), span)
     };
     let mut out = Vec::new();
-    for t in unit.tokens.iter().filter(|t| terms.matches(&t.term)) {
+    for t in unit.tokens.iter().filter(|t| terms.matches_token(t)) {
         let mut tree = TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b));
         start(
             &mut tree,

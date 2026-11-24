@@ -82,6 +82,10 @@ pub struct FullTextDef {
     /// Whether Latin text uses the medieval spelling rules (decision
     /// `medieval-latin-rules`).
     pub latin_rules: bool,
+    /// Whether the index files each word under its lemmas too, so that
+    /// lemma searches find it (FT-07, decision `lemma-lists`); off unless
+    /// asked for.
+    pub lemmas: bool,
 }
 
 impl FullTextDef {
@@ -98,6 +102,7 @@ impl FullTextDef {
             prefer: tei_list(DEFAULT_PREFER),
             language: Language::Other,
             latin_rules: true,
+            lemmas: false,
         }
     }
 
@@ -119,12 +124,14 @@ impl FullTextDef {
 
     /// The analyzers this definition reads text with.
     pub fn analysis(&self) -> AnalysisConfig {
-        let config = AnalysisConfig::new(self.language);
-        if self.latin_rules {
-            config
-        } else {
-            config.with_rules(Language::Latin, Vec::new())
+        let mut config = AnalysisConfig::new(self.language);
+        if !self.latin_rules {
+            config = config.with_rules(Language::Latin, Vec::new());
         }
+        if self.lemmas {
+            config = config.with_lemmas();
+        }
+        config
     }
 
     /// Checks the definition: it needs at least one unit path, no empty
@@ -185,7 +192,9 @@ impl FullTextDef {
             }
         }
         table.put(&mut body, Some(self.language.code()));
-        body.push(u8::from(self.latin_rules));
+        // Flags: the medieval rules, then lemmas. Definitions stored
+        // before lemmas wrote only the first, as 0 or 1.
+        body.push(u8::from(self.latin_rules) | (u8::from(self.lemmas) << 1));
         let mut out = vec![1u8]; // format version
         put_u16(&mut out, table.list.len());
         for s in &table.list {
@@ -241,7 +250,9 @@ impl FullTextDef {
             .into_iter()
             .find(|l| l.code() == code)
             .ok_or_else(|| corrupt(format!("unknown language `{code}`")))?;
-        let latin_rules = r.u8()? != 0;
+        let flags = r.u8()?;
+        let latin_rules = flags & 1 != 0;
+        let lemmas = flags & 2 != 0;
         if !r.b.is_empty() {
             return Err(corrupt("trailing bytes in full-text index definition"));
         }
@@ -254,6 +265,7 @@ impl FullTextDef {
             prefer,
             language,
             latin_rules,
+            lemmas,
         })
     }
 }
@@ -356,6 +368,17 @@ mod tests {
         assert_eq!(FullTextDef::decode(&bytes).unwrap(), def);
         assert!(FullTextDef::decode(&bytes[..bytes.len() - 1]).is_err());
         assert!(FullTextDef::decode(&[2]).is_err());
+        // Lemmas, in the flags byte.
+        def.lemmas = true;
+        assert_eq!(FullTextDef::decode(&def.encode()).unwrap(), def);
+        def.latin_rules = true;
+        assert_eq!(FullTextDef::decode(&def.encode()).unwrap(), def);
+        // A definition stored before lemmas reads as without them.
+        let mut old = FullTextDef::elements("entry");
+        let bytes = old.encode();
+        assert_eq!(*bytes.last().unwrap(), 1);
+        old.lemmas = false;
+        assert_eq!(FullTextDef::decode(&bytes).unwrap(), old);
         // The default lists stay well inside one catalog record.
         assert!(FullTextDef::elements("entry").encode().len() < 400);
         let mut big = FullTextDef::elements("entry");

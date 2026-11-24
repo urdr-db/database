@@ -17,6 +17,7 @@ fn spec(units: &[&str]) -> FullTextSpec {
         skip: vec!["note".into()],
         language: "cs".into(),
         no_latin_rules: false,
+        lemmas: false,
     }
 }
 

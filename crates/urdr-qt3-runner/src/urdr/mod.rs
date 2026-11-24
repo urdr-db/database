@@ -155,10 +155,8 @@ impl xsd::SchemaResolver for SchemaFiles<'_> {
         if location.contains(':') {
             return Ok(None);
         }
-        let Some(dir) = base
-            .strip_prefix("file://")
-            .and_then(available::percent_decode)
-            .and_then(|b| Path::new(&b).parent().map(Path::to_path_buf))
+        let Some(dir) =
+            available::uri_path(base).and_then(|b| Path::new(&b).parent().map(Path::to_path_buf))
         else {
             return Ok(None);
         };

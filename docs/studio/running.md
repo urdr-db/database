@@ -28,6 +28,17 @@ urdr serve --data-dir ./urdr-data --studio ./urdr-studio-VERSION
 
 From a checkout, `npm run build` in `clients/studio` makes the same folder in `clients/studio/dist`. The server reads the files when it starts, so restart it after replacing them. In `urdr.toml` the setting is `dir` under `[studio]`.
 
+## The offline app
+
+The offline app is Studio without a server: it opens projects and the editors with no login, and logs in to any server when you want to run something (see "The offline app" in the user guide). Each release attaches it as `urdr-studio-app-VERSION.zip`; from a checkout, `npm run build` in `clients/studio` writes it to `clients/studio/dist-app`.
+
+It is a set of static files, so any web server can publish it. Two things matter:
+
+- **HTTPS.** Browsers install an app, and let it keep a copy of itself for use with no network, only from an `https://` address (or `http://localhost`). Unpacking the zip and opening `index.html` from disk does not work.
+- **Its address on each server.** Every server it logs in to must list the address it is published at as an origin (below), such as `--allow-origin https://studio.example.org`.
+
+To try it on your own machine, serve the folder on localhost, for example `npx serve urdr-studio-app-VERSION` or `python3 -m http.server -d urdr-studio-app-VERSION 8080`, and start the server with `--allow-origin http://localhost:8080`.
+
 ## Opening it to a network
 
 Studio is safe to open to other machines only as far as the server is. Before you do:
@@ -53,6 +64,6 @@ urdr serve --data-dir ./urdr-data --allow-origin http://localhost:5173
 origins = ["https://studio.example.org"]
 ```
 
-The offline app (`npm run build` in `clients/studio` writes it to `dist-app`; see "The offline app" in the user guide) is such a page: list the address it is installed from, such as `https://studio.example.org`, on each server it logs in to. The desktop app (`docs/studio/desktop.md`) connects as `urdr shell` does, sends no origin and needs no entry here.
+The offline app ("The offline app" above) is such a page: list the address it is installed from, such as `https://studio.example.org`, on each server it logs in to. The desktop app (`docs/studio/desktop.md`) connects as `urdr shell` does, sends no origin and needs no entry here.
 
 An origin is `scheme://host[:port]`, with no path. Behind a reverse proxy that rewrites the `Host` header, list the address people type, such as `https://urdr.example.org`, since the server's own origin is taken from `Host`. Programs that are not browser pages, such as the shell and the clients, send no origin and are not affected.

@@ -12,6 +12,7 @@
 | `urdr-VERSION-x86_64-pc-windows-msvc.zip` | Windows | C runtime linked in; no redistributable needed |
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
 | `urdr-studio-VERSION.zip` | Linux | The built Urðr Studio, for `urdr serve --studio DIR` (`docs/studio/running.md`) |
+| `urdr-studio-app-VERSION.zip` | Linux | The offline Urðr Studio, which runs without a server; put it on any HTTPS site (`docs/studio/running.md`, "The offline app") |
 | `SHA256SUMS` | | Checksums of the files above |
 | `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
 
@@ -40,7 +41,7 @@ Or set the version yourself first:
      | Part | What it makes |
      | --- | --- |
      | **docker** (ticked by default) | The Docker image, with Urðr Studio inside, pushed to GHCR. Enough for `docker compose up` (`docs/studio/running.md`) |
-     | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker |
+     | **studio** | `urdr-studio-VERSION.zip`, for running Studio from `urdr serve --studio DIR` without Docker, and `urdr-studio-app-VERSION.zip`, the offline app |
      | **binaries** | The four `urdr` archives. Also runs the tests on macOS and Windows, which cost more runner minutes |
      | **npm** | `urdr-client-VERSION.tgz`, to publish to npm by hand |
 
