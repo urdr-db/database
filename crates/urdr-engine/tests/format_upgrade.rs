@@ -105,6 +105,119 @@ fn a_database_from_before_versioning_still_opens() {
     assert_eq!(e.session("admin").list("letters", "c").unwrap().len(), 4);
 }
 
+/// Runs `q` with no context item, each item as text.
+fn run(s: &Session, q: &str) -> Vec<String> {
+    let request = QueryRequest {
+        query: q.into(),
+        ..QueryRequest::default()
+    };
+    s.execute(&request, &CancelToken::new())
+        .unwrap()
+        .map(|i| String::from_utf8(i.unwrap().data).unwrap())
+        .collect()
+}
+
+/// The last 0.3 release: a database written by 0.3.1 with a range index,
+/// a full-text index, a nested collection, a binary resource, a replaced
+/// and a deleted document opens, needs no upgrade, and keeps all of it.
+#[test]
+fn a_database_from_0_3_opens_with_its_indexes() {
+    let dir = tempfile::tempdir().unwrap();
+    unpack("v1-0.3.1", dir.path());
+    let root = dir.path().join("databases");
+    let reports =
+        Engine::upgrade(&root, Some(&dir.path().join("backups")), 1 << 20, false).unwrap();
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].database, "dict");
+    assert_eq!((reports[0].from, reports[0].to), (1, DATA_FORMAT_VERSION));
+
+    let e = engine(dir.path()).unwrap();
+    let s = e.session("admin");
+    let mut names: Vec<_> = s
+        .list("dict", "entries")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        ["0.xml", "1.xml", "2.xml", "3.xml", "4.xml", "figure.png"]
+    );
+    let old: Vec<_> = s
+        .list("dict", "entries/old")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(old, ["kept.xml"]);
+
+    let text = |path: &str| {
+        String::from_utf8(s.retrieve_document("dict", path).unwrap().to_vec()).unwrap()
+    };
+    let first = text("entries/0.xml");
+    assert!(
+        first.contains(
+            "<?xml-model href=\"entry.rng\"?>\n<entry n=\"0\"><!-- 0.3 --><form><orth>nebe</orth></form><sense>Slovo \u{17e} nebe, <![CDATA[<raw>]]>.</sense></entry>"
+        ),
+        "{first}"
+    );
+    assert!(text("entries/1.xml").contains("druhé znění"));
+    match s.retrieve("dict", "entries/figure.png").unwrap() {
+        urdr_engine::Resource::Binary(bytes) => assert_eq!(bytes, (0u8..=255).collect::<Vec<_>>()),
+        urdr_engine::Resource::Xml(_) => panic!("figure.png came back as XML"),
+    }
+
+    let indexes = s.indexes("dict", "entries").unwrap();
+    let entries = indexes.iter().find(|i| i.collection == "entries").unwrap();
+    assert_eq!(entries.range.len(), 1);
+    assert_eq!(entries.range[0].name, "orth");
+    assert_eq!(entries.full_text.len(), 1);
+    assert_eq!(entries.full_text[0].0, "text");
+    assert_eq!(
+        run(
+            &s,
+            "collection('dict/entries')/entry[form/orth = 'pes']/string(@n)"
+        ),
+        ["3"]
+    );
+    let mut found = run(
+        &s,
+        "ft:search(collection('dict/entries')//sense, 'nebe') ! string(ancestor::entry/@n)",
+    );
+    found.sort();
+    assert_eq!(found, ["0"]);
+    // The index dropped the replaced text of 1.xml.
+    assert!(run(&s, "ft:search(collection('dict/entries')//sense, 'země')").is_empty());
+
+    // It takes writes that the indexes see, and keeps them across a restart.
+    s.store_document(
+        "dict",
+        "entries/5.xml",
+        StoreMode::Create,
+        "<entry n=\"5\"><form><orth>kočka</orth></form><sense>Kočka a nebe.</sense></entry>"
+            .as_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    drop((s, e));
+    let e = engine(dir.path()).unwrap();
+    let s = e.session("admin");
+    assert_eq!(
+        run(
+            &s,
+            "collection('dict/entries')/entry[form/orth = 'kočka']/string(@n)"
+        ),
+        ["5"]
+    );
+    let mut found = run(
+        &s,
+        "ft:search(collection('dict/entries')//sense, 'nebe') ! string(ancestor::entry/@n)",
+    );
+    found.sort();
+    assert_eq!(found, ["0", "5"]);
+}
+
 /// A database made by this build, closed.
 fn made(dir: &Path) {
     let e = engine(dir).unwrap();
