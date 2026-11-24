@@ -152,7 +152,7 @@ pub fn decode_ordinal(bytes: &[u8]) -> Result<(i64, usize), OrdPathError> {
 /// [`decode_ordinal`] checks it but without working out the value: the
 /// first byte alone gives the length, and only the longest codes can be
 /// out of range, so only those are decoded.
-fn ordinal_len(bytes: &[u8]) -> Result<usize, OrdPathError> {
+pub(crate) fn ordinal_len(bytes: &[u8]) -> Result<usize, OrdPathError> {
     let &tag = bytes.first().ok_or(OrdPathError::Truncated)?;
     let len = match tag {
         0x40..=0xBF => return Ok(1),

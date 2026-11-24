@@ -45,9 +45,15 @@ is one text node whose segments remember the reference); elsewhere it is a
 marker record with its element depth. Reading a document gives back the
 exact parser events it was stored from.
 
-The records are cut into chunks of about 16 KiB, always after a labeled
-record. A B+tree entry holds about 1 KB, so a chunk is stored as parts of
-at most 960 bytes (Martin's choice over a new chunk page type).
+The records are cut into chunks of about 4 KiB, always after a labeled
+record. A lookup that returns one node must decompress its chunk and read
+it from the start up to that node, so the chunk size sets the cost of
+every index lookup: 4 KiB chunks made the dictionary benchmark's prefix
+lookups about 40% faster than 16 KiB ones, for about 3% more space on
+disk and 0–5% slower reads of whole documents (decision `chunk-size`).
+The size is used only when writing: documents stored with another size
+read as before. A B+tree entry holds about 1 KB, so a chunk is stored as
+parts of at most 960 bytes (Martin's choice over a new chunk page type).
 
 | Tree | Key | Value |
 | --- | --- | --- |
