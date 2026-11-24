@@ -6,6 +6,7 @@
 import { Fragment, useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
+import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
@@ -1525,12 +1526,13 @@ function GrantDialog({
         {scoped && (
           <label className="field">
             <span>Database</span>
-            <input className="input" list="grant-databases" value={database} onChange={(e) => setDatabase(e.target.value)} spellCheck={false} />
-            <datalist id="grant-databases">
-              {databases.map((d) => (
-                <option key={d} value={d} />
-              ))}
-            </datalist>
+            <Combobox
+              label="Database"
+              className="input"
+              value={database}
+              onChange={setDatabase}
+              suggest={async (typed) => rank(databases.map((d) => ({ value: d })), typed)}
+            />
           </label>
         )}
       </FieldRow>
