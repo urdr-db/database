@@ -129,6 +129,12 @@ smaller, but the phrase "of the sea" would then also match "sea" alone. The
 lists are fixed for now (`crates/urdr-fulltext-core/src/analysis/stop.rs`);
 words that are also real terms, such as Czech `byt` ("flat"), are left off.
 
+Phrases made only of such words, such as "a a" or "k tomu", would read the
+longest lists in the index. So the index also keeps each two common words
+that stand next to each other as one entry, and such a phrase reads that
+much shorter entry instead (decision `fulltext-common-pairs`). This makes
+the index a little larger; answers and ranking stay the same.
+
 ### Lemmas
 
 A lemma is a word's dictionary form: `nebe` for `nebi` and `nebesa`. With

@@ -1,1 +1,0 @@
-- TypeScript client: live tests for what `connect` and requests report when the network or server fails: nobody listening, a hang-up during the handshake, a certificate for another host name, and a server killed mid-session.

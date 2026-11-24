@@ -4,6 +4,268 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.3.2-rc.1
+
+- `urdr-engine`: XML Schemas whose documents import or include each other, as TEI's `tei_all.xsd` and `tei_all_teix.xsd` do, no longer recurse until the server runs out of stack or memory when validating or importing them; each schema document is read once per check (SA-08).
+- `urdr-xml-validate`: an XML Schema is read from at most 1,024 schema documents, with includes and imports nested at most 64 deep, so a long chain of documents each naming the next fails with an error instead of overflowing the stack (SA-08).
+- `urdr-engine`: checking a document keeps compiled XML Schemas and RELAX NG grammars server-wide, like `import schema` in queries, so `tei_all.rng` and other large schemas are compiled once, not on every check; kept schemas are checked against their stored documents' versions without reading them, so an edit takes effect at the next check (SA-08, decision `query-schema-import`).
+- `urdr-engine`: queries run on the server can `import schema` an XML Schema stored in a database or kept from a listed schema site, named by its `at` location (relative to the context document), and use `validate { }` and the schema's types; the schema is read with the caller's permissions, and compiled schemas are kept server-wide by content, so a schema compiles once and an edit takes effect at once (SA-08).
+- `urdr-xq-analyze`: `SchemaImportError::NotFound` lets a host say why no schema was found; it is reported as `XQST0059` with the reason (SA-08).
+- `urdr-server`: manage range indexes and a collection's value index from every tool (decision `index-admin`). Protocol 1.10 adds `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings`, and `ListIndexes` lists range indexes; all need `manage` on the collection. The Rust client gains `create_range_index`, `drop_range_index` and `set_value_index`, the TypeScript client `createRangeIndex`, `dropRangeIndex` and `setValueIndex`, and the shell `\create-range-index`, `\drop-range-index`, `\value-index`, `\create-fulltext-index` and `\drop-fulltext-index`.
+- `urdr-catalog`: `Catalog::set_value_index` turns a collection's value index off or on after it was created; the next value index build drops or adds its entries. `urdr-engine` adds `Session::set_value_index`, and `Session::indexes` lists range indexes (`RangeIndexInfo`).
+- Studio: the index screen lists, declares and drops range indexes and turns a collection's value index off and on.
+- `urdr-studio`: a double-click on a file in Browse opens it in the editor whenever Studio can edit it: XML documents, schemas and stylesheets as Edit as XML does (read only without write permission), and stored XQuery and XPath files in a query tab. Files too large to edit stay in the preview. Before, a double-click on an XML document opened a query over it.
+- `urdr-client`: `Client::query_stream` and `Transaction::query_stream` hand out a query's items as they arrive, and `QueryStream::cancel` stops the query on the server; a stream dropped early is cancelled with the next request.
+- `urdr-shell`: query results print item by item as they arrive, and Ctrl+C while a query runs cancels it and keeps the shell open.
+- Studio: stylesheet tabs list `xsl:message` output and failed `xsl:assert` texts under Messages, also when a run stops, and Parameters has a Check xsl:assert switch, kept with the tab.
+- Studio: query tabs have a Variables picker that binds the query's external variables, one `name [as TYPE] = value` per line, kept with the tab.
+- `urdr-shell`: `\transform` and `\transform-save` take `--source DB PATH`, `--source-file FILE`, `--stylesheet-file FILE`, `--template NAME`, `--mode NAME` and `--bound`, so the shell can run sent stylesheets and sources, sources in other databases, initial templates and modes, and typed parameters.
+- `urdr-client`: `Query::language`, `Query::language_version` and `Query::parameter` run XPath, ask for a language version and set serialization parameters such as `indent`.
+- `urdr-shell`: `\language xquery|xpath [VERSION]` and `\serialize NAME VALUE|off` set the query language and serialization parameters for every query.
+- `urdr-engine`: a stylesheet sent as text with no database or path can
+  read stored documents with `doc('/database/path')` (its base URI is now
+  `urdr:/`) instead of failing with `err:FODC0005` (X-03).
+- `urdr-xml-serialize`: a stored document written in another encoding,
+  such as ISO-8859-1, comes back with `encoding="UTF-8"` in its XML
+  declaration, matching the UTF-8 bytes, so re-parsing it keeps accented
+  letters. Stylesheet modules stored that way now run correctly too.
+- `urdr-studio`: a reload that logs in again with the tab's kept token
+  reopens the place its address names, and the Back and Forward test
+  expects no login form after a reload.
+- `urdr-studio`: a new Home (decision `studio-home`). It works without a server too: "Continue where you left off" with the last query and the open project, recent queries with how each run went, and a Learn card; the offline app now opens on Home, with the projects and the saved servers. Logged in, a Server band and the databases as tiles; administrators also see the server's uptime, connections, requests, failures and disk, each database's size and last backup, and the server's latest requests, read on open and with Refresh.
+- `urdr-bufmgr`: writing back pages no longer copies a page that was evicted
+  or freed while the write waited for another page. Its memory had already
+  been handed back, which on Windows crashed the process with an access
+  violation; elsewhere the stale copy was read and then left out.
+- `urdr-engine`: when a schema site's name has several addresses, each
+  connection attempt gets only its share of the download's time limit, so
+  an address that does not answer no longer uses it all up. On Windows,
+  `localhost` schemas served over IPv4 only were reported as too slow.
+- `xtask`: `cargo xtask set-version <VERSION | patch | minor | major>` sets the
+  release version in `Cargo.toml`, `Cargo.lock`, both `package.json` and
+  `package-lock.json` files and the TypeScript client's `CLIENT_VERSION`. The
+  Release workflow gains a `bump` choice (and takes a new `version`) that sets
+  the version and folds the changelog before testing, then moves `main` to that
+  commit when it publishes, so a release can be started at any time in one run.
+- `scripts`: the test-suite fetch scripts that download only some files
+  (RELAX NG, Schematron, XSLT 3.0, XQUTS, XQFTTS) fetch those files' contents
+  before checking them out, and pass sparse-checkout patterns on standard
+  input, so the Windows runners fetch them instead of failing or checking out
+  nothing.
+- `urdr-engine`: making a backup, and restoring or copying one, works on
+  Windows: their files are flushed through a handle opened for writing, as
+  Windows requires, instead of failing with "Access is denied".
+- `urdr-qt3-runner`: test files get valid `file:` URIs on Windows
+  (`file:///D:/...` instead of `file://D:\...`), so queries that resolve
+  against their base URI, such as the XQFTTS stop-word cases, work there.
+- `urdr-engine`: test that a database written by the 0.3.1 release, with a
+  range index, a full-text index, a binary resource and replaced and deleted
+  documents, opens with all of it, and that `urdr upgrade --check` and
+  `urdr upgrade` handle its data directory (PR-01).
+- `docs`: add "Running a server in production" to the user guide: recommended limits with a memory budget and small, medium and large profiles, a comparison with BaseX's defaults, and how to get a trusted TLS certificate from Let's Encrypt or a university's IT.
+- `docs`: refresh the user guide to `main` at `58b5dd7`: `?output=raw` for whole pages over HTTP, the `urdr:default-collation` pragma, collections bound to variables still using the indexes, the XML Schema file limits (1,024 files, 64 deep), and the 24 Nov QT3 pass rates and nightly benchmark.
+- `@urdr/client`: export `BUILTIN_FUNCTIONS`, the server's built-in functions for an editor's completion, generated from the server's function table and checked by the `urdr-xq-functions` test `function_catalog` (formerly `studio_catalog`, which wrote Studio's own copy; decision `studio-boundary`).
+- Urðr Studio: completion in query tabs takes the server's built-in functions from the TypeScript client's `BUILTIN_FUNCTIONS`; Studio's own `functions.json` is gone (decision `studio-boundary`).
+- `ci`: a *Studio boundary* check fails pull requests that change Urðr Studio and the core (`crates/`, `spec/`) together, unless the maintainer adds the `studio: core approved` label.
+- `urdr-xslt`, `urdr-xq-plan`: an `xml:base` on a stylesheet element sets the static base URI
+  of the instructions and variables within it, through the new pragma `urdr:static-base-uri`,
+  so that `resolve-uri`, `doc` and constructed nodes use it (X-04).
+- CI: an XSLT 3.0 report job runs the W3C XSLT 3.0 suite on the visible set and, with the QT3 holdout seed, on the holdout as counts only, and shows the two pass rates side by side in the run summary; the `ci: xslt30` label forces it on (X-04).
+- `urdr-xq-plan`, `urdr-xq-exec`: the pragma `(# urdr:default-collation URI #) { ... }` gives one expression its own default collation, used by comparisons, string functions, `order by`, `group by` and `default-collation()` (X-04).
+- `urdr-xslt`: `[xsl:]default-collation` on any element applies to every expression inside it, comparison operators included (X-04).
+- `urdr-xslt`: decimal formats, namespace aliases, dynamic calls of the system functions, the
+  default collation in sorting, grouping, keys and functions, `on-multiple-match="fail"`, unions
+  in patterns, more static checks and XSLT error codes; the XSLT 3.0 suite passes about 90% of
+  applicable tests (X-04).
+- `urdr-xslt`, `urdr-xq-exec`: `copy-namespaces="no"` and `inherit-namespaces="no"`
+  take effect on `xsl:copy-of`, `xsl:copy`, `xsl:element` and literal result elements,
+  through the new pragma `urdr:copy-namespaces`; a prefixed literal result element keeps
+  the default namespace; elements below a copied element keep exactly their own
+  namespaces (X-04).
+- `urdr-engine`: stylesheets run in the server use XSLT packages stored in the `packages`
+  collection of their database: `xsl:use-package` takes the highest matching version the
+  user may read, for `Transform` and `fn:transform`, and kept compiled stylesheets notice a
+  changed package (decision `stylesheet-packages`, X-04).
+- `urdr-xslt`: more XSLT error codes: parameter defaults that do not convert (`XTTE0600`), implicitly mandatory parameters (`XTDE0700`, `XTSE3520`), `xsl:map` content (`XTTE3375`, `XTDE3365`), `xsl:copy` selecting more than one item (`XTTE3180`), grouping and merge functions in patterns (`XTSE1060`, `XTSE1070`, `XTSE3470`, `XTSE3500`), a `priority` that is not a decimal (`XTSE0530`), an unknown output `method` (`XTSE1570`), preserved whitespace in an element that must be empty (`XTSE0260`), `xsl:analyze-string` without substring handlers (`XTSE1130`) and `xsl:merge-source` attributes (`XTSE3190`, `XTSE3195`) (X-04).
+- `urdr-xslt`: `xsl:global-context-item` is checked (`XTSE3087`, `XTSE3089`, `XTDE3086`, `XTTE0590`); XSLT error codes for circular variables (`XTDE0640`, `XPST0008`), unknown sort and grouping collations (`XTDE1035`, `XTDE1110`), invalid `lang` on `xsl:sort` and `terminate` on `xsl:message` (`XTDE0030`), and children of `xsl:analyze-string`, `xsl:merge` and `xsl:apply-imports` out of place (`XTSE0010`) (X-04).
+- `urdr-xslt`, `urdr-xq-exec`: `xsl:evaluate` runs, through the new engine function
+  `xpath:evaluate` in `urn:urdr:xpath`, which compiles an XPath expression while the
+  query runs (decision `xsl-evaluate`); the XSLT runner offers `dynamic_evaluation` (X-04).
+- `urdr-xslt`: add `xsl:on-empty`, `xsl:on-non-empty`, `xsl:where-populated`, `xsl:fork`,
+  `xsl:assert`, `xsl:message`, `xsl:merge`, `xsl:source-document` (without streaming),
+  accumulators, the namespace axis and text value templates in `xsl:text`; initial functions and initial
+  template or mode parameters can be given (X-02).
+- `urdr-xq-exec`: `DynamicContext::trace` takes a `TraceSink` that receives `fn:trace` output (X-02).
+- `urdr-xslt`, `urdr-xml-serialize`: the principal result tree is built with the output
+  definition's `item-separator`, whose whitespace is now kept; `escape-uri-attributes`
+  escapes URI attribute values in NFC (X-04).
+- `urdr-qt3-runner`: the XSLT runner compares `assert-serialization` files with CRLF line
+  ends read as LF (X-04).
+- `urdr-server`: stylesheet messages come back with the result: the text of each
+  `xsl:message`, and of each failed `xsl:assert`, in `TransformMessage` frames before the
+  results or the error (protocol 1.12), in `"messages"` of `POST /v1/transform?results=all`,
+  as `message:` lines in `\transform`, and from `transform_with_messages` and `onMessage` in
+  the clients. A request can ask for `xsl:assert` checks (`assertions`, `\assertions on`),
+  which stay off otherwise (decision `transform-request`, X-04).
+- `urdr-xslt`: `current-output-uri()`, from the new `TransformOptions::base_output_uri` (and `fn:transform`'s `base-output-uri`), changing inside `xsl:result-document` and empty in temporary output state (X-04).
+- `urdr-xslt`: `order`, `data-type` and `collation` of `xsl:sort`, and `collation` of `xsl:for-each-group`, may be attribute value templates; a sort key of more than one item is `XTTE1020` (X-04).
+- `urdr-qt3-runner`: the XSLT runner passes a test's `output/@file` as the base output URI and honours `output/@tree="no"` (X-04).
+- `urdr-xslt`: `xsl:result-document` in temporary output state is `XTDE1480`, and allowed in the content of attributes, text, comments and processing instructions; `xsl:sort` and `xsl:merge-key` take their key from their content; the focus is absent in `xsl:on-completion` (X-04).
+- `urdr-xslt`: stylesheet packages: `xsl:package`, `xsl:use-package` with version ranges,
+  `xsl:expose`, `xsl:accept`, `xsl:override` with `xsl:original`, and abstract components,
+  found through a `PackageLoader` given in `CompileOptions::packages` (X-04).
+- `urdr-xslt`: a node without a parent, such as an element in a temporary tree held by a variable, now matches a one-step pattern with predicates like `b[@x]` (X-04).
+- `urdr-xslt`: the `separator` of `xsl:value-of` and `xsl:attribute` is an
+  attribute value template read as written, so `separator=", "` keeps its
+  space (X-04).
+- `urdr-xslt`: `fn:snapshot` copies a node together with copies of its ancestors, their
+  attributes and namespaces, and passes items that are not nodes through (X-04).
+- `urdr-xslt`, `urdr-engine`: compiled stylesheets are kept for the next
+  run, known by the content of every module, so a stylesheet is compiled
+  once until one of its texts changes (X-03, decision `stylesheet-cache`).
+- `urdr-xq-functions`, `urdr-xml-parse`, `urdr-xdm`: new functions `urdr:unparsed-entity-uri`
+  and `urdr:unparsed-entity-public-id` read the unparsed entities a document's DTD declares,
+  which in-memory trees now keep (X-04).
+- `urdr-xslt`: `fn:unparsed-entity-uri` and `fn:unparsed-entity-public-id` return the
+  document's entities, with `XTDE1370` and `XTDE1380` (X-04).
+- `urdr-qt3-runner`: the XSLT runner reads the external DTDs and entities of test source
+  documents (X-04).
+- `urdr-xq-functions`: `fn:format-integer` and `xsl:number` write Unicode symbol sequences such as circled digits (`①`, ⓪ to ㊿), dingbats (`❶`, `➀`, `➊`), `⒈`, `🄂` and the ideographic, Aegean, Brahmi and other symbol digits; German numbers of a million and more are spelled out, and Italian ordinals take CLDR rule set names such as `%spellout-ordinal-feminine` (X-04).
+- `urdr-xslt`: a union pattern in `xsl:number count` or `from`, `xsl:key match` or `xsl:for-each-group` is tested node by node, which made numbering in a document of a few hundred sections about a hundred times faster; `current()` in those patterns is the node being tested; `xsl:number` raises `XTTE1000` when `select` does not give one node and `XTDE0030` for an invalid `lang`, applies `start-at` to `value`, and with XSLT 1.0 behaviour writes NaN as it is (X-04).
+- `urdr-xslt`: `xsl:context-item as="..."` checks a template's context item (`XTTE0590`), and `accumulator-before` or `accumulator-after` with a name no accumulator has raises `XTDE3340`, also in a stylesheet without accumulators (X-04).
+- `urdr-shell`: `\bind NAME [as TYPE] VALUE` and `\unbind [NAME]` give a query's external variables values, sent with every query and `\explain`, so scripts pass input safely instead of pasting it into the query text.
+- `urdr-http-api`: a `PUT` of a binary resource with `Urdr-Transaction` is now a step of that transaction instead of `501`, and `GET` in a transaction returns binary resources too.
+- `urdr-server`: four more `urdr.toml` settings, each with a flag: `[limits] document_size` (`--max-document-size`, the largest stored document and HTTP body, 512 MiB by default), `[limits] transaction_idle_time` (`--transaction-idle-time`, 5 minutes by default), `[indexes] build_threads` (`--index-build-threads`, threads for full-text builds and value index rebuilds) and `[log] keep` (`--log-keep`, requests kept in memory, 10,000 by default).
+- `urdr-engine`: `Engine::open_with_options` and `OpenOptions`, which set the page cache and the index build threads from the moment the databases open.
+- `urdr-server`: stop cleanly on SIGTERM as on Ctrl-C, so `docker stop` and `systemctl stop` close the databases instead of killing the server and leaving the next start to replay the log (30 to 80 s after a 1 GB import). The compose file gives the server 2 minutes to stop.
+- `urdr-engine`: count a document read in part toward the query memory limit by its hits (8 KB each) rather than its whole size, so a lemma prefix with hits across most of a 1 GB dictionary no longer fails with `urdr:LIMT0001`.
+- `urdr-engine`: a top-N prefix lookup leaves out long values whose stored start already sorts after the last of the first N, instead of reading them all; the lemma prefix `rid` at 1 GB went from 2 to 4 s to about 40 ms. `urdr-index` hands such lookups the start of a cut value (`HitValue`), and `urdr-collation` adds `FoldedBound::start_sorts_after`.
+- `urdr-bench`: benchmark and comparison results record the machine they
+  ran on (processor, cores, memory), and the reports print it, so a change
+  of CI runner is not mistaken for a change in speed.
+- `urdr-engine`: keep compiled query plans by query text (not for queries that import modules or schemas), and list the readable collections and read a database's documents in one job of its thread instead of two. An exact lookup through the server went from 0.283 to 0.266 ms at the median and from 0.92 to 0.73 ms at p99 at 1 GB.
+- `urdr-index`: the path index keeps the path IDs each path expression
+  matches until a new path appears, so a query no longer matches every
+  known path again; exact lemma lookups through the server are about 20%
+  faster, path lookups about 15%.
+- `urdr-shell`: indent results in one pass. Telling mixed content apart counted the open elements again before each text, so showing a 170 KB dictionary file took 140 ms and a 5 MB one 47 s; now 26 ms and 0.6 s, with the same output.
+- `urdr-nodestore`: store documents in chunks of about 4 KiB instead of
+  16 KiB, and read partial documents with less work per record; prefix
+  lookups on the dictionary benchmark are about 40% faster, other index
+  lookups 10–25% faster, for about 3% more disk space (decision
+  `chunk-size`).
+- `urdr-xdm`, `urdr-xml-validate`: the process-wide list of schema-defined atomic types no longer grows with every schema compile. A type's place is freed when the type is no longer used, so validating against or importing many different schemas cannot grow the server's memory without end (security review finding L7, decision `user-type-values`). `SchemaTypeId::register` now returns a `RegisteredType` and `SchemaTypeId::get` an `Option`.
+- `urdr-xq-exec`: evaluate XQuery Full Text 3.0 `contains text`, with every
+  selection, positional filter and match option, thesauri and stop-word
+  lists from the available documents, and score variables (FT-06). The W3C
+  Full Text test suite passes at 99% and is gated at 85% in CI.
+- `urdr-fulltext-core`: the `xqft` module, matching that follows the Full
+  Text formal semantics; English stemming with `rust-stemmers` (FT-06).
+- `urdr-xq-syntax`, `urdr-xq-analyze`: parse XQuery and XPath Full Text 3.0 (`contains text` with every selection, filter and match option, score variables, `declare ft-option`) and check its static rules; evaluation follows (FT-06).
+- `urdr-qt3-runner`: run the W3C XQuery Full Text Test Suite (XQFTTS) with `urdr-xqftts`, fetched by `scripts/fetch-xqftts.sh`; unsupported-feature errors never count as passes (FT-06).
+- Urðr Studio: XML files in a project are checked against the schemas they name in the browser, with Urdr's own validators compiled to WebAssembly, so the check works without a server or network; schemas come from the project, else are downloaded over https and kept (decision `offline-validation`).
+- `urdr-validate-wasm`: a new crate that runs Urdr's validators (XML Schema, RELAX NG, Schematron, DTD) compiled to WebAssembly, so Urðr Studio can check documents without a server; built with `cargo xtask build-wasm` (decision `offline-validation`).
+- `urdr-xml-validate`: the rules for checking a document against the schemas it names (`check`) moved here from `urdr-engine`, shared by the server and the browser; `Validate` reports are unchanged.
+- `urdr-xq-plan`: the path and full-text index hooks see through variables
+  bound to `fn:collection` and `fn:doc` calls (`let`, nested `let`,
+  `declare variable`, function parameters, `for $d in collection(...)
+  return $d//x`), to paths from them used once, and to literal search
+  queries, so `let $c := collection("db/c") return ft:search($c//lemma, "x")`
+  uses the index and reads only the documents with hits, as the query
+  written out does. A source used on its own inside a loop stays in its
+  variable. Add `inline_document_sources`.
+- `urdr-engine`: read a document with more than 24 scan hits whole rather
+  than in part, and answer `//*` and `//@*` scans without a value lookup
+  by walking the documents: both were slower through the index.
+- `docs`: record the decisions of 23 and 24 Nov 2026 that had no note: releases staying 0.x, the production limits profile, full text FT-04 to FT-07 before 1.0 (search-box syntax, lemma lists, boosts and facets, W3C Full Text resources, scoring and English stemming), the XSLT runner's line ends, unparsed-entity functions, Studio Settings and client parity priorities; and bring Studio's design language up to date with the editor, Projects, Browse, Settings, Indexes and the offline app.
+- `urdr-xq-exec`: a call of a built-in function such as `sum`, `string` or `reverse` evaluated a function call or conditional in its argument twice, so recursion through such calls doubled in time at every level and a short query could run for days (security report N1).
+- `urdr-server`: decision `server-limits` records the before/after
+  benchmarks behind the default for running queries, now 4 per processor
+  core: with 2, quick lookups under heavy load waited behind slow searches.
+- `urdr-server`: limits for a public server (decision `server-limits`, security report M1, M2, M3, L1). Queries and transformations stop after 5 minutes unless the server is set otherwise (`--max-query-time`; a request can only shorten it), and at most 4 per processor core run at once (`--max-running-queries`), the rest waiting their turn. The server keeps at most 512 connections open, 64 from one address, and takes 64 requests in flight per connection (`urdr:LIMT0003` beyond). Unfinished uploads may hold 512 MiB per connection (`urdr:LIMT0004`), are dropped after 60 s without a piece (`urdr:TIME0002`), and are refused at their first piece without write access. Failed password logins on the Ratatoskr port now make the address wait as on the HTTP API, sharing one count (`urdr:AUTH0004`), and frames before login keep to 64 KiB, on WebSocket too. All limits are settings in `[limits]` of `urdr.toml`.
+- `urdr-engine`: `QueryLimits::time` and `Engine::with_max_running`.
+- `urdr-http-api`: `Logins` is public and `Api::with_logins` shares it with the Ratatoskr port; IPv6 addresses count by their `/64`.
+- `urdr-fuzz`: a `login_messages` fuzz target for what a client can send
+  before it logs in (the `Hello`, `AuthStart` and `AuthResponse` bodies
+  and the SCRAM messages they carry), run nightly with the others.
+- CI: the nightly run checks for new security advisories in the Rust
+  dependencies (`cargo deny check advisories`) and in what the TypeScript
+  client and Studio ship (`npm audit`).
+- `docs`: add "Building an app in TypeScript" to the user guide: connecting with `@urdr/client` (certificates, login, every setting), queries and variables, output formats and serialization parameters, XSLT, documents and transactions, errors and reconnecting, a complete example web service and a reference of every client method.
+- `urdr-protocol`: protocol 1.14 adds `CreateFullTextIndex.lemmas` and `FullTextIndexInfo.lemmas`, so clients declare full-text indexes that answer searches by lemma; the shell takes `lemmas` in `\create-fulltext-index`, and the Rust and TypeScript clients refuse it before 1.14 (FT-07).
+- `urdr-fulltext-core`: a lemmatizer from Czech and Latin word lists built from open treebanks (CC BY-SA 4.0), right for 96–98% of words on the treebanks' test parts; other lists plug in with `ListLemmatizer::from_lists` (FT-07, decision `lemma-lists`).
+- `urdr-xq-exec`: `ft:search`, `ft:snippet` and `ft:locate` take option `lemma`, so `nebe` finds `nebi` and `nebesa`, and option `language` for text without `xml:lang`; `ft:locate` gains an options argument (FT-07).
+- `urdr-fulltext`: a full-text index can file words under their lemmas too (`FullTextDef::lemmas`, off by default), and then answers lemma searches (FT-07).
+- `urdr-fulltext-core`: TEI `lb`, `pb`, `cb`, `gb` and `milestone` with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen; existing full-text indexes rebuild once (FT-05, decision `fulltext-word-breaks`).
+- `urdr-xq-exec`: full-text hits give their folio, column and line: `ft:snippet` has `page`, `column` and `line` attributes, and the new `ft:locate($node, $query)` lists every matching word with its place (FT-05, decision `fulltext-locations`).
+- `urdr-fulltext-core`: a snippet always shows its first matching word, even when the width is small.
+- `urdr-fulltext-core`: full-text search finds words by wildcard (`n?bi`, `ne*e`), fuzzy words (`vesmyr~`, `vesmyr~1`) and proximity (`"nebe země"~5`, `nebe NEAR/5 země`), with and without an index; the walk over the index's words seeks past words that cannot fit (FT-04, decision `fulltext-search-syntax`).
+- `urdr-xq-exec`: `ft:search` takes option `boost`, a map from unit names to factors that weigh their scores; facets are an XQuery `group by` over the hits (FT-04, decision `fulltext-boost-facets`).
+- `urdr-bench`: the dictionary benchmark measures proximity and fuzzy searches (FT-04).
+- `urdr-studio`: the desktop app (`clients/desktop`, Tauri) runs Urðr Studio without a server on macOS, Windows and Linux. It connects to servers from native code, so they need no `--allow-origin`; trusts a self-signed certificate once the user accepts its fingerprint, and warns when it changes; and opens projects in folders on every system. `desktop.yml` checks it and builds unsigned installers, signed once the Apple secrets are set (`docs/studio/desktop.md`, ST-15).
+- `@urdr/client`: `connectWebSocket` takes `openSocket`, to open the socket another way than the standard `WebSocket` (ST-15).
+- `urdr-studio`: releases attach the offline Studio, which runs without a server, as `urdr-studio-app-VERSION.zip`, and `docs/studio/running.md` says how to publish it (ST-13 part 4).
+- `urdr-studio`: Query's explorer is split into sections, the project's
+  files, In the database and History, each collapsing to its head; they
+  share the height, resize by the line between them, reorder by dragging
+  their heads, and Studio remembers the layout (ST-13).
+- `@urdr/client`: import a folder tree with `importFiles`, and from disk in Node.js with `importPath`, as `urdr import` does: sub-folders become sub-collections, XML, schemas and stylesheets are stored as XML and query files byte for byte, with bulk mode, compaction, progress and stop (decision `folder-import`).
+- Studio: **Upload folder** in a collection imports a folder from the computer into it, with progress, Stop and a summary of what was stored, skipped and failed (decision `folder-import`).
+- `studio`: menus and drop-downs highlight the item under the pointer, as desktop
+  menus do; the project switcher no longer keeps the open project highlighted, which
+  is marked by its check.
+- `studio`: one **+** opens a new workbench tab in place of separate query and
+  stylesheet buttons. The tab's language follows its text (a stylesheet makes it
+  XSLT) and can be picked in the status line, as in VS Code.
+- `urdr-client`: tests for what the client reports when the network or server fails: nobody listening, no answer within the time limit, a hang-up during the handshake, bad CA files and server names, and a server that goes away mid-session.
+- CI: a nightly job measures test coverage of the Rust workspace and the TypeScript client, writes a table per crate to the run summary and charts the trend (decision `coverage-tracking`, `docs/testing/coverage.md`).
+- `urdr-xq-plan`: `EXPLAIN` labels set operations `SetOperation union` (and
+  `intersect`, `except`) instead of the all-lowercase `setoperation union`;
+  new tests cover the label of every kind of operator.
+- `urdr-server`: tests for the binary's start-up: `urdr init` with and without a password, `urdr.toml` with flags winning over it, the request log file and metrics listener, refused configurations, and a clean stop on Ctrl-C.
+- `urdr-shell`: unit tests for the interactive prompt: Tab completion of commands and XQuery words, when Enter runs a statement, the prompt with a context document and an open transaction, and where history is kept.
+- Studio: an end-to-end test for projects kept in a folder on disk: new files and folders, a taken name, renaming files and folders, refusing a kind the folder cannot hold, and deleting a folder, with files Studio does not show left untouched.
+- TypeScript client: `connect` and `connectWebSocket` give up after 30 s by default (`connectTimeoutMs`, `0` for no limit) with `ConnectTimeoutError` when a server accepts the connection but never answers, as the Rust client does; before, they waited forever.
+- TypeScript client: live tests for what `connect` and requests report when the network or server fails: nobody listening, a hang-up during the handshake, a certificate for another host name, and a server killed mid-session.
+- CI: the QT3 and XSLT 3.0 jobs fail a pull request that breaks a test case passing on `main`, comparing with a list each `main` run records (decision `conformance-guard`, `docs/testing/conformance-guard.md`).
+- Studio: the Guides list names pages by the guide README's short link
+  text ("Load a TEI corpus" instead of "Tutorial: load a TEI corpus and
+  find your way around it"), lines page names up with group names, and
+  leaves a little space around groups.
+- Guide: the README's contents list (and so Studio's Guides list) puts
+  the start pages together, then Tutorials, Querying, Running a server and
+  Building an app in TypeScript, and gathers Urdr's own functions, Error
+  codes and How Urdr is measured under a new Reference group.
+- `studio`: Settings › Users lists users with avatars, role chips, a filter, a "no access" mark and, for administrators, each user's last sign-in. A user's panel turns roles into switches, sets their own level per database and collection in an access table that shades what their roles already give, and switches server-wide rights. New user can generate a password and pick roles. Settings › Roles shows each role's members and what it allows, with the built-in admin role first; a role's panel adds and removes members, sets levels in the same table and duplicates the role (ST-06).
+- `studio`: Admin becomes Settings, grouped into You and Server. My account shows the user's level on each database and their server-wide rights, with the role each comes from when Studio can tell, password and log out, and, for administrators, recent sign-ins from the server log. A new Studio section sets the theme, recolours or forgets saved servers and clears the query history (ST-06).
+- `urdr-xml-validate`: the Unique Particle Attribution check reads each set
+  of states once, and the reader checks each distinct content model once, so
+  TEI's `tei_all.xsd` compiles in about 0.4 s instead of about a minute
+  (SA-01). The previous check stays as a test reference.
+- `urdr-client`: back up, list, restore and delete backups, read the
+  server's metrics, and list and manage the schema sites and copies, as
+  the TypeScript client does (decision `tool-parity`).
+- `urdr-shell`: `\backup`, `\backups`, `\restore`, `\delete-backup`,
+  `\log`, `\metrics`, `\schemas`, `\add-schema-site`,
+  `\remove-schema-site`, `\refresh-schemas` and `\forget-schemas`
+  (decision `tool-parity`).
+- `urdr-engine`: pass the schema sites to `execute_document` too, so `main`
+  compiles again after the schema-import and raw-output changes met.
+- `urdr-client`, `urdr-engine`, `urdr-shell`: `urdr import`, `\import` and `import` store schemas and stylesheets as XML and XQuery and XPath files byte for byte, not only `.xml` files, as Studio and the TypeScript client do (decision `folder-import`).
+- `urdr-http-api`: `POST /v1/query?output=raw` answers with the whole result
+  serialized as the query declares (`output:method` html, text and so on)
+  and its media type; `GET /v1/health` says the server is up, without a
+  login (decision `http-scope`).
+- `urdr-engine`: `Session::execute_document` and
+  `Transaction::execute_document` serialize a query's whole result as one
+  document, with its method and media type.
+- `urdr-server`: HTTP API requests are written to the server's request log
+  (protocol 1.13, `ServerLogEntry.transport`, `http_method`, `http_path` and
+  `http_status`), each as the Ratatoskr request that does the same
+  (decision `http-scope`). `@urdr/client` reads the new fields.
+- `urdr-shell`: `\log` shows an HTTP API request's method, path and status.
+
+
 ## 0.3.1
 
 - `urdr-studio`: with reduced motion, the login screen's still ink frame appears at once instead of fading in, and the ink's end-to-end test no longer lets the moving page slow down the reduced-motion one.

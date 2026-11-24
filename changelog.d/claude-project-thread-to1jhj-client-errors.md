@@ -1,1 +1,0 @@
-- `urdr-client`: tests for what the client reports when the network or server fails: nobody listening, no answer within the time limit, a hang-up during the handshake, bad CA files and server names, and a server that goes away mid-session.

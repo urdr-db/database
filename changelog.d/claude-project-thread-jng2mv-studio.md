@@ -1,1 +1,0 @@
-- Urðr Studio: XML files in a project are checked against the schemas they name in the browser, with Urdr's own validators compiled to WebAssembly, so the check works without a server or network; schemas come from the project, else are downloaded over https and kept (decision `offline-validation`).

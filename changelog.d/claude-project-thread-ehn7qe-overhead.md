@@ -1,1 +1,0 @@
-- `urdr-engine`: keep compiled query plans by query text (not for queries that import modules or schemas), and list the readable collections and read a database's documents in one job of its thread instead of two. An exact lookup through the server went from 0.283 to 0.266 ms at the median and from 0.92 to 0.73 ms at p99 at 1 GB.
