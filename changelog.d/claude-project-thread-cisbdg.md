@@ -1,0 +1,1 @@
+- `docs`: refresh the user guide to `main` at `58b5dd7`: `?output=raw` for whole pages over HTTP, the `urdr:default-collation` pragma, collections bound to variables still using the indexes, the XML Schema file limits (1,024 files, 64 deep), and the 24 Nov QT3 pass rates and nightly benchmark.

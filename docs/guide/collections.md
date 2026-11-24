@@ -84,6 +84,22 @@ The fold ignores language rules, so `é` equals `e`. To sort results the
 French way, order them with the French collation:
 `order by $e/term collation "http://www.w3.org/2013/collation/UCA?lang=fr"`.
 
+`declare default collation` sets the collation for the whole query. To
+give just one part of a query its own default, wrap that part in the
+Urdr pragma `urdr:default-collation` (a pragma is a note in `(# ... #)`
+that tells Urdr how to run the expression after it). Comparisons,
+string functions such as `starts-with`, `order by` and `group by` inside
+the braces use that collation; the rest of the query keeps its own:
+
+```xquery
+(# urdr:default-collation urn:urdr:collation:fold #) {
+  collection("library/glossary")//entry[term = "cafe"]
+}
+```
+
+A collation Urdr does not know stops the query with `XQST0038` (see
+[Collations](../query/collations.md)).
+
 When the query only looks down from the nodes it finds (child,
 attribute and `//` steps, values, counts, sorting), Urdr goes one step
 further and reads only the found nodes with what they contain, plus the
@@ -103,6 +119,29 @@ value: `(for $t in collection("library/glossary")//term[starts-with(., "co",
 "http://www.w3.org/2013/collation/UCA?lang=fr" return
 $t)[position() le 50]`. The index already knows every term's text, so
 Urdr picks the first 50 from it and reads only those.
+
+The collection can also sit in a variable first. Urdr looks through a
+`let`, a `declare variable` or a function parameter bound to
+`collection(...)` or `doc(...)`, so these two queries do the same work
+and both use the index:
+
+```xquery
+collection("library/glossary")//entry[@key = "cafe"]
+```
+
+```xquery
+let $glossary := collection("library/glossary")
+return $glossary//entry[@key = "cafe"]
+```
+
+The same holds for `for $d in collection(...) return $d//entry[...]` and
+for full-text searches such as `ft:search($glossary//term, "cafe")`.
+Two cases still read everything: a variable with a declared type
+(`let $glossary as document-node()* := collection(...)`), and a variable
+that holds a path from the collection (`let $terms :=
+$glossary//term`) when it is used more than once or inside a loop.
+Drop the type, or write the path out where it is used, and the index
+answers again.
 
 Other queries still work, but read every document of the collection:
 `count(collection("library/glossary"))`, or a condition the indexes cannot

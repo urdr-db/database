@@ -106,6 +106,14 @@ when it is down. An administrator downloads a newer copy on purpose.
 Includes and imports inside a web schema are downloaded the same way,
 and each must also be on a listed site; so must every redirect.
 
+An XML Schema may be spread over many files that include or import each
+other, as TEI's `tei_all.xsd` is. Urdr reads each file once per check,
+even when two files name each other. To stop a broken or hostile schema
+from making the server read files forever, one XML Schema may be made of
+at most **1,024 files**, with includes and imports nested at most **64
+deep**. Both limits are fixed, not settings; a schema over them fails
+with an error that says which limit it hit.
+
 **Plain http.** Many documents, TEI's above all, still name their
 schema as `http://www.tei-c.org/...`. Plain `http:` is not protected:
 anyone between the server and the site (a public network, a proxy) can
