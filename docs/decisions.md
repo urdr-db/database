@@ -14,7 +14,7 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 8 | JSON | XML-only storage; JSON as output and in-memory values |
 | 9 | XSLT 3.0 | Native, built from Phase 2 |
 | 10 | Wire protocol | Custom binary framing over TLS, WebSocket for browsers |
-| 11 | Embedding | Embeddable library, API unstable until 1.0 |
+| 11 | Embedding | Embeddable library, API unstable until 1.0; releases stay 0.x with no stability promise for anything yet (decision `release-versioning`) |
 | 12 | XQuery version | 3.1 first, 4.0 from Phase 2 |
 | 13 | Drivers | TypeScript only; other languages use the HTTP API |
 | 14 | Developer tooling | Language server, formatter, XQuery test runner; no step debugger |
@@ -24,8 +24,8 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 18 | Protocol schema format | Protocol Buffers for Ratatoskr message bodies (prost + protox in Rust, protobuf-es in TypeScript); see `spec/protocol/schema-format.md` |
 | 19 | Changelog | One fragment file per pull request in `changelog.d/`; `CHANGELOG.md` is assembled at release |
 | 20 | Validation (XSD, RELAX NG, Schematron, DTD) | Phase 2, together with Update and XSLT |
-| 21 | Lemmatization engine | Lemmatizer written in Rust with pluggable word lists (Czech and Latin first); no C++ dependency; dictionary data licenses checked per list |
-| 22 | Lemmatization timing | Lemma search on dictionary headwords in Phase 2; lemmatized full-text search in Phase 3 |
+| 21 | Lemmatization engine | Lemmatizer written in Rust with pluggable word lists (Czech and Latin first); no C++ dependency; dictionary data licenses checked per list. Lists chosen: UD Czech-CAC and Latin-LLCT, CC BY-SA (decision `lemma-lists`) |
+| 22 | Lemmatization timing | Lemma search on dictionary headwords in Phase 2; lemmatized full-text search in Phase 3. Updated by decision `fulltext-scope-1-0`: lemmatized running text comes before a public 1.0, opt-in per index |
 | 23 | Real test data | The Haller dictionary sample and the CC BY 4.0 *Sermo de die iudicii* edition are committed in `testdata/fixtures/` |
 | 24 | Indexing default | Every element and attribute path indexed automatically (exact and accent-folded values), opt-out per collection; declared indexes for typed, composite and computed keys; target is to match the current MySQL site on its real queries |
 | 25 | Node layout on disk | Documents stored as compact chunks of consecutive nodes in document order, with a per-document chunk directory; nodes keep stable ORDPATH IDs; one edit rewrites one chunk |
@@ -70,7 +70,7 @@ Decisions taken during planning on 18 Nov 2026. The development plan document ho
 | 65 | Bulk import | `urdr import` goes through a running server like the shell, with the user's permissions; `.xml` files of a folder tree, sub-folders as sub-collections, existing documents replaced, links not followed; `Session::import` does the same for embedders |
 | 66 | Full-text index storage | Own inverted index in B+trees on the buffer manager, in the same transactions, log and version chains as the data; no Tantivy |
 | 67 | Full-text query interface | Function API first (`ft:search`, `ft:score`, `ft:snippet` with a search-box query syntax); W3C XQuery Full Text in Phase 3 on the same index |
-| 68 | Full-text timing | Basic search (terms, phrases, prefixes, folding, snippets: FT-01 to FT-03) in Phase 1; proximity, fuzzy, milestones and headword lemmas in Phase 2; W3C Full Text and lemmatized running text in Phase 3 |
+| 68 | Full-text timing | Basic search (terms, phrases, prefixes, folding, snippets: FT-01 to FT-03) in Phase 1; proximity, fuzzy, milestones and headword lemmas in Phase 2; W3C Full Text and lemmatized running text in Phase 3. Updated by decision `fulltext-scope-1-0`: FT-04 to FT-07 all come before a public 1.0 |
 | 69 | XSLT versions | XSLT 3.0 with the backwards compatibility feature: 1.0 and 2.0 stylesheets run unchanged |
 | 70 | XSLT start | The XSLT track starts once the query engine passes the Phase 1 conformance gate (80% of applicable XP31 and XQ31 tests) |
 | 71 | How the log records page splits | One `BTREE_SPLIT` record describing the cut and the parent's new entries, with only the new page's bytes; recovery recomputes the cut. Pages are cut near the end when the new key follows every key on them, and logged bodies leave out runs of zero bytes |
