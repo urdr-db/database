@@ -746,6 +746,36 @@ fn top_n_lookups_over_hits_the_index_cannot_order() {
 }
 
 #[test]
+fn documents_read_in_part_count_their_hits_toward_the_memory_limit() {
+    // Twelve big documents with one hit each: read whole they break the
+    // limit, read in part (a few kilobytes each) they stay well under it.
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(150_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let notes = format!("<note>{}</note>", padding()).repeat(5);
+    for i in 0..12 {
+        a.store_document(
+            "dict",
+            &format!("dict/z{i:02}.xml"),
+            StoreMode::Create,
+            format!("<dict><entry><lemma>zz{i:02}</lemma></entry>{notes}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let hits = "collection('dict/dict')//lemma[starts-with(., 'zz', 'urn:urdr:collation:fold')]";
+    let got = run(&a, &format!("{hits} ! string(.)")).unwrap();
+    assert_eq!(got.len(), 12, "{got:?}");
+    // Looking outside the hits reads the documents whole, which the limit
+    // still stops.
+    assert_eq!(
+        code(run(&a, &format!("{hits} ! count(root(.)//note)"))),
+        "urdr:LIMT0001"
+    );
+}
+
+#[test]
 fn top_n_lookups_read_only_the_first_hits_and_those_the_index_cannot_order() {
     // Twenty documents start with `ce`, and one more holds a value longer
     // than the index keeps. The first three in Czech order are read, and

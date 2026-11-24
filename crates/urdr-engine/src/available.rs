@@ -117,6 +117,14 @@ pub(crate) struct Wanted {
 /// about 3.5 times slower.
 const PARTIAL_READ_MAX_HITS: usize = 24;
 
+/// What one hit of a document read in part counts toward the query memory
+/// limit: about two records' chunks of the node store (4 KB each, decision
+/// `chunk-size`), the hit's own and its ancestors'. Counting the whole
+/// document instead made a prefix with hits in most documents of a big
+/// collection fail with `urdr:LIMT0001`, although it reads a few
+/// kilobytes of each.
+const PARTIAL_READ_BYTES_PER_HIT: u64 = 8 * 1024;
+
 /// The built-in functions that look at nodes outside the subtree of the
 /// node they are given (its root, ancestors or the whole document), or
 /// that run code the plan does not show.
@@ -1331,12 +1339,18 @@ pub(crate) async fn read(
     // The context document is not counted, as before this read existed
     // (decision 64 counts items, not the trees they live in); documents
     // the functions bring in are, so a query over a big collection that
-    // no index narrows fails before it reads gigabytes.
+    // no index narrows fails before it reads gigabytes. A document read in
+    // part counts what it reads, not its whole size.
     let total: u64 = needed
         .iter()
         .filter(|p| wanted.context.as_ref() != Some(*p))
-        .filter_map(|p| known.entry(p))
-        .map(|e| e.size)
+        .filter_map(|p| Some((p, known.entry(p)?)))
+        .map(|(p, e)| match parts.get(p) {
+            Some(labels) => e
+                .size
+                .min(PARTIAL_READ_BYTES_PER_HIT.saturating_mul(labels.len() as u64)),
+            None => e.size,
+        })
         .sum();
     if let Some(max) = memory
         && total > max as u64
