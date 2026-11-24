@@ -1,1 +1,0 @@
-- `studio`: the Logs metrics end-to-end test accepts a pre-release server version such as 0.3.2-rc.1.
