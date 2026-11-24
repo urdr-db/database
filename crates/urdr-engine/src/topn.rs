@@ -73,6 +73,7 @@ fn top_of(op: &Op) -> Option<(usize, TopN)> {
         Clause::For {
             var,
             position: None,
+            score: None,
             allowing_empty: false,
             ty: None,
             input: source,
@@ -185,6 +186,14 @@ fn top_search(op: &Op) -> Option<(usize, usize)> {
         input = inner;
     }
     match &input.kind {
+        // Boosts rank the hits again, so every hit is needed.
+        OpKind::FullTextScan { options, .. }
+            if options
+                .as_deref()
+                .is_some_and(urdr_xq_plan::options_may_boost) =>
+        {
+            None
+        }
         OpKind::FullTextScan { id, .. } => Some((*id, n)),
         _ => None,
     }

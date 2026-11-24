@@ -2091,9 +2091,15 @@ button:disabled {
   flex: 1;
   overflow: auto;
   padding: 32px 40px 40px;
+}
+
+/* One column of sections, kept readable on a wide window. */
+.home-inner {
+  max-width: 1240px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 28px;
+  gap: 22px;
 }
 
 .home-head {
@@ -2139,10 +2145,244 @@ button:disabled {
   align-items: start;
 }
 
+/* Continue: the last query, wide, and the open project beside it. */
+.home-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: 20px;
+}
+
 @media (max-width: 860px) {
-  .home-grid {
+  .home-grid,
+  .home-split {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+.card.continue {
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+}
+
+/* The last query stands out by its fill, the phthalo tint. */
+.home-split > .card.continue:first-child {
+  background: var(--tint);
+}
+
+.card.continue .lead {
+  display: flex;
+  color: var(--accent);
+}
+
+[data-theme="dark"] .card.continue .lead {
+  color: var(--ok);
+}
+
+.card.continue .what,
+.home-row .lines,
+.tile-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.card.continue .line {
+  margin-top: 4px;
+  font-size: var(--sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card.continue .name {
+  font-weight: 600;
+}
+
+.card.continue .meta,
+.home-row .meta {
+  color: var(--faint);
+  font-size: var(--sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.card.continue .meta {
+  color: var(--muted);
+}
+
+/* The Server band: figures side by side, divided by hairlines. */
+.server-band {
+  gap: 12px;
+}
+
+.server-band .band-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.server-band .address {
+  color: var(--muted);
+  font-size: var(--sm);
+}
+
+.card-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.figures {
+  display: grid;
+  grid-template-columns: repeat(var(--figures), minmax(0, 1fr));
+  margin: 0 -16px;
+}
+
+.figure {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 16px;
+}
+
+/* A hairline between figures; the band's figures are not rounded (square). */
+.figure + .figure {
+  border-left: 1px solid var(--border);
+}
+
+.figure .value {
+  font-size: var(--xl);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.figure .value.glance,
+.tile-note.glance {
+  color: var(--accent-2);
+}
+
+.figure .note {
+  color: var(--faint);
+  font-size: var(--sm);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 860px) {
+  .figures {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    row-gap: 12px;
+  }
+
+  .figure + .figure {
+    border-left: 0;
+  }
+}
+
+/* Databases, or projects without a server, as tiles. */
+.home-tiles-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.home-tiles-section .count {
+  color: var(--faint);
+  font-size: var(--sm);
+}
+
+.home-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 12px;
+}
+
+.db-tile {
+  gap: 10px;
+  min-width: 0;
+}
+
+.db-tile .tile-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.db-tile .name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.db-tile .info,
+.tile-note {
+  color: var(--faint);
+  font-size: var(--sm);
+}
+
+.db-tile .actions {
+  display: flex;
+  gap: 6px;
+}
+
+.tile-mark {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--tint);
+  color: var(--accent);
+}
+
+[data-theme="dark"] .tile-mark {
+  color: var(--ok);
+}
+
+.db-tile .project-mark {
+  width: 34px !important;
+  height: 34px !important;
+  border-radius: 8px;
+}
+
+/* A neutral dashed hairline: the one place to make a new one. */
+.new-tile {
+  min-height: 112px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px dashed var(--strong);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+}
+
+.new-tile:hover {
+  background: var(--hover);
+}
+
+.server-badge {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #fff;
 }
 
 .home-col {
@@ -2228,7 +2468,6 @@ button:disabled {
 }
 
 .home-row.query .mono {
-  flex: 1;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2737,6 +2976,11 @@ body[data-resizing="y"] {
   white-space: nowrap;
 }
 
+.activity-row .chip {
+  height: 20px;
+  font-size: var(--xs);
+}
+
 .activity-row .when {
   color: var(--faint);
   font-variant-numeric: tabular-nums;
@@ -2794,14 +3038,42 @@ body[data-resizing="y"] {
   font-size: var(--sm);
 }
 
+.guide-pages {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+/* A top-level group stands apart from a page above it; two groups in a
+   row sit as close as two pages. */
+.guide-pages > .guide-folder {
+  margin-top: 6px;
+}
+
+.guide-pages > .guide-folder + .guide-folder {
+  margin-top: 0;
+}
+
+/* An open group also stands apart from what follows it. */
+.guide-pages > .guide-folder:has(> .row[aria-expanded="true"]) {
+  margin-bottom: 6px;
+}
+
+.guide-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .row.guide,
 .row.folder {
   height: auto;
   min-height: 28px;
-  padding-top: 4px;
-  padding-bottom: 4px;
+  padding-top: 5px;
+  padding-bottom: 5px;
   line-height: 1.3;
 }
+
 
 .row.guide .name,
 .row.folder .name {
@@ -2814,6 +3086,7 @@ body[data-resizing="y"] {
 }
 
 .row.folder svg {
+  flex: none;
   color: var(--faint);
 }
 

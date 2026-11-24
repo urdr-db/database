@@ -10,6 +10,7 @@
 //! `ft:search` remembers each hit's score for `ft:score` for the rest of
 //! the query.
 
+use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use urdr_fulltext_core::{FtQuery, FullTextDef, Location, Locator, TextSearch, UnitText, snippet};
@@ -91,6 +92,71 @@ fn options(args: &[Vec<Item>], at: usize, span: Span) -> R<Option<XdmMap>> {
     }
 }
 
+/// A numeric atomic value as a double.
+fn as_double(a: &AtomicValue) -> Option<f64> {
+    match a.payload() {
+        Payload::Double(d) => Some(*d),
+        Payload::Float(f) => Some(f64::from(*f)),
+        Payload::Integer(i) => i.to_string().parse().ok(),
+        Payload::Decimal(d) => d.to_string().parse().ok(),
+        _ => None,
+    }
+}
+
+/// Option `boost` (FT-04, decision `fulltext-boost-facets`): a map from
+/// local names of elements or attributes to non-negative factors, which
+/// multiply the score of units with that name.
+fn boost_option(options: Option<&XdmMap>, span: Span) -> R<Option<HashMap<String, f64>>> {
+    let Some(value) = options.and_then(|m| m.get(&AtomicValue::string("boost"))) else {
+        return Ok(None);
+    };
+    let map = match value.iter().collect::<Vec<_>>().as_slice() {
+        [Item::Map(m)] => m.clone(),
+        _ => return Err(type_error("option 'boost' must be one map", span)),
+    };
+    let mut out = HashMap::new();
+    for (k, v) in map.iter() {
+        let name = match k.payload() {
+            Payload::String(s) => s.to_string(),
+            _ => return Err(type_error("the keys of option 'boost' must be names", span)),
+        };
+        let atoms = atomize_all(Box::new(v.iter().cloned().map(Ok)), span)?;
+        let factor = match atoms.as_slice() {
+            [a] => as_double(a).ok_or_else(|| type_error("a boost must be one number", span))?,
+            _ => return Err(type_error("a boost must be one number", span)),
+        };
+        // NaN is not finite, so it is refused too.
+        if !factor.is_finite() || factor < 0.0 {
+            return Err(DynamicError::w3c(
+                "FORG0001",
+                format!("the boost of '{name}' must be a number of 0 or more"),
+                span,
+            ));
+        }
+        out.insert(name, factor);
+    }
+    Ok(Some(out))
+}
+
+/// Multiplies each hit's score by the boost of its node's local name,
+/// then puts the hits best first again, ties in document order.
+fn apply_boost<T: Ord>(
+    hits: &mut [(T, f64)],
+    boost: &HashMap<String, f64>,
+    name: impl Fn(&T) -> Option<String>,
+) {
+    for (n, score) in hits.iter_mut() {
+        if let Some(f) = name(n).and_then(|l| boost.get(&l)) {
+            *score *= f;
+        }
+    }
+    hits.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+}
+
+fn local_name(n: &NodeHandle) -> Option<String> {
+    n.tree().name(n.key()).map(|q| q.local_name().to_owned())
+}
+
 /// Option `key` of `options` as a non-negative integer, if present.
 fn count_option(options: Option<&XdmMap>, key: &str, span: Span) -> R<Option<usize>> {
     let Some(value) = options.and_then(|m| m.get(&AtomicValue::string(key))) else {
@@ -125,7 +191,8 @@ fn read(node: &NodeHandle, handle: &TextSearch) -> UnitText {
 
 /// `ft:search($nodes, $query, $options?)`: the nodes matching the query,
 /// best first, ties in document order, without duplicates; option `limit`
-/// keeps only that many.
+/// keeps only that many, and option `boost` multiplies the scores of
+/// units by their name.
 fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let mut units = nodes(&args[0], "the nodes to search", span)?;
     let q = query(&args[1], span)?;
@@ -139,9 +206,12 @@ fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         cx.q.ctx.interrupt.check(span)?;
         texts.push(read(n, handle));
     }
-    let hits = handle.search_units(&texts, &q).map_err(|e| {
+    let mut hits = handle.search_units(&texts, &q).map_err(|e| {
         DynamicError::urdr("FTQY0001", format!("invalid full-text query: {e}"), span)
     })?;
+    if let Some(boost) = boost_option(options.as_ref(), span)? {
+        apply_boost(&mut hits, &boost, |&i| local_name(&units[i]));
+    }
     let mut scores = cx.q.scores.borrow_mut();
     Ok(hits
         .into_iter()
@@ -174,7 +244,13 @@ pub(crate) fn indexed(
     }
     let options = options(&args, 0, span)?;
     let limit = count_option(options.as_ref(), "limit", span)?;
-    let hits = hits?;
+    let boost = boost_option(options.as_ref(), span)?;
+    let mut hits = hits?;
+    if let Some(boost) = boost {
+        // The host gave every hit (the plan passes no limit when the
+        // options may boost).
+        apply_boost(&mut hits, &boost, local_name);
+    }
     let all = limit.is_none_or(|l| hits.len() <= l);
     let mut scores = cx.q.scores.borrow_mut();
     let items = hits

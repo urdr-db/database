@@ -107,6 +107,9 @@ pub(crate) struct Query<'a> {
     /// expression and static context; shared by every program of the
     /// run.
     pub(crate) compiled: Rc<RefCell<HashMap<String, Item>>>,
+    /// Thesauri and stop-word lists read by `contains text`, shared by
+    /// every program of the run.
+    pub(crate) ft: crate::xqft::FtCache,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -168,6 +171,7 @@ impl<'a> Query<'a> {
             externals: program.externals,
             pending: Rc::clone(&self.pending),
             compiled: Rc::clone(&self.compiled),
+            ft: Rc::clone(&self.ft),
         }
     }
 
@@ -582,6 +586,7 @@ pub(crate) fn run_updating<'a>(
         externals: None,
         pending,
         compiled: Rc::default(),
+        ft: Rc::default(),
     };
     let cx = Cx {
         q: Rc::new(q.view(0, program)),
@@ -814,6 +819,20 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             None => result(call(function, args, &cx, span)),
         },
         OpKind::Program { body, .. } => eval(body, cx),
+        OpKind::FtContains {
+            expr,
+            selection,
+            ignore,
+        } => boolean(crate::xqft::contains(
+            expr,
+            selection,
+            ignore.as_deref(),
+            &cx,
+            span,
+        )),
+        OpKind::FtScore(e) => {
+            result(crate::xqft::score(e, &cx).map(|s| vec![Item::Atomic(AtomicValue::double(s))]))
+        }
         OpKind::Scope { scope, body } => eval(
             body,
             Cx {

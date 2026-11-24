@@ -28,7 +28,7 @@
 //! `docs/storage/fulltext.md` describes the bytes.
 
 use std::cell::OnceCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use urdr_collation::FOLD_VERSION;
@@ -39,10 +39,11 @@ use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{NodeKey, TreeSource};
 
 use urdr_fulltext_core::analysis::{ANALYZER_VERSION, AnalysisConfig, Analyzer};
+use urdr_fulltext_core::pattern::TermPattern;
 use urdr_fulltext_core::postings::{Postings, UnitKey, Within};
 use urdr_fulltext_core::search::{
     Lookups, MAX_PREFIX_TERMS, Needed, TermPostings, TextSearch, best_by, combine, cut_term, rank,
-    too_many_prefix_terms,
+    too_many_pattern_terms, too_many_prefix_terms,
 };
 use urdr_fulltext_core::unit::{Langs, Out, Words};
 use urdr_fulltext_core::{FtQuery, FullTextDef, UnitText};
@@ -976,6 +977,97 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         Self::decode_shared(&packed, out)
     }
 
+    /// The terms of `index` from `from` on, in order, as far as both
+    /// trees were read: a few records of each, so a walk through nearby
+    /// terms reads the trees once per few terms. Empty when no term is at
+    /// or after `from`.
+    async fn terms_from(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        from: &str,
+    ) -> Result<VecDeque<String>> {
+        const BATCH: usize = 32;
+        let id = post_id(index.id);
+        let mut start = id.clone();
+        put_escaped(&mut start, from.as_bytes());
+        let end = prefix_end(&id);
+        let mut terms: Vec<Vec<u8>> = Vec::new();
+        // The last term read from a tree that has more after it: terms
+        // past it may be missing from the other tree's records.
+        let mut complete: Option<Vec<u8>> = None;
+        for tree in [&self.post, &self.shared] {
+            let records = tree
+                .range_limit(&self.db, snapshot, &start, end.as_deref(), BATCH)
+                .await?;
+            let mut last = None;
+            for (k, _) in &records {
+                let (term, _) = split_term(read_doc(k)?.1)?;
+                last = Some(term.clone());
+                terms.push(term);
+            }
+            if records.len() == BATCH {
+                if let Some(l) = last {
+                    if complete.as_ref().is_none_or(|c| l < *c) {
+                        complete = Some(l);
+                    }
+                }
+            }
+        }
+        terms.sort_unstable();
+        terms.dedup();
+        if let Some(c) = complete {
+            terms.retain(|t| *t <= c);
+        }
+        terms
+            .into_iter()
+            .map(|t| String::from_utf8(t).map_err(|_| corrupt("full-text term is not UTF-8")))
+            .collect()
+    }
+
+    /// Adds to `out` every unit containing a word that fits `pattern`,
+    /// with the positions of those words, not yet in order; `terms`
+    /// collects the words, at most [`MAX_PREFIX_TERMS`].
+    async fn pattern_postings(
+        &self,
+        snapshot: &Snapshot,
+        index: &FullTextHandle,
+        pattern: &TermPattern,
+        terms: &mut HashSet<Vec<u8>>,
+        out: &mut Postings,
+    ) -> Result<()> {
+        let mut from = pattern.first();
+        let mut ahead: VecDeque<String> = VecDeque::new();
+        loop {
+            while ahead.front().is_some_and(|t| *t < from) {
+                ahead.pop_front();
+            }
+            if ahead.is_empty() {
+                ahead = self.terms_from(snapshot, index, &from).await?;
+            }
+            let Some(term) = ahead.pop_front() else {
+                break;
+            };
+            let step = pattern.step(&term);
+            if step.fits {
+                terms.insert(term.as_bytes().to_vec());
+                if terms.len() > MAX_PREFIX_TERMS {
+                    return Err(too_many_pattern_terms(pattern).into());
+                }
+                let p = self.postings(snapshot, index, &term).await?;
+                let p = p.all()?;
+                for (i, (u, ps)) in p.iter().enumerate() {
+                    out.push(u, p.words(i), ps);
+                }
+            }
+            match step.next {
+                Some(n) => from = n,
+                None => break,
+            }
+        }
+        Ok(())
+    }
+
     /// Looks up the postings `query` needs: those of every term of its
     /// words and phrases, and every word starting with one of its
     /// prefixes.
@@ -999,6 +1091,15 @@ impl<F: Fs + Clone> FullTextIndex<F> {
                     .await?;
             }
             out.prefixes.insert(text, found.finish());
+        }
+        for (key, patterns) in needed.patterns {
+            let mut found = Postings::new();
+            let mut terms = HashSet::new();
+            for p in patterns {
+                self.pattern_postings(snapshot, index, &p, &mut terms, &mut found)
+                    .await?;
+            }
+            out.patterns.insert(key, found.finish());
         }
         Ok(out)
     }

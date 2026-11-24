@@ -1,0 +1,1 @@
+- `urdr-shell`: unit tests for the interactive prompt: Tab completion of commands and XQuery words, when Enter runs a statement, the prompt with a context document and an open transaction, and where history is kept.

@@ -119,6 +119,28 @@ jobs:
       # Linux runner lacks; release.yml builds and tests them natively.
       - run: cargo clippy --workspace --exclude urdr-server --exclude urdr-client --exclude urdr-shell --exclude urdr-compare --all-targets --target ${{ matrix.target }} -- -D warnings
 
+  # Urðr Studio's offline validator (decision `offline-validation`): builds
+  # urdr-validate-wasm for the browser and checks one document with it in
+  # Node, within its size budget.
+  wasm:
+    name: WebAssembly validator
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: wasm
+      - uses: ./.github/actions/validator
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: node crates/urdr-validate-wasm/smoke.mjs clients/studio/src/validator/pkg
+
   test:
     name: Test (ubuntu-latest)
     needs: changes
@@ -187,6 +209,10 @@ jobs:
     needs: changes
     if: needs.changes.outputs.qt3 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -207,13 +233,18 @@ jobs:
         run: bash scripts/chartbook.sh qt3 target/qt3-report target/qt3-holdout
 
   # The XSLT 3.0 suite, visible set and holdout (counts only), as the QT3
-  # report does for XQuery. Measures and never fails on a pass rate; the
-  # run summary compares the two rates.
+  # report does for XQuery. Never fails on a pass rate; the run summary
+  # compares the two rates. Like QT3, it fails a pull request that breaks a
+  # case passing on main (the conformance guard).
   xslt30-report:
     name: XSLT 3.0 report
     needs: changes
     if: needs.changes.outputs.xslt30 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

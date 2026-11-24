@@ -66,3 +66,36 @@ runs:
         retention-days: ${{ inputs.retention-days }}
         path: target/qt3-holdout
         if-no-files-found: ignore
+    # Conformance guard (decision `conformance-guard`,
+    # docs/testing/conformance-guard.md): a pull request fails if a case
+    # that passes on main no longer passes. On main it only warns, then
+    # records this run's passing cases as the next baseline.
+    - name: Fetch the conformance baseline
+      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: bash scripts/conformance-baseline.sh qt3-passing target/qt3-baseline
+    - name: Compare with main (QT3)
+      if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main')
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ ! -f target/qt3-baseline/passing.txt ]; then exit 0; fi
+        if [ "$GITHUB_EVENT_NAME" = push ]; then
+          python3 scripts/conformance-guard.py compare target/qt3-baseline/passing.txt target/qt3-report target/qt3-holdout \
+            || echo "::warning::QT3 cases that passed on the previous main run fail now; see the run summary"
+        else
+          python3 scripts/conformance-guard.py compare target/qt3-baseline/passing.txt target/qt3-report target/qt3-holdout
+        fi
+    - name: Record passing cases
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      shell: bash
+      run: python3 scripts/conformance-guard.py record target/qt3-report target/qt3-holdout target/qt3-passing/passing.txt
+    - uses: actions/upload-artifact@v4
+      if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      with:
+        name: qt3-passing
+        retention-days: 30
+        path: target/qt3-passing

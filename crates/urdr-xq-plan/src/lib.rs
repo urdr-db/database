@@ -62,7 +62,8 @@ use std::sync::Arc;
 
 pub use explain::explain;
 pub use fulltext::{
-    FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, use_fulltext_indexes,
+    FullTextCandidate, FullTextScanRef, fulltext_candidates, fulltext_scans, options_may_boost,
+    use_fulltext_indexes,
 };
 pub use index::{
     DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
@@ -396,6 +397,21 @@ pub enum OpKind {
         /// The `return` expression.
         ret: Box<Op>,
     },
+    /// `expr contains text selection without content ignore` (XQuery
+    /// Full Text). The selection keeps the syntax tree's shape with its
+    /// embedded expressions lowered; the module's `declare ft-option`
+    /// is already applied to it (an outer `WithOptions`).
+    FtContains {
+        /// The items searched.
+        expr: Box<Op>,
+        /// The full-text selection.
+        selection: Box<urdr_xq_syntax::ast::FtSelection<Op>>,
+        /// `without content`: nodes whose text is left out.
+        ignore: Option<Box<Op>>,
+    },
+    /// The full-text score of an expression's value, an `xs:double`
+    /// from 0 to 1 (`let score $s := e`).
+    FtScore(Box<Op>),
     /// `some` or `every $x in e, ... satisfies c`.
     Quantified {
         /// `true` for `every`.
@@ -1054,6 +1070,8 @@ pub enum Clause {
         var: LocalVar,
         /// The positional variable.
         position: Option<LocalVar>,
+        /// The score variable (`for $x score $s in`, XQuery Full Text).
+        score: Option<LocalVar>,
         /// `allowing empty`.
         allowing_empty: bool,
         /// The declared type of each item.
@@ -1359,6 +1377,7 @@ impl OpKind {
                 | OpKind::And(..)
                 | OpKind::Or(..)
                 | OpKind::Quantified { .. }
+                | OpKind::FtContains { .. }
                 | OpKind::InstanceOf { .. }
                 | OpKind::NodeComparison { .. }
         ) || matches!(

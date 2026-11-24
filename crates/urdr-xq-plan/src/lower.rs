@@ -1087,14 +1087,58 @@ impl<'m> Lower<'m> {
         })
     }
 
+    /// Resolves the URIs of the thesauri and stop-word lists in a
+    /// full-text selection against the static base URI.
+    fn resolve_ft_uris(&self, selection: &mut ast::FtSelection<Op>) {
+        let Some(base) = self.base_uri.as_deref() else {
+            return;
+        };
+        let resolve = |uri: &mut String| {
+            if let Ok(r) = urdr_xq_functions::builtins::resolve_uri(uri, base) {
+                *uri = r;
+            }
+        };
+        selection.for_each_option_mut(&mut |o| match o {
+            ast::FtMatchOption::Thesaurus(ast::FtThesaurusOption::Thesauri { ids, .. }) => {
+                for id in ids {
+                    resolve(&mut id.uri);
+                }
+            }
+            ast::FtMatchOption::StopWords(ast::FtStopWordOption::StopWords {
+                base: b,
+                changes,
+            }) => {
+                for sw in b.iter_mut().chain(changes.iter_mut().map(|(_, sw)| sw)) {
+                    if let ast::FtStopWords::At(uri, _) = sw {
+                        resolve(uri);
+                    }
+                }
+            }
+            _ => {}
+        });
+    }
+
     #[allow(clippy::too_many_lines)] // One arm per kind of expression.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
-            ExprKind::FtContains { .. } => {
-                return Err(PlanError::not_implemented(
-                    "XQuery Full Text (`contains text`)",
-                    e.span,
-                ));
+            ExprKind::FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                let expr = Box::new(self.expr(expr)?);
+                let mut selection = selection.try_map_ref(&mut |x| self.expr(x))?;
+                self.resolve_ft_uris(&mut selection);
+                check_ft_languages(&mut selection, e.span)?;
+                let ignore = ignore
+                    .as_ref()
+                    .map(|i| self.expr(i).map(Box::new))
+                    .transpose()?;
+                OpKind::FtContains {
+                    expr,
+                    selection: Box::new(selection),
+                    ignore,
+                }
             }
             ExprKind::StringConstructor(parts) => self.string_constructor(parts, e.span)?,
             ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
@@ -1890,11 +1934,37 @@ impl<'m> Lower<'m> {
         let mut bound: Vec<LocalVar> = Vec::new();
         for c in clauses {
             match c {
-                ast::Clause::ForScore { score, .. } | ast::Clause::LetScore { score, .. } => {
-                    return Err(PlanError::not_implemented(
-                        "XQuery Full Text score variables",
-                        score.span,
-                    ));
+                ast::Clause::ForScore { binding: b, score } => {
+                    let input = self.expr(&b.expr)?;
+                    let ty =
+                        b.ty.as_ref()
+                            .map(|t| seq_type(&self.schemas, t, span))
+                            .transpose()?;
+                    let var = self.bind(&b.var);
+                    let position = b.position.as_ref().map(|p| self.bind(p));
+                    let score = self.bind(score);
+                    bound.push(var.clone());
+                    bound.extend(position.clone());
+                    bound.push(score.clone());
+                    out.push(Clause::For {
+                        var,
+                        position,
+                        score: Some(score),
+                        allowing_empty: b.allowing_empty,
+                        ty,
+                        input,
+                    });
+                }
+                ast::Clause::LetScore { score, expr } => {
+                    let scored = self.expr(expr)?;
+                    let value = Op::new(OpKind::FtScore(Box::new(scored)), expr.span);
+                    let var = self.bind(score);
+                    bound.push(var.clone());
+                    out.push(Clause::Let {
+                        var,
+                        ty: None,
+                        value,
+                    });
                 }
                 ast::Clause::For(bindings) => {
                     for b in bindings {
@@ -1910,6 +1980,7 @@ impl<'m> Lower<'m> {
                         out.push(Clause::For {
                             var,
                             position,
+                            score: None,
                             allowing_empty: b.allowing_empty,
                             ty,
                             input,
@@ -2610,4 +2681,41 @@ fn prolog_span(decl: &PrologDecl) -> Span {
         | PrologDecl::FtOption { span, .. }
         | PrologDecl::Option { span, .. } => *span,
     }
+}
+
+/// Checks the `language` options of a full-text selection: each must be
+/// an `xs:language` (`XPTY0004`) whose primary subtag is a two- or
+/// three-letter ISO 639 code (`FTST0009` otherwise, as for `x`). Words
+/// are cut the same way in every language; the language picks the
+/// stemmer.
+fn check_ft_languages(selection: &mut ast::FtSelection<Op>, span: Span) -> Result<(), PlanError> {
+    let mut error = None;
+    selection.for_each_option_mut(&mut |o| {
+        if let ast::FtMatchOption::Language(lang) = o {
+            if error.is_some() {
+                return;
+            }
+            let mut parts = lang.split('-');
+            let primary = parts.next().unwrap_or("");
+            let lexical = (1..=8).contains(&primary.len())
+                && primary.chars().all(|c| c.is_ascii_alphabetic())
+                && parts.all(|p| {
+                    (1..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric())
+                });
+            if !lexical {
+                error = Some(PlanError::w3c(
+                    "XPTY0004",
+                    format!("'{lang}' is not a valid language for a full-text 'language' option"),
+                    span,
+                ));
+            } else if !(2..=3).contains(&primary.len()) {
+                error = Some(PlanError::w3c(
+                    "FTST0009",
+                    format!("the full-text language '{lang}' is not supported"),
+                    span,
+                ));
+            }
+        }
+    });
+    error.map_or(Ok(()), Err)
 }

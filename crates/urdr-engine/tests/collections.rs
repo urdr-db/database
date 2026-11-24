@@ -746,6 +746,77 @@ fn top_n_lookups_over_hits_the_index_cannot_order() {
 }
 
 #[test]
+fn documents_read_in_part_count_their_hits_toward_the_memory_limit() {
+    // Twelve big documents with one hit each: read whole they break the
+    // limit, read in part (a few kilobytes each) they stay well under it.
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(150_000),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let notes = format!("<note>{}</note>", padding()).repeat(5);
+    for i in 0..12 {
+        a.store_document(
+            "dict",
+            &format!("dict/z{i:02}.xml"),
+            StoreMode::Create,
+            format!("<dict><entry><lemma>zz{i:02}</lemma></entry>{notes}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let hits = "collection('dict/dict')//lemma[starts-with(., 'zz', 'urn:urdr:collation:fold')]";
+    let got = run(&a, &format!("{hits} ! string(.)")).unwrap();
+    assert_eq!(got.len(), 12, "{got:?}");
+    // Looking outside the hits reads the documents whole, which the limit
+    // still stops.
+    assert_eq!(
+        code(run(&a, &format!("{hits} ! count(root(.)//note)"))),
+        "urdr:LIMT0001"
+    );
+}
+
+#[test]
+fn top_n_lookups_leave_out_long_values_that_sort_last_and_answer_the_same() {
+    // Long lemmas, which the index holds only the start of, that sort
+    // after the first hits (`č` after every `c` in Czech) or among them.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    let long = |head: &str| format!("{head}\n\t\t{}", "x ".repeat(150));
+    let lemmas = (0..8).map(|i| format!("ce{i:02}")).chain([
+        long("čep"),
+        long("čert a"),
+        long("ce00"),
+        long("ce99"),
+    ]);
+    for (i, w) in lemmas.enumerate() {
+        a.store_document(
+            "dict",
+            &format!("dict/l{i:02}.xml"),
+            StoreMode::Create,
+            format!("<dict><entry><lemma>{w}</lemma></entry></dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let sorted = "for $l in collection('dict/dict')//lemma\
+         [starts-with(., 'ce', 'urn:urdr:collation:fold')] \
+         order by string($l) collation 'http://www.w3.org/2013/collation/UCA?lang=cs' \
+         return $l";
+    for n in [1, 3, 9, 12] {
+        let top = run(
+            &a,
+            &format!("({sorted})[position() le {n}] ! substring(., 1, 6)"),
+        )
+        .unwrap();
+        let all = run(
+            &a,
+            &format!("subsequence(({sorted}), 1, {n}) ! substring(., 1, 6)"),
+        )
+        .unwrap();
+        assert_eq!(top, all, "{n}");
+    }
+}
+
+#[test]
 fn top_n_lookups_read_only_the_first_hits_and_those_the_index_cannot_order() {
     // Twenty documents start with `ce`, and one more holds a value longer
     // than the index keeps. The first three in Czech order are read, and

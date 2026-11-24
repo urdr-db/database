@@ -32,6 +32,10 @@ services:
     volumes:
       - urdr-data:/data
     restart: unless-stopped
+    # Closing the databases on `docker compose stop` can take some seconds
+    # after a large import; the default 10 s would kill it first and make
+    # the next start replay the log (docs/server.md, Stopping).
+    stop_grace_period: 2m
 
 volumes:
   urdr-data:

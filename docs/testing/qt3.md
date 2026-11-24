@@ -65,6 +65,8 @@ The text of `assert-xml` is XML written as a string (inside CDATA or escaped), s
 
 ### Pass rate
 
+A pull request that breaks a case passing on `main` fails the job: see [the conformance guard](conformance-guard.md).
+
 Baseline on 19 Nov 2026, with the evaluator of Phase 1 slice 1 (paths, comparisons, literals and global variables only): XQ31 7.4% (2,228 of 30,268 applicable tests), XP31 6.0% (1,308 of 21,958). The Phase 1 gate is 80% of both.
 
 ## Holdout split

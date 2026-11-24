@@ -438,16 +438,22 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         }
         let mut copies: Vec<PageBuf> = Vec::with_capacity(taken.len());
         let mut lsn = Lsn(0);
-        for &(id, ..) in &taken {
-            let mut copy = PageBuf::zeroed();
-            copy.as_bytes_mut().copy_from_slice(self.bytes(PageId(id)));
-            lsn = lsn.max(copy.raw_lsn());
-            copies.push(copy);
-        }
-        self.log.flush_to(lsn).await?;
         let unchanged = |(_, state, before): &(u64, &AtomicU64, u64)| {
             version_of(state.load(Ordering::Acquire)) == version_of(*before)
         };
+        for t in &taken {
+            let mut copy = PageBuf::zeroed();
+            // A page evicted or freed while `write_run` waited for another
+            // page's write is no longer in memory: its slot was released,
+            // and on Windows reading it is an access violation. Its version
+            // changed, so it is left out below; its copy stays zeroed.
+            if unchanged(t) {
+                copy.as_bytes_mut().copy_from_slice(self.bytes(PageId(t.0)));
+                lsn = lsn.max(copy.raw_lsn());
+            }
+            copies.push(copy);
+        }
+        self.log.flush_to(lsn).await?;
         let max = self.backend.max_pages_per_write().max(1);
         let mut at = 0;
         while at < taken.len() {

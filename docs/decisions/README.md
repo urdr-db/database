@@ -23,6 +23,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`collection-uris`](collection-uris.md) | 2026-11-20 | `collection("db/path")` and `doc("db/path/name.xml")` name the database first; collections include sub-collections |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
 | [`conditional-store`](conditional-store.md) | 2026-11-21 | Every document has an opaque version; stores and deletes may require it and fail with `urdr:RES0004` (HTTP 412) when it changed |
+| [`conformance-guard`](conformance-guard.md) | 2026-11-24 | A pull request fails when a QT3 or XSLT 3.0 case that passes on `main` no longer passes; the list of passing cases is an artifact of the latest `main` run |
 | [`coverage-tracking`](coverage-tracking.md) | 2026-11-24 | Test coverage is measured nightly and charted, never enforced: Rust with all test data and the TypeScript client |
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs the `admin` role |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
@@ -60,6 +61,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
+| [`offline-validation`](offline-validation.md) | 2026-11-24 | Studio validates documents without a server by running Urdr's own validators compiled to WebAssembly (`urdr-validate-wasm`), sharing the server's checking rules from `urdr_xml_validate::check` |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`own-privileges`](own-privileges.md) | 2026-11-21 | Any user may read their own roles and grants with `ShowPrivileges`, so clients offer only what they may do |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
@@ -89,6 +91,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
 | [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
+| [`studio-home`](studio-home.md) | 2026-11-24 | Studio's Home is one launchpad that works without a server and adds a Server band, database sizes and backups and the server log when logged in; read on open and with Refresh, never polled |
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
 | [`studio-settings`](studio-settings.md) | 2026-11-24 | Studio's Admin becomes Settings: My account, Studio preferences, and users and roles in a side panel with an access table; recent sign-ins for admins only |

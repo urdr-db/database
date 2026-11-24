@@ -265,6 +265,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.qt3 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
@@ -277,6 +281,10 @@ jobs:
     needs: plan
     if: needs.plan.outputs.xslt30 == 'true'
     runs-on: ubuntu-latest
+    # actions: read lets the conformance guard download main's baseline.
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

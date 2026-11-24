@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 8e03b8dc8fb6324e95a7379485c79d99ff92fb57f84a675f80bf0a04385b172c # shrinks to ops = [Store(0, [[Word(2), Word(4), Word(4), Word(0)]], false)]

@@ -30,6 +30,8 @@ urdr-xq-update 5 safe
 urdr-xslt 5 safe
 urdr-engine 6 safe
 urdr-security 6 safe
+# Only the export markers wasm-bindgen writes; the crate has no unsafe blocks of its own.
+urdr-validate-wasm 6 unsafe
 urdr-protocol 7 safe
 urdr-server 7 safe
 urdr-http-api 7 safe

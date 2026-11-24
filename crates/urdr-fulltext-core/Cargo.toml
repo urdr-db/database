@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 foldhash = "0.2.0"
+rust-stemmers = "1.2.0"
 unicode-segmentation = "1.13.3"
 urdr-collation = { path = "../urdr-collation" }
 urdr-xdm = { path = "../urdr-xdm" }

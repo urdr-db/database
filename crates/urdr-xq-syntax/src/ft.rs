@@ -338,6 +338,37 @@ impl<E> FtSelection<E> {
         }
     }
 
+    /// Calls `f` on every match option in the selection.
+    pub fn for_each_option_mut(&mut self, f: &mut impl FnMut(&mut FtMatchOption)) {
+        match &mut self.kind {
+            FtSelectionKind::Words { .. } => {}
+            FtSelectionKind::Or(ops) | FtSelectionKind::And(ops) => {
+                for o in ops {
+                    o.for_each_option_mut(f);
+                }
+            }
+            FtSelectionKind::MildNot(a, b) => {
+                a.for_each_option_mut(f);
+                b.for_each_option_mut(f);
+            }
+            FtSelectionKind::Not(a) => a.for_each_option_mut(f),
+            FtSelectionKind::WithOptions {
+                selection, options, ..
+            } => {
+                for o in options {
+                    f(o);
+                }
+                selection.for_each_option_mut(f);
+            }
+            FtSelectionKind::Filtered { selection, .. } => selection.for_each_option_mut(f),
+            FtSelectionKind::Extension { selection, .. } => {
+                if let Some(s) = selection {
+                    s.for_each_option_mut(f);
+                }
+            }
+        }
+    }
+
     /// The expressions inside the selection, mutably, in the order
     /// written.
     pub fn exprs_mut(&mut self) -> Vec<&mut E> {
