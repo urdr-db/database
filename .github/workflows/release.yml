@@ -7,8 +7,9 @@ name: Release
 #
 # It also packages a release (P1-26, decision 73): static `urdr` binaries,
 # the Docker image (tested with the slice 1 scenario), the npm package of
-# the TypeScript client and a zip of the built Urðr Studio (ST-05), for
-# `urdr serve --studio DIR`. A pushed `v*` tag attaches them to a draft GitHub
+# the TypeScript client and zips of the built Urðr Studio: one for
+# `urdr serve --studio DIR` (ST-05) and the offline app, which needs no
+# server (ST-13 part 4). A pushed `v*` tag attaches them to a draft GitHub
 # release and pushes the image to GHCR. A pushed `image-v*` tag is an
 # image-only release: it tests on Linux, builds the Linux binary and pushes
 # only the Docker image, with no macOS or Windows runners and no GitHub
@@ -33,7 +34,7 @@ on:
         type: boolean
         default: true
       studio:
-        description: "Urðr Studio zip, for running urdr without Docker"
+        description: "Urðr Studio zips: for urdr serve without Docker, and the offline app"
         type: boolean
         default: false
       binaries:
@@ -424,12 +425,18 @@ jobs:
         working-directory: clients/typescript
       - run: npm ci && npm run build
         working-directory: clients/studio
-      # One folder, urdr-studio-VERSION, to name with --studio.
+      # One folder, urdr-studio-VERSION, to name with --studio; and the
+      # offline app (ST-13 part 4), urdr-studio-app-VERSION, which needs
+      # no server: put it on any HTTPS site and list that site on each
+      # server with --allow-origin.
       - name: Zip the built app
         run: |
-          name=urdr-studio-${{ needs.version.outputs.version }}
-          mkdir -p dist && cp -r clients/studio/dist "$name"
-          zip -qr "dist/$name.zip" "$name"
+          version=${{ needs.version.outputs.version }}
+          mkdir -p dist
+          cp -r clients/studio/dist "urdr-studio-$version"
+          cp -r clients/studio/dist-app "urdr-studio-app-$version"
+          zip -qr "dist/urdr-studio-$version.zip" "urdr-studio-$version"
+          zip -qr "dist/urdr-studio-app-$version.zip" "urdr-studio-app-$version"
       - uses: actions/upload-artifact@v4
         with:
           name: studio
@@ -520,6 +527,7 @@ jobs:
           [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`.")
           ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
           ls dist/urdr-studio-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`.")
+          ls dist/urdr-studio-app-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-app-$VERSION.zip\` is the offline Studio, which needs no server: publish it on an HTTPS site (docs/studio/running.md).")
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
             --notes "${notes[*]}"
