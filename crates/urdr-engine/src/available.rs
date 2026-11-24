@@ -1300,10 +1300,21 @@ pub(crate) async fn read(
     if let (Some((plan, values)), Some(path)) = (plan, &wanted.context)
         && let (Some((coll, _)), Some(entry)) = (path.rsplit_once('/'), known.entry(path))
     {
-        let indexes = catalog
-            .indexes(&snapshot, coll)
+        // A bulk import defers the indexes (decision `bulk-import`): the
+        // scans walk instead until they are built.
+        let deferred = catalog
+            .collection(&snapshot, coll)
             .await
-            .map_err(catalog_error)?;
+            .map_err(catalog_error)?
+            .is_none_or(|c| c.indexes_deferred);
+        let indexes = if deferred {
+            Vec::new()
+        } else {
+            catalog
+                .indexes(&snapshot, coll)
+                .await
+                .map_err(catalog_error)?
+        };
         let specs = keys::specs(&indexes);
         let plan = use_range_indexes(plan, &specs);
         for r in range_scans(&plan) {
@@ -1492,6 +1503,16 @@ async fn search(
         },
         Over::Context => return Ok(None),
     };
+    // A bulk import defers the index (decision `bulk-import`): the search
+    // reads the text instead until it is built.
+    if catalog
+        .collection(snapshot, &coll)
+        .await
+        .map_err(catalog_error)?
+        .is_none_or(|c| c.indexes_deferred)
+    {
+        return Ok(None);
+    }
     let Some(info) = catalog
         .fulltext_index(snapshot, &coll, &s.index)
         .await
