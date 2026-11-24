@@ -4985,3 +4985,64 @@ body[data-resizing="y"] {
 .listing-head .actions .apart {
   margin-right: 12px;
 }
+
+/* The schema languages, under Schema in a new file's kinds. */
+.segmented.wide.sub {
+  height: 30px;
+  margin-top: 6px;
+}
+
+/* A kind in the tab bar's + menu, with its icon. */
+.kind-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kind-item svg {
+  color: var(--muted);
+}
+
+/* The chevrons at either end of the tabs while they scroll. */
+.tab-scroll {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--muted);
+}
+
+.tab-scroll:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.tab-scroll:disabled {
+  opacity: 0.35;
+}
+
+.tab-scroll.left {
+  margin: 0 4px 0 6px;
+}
+
+.tab-scroll.left svg {
+  transform: scaleX(-1);
+}
+
+.tab-scroll.right {
+  margin-left: 4px;
+}
+
+/* With the left chevron in front, no tab meets the sheet's left edge. */
+.tabstrip:has(> .tab-scroll.left):has(> .tabs > .tab[aria-selected="true"]:first-child)::before {
+  content: "";
+}

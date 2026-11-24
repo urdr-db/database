@@ -10,6 +10,7 @@ import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS } from "@urdr/client";
 import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
+import { NewDocumentDialog } from "../components/NewDocument";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
 import { useContextMenu, type MenuEntry } from "../components/Menu";
@@ -69,6 +70,7 @@ interface Place {
 type Modal =
   | { kind: "new-database" }
   | { kind: "new-collection"; place: Place }
+  | { kind: "new-document"; place: Place }
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
   | { kind: "compact"; database: string }
@@ -452,6 +454,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       { label: "Check against schema…", onSelect: () => setChecking({ ...p, document: false }) },
       "-",
       canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
+      !!p.path && perms.canWrite(p.database, p.path) && { label: "New document…", onSelect: () => setModal({ kind: "new-document", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
       canUploadFolder(p) && { label: "Upload folder…", onSelect: () => startFolderUpload(p) },
       !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
@@ -638,6 +641,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                       New collection
                     </button>
                   )}
+                  {at.path && perms.canWrite(at.database, at.path) && (
+                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-document", place: at })}>
+                      <Icon name="file" badge="plus" size={14} />
+                      New document
+                    </button>
+                  )}
                   {canUploadFolder(at) && (
                     <button type="button" className="btn" disabled={!!importing} onClick={() => startFolderUpload(at)}>
                       <Icon name="folder" badge="down" size={14} />
@@ -812,6 +821,19 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             await client.createCollection(p.database, join(p.path, name));
             if (at && key(at) === key(p)) await refresh();
             else await list(p).catch(() => undefined);
+          }}
+        />
+      )}
+      {modal?.kind === "new-document" && (
+        <NewDocumentDialog
+          client={client}
+          place={modal.place}
+          onClose={() => setModal(undefined)}
+          onCreated={async (ref) => {
+            const p = modal.place;
+            if (at && key(at) === key(p)) await refresh();
+            else await list(p).catch(() => undefined);
+            onEdit(ref);
           }}
         />
       )}

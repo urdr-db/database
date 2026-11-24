@@ -15,6 +15,7 @@ import { FieldRow } from "./Form";
 import { Icon, type IconName } from "./Icon";
 import { hoverItem, leaveMenu, menuKey, useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
+import { iconFor, NameAndKind, useNewName } from "./NewKind";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDIT_LIMIT } from "../editor/documentEditor";
@@ -40,9 +41,10 @@ import {
   removeBookmark,
   addBookmark,
   setLink,
-  starter,
+  starterFor,
   tree,
   type FileKind,
+  type NewKind,
   type FileRef,
   type FileInfo,
   type Project,
@@ -51,12 +53,6 @@ import {
   type Bookmark,
 } from "../lib/projects";
 
-const KINDS: { value: FileKind; label: string }[] = [
-  { value: "xquery", label: "XQuery" },
-  { value: "xpath", label: "XPath" },
-  { value: "xml", label: "XML" },
-  { value: "xslt", label: "XSLT stylesheet" },
-];
 
 const ICON_NAMES: Record<ProjectIcon, string> = {
   book: "Book",
@@ -210,7 +206,7 @@ export function ProjectDialog({
 }
 
 type Modal =
-  | { kind: "new-file"; at: string }
+  | { kind: "new-file"; at: string; start?: NewKind }
   | { kind: "bookmark" }
   | { kind: "new-folder"; at: string }
   | { kind: "rename"; path: string; folder: boolean }
@@ -263,6 +259,9 @@ export interface ProjectParts {
   /** The bookmarks, while a project is open. */
   bookmarks?: ReactNode;
   overlays: ReactNode;
+  /** Asks for a new file of the open project, of `kind` to start with, in
+   * the folder selected in the tree. */
+  newFile?(kind: NewKind): void;
 }
 
 export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps): ProjectParts {
@@ -423,6 +422,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
   const where = project.folder ? `the folder ${project.folder.name} on disk` : "this browser";
 
   return {
+    newFile: (start) => setModal({ kind: "new-file", at, start }),
     title: (
         <span style={{ position: "relative", minWidth: 0, display: "flex" }}>
           <button
@@ -565,10 +565,11 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
         <NewFileDialog
           project={project}
           at={modal.at}
+          kind={modal.start}
           onClose={() => setModal(undefined)}
           onSubmit={async (name) => {
             const ref = { project: project.id, path: join(modal.at, name) };
-            await createFile(ref, starter(fileKind(name)));
+            await createFile(ref, starterFor(name));
             for (let p = parentOf(ref.path); p; p = parentOf(p)) toggle(p, true);
             onOpen(ref);
           }}
@@ -846,9 +847,7 @@ function bookmarkName(b: Bookmark): string {
   return b.path ? nameOf(b.path) : b.database;
 }
 
-export function iconFor(kind: FileKind) {
-  return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
-}
+export { iconFor };
 
 /** Bookmarks a database of the server in the open project, from Query,
  * without going to Browse. */
@@ -891,7 +890,7 @@ function BookmarkDialog({ client, onClose, onSubmit }: { client: Client; onClose
 
 /** "Saved as" and the file's name, under the name field: a long name is
  * cut in the middle, so its end and extension stay in sight. */
-function SavedAs({ name }: { name: string }) {
+export function SavedAs({ name }: { name: string }) {
   const dot = name.lastIndexOf(".");
   // The last few letters of the name stay with the extension.
   const cut = Math.max(0, (dot > 0 ? dot : name.length) - 6);
@@ -906,11 +905,22 @@ function SavedAs({ name }: { name: string }) {
   );
 }
 
-function NewFileDialog({ project, at, onClose, onSubmit }: { project: Project; at: string; onClose(): void; onSubmit(name: string): Promise<void> }) {
-  const [name, setName] = useState("");
-  const [kind, setKind] = useState<FileKind>("xquery");
-  // A name without an extension gets the kind's.
-  const full = name.trim() && !name.trim().includes(".") ? `${name.trim()}.${EXTENSION[kind]}` : name.trim();
+export function NewFileDialog({
+  project,
+  at,
+  kind = "xquery",
+  onClose,
+  onSubmit,
+}: {
+  project: Project;
+  at: string;
+  /** The kind picked to start with, such as the one the tab bar's + chose. */
+  kind?: NewKind;
+  onClose(): void;
+  onSubmit(name: string): Promise<void>;
+}) {
+  const state = useNewName(kind);
+  const { full } = state;
   return (
     <FormDialog
       title="New file"
@@ -923,7 +933,7 @@ function NewFileDialog({ project, at, onClose, onSubmit }: { project: Project; a
         </span>
       }
       action="Create"
-      valid={!!name.trim()}
+      valid={!!state.name.trim()}
       aside={full && <SavedAs name={full} />}
       onClose={onClose}
       onSubmit={async () => {
@@ -932,46 +942,7 @@ function NewFileDialog({ project, at, onClose, onSubmit }: { project: Project; a
         await onSubmit(full);
       }}
     >
-      <label className="field">
-        <span>Name</span>
-        <input
-          className="input"
-          value={name}
-          onChange={(e) => {
-            setName(e.target.value);
-            if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
-          }}
-          required
-          autoFocus
-          spellCheck={false}
-          autoCapitalize="off"
-        />
-      </label>
-      {/* The kind sits right under the name, without a label of its own:
-          the choices say what they are. */}
-      <div className="field kind-field">
-        <div className="segmented wide" role="radiogroup" aria-label="Kind">
-          {KINDS.map((k) => (
-            <button
-              key={k.value}
-              type="button"
-              role="radio"
-              aria-checked={kind === k.value}
-              title={`${k.label}, saved as .${EXTENSION[k.value]}`}
-              onClick={() => {
-                setKind(k.value);
-                // A typed extension gives way to the kind picked.
-                const n = name.trim();
-                const dot = n.lastIndexOf(".");
-                if (dot > 0 && fileKind(n) !== k.value) setName(`${n.slice(0, dot)}.${EXTENSION[k.value]}`);
-              }}
-            >
-              <Icon name={iconFor(k.value)} size={14} />
-              {k.value === "xslt" ? "XSLT" : k.label}
-            </button>
-          ))}
-        </div>
-      </div>
+      <NameAndKind state={state} />
     </FormDialog>
   );
 }

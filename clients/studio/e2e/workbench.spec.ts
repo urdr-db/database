@@ -2,8 +2,10 @@
 // query, renames them on double-click, clears history and messages, and
 // downloads JSON results as valid JSON (Studio after 0.1.0, ST-03).
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { connect } from "@urdr/client";
 import { expect, test, type Page } from "@playwright/test";
-import { choose, newStylesheetTab } from "./controls";
+import { choose, newStylesheetTab, newTab } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
@@ -81,7 +83,7 @@ test("keeps a tab's results and plan until the tab closes", async ({ page }) => 
   await expect(page.locator(".plan")).toHaveText(plan!);
 
   // Another tab has its own; going back finds them again.
-  await page.getByRole("button", { name: "New tab" }).click();
+  await newTab(page);
   await expect(page.getByText("Run a query to see its results.")).toBeVisible();
   await queryTabs(page).first().click();
   await page.getByRole("tab", { name: "Results" }).click();
@@ -133,7 +135,7 @@ test("fits the window, with editors open, so the page never scrolls", async ({ p
 test("one + opens a tab whose language follows its text or the status line", async ({ page }) => {
   await login(page);
   await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
-  await page.getByRole("button", { name: "New tab" }).click();
+  await newTab(page);
   const language = page.locator(".statusline").getByRole("combobox", { name: "Language" });
   await expect(language).toContainText("XQuery 3.1");
 
@@ -155,7 +157,7 @@ test("one + opens a tab whose language follows its text or the status line", asy
   await expect(language).toContainText("XQuery 3.1");
 
   // An empty tab picked as XSLT starts from the new-stylesheet text.
-  await page.getByRole("button", { name: "New tab" }).click();
+  await newTab(page);
   await choose(language, "XSLT 3.0");
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText("xsl:stylesheet");
 });
@@ -188,4 +190,38 @@ test("binds a query's external variables, typed as written", async ({ page }) =>
   await form.getByRole("button", { name: "Apply" }).click();
   await page.getByRole("textbox", { name: "Query" }).press("ControlOrMeta+Enter");
   await expect(page.getByRole("region", { name: "Results" }).getByRole("alert")).toContainText("FORG0001");
+});
+
+test("the tab bar's + opens an XPath tab, and makes a document in the database without a project", async ({ page }) => {
+  const db = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await db.createDatabase("fresh").catch(() => undefined);
+  await login(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+
+  // XPath runs as XPath, and says so in the status line.
+  await newTab(page, "XPath");
+  const language = page.locator(".statusline").getByRole("combobox", { name: "Language" });
+  await expect(language).toContainText("XPath 3.1");
+  await page.getByRole("textbox", { name: "Query" }).click();
+  await page.keyboard.insertText("for $i in 1 to 3 return $i * 2");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["2", "4", "6"]);
+
+  // Without a project, a document asks for its database and collection.
+  await page.getByRole("button", { name: "New tab" }).click();
+  await page.getByRole("menu", { name: "New tab" }).getByRole("menuitem", { name: /^XML document…/ }).click();
+  const form = page.getByRole("dialog");
+  await choose(form.getByRole("combobox", { name: "Database" }), "fresh");
+  await form.getByLabel("Collection").fill("made");
+  await form.getByLabel("Name").fill("fresh");
+  await expect(form).toContainText("Saved as fresh.xml");
+  await form.getByRole("button", { name: "Create" }).click();
+  await expect(queryTabs(page).last()).toContainText("fresh.xml");
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("<root/>");
+  expect(await db.retrieveDocumentText("fresh", "made/fresh.xml")).toContain("<root/>");
 });

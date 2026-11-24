@@ -129,6 +129,85 @@ export function starter(kind: FileKind): string {
   }
 }
 
+/** What Studio can make: every kind it edits, with the schema languages
+ * as kinds of their own. The same list is offered by a project's New
+ * file, the tab bar's + and Browse's New document. */
+export type NewKind = "xquery" | "xpath" | "xml" | "xslt" | "rng" | "sch" | "xsd";
+
+export interface NewKindInfo {
+  value: NewKind;
+  /** Its name, short enough for a segmented control. */
+  label: string;
+  /** Its name in a menu or a hint. */
+  long: string;
+  ext: string;
+  /** The kind of file it is, which says how its tab edits and runs it. */
+  file: FileKind;
+  /** A schema, offered under Schema. */
+  schema?: boolean;
+}
+
+export const NEW_KINDS: NewKindInfo[] = [
+  { value: "xquery", label: "XQuery", long: "XQuery", ext: "xq", file: "xquery" },
+  { value: "xpath", label: "XPath", long: "XPath", ext: "xpath", file: "xpath" },
+  { value: "xml", label: "XML", long: "XML document", ext: "xml", file: "xml" },
+  { value: "xslt", label: "XSLT", long: "XSLT stylesheet", ext: "xsl", file: "xslt" },
+  { value: "rng", label: "RELAX NG", long: "RELAX NG schema", ext: "rng", file: "xml", schema: true },
+  { value: "sch", label: "Schematron", long: "Schematron schema", ext: "sch", file: "xml", schema: true },
+  { value: "xsd", label: "XML Schema", long: "XML Schema", ext: "xsd", file: "xml", schema: true },
+];
+
+/** The kind a name's extension makes, or undefined for none Studio knows. */
+export function newKindOf(name: string): NewKind | undefined {
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0) return undefined;
+  const ext = name.slice(dot + 1).toLowerCase();
+  const exact = NEW_KINDS.find((k) => k.ext === ext);
+  if (exact) return exact.value;
+  return fileKind(name);
+}
+
+/** What a new file of this name starts with, by its extension: a schema
+ * gets its language's skeleton, anything else its kind's. */
+export function starterFor(name: string): string {
+  switch (newKindOf(name)) {
+    case "rng":
+      return [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<grammar xmlns="http://relaxng.org/ns/structure/1.0" datatypeLibrary="http://www.w3.org/2001/XMLSchema-datatypes">',
+        "  <start>",
+        '    <element name="root">',
+        "      <empty/>",
+        "    </element>",
+        "  </start>",
+        "</grammar>",
+        "",
+      ].join("\n");
+    case "sch":
+      return [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<schema xmlns="http://purl.oclc.org/dsdl/schematron" queryBinding="xslt2">',
+        "  <pattern>",
+        '    <rule context="/*">',
+        '      <assert test="true()">Say what must hold here.</assert>',
+        "    </rule>",
+        "  </pattern>",
+        "</schema>",
+        "",
+      ].join("\n");
+    case "xsd":
+      return [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" elementFormDefault="qualified">',
+        '  <xs:element name="root"/>',
+        "</xs:schema>",
+        "",
+      ].join("\n");
+    default:
+      return starter(fileKind(name));
+  }
+}
+
 /** How the guides and messages name each kind. */
 export const KIND_NAME: Record<FileKind, string> = { xquery: "XQuery", xpath: "XPath", xml: "XML", xslt: "XSLT" };
 
@@ -622,7 +701,7 @@ export async function createFile(ref: FileRef, text: string): Promise<void> {
   persist();
   const handle = await folderOf(ref.project);
   if (handle) {
-    if (!disk.shownInFolder(ref.path)) throw new Error("A project in a folder holds XQuery, XPath, XML and XSLT files only. Give the file one of their extensions.");
+    if (!disk.shownInFolder(ref.path)) throw new Error("A project in a folder holds XQuery, XPath, XML, XSLT and schema files only. Give the file one of their extensions.");
     await disk.write(handle, ref.path, text, { create: true });
     await touched(ref.project);
     return;

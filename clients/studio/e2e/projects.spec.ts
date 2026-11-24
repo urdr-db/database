@@ -200,6 +200,48 @@ test("keeps a project's folders and files in the browser and runs them as their 
 // Tabs kept only in Studio save into the open project, and a file's kind
 // follows its extension when it is renamed (ST-D25), with a warning while
 // its text does not fit.
+test("New file and the tab bar's + offer every kind Studio edits, schemas included", async ({ page }) => {
+  await login(page);
+  await rail(page, "Projects").click();
+  await newProject(page, "Schemas", "Seal", "Slate");
+
+  // Schema opens a second row with the schema languages; the extension
+  // follows the one picked.
+  await panel(page).getByRole("button", { name: "New file" }).click();
+  const kinds = dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio");
+  await expect(kinds).toHaveText(["XQuery", "XPath", "XML", "XSLT", "Schema"]);
+  await dialog(page).getByLabel("Name").fill("letters");
+  await pickKind(page, "Schema");
+  const schemas = dialog(page).getByRole("radiogroup", { name: "Schema language" }).getByRole("radio");
+  await expect(schemas).toHaveText(["RELAX NG", "Schematron", "XML Schema"]);
+  await expect(dialog(page)).toContainText("Saved as letters.rng");
+  await schemas.filter({ hasText: "Schematron" }).click();
+  await expect(dialog(page)).toContainText("Saved as letters.sch");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "letters.sch" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("http://purl.oclc.org/dsdl/schematron");
+  await expect(page.locator(".statusline")).toContainText("XML");
+
+  // The tab bar's + lists the same kinds; a document goes into the project.
+  await page.locator(".page:not([hidden])").getByRole("button", { name: "New tab" }).click();
+  const menu = page.getByRole("menu", { name: "New tab" });
+  await expect(menu.getByRole("menuitem")).toHaveText([
+    "XQuery",
+    "XPath",
+    "XSLT stylesheet",
+    /^XML document…\s*in Schemas$/,
+    /^RELAX NG schema…\s*in Schemas$/,
+    /^Schematron schema…\s*in Schemas$/,
+    /^XML Schema…\s*in Schemas$/,
+  ]);
+  await menu.getByRole("menuitem", { name: /^XML Schema…/ }).click();
+  await expect(dialog(page).getByRole("radiogroup", { name: "Schema language" }).getByRole("radio", { name: "XML Schema" })).toHaveAttribute("aria-checked", "true");
+  await dialog(page).getByLabel("Name").fill("letters");
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(tree(page).getByRole("button", { name: "letters.xsd" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("xs:schema");
+});
+
 test("closes the open project from its right-click menus", async ({ page }) => {
   await login(page);
   await rail(page, "Projects").click();

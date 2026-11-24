@@ -214,12 +214,16 @@ sees it; it only sees what you later choose to save into it.
 - **Files and folders.** **New file** and **New folder** in the panel
   head add to the folder you last clicked; right-click a folder or file
   for the same, and for **Rename** and **Delete**, and right-click the
-  empty space below the files to add at the top. A new file's **Kind**,
-  picked from the chips under its name, gives it an extension if its
-  name has none. The extension decides how
+  empty space below the files to add at the top. A new file's kind,
+  picked under its name, gives it an extension if its name has none:
+  **XQuery** (`.xq`), **XPath** (`.xpath`), **XML** (`.xml`), **XSLT**
+  (`.xsl`) or **Schema**, which offers **RELAX NG** (`.rng`),
+  **Schematron** (`.sch`) and **XML Schema** (`.xsd`). Each starts from a
+  small skeleton of its kind. The same kinds are offered by **+** on the
+  tab bar and by **New document** in Browse. The extension decides how
   its tab works: an XQuery or XPath file runs with **Run** (an XPath file
-  as XPath), an XML file is checked as you type and can be formatted, and
-  an XSLT file runs as a stylesheet.
+  as XPath), an XML file or schema is checked as you type and can be
+  formatted, and an XSLT file runs as a stylesheet.
 - **Keeping.** What you type is kept in the project a moment later;
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
@@ -242,7 +246,8 @@ sees it; it only sees what you later choose to save into it.
   over the editor says what the text looks like and which extension fits
   it. Any extension other than those of XQuery, XPath and XSLT is XML, so
   a `.xsd` file is edited and checked as XML; a project in a folder on
-  disk keeps only the extensions listed above.
+  disk keeps only the extensions listed above and `.xml`, `.rng`, `.sch`
+  and `.xsd`.
 - **Bookmarks.** In Browse, right-click a database, a collection or an
   XML document and choose **Bookmark in** the open project. Bookmarks are
   listed under **In the database** in the project panel: a document's
@@ -420,6 +425,11 @@ do with it. For a document:
 - **Copy path**, **Download** and **Delete**. Delete asks first, and
   cannot be undone.
 
+**New document** in a collection makes a document there, of any kind
+Studio edits, with the kinds of a project's New file: XML, an XSLT
+stylesheet or a schema is stored as XML, and an XQuery or XPath file
+exactly as written, as a binary resource. It opens in a tab right away.
+
 **Upload** in a collection stores files from your computer: XML
 documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
 `.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
@@ -544,11 +554,19 @@ A stylesheet is a recipe that turns one XML document into another, such
 as a TEI letter into a web page. Studio runs stylesheets on the server,
 next to the data, in stylesheet tabs of the query workbench.
 
-- **+** above the editor opens a new tab, as in VS Code. Its language is
-  on the right of the status line: XQuery 3.1 until you paste or type a
-  stylesheet, which makes the tab XSLT 3.0 by itself. Pick the language
-  there to set it yourself; from then on the tab keeps it, whatever you
-  type. An empty tab picked as XSLT 3.0 gets a stylesheet that copies its
+- **+** above the editor offers the same kinds as a project's New file.
+  **XQuery**, **XPath** and **XSLT stylesheet** open a new tab at once, as
+  in VS Code, to be saved later. **XML document**, **RELAX NG schema**,
+  **Schematron schema** and **XML Schema** need a place: with a project
+  open they open its **New file** with that kind picked, and without one
+  **New document**, which asks for the database and collection too and
+  stores the document there. A tab's language is on the right of the
+  status line: a tab opened as XQuery stays XQuery 3.1 until you paste or
+  type a stylesheet, which makes it XSLT 3.0 by itself. Pick the language
+  there (XQuery 3.1, XPath 3.1 or XSLT 3.0) to set it yourself; from then
+  on the tab keeps it, whatever you type. While there are more tabs than
+  fit, a small chevron at either end of the tab bar scrolls them; the
+  wheel and a trackpad do too. An empty tab picked as XSLT 3.0 gets a stylesheet that copies its
   source unchanged, to start from, as does *New stylesheet* in the
   search. Studio keeps the tab in your browser like a query.
 - **Open as stylesheet**, in the right-click menu of a stored `.xsl` or

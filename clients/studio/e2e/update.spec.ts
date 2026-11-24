@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connect, type Client } from "@urdr/client";
 import { PASSWORD } from "./server";
+import { newTab } from "./controls";
 
 let db: Client;
 
@@ -128,7 +129,7 @@ test("a write conflict is explained, and ends the tab's transaction", async ({ p
 test("closing a tab with an open transaction asks first and rolls it back", async ({ page }) => {
   await db.storeDocument("notes", "c/close.xml", "<c/>");
   await login(page);
-  await page.getByRole("button", { name: "New tab" }).click();
+  await newTab(page);
   await begin(page, "notes");
   await run(page, "insert node <x/> into doc('notes/c/close.xml')/c");
   await expect(bar(page)).toContainText("1 step");
