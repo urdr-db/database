@@ -117,6 +117,10 @@ password (appleid.apple.com › Sign-In and Security) or an App Store Connect
 API key; the certificate alone is not enough. Upload the `.dmg` it writes to
 the release in place of the unsigned one.
 
+To sign the app and the `urdr` server binaries of a release in one go,
+and upload them to it, use `scripts/sign-macos.sh TAG` instead
+(`docs/releasing.md`, "Signing the macOS files").
+
 ### Signing in CI, later
 
 Add these repository secrets and the macOS job signs and notarizes by

@@ -45,7 +45,7 @@ DOCS = re.compile(r"^changelog\.d/|\.md$|(^|/)LICENSE[^/]*$|^docs/.*\.(png|svg|j
 # Studio, the desktop app (its own Cargo workspace, checked by desktop.yml),
 # the slice 1 scenarios (Node scripts) and the Docker files.
 NOT_RUST = re.compile(
-    r"^(clients/typescript/|clients/studio/|clients/desktop/|tests/slice1/|Dockerfile$|\.dockerignore$|docker-compose\.yml$)"
+    r"^(clients/typescript/|clients/studio/|clients/desktop/|tests/slice1/|Dockerfile(\.studio)?$|\.dockerignore$|docker-compose\.yml$)"
 )
 # Files every build reads: a change to one of them runs every job.
 SHARED = re.compile(
