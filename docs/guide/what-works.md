@@ -40,6 +40,9 @@ Urdr as a Rust library can use it.
 | Declare a range index ([guide](indexes.md#range-indexes-declared)) | `\create-range-index` | no | yes | yes |
 | Turn a collection's value index off or on ([guide](indexes.md)) | `\value-index` | no | yes | yes |
 
+To build an application on the TypeScript client, see
+[Building an app in TypeScript](typescript/connecting.md).
+
 Missing entries are gaps in the tools, not in the server; they will be
 filled as the tools catch up. The shell reference
 ([`docs/shell.md`](../shell.md)) and the HTTP reference

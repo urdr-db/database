@@ -560,6 +560,9 @@ fn run(a: &Args) -> Result<(), String> {
             }
         }
 
+        let machine = urdr_bench::machine::Machine::current();
+        println!();
+        println!("Machine: {}", machine.describe());
         println!();
         println!(
             "| Dictionary {:.0} MB | target | p50 ms | p95 ms | p99 ms | index part p50 / p99 ms | hits/query |",
@@ -604,6 +607,7 @@ fn run(a: &Args) -> Result<(), String> {
             let json = serde_json::json!({
                 "commit": std::env::var("GITHUB_SHA").ok(),
                 "runner": std::env::var("RUNNER_OS").ok(),
+                "machine": machine.to_json(),
                 "cache_mb": a.cache_mb,
                 "checkpoint_mb": a.checkpoint_mb,
                 "corpus_bytes": corpus_bytes,

@@ -672,6 +672,35 @@ impl Schema {
             .is_some_and(|methods| !methods.iter().any(|m| blocked.contains(m)))
     }
 
+    /// Lets each type keep the types its values can come from
+    /// ([`TypeInfo::uses`]), once every type is complete.
+    pub(crate) fn link_value_types(&self) {
+        for def in &self.types {
+            let refs: Vec<TypeRef> = match &def.kind {
+                TypeKind::Simple(st) => match &st.variety {
+                    Variety::Atomic(_) => Vec::new(),
+                    Variety::List(item) => vec![*item],
+                    Variety::Union(members) => members.clone(),
+                },
+                TypeKind::Complex(ct) => match &ct.content {
+                    Content::Simple(t) => vec![*t],
+                    _ => Vec::new(),
+                },
+            };
+            let uses = refs
+                .into_iter()
+                .filter_map(|r| match r {
+                    TypeRef::Defined(id) => match &self.types[id.0].annotation {
+                        TypeAnnotation::Schema(t) => Some(Arc::clone(t)),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect();
+            let _ = def.info.uses.set(uses);
+        }
+    }
+
     pub(crate) fn add_type(&mut self, info: TypeInfo, kind: TypeKind) -> TypeId {
         let info = Arc::new(info);
         self.types.push(TypeDef {
@@ -731,6 +760,16 @@ pub(crate) struct TypeInfo {
     pub(crate) simple: bool,
     /// The content type variety of a complex type, once it is known.
     pub(crate) content: std::sync::OnceLock<ContentVariety>,
+    /// An atomic type's place in the process-wide list values link to
+    /// (`urdr_xdm::SchemaTypeId`), freed when the type is dropped, so
+    /// compiling schemas again and again does not grow the list (security
+    /// review finding L7).
+    pub(crate) registered: std::sync::OnceLock<urdr_xdm::RegisteredType>,
+    /// The types its values can come from besides its base chain: a list's
+    /// item type, a union's members, a complex type's simple content. Kept
+    /// so that a validated node, which holds its type, keeps alive every
+    /// type its values link to after the schema itself is dropped.
+    pub(crate) uses: std::sync::OnceLock<Vec<Arc<dyn SchemaType>>>,
 }
 
 impl SchemaType for TypeInfo {
