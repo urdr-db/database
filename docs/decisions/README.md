@@ -28,7 +28,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`database-backup`](database-backup.md) | 2026-11-20 | Backups are packed server-side copies; restore creates a new database and needs the `admin` role |
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
-| [`dependency-updates`](dependency-updates.md) | 2026-11-24 | Dependabot opens one grouped minor-and-patch update pull request per ecosystem a month; majors come one by one |
+| [`dependency-updates`](dependency-updates.md) | 2026-11-24 | Dependabot opens one minor-and-patch and one major update pull request per ecosystem and folder a month; RustCrypto crates move together |
 | [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
@@ -93,6 +93,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-boundary`](studio-boundary.md) | 2026-11-24 | A pull request that changes Studio must not change `crates/` or `spec/` unless the maintainer labels it; Studio moves to its own repository later, not now |
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
+| [`studio-design-mode`](studio-design-mode.md) | 2026-11-24 | `npm run design` opens Studio logged in to a stand-in server with sample data in the page, so its look can be worked on without Rust, a server or Docker |
 | [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
 | [`studio-home`](studio-home.md) | 2026-11-24 | Studio's Home is one launchpad that works without a server and adds a Server band, database sizes and backups and the server log when logged in; read on open and with Refresh, never polled |
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |

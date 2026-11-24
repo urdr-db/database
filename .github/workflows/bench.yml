@@ -29,7 +29,7 @@ jobs:
       # Only this job may write, and only to the bench-results branch.
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Run benchmarks
@@ -42,7 +42,7 @@ jobs:
         run: |
           export URDR_BENCH_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
           cargo run --release -p urdr-bench --bin urdr-bench-collect -- target/criterion "$RUNNER_TEMP/results.json"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-results
           retention-days: 1
@@ -87,7 +87,7 @@ jobs:
     env:
       SIZE: ${{ github.event.schedule == '17 4 * * 0' && '1GB' || inputs.dictionary_size || '100MB' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Free disk space
@@ -98,7 +98,7 @@ jobs:
           cargo build --release -p urdr-bench --bin urdr-dictbench
           ./target/release/urdr-dictbench "$SIZE" "$RUNNER_TEMP/dict" \
             --out "$RUNNER_TEMP/dictionary.json" | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: dictionary-${{ env.SIZE }}
           retention-days: 1

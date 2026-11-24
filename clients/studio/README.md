@@ -27,6 +27,25 @@ npm run build:desktop  # the desktop app's build, to dist-desktop/ (clients/desk
 
 `npm run build` first builds Studio's schema validator (`npm run validator`): Urdr's validators compiled to WebAssembly, which check project files against their schemas in the browser (decision `offline-validation`). It needs Rust, the `wasm32-unknown-unknown` target (`rustup target add wasm32-unknown-unknown`) and `wasm-bindgen-cli` of the version the crate pins (`cargo install wasm-bindgen-cli --version 0.2.130 --locked`). Run `npm run validator` once before `npm run dev` to have the check there too; without it, project files are not checked against their schemas.
 
+### Design mode: no Rust, no server
+
+To work on how Studio looks, you need neither Rust nor a running Urdr:
+
+```sh
+(cd ../typescript && npm ci && npm run build)
+npm ci
+npm run design       # http://localhost:5173, already logged in
+```
+
+Studio opens logged in to a stand-in server that lives in the page and answers from sample data: three databases with books, authors and TEI letters, four users and their roles, indexes, backups, a server log and metrics (decision `studio-design-mode`). Changes to styles and components show at once. Creating, uploading and deleting work until the page reloads.
+
+- `?as=editor`, `?as=reader` or `?as=guest` after the address logs in as a user with fewer rights, to see what they see; `?login` shows the login screen, where any address and password work.
+- Queries are not evaluated. A query that names `collection("…")` or `doc("…")` returns the sample documents there (or their `title`s), `count(…)` a number, and anything else a fixed mix of items; unbalanced brackets or quotes give a syntax error at their place, and `error()` a runtime error.
+- The sample data is in `src/design/fixtures.ts`: change it to see a screen with more, less or odder content. A client method the stand-in lacks fails with a message naming it; add it to `src/design/client.ts`.
+- The stand-in is not Urdr. A screen that looks right here still has to pass the end-to-end tests against the real server.
+
+### Against a real server
+
 `npm run dev` serves Studio from its own origin, so start the server with `--allow-origin http://localhost:5173` to let it connect (decision `websocket-origin`). Connect to a server's address (`localhost:7878`, or a full `wss://` URL). The connection always uses TLS. A browser refuses a self-signed certificate without saying why; Studio then links to the server's HTTPS page, where you accept the certificate once.
 
 Saved servers, the open tabs, the query history and the panel sizes live in the browser's local storage. Studio never saves a password there: the browser's own password manager can remember it, and any password an older Studio saved is deleted the next time Studio starts.

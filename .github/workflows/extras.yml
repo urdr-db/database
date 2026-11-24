@@ -122,18 +122,18 @@ jobs:
       group: extras-${{ github.event.pull_request.number }}-${{ matrix.os }}-${{ needs.plan.outputs.platforms != '[]' && 'run' || github.run_id }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
       - name: Cache QT3 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/qt3
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Cache XSLT 3.0 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/xslt30
           key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
@@ -168,7 +168,7 @@ jobs:
       group: extras-${{ github.event.pull_request.number }}-bench-${{ needs.plan.outputs.bench == 'true' && 'run' || github.run_id }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -190,7 +190,7 @@ jobs:
             cat "$RUNNER_TEMP/results.json"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bench-results
           retention-days: 1
@@ -211,7 +211,7 @@ jobs:
       matrix:
         target: [xq_lexer, xq_parser, xml_parser, frame_decoder, login_messages]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
       - uses: Swatinem/rust-cache@v2
         with:
@@ -223,7 +223,7 @@ jobs:
         run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=600 -timeout=10
       - name: Upload crash artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: fuzz-artifacts-${{ matrix.target }}
           retention-days: 1
@@ -240,7 +240,7 @@ jobs:
       group: extras-${{ github.event.pull_request.number }}-simulation-${{ needs.plan.outputs.simulation == 'true' && 'run' || github.run_id }}
       cancel-in-progress: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
@@ -271,7 +271,7 @@ jobs:
       actions: read
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/qt3
         with:
           holdout-seed: ${{ secrets.QT3_HOLDOUT_SEED }}
@@ -287,7 +287,7 @@ jobs:
       actions: read
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/xslt30
         with:
           holdout-seed: ${{ secrets.QT3_HOLDOUT_SEED }}
@@ -299,7 +299,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: ./.github/actions/typescript
 
   deny:
@@ -309,5 +309,5 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: EmbarkStudios/cargo-deny-action@v2

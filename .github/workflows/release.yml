@@ -82,18 +82,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
       - name: Cache QT3 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/qt3
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Cache XSLT 3.0 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/xslt30
           key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
@@ -134,7 +134,7 @@ jobs:
       test-os: ${{ steps.platforms.outputs.test-os }}
       targets: ${{ steps.platforms.outputs.targets }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Set the version
         id: bump
         env:
@@ -291,7 +291,7 @@ jobs:
       CARGO_PROFILE_RELEASE_STRIP: symbols
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -320,7 +320,7 @@ jobs:
             tar -czf "$name.tar.gz" "$name"
           fi
           rm -r "$name"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: binary-${{ matrix.target }}
           retention-days: 1
@@ -334,10 +334,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: binary-x86_64-unknown-linux-musl
           path: dist
@@ -358,7 +358,7 @@ jobs:
             --label org.opencontainers.image.licenses=Apache-2.0 \
             -t urdr:release .
       # Phase 1 slice 1 (tests/slice1) against the image.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci && npm run build
@@ -367,7 +367,7 @@ jobs:
         env:
           URDR_DOCKER_IMAGE: urdr:release
       - run: docker save urdr:release | gzip > urdr-image.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: docker-image
           retention-days: 1
@@ -384,10 +384,10 @@ jobs:
       run:
         working-directory: clients/typescript
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -395,7 +395,7 @@ jobs:
       # Builds dist/ (prepack) and checks what would be published.
       - run: npm publish --dry-run
       - run: mkdir -p ../../dist && npm pack --pack-destination ../../dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: npm-package
           retention-days: 1
@@ -409,10 +409,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ needs.version.outputs.sha }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       # Urðr Studio's schema validator (decision `offline-validation`),
@@ -438,7 +438,7 @@ jobs:
           cp -r clients/studio/dist-app "urdr-studio-app-$version"
           zip -qr "dist/urdr-studio-$version.zip" "urdr-studio-$version"
           zip -qr "dist/urdr-studio-app-$version.zip" "urdr-studio-app-$version"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: studio
           retention-days: 1
@@ -496,13 +496,13 @@ jobs:
         run: |
           gh api "repos/$GITHUB_REPOSITORY/git/refs" \
             -f ref="refs/tags/$TAG" -f sha="$SHA"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: env.ATTACH == 'true'
         with:
           path: dist
           pattern: "{binary-*,npm-package,studio}"
           merge-multiple: true
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: env.DOCKER == 'true'
         with:
           name: docker-image

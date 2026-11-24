@@ -1,7 +1,7 @@
 import { connectWebSocket, UrdrError, type Client } from "@urdr/client";
 import { begin, failure, logged } from "./requests";
 import { serverUrl } from "./servers";
-import { DESKTOP } from "./app";
+import { DESIGN, DESKTOP } from "./app";
 import { NativeSocket } from "./desktop";
 
 export interface Session {
@@ -20,6 +20,14 @@ export type Secret = { password: string } | { token: string };
 export async function openSession(name: string, address: string, user: string, secret: Secret, color: string): Promise<Session> {
   const resumed = "token" in secret;
   const end = begin({ action: resumed ? "Log in again" : "Log in", detail: `${user} at ${address.trim()}` });
+  // Design mode (`npm run design`): the stand-in server with sample data,
+  // whatever the address and password. The test is written out here, not
+  // as `DESIGN`, so that other builds drop the import of the stand-in.
+  if (import.meta.env.MODE === "design") {
+    const { designClient } = await import("../design/client");
+    end({ outcome: "ok" });
+    return { client: logged(designClient(user.trim() || "admin")), name, address, user, color };
+  }
   // The desktop app opens the connection in its native code (ST-15).
   let native: NativeSocket | undefined;
   try {
@@ -66,9 +74,18 @@ function sessionStore(): Storage | undefined {
   }
 }
 
+/** Design mode opens logged in to the stand-in server, as `?as=NAME` says
+ * (`admin` when it does not); `?login` shows the login screen instead. */
+function designSession(): KeptSession | undefined {
+  if (!DESIGN) return undefined;
+  const q = new URLSearchParams(globalThis.location?.search ?? "");
+  if (q.has("login")) return undefined;
+  return { name: "Design stand-in", address: "design.local", user: q.get("as") || "admin", color: "#0f6b55", token: "design-token" };
+}
+
 function keptSession(): KeptSession | undefined {
   try {
-    const v = JSON.parse(sessionStore()?.getItem(KEPT) ?? "null") as Partial<KeptSession> | null;
+    const v = (JSON.parse(sessionStore()?.getItem(KEPT) ?? "null") ?? designSession()) as Partial<KeptSession> | null;
     if (
       typeof v?.name !== "string" ||
       typeof v.address !== "string" ||

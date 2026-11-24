@@ -42,6 +42,7 @@ later without untangling it.
 | `src/lib/` | State and helpers without UI: saved servers, tabs and history, projects, permissions, plans, request logs, metrics, theme |
 | `src/guides/` | The user guide, bundled at build time and rendered as React |
 | `src/styles/` | `tokens.css` (the design values) and `app.css`; `scripts/check-css.mjs` checks them against design.md |
+| `src/design/` | Design mode's stand-in server and its sample data (`npm run design`, decision `studio-design-mode`); only design builds import it |
 | `e2e/` | Playwright tests against a real server |
 
 ## The editor
@@ -181,3 +182,7 @@ use those two forms, and why maintainer notes stay out of `docs/guide/`.
 Playwright tests in `e2e/` start a real server (`global-setup.ts`) and
 drive each page in a browser: connecting, browsing, completion, editor
 keys, guides, logs and admin. Run them with `npm run e2e`.
+
+`npm run design` is for working on the look, not a test: Studio runs
+against a stand-in server with sample data (`src/design`), needing no
+Rust and no Urdr. What it shows still has to pass the tests above.

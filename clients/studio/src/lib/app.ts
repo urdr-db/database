@@ -12,6 +12,11 @@
  * files itself. */
 export const DESKTOP = import.meta.env.MODE === "desktop";
 
+/** Whether this is design mode (`npm run design`, decision
+ * `studio-design-mode`): the development server with a stand-in server
+ * and sample data in place of a real Urdr (`src/design`). */
+export const DESIGN = import.meta.env.MODE === "design";
+
 /** Whether this is the offline app build, in a browser or the desktop app. */
 export const OFFLINE_APP = import.meta.env.MODE === "app" || DESKTOP;
 

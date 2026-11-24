@@ -51,8 +51,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - uses: dtolnay/rust-toolchain@1.100.0
@@ -65,7 +65,7 @@ jobs:
         working-directory: clients/typescript
       - run: npm ci && npm run build:desktop
         working-directory: clients/studio
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: studio-desktop
           retention-days: 1
@@ -81,8 +81,8 @@ jobs:
       run:
         working-directory: clients/desktop/src-tauri
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: studio-desktop
           path: clients/studio/dist-desktop
@@ -146,8 +146,8 @@ jobs:
         shell: bash
         working-directory: clients/desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           name: studio-desktop
           path: clients/studio/dist-desktop
@@ -163,7 +163,7 @@ jobs:
         with:
           workspaces: clients/desktop/src-tauri
           key: ${{ matrix.name }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - run: npm ci
@@ -203,7 +203,7 @@ jobs:
           version=$(node -p "require('./package.json').version")
           cd "src-tauri/${{ matrix.out }}/macos"
           tar -czf "urdr-studio-$version-macos.app.tar.gz" *.app
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: urdr-studio-desktop-${{ matrix.name }}
           retention-days: 14
