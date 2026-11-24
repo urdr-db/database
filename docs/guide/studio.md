@@ -310,9 +310,11 @@ a copy of itself, so it opens with no network at all.
   project, **All projects**, or **Start without a server** to work
   without logging in; Studio then opens on Home. Query, Projects and Guides
   are there; Browse, Settings and Logs come with a login.
-- **Without a login** you edit, format and check your project files, with
-  the suggestions that need no server. **Run**, **Explain**, transactions,
-  schema checks, database suggestions and **Save to database** wait until
+- **Without a login** you edit, format and check your project files,
+  including against their schemas ([Project files and their
+  schemas](#project-files-and-their-schemas)), with the suggestions that
+  need no server. **Run**, **Explain**, transactions, database
+  suggestions and **Save to database** wait until
   you log in. **Log in** at the top right opens the login; once you are
   in, Studio stays on the page you were on, and anything that waited for
   the server works.
@@ -328,6 +330,28 @@ a copy of itself, so it opens with no network at all.
 
 Studio served by a server is not the offline app: it always asks for a
 login first.
+
+### Project files and their schemas
+
+Studio checks an XML file in a project against the schemas it names in
+your browser, with the same validators the server uses, so a file passes
+or fails the same way as it would stored in Urðr. This works with no
+server and no network, logged in or not; documents stored in Urðr are
+still checked by the server.
+
+- **Where the schemas come from.** A hint such as
+  `<?xml-model href="schema/letters.rng" ...?>` names a file of the same
+  project, relative to the document: add your schemas (`.xsd`, `.rng`,
+  `.rnc`, `.sch`, `.dtd`) to the project, and their includes too. A web
+  address is downloaded by the browser over https and kept, so it works
+  offline afterwards. An `http://` address, as TEI documents use, is
+  downloaded over https, since browsers do not allow plain http here.
+- **When a download fails**, because the site has no https or does not
+  allow browsers to download from it, the state above the editor says so;
+  save a copy of the schema in the project and point the hint at it.
+- **The first check** loads the validator, about 2 MB, and a large schema
+  such as `tei_all.rng` takes a moment to read the first time; after that
+  checks are quick.
 
 ## Opening the guide's examples
 

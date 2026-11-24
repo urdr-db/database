@@ -368,7 +368,9 @@ a text the same way; each issue has its `language` and `severity`, and
 the report its `languages`. Studio's XML editor checks as you type and
 lists problems under Problems, Schematron advice as warnings
 ([Using Studio](studio.md)). A server before protocol 1.7 checks XML
-Schema only.
+Schema only. Studio checks a project's own files in the browser with the
+same validators, compiled to WebAssembly, so that works without a server
+([Project files and their schemas](studio.md#project-files-and-their-schemas)).
 
 ## Not yet
 

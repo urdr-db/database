@@ -44,7 +44,7 @@ exist.
 - **Working without a server.** A Studio served by a server, from the
   container or online, always asks for a login first. Opening projects
   without logging in is for a separate offline build of Studio only
-  (installable, ST-13 part 4), where Run, schema checks and database
+  (installable, ST-13 part 4), where Run and database
   suggestions wait until the user logs in.
 - **Installing the offline build** (ST-D24, 23 Nov 2026). It is an
   installable web app from its own site, or from a release zip served

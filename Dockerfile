@@ -1,10 +1,12 @@
 # The urdr server image (P1-26, decision 73), with Urðr Studio (ST-05).
 #
 # The image holds the static Linux binary that the release workflow
-# builds and a built Studio, nothing else: build the binary first, then
-# the image, which builds Studio in its first stage.
+# builds and a built Studio, nothing else: build the binary and Studio's
+# schema validator first, then the image, which builds Studio in its first
+# stage with the validator already built (decision `offline-validation`).
 #
 #   cargo build --release --locked -p urdr-server --target x86_64-unknown-linux-musl
+#   cargo xtask build-wasm clients/studio/src/validator/pkg
 #   docker build -t urdr .
 #
 # Data lives in the /data volume; the server runs as the distroless
