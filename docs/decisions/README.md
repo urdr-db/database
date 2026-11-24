@@ -12,11 +12,13 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | --- | --- | --- |
 | [`access-methods`](access-methods.md) | 2026-11-23 | No WebDAV, XQJ, XML:DB or new language client before 1.0; the shell, HTTP API, protocol and the Rust and TypeScript clients are the ways in |
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |
+| [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`chunk-size`](chunk-size.md) | 2026-11-24 | Stored documents are cut into chunks of about 4 KiB, not 16 KiB, so index lookups decompress and scan less |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
 | [`ci-split`](ci-split.md) | 2026-11-21 | Changes only to the TypeScript client, Studio or Docker files skip the Rust jobs; Rust changes still run the TypeScript job for any crate the server uses |
+| [`client-parity-priorities`](client-parity-priorities.md) | 2026-11-24 | Tool parity gaps that need no server change are closed first: Studio's stylesheet messages and query variables, XPath, serialization, cancel and streaming in the Rust client and shell, a full `\transform` |
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |
 | [`collection-uris`](collection-uris.md) | 2026-11-20 | `collection("db/path")` and `doc("db/path/name.xml")` name the database first; collections include sub-collections |
 | [`compaction-schedule`](compaction-schedule.md) | 2026-11-20 | Compact on request and after imports of 16 MB of XML or more |
@@ -25,32 +27,35 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`database-comparison`](database-comparison.md) | 2026-11-20 | Speed and size are compared with eXist-db and BaseX weekly at 100 MB, over each server's network interface, with matching indexes |
 | [`decision-files`](decision-files.md) | 2026-11-20 | New decisions are one file each, named by slug |
 | [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
-| [`index-admin`](index-admin.md) | 2026-11-23 | Range indexes and the value index switch are managed from every tool with `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (protocol 1.10), needing `manage` on the collection |
-| [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
-| [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
+| [`english-stemming`](english-stemming.md) | 2026-11-24 | `using stemming` on English text uses the Snowball stemmer of `rust-stemmers`; a configured word list wins |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
-| [`live-query-check`](live-query-check.md) | 2026-11-23 | Studio marks a query's syntax and static errors as the user types by asking the server to explain it, behind an interface a WebAssembly parser can take over later |
-| [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
-| [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
+| [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
+| [`folder-import`](folder-import.md) | 2026-11-23 | A folder import stores the folder's contents in the given collection, sub-folders as sub-collections, and takes XML, schemas, stylesheets and query files; Studio's Upload folder does the same in the open collection |
 | [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |
 | [`format-upgrade`](format-upgrade.md) | 2026-11-22 | Each database records a data-format version; old ones are refused until `urdr upgrade` backs them up and copies them into the new format |
-| [`folder-import`](folder-import.md) | 2026-11-23 | A folder import stores the folder's contents in the given collection, sub-folders as sub-collections, and takes XML, schemas, stylesheets and query files; Studio's Upload folder does the same in the open collection |
+| [`fulltext-boost-facets`](fulltext-boost-facets.md) | 2026-11-24 | `ft:search` gets a `boost` option by element name; facets are a documented `group by` recipe, not a function |
 | [`fulltext-choice-readings`](fulltext-choice-readings.md) | 2026-11-20 | Full-text units read one reading of a TEI choice, the editor's by default |
 | [`fulltext-default-inline`](fulltext-default-inline.md) | 2026-11-20 | Full-text indexes start with TEI elements that sit inside words as inline, in the TEI namespace or none |
 | [`fulltext-functions`](fulltext-functions.md) | 2026-11-21 | Queries search full text with `ft:search`, `ft:score` and `ft:snippet` in `urn:urdr:ft` and a search-box syntax, searching the nodes directly when no index covers them |
 | [`fulltext-inline-elements`](fulltext-inline-elements.md) | 2026-11-20 | Words break at every element in full-text units, except listed inline elements |
 | [`fulltext-locations`](fulltext-locations.md) | 2026-11-24 | Full-text hits give their folio, column and line: `ft:snippet` attributes for its first match, and `ft:locate` for every matching word |
+| [`fulltext-scope-1-0`](fulltext-scope-1-0.md) | 2026-11-24 | Full text FT-04 to FT-07 (proximity, fuzzy, folio and line, W3C Full Text, lemmas) come before a public 1.0, updating decisions 22 and 68 |
+| [`fulltext-search-syntax`](fulltext-search-syntax.md) | 2026-11-24 | The search-box syntax adds `"a b"~5`, `a NEAR/5 b`, `?` and `*` wildcards and `~` fuzzy words, beside W3C Full Text on the same machinery |
 | [`fulltext-shared-records`](fulltext-shared-records.md) | 2026-11-20 | Full-text postings are packed into records shared by many documents before compaction, and at once when an index is built over stored documents |
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`fulltext-unit-lengths`](fulltext-unit-lengths.md) | 2026-11-21 | Every full-text posting carries its unit's number of words, so hits are ranked without reading the unit list, instead of keeping unit lengths in memory |
 | [`fulltext-word-breaks`](fulltext-word-breaks.md) | 2026-11-24 | TEI milestones with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
+| [`index-admin`](index-admin.md) | 2026-11-23 | Range indexes and the value index switch are managed from every tool with `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (protocol 1.10), needing `manage` on the collection |
+| [`lemma-lists`](lemma-lists.md) | 2026-11-24 | Czech and Latin lemma lists come from UD Czech-CAC and Latin-LLCT (CC BY-SA) with ending rules; lemmas are indexed only where an index turns them on |
 | [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |
 | [`listing-requests`](listing-requests.md) | 2026-11-21 | Clients list databases and collections with `ListDatabases` and `ListCollection` protocol requests |
+| [`live-query-check`](live-query-check.md) | 2026-11-23 | Studio marks a query's syntax and static errors as the user types by asking the server to explain it, behind an interface a WebAssembly parser can take over later |
+| [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
@@ -61,9 +66,11 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`prefix-early-stop`](prefix-early-stop.md) | 2026-11-21 | Top-N prefix lookups stop reading the value index once nothing later can come first; values that would break that are filed apart (entry layout 4) |
+| [`production-limits-profile`](production-limits-profile.md) | 2026-11-24 | The binary keeps its limits; the production guide recommends a profile, 32 queries at 1 GiB on 8 cores, 1-minute queries |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
 | [`query-schema-import`](query-schema-import.md) | 2026-11-23 | Server queries import XML Schemas by their `at` locations, read with the caller's rights as validation does, never agreeing to plain http; compiled schemas are cached server-wide by content |
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
+| [`release-versioning`](release-versioning.md) | 2026-11-24 | Releases stay 0.x with no stability promise for the protocol, data format or APIs until 1.0 says what is frozen |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |
 | [`schema-types-in-memory`](schema-types-in-memory.md) | 2026-11-21 | Schema type annotations exist only in memory; stored documents stay untyped and the on-disk format does not change |
@@ -79,15 +86,18 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-backends`](studio-backends.md) | 2026-11-23 | Studio talks only to Urdr, keeping its server calls in one layer so another backend stays possible |
 | [`studio-client`](studio-client.md) | 2026-11-21 | Urðr Studio is a TypeScript web app on `@urdr/client` over WebSocket, with CodeMirror |
 | [`studio-design`](studio-design.md) | 2026-11-21 | Studio follows the design language in `docs/studio/design.md`: flat, phthalo and copper, inset panels |
+| [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
+| [`studio-settings`](studio-settings.md) | 2026-11-24 | Studio's Admin becomes Settings: My account, Studio preferences, and users and roles in a side panel with an access table; recent sign-ins for admins only |
 | [`studio-transform-check`](studio-transform-check.md) | 2026-11-22 | Studio runs XSLT in stylesheet tabs of the workbench and checks stored documents against their schema from Browse, one `Validate` per document |
-| [`stylesheet-packages`](stylesheet-packages.md) | 2026-11-23 | `xsl:use-package` finds packages in the `packages/` collection of the stylesheet's database, the highest matching version first |
 | [`stylesheet-cache`](stylesheet-cache.md) | 2026-11-23 | The engine keeps up to 64 compiled XSLT stylesheets, known by the digests of their texts; each run still reads every module with the caller's permissions |
+| [`stylesheet-packages`](stylesheet-packages.md) | 2026-11-23 | `xsl:use-package` finds packages in the `packages/` collection of the stylesheet's database, the highest matching version first |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
+| [`unparsed-entity-functions`](unparsed-entity-functions.md) | 2026-11-24 | XSLT's unparsed-entity functions run on public `urdr:unparsed-entity-uri` and `urdr:unparsed-entity-public-id`, which queries may call |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`user-type-values`](user-type-values.md) | 2026-11-21 | An atomic value links to its schema-defined type by a small number into a process-wide list, beside its built-in type |
 | [`validate-request`](validate-request.md) | 2026-11-21 | Clients check a text against its schema without storing it with `Validate` (protocol 1.1); issues name their node by path |
@@ -95,6 +105,9 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
+| [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
+| [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |
 | [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |
 | [`xsl-evaluate`](xsl-evaluate.md) | 2026-11-24 | `xsl:evaluate` compiles its target expression while the stylesheet runs, through the engine function `xpath:evaluate` in `urn:urdr:xpath`, which queries may call too |
 | [`xslt-shared-engine`](xslt-shared-engine.md) | 2026-11-21 | Stylesheets compile into the query tree XQuery uses and run on the shared analyzer, planner and evaluator |
+| [`xslt-test-line-ends`](xslt-test-line-ends.md) | 2026-11-24 | The XSLT runner turns CRLF into LF in expected serialization files before comparing |

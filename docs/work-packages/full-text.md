@@ -43,18 +43,22 @@ Settled earlier and binding here: analyzers per inherited `xml:lang` with Czech,
 - **Crate:** `urdr-fulltext`, `urdr-xq-functions`. **Depends on:** FT-03. **Phase 2.**
 - **Do:** proximity in and out of order, edit-distance fuzzy terms, wildcards inside words, per-field boosts, result facets by element or attribute value.
 - **Done when:** scenario tests for each operator pass; fuzzy search for `vesmyr` finds `vesmír`; a 1 GB benchmark row for proximity and fuzzy queries is added and green.
+- **Decided (24 Nov 2026):** before a public 1.0 (decision `fulltext-scope-1-0`); written `"a b"~5`, `a NEAR/5 b`, `?`, `*` and `~` in the search-box syntax (decision `fulltext-search-syntax`); boosts as a `boost` option by element name, facets as a documented `group by` recipe rather than a function (decision `fulltext-boost-facets`).
 
 ### FT-05 Milestones and edition text
 - **Crate:** `urdr-fulltext`. **Depends on:** FT-02. **Phase 2.**
 - **Do:** searchable units that cross element boundaries in mixed content; hits reported with the enclosing milestone (`pb`, `lb`, `cb`, `milestone`), so a hit says "folio 47r, line 12".
 - **Done when:** sermon-edition tests find phrases that span `quote` and `pb` boundaries and report the right folio.
+- **Decided (24 Nov 2026):** `ft:snippet` carries `page`, `column` and `line`, and `ft:locate` lists every matching word (decision `fulltext-locations`); `break="no"` joins words (decision `fulltext-word-breaks`).
 
 ### FT-06 W3C XQuery Full Text
 - **Crates:** `urdr-xq-syntax`, `urdr-xq-analyze`, `urdr-xq-exec`. **Depends on:** FT-04. **Phase 3.**
 - **Do:** the `contains text` grammar and its options (stemming, wildcards, distance, window, ordered, weight, scores) as the optional feature "Full Text", tagged as XQuery Full Text 3.0, evaluated on the same index.
 - **Done when:** the W3C Full Text test suite (FTTS) passes at 85%+ of applicable tests; the handshake reports the feature (invariant 12).
+- **Decided (24 Nov 2026):** before a public 1.0, beside the search-box syntax on the same machinery; thesauri and stop-word lists are stored documents found by URI (decision `xqft-resources`); the score never counts unsupported-feature errors (decision `xqft-scoring`); English stemming with `rust-stemmers` (decision `english-stemming`).
 
 ### FT-07 Lemmatized search
 - **Crate:** `urdr-fulltext` (module `lemma`). **Depends on:** FT-01. **Phase 2 for headwords, Phase 3 for running text** (decision 22).
 - **Do:** the Rust lemmatizer with pluggable word lists from decision 21; lemma keys next to word forms in the index; `ft:search` option `lemma: true`.
 - **Done when:** Czech and Latin test lists give the expected lemmas at 95%+; searching `nebe` finds `nebesa` and `nebi` in the fixtures.
+- **Decided (24 Nov 2026):** running text as well as headwords before a public 1.0 (decision `fulltext-scope-1-0`); word lists from UD Czech-CAC and Latin-LLCT, CC BY-SA, with ending rules; lemma keys only in indexes that turn them on (decision `lemma-lists`).
