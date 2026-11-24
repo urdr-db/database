@@ -69,6 +69,34 @@ impl Available {
     }
 }
 
+/// Reads the external DTD subsets and external entities of suite
+/// documents, for XSLT runs, which offer the `dtd` feature: a system
+/// identifier is resolved against the base URI of the entity that names
+/// it and must be a file inside the suite.
+impl urdr_xml_parse::EntityResolver for Available {
+    fn resolve(
+        &self,
+        _public_id: Option<&str>,
+        system_id: &str,
+        base: Option<&str>,
+    ) -> std::io::Result<(Box<dyn std::io::Read>, String)> {
+        let missing = || {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                format!("'{system_id}' is not a file of the test suite"),
+            )
+        };
+        let uri = if urdr_xml_parse::uri::has_scheme(system_id) {
+            system_id.to_owned()
+        } else {
+            base.and_then(|b| urdr_xml_parse::uri::resolve_reference(system_id, b))
+                .ok_or_else(missing)?
+        };
+        let file = self.suite_file(&uri).ok_or_else(missing)?;
+        Ok((Box::new(std::fs::File::open(file)?), uri))
+    }
+}
+
 pub(super) fn percent_decode(s: &str) -> Option<String> {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
@@ -116,10 +144,25 @@ impl AvailableDocuments for Available {
             base_uri: Some(uri),
             // Documents that declare XML 1.1 are read as 1.1.
             xml11: true,
+            // XSLT runs read external DTDs and entities.
+            resolver: self
+                .space
+                .is_some()
+                .then_some(self as &dyn urdr_xml_parse::EntityResolver),
             ..ParseOptions::default()
         };
+        // Without the resolver when the DTD is not in the suite.
         let tree = match &self.space {
-            Some(space) => urdr_xslt::parse_source(&bytes, options, space),
+            Some(space) => urdr_xslt::parse_source(&bytes, options, space).or_else(|_| {
+                urdr_xslt::parse_source(
+                    &bytes,
+                    ParseOptions {
+                        resolver: None,
+                        ..options
+                    },
+                    space,
+                )
+            }),
             None => parse_tree(&bytes, options),
         }
         .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;

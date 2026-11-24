@@ -151,7 +151,15 @@ stylesheet text
      the node in the innermost one, and returns that copy from the new
      tree (for an attribute or a namespace node, the one of the same
      name on the copied parent). A node without a parent is copied as
-     by `fn:copy-of`, and items that are not nodes pass through.
+     by `fn:copy-of`, and items that are not nodes pass through;
+   - `fn:unparsed-entity-uri` and `fn:unparsed-entity-public-id` call the
+     engine functions `urdr:unparsed-entity-uri` and
+     `urdr:unparsed-entity-public-id` (decision `unparsed-entity-functions`) with
+     the context node or the second argument, after checking that there
+     is a node and that its root is a document node (`XTDE1370`,
+     `XTDE1380`). A reference such as `unparsed-entity-uri#1` becomes an
+     inline function that keeps the context node of the reference.
+     Copies of a document node do not keep its unparsed entities yet.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

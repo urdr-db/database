@@ -514,15 +514,23 @@ impl UrdrXsltProcessor {
                 (None, None) => continue,
             };
             let uri = src.uri.clone().or_else(|| file.clone());
+            let options = ParseOptions {
+                base_uri: uri.as_deref(),
+                xml11: true,
+                ..ParseOptions::default()
+            };
+            // The suite's external DTDs and entities are read; a document
+            // whose DTD is not in the suite is read without it, as a
+            // processor that does not read external DTDs would.
             let tree = urdr_xslt::parse_source(
                 &bytes,
                 ParseOptions {
-                    base_uri: uri.as_deref(),
-                    xml11: true,
-                    ..ParseOptions::default()
+                    resolver: Some(&out.available),
+                    ..options
                 },
                 space,
             )
+            .or_else(|_| urdr_xslt::parse_source(&bytes, options, space))
             .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
             let mut node = tree.root_handle();
             for u in [&src.uri, &file].into_iter().flatten() {

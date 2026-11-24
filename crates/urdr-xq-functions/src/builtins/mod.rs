@@ -37,6 +37,7 @@ pub use serialize::apply_options as apply_serialization_options;
 mod strings;
 mod time_zones;
 mod tree;
+mod urdr;
 mod uri;
 
 pub use uri::{resolve_uri, valid_reference};
@@ -186,6 +187,7 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
         Namespace::Math => numeric::math(f.local, args),
         Namespace::Map => maps::call(f.local, args),
         Namespace::Array => arrays::call(f.local, args),
+        Namespace::Urdr => urdr::call(f.local, args),
         // The evaluator runs them: they need the query's state.
         Namespace::Ft | Namespace::Validate | Namespace::Xpath => None,
     };
@@ -201,6 +203,7 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
         Namespace::Ft => "ft",
         Namespace::Validate => "validate",
         Namespace::Xpath => "xpath",
+        Namespace::Urdr => "urdr",
     };
     XdmError::new(
         "NIMP0001",

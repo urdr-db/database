@@ -2103,6 +2103,10 @@ impl TreeSource for ValidatedTree {
         self.inner.document_uri(node)
     }
 
+    fn unparsed_entity(&self, node: NodeKey, name: &str) -> Option<urdr_xdm::UnparsedEntity> {
+        self.inner.unparsed_entity(node, name)
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         match (self.added.nodes.get(&a), self.added.nodes.get(&b)) {
             (None, None) => self.inner.compare(a, b),

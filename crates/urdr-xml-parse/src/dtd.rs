@@ -39,7 +39,13 @@ pub(crate) enum EntityKind {
         system_id: String,
         base: Option<String>,
     },
-    Unparsed,
+    /// An unparsed entity (`NDATA`): the parser keeps only its
+    /// identifiers, for [`Parser::unparsed_entities`](crate::Parser::unparsed_entities).
+    Unparsed {
+        public_id: Option<String>,
+        system_id: String,
+        base: Option<String>,
+    },
 }
 
 /// An attribute declared in an attribute-list declaration.
@@ -106,6 +112,36 @@ pub(crate) enum Lookup<'d> {
 }
 
 impl Dtd {
+    /// The unparsed entities declared, each by its first declaration,
+    /// with the system identifier resolved against the base URI of the
+    /// entity that declares it.
+    pub(crate) fn unparsed_entities(&self) -> Vec<crate::doctype::UnparsedEntity> {
+        let mut out: Vec<crate::doctype::UnparsedEntity> = self
+            .general
+            .iter()
+            .filter_map(|(name, e)| match &e.kind {
+                EntityKind::Unparsed {
+                    public_id,
+                    system_id,
+                    base,
+                } => Some(crate::doctype::UnparsedEntity {
+                    name: name.clone(),
+                    system_id: match base {
+                        Some(b) if !crate::uri::has_scheme(system_id) => {
+                            crate::uri::resolve_reference(system_id, b)
+                                .unwrap_or_else(|| system_id.clone())
+                        }
+                        _ => system_id.clone(),
+                    },
+                    public_id: public_id.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
     /// Resolves a general entity reference, raising the well-formedness
     /// errors "Entity Declared" and "Parsed Entity".
     pub(crate) fn lookup(&self, name: &str, standalone: bool) -> Result<Lookup<'_>> {
@@ -136,7 +172,7 @@ impl Dtd {
                     system_id,
                     base: base.as_deref(),
                 },
-                EntityKind::Unparsed => Lookup::Unparsed,
+                EntityKind::Unparsed { .. } => Lookup::Unparsed,
             }),
             None if wfc_applies => Err(wf(format!("the entity '{name}' is not declared"))),
             None => Ok(Lookup::Skipped),
@@ -543,7 +579,7 @@ impl<'p> DtdReader<'p> {
                 }
                 None => self.dtd.skipping |= !self.standalone,
             },
-            Some(EntityKind::Unparsed) => unreachable_unparsed()?,
+            Some(EntityKind::Unparsed { .. }) => unreachable_unparsed()?,
             None => self.dtd.skipping |= !self.standalone,
         }
         Ok(())
@@ -578,7 +614,7 @@ impl<'p> DtdReader<'p> {
                     String::new()
                 }
             },
-            Some(EntityKind::Unparsed) => String::new(),
+            Some(EntityKind::Unparsed { .. }) => String::new(),
             None => {
                 self.dtd.skipping |= !self.standalone;
                 String::new()
@@ -914,7 +950,11 @@ impl<'p> DtdReader<'p> {
                 s.pos += 5;
                 self.require_space(s, "NDATA")?;
                 notation = Some(s.name()?);
-                EntityKind::Unparsed
+                EntityKind::Unparsed {
+                    public_id,
+                    system_id,
+                    base: s.base.clone(),
+                }
             } else {
                 EntityKind::External {
                     public_id,

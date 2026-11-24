@@ -12,7 +12,9 @@
 //!
 //! What the tree keeps is what XDM sees, not what the author typed: entity
 //! references are expanded, CDATA sections become text, adjacent text is
-//! merged into one text node and the document type declaration is dropped.
+//! merged into one text node and the document type declaration is dropped,
+//! apart from the unparsed entities it declares, which the document node
+//! keeps (`TreeSource::unparsed_entity`).
 //! Lossless storage (invariant 21) is the node store's job.
 //!
 //! Namespace nodes are not materialized; the in-scope namespaces of an
@@ -79,6 +81,8 @@ pub struct Tree {
     nodes: Vec<Node>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    /// The unparsed entities of the document node, by name.
+    unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -259,6 +263,13 @@ impl TreeSource for Tree {
         (node.0 == 0).then(|| self.document_uri.clone()).flatten()
     }
 
+    fn unparsed_entity(&self, node: NodeKey, name: &str) -> Option<urdr_xdm::UnparsedEntity> {
+        if node.0 != 0 || self.get(node)?.kind != NodeKind::Document {
+            return None;
+        }
+        self.unparsed.get(name).cloned()
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         a.0.cmp(&b.0)
     }
@@ -292,6 +303,7 @@ pub struct TreeBuilder {
     names: HashMap<(Option<String>, Option<String>, String), QName>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
     /// Built with [`TreeBuilder::fragment`]: no implicit document node, and
     /// text at the top of a document is kept.
     fragment: bool,
@@ -322,6 +334,7 @@ impl TreeBuilder {
             names: HashMap::new(),
             document_uri: None,
             base_uri: None,
+            unparsed: HashMap::new(),
             fragment: false,
         }
     }
@@ -343,6 +356,15 @@ impl TreeBuilder {
             fragment: true,
             ..Self::new()
         }
+    }
+
+    /// Sets the unparsed entities of the document node, as
+    /// [`Parser::unparsed_entities`] gives them.
+    pub fn unparsed_entities(&mut self, entities: Vec<crate::doctype::UnparsedEntity>) {
+        self.unparsed = entities
+            .into_iter()
+            .map(|e| (e.name, (Arc::from(e.system_id), e.public_id.map(Arc::from))))
+            .collect();
     }
 
     /// Sets the base URI without a document URI.
@@ -748,6 +770,7 @@ impl TreeBuilder {
             nodes: self.nodes,
             document_uri: self.document_uri,
             base_uri: self.base_uri,
+            unparsed: self.unparsed,
         }))
     }
 }
@@ -764,6 +787,7 @@ pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, 
     while let Some(e) = parser.next_event()? {
         builder.event(e)?;
     }
+    builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
 }
 
@@ -782,6 +806,7 @@ pub fn parse_document(
     while let Some(e) = parser.next_event()? {
         builder.event(e)?;
     }
+    builder.unparsed_entities(parser.unparsed_entities());
     let dtd = parser.document_type().cloned();
     Ok((builder.finish()?, dtd))
 }
@@ -793,6 +818,36 @@ mod tests {
 
     fn tree(xml: &str) -> Arc<Tree> {
         parse_tree(xml.as_bytes(), ParseOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn keeps_unparsed_entities() {
+        let t = parse_tree(
+            br#"<!DOCTYPE d [
+              <!NOTATION gif SYSTEM "gif">
+              <!ENTITY pic SYSTEM "img/pic.gif" NDATA gif>
+              <!ENTITY pic SYSTEM "second.gif" NDATA gif>
+              <!ENTITY logo PUBLIC "-//X//Logo//EN" "urn:x:logo" NDATA gif>
+              <!ENTITY text "parsed">
+            ]><d/>"#,
+            ParseOptions {
+                base_uri: Some("http://example.com/a/doc.xml"),
+                ..ParseOptions::default()
+            },
+        )
+        .unwrap();
+        let root = t.root_handle();
+        assert_eq!(
+            root.unparsed_entity("pic"),
+            Some((Arc::from("http://example.com/a/img/pic.gif"), None))
+        );
+        assert_eq!(
+            root.unparsed_entity("logo"),
+            Some((Arc::from("urn:x:logo"), Some(Arc::from("-//X//Logo//EN"))))
+        );
+        assert_eq!(root.unparsed_entity("text"), None);
+        let d = root.children().next().unwrap();
+        assert_eq!(d.unparsed_entity("pic"), None);
     }
 
     #[test]

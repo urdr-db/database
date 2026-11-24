@@ -297,7 +297,8 @@ What it checks so far:
   content the same string and no child elements), and an element with a
   fixed value cannot be nilled (`cvc-elt.3.2.2`). Values of types derived
   from `xs:ENTITY` are reported unsupported, since checking them needs
-  the document's unparsed entities, which the tree does not give yet;
+  the document's unparsed entities, which the validator does not look
+  up yet (the in-memory tree keeps them, decision `unparsed-entity-functions`);
 - `xsi:nil`, and abstract types and elements (`cvc-elt.2`);
 - `xsi:type`: the type it names must exist (`cvc-elt.4.2`) and, where the
   element has a declaration, be derived from the declared type without a
