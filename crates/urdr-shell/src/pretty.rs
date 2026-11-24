@@ -130,9 +130,7 @@ fn write_node(
         Token::Start(tag) => {
             let end = element_end(tokens, i)?;
             let children = &tokens[i + 1..end - 1];
-            let mixed = children.iter().enumerate().any(|(k, t)| {
-                matches!(t, Token::Text(s) if !s.trim().is_empty()) && depth_at(children, k) == 0
-            });
+            let mixed = has_own_text(children);
             let has_elements = children.iter().any(|t| !matches!(t, Token::Text(_)));
             if mixed || !has_elements {
                 // As it came: prose, or a leaf with only text.
@@ -151,17 +149,20 @@ fn write_node(
     }
 }
 
-/// How many elements are open just before `children[k]`.
-fn depth_at(children: &[Token<'_>], k: usize) -> usize {
+/// Whether `children`, an element's content, holds text other than white
+/// space outside its child elements. One pass: counting the open elements
+/// again before each text made a 170 KB dictionary file take 140 ms.
+fn has_own_text(children: &[Token<'_>]) -> bool {
     let mut depth = 0usize;
-    for t in &children[..k] {
+    for t in children {
         match t {
             Token::Start(_) => depth += 1,
             Token::End(_) => depth = depth.saturating_sub(1),
+            Token::Text(s) if depth == 0 && !s.trim().is_empty() => return true,
             _ => {}
         }
     }
-    depth
+    false
 }
 
 fn token_text<'a>(t: &Token<'a>) -> &'a str {
@@ -198,6 +199,16 @@ mod tests {
             xml(&format!("<div>{prose}</div>")),
             format!("<div>\n  {prose}\n</div>")
         );
+    }
+
+    #[test]
+    fn text_inside_children_is_not_their_parents() {
+        assert_eq!(
+            xml("<r><a>x</a> <b><c>y</c>z</b></r>"),
+            "<r>\n  <a>x</a>\n  <b><c>y</c>z</b>\n</r>"
+        );
+        assert!(tokens("<a/>t").is_some_and(|t| has_own_text(&t)));
+        assert!(tokens("<a>t</a> ").is_some_and(|t| !has_own_text(&t)));
     }
 
     #[test]
