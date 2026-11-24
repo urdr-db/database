@@ -10,6 +10,8 @@ use std::fmt::Write;
 use crate::ast::*;
 use crate::lexer::Language;
 
+mod ft;
+
 /// Prints a module.
 pub fn print_module(module: &Module, language: Language) -> String {
     let mut p = Printer {
@@ -97,6 +99,7 @@ fn expr_level(e: &Expr) -> u8 {
         | CopyModify { .. } => level::EXPR_SINGLE,
         TransformWith { .. } => level::TRANSFORM_WITH,
         Binary { op, .. } => binary_level(*op),
+        FtContains { .. } => level::COMPARISON,
         InstanceOf(..) => level::INSTANCE_OF,
         TreatAs(..) => level::TREAT,
         CastableAs(..) => level::CASTABLE,
@@ -376,6 +379,10 @@ impl Printer {
                     self.enclosed(body.as_ref());
                 }
             }
+            FtOption { options, .. } => {
+                self.w("declare ft-option");
+                self.ft_options(options);
+            }
             Option { name, value, .. } => {
                 self.w("declare option ");
                 self.name(name);
@@ -427,6 +434,18 @@ impl Printer {
     // ---- expressions ----
 
     /// An `ExprSingle` operand.
+    fn pragmas(&mut self, pragmas: &[Pragma]) {
+        for p in pragmas {
+            self.w("(# ");
+            self.name(&p.name);
+            if !p.contents.is_empty() {
+                self.w(" ");
+                self.w(&p.contents);
+            }
+            self.w("#)");
+        }
+    }
+
     fn child(&mut self, e: &Expr) {
         self.operand(e, level::EXPR_SINGLE);
     }
@@ -754,16 +773,21 @@ impl Printer {
                 self.w("unordered ");
                 self.enclosed_box(b);
             }
-            Extension { pragmas, body } => {
-                for p in pragmas {
-                    self.w("(# ");
-                    self.name(&p.name);
-                    if !p.contents.is_empty() {
-                        self.w(" ");
-                        self.w(&p.contents);
-                    }
-                    self.w("#)");
+            FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                self.operand(expr, level::CONCAT);
+                self.w(" contains text ");
+                self.ft_selection(selection);
+                if let Some(i) = ignore {
+                    self.w(" without content ");
+                    self.operand(i, level::UNION);
                 }
+            }
+            Extension { pragmas, body } => {
+                self.pragmas(pragmas);
                 self.w(" ");
                 self.enclosed_box(body);
             }
@@ -1046,6 +1070,28 @@ impl Printer {
                     self.w(" in ");
                     self.child(&b.expr);
                 }
+            }
+            Clause::ForScore { binding: b, score } => {
+                self.w("for ");
+                self.var(&b.var);
+                self.type_decl(&b.ty);
+                if b.allowing_empty {
+                    self.w(" allowing empty");
+                }
+                if let Some(p) = &b.position {
+                    self.w(" at ");
+                    self.var(p);
+                }
+                self.w(" score ");
+                self.var(score);
+                self.w(" in ");
+                self.child(&b.expr);
+            }
+            Clause::LetScore { score, expr } => {
+                self.w("let score ");
+                self.var(score);
+                self.w(" := ");
+                self.child(expr);
             }
             Clause::Let(bs) => {
                 self.w("let ");

@@ -1139,6 +1139,18 @@ impl Renamer<'_> {
                             }
                         }
                         Clause::Count(v) => scope.push(var_name(v)),
+                        Clause::ForScore { binding: b, score } => {
+                            self.expr(&mut b.expr, scope, names);
+                            scope.push(var_name(&b.var));
+                            if let Some(p) = &b.position {
+                                scope.push(var_name(p));
+                            }
+                            scope.push(var_name(score));
+                        }
+                        Clause::LetScore { score, expr } => {
+                            self.expr(expr, scope, names);
+                            scope.push(var_name(score));
+                        }
                     }
                 }
                 self.expr(ret, scope, names);

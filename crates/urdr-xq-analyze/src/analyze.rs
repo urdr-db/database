@@ -292,6 +292,9 @@ struct ModuleAnalyzer<'g, 'c> {
     /// In-scope schema definitions: the host's, then those the module
     /// imports (SA-05).
     schemas: Vec<Arc<xsd::Schema>>,
+    /// The module's default full-text match options (`declare
+    /// ft-option`), one per option group.
+    ft_options: Vec<FtMatchOption>,
 }
 
 impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
@@ -322,6 +325,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             decimal_formats,
             file,
             schemas: ctx.schema.iter().cloned().collect(),
+            ft_options: Vec::new(),
         }
     }
 
@@ -768,6 +772,18 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                                 format!("the schema for '{uri}' is not valid: {e}"),
                             );
                         }
+                    }
+                }
+                PrologDecl::FtOption { options, .. } => {
+                    self.ft_match_options(options)?;
+                    // A later declaration overrides an earlier one, group
+                    // by group.
+                    for o in options.iter() {
+                        let group = o.group();
+                        if group.is_some() {
+                            self.ft_options.retain(|x| x.group() != group);
+                        }
+                        self.ft_options.push(o.clone());
                     }
                 }
                 PrologDecl::Revalidation { mode, span } => {
@@ -1633,6 +1649,35 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
                 Ok(())
             }
+            ExprKind::FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                self.expr(expr)?;
+                self.ft_selection(selection)?;
+                if let Some(i) = ignore {
+                    self.expr(i)?;
+                }
+                // The module's default match options apply around the
+                // whole selection; options written in it override them.
+                if !self.ft_options.is_empty() {
+                    let span = selection.span;
+                    let inner = std::mem::replace(
+                        &mut **selection,
+                        FtSelection::new(FtSelectionKind::Or(Vec::new()), span),
+                    );
+                    **selection = FtSelection::new(
+                        FtSelectionKind::WithOptions {
+                            selection: Box::new(inner),
+                            options: self.ft_options.clone(),
+                            weight: None,
+                        },
+                        span,
+                    );
+                }
+                Ok(())
+            }
             ExprKind::Extension { pragmas, body } => {
                 for p in pragmas.iter_mut() {
                     self.plain_name(&mut p.name)?;
@@ -1828,9 +1873,137 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 Clause::Count(v) => {
                     self.bind(v)?;
                 }
+                Clause::ForScore { binding: b, score } => {
+                    if let Some(t) = &mut b.ty {
+                        self.sequence_type(t)?;
+                    }
+                    self.expr(&mut b.expr)?;
+                    let v = self.bind(&mut b.var)?;
+                    let mut names = vec![v];
+                    for extra in b.position.iter_mut().chain(std::iter::once(score)) {
+                        let n = self.bind(extra)?;
+                        if names.contains(&n) {
+                            return err(
+                                "XQST0089",
+                                extra.span,
+                                format!("${} is bound twice by one for binding", n.local),
+                            );
+                        }
+                        names.push(n);
+                    }
+                }
+                Clause::LetScore { score, expr } => {
+                    self.expr(expr)?;
+                    self.bind(score)?;
+                }
             }
         }
         self.expr(ret)
+    }
+
+    /// Full-text selections (FT-06): resolves the names in pragmas and
+    /// extension options, analyzes the expressions inside and checks
+    /// that each set of match options names each option group once
+    /// (`FTST0019`).
+    fn ft_selection(&mut self, s: &mut FtSelection) -> R {
+        let span = s.span;
+        match &mut s.kind {
+            FtSelectionKind::WithOptions {
+                selection, options, ..
+            } => {
+                self.ft_match_options(options)?;
+                self.ft_selection(selection)?;
+            }
+            FtSelectionKind::Or(ops) | FtSelectionKind::And(ops) => {
+                for o in ops {
+                    self.ft_selection(o)?;
+                }
+            }
+            FtSelectionKind::MildNot(a, b) => {
+                self.ft_selection(a)?;
+                self.ft_selection(b)?;
+            }
+            FtSelectionKind::Not(a) => self.ft_selection(a)?,
+            FtSelectionKind::Filtered { selection, .. } => self.ft_selection(selection)?,
+            FtSelectionKind::Extension { pragmas, selection } => {
+                for p in pragmas.iter_mut() {
+                    self.plain_name(&mut p.name)?;
+                }
+                match selection {
+                    Some(sel) => self.ft_selection(sel)?,
+                    None => {
+                        return err(
+                            "XQST0079",
+                            span,
+                            "no pragma is recognized and the extension selection is empty",
+                        );
+                    }
+                }
+            }
+            FtSelectionKind::Words { .. } => {}
+        }
+        // The expressions directly in this node (words, counts, weight,
+        // window sizes); nested selections did their own.
+        let own: Vec<&mut Expr> = match &mut s.kind {
+            FtSelectionKind::Words { value, times, .. } => {
+                let mut v: Vec<&mut Expr> = Vec::new();
+                if let FtWordsValue::Expr(e) = value {
+                    v.push(e);
+                }
+                if let Some(r) = times {
+                    v.extend(range_exprs(r));
+                }
+                v
+            }
+            FtSelectionKind::WithOptions { weight, .. } => {
+                weight.iter_mut().map(|w| &mut **w).collect()
+            }
+            FtSelectionKind::Filtered { filters, .. } => {
+                let mut v: Vec<&mut Expr> = Vec::new();
+                for f in filters {
+                    match f {
+                        FtPosFilter::Window(e, _) => v.push(e),
+                        FtPosFilter::Distance(r, _) => v.extend(range_exprs(r)),
+                        _ => {}
+                    }
+                }
+                v
+            }
+            _ => Vec::new(),
+        };
+        for e in own {
+            self.expr(e)?;
+        }
+        Ok(())
+    }
+
+    /// Checks one set of match options: each group once (`FTST0019`),
+    /// and extension option names resolved.
+    fn ft_match_options(&mut self, options: &mut [FtMatchOption]) -> R {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for o in options.iter_mut() {
+            if let Some(g) = o.group() {
+                if seen.contains(&g) {
+                    return err(
+                        "FTST0019",
+                        Span::default(),
+                        format!("the {g} option is given twice in one set of match options"),
+                    );
+                }
+                seen.push(g);
+            }
+            if let FtMatchOption::Extension { name, .. } = o {
+                if name.prefix.is_none() && name.uri.is_none() {
+                    return err(
+                        "XPST0081",
+                        name.span,
+                        format!("the option name '{}' needs a prefix", name.local),
+                    );
+                }
+                self.plain_name(name)?;
+            }
+        }
+        Ok(())
     }
 
     fn window(&mut self, w: &mut WindowClause) -> R {
@@ -2372,5 +2545,13 @@ fn fulltext_hint(local: &str) -> String {
         )
     } else {
         format!(". {functions}")
+    }
+}
+
+/// The count expressions of a full-text range.
+fn range_exprs(r: &mut FtRange) -> Vec<&mut Expr> {
+    match r {
+        FtRange::Exactly(e) | FtRange::AtLeast(e) | FtRange::AtMost(e) => vec![&mut **e],
+        FtRange::FromTo(a, b) => vec![&mut **a, &mut **b],
     }
 }

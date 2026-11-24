@@ -9,6 +9,8 @@
 
 use crate::span::Span;
 
+pub use crate::ft::*;
+
 /// A name as written in the query: an NCName, a lexical QName or a URI-qualified name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name {
@@ -220,6 +222,14 @@ pub enum PrologDecl {
     Revalidation {
         /// The mode.
         mode: Revalidation,
+        /// The declaration's span.
+        span: Span,
+    },
+    /// `declare ft-option using …;` (XQuery Full Text): the default
+    /// match options.
+    FtOption {
+        /// The options, in the order written.
+        options: Vec<FtMatchOption>,
         /// The declaration's span.
         span: Span,
     },
@@ -622,6 +632,23 @@ pub enum Clause {
     },
     /// `count $x`
     Count(Name),
+    /// `for $x … score $s in e` (XQuery Full Text): a `for` binding with a
+    /// score variable. A `for` clause with several bindings is a series of
+    /// clauses, so each binding with a score variable is a clause of its
+    /// own.
+    ForScore {
+        /// The binding.
+        binding: Box<ForBinding>,
+        /// The score variable.
+        score: Name,
+    },
+    /// `let score $s := e` (XQuery Full Text): binds the score of `e`.
+    LetScore {
+        /// The score variable.
+        score: Name,
+        /// The expression scored.
+        expr: Expr,
+    },
 }
 
 /// One binding of a `for` clause.
@@ -1079,6 +1106,16 @@ pub enum ExprKind {
         function: Box<Expr>,
         /// The arguments.
         args: Vec<Expr>,
+    },
+    /// `expr contains text selection (without content ignore)?` (XQuery
+    /// and XPath Full Text).
+    FtContains {
+        /// The nodes or strings searched.
+        expr: Box<Expr>,
+        /// The full-text query.
+        selection: Box<FtSelection>,
+        /// `without content e`: nodes whose text is left out.
+        ignore: Option<Box<Expr>>,
     },
 }
 

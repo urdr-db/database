@@ -686,6 +686,17 @@ impl Resolver<'_> {
             }
             ExprKind::Extension { body, .. } => self.opt(body),
             ExprKind::Validate { body, .. } => self.expr(body),
+            ExprKind::FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                self.expr(expr)?;
+                for x in selection.exprs_mut() {
+                    self.expr(x)?;
+                }
+                self.opt(ignore)
+            }
             ExprKind::StringConstructor(parts) => {
                 for p in parts {
                     if let StringPart::Interpolation(e) = p {
@@ -830,6 +841,19 @@ impl Resolver<'_> {
                 Ok(())
             }
             Clause::Count(v) => self.var(v),
+            Clause::ForScore { binding: b, score } => {
+                self.var(&mut b.var)?;
+                if let Some(p) = &mut b.position {
+                    self.var(p)?;
+                }
+                self.var(score)?;
+                self.opt_type(&mut b.ty, span)?;
+                self.expr(&mut b.expr)
+            }
+            Clause::LetScore { score, expr } => {
+                self.var(score)?;
+                self.expr(expr)
+            }
         }
     }
 }

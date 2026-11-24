@@ -15,6 +15,8 @@ use crate::span::Span;
 use crate::token::{Token, TokenKind as K};
 use crate::version::Version;
 
+mod ft;
+
 /// How to parse a query.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseOptions {
@@ -581,7 +583,7 @@ impl<'s> Parser<'s> {
                         true
                     }
                     "boundary-space" | "base-uri" | "construction" | "ordering"
-                    | "copy-namespaces" | "decimal-format" | "namespace" => true,
+                    | "copy-namespaces" | "decimal-format" | "namespace" | "ft-option" => true,
                     "variable" | "function" | "context" | "option" => false,
                     "updating" if self.update => false,
                     "revalidation" if self.update => true,
@@ -741,6 +743,10 @@ impl<'s> Parser<'s> {
                     span: self.span_from(s),
                 })
             }
+            "ft-option" => Ok(PrologDecl::FtOption {
+                options: self.ft_match_options_required()?,
+                span: self.span_from(s),
+            }),
             "option" => {
                 let name = self.eqname()?;
                 let value = self.string_literal()?;
@@ -1086,6 +1092,7 @@ impl<'s> Parser<'s> {
         if a.kind == K::Name {
             match (self.text(a), b.kind) {
                 ("for", K::Dollar) | ("let", K::Dollar) => return self.flwor(),
+                ("let", K::Name) if self.is_kw(b, "score") => return self.flwor(),
                 ("for", K::Name)
                     if self.xquery
                         && self.version >= Version::V3_0
@@ -1146,20 +1153,20 @@ impl<'s> Parser<'s> {
                 "for" if b.kind == K::Dollar => {
                     ordered(self, a, 0)?;
                     self.bump()?;
-                    clauses.push(self.for_clause()?);
+                    clauses.extend(self.for_clause()?);
                 }
                 "for" if self.xquery => {
                     self.require(Version::V3_0, a.span, "a window clause")?;
                     self.bump()?;
                     clauses.push(self.window_clause()?);
                 }
-                "let" if b.kind == K::Dollar => {
+                "let" if b.kind == K::Dollar || self.is_kw(b, "score") => {
                     if !self.xquery {
                         self.require(Version::V3_0, a.span, "a let expression")?;
                     }
                     ordered(self, a, 0)?;
                     self.bump()?;
-                    clauses.push(self.let_clause()?);
+                    clauses.extend(self.let_clause()?);
                 }
                 _ if first || !self.xquery => break,
                 "where" => {
@@ -1208,7 +1215,11 @@ impl<'s> Parser<'s> {
         ))
     }
 
-    fn for_clause(&mut self) -> PResult<Clause> {
+    /// The bindings of a `for` clause. A binding with a score variable
+    /// (XQuery Full Text) becomes a clause of its own, as a `for` clause
+    /// with several bindings is a series of clauses.
+    fn for_clause(&mut self) -> PResult<Vec<Clause>> {
+        let mut clauses = Vec::new();
         let mut bindings = Vec::new();
         loop {
             let var = self.var_name()?;
@@ -1225,25 +1236,62 @@ impl<'s> Parser<'s> {
                     position = Some(self.var_name()?);
                 }
             }
+            let score = if self.eat_kw("score")? {
+                Some(self.var_name()?)
+            } else {
+                None
+            };
             self.expect_kw("in")?;
             let expr = self.expr_single()?;
-            bindings.push(ForBinding {
+            let binding = ForBinding {
                 var,
                 ty,
                 allowing_empty,
                 position,
                 expr,
-            });
+            };
+            match score {
+                Some(score) => {
+                    if !bindings.is_empty() {
+                        clauses.push(Clause::For(std::mem::take(&mut bindings)));
+                    }
+                    clauses.push(Clause::ForScore {
+                        binding: Box::new(binding),
+                        score,
+                    });
+                }
+                None => bindings.push(binding),
+            }
             if self.eat(K::Comma)?.is_none() {
                 break;
             }
         }
-        Ok(Clause::For(bindings))
+        if !bindings.is_empty() {
+            clauses.push(Clause::For(bindings));
+        }
+        Ok(clauses)
     }
 
-    fn let_clause(&mut self) -> PResult<Clause> {
+    /// The bindings of a `let` clause. A score binding (XQuery Full
+    /// Text) becomes a clause of its own, as a `let` clause with several
+    /// bindings is a series of clauses.
+    fn let_clause(&mut self) -> PResult<Vec<Clause>> {
+        let mut clauses = Vec::new();
         let mut bindings = Vec::new();
         loop {
+            if self.eat_kw("score")? {
+                let score = self.var_name()?;
+                self.expect(K::Assign, "':='")?;
+                let expr = self.expr_single()?;
+                if !bindings.is_empty() {
+                    clauses.push(Clause::Let(std::mem::take(&mut bindings)));
+                }
+                clauses.push(Clause::LetScore { score, expr });
+                if self.eat(K::Comma)?.is_none() {
+                    break;
+                }
+                continue;
+            }
             let var = self.var_name()?;
             let ty = if self.xquery {
                 self.type_declaration()?
@@ -1257,7 +1305,10 @@ impl<'s> Parser<'s> {
                 break;
             }
         }
-        Ok(Clause::Let(bindings))
+        if !bindings.is_empty() {
+            clauses.push(Clause::Let(bindings));
+        }
+        Ok(clauses)
     }
 
     fn window_clause(&mut self) -> PResult<Clause> {
@@ -1762,7 +1813,7 @@ impl<'s> Parser<'s> {
     }
 
     fn comparison(&mut self) -> PResult<Expr> {
-        let lhs = self.concat()?;
+        let lhs = self.ft_contains()?;
         let t = self.peek_op()?;
         let op = match t.kind {
             K::Eq => BinaryOp::GenEq,
@@ -1786,7 +1837,7 @@ impl<'s> Parser<'s> {
             _ => return Ok(lhs),
         };
         self.bump_in(Mode::Operator)?;
-        let rhs = self.concat()?;
+        let rhs = self.ft_contains()?;
         Ok(self.binary(op, lhs, rhs))
     }
 
@@ -2030,6 +2081,16 @@ impl<'s> Parser<'s> {
 
     fn extension(&mut self) -> PResult<Expr> {
         let start = self.peek()?.span;
+        let pragmas = self.pragmas()?;
+        let body = self.enclosed_opt()?;
+        Ok(Expr::new(
+            ExprKind::Extension { pragmas, body },
+            self.span_from(start),
+        ))
+    }
+
+    /// One or more pragmas, `(# name contents #)`.
+    fn pragmas(&mut self) -> PResult<Vec<Pragma>> {
         let mut pragmas = Vec::new();
         while self.peek()?.kind == K::PragmaOpen {
             self.bump()?;
@@ -2056,11 +2117,7 @@ impl<'s> Parser<'s> {
             });
             self.expect_in(K::PragmaClose, Mode::Operand, "'#)'")?;
         }
-        let body = self.enclosed_opt()?;
-        Ok(Expr::new(
-            ExprKind::Extension { pragmas, body },
-            self.span_from(start),
-        ))
+        Ok(pragmas)
     }
 
     fn simple_map(&mut self) -> PResult<Expr> {

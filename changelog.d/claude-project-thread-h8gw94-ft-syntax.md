@@ -1,0 +1,1 @@
+- `urdr-xq-syntax`, `urdr-xq-analyze`: parse XQuery and XPath Full Text 3.0 (`contains text` with every selection, filter and match option, score variables, `declare ft-option`) and check its static rules; evaluation follows (FT-06).

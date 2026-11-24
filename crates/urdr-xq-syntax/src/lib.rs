@@ -11,6 +11,7 @@
 pub mod ast;
 mod chars;
 pub mod error;
+mod ft;
 pub mod lexer;
 pub mod parser;
 pub mod printer;
