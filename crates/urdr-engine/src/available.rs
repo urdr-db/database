@@ -232,6 +232,9 @@ pub(crate) struct Search {
     /// ([`crate::topn::top_searches`]): the engine then reads the best
     /// few hits first (decision `best-hits-first`).
     pub(crate) top: Option<usize>,
+    /// Whether the query only counts the hits, or asks whether there are
+    /// any ([`crate::topn::counted_searches`]).
+    pub(crate) counted: bool,
 }
 
 /// How many of the best hits a first try reads for a query that needs
@@ -389,6 +392,7 @@ impl Plan {
         } else {
             HashMap::new()
         };
+        let counted = crate::topn::counted_searches(plan);
         for s in fulltext_scans(plan) {
             let Some((db, over)) = source_over(s.source, out.default.as_ref(), values, base) else {
                 continue;
@@ -418,6 +422,7 @@ impl Plan {
                 limit: s.limit,
                 lemma: s.lemma,
                 top: top_searches.get(&s.id).copied(),
+                counted: counted.contains(&s.id),
             });
         }
         // A document an update changes in place is rebuilt from the tree
@@ -536,6 +541,9 @@ pub(crate) struct SearchHits {
     /// Whether these are only the best hits, read first: running past
     /// the last means the query needs all of them.
     pub(crate) cut: bool,
+    /// Whether the query only counts the hits, which every hit then
+    /// passes (no `filter`): their documents are not read.
+    pub(crate) counted: bool,
 }
 
 /// `FODC0002` with a message.
@@ -1279,7 +1287,10 @@ pub(crate) async fn read(
     }
 
     for s in &wanted.searches {
-        if let Some(h) = search(catalog, &snapshot, s, &known).await? {
+        if let Some(mut h) = search(catalog, &snapshot, s, &known).await? {
+            // Hits that every one passes can be counted without reading
+            // their nodes.
+            h.counted = s.counted && h.filter.is_none();
             got.searches.push(h);
         }
     }
@@ -1350,6 +1361,7 @@ pub(crate) async fn read(
     let search_hits = got
         .searches
         .iter()
+        .filter(|s| !s.counted)
         .filter_map(|s| s.hits.as_ref().ok())
         .flatten()
         .map(|(path, label, _)| (path, std::slice::from_ref(label)));
@@ -1504,6 +1516,7 @@ async fn search(
                     filter,
                     limit: None,
                     cut: false,
+                    counted: false,
                 }));
             }
         },
@@ -1518,6 +1531,7 @@ async fn search(
             filter,
             limit: None,
             cut: false,
+            counted: false,
         }));
     };
     let query = if s.lemma {
@@ -1558,6 +1572,7 @@ async fn search(
                     filter,
                     limit: None,
                     cut: false,
+                    counted: false,
                 }));
             }
             Err(e) => return Err(storage_error(format!("full-text index: {e}"))),
@@ -1606,6 +1621,7 @@ async fn search(
         filter,
         limit,
         cut,
+        counted: false,
     }))
 }
 
@@ -1669,7 +1685,9 @@ impl Available {
     ) -> HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>> {
         let mut out = HashMap::new();
         for got in self.databases.values() {
-            for s in &got.searches {
+            // Their documents were not read: the query gets only a count
+            // (`fulltext_counts`).
+            for s in got.searches.iter().filter(|s| !s.counted) {
                 let hits = match &s.hits {
                     Ok(hits) => hits,
                     Err(why) => {
@@ -1700,6 +1718,17 @@ impl Available {
             }
         }
         out
+    }
+
+    /// How many hits each full-text scan that the query only counts has
+    /// ([`SearchHits::counted`]), or why the index refused the query.
+    pub(crate) fn fulltext_counts(&self) -> HashMap<usize, Result<usize, String>> {
+        self.databases
+            .values()
+            .flat_map(|got| &got.searches)
+            .filter(|s| s.counted)
+            .map(|s| (s.id, s.hits.as_ref().map(Vec::len).map_err(Clone::clone)))
+            .collect()
     }
 
     /// The full-text scans that got only their best hits, read first.
@@ -1794,6 +1823,8 @@ pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
     pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
     pub(crate) fulltext: HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>>,
+    /// The number of hits of the full-text scans the query only counts.
+    pub(crate) counts: HashMap<usize, Result<usize, String>>,
     /// The full-text scans that got only their best hits.
     pub(crate) cut: HashSet<usize>,
     /// Whether the query ran past the last hit of one of those: its
@@ -1832,12 +1863,12 @@ impl IndexResults for Prefetched {
     fn fulltext(&self, id: usize) -> Option<Result<Vec<(NodeHandle, f64)>, DynamicError>> {
         Some(match self.fulltext.get(&id)? {
             Ok(hits) => Ok(hits.clone()),
-            Err(why) => Err(DynamicError::urdr(
-                "FTQY0001",
-                format!("invalid full-text query: {why}"),
-                urdr_xq_plan::Span::default(),
-            )),
+            Err(why) => Err(refused(why)),
         })
+    }
+
+    fn fulltext_count(&self, id: usize) -> Option<Result<usize, DynamicError>> {
+        Some(self.counts.get(&id)?.clone().map_err(|why| refused(&why)))
     }
 
     fn fulltext_ran_out(&self, id: usize) {
@@ -1845,6 +1876,15 @@ impl IndexResults for Prefetched {
             self.ran_out.store(true, Ordering::Relaxed);
         }
     }
+}
+
+/// The error of a full-text query the index refused.
+fn refused(why: &str) -> DynamicError {
+    DynamicError::urdr(
+        "FTQY0001",
+        format!("invalid full-text query: {why}"),
+        urdr_xq_plan::Span::default(),
+    )
 }
 
 #[cfg(test)]

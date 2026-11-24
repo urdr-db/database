@@ -110,7 +110,7 @@ export function useSaveToDatabase(client: Client | undefined, canWrite: (databas
           }}
         >
           {conflict.why === "changed" ? "Someone saved or deleted " : "There is already a document at "}
-          <span className="mono" style={{ color: "var(--text)" }}>
+          <span className="mono">
             {conflict.target.database} / {conflict.target.path}
           </span>
           {conflict.why === "changed" ? " since you last read or saved it. " : ". "}
@@ -142,9 +142,9 @@ function TargetDialog({ client, path, onSubmit, onClose }: { client: Client; pat
       action="Save"
       valid={!!database && !!target.trim() && !target.trim().endsWith("/")}
       onClose={onClose}
+      lead="The file stays in the project, linked to the stored document, so later saves go there."
       onSubmit={() => onSubmit({ database, path: target.trim().replace(/^\/+/, "") })}
     >
-      <div style={{ color: "var(--muted)" }}>The file stays in the project, linked to the stored document, so later saves go there.</div>
       <label className="field">
         <span>Database</span>
         {databases && databases.length === 0 ? (

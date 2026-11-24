@@ -287,19 +287,7 @@ pub(crate) fn indexed(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<(Vec<Item>, bool)> {
-    let q = crate::eval::values(query_op, cx)?;
-    query(&q, span)?;
-    let mut args = Vec::new();
-    if let Some(o) = options_op {
-        args.push(crate::eval::values(o, cx)?);
-    }
-    let options = options(&args, 0, span)?;
-    let limit = count_option(options.as_ref(), "limit", span)?;
-    // The host searched by lemma when the plan showed the option.
-    lemma_option(options.as_ref(), FtQuery::Words(String::new()), span)?;
-    // And picked an index of the option's language.
-    language_option(options.as_ref(), span)?;
-    let boost = boost_option(options.as_ref(), span)?;
+    let (limit, boost) = indexed_options(query_op, options_op, cx, span)?;
     let mut hits = hits?;
     if let Some(boost) = boost {
         // The host gave every hit (the plan passes no limit when the
@@ -318,6 +306,46 @@ pub(crate) fn indexed(
         })
         .collect();
     Ok((items, all))
+}
+
+/// How many hits an `ft:search` the host's index answered with `hits`
+/// hits returns: as [`indexed`], the query is still read and the options'
+/// `limit` applies.
+pub(crate) fn indexed_count(
+    hits: R<usize>,
+    query_op: &urdr_xq_plan::Op,
+    options_op: Option<&urdr_xq_plan::Op>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<usize> {
+    let (limit, _) = indexed_options(query_op, options_op, cx, span)?;
+    Ok(hits?.min(limit.unwrap_or(usize::MAX)))
+}
+
+/// Reads the query and options of an `ft:search` the host's index
+/// answered, failing as the search without the index would: the options'
+/// `limit` and `boost`.
+#[allow(clippy::type_complexity)]
+fn indexed_options(
+    query_op: &urdr_xq_plan::Op,
+    options_op: Option<&urdr_xq_plan::Op>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<(Option<usize>, Option<HashMap<String, f64>>)> {
+    let q = crate::eval::values(query_op, cx)?;
+    query(&q, span)?;
+    let mut args = Vec::new();
+    if let Some(o) = options_op {
+        args.push(crate::eval::values(o, cx)?);
+    }
+    let options = options(&args, 0, span)?;
+    let limit = count_option(options.as_ref(), "limit", span)?;
+    // The host searched by lemma when the plan showed the option.
+    lemma_option(options.as_ref(), FtQuery::Words(String::new()), span)?;
+    // And picked an index of the option's language.
+    language_option(options.as_ref(), span)?;
+    let boost = boost_option(options.as_ref(), span)?;
+    Ok((limit, boost))
 }
 
 /// `ft:score($node)`: the best score an `ft:search` of this query gave

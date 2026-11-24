@@ -5,7 +5,8 @@
 // only the actions the user may take; the server still checks each one.
 import { Fragment, useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
-import { ConfirmDialog, FormDialog, NameDialog } from "../components/Dialog";
+import { ConfirmDialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
+import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
 import { FieldRow } from "../components/Form";
 import { Icon } from "../components/Icon";
@@ -1329,6 +1330,7 @@ function NewUserDialog({
   return (
     <FormDialog
       title="New user"
+      lead="They log in with this name and password. Their roles decide what they may read and change."
       action="Create"
       valid={!!name.trim() && [...password].length >= MIN_PASSWORD && (shown || again === password)}
       onClose={onClose}
@@ -1354,31 +1356,35 @@ function NewUserDialog({
             }}
             spellCheck={false}
           />
-          <span id="new-user-password-hint" className="hint">
-            At least {MIN_PASSWORD} characters.{" "}
-            <button type="button" className="btn link inline" onClick={generate}>
-              Generate one
-            </button>
-          </span>
+          {short ? (
+            <FieldError>Too short.</FieldError>
+          ) : (
+            <span id="new-user-password-hint" className="hint">
+              At least {MIN_PASSWORD} characters.{" "}
+              <button type="button" className="btn link inline" onClick={generate}>
+                Generate one
+              </button>
+            </span>
+          )}
         </div>
         {!shown && (
           <label className="field">
             <span>Password again</span>
             <input className="input" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+            {differ && <FieldError>The passwords differ.</FieldError>}
           </label>
         )}
       </FieldRow>
       {shown && password && (
-        <div className="hint">
+        <div className="dialog-note">
           Shown so you can pass it on.{" "}
           <button type="button" className="btn link inline" onClick={() => void navigator.clipboard?.writeText(password)}>
             Copy
           </button>
         </div>
       )}
-      {(short || differ) && <div className="faint">{short ? "Too short." : "The passwords differ."}</div>}
       {roles.length > 0 && (
-        <fieldset className="field role-picks">
+        <fieldset className="field check-list">
           <legend>Roles</legend>
           {roles.map((r) => (
             <label key={r} className="check">
@@ -1453,16 +1459,20 @@ function PasswordDialog({
             value={password}
             onChange={(e) => setPassword(e.target.value)}
           />
-          <span id="new-password-hint" className="hint">
-            At least {MIN_PASSWORD} characters.
-          </span>
+          {short ? (
+            <FieldError>Too short.</FieldError>
+          ) : (
+            <span id="new-password-hint" className="hint">
+              At least {MIN_PASSWORD} characters.
+            </span>
+          )}
         </div>
         <label className="field">
           <span>Password again</span>
           <input className="input" type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+          {differ && <FieldError>The passwords differ.</FieldError>}
         </label>
       </FieldRow>
-      {(short || differ) && <div className="faint">{short ? "Too short." : "The passwords differ."}</div>}
     </FormDialog>
   );
 }
@@ -1516,12 +1526,13 @@ function GrantDialog({
         {scoped && (
           <label className="field">
             <span>Database</span>
-            <input className="input" list="grant-databases" value={database} onChange={(e) => setDatabase(e.target.value)} spellCheck={false} />
-            <datalist id="grant-databases">
-              {databases.map((d) => (
-                <option key={d} value={d} />
-              ))}
-            </datalist>
+            <Combobox
+              label="Database"
+              className="input"
+              value={database}
+              onChange={setDatabase}
+              suggest={async (typed) => rank(databases.map((d) => ({ value: d })), typed)}
+            />
           </label>
         )}
       </FieldRow>
@@ -1550,12 +1561,18 @@ function BackupDialog({
 }) {
   const [database, setDatabase] = useState(databases[0] ?? "");
   return (
-    <FormDialog title="Back up a database" action="Back up" valid={!!database} onClose={onClose} onSubmit={() => onSubmit(database)}>
+    <FormDialog
+      title="Back up a database"
+      lead="Writes to the database wait while the copy is made; reads go on."
+      action="Back up"
+      valid={!!database}
+      onClose={onClose}
+      onSubmit={() => onSubmit(database)}
+    >
       <label className="field">
         <span>Database</span>
         <Select label="Database" value={database} options={databases.map((d) => ({ value: d, label: d }))} onChange={setDatabase} />
       </label>
-      <div className="faint">Writes to the database wait while the copy is made; reads go on.</div>
     </FormDialog>
   );
 }

@@ -131,7 +131,7 @@ export function ProjectDialog({
       </label>
       <div className="field">
         <span id="project-icon">Icon</span>
-        <div className="swatches" role="radiogroup" aria-labelledby="project-icon">
+        <div className="pick-grid" role="radiogroup" aria-labelledby="project-icon">
           {PROJECT_ICONS.map((i) => (
             <button
               key={i}
@@ -140,7 +140,7 @@ export function ProjectDialog({
               aria-checked={icon === i}
               aria-label={ICON_NAMES[i]}
               title={ICON_NAMES[i]}
-              className="swatch icon-swatch"
+              className="pick icon-pick"
               style={{ "--project": color } as CSSProperties}
               onClick={() => setIcon(i)}
             >
@@ -151,7 +151,7 @@ export function ProjectDialog({
       </div>
       <div className="field">
         <span id="project-colour">Colour</span>
-        <div className="swatches colours" role="radiogroup" aria-labelledby="project-colour">
+        <div className="pick-grid" role="radiogroup" aria-labelledby="project-colour">
           {PROJECT_COLOURS.map((c) => (
             <button
               key={c.value}
@@ -160,7 +160,7 @@ export function ProjectDialog({
               aria-checked={color === c.value}
               aria-label={c.name}
               title={c.name}
-              className="swatch"
+              className="pick"
               style={{ background: c.value }}
               onClick={() => setColor(c.value)}
             >
@@ -804,6 +804,7 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
   return (
     <FormDialog
       title="New file"
+      lead={`In ${where}`}
       action="Create"
       valid={!!name.trim()}
       onClose={onClose}
@@ -813,7 +814,6 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
         await onSubmit(full);
       }}
     >
-      <div style={{ color: "var(--muted)" }}>In {where}</div>
       <FieldRow>
         <label className="field">
           <span>Name</span>
@@ -834,7 +834,7 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
           <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
         </label>
       </FieldRow>
-      {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
+      {full && full !== name.trim() && <div className="dialog-note">Saved as <span className="mono">{full}</span></div>}
     </FormDialog>
   );
 }
@@ -882,6 +882,11 @@ export function SaveToProjectDialog({
   return (
     <FormDialog
       title="Save to project"
+      lead={
+        copy
+          ? `A copy in ${project.name}, opened in a tab of its own. The stored document does not change.`
+          : `A new file in ${project.name}. From then on the tab edits the file, and its changes are kept there.`
+      }
       action="Save"
       valid={!!name.trim()}
       onClose={onClose}
@@ -891,11 +896,6 @@ export function SaveToProjectDialog({
         await onSubmit({ project: project.id, path: join(folder, full) });
       }}
     >
-      <div style={{ color: "var(--muted)" }}>
-        {copy
-          ? `A copy in ${project.name}, opened in a tab of its own. The stored document does not change.`
-          : `A new file in ${project.name}. From then on the tab edits the file, and its changes are kept there.`}
-      </div>
       <FieldRow>
         <label className="field">
           <span>Name</span>
@@ -908,7 +908,7 @@ export function SaveToProjectDialog({
           </label>
         )}
       </FieldRow>
-      {full && full !== name.trim() && <div className="mono" style={{ color: "var(--muted)" }}>{full}</div>}
+      {full && full !== name.trim() && <div className="dialog-note">Saved as <span className="mono">{full}</span></div>}
       {full && !fits(fileKind(full)) && (
         <div className="dialog-note">
           Studio will open it as {KIND_NAME[fileKind(full)]}, not {KIND_NAME[kind]}: a file's kind follows its extension.

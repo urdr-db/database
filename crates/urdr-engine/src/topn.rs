@@ -11,7 +11,7 @@
 //! shape is recognised; anything else reads every hit as before.
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use urdr_collation::Collation;
 use urdr_xq_plan::{Clause, Comparison, Op, OpKind, any_operator, position_limit};
@@ -166,6 +166,37 @@ pub(crate) fn top_searches(plan: &Op) -> HashMap<usize, usize> {
     found.into_inner()
 }
 
+/// The full-text scans whose hits the query only counts or asks whether
+/// there are any: every place the scan occurs is the argument of
+/// `fn:count`, `fn:exists` or `fn:empty`, so it needs no node of them
+/// (`IndexResults::fulltext_count`).
+pub(crate) fn counted_searches(plan: &Op) -> HashSet<usize> {
+    // Per scan: where it occurs, and where as such an argument.
+    let seen = std::cell::RefCell::new(HashMap::<usize, (usize, usize)>::new());
+    any_operator(plan, &|op| {
+        match &op.kind {
+            OpKind::FullTextScan { id, .. } => seen.borrow_mut().entry(*id).or_default().0 += 1,
+            OpKind::Call { function, args }
+                if function.namespace == urdr_xq_functions::Namespace::Fn
+                    && matches!(function.local, "count" | "exists" | "empty") =>
+            {
+                if let [arg] = args.as_slice()
+                    && let OpKind::FullTextScan { id, .. } = &arg.kind
+                {
+                    seen.borrow_mut().entry(*id).or_default().1 += 1;
+                }
+            }
+            _ => {}
+        }
+        false
+    });
+    seen.into_inner()
+        .into_iter()
+        .filter(|(_, (all, counted))| all == counted)
+        .map(|(id, _)| id)
+        .collect()
+}
+
 /// The scan and `N` if `op` is `(SCAN[P1]…[Pk])[position() le N]`, as
 /// [`top_searches`] describes.
 fn top_search(op: &Op) -> Option<(usize, usize)> {
@@ -264,6 +295,35 @@ mod tests {
         ] {
             let q = format!("({SEARCH}{filters})[{last}] ! string()");
             assert_eq!(tops(&q), [(0, want)], "{q}");
+        }
+    }
+
+    fn counted(query: &str) -> Vec<usize> {
+        let plan = urdr_xq_plan::use_path_index(crate::keys::compile(query).unwrap());
+        let plan = urdr_xq_plan::use_fulltext_indexes(plan, &mut |_| Some("text".into()));
+        let mut out: Vec<_> = counted_searches(&plan).into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
+    #[test]
+    fn searches_only_counted_need_no_hit() {
+        for q in [
+            format!("count({SEARCH})"),
+            format!("exists({SEARCH})"),
+            format!("empty({SEARCH})"),
+            format!("if (empty({SEARCH})) then 0 else 1"),
+        ] {
+            assert_eq!(counted(&q), [0], "{q}");
+        }
+        for q in [
+            SEARCH.to_owned(),
+            format!("count({SEARCH}[1])"),
+            format!("count({SEARCH} ! string())"),
+            format!("let $h := {SEARCH} return (count($h), $h[1])"),
+            format!("head({SEARCH})"),
+        ] {
+            assert!(counted(&q).is_empty(), "{q}");
         }
     }
 

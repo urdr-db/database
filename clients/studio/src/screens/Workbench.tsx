@@ -448,6 +448,20 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const active = tabs.find((t) => t.id === activeId) ?? tabs[0]!;
   const [editorState, setEditorState] = useState(() => states.current.get(active.id)!);
 
+  // More tabs than fit scroll sideways: the open one is brought into view
+  // whenever it changes or a tab opens or closes.
+  const tabList = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const list = tabList.current;
+    const tab = list?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!list || !tab) return;
+    // The open tab's outward curves reach 9 px past it on either side.
+    const left = tab.offsetLeft - 9;
+    const right = tab.offsetLeft + tab.offsetWidth + 9;
+    if (left < list.scrollLeft) list.scrollLeft = left;
+    else if (right > list.scrollLeft + list.clientWidth) list.scrollLeft = right - list.clientWidth;
+  }, [activeId, tabs.length]);
+
   const patch = useCallback((id: number, f: (t: Tab) => Partial<Tab>) => {
     setTabs((all) => all.map((t) => (t.id === id ? { ...t, ...f(t) } : t)));
   }, []);
@@ -1592,7 +1606,16 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       <main className="workbench">
         <section className="panel editor-panel" aria-label="Editor" style={{ "--editor-height": `${editorHeight}px` } as CSSProperties}>
           <div className="tabstrip">
-            <div className="tabs" role="tablist" aria-label="Queries">
+            <div
+              className="tabs"
+              role="tablist"
+              aria-label="Queries"
+              ref={tabList}
+              // A mouse wheel scrolls the tabs sideways; a trackpad already does.
+              onWheel={(e) => {
+                if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY;
+              }}
+            >
               {tabs.map((t) => (
                 <div
                   key={t.id}
@@ -2067,7 +2090,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             {httpAsk.map((u, i) => (
               <span key={u}>
                 {i > 0 && ", "}
-                <span className="mono" style={{ color: "var(--text)" }}>
+                <span className="mono">
                   {u}
                 </span>
               </span>
@@ -2102,14 +2125,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       {onDisk !== undefined && (
         <Dialog title={`${tabs.find((t) => t.id === onDisk)?.title ?? "The file"} changed on disk`} onClose={() => setOnDisk(undefined)}>
           <div className="dialog-form">
-            <div style={{ color: "var(--muted)" }}>
+            <div className="dialog-text">
               Another program changed the file since Studio read it. Keep your text to replace the file, or read the file into the tab, dropping your changes. Until you choose, nothing more is written to it.
             </div>
             <div className="buttons">
-              <button type="button" className="btn" onClick={() => void settleOnDisk(onDisk, "disk")}>
+              <button type="button" className="btn form" onClick={() => void settleOnDisk(onDisk, "disk")}>
                 Use the file on disk
               </button>
-              <button type="button" className="btn primary" onClick={() => void settleOnDisk(onDisk, "mine")}>
+              <button type="button" className="btn form primary" onClick={() => void settleOnDisk(onDisk, "mine")}>
                 Keep mine
               </button>
             </div>
@@ -2126,7 +2149,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           }}
         >
           Someone saved or deleted{" "}
-          <span className="mono" style={{ color: "var(--text)" }}>
+          <span className="mono">
             {tabs.find((t) => t.id === conflict)?.title}
           </span>{" "}
           since you opened it. Saving now replaces their version with yours.

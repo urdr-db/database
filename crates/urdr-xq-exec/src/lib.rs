@@ -609,6 +609,18 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         None
     }
 
+    /// How many hits full-text scan `id` has, when the query only counts
+    /// them or asks whether there are any: when it is the argument of
+    /// `fn:count`, `fn:exists` or `fn:empty`, wherever it occurs. The same
+    /// hits as [`fulltext`](Self::fulltext) would give, before the `limit`
+    /// option, so a host can count them in its index without reading the
+    /// nodes. `None` if the host has no count, in which case the evaluator
+    /// asks [`fulltext`](Self::fulltext). The default has none.
+    fn fulltext_count(&self, id: usize) -> Option<Result<usize, DynamicError>> {
+        let _ = id;
+        None
+    }
+
     /// Called when the query has used every hit [`fulltext`](Self::fulltext)
     /// gave for full-text scan `id` and asks for the next one, unless the
     /// scan's `limit` option cut them first. A host that gave only the
