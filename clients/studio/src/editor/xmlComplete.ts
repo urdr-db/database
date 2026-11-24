@@ -203,10 +203,17 @@ export function documentCompletions(outline: () => SchemaOutline | undefined = (
       const spec = known.elements.find((e) => e.name === element)?.attributes?.find((a) => typeof a !== "string" && a.name === attr);
       const values = typeof spec === "object" ? (spec.values ?? []) : [];
       if (!values.length) return null;
+      const options = values.map((v) => (typeof v === "string" ? { label: v, type: "constant", detail: "value" } : v));
+      if (ctx.explicit && typed) {
+        // Asked for (Ctrl/⌘.) inside a value already written: every value,
+        // and the one taken replaces the whole value, as VS Code does.
+        const rest = (quote === '"' ? /^[^"<\n]*/ : /^[^'<\n]*/).exec(ctx.state.doc.sliceString(ctx.pos, Math.min(line.to, ctx.pos + 2000)))![0];
+        return { from: ctx.pos - typed.length, to: ctx.pos + rest.length, options, filter: false };
+      }
       return {
         from: ctx.pos - typed!.length,
         to: ctx.pos,
-        options: values.map((v) => (typeof v === "string" ? { label: v, type: "constant", detail: "value" } : v)),
+        options,
         validFor,
       };
     }

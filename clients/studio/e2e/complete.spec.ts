@@ -111,6 +111,19 @@ test("suggests the query's variables and functions", async ({ page }) => {
   await expect(page.locator(".result pre")).toHaveText(["5", "7"]);
 });
 
+test("Ctrl/⌘. asks for suggestions where nothing is typed", async ({ page }) => {
+  await login(page);
+  await query(page, "let $total := 3\nreturn ");
+  await expect(list(page)).toBeHidden();
+  await page.keyboard.press("ControlOrMeta+Period");
+  // The variables in scope come first, then functions and keywords.
+  await expect(option(page, "$total")).toBeVisible();
+  await expect(list(page).getByRole("option", { selected: true })).toContainText("$total");
+  await expect(option(page, "count")).toBeVisible();
+  await take(page);
+  await expect.poll(() => text(page, "Query")).toMatch(/return \$total$/);
+});
+
 test("suggests databases, collections and documents inside collection() and doc()", async ({ page }) => {
   const c = await admin();
   await c.createDatabase("completing");
@@ -252,6 +265,32 @@ test("suggests what the document's schema allows", async ({ page }) => {
   await expect(option(page, "l:closer")).toBeVisible();
   await expect(option(page, "l:letters")).toHaveCount(0);
   await page.keyboard.press("Escape");
+  await expect.poll(() => text(page, "Document")).toContain('<l:letter status="sent"><');
+
+  // Pointing at the attribute shows the values the schema allows, and
+  // that it is required; clicking one sets it.
+  await page.locator(".cm-content").getByText("status", { exact: true }).hover();
+  const card = page.locator(".cm-attrHint");
+  await expect(card).toContainText("Allowed by the schema");
+  await expect(card).toContainText("required");
+  await expect(card.getByText("sent", { exact: true })).toHaveClass(/cm-attrHint-current/);
+  await card.getByRole("button", { name: "draft" }).click();
+  await expect.poll(() => text(page, "Document")).toContain('<l:letter status="draft"><');
+
+  // Ctrl/⌘. inside a value offers every value, not only those starting
+  // with what is before the cursor, and replaces the whole value.
+  await page.mouse.move(0, 0);
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("ArrowDown");
+  // Into the value, after "dr": past `<l:letter status="dr`.
+  for (let i = 0; i < '<l:letter status="dr'.length; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ControlOrMeta+Period");
+  await expect(option(page, "draft")).toBeVisible();
+  await expect(option(page, "sent")).toBeVisible();
+  // As in take(): the list ignores keys for a moment after it opens.
+  await page.waitForTimeout(150);
+  await page.keyboard.press("ArrowDown");
+  await take(page);
   await expect.poll(() => text(page, "Document")).toContain('<l:letter status="sent"><');
 });
 

@@ -1,7 +1,7 @@
 // Sample data for design mode (`npm run design`): what the stand-in server
 // (`./client.ts`) holds when the page opens. Change it freely to see a
 // screen with more, less or odder data; nothing here reaches a real server.
-import type { BackupInfo, CollectionIndexes, Grant, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
+import type { BackupInfo, CollectionIndexes, Grant, OutlineElement, RoleInfo, SchemaOutline, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 
 /** Stored documents, by database, then by path inside it. */
 export const DOCUMENTS: Record<string, Record<string, string>> = {
@@ -66,6 +66,52 @@ export const DOCUMENTS: Record<string, Record<string, string>> = {
 };
 
 /** Collections that exist but hold nothing yet. */
+const TEI = "http://www.tei-c.org/ns/1.0";
+const XML = "http://www.w3.org/XML/1998/namespace";
+const LANGS = ["de", "en", "fr", "it", "la"];
+
+/** One element of the sample letter schema's outline. */
+function teiElement(local: string, children: string[], attributes: [string, string, string[], boolean?][] = [], top = false): OutlineElement {
+  return {
+    namespace: TEI,
+    local,
+    top,
+    children: children.map((c): [string, string] => [TEI, c]),
+    anyChildren: false,
+    text: !children.length || ["p", "dateline", "salute", "title"].includes(local),
+    textValues: [],
+    attributes: attributes.map(([ns, name, values, required]) => ({ namespace: ns, local: name, values, required: !!required })),
+    anyAttributes: false,
+  };
+}
+
+/** What the server would outline for `/schemas/letter.rng`, so that the
+ * editor's suggestions and attribute cards show in design mode. */
+export const LETTER_OUTLINE: SchemaOutline = {
+  found: true,
+  schemas: ["/schemas/letter.rng"],
+  note: "",
+  httpSchemas: [],
+  elements: [
+    teiElement("TEI", ["teiHeader", "text"], [], true),
+    teiElement("teiHeader", ["fileDesc"]),
+    teiElement("fileDesc", ["titleStmt", "sourceDesc"]),
+    teiElement("titleStmt", ["title"]),
+    teiElement("title", [], [["", "type", ["main", "sub", "short"]]]),
+    teiElement("sourceDesc", ["p"]),
+    teiElement("text", ["body"], [[XML, "lang", LANGS], ["", "type", ["letter", "postcard", "note"]]]),
+    teiElement("body", ["opener", "p", "closer"]),
+    teiElement("opener", ["dateline", "salute"]),
+    teiElement("dateline", ["date", "placeName"]),
+    teiElement("placeName", [], [["", "ref", []]]),
+    teiElement("date", [], [["", "when", [], true], ["", "cert", ["high", "medium", "low", "unknown"]]]),
+    teiElement("p", [], [["", "rend", ["italic", "bold", "center", "indent"]], [XML, "lang", LANGS]]),
+    teiElement("closer", ["salute", "signed"]),
+    teiElement("salute", []),
+    teiElement("signed", []),
+  ],
+};
+
 export const EMPTY_COLLECTIONS: Record<string, string[]> = {
   library: ["drafts"],
   scratch: [],

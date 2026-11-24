@@ -129,7 +129,9 @@ slowly, and are not listed on the Logs page. Very long queries, over
 As you type, a list under the cursor offers what fits there, and the
 highlighted entry shows greyed after the cursor. **Enter** or **Tab**
 takes it, the arrow keys pick another, **Esc** closes the list and
-**Ctrl+Space** opens it when it is closed. In a query tab it offers:
+**Ctrl+.** (**⌘.** on a Mac) or **Ctrl+Space** opens it when it is
+closed, wherever the cursor is: in a query, a document or a stylesheet,
+it offers what fits at that place. In a query tab it offers:
 
 - XQuery keywords, and every built-in function the server has, with how
   many arguments it takes: the functions of XQuery 3.1 (`fn:`, `math:`,
@@ -139,6 +141,22 @@ takes it, the arrow keys pick another, **Esc** closes the list and
   the functions the query declares.
 - Inside the string of `collection("…")` or `doc("…")`, the databases,
   collections and documents you may read, one level at a time.
+- With nothing typed, the variables in scope first, then the functions
+  and keywords.
+
+In a document or stylesheet tab, opened inside an attribute's value it
+offers every value the attribute may take, and the one you pick
+replaces the whole value.
+
+**Pointing at an attribute** in a document tab shows a card with what it
+may hold: the values the document's schema allows (and whether the
+schema requires the attribute), the ids in the document when the
+attribute points to one, such as TEI's `ref="#…"`, or, without a schema,
+the values the document already uses. Click a value to set it.
+
+Pointing at a marked problem shows its message, with a short label
+under it saying what kind of problem it is: **well-formedness**,
+**references**, **schema**, or a query's error code.
 
 ### Changing documents with a query
 
@@ -750,7 +768,7 @@ list on the left.
 | Keys | Does |
 |------|------|
 | Ctrl+K | Search Studio |
-| Ctrl+Space | Show suggestions |
+| Ctrl+. or Ctrl+Space | Show suggestions for where the cursor is (⌘. on a Mac) |
 | Tab or Enter | Take the highlighted suggestion |
 | Ctrl+E | Expand an Emmet abbreviation, such as `div[type=letter]>p*2` |
 | Ctrl+/ | Comment the line out, or back in |
