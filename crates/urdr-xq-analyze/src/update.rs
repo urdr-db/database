@@ -369,6 +369,18 @@ impl Rules<'_> {
                 self.simple(body)?;
                 Ok(Simple)
             }
+            ExprKind::FtContains {
+                expr,
+                selection,
+                ignore,
+            } => {
+                self.simple(expr)?;
+                self.simple_all(selection.exprs())?;
+                if let Some(i) = ignore {
+                    self.simple(i)?;
+                }
+                Ok(Simple)
+            }
             ExprKind::StringConstructor(parts) => {
                 for p in parts {
                     if let StringPart::Interpolation(x) = p {
@@ -479,6 +491,8 @@ impl Rules<'_> {
             Clause::GroupBy(specs) => self.simple_all(specs.iter().filter_map(|s| s.expr.as_ref())),
             Clause::OrderBy { specs, .. } => self.simple_all(specs.iter().map(|s| &s.expr)),
             Clause::Count(_) => Ok(()),
+            Clause::ForScore { binding, .. } => self.simple(&binding.expr),
+            Clause::LetScore { expr, .. } => self.simple(expr),
         }
     }
 }

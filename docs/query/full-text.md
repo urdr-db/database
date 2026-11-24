@@ -306,3 +306,7 @@ function items and errors; the query syntax has unit tests in
 `urdr-xq-functions`; `crates/urdr-catalog/tests/fulltext.rs` checks under
 its property test that searching the stored units directly gives the
 index's hits and scores.
+
+## W3C XQuery Full Text (FT-06)
+
+The W3C Full Text syntax (`contains text`) has its own page: [xquery-full-text.md](xquery-full-text.md).

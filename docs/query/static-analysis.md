@@ -251,3 +251,9 @@ With `StaticContext::update`, the analyzer also checks the static rules of
 the XQuery Update Facility 3.0: which expressions are updating, simple or
 vacuous and where each may stand (`XUST0001` and the rest). See
 [update.md](update.md).
+
+## XQuery Full Text
+
+The analyzer also resolves names inside full-text selections and checks
+the static rules of XQuery and XPath Full Text 3.0 (`FTST0019` and the
+rest). See [xquery-full-text.md](xquery-full-text.md).

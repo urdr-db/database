@@ -478,6 +478,9 @@ impl<'m> Lower<'m> {
             | PrologDecl::OrderingMode { .. }
             | PrologDecl::DecimalFormat { .. }
             | PrologDecl::Option { .. }
+            // The analyzer applied the full-text options to each
+            // `contains text` of the module.
+            | PrologDecl::FtOption { .. }
             | PrologDecl::BaseUri { .. } => Ok(()),
             // Analysis accepts only `skip`, which validates nothing.
             PrologDecl::Revalidation { .. } => Ok(()),
@@ -1087,6 +1090,12 @@ impl<'m> Lower<'m> {
     #[allow(clippy::too_many_lines)] // One arm per kind of expression.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
+            ExprKind::FtContains { .. } => {
+                return Err(PlanError::not_implemented(
+                    "XQuery Full Text (`contains text`)",
+                    e.span,
+                ));
+            }
             ExprKind::StringConstructor(parts) => self.string_constructor(parts, e.span)?,
             ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
             ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
@@ -1881,6 +1890,12 @@ impl<'m> Lower<'m> {
         let mut bound: Vec<LocalVar> = Vec::new();
         for c in clauses {
             match c {
+                ast::Clause::ForScore { score, .. } | ast::Clause::LetScore { score, .. } => {
+                    return Err(PlanError::not_implemented(
+                        "XQuery Full Text score variables",
+                        score.span,
+                    ));
+                }
                 ast::Clause::For(bindings) => {
                     for b in bindings {
                         let input = self.expr(&b.expr)?;
@@ -2592,6 +2607,7 @@ fn prolog_span(decl: &PrologDecl) -> Span {
         | PrologDecl::Variable { span, .. }
         | PrologDecl::Function { span, .. }
         | PrologDecl::Revalidation { span, .. }
+        | PrologDecl::FtOption { span, .. }
         | PrologDecl::Option { span, .. } => *span,
     }
 }
