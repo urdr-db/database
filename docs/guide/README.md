@@ -40,6 +40,25 @@ you want the full detail, but you should not need to.
     shared as a zip or a folder.
 - [What works today](what-works.md): which features you can use, and from
   which tool (shell, HTTP, TypeScript or Rust client).
+- Building an app in TypeScript
+  - [Connecting from TypeScript](typescript/connecting.md): installing
+    `@urdr/client`, certificates (self-signed ones too), logging in, and
+    every connection setting.
+  - [Running queries](typescript/queries.md): XQuery and XPath, user
+    input as variables, time limits, streaming and cancelling.
+  - [Results and output formats](typescript/results.md): XML, JSON,
+    text and HTML results, how XML becomes JSON, and serialization
+    parameters.
+  - [Transforming with XSLT](typescript/xslt.md): running stylesheets
+    on the server and getting back every file they write.
+  - [Storing and fetching documents](typescript/documents.md):
+    databases, collections, safe saving, transactions and imports.
+  - [Errors and lost connections](typescript/errors.md): error codes,
+    retrying conflicts, and reconnecting.
+  - [Example: a catalog web service](typescript/example-app.md): a
+    small Node.js web service that puts it all together.
+  - [Client reference](typescript/reference.md): every method in one
+    table.
 - Querying
   - [Searching collections](collections.md): querying many documents at
     once with `collection()` and `doc()`, and which lookups stay fast.
