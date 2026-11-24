@@ -774,7 +774,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             }
           }}
         >
-          <span className="mono" style={{ color: "var(--text)" }}>
+          <span className="mono">
             {[modal.place.database, modal.place.path].filter(Boolean).join("/")}
           </span>{" "}
           and everything in it will be deleted. This cannot be undone.
@@ -791,7 +791,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             await refresh();
           }}
         >
-          <span className="mono" style={{ color: "var(--text)" }}>
+          <span className="mono">
             {modal.ref.database}/{modal.ref.path}
           </span>{" "}
           will be deleted. This cannot be undone.
