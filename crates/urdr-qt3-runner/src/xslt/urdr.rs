@@ -721,8 +721,22 @@ impl UrdrXsltProcessor {
             },
         )?;
         // The principal is already a result tree unless `build-tree`
-        // says otherwise.
-        let principal = result.principal.clone();
+        // says otherwise; the assertions still read a tree then, unless
+        // the test asks for the raw result (`output/@tree="no"`).
+        let raw = test.output.as_ref().and_then(|o| o.tree) == Some(false);
+        let single_document = matches!(
+            result.principal.iter().collect::<Vec<_>>().as_slice(),
+            [Item::Node(n)] if n.kind() == urdr_xdm::NodeKind::Document
+        );
+        // Only nodes: atomic values and maps stay as they are for the
+        // assertions on values.
+        let nodes = result.principal.iter().all(|i| matches!(i, Item::Node(_)));
+        let principal = if raw || single_document || !nodes || result.principal.is_empty() {
+            result.principal.clone()
+        } else {
+            urdr_xslt::result_tree(result.principal.clone(), None)
+                .unwrap_or_else(|_| result.principal.clone())
+        };
         Ok((principal, result))
     }
 }

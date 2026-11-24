@@ -177,6 +177,13 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
         None
     }
 
+    /// Every unparsed entity of a document node, by name, as
+    /// [`TreeSource::unparsed_entity`] gives each; empty for other nodes
+    /// and by default.
+    fn unparsed_entities(&self, _node: NodeKey) -> Vec<(Arc<str>, UnparsedEntity)> {
+        Vec::new()
+    }
+
     /// For a namespace node that [`NodeHandle::namespace_nodes`] made, its
     /// element and its prefix. `None` for every node of an ordinary tree,
     /// which is the default.
@@ -441,6 +448,12 @@ impl NodeHandle {
     /// [`TreeSource::unparsed_entity`].
     pub fn unparsed_entity(&self, name: &str) -> Option<UnparsedEntity> {
         self.tree.unparsed_entity(self.key, name)
+    }
+
+    /// [`TreeSource::unparsed_entities`].
+    #[must_use]
+    pub fn unparsed_entities(&self) -> Vec<(Arc<str>, UnparsedEntity)> {
+        self.tree.unparsed_entities(self.key)
     }
 }
 

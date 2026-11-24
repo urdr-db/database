@@ -339,10 +339,18 @@ fn extension_functions_and_instructions() {
         ),
         "<r>fell back</r>"
     );
-    // A reserved namespace cannot hold extension instructions.
+    // A reserved namespace cannot hold extension instructions: XTSE0800
+    // for an instruction in it, XTSE0085 for the declaration alone.
     assert_eq!(
         error(
             r#"<xsl:template match="/"><r xmlns:xs="http://www.w3.org/2001/XMLSchema" xsl:extension-element-prefixes="xs"/></xsl:template>"#,
+            "<d/>"
+        ),
+        "XTSE0085"
+    );
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><r xmlns:xs="http://www.w3.org/2001/XMLSchema" xsl:extension-element-prefixes="xs"><xs:x/></r></xsl:template>"#,
             "<d/>"
         ),
         "XTSE0800"
@@ -1092,4 +1100,121 @@ fn a_snapshot_keeps_copies_of_the_ancestors() {
         urdr_xml_serialize::serialize(&result.principal, &result.output.unwrap()).unwrap(),
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?><out>a b|v|c|i|false|2</out>"
     );
+}
+
+#[test]
+fn copies_are_new_nodes_where_they_are_kept() {
+    // A copy kept in a variable with `as` has no parent.
+    let body = r#"
+        <xsl:variable name="orphan" as="element()"><xsl:copy-of select="/*"/></xsl:variable>
+        <xsl:template match="/"><r a="{path($orphan)}" b="{exists($orphan/..)}"/></xsl:template>
+    "#;
+    assert_eq!(
+        run(body, "<doc><in/></doc>"),
+        r#"<r a="Q{http://www.w3.org/2005/xpath-functions}root()" b="false"/>"#
+    );
+}
+
+#[test]
+fn xslt_functions_by_reference() {
+    let body = r#"
+        <xsl:template match="/">
+          <r a="{function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'system-property'), 1)('xsl:version')}"
+             b="{count(available-system-properties#0())}">
+            <xsl:analyze-string select="'ab'" regex="(a)">
+              <xsl:matching-substring><xsl:variable name="g" select="regex-group#1"/>[{$g(1)}]</xsl:matching-substring>
+            </xsl:analyze-string>
+          </r>
+        </xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), r#"<r a="3.0" b="14">[]</r>"#);
+    let body = r#"
+        <xsl:variable name="f" select="current-group#0"/>
+        <xsl:template match="/">
+          <xsl:for-each-group select="1 to 4" group-by=". mod 2">{$f()}</xsl:for-each-group>
+        </xsl:template>
+    "#;
+    assert_eq!(error(body, "<a/>"), "XTDE1061");
+}
+
+#[test]
+fn simple_content_merges_adjacent_text() {
+    let body = r#"
+        <xsl:function name="f:t" xmlns:f="f" as="item()*">
+          <xsl:sequence>a</xsl:sequence><xsl:sequence>b</xsl:sequence>
+        </xsl:function>
+        <xsl:template match="/" xmlns:f="f">
+          <r a="{f:t()}"><xsl:value-of select="f:t()"/>|<xsl:sequence>{f:t()}</xsl:sequence><xsl:comment>{f:t()}<xsl:sequence select="1, 2"/></xsl:comment></r>
+        </xsl:template>
+    "#;
+    // Attribute value templates join with spaces; simple content first
+    // merges adjacent text nodes.
+    assert_eq!(
+        run(body, "<a/>"),
+        "<r xmlns:f=\"f\" a=\"a b\">ab|ab<!--ab 1 2--></r>"
+    );
+}
+
+#[test]
+fn patterns_match_in_trees_without_a_document() {
+    let body = r#"
+        <xsl:variable name="nodes" as="element()"><x><a>1</a><z><b>2</b></z></x></xsl:variable>
+        <xsl:template match="/"><r><xsl:apply-templates select="$nodes"/></r></xsl:template>
+        <xsl:template match="x/(child::a|descendant::b)/text()">[{.}]</xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), "<r>[1][2]</r>");
+}
+
+#[test]
+fn all_modes_include_modes_only_applied() {
+    let body = r##"
+        <xsl:template match="/"><r><xsl:apply-templates mode="m"/></r></xsl:template>
+        <xsl:template match="a" mode="#all">A</xsl:template>
+    "##;
+    assert_eq!(run(body, "<a/>"), "<r>A</r>");
+}
+
+#[test]
+fn sort_keys_see_the_input_focus_and_case_order() {
+    let body = r#"
+        <xsl:template match="/">
+          <r>
+            <xsl:for-each select="*/*"><xsl:sort select="position()" order="descending"/>{.}</xsl:for-each>|<xsl:for-each select="*/*"><xsl:sort select="." case-order="lower-first"/>{.}</xsl:for-each>|<xsl:for-each select="*/*"><xsl:sort select="." case-order="upper-first"/>{.}</xsl:for-each>
+          </r>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, "<l><i>b</i><i>B</i><i>a</i></l>"),
+        "<r>aBb|abB|aBb</r>"
+    );
+}
+
+#[test]
+fn grouping_many_items_by_key() {
+    // One pass over the items: 20,000 items in 10,000 groups.
+    let body = r#"
+        <xsl:template match="/">
+          <r><xsl:for-each-group select="1 to 20000" group-by=". mod 10000">
+            <xsl:if test="count(current-group()) ne 2">bad</xsl:if>
+          </xsl:for-each-group>{count(distinct-values((1 to 20000) ! (. mod 10000)))}</r>
+        </xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), "<r>10000</r>");
+}
+
+#[test]
+fn xslt_error_codes_for_engine_errors() {
+    let doc_attr = r#"<xsl:template match="/"><xsl:document><xsl:attribute name="a"/></xsl:document></xsl:template>"#;
+    assert_eq!(error(doc_attr, "<a/>"), "XTDE0420");
+    let default_ns = r#"<xsl:template match="/"><out><xsl:namespace name="">u</xsl:namespace></out></xsl:template>"#;
+    assert_eq!(error(default_ns, "<a/>"), "XTDE0440");
+    let sort = r#"<xsl:template match="/"><xsl:for-each select="(1, 'a')"><xsl:sort select="."/></xsl:for-each></xsl:template>"#;
+    assert_eq!(error(sort, "<a/>"), "XTDE1030");
+    let var = r#"<xsl:template match="/"><xsl:variable name="v" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema">x</xsl:variable>{$v}</xsl:template>"#;
+    assert_eq!(error(var, "<a/>"), "XTTE0570");
+    let result = r#"<xsl:function name="f:f" xmlns:f="f" as="xs:integer" xmlns:xs="http://www.w3.org/2001/XMLSchema"><xsl:sequence select="'x'"/></xsl:function>
+        <xsl:template match="/" xmlns:f="f">{f:f()}</xsl:template>"#;
+    assert_eq!(error(result, "<a/>"), "XTTE0780");
+    let reserved = r#"<xsl:template match="/"><xsl:element name="a" namespace="http://www.w3.org/2000/xmlns/"/></xsl:template>"#;
+    assert_eq!(error(reserved, "<a/>"), "XTDE0835");
 }

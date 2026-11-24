@@ -231,6 +231,10 @@ impl TreeSource for PreservedTree {
         self.inner.unparsed_entity(node, name)
     }
 
+    fn unparsed_entities(&self, node: NodeKey) -> Vec<(Arc<str>, urdr_xdm::UnparsedEntity)> {
+        self.inner.unparsed_entities(node)
+    }
+
     fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
         self.inner.compare(a, b)
     }
@@ -443,7 +447,7 @@ impl<'c> Builder<'c> {
         if frame.document {
             return Err(DynamicError::w3c(
                 "XPTY0004",
-                "a document node cannot have attributes",
+                format!("{DOCUMENT_CONTENT} attributes"),
                 span,
             ));
         }
@@ -521,7 +525,7 @@ impl<'c> Builder<'c> {
         if frame.document {
             return Err(DynamicError::w3c(
                 "XPTY0004",
-                "a document node cannot have namespace nodes",
+                format!("{DOCUMENT_CONTENT} namespace nodes"),
                 span,
             ));
         }
@@ -542,6 +546,13 @@ impl<'c> Builder<'c> {
             && name.namespace().unwrap_or("") != uri
         {
             let from_fixup = frame.fixup.iter().any(|p| &**p == prefix);
+            if prefix.is_empty() && name.namespace().unwrap_or("").is_empty() {
+                return Err(DynamicError::w3c(
+                    "XQDY0102",
+                    format!("{NO_NAMESPACE_DEFAULT} '{uri}' on an element in no namespace"),
+                    span,
+                ));
+            }
             if prefix.is_empty() || !from_fixup {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
@@ -1201,6 +1212,16 @@ fn checked_attribute_name(q: QName, span: Span) -> R<QName> {
     Ok(q)
 }
 
+/// The start of the message of the `XPTY0004` error for an attribute or
+/// namespace node in the content of a document node, which XSLT reports
+/// as `XTDE0420`.
+pub const DOCUMENT_CONTENT: &str = "a document node cannot have";
+
+/// The start of the message of the `XQDY0102` error for a default
+/// namespace given to an element in no namespace, which XSLT reports as
+/// `XTDE0440`.
+pub const NO_NAMESPACE_DEFAULT: &str = "a namespace node declares the default namespace";
+
 /// A parentless deep copy of `node`, as `copy $v := node` makes (XQuery
 /// Update 3.0, section 5.6): an element keeps its in-scope namespaces
 /// under `copy-namespaces preserve`, only those its names use under
@@ -1216,6 +1237,19 @@ pub(crate) fn deep_copy(
     let key = node.key();
     match node.kind() {
         NodeKind::Document => {
+            // The copy keeps the document's unparsed entities.
+            b.tree.unparsed_entities(
+                node.unparsed_entities()
+                    .into_iter()
+                    .map(
+                        |(name, (system_id, public_id))| urdr_xml_parse::doctype::UnparsedEntity {
+                            name: name.to_string(),
+                            system_id: system_id.to_string(),
+                            public_id: public_id.map(|p| p.to_string()),
+                        },
+                    )
+                    .collect(),
+            );
             b.tree.start_document().map_err(|e| xml_error(&e, span))?;
             b.frames.push(Frame::document());
             b.copy(tree, key, copy, span)?;
