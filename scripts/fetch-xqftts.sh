@@ -26,12 +26,20 @@ tmp="$dest.tmp"
 rm -rf "$tmp"
 mkdir -p "$tmp"
 git -c init.defaultBranch=main -C "$tmp" init -q
-git -C "$tmp" sparse-checkout set --no-cone /TestSuiteStagingArea/XQFTTSCatalog.xml \
-  /TestSuiteStagingArea/Queries/XQuery/ /TestSuiteStagingArea/ExpectedTestResults/ \
-  /TestSuiteStagingArea/TestSources/
+# Patterns go on standard input: Git for Windows' shell would turn
+# arguments starting with / into Windows paths.
+git -C "$tmp" sparse-checkout set --no-cone --stdin <<'PATTERNS'
+/TestSuiteStagingArea/XQFTTSCatalog.xml
+/TestSuiteStagingArea/Queries/XQuery/
+/TestSuiteStagingArea/ExpectedTestResults/
+/TestSuiteStagingArea/TestSources/
+PATTERNS
 # core.autocrlf=false keeps queries and results byte-identical on Windows.
-git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none \
-  https://github.com/LeoWoerteler/XQFTTS.git "$commit"
+git -C "$tmp" remote add origin https://github.com/LeoWoerteler/XQFTTS.git
+git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
+bash "$root/scripts/fetch-blobs.sh" "$tmp" TestSuiteStagingArea/XQFTTSCatalog.xml \
+  TestSuiteStagingArea/Queries/XQuery TestSuiteStagingArea/ExpectedTestResults \
+  TestSuiteStagingArea/TestSources
 git -C "$tmp" -c core.autocrlf=false -c advice.detachedHead=false checkout -q FETCH_HEAD
 mv "$tmp/TestSuiteStagingArea" "$dest"
 rm -rf "$tmp"

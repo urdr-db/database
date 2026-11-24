@@ -26,9 +26,11 @@ echo "Fetching the Schematron conformance suite at $commit into $dest"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 git -c init.defaultBranch=main -C "$tmp" init -q
-# A partial clone: only the blobs of the files checked out are downloaded.
-git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none \
-  https://github.com/Schematron/schematron-conformance.git "$commit"
+# A partial clone: only the blobs of the files checked out are downloaded,
+# fetched up front by fetch-blobs.sh.
+git -C "$tmp" remote add origin https://github.com/Schematron/schematron-conformance.git
+git -C "$tmp" -c core.autocrlf=false fetch -q --depth 1 --filter=blob:none origin "$commit"
+bash "$root/scripts/fetch-blobs.sh" "$tmp" "$dir"
 git -C "$tmp" -c core.autocrlf=false -c gc.auto=0 checkout -q FETCH_HEAD -- "$dir"
 rm -rf "$dest"
 mkdir -p "$dest"
