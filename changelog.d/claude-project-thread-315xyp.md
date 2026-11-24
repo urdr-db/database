@@ -1,0 +1,2 @@
+- `urdr-http-api`: every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so stored XHTML or a stylesheet result opened in a browser cannot run scripts on the Studio origin (security sweep 2026-11-24, M7).
+- `@urdr/client`: the README links to the user guide by full address, so the links work on npmjs.com too.
