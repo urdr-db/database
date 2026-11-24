@@ -31,6 +31,8 @@ curl --cacert $CA -H "Authorization: Bearer $TOKEN" https://localhost:7878/v1/da
 
 ## Routes
 
+Every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`. The API shares its origin with Urðr Studio, and a stored document, a stylesheet's result or a raw query result may be XHTML with scripts; these headers keep a browser that opens such an answer from running them as the server's own page.
+
 | Method and path | Does | Success |
 | --- | --- | --- |
 | `POST /v1/tokens` | Make a token (Basic only) | `201`, JSON |

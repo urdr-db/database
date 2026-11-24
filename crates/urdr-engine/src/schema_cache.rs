@@ -1,10 +1,12 @@
 //! Compiled XML Schemas, kept by content (package SA-08, decision
 //! `query-schema-import`).
 //!
-//! Compiling a schema is slow for large ones, and every compile lists its
-//! simple types in a process-wide table that never shrinks (decision
-//! `user-type-values`). So the server compiles each distinct schema once
-//! and keeps it here, one cache for every database and user.
+//! Compiling a schema is slow for large ones, and every compile takes
+//! places in the process-wide list of schema-defined atomic types, which
+//! are freed only when the schema and every value using its types are
+//! dropped (decision `user-type-values`). So the server compiles each
+//! distinct schema once and keeps it here, one cache for every database
+//! and user.
 //!
 //! An entry is found by what the caller asked for (the namespace and the
 //! schema documents named) and holds the fingerprint of every document the

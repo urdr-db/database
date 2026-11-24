@@ -139,7 +139,7 @@ const TOKEN_MECHANISM: &str = "TOKEN";
 fn stored_key(users: &AccessControl, user: &str) -> Option<[u8; 32]> {
     users.credential(user).map(|c| *c.stored_key())
 }
-const LANGUAGES: &[&str] = &["XQ31", "XP31", "XQUF30"];
+const LANGUAGES: &[&str] = &["XQ31", "XP31", "XQUF30", "XQFT30"];
 
 /// A fatal problem that ends the connection.
 ///

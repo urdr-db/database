@@ -1,12 +1,13 @@
 {
   "name": "@urdr/studio",
-  "version": "0.3.2-rc.1",
+  "version": "0.4.0",
   "private": true,
   "description": "Urðr Studio: a web client for administering Urdr and trying queries",
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "design": "vite --mode design",
     "build": "npm run validator && npm run typecheck && npm run check-css && vite build && vite build --mode app",
     "build:desktop": "npm run validator && npm run typecheck && vite build --mode desktop",
     "check-css": "node scripts/check-css.mjs",
