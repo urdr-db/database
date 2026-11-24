@@ -17,6 +17,7 @@ prefixes below are already declared in every query, so you can write
 | --- | --- | --- |
 | `ft` | `urn:urdr:ft` | Full-text search |
 | `validate` | `urn:urdr:validate` | RELAX NG and Schematron checks |
+| `xpath` | `urn:urdr:xpath` | Running XPath given as a string |
 | `urdr` | `urn:urdr` | Deleting and renaming documents in update queries |
 
 ## Full-text search (`ft:`)
@@ -53,6 +54,33 @@ What each schema language is for, and examples:
 | `validate:schematron($doc, $schema)` | `true` if no Schematron rule fails, else `false`. Warnings and notes do not count. |
 | `validate:schematron($doc, $schema, map { 'phase': 'ID' })` | The same, for one phase of the schema. |
 | `validate:schematron-report($doc, $schema)` | The SVRL report, Schematron's standard report. Takes the same options. |
+
+## Evaluating XPath from a string (`xpath:`)
+
+`xpath:evaluate` runs an XPath expression that is only known when the
+query runs, for example one stored in a document.
+
+| Function | What it does |
+| --- | --- |
+| `xpath:evaluate($expression)` | Runs the XPath 3.1 expression in the string `$expression`, with no context item. |
+| `xpath:evaluate($expression, $options)` | The same, with the options below. |
+
+The options are a map:
+
+| Option | Gives |
+| --- | --- |
+| `'context-item'` | The item `.` stands for. |
+| `'variables'` | Variables, as `map { xs:QName('max'): 10 }`, read as `$max`. |
+| `'namespaces'` | Prefixes, as `map { 'tei': 'http://www.tei-c.org/ns/1.0' }`. The entry `''` sets the namespace of unprefixed element names. |
+| `'base-uri'` | The base URI that relative URIs resolve against. |
+| `'default-collation'` | The collation for comparing strings. |
+| `'functions'` | Your own functions the expression may call by name, such as `(local:price#1, local:price#2)`. |
+
+For example,
+`xpath:evaluate('count(entry[@lang = $l])', map { 'context-item': $dict, 'variables': map { xs:QName('l'): 'cs' } })`
+counts the Czech entries of `$dict`. The expression runs with the query's
+own permissions and limits. A mistake in it fails with its own error
+code, such as `err:XPST0003` for a syntax error.
 
 ## Deleting and moving documents (`urdr:`)
 

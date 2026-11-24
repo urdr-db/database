@@ -1637,7 +1637,23 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     .map_err(|x| self.at_span(x, pos))?;
                 Value::Type(t)
             }
-            Kind::Avt => Value::Avt(self.avt(&a.value, pos, settings)?),
+            Kind::Avt => {
+                let parts = self.avt(&a.value, pos, settings)?;
+                // A fixed `schema-aware` on xsl:evaluate must be yes or no.
+                if (element, name) == ("evaluate", "schema-aware")
+                    && let [AvtPart::Text(t)] = parts.as_slice()
+                    && parse_yes_no(t).is_none()
+                {
+                    return Err(self.at(
+                        err(
+                            "XTSE0020",
+                            format!("schema-aware must be yes or no, not '{}'", t.trim()),
+                        ),
+                        pos,
+                    ));
+                }
+                Value::Avt(parts)
+            }
             Kind::Text => {
                 if name == "priority" && !is_decimal(a.value.trim()) {
                     return Err(self.at(

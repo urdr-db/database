@@ -30,6 +30,9 @@ pub enum Namespace {
     /// `urn:urdr:validate`, Urdr's RELAX NG and Schematron validation
     /// functions (decision `validation-functions`), prefix `validate`.
     Validate,
+    /// `urn:urdr:xpath`, Urdr's dynamic XPath evaluation, which
+    /// `xsl:evaluate` runs on (decision `xsl-evaluate`), prefix `xpath`.
+    Xpath,
 }
 
 impl Namespace {
@@ -43,11 +46,12 @@ impl Namespace {
             Namespace::Array => "http://www.w3.org/2005/xpath-functions/array",
             Namespace::Ft => FT_NAMESPACE,
             Namespace::Validate => VALIDATE_NAMESPACE,
+            Namespace::Xpath => XPATH_NAMESPACE,
         }
     }
 
     /// The prefix the namespace is usually bound to: `fn`, `math`, `map`,
-    /// `array`, `ft` or `validate`.
+    /// `array`, `ft`, `validate` or `xpath`.
     #[must_use]
     pub fn prefix(self) -> &'static str {
         match self {
@@ -57,6 +61,7 @@ impl Namespace {
             Namespace::Array => "array",
             Namespace::Ft => "ft",
             Namespace::Validate => "validate",
+            Namespace::Xpath => "xpath",
         }
     }
 
@@ -70,6 +75,7 @@ impl Namespace {
             Namespace::Array,
             Namespace::Ft,
             Namespace::Validate,
+            Namespace::Xpath,
         ]
         .into_iter()
         .find(|ns| ns.uri() == uri)
@@ -81,6 +87,10 @@ pub const FT_NAMESPACE: &str = "urn:urdr:ft";
 
 /// The namespace of Urdr's validation functions.
 pub const VALIDATE_NAMESPACE: &str = "urn:urdr:validate";
+
+/// The namespace of Urdr's dynamic XPath evaluation (decision
+/// `xsl-evaluate`).
+pub const XPATH_NAMESPACE: &str = "urn:urdr:xpath";
 
 /// `urn:urdr`, Urdr's own functions, prefix `urdr`: so far the document
 /// functions of XQuery Update (decision U-D4), which the query layers
@@ -394,6 +404,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Validate, "rng-report", 0b1100, None),
     sig(Namespace::Validate, "schematron", 0b1100, None),
     sig(Namespace::Validate, "schematron-report", 0b1100, None),
+    sig(Namespace::Xpath, "evaluate", 0b110, None),
 ];
 
 #[cfg(test)]
@@ -434,7 +445,12 @@ mod tests {
             lookup(VALIDATE_NAMESPACE, "schematron-report", Version::V3_1)
                 .is_some_and(|f| f.accepts(2) && f.accepts(3))
         );
-        // 197 of Functions and Operators, 3 of Urdr's `ft`, 4 of `validate`.
-        assert_eq!(FUNCTIONS.len(), 204);
+        assert!(
+            lookup(XPATH_NAMESPACE, "evaluate", Version::V3_1)
+                .is_some_and(|f| f.accepts(1) && f.accepts(2) && !f.accepts(3))
+        );
+        // 197 of Functions and Operators, 3 of Urdr's `ft`, 4 of `validate`,
+        // 1 of `xpath`.
+        assert_eq!(FUNCTIONS.len(), 205);
     }
 }
