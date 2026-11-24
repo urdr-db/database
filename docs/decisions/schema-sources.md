@@ -51,7 +51,7 @@ The address checks, the size and time limits and the refusal of
 internal addresses are the same as for `https:`. The copy is kept like
 any other and, by the maintainer's choice, used by everyone once
 downloaded, agreed or not; copies downloaded over plain http are marked
-(`SchemaCopy.plain_http`, shown in Studio's Admin › Schema sites) so an
+(`SchemaCopy.plain_http`, shown in Studio's Settings › Schema sites) so an
 administrator can see and refresh them.
 
 Upgrading `http:` hints to `https:` on the same host, and an

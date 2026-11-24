@@ -215,7 +215,7 @@ export function App() {
       go("Go to Projects", "projects", "project", "files folders own"),
       { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
       go("Go to Browse", "browse", "db", "databases collections documents"),
-      go("Go to Admin", "admin", "settings", "settings users roles backups indexes account password"),
+      go("Go to Settings", "admin", "settings", "admin users roles backups indexes account password theme servers preferences"),
       go("Go to Logs", "logs", "logs", "requests history"),
       go("Go to Guides", "guides", "book", "help documentation user guide"),
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
@@ -420,7 +420,7 @@ export function App() {
               <button type="button" className="item" aria-label="Browse" title="Browse" aria-current={page === "browse" ? "page" : undefined} onClick={() => setPage("browse")}>
                 <Icon name="db" size={18} />
               </button>
-              <button type="button" className="item" aria-label="Admin" title="Admin" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
+              <button type="button" className="item" aria-label="Settings" title="Settings" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
                 <Icon name="settings" size={18} />
               </button>
               <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
@@ -530,7 +530,15 @@ export function App() {
         )}
         {session && page === "admin" && (
           <div className="page">
-            <Admin client={session.client} perms={perms} onChanged={reloadPermissions} />
+            <Admin
+              client={session.client}
+              session={session}
+              perms={perms}
+              theme={theme}
+              onTheme={setTheme}
+              onChanged={reloadPermissions}
+              onLogOut={leave}
+            />
           </div>
         )}
       </div>

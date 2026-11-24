@@ -37,7 +37,7 @@ function admin() {
 }
 
 const dialog = (page: Page) => page.getByRole("dialog");
-const sections = (page: Page) => page.getByRole("navigation", { name: "Admin sections" });
+const sections = (page: Page) => page.getByRole("navigation", { name: "Settings sections" });
 
 test("manages users, roles and grants, which then apply", async ({ page, browser }) => {
   const setup = await admin();
@@ -46,7 +46,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("region", { name: "My account" })).toContainText("Everything");
 
   // A user, created with a password typed twice.
@@ -94,11 +94,13 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   // As lena: she may upload in drafts but not manage it, and has no
   // user administration.
   const as = await loginAs(browser, "lena", "lena's password");
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
-  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Backups", "Indexes"]);
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Studio", "Backups", "Indexes"]);
   const account = as.getByRole("region", { name: "My account" });
-  await expect(account).toContainText("editors");
-  await expect(account).toContainText("write on drafts");
+  await expect(account.getByLabel("Roles")).toHaveText("editors");
+  // Her access, worked out from the role: write on drafts, nothing on the server.
+  await expect(account.getByRole("list", { name: "Databases" }).getByRole("listitem")).toHaveText([/^drafts.*Write$/]);
+  await expect(account.getByRole("list", { name: "On the server" }).getByRole("listitem").filter({ hasText: /Allowed$/ })).toHaveCount(0);
   await sections(as).getByRole("button", { name: "Backups" }).click();
   await expect(as.getByText("No backups of the databases you manage.")).toBeVisible();
   await expect(as.getByRole("button", { name: "Back up a database" })).toHaveCount(0);
@@ -110,7 +112,7 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await expect(as.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
 
   // She changes her own password, and the new one works.
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
   await as.getByRole("button", { name: "Change password" }).click();
   await dialog(as).getByLabel("Password", { exact: true }).fill("lena's new password");
   await dialog(as).getByLabel("Password again").fill("lena's new password");
@@ -154,7 +156,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   // A manager of the database sees its backups and may make one, but may
   // not restore or delete (§4c).
   const as = await loginAs(browser, "mia", "mia's password");
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(as).getByRole("button", { name: "Backups" }).click();
   await expect(as.getByRole("table").getByRole("row")).toHaveCount(2);
   await expect(as.getByRole("button", { name: "Restore" })).toHaveCount(0);
@@ -166,7 +168,7 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await as.context().close();
 
   // The administrator restores one under a new name and deletes it.
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(page).getByRole("button", { name: "Backups" }).click();
   const rows = page.getByRole("table").getByRole("row");
   await expect(rows).toHaveCount(3);
@@ -196,7 +198,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(page).getByRole("button", { name: "Indexes" }).click();
   await choose(page.getByLabel("Database"), "lexicon");
   const table = page.getByRole("table");
@@ -230,7 +232,7 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   // build it (that needs manage on the database, §4a) nor declare or drop
   // full-text indexes (manage on the collection).
   const as = await loginAs(browser, "ota", "ota's password");
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(sections(as).getByRole("button", { name: "Users" })).toHaveCount(0);
   await sections(as).getByRole("button", { name: "Indexes" }).click();
   await choose(as.getByLabel("Database"), "lexicon");
@@ -270,7 +272,7 @@ test("declares and drops range indexes and switches the value index", async ({ p
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(page).getByRole("button", { name: "Indexes" }).click();
   await choose(page.getByLabel("Database"), "annals");
   const table = page.getByRole("table");
@@ -315,7 +317,7 @@ test("declares and drops range indexes and switches the value index", async ({ p
   // A collection manager may do the same; the build then waits for the
   // server, as it pauses the whole database.
   const as = await loginAs(browser, "ivo", "ivo's password");
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(as).getByRole("button", { name: "Indexes" }).click();
   await choose(as.getByLabel("Database"), "annals");
   await as.getByRole("table").getByRole("row", { name: /years/ }).click();
@@ -339,7 +341,7 @@ test("administrators add and remove schema sites; the configuration's stay fixed
   await setup.close();
 
   await login(page);
-  await page.getByRole("button", { name: "Admin", exact: true }).click();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
   await sections(page).getByRole("button", { name: "Schema sites" }).click();
   const sites = page.getByRole("table", { name: "Schema sites" });
   const fixed = sites.getByRole("row", { name: /tei-c\.org/ });
@@ -363,7 +365,7 @@ test("administrators add and remove schema sites; the configuration's stay fixed
 
   // Others do not see the section, and the server refuses them a change.
   const as = await loginAs(browser, "noor", "noor's password");
-  await as.getByRole("button", { name: "Admin", exact: true }).click();
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(sections(as).getByRole("button", { name: "Schema sites" })).toHaveCount(0);
   await as.context().close();
   const noor = await connect({
@@ -379,4 +381,56 @@ test("administrators add and remove schema sites; the configuration's stay fixed
   await added.getByRole("button", { name: "Remove *.example.org" }).click();
   await dialog(page).getByRole("button", { name: "Remove" }).click();
   await expect(sites.getByRole("row")).toHaveCount(2);
+});
+
+test("shows each user's access, sign-ins and Studio's own preferences", async ({ page, browser }) => {
+  const setup = await admin();
+  await setup.createDatabase("ledger");
+  await setup.createUser("otto", "otto's password");
+  await setup.createRole("note-readers");
+  await setup.grant({ role: "note-readers" }, { privilege: "read", database: "ledger" });
+  await setup.addRole("otto", "note-readers");
+  await setup.grant({ user: "otto" }, { privilege: "manage-users" });
+  await setup.close();
+
+  // An administrator may do everything and sees their sign-ins from the server log.
+  await login(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const mine = page.getByRole("region", { name: "My account" });
+  await expect(mine).toContainText("Everything");
+  await expect(mine.getByRole("list", { name: "Recent sign-ins" }).getByRole("listitem").first()).toContainText("Password");
+
+  // Otto's access, with where each part comes from; he may list roles, so Studio can tell.
+  const as = await loginAs(browser, "otto", "otto's password");
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
+  const account = as.getByRole("region", { name: "My account" });
+  await expect(account.getByRole("list", { name: "Databases" }).getByRole("listitem")).toHaveText([/^ledgerthrough role note-readersRead$/]);
+  const server = account.getByRole("list", { name: "On the server" }).getByRole("listitem");
+  await expect(server.filter({ hasText: /Allowed$/ })).toHaveText([/^Manage users and roles.*through your own grant.*Allowed$/]);
+  // Only administrators read the server log.
+  await expect(account.getByRole("list", { name: "Recent sign-ins" })).toHaveCount(0);
+  // Logging out from the account page.
+  await account.getByRole("button", { name: "Log out" }).click();
+  await expect(as.getByRole("button", { name: "Connect", exact: true })).toBeVisible();
+  await as.context().close();
+
+  // Studio's own preferences: the theme, saved servers' colours, the query history.
+  await sections(page).getByRole("button", { name: "Studio" }).click();
+  const studio = page.getByRole("region", { name: "Studio" });
+  await studio.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Dark" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await studio.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "Light" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  const saved = studio.getByRole("list", { name: "Saved servers" }).getByRole("listitem");
+  await expect(saved).toHaveCount(1);
+  await saved.getByRole("radio", { name: "Iris" }).click();
+  await expect(saved.getByRole("radio", { name: "Iris" })).toHaveAttribute("aria-checked", "true");
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem("urdr-studio.servers") ?? "[]")[0].color)).toBe("#4b57b8");
+  await page.evaluate(() => localStorage.setItem("urdr-studio.history", JSON.stringify(["1 + 1", "2 + 2"])));
+  await sections(page).getByRole("button", { name: "My account" }).click();
+  await sections(page).getByRole("button", { name: "Studio" }).click();
+  await expect(studio).toContainText("The last 2 queries run from this browser.");
+  await studio.getByRole("button", { name: "Clear history" }).click();
+  await expect(studio).toContainText("Empty.");
+  expect(await page.evaluate(() => localStorage.getItem("urdr-studio.history"))).toBeNull();
 });
