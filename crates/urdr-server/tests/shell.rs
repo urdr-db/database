@@ -706,6 +706,46 @@ fn ctrl_c_cancels_the_running_query() {
     assert_eq!(stdout(&o), "(cancelled after 0 items)\n2\n");
 }
 
+/// SIGTERM, which `docker stop` and `systemctl stop` send, stops the server
+/// the way Ctrl-C does: it closes the databases and exits with success, and
+/// what was stored is there after the restart.
+#[cfg(unix)]
+#[test]
+fn sigterm_stops_the_server_cleanly() {
+    let (_dir, data) = init();
+    let mut live = serve(&data);
+    stdout(&shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            "\\create-database d",
+            "-c",
+            "\\create-collection d c",
+            "-c",
+            "fn:put(<a/>, 'd/c/a.xml')",
+        ],
+        None,
+    ));
+    let killed = Command::new("kill")
+        .args(["-TERM", &live.child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    let status = live.child.wait().unwrap();
+    assert!(status.success(), "the server ended with {status}");
+    let live = serve(&data);
+    assert_eq!(
+        stdout(&shell(
+            &data,
+            live.port,
+            &["-c", "count(doc('d/c/a.xml')/a)"],
+            None
+        )),
+        "1\n"
+    );
+}
+
 #[test]
 fn transactions_in_the_shell() {
     let (dir, data) = init();

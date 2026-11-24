@@ -147,6 +147,22 @@ impl FoldedBound {
         self.primary.compare(&bound, value) == Ordering::Greater
     }
 
+    /// Whether every string that starts with `start`, of which only the
+    /// start is known (a value the index holds in part), sorts after
+    /// `value`. The part of `start` before its last white space is
+    /// compared at primary strength: no contraction or combining mark
+    /// joins characters across white space, so the whole string's primary
+    /// weights start with that part's, and a primary difference decides
+    /// the order whatever the other levels say. `false` when `start` has
+    /// no white space after its first character.
+    pub fn start_sorts_after(&self, start: &str, value: &str) -> bool {
+        let Some(end) = start.rfind(char::is_whitespace) else {
+            return false;
+        };
+        let head = &start[..end];
+        !head.is_empty() && self.primary.compare(head, value) == Ordering::Greater
+    }
+
     /// Whether the string `value`, whose folded key is `folded`, may sort
     /// before the bound its folded key gives: it holds a combining letter
     /// (U+0363 to U+036F and a few more), which folding drops, or an
@@ -330,6 +346,41 @@ mod tests {
         let cs = bound(Some("cs"));
         assert!(cmp(&cs, "čhata", &format!("ch{}", alone("ata"))).is_lt());
         assert!(cmp(&cs, "guͦt", &alone("gut")).is_lt());
+    }
+
+    #[test]
+    fn a_start_decides_up_to_its_last_white_space() {
+        let cs = bound(Some("cs"));
+        // `ř` sorts after every `r` in Czech, whatever follows.
+        assert!(cs.start_sorts_after("řidč.\n\t\t(hlípra", "RIDEBI"));
+        // Only the part before the white space counts: `rid` sorts first.
+        assert!(!cs.start_sorts_after("rid zzz", "ridaba"));
+        // Without white space nothing is known.
+        assert!(!cs.start_sorts_after("řidčeji", "ridaba"));
+        assert!(!cs.start_sorts_after(" řidč", "ridaba"));
+        // `c` before the cut is a `c`, not the start of `ch`.
+        assert!(!cs.start_sorts_after("c hata", "cizí"));
+        assert!(cs.start_sorts_after("ch ata", "cizí"));
+    }
+
+    proptest::proptest! {
+        /// Whatever follows a start, the whole string sorts after `value`
+        /// when the start says so.
+        #[test]
+        fn whole_strings_sort_as_their_starts_say(
+            start in "[cChHrřRŘiíd\u{30C}\u{363} \t.]{1,8}",
+            rest in "[cChHrřRŘiíd\u{30C}\u{363} \t.]{0,8}",
+            value in "[cChHrřRŘiíd\u{30C}\u{363} .]{0,8}",
+        ) {
+            let uca = |q: &str| Collation::from_uri(&format!("{}?{q}", crate::UCA_URI)).unwrap();
+            for (lang, b) in languages().map(|l| (l, bound(l))) {
+                if b.start_sorts_after(&start, &value) {
+                    let c = uca(&lang.map_or(String::new(), |l| format!("lang={l}")));
+                    let whole = format!("{start}{rest}");
+                    proptest::prop_assert!(c.compare(&whole, &value).is_gt(), "{lang:?} {whole:?} {value:?}");
+                }
+            }
+        }
     }
 
     #[test]

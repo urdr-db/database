@@ -578,7 +578,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 };
                 tokio::select! {
                     () = server.run() => {}
-                    _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+                    signal = stop_signal() => tracing::info!("shutting down on {signal}"),
                 }
                 if let Some(task) = metrics_task {
                     task.abort();
@@ -593,6 +593,35 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             upgrade_databases(&data_dir, check)
         }
         Command::Shell(_) | Command::Import(_) | Command::Compact(_) => Ok(()),
+    }
+}
+
+/// Waits for a request to stop: Ctrl-C (SIGINT) anywhere, and on Unix also
+/// SIGTERM, which `docker stop`, `systemctl stop` and `kill` send. Either
+/// lets the server close its databases, which checkpoints them, so the
+/// next start does not replay the log. Without a SIGTERM handler the
+/// process died at once, and in a container, where the server is process
+/// 1, the signal was ignored until the runtime killed it.
+async fn stop_signal() -> &'static str {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => tokio::select! {
+                _ = tokio::signal::ctrl_c() => "SIGINT",
+                _ = term.recv() => "SIGTERM",
+            },
+            Err(e) => {
+                tracing::warn!("cannot listen for SIGTERM: {e}");
+                let _ = tokio::signal::ctrl_c().await;
+                "SIGINT"
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+        "Ctrl-C"
     }
 }
 

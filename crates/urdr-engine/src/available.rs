@@ -117,6 +117,14 @@ pub(crate) struct Wanted {
 /// about 3.5 times slower.
 const PARTIAL_READ_MAX_HITS: usize = 24;
 
+/// What one hit of a document read in part counts toward the query memory
+/// limit: about two records' chunks of the node store (4 KB each, decision
+/// `chunk-size`), the hit's own and its ancestors'. Counting the whole
+/// document instead made a prefix with hits in most documents of a big
+/// collection fail with `urdr:LIMT0001`, although it reads a few
+/// kilobytes of each.
+const PARTIAL_READ_BYTES_PER_HIT: u64 = 8 * 1024;
+
 /// The built-in functions that look at nodes outside the subtree of the
 /// node they are given (its root, ancestors or the whole document), or
 /// that run code the plan does not show.
@@ -569,14 +577,18 @@ type Valued = (urdr_index::ValueHit, String);
 /// value, or in a document the read does not know) is kept as well,
 /// beside them: the query orders it with the first `top.n` itself. A hit
 /// that is neither is behind `top.n` hits that are, so it cannot be among
-/// the query's first `top.n`.
+/// the query's first `top.n`. Neither can a hit whose value the index
+/// holds only the start of, once that start sorts after the last of the
+/// first `top.n` ([`urdr_collation::FoldedBound::start_sorts_after`]):
+/// it is left out, not read.
 struct Top<'a> {
     top: &'a crate::topn::TopN,
     collation: urdr_collation::Collation,
     known: &'a Known,
     best: Vec<Valued>,
-    /// The hits that cannot be ordered here.
-    others: Vec<urdr_index::ValueHit>,
+    /// The hits that cannot be ordered here, with the start of a value
+    /// the index holds in part.
+    others: Vec<(urdr_index::ValueHit, Option<String>)>,
     /// In an ascending order whose collation has one, the bound that tells
     /// when no hit still to come can go in ([`Top::past`]).
     bound: Option<urdr_collation::FoldedBound>,
@@ -636,9 +648,29 @@ impl<'a> Top<'a> {
         hit.certain && value.is_some() && self.known.path(hit.posting.doc).is_some()
     }
 
-    fn offer(&mut self, hit: urdr_index::ValueHit, value: Option<&str>) {
-        let Some(value) = value.filter(|_| self.takes(&hit, value)) else {
-            self.others.push(hit);
+    /// Whether a hit whose value starts with `start` sorts after the last
+    /// of the first `top.n` kept so far, so after the last of the final
+    /// ones too: they only move forward.
+    fn behind(&self, start: &str) -> bool {
+        let (Some(bound), Some((_, last))) = (&self.bound, self.best.last()) else {
+            return false;
+        };
+        self.best.len() >= self.top.n && bound.start_sorts_after(start, last)
+    }
+
+    fn offer(&mut self, hit: urdr_index::ValueHit, value: urdr_index::HitValue<'_>) {
+        let whole = value.whole();
+        let Some(value) = whole.filter(|_| self.takes(&hit, whole)) else {
+            let start = match value {
+                urdr_index::HitValue::Start(s) => {
+                    if self.behind(s) {
+                        return;
+                    }
+                    Some(s.to_owned())
+                }
+                _ => None,
+            };
+            self.others.push((hit, start));
             return;
         };
         let less = std::cmp::Ordering::Less;
@@ -660,7 +692,13 @@ impl<'a> Top<'a> {
     /// The first hits, in the query's order, with their values, and the
     /// hits that cannot be ordered here.
     fn finish(self) -> (Vec<Valued>, Vec<urdr_index::ValueHit>) {
-        (self.best, self.others)
+        let others = self
+            .others
+            .iter()
+            .filter(|(_, start)| start.as_deref().is_none_or(|s| !self.behind(s)))
+            .map(|(h, _)| h.clone())
+            .collect();
+        (self.best, others)
     }
 }
 
@@ -682,11 +720,11 @@ fn keep_top(
     // descending order) most of them are out after one comparison.
     if top.descending {
         for (h, v) in found.into_iter().rev() {
-            keep.offer(h, v.as_deref());
+            keep.offer(h, hit_value(v.as_deref()));
         }
     } else {
         for (h, v) in found {
-            keep.offer(h, v.as_deref());
+            keep.offer(h, hit_value(v.as_deref()));
         }
     }
     let (best, others) = keep.finish();
@@ -696,20 +734,26 @@ fn keep_top(
         .collect()
 }
 
+/// A whole value, or nothing known of it.
+fn hit_value(v: Option<&str>) -> urdr_index::HitValue<'_> {
+    v.map_or(urdr_index::HitValue::Unknown, urdr_index::HitValue::Whole)
+}
+
 /// Says whether a prefix lookup may stop after the folded key given,
 /// whose first bytes (the second argument) every key shares
 /// ([`urdr_index::ValueIndex::starts_with_until`]).
 type Past<'a> = &'a dyn Fn(&[u8], usize) -> bool;
 
-/// Hands the hits of value lookup `v` to `f`, with their values borrowed
-/// ([`urdr_index::ValueIndex::eq_each`]).
+/// Hands the hits of value lookup `v` to `f`, with what the index holds
+/// of their values, borrowed ([`urdr_index::ValueIndex::eq_each`]; only a
+/// lookup that can stop gets the start of a cut value).
 async fn value_hits(
     catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
     snapshot: &urdr_txn::Snapshot,
     paths: &[urdr_index::PathId],
     v: &ValueLookup,
     only: Option<u64>,
-    f: impl FnMut(urdr_index::ValueHit, Option<&str>),
+    mut f: impl FnMut(urdr_index::ValueHit, urdr_index::HitValue<'_>),
     past: Option<Past<'_>>,
 ) -> Result<(), EngineError> {
     let form = if v.folded {
@@ -721,7 +765,9 @@ async fn value_hits(
     match v.test {
         ValueTest::Equal => {
             index
-                .eq_each(snapshot, paths, &v.value, form, only, f)
+                .eq_each(snapshot, paths, &v.value, form, only, |h, v| {
+                    f(h, hit_value(v));
+                })
                 .await
         }
         ValueTest::StartsWith => match past {
@@ -732,7 +778,9 @@ async fn value_hits(
             }
             None => {
                 index
-                    .starts_with_each(snapshot, paths, &v.value, form, only, f)
+                    .starts_with_each(snapshot, paths, &v.value, form, only, |h, v| {
+                        f(h, hit_value(v));
+                    })
                     .await
             }
         },
@@ -1169,7 +1217,7 @@ pub(crate) async fn read(
                                 if scope.contains(h.posting.doc) {
                                     found.push((
                                         h,
-                                        value.filter(|_| top.is_some()).map(str::to_owned),
+                                        value.whole().filter(|_| top.is_some()).map(str::to_owned),
                                     ));
                                 }
                             },
@@ -1331,12 +1379,18 @@ pub(crate) async fn read(
     // The context document is not counted, as before this read existed
     // (decision 64 counts items, not the trees they live in); documents
     // the functions bring in are, so a query over a big collection that
-    // no index narrows fails before it reads gigabytes.
+    // no index narrows fails before it reads gigabytes. A document read in
+    // part counts what it reads, not its whole size.
     let total: u64 = needed
         .iter()
         .filter(|p| wanted.context.as_ref() != Some(*p))
-        .filter_map(|p| known.entry(p))
-        .map(|e| e.size)
+        .filter_map(|p| Some((p, known.entry(p)?)))
+        .map(|(p, e)| match parts.get(p) {
+            Some(labels) => e
+                .size
+                .min(PARTIAL_READ_BYTES_PER_HIT.saturating_mul(labels.len() as u64)),
+            None => e.size,
+        })
         .sum();
     if let Some(max) = memory
         && total > max as u64
@@ -1792,6 +1846,44 @@ mod tests {
     use urdr_index::{Posting, ValueHit};
 
     type Hit = (ValueHit, Option<String>);
+
+    /// A hit whose value the index holds only the start of is left out
+    /// once that start sorts after the last of the first N, whether it
+    /// comes before or after they are all found; the others are kept for
+    /// the query to order.
+    #[test]
+    fn long_values_whose_start_sorts_last_are_left_out() {
+        use urdr_index::HitValue::{Start, Whole};
+        let mut known = Known::default();
+        known.add("d.xml", Entry { id: 1, size: 1 });
+        let top = crate::topn::TopN {
+            n: 2,
+            collation: Some("http://www.w3.org/2013/collation/UCA?lang=cs".to_owned()),
+            descending: false,
+        };
+        let hit = |i: i64| ValueHit {
+            posting: Posting {
+                doc: 1,
+                label: OrdPath::from_ordinals(&[1, 2 * i + 1]),
+            },
+            certain: true,
+        };
+        let mut keep = Top::new(&top, &known).unwrap();
+        // Before two are kept, nothing is known to sort after them.
+        keep.offer(hit(0), Start("čáp\n\t\tdlouhý"));
+        keep.offer(hit(1), Whole("cb"));
+        keep.offer(hit(2), Whole("ca"));
+        // Now `cb` is the last: `č…` sorts after it, `ca …` may not, and
+        // a start without white space says nothing.
+        keep.offer(hit(3), Start("čtvrť a dál"));
+        keep.offer(hit(4), Start("ca dlouhá"));
+        keep.offer(hit(5), Start("čtvrťadál"));
+        keep.offer(hit(6), Whole("cc"));
+        let (best, others) = keep.finish();
+        let best: Vec<&str> = best.iter().map(|(_, v)| v.as_str()).collect();
+        assert_eq!(best, ["ca", "cb"]);
+        assert_eq!(others, [hit(4), hit(5)]);
+    }
 
     /// Calls of declared functions keep partial reads on when every
     /// declared function's body stays inside the hits too.

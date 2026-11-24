@@ -56,3 +56,11 @@ slower than reading the document whole: on documents of 100 entries,
 11 hits read in part about 2.5 times faster than whole, 100 hits about
 3.5 times slower. `PARTIAL_READ_MAX_HITS` in `urdr-engine` holds the
 limit.
+
+Fixed on 24 Nov 2026 (bug fix, no change to the decision): the query
+memory limit (decision 64) counts a document read in part as 8 KB per
+hit, about two node store chunks, up to its whole size, instead of
+always its whole size. At 1 GB in the comparison, a lemma prefix with
+hits in most of the 5,800 files (`rid`) failed with `urdr:LIMT0001`,
+because its documents together took 1.19 GB, although the query read a
+few kilobytes of each.
