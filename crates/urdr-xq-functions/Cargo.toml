@@ -12,6 +12,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+# The IANA time zone database, bundled, for the $place of format-dateTime.
+jiff = { version = "1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 num-bigint = "0.5"
 num-traits = "0.2"
 urdr-collation = { path = "../urdr-collation" }

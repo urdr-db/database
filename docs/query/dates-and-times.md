@@ -129,12 +129,15 @@ of `12:00:00-10:00` in winter gives `17:00 EST`. A country code such as
 `us` only names the timezone: `[ZN]` gives the name of that country's
 zone with the value's offset at that moment (`EST` in January, `CDT` in
 July for `-05:00`), or of any zone Urdr knows with it (`IST` for
-`+05:30`), or the offset when none fits. Urdr knows a short table of zones,
-not the whole IANA database: those of the United States, the United
-Kingdom, the larger countries of the European Union, India, China and
-Japan, with the daylight-saving rules in use since 2007 (United States)
-and 1996 (European Union). A time of day without a date is in standard
-time. A place Urdr does not know changes nothing. Errors: `FOFD1340` for a picture
+`+05:30`), or the offset when none fits. Timezone names are looked up
+in the IANA timezone database that Urdr carries (through the `jiff`
+crate, so the answer does not depend on the host's files), which knows
+every zone and its daylight-saving rules through history, in both
+hemispheres (`Australia/Sydney` gives `AEDT` in January). Country codes
+choose among a short table of zones: those of the United States, the
+United Kingdom, the larger countries of the European Union, India, China
+and Japan. A time of day without a date is in standard time. A place Urdr
+does not know changes nothing. Errors: `FOFD1340` for a picture
 that is not valid, `FOFD1350` for a component the value does not have
 (`[H]` on a date), `FODF1310` for a bad `fn:format-integer` picture.
 
