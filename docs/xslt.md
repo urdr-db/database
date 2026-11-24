@@ -144,7 +144,14 @@ stylesheet text
      items. It checks the attributes first (`XTTE3210`, `XTTE3170`,
      `XTTE3165`, `XTDE0030`), turns a static error of the target
      expression into `XTDE3160` and converts the result to the `as`
-     type.
+     type;
+   - `fn:copy-of` becomes a typeswitch that constructs a copy of each
+     node, and `fn:snapshot` rebuilds the node's ancestors, outermost
+     first, with their names, attributes and namespaces, puts a copy of
+     the node in the innermost one, and returns that copy from the new
+     tree (for an attribute or a namespace node, the one of the same
+     name on the copied parent). A node without a parent is copied as
+     by `fn:copy-of`, and items that are not nodes pass through.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

@@ -319,6 +319,26 @@ fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
 
 /// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
 /// is replaced by the expression `holes` gives for `_name`.
+/// A copy of each node of `items` (`fn:copy-of`), other items as they
+/// are.
+fn copy_of(items: Expr) -> Result<Expr> {
+    let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
+        case document-node() return document { node() } \
+        case element() return element { node-name(.) } { $Q{urn:urdr:xslt}_ns, @*, node() } \
+        case attribute() return attribute { node-name(.) } { string(.) } \
+        case text() return text { . } \
+        case comment() return comment { . } \
+        case processing-instruction() return processing-instruction { name(.) } { string(.) } \
+        default return .)";
+    parse_template(
+        text,
+        vec![
+            ("_items", items),
+            ("_ns", copy_namespaces(ex(ExprKind::ContextItem))),
+        ],
+    )
+}
+
 fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
     let options = urdr_xq_syntax::ParseOptions {
         language: urdr_xq_syntax::Language::XQuery,
@@ -720,23 +740,89 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
             }
             // A parentless deep copy of each node (`fn:snapshot` copies the
             // ancestors too; here it is the same as `fn:copy-of`).
-            ("copy-of" | "snapshot", 0 | 1) => {
+            // A copy of the node with its ancestors, each with its
+            // attributes and namespaces but no other children (section
+            // 20.6.2); the result is the node's copy in that tree.
+            ("snapshot", 0 | 1) => {
+                // A copy of each node with copies of its ancestors, their
+                // attributes and namespaces (section 20.4.2): the
+                // ancestors are rebuilt outermost first, the innermost
+                // holding a copy of the node, and the copy is found again
+                // in the rebuilt tree.
                 let items = arg(0).unwrap_or_else(|| ex(ExprKind::ContextItem));
-                let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
-                    case document-node() return document { node() } \
-                    case element() return element { node-name(.) } { $Q{urn:urdr:xslt}_ns, @*, node() } \
-                    case attribute() return attribute { node-name(.) } { string(.) } \
-                    case text() return text { . } \
-                    case comment() return comment { . } \
-                    case processing-instruction() return processing-instruction { name(.) } { string(.) } \
-                    default return .)";
+                let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+                let (o, anc, build, slf, i, a, root, parent, n) = (
+                    g("o"),
+                    g("anc"),
+                    g("build"),
+                    g("self"),
+                    g("i"),
+                    g("a"),
+                    g("root"),
+                    g("parent"),
+                    g("n"),
+                );
+                let text = format!(
+                    "{items} ! (let {o} := . let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
+                     if (empty({anc})) then {copy} else \
+                     let {build} := function({slf}, {i}) {{ \
+                       if ({i} gt count({anc})) then \
+                         (if ({o} instance of attribute() or {o} instance of namespace-node()) \
+                          then () else {o}) \
+                       else let {a} := {anc}[{i}] return \
+                         if ({a} instance of document-node()) then document {{ {slf}({slf}, {i} + 1) }} \
+                         else element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }} }} \
+                     let {root} := {build}({build}, 1) \
+                     let {parent} := fold-left(2 to count({anc}), {root}, function({n}, {i}) {{ {n}/node() }}) \
+                     return typeswitch ({o}) \
+                       case attribute() return {parent}/@*[node-name(.) eq node-name({o})] \
+                       case namespace-node() return {namespaces} \
+                       default return {parent}/node())",
+                    items = g("_items"),
+                    copy = g("_copy"),
+                    ns = g("_ns"),
+                    namespaces = g("_namespaces"),
+                );
+                // XQuery has no namespace axis, so that step is parsed as
+                // XPath.
+                let namespaces = {
+                    let options = urdr_xq_syntax::ParseOptions {
+                        language: urdr_xq_syntax::Language::XPath,
+                        version: urdr_xq_syntax::Version::V3_1,
+                        xml11: false,
+                        update: false,
+                    };
+                    let t = format!("{parent}/namespace::*[local-name(.) eq local-name({o})]");
+                    match urdr_xq_syntax::parse_expr_in(&t, 0..t.len(), options) {
+                        Ok(mut e) => {
+                            let _ = walk_exprs(&mut e, &mut |x| {
+                                x.span = sp();
+                                Ok(())
+                            });
+                            e
+                        }
+                        Err(_) => return Ok(()),
+                    }
+                };
+                let Ok(copy) = copy_of(var(gname("o"))) else {
+                    return Ok(());
+                };
                 match parse_template(
-                    text,
+                    &text,
                     vec![
                         ("_items", items),
-                        ("_ns", copy_namespaces(ex(ExprKind::ContextItem))),
+                        ("_copy", copy),
+                        ("_ns", copy_namespaces(var(gname("a")))),
+                        ("_namespaces", namespaces),
                     ],
                 ) {
+                    Ok(t) => t,
+                    Err(_) => return Ok(()),
+                }
+            }
+            ("copy-of", 0 | 1) => {
+                let items = arg(0).unwrap_or_else(|| ex(ExprKind::ContextItem));
+                match copy_of(items) {
                     Ok(t) => t,
                     Err(_) => return Ok(()),
                 }
