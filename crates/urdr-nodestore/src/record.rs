@@ -297,6 +297,10 @@ pub(crate) struct Reader<'a> {
     /// each label is built in, so reading a label allocates only the
     /// label itself.
     prev: Option<Vec<u8>>,
+    /// Where each ordinal code of `prev` starts. A label shares a prefix
+    /// with the one before it, so only the codes from the last one that
+    /// prefix reaches into need checking again.
+    codes: Vec<usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -305,6 +309,7 @@ impl<'a> Reader<'a> {
             b,
             at: 0,
             prev: None,
+            codes: Vec::new(),
         }
     }
 
@@ -418,7 +423,19 @@ impl<'a> Reader<'a> {
             None => return Err(corrupt("first label of a chunk shares a prefix")),
         };
         l.extend_from_slice(rest);
-        ordpath::check(l).map_err(|e| corrupt(format!("bad label: {e}")))
+        // The codes wholly before `shared` were checked with the previous
+        // label; the one `shared` may cut into, and those after, are new.
+        let kept = self
+            .codes
+            .partition_point(|&c| c < shared)
+            .saturating_sub(1);
+        let mut at = self.codes.get(kept).copied().unwrap_or(0);
+        self.codes.truncate(kept);
+        while at < l.len() {
+            self.codes.push(at);
+            at += ordpath::ordinal_len(&l[at..]).map_err(|e| corrupt(format!("bad label: {e}")))?;
+        }
+        Ok(())
     }
 
     /// The label of the last labeled record read, checked; `None` before

@@ -39,8 +39,11 @@ use crate::ordpath::{self, AFTER_ALL, OrdPath};
 use crate::record::{Body, Decoded, Reader, Record, encode};
 use crate::version::keep_markup;
 
-/// The size a chunk is cut at, in bytes.
-pub const CHUNK_TARGET: usize = 16 * 1024;
+/// The size a chunk is cut at, in bytes. A lookup of one node reads its
+/// chunk from the start up to the node, so smaller chunks make lookups
+/// cheaper and cost a little space and whole-document read time (decision
+/// `chunk-size`). Used only when writing: chunks of any size read alike.
+pub const CHUNK_TARGET: usize = 4 * 1024;
 
 /// Key length of a chunk part: document (8) + chunk (4) + part (2).
 const PART_KEY: usize = 14;
@@ -222,6 +225,77 @@ fn part_key(doc: u64, chunk: u32, part: u16) -> Vec<u8> {
     k.extend_from_slice(&chunk.to_be_bytes());
     k.extend_from_slice(&part.to_be_bytes());
     k
+}
+
+/// Which records [`NodeStore::read_partial`] keeps for its targets: a
+/// target, its ancestors and its subtree, and the attributes of its
+/// ancestors. Labels sort in document order and a label is an ancestor
+/// of another exactly when its bytes are a prefix of the other's, so with
+/// the targets sorted each question is a binary search, not a pass over
+/// every target for every record read.
+struct Wanted<'a> {
+    /// The targets' labels, sorted and without duplicates.
+    sorted: Vec<&'a [u8]>,
+    /// For each of `sorted`, the nearest earlier one that is a proper
+    /// prefix of it (its nearest ancestor among the targets).
+    up: Vec<Option<usize>>,
+}
+
+impl<'a> Wanted<'a> {
+    fn new(targets: &'a [OrdPath]) -> Self {
+        let mut sorted: Vec<&[u8]> = targets.iter().map(OrdPath::as_bytes).collect();
+        sorted.sort_unstable();
+        sorted.dedup();
+        let mut up: Vec<Option<usize>> = Vec::with_capacity(sorted.len());
+        for (i, t) in sorted.iter().enumerate() {
+            // The targets that are prefixes of `t` are those on the chain
+            // of the target just before it, and the target itself.
+            let mut j = i.checked_sub(1);
+            while let Some(k) = j {
+                if t.starts_with(sorted[k]) {
+                    break;
+                }
+                j = up[k];
+            }
+            up.push(j);
+        }
+        Self { sorted, up }
+    }
+
+    /// Whether the record labeled `l` is wanted; `attribute` says whether
+    /// it is an attribute.
+    fn wants(&self, l: &[u8], attribute: bool) -> bool {
+        let at = self.sorted.partition_point(|t| *t < l);
+        // `l` is a target or the ancestor of one: the targets starting
+        // with `l` are the ones from `at` on, if any.
+        if self.sorted.get(at).is_some_and(|t| t.starts_with(l)) {
+            return true;
+        }
+        // `l` is in a target's subtree: every target that is a prefix of
+        // `l` sorts before it, and lies on the chain of the last target
+        // before it (anything between such a target and `l` starts with
+        // that target too).
+        let mut j = at.checked_sub(1);
+        while let Some(k) = j {
+            if l.starts_with(self.sorted[k]) {
+                return true;
+            }
+            j = self.up[k];
+        }
+        // An attribute of an ancestor of a target: a target longer than
+        // the attribute's element's label starts with it. Those targets
+        // start at the element's place; at most the first of them is the
+        // element itself.
+        if attribute && let Some(n) = ordpath::parent_len(l) {
+            let p = &l[..n];
+            let from = self.sorted.partition_point(|t| *t < p);
+            return self.sorted[from..]
+                .iter()
+                .take(2)
+                .any(|t| t.len() > n && t.starts_with(p));
+        }
+        false
+    }
 }
 
 impl<F: Fs + Clone> NodeStore<F> {
@@ -551,10 +625,16 @@ impl<F: Fs + Clone> NodeStore<F> {
                 e.parts
             )));
         }
-        let mut bytes = Vec::with_capacity(e.len);
-        for (_, p) in &found {
-            bytes.extend_from_slice(p);
-        }
+        // A chunk of one part (most are) is that part's bytes as read.
+        let bytes = if found.len() == 1 {
+            found.into_iter().next().map(|(_, p)| p).unwrap_or_default()
+        } else {
+            let mut bytes = Vec::with_capacity(e.len);
+            for (_, p) in &found {
+                bytes.extend_from_slice(p);
+            }
+            bytes
+        };
         if bytes.len() != e.len {
             return Err(corrupt(format!(
                 "chunk {} of document {doc} has the wrong size",
@@ -654,19 +734,9 @@ impl<F: Fs + Clone> NodeStore<F> {
         // ancestor of it, in its subtree, or an attribute of an ancestor.
         // A label is an ancestor of another exactly when its bytes are a
         // prefix of the other's.
-        let wanted = |l: &[u8], attribute: bool| {
-            targets.iter().any(|t| {
-                let t = t.as_bytes();
-                t.starts_with(l)
-                    || l.starts_with(t)
-                    || (attribute
-                        && ordpath::parent_len(l)
-                            .is_some_and(|n| t.len() > n && t.starts_with(&l[..n])))
-            })
-        };
-        let mut keep = |l: &[u8], attribute: bool| wanted(l, attribute);
-        let mut sorted: Vec<&OrdPath> = targets.iter().collect();
-        sorted.sort();
+        let wanted = Wanted::new(targets);
+        let mut keep = |l: &[u8], attribute: bool| wanted.wants(l, attribute);
+        let sorted = &wanted.sorted;
         // Whether no record after the skipped label `l`, up to `end`, is
         // wanted. Labels are in document order and an element's
         // attributes come before its children, so a wanted record after
@@ -675,11 +745,11 @@ impl<F: Fs + Clone> NodeStore<F> {
         // the first ancestor-or-self after `l` of the first target after
         // `l`.
         let done = |l: &[u8], end: &[u8]| {
-            let first = sorted.partition_point(|t| t.as_bytes() <= l);
+            let first = sorted.partition_point(|t| *t <= l);
             let Some(&t) = sorted.get(first) else {
                 return true;
             };
-            let mut a = t.as_bytes();
+            let mut a = t;
             while let Some(n) = ordpath::parent_len(a).filter(|&n| &a[..n] > l) {
                 a = &a[..n];
             }
@@ -769,5 +839,56 @@ impl<F: Fs + Clone> NodeStore<F> {
         doc: u64,
     ) -> Result<Option<Arc<StoredDocument>>> {
         Ok(self.read(snapshot, doc).await?.map(Arc::new))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+    use proptest::prelude::*;
+
+    /// What [`Wanted::wants`] answers, one target at a time.
+    fn wants_slowly(targets: &[OrdPath], l: &[u8], attribute: bool) -> bool {
+        targets.iter().any(|t| {
+            let t = t.as_bytes();
+            t.starts_with(l)
+                || l.starts_with(t)
+                || (attribute
+                    && ordpath::parent_len(l)
+                        .is_some_and(|n| t.len() > n && t.starts_with(&l[..n])))
+        })
+    }
+
+    /// A label of up to four steps; steps may carry a caret (an even
+    /// ordinal before the odd one), as labels inserted between siblings do.
+    fn label() -> impl Strategy<Value = OrdPath> {
+        prop::collection::vec((prop::option::of(0i64..3), 0i64..4), 0..5).prop_map(|steps| {
+            let mut ords = Vec::new();
+            for (caret, odd) in steps {
+                if let Some(c) = caret {
+                    ords.push(c * 2);
+                }
+                ords.push(odd * 2 + 1);
+            }
+            OrdPath::from_ordinals(&ords)
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn wanted_matches_a_pass_over_every_target(
+            targets in prop::collection::vec(label(), 1..8),
+            probes in prop::collection::vec((label(), any::<bool>()), 1..40),
+        ) {
+            let wanted = Wanted::new(&targets);
+            for (l, attribute) in &probes {
+                prop_assert_eq!(
+                    wanted.wants(l.as_bytes(), *attribute),
+                    wants_slowly(&targets, l.as_bytes(), *attribute),
+                    "label {:?}, attribute {}", l.ordinals(), attribute
+                );
+            }
+        }
     }
 }
