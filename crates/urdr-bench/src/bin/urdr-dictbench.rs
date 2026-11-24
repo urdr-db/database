@@ -40,6 +40,10 @@ use urdr_xdm::{AtomicValue, NodeKind, TreeSource};
 
 const USAGE: &str = "usage: urdr-dictbench <size> <work-dir> [--out results.json] [--samples N] [--cache-mb M] [--checkpoint-mb M] [--compact yes|no]";
 
+/// Files stored one at a time into the loaded database, to time a
+/// single save.
+const STORE_ONE_FILES: usize = 8;
+
 /// Czech UCA collation for the headword order.
 const CZECH: &str = "http://www.w3.org/2013/collation/UCA?lang=cs";
 
@@ -343,10 +347,15 @@ fn run(a: &Args) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         t.commit().await.map_err(|e| e.to_string())?;
 
-        // Bulk load: one transaction per file, as an import would.
+        // Bulk load: one transaction per file, as `urdr import` does,
+        // with the value index deferred and built once at the end
+        // (decision `bulk-import`).
         let log_start = db.trees().wal().end_lsn().0;
         let start = Instant::now();
         let mut checkpoints = 0u32;
+        cat.defer_value_index("dict")
+            .await
+            .map_err(|e| e.to_string())?;
         for (i, f) in files.iter().enumerate() {
             let xml = std::fs::read(f).map_err(|e| e.to_string())?;
             let t = db.begin().await.map_err(|e| e.to_string())?;
@@ -373,6 +382,7 @@ fn run(a: &Args) -> Result<(), String> {
                 );
             }
         }
+        cat.build_value_indexes().await.map_err(|e| e.to_string())?;
         db.checkpoint().await.map_err(|e| e.to_string())?;
         let load = start.elapsed();
         let loaded_disk = dir_size(&db_dir);
@@ -602,6 +612,32 @@ fn run(a: &Args) -> Result<(), String> {
             }
         }
 
+        // Storing one more file into the loaded database, as a user saving
+        // a document does: its index entries go in at once, each to its
+        // own place in the indexes. Last, so the lookups above do not see
+        // the copies.
+        let mut store_one: Vec<Duration> = Vec::new();
+        let step_by = (files.len() / STORE_ONE_FILES).max(1);
+        for f in files.iter().step_by(step_by).take(STORE_ONE_FILES) {
+            let xml = std::fs::read(f).map_err(|e| e.to_string())?;
+            let name = f.file_name().and_then(|n| n.to_str()).unwrap_or("x");
+            let t0 = Instant::now();
+            let t = db.begin().await.map_err(|e| e.to_string())?;
+            cat.store_xml(&t, "dict", &format!("more-{name}"), &xml)
+                .await
+                .map_err(|e| format!("{name}: {e}"))?;
+            t.commit().await.map_err(|e| e.to_string())?;
+            store_one.push(t0.elapsed());
+        }
+        let store_bytes = files
+            .iter()
+            .step_by(step_by)
+            .take(STORE_ONE_FILES)
+            .filter_map(|f| f.metadata().ok())
+            .map(|m| m.len())
+            .sum::<u64>()
+            / store_one.len().max(1) as u64;
+
         let machine = urdr_bench::machine::Machine::current();
         println!();
         println!("Machine: {}", machine.describe());
@@ -634,6 +670,12 @@ fn run(a: &Args) -> Result<(), String> {
                 r.hits as f64 / r.samples.len().max(1) as f64
             );
         }
+        println!(
+            "| store one more file ({:.0} KB), one transaction | | {:.0} | | max {:.0} | | |",
+            store_bytes as f64 / 1e3,
+            pct(&store_one, 0.5),
+            pct(&store_one, 1.0)
+        );
         let rss = rss_mb().unwrap_or(0.0);
         let peak = peak_rss_mb();
         println!(
@@ -665,6 +707,12 @@ fn run(a: &Args) -> Result<(), String> {
                     "name": name,
                     "bytes": bytes,
                 })).collect::<Vec<_>>(),
+                "store_one": {
+                    "bytes": store_bytes,
+                    "p50_ms": pct(&store_one, 0.5),
+                    "max_ms": pct(&store_one, 1.0),
+                    "samples": store_one.len(),
+                },
                 "resident_mb": rss,
                 "peak_resident_mb": peak,
                 "queries": results.iter().map(|r| serde_json::json!({
