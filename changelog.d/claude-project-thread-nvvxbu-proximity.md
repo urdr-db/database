@@ -1,3 +1,0 @@
-- `urdr-fulltext-core`: full-text search finds words by wildcard (`n?bi`, `ne*e`), fuzzy words (`vesmyr~`, `vesmyr~1`) and proximity (`"nebe země"~5`, `nebe NEAR/5 země`), with and without an index; the walk over the index's words seeks past words that cannot fit (FT-04, decision `fulltext-search-syntax`).
-- `urdr-xq-exec`: `ft:search` takes option `boost`, a map from unit names to factors that weigh their scores; facets are an XQuery `group by` over the hits (FT-04, decision `fulltext-boost-facets`).
-- `urdr-bench`: the dictionary benchmark measures proximity and fuzzy searches (FT-04).

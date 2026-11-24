@@ -1,1 +1,0 @@
-- `urdr-shell`: `\bind NAME [as TYPE] VALUE` and `\unbind [NAME]` give a query's external variables values, sent with every query and `\explain`, so scripts pass input safely instead of pasting it into the query text.

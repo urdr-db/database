@@ -1,1 +1,0 @@
-- `urdr-studio`: releases attach the offline Studio, which runs without a server, as `urdr-studio-app-VERSION.zip`, and `docs/studio/running.md` says how to publish it (ST-13 part 4).

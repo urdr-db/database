@@ -1,2 +1,0 @@
-- `urdr-client`: `Query::language`, `Query::language_version` and `Query::parameter` run XPath, ask for a language version and set serialization parameters such as `indent`.
-- `urdr-shell`: `\language xquery|xpath [VERSION]` and `\serialize NAME VALUE|off` set the query language and serialization parameters for every query.

@@ -1,1 +1,0 @@
-- TypeScript client: `connect` and `connectWebSocket` give up after 30 s by default (`connectTimeoutMs`, `0` for no limit) with `ConnectTimeoutError` when a server accepts the connection but never answers, as the Rust client does; before, they waited forever.

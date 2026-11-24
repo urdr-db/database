@@ -1,1 +1,0 @@
-- `urdr-shell`: indent results in one pass. Telling mixed content apart counted the open elements again before each text, so showing a 170 KB dictionary file took 140 ms and a 5 MB one 47 s; now 26 ms and 0.6 s, with the same output.
