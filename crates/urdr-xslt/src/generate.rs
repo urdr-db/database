@@ -172,6 +172,47 @@ fn let_(v: Name, value: Expr, ret: Expr) -> Expr {
     })
 }
 
+/// `e` lowered with the copy-namespaces mode `mode`, such as
+/// `"preserve, no-inherit"` (the engine's `urdr:copy-namespaces` pragma).
+fn copy_mode(mode: &str, e: Expr) -> Expr {
+    ex(ExprKind::Extension {
+        pragmas: vec![urdr_xq_syntax::ast::Pragma {
+            name: name(urdr_xq_functions::URDR_NAMESPACE, "copy-namespaces"),
+            contents: mode.to_owned(),
+        }],
+        body: Some(Box::new(e)),
+    })
+}
+
+/// Deep copies of the nodes in `e` that keep only the namespaces their
+/// names use (`copy-namespaces="no"`, section 11.9.1); other items stay
+/// as they are.
+fn copy_without_namespaces(e: Expr) -> Result<Expr> {
+    let copy = copy_mode(
+        "no-preserve, inherit",
+        ex(ExprKind::TransformWith {
+            base: Box::new(ex(ExprKind::ContextItem)),
+            modify: None,
+        }),
+    );
+    parse_template(
+        "$Q{urn:urdr:xslt}_items ! (if (. instance of node()) then $Q{urn:urdr:xslt}_copy else .)",
+        vec![("_items", e), ("_copy", copy)],
+    )
+}
+
+/// The element `build` makes from `content`, with `inherit-namespaces`
+/// `inherit`: when it is no, the content is made first and copied in
+/// without the new element's namespaces (sections 11.1.2 and 11.9.1),
+/// bound to the fresh variable `v`.
+fn inheriting(v: Name, inherit: bool, content: Expr, build: impl FnOnce(Expr) -> Expr) -> Expr {
+    if inherit {
+        return build(content);
+    }
+    let made = var(v.clone());
+    let_(v, content, copy_mode("preserve, no-inherit", build(made)))
+}
+
 /// `try { e } catch * { fallback }`.
 fn try_(e: Expr, fallback: Expr) -> Expr {
     ex(ExprKind::TryCatch {
@@ -1009,6 +1050,11 @@ fn qname_of(e: &XslElement, attr: &str) -> Option<QName> {
 
 fn yes(e: &XslElement, attr: &str) -> bool {
     matches!(e.text(attr), Some("yes" | "true" | "1"))
+}
+
+/// Whether the yes-or-no attribute `attr` of `e` is no (absent: false).
+fn no(e: &XslElement, attr: &str) -> bool {
+    matches!(e.text(attr).map(str::trim), Some("no" | "false" | "0"))
 }
 
 fn children<'a>(e: &'a XslElement, local: &'a str) -> impl Iterator<Item = &'a XslElement> {
@@ -3205,7 +3251,10 @@ impl Gen<'_> {
                 }
                 continue;
             }
-            if p.is_empty()
+            // The default namespace is a namespace node too, unless the
+            // element's name is unprefixed (namespace fixup binds it).
+            let unprefixed = l.name.prefix.as_deref().unwrap_or("").is_empty();
+            if (p.is_empty() && (unprefixed || u.is_empty()))
                 || p == "xml"
                 || u == XSLT_NS
                 || excluded.contains(u)
@@ -3270,10 +3319,18 @@ impl Gen<'_> {
         if sets || makes_attributes(&children) {
             content = attributes_first(content)?;
         }
-        Ok(ex(ExprKind::CompElement(
-            CompName::Name(aliased(&l.name, false)),
-            Some(Box::new(content)),
-        )))
+        let inherit = !l
+            .xsl_attrs
+            .iter()
+            .any(|(a, v)| a == "inherit-namespaces" && matches!(v.trim(), "no" | "false" | "0"));
+        let element_name = aliased(&l.name, false);
+        let v = self.fresh("content");
+        Ok(inheriting(v, inherit, content, |c| {
+            ex(ExprKind::CompElement(
+                CompName::Name(element_name),
+                Some(Box::new(c)),
+            ))
+        }))
     }
 
     /// A QName computed from the lexical name `lexical`, resolved against
@@ -4183,10 +4240,20 @@ impl Gen<'_> {
                 };
                 ex(ExprKind::CompText(Some(Box::new(value))))
             }
-            "sequence" | "copy-of" => match self.x(x, "select")? {
-                Some(sel) => sel,
-                None => content(self)?,
-            },
+            "sequence" | "copy-of" => {
+                let items = match self.x(x, "select")? {
+                    Some(sel) => sel,
+                    None => content(self)?,
+                };
+                // A copy loses the accumulator values of the original,
+                // so with `copy-accumulators="yes"` the nodes stay as they
+                // are, and keep their namespaces.
+                if x.name == "copy-of" && no(x, "copy-namespaces") && !yes(x, "copy-accumulators") {
+                    copy_without_namespaces(items)?
+                } else {
+                    items
+                }
+            }
             "fallback" | "message" if x.name == "fallback" => empty(),
             "where-populated" => {
                 // The items not deemed empty (section 8.4.1).
@@ -4373,10 +4440,13 @@ impl Gen<'_> {
                 let q = self.computed_name(x, n, ns, true);
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
                 let c = attributes_first(seq(vec![sets, content(self)?]))?;
-                ex(ExprKind::CompElement(
-                    CompName::Expr(Box::new(q)),
-                    Some(Box::new(c)),
-                ))
+                let v = self.fresh("content");
+                inheriting(v, !no(x, "inherit-namespaces"), c, |c| {
+                    ex(ExprKind::CompElement(
+                        CompName::Expr(Box::new(q)),
+                        Some(Box::new(c)),
+                    ))
+                })
             }
             "attribute" => {
                 let n = self.avt_attr(x, "name")?.unwrap_or_else(|| string(""));
@@ -4550,6 +4620,25 @@ impl Gen<'_> {
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
                 let c = attributes_first(seq(vec![sets, content(self)?]))?;
                 let dot = || ex(ExprKind::ContextItem);
+                // `copy-namespaces="no"` leaves out the element's own
+                // namespaces; namespace fixup adds those its names use.
+                let own = if no(x, "copy-namespaces") {
+                    empty()
+                } else {
+                    copy_namespaces(dot())
+                };
+                let v = self.fresh("content");
+                let element = inheriting(
+                    v,
+                    !no(x, "inherit-namespaces"),
+                    seq(vec![own, c.clone()]),
+                    |c| {
+                        ex(ExprKind::CompElement(
+                            CompName::Expr(Box::new(fn_("node-name", vec![dot()]))),
+                            Some(Box::new(c)),
+                        ))
+                    },
+                );
                 let copy = if_(
                     instance_of(
                         dot(),
@@ -4558,10 +4647,7 @@ impl Gen<'_> {
                             ty: None,
                         },
                     ),
-                    ex(ExprKind::CompElement(
-                        CompName::Expr(Box::new(fn_("node-name", vec![dot()]))),
-                        Some(Box::new(seq(vec![copy_namespaces(dot()), c.clone()]))),
-                    )),
+                    element,
                     if_(
                         instance_of(dot(), KindTest::Document(None)),
                         ex(ExprKind::CompDocument(Some(Box::new(c)))),

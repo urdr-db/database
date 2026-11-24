@@ -835,13 +835,23 @@ their in-scope namespaces, or only those their names use under `declare
 copy-namespaces no-preserve`. Under `no-inherit` a copied element does
 not inherit its new parent's namespaces: the copy undeclares them (the
 tree keeps an empty URI for the prefix, which XML 1.0 output leaves out).
+Elements below the copied element keep exactly their own in-scope
+namespaces and, under `inherit`, the new parent's: a binding their copied
+ancestor has and they lack is undeclared in the copy too (XQuery 3.1,
+section 3.9.1.3). The pragma `urdr:copy-namespaces` sets the mode for the
+constructors, `copy … modify` and `transform with` expressions in its
+body, as the prolog declaration does for the whole module:
+`(# urdr:copy-namespaces no-preserve, inherit #) { $doc transform with {} }`
+(`XQST0013` for contents that are not a mode). XSLT uses it for
+`copy-namespaces="no"` and `inherit-namespaces="no"`.
 
 An element's in-scope namespaces are those declared by its own and its
 enclosing direct constructors' namespace declaration attributes, plus
 namespace fixup for its own names. An element built in an enclosed
 expression (`<a xmlns:p="u">{element b {}}</a>`) therefore has `p` in
 scope too, while a binding fixup made for the parent's names (`<e
-a:x="1"><n/></e>`) is not inherited by a nested element. A namespace
+a:x="1"><n/></e>`) is not inherited by a nested element; a namespace
+node in the nested element may bind that prefix again. A namespace
 node that binds the prefix fixup chose for the element's name renames
 the element to an `ns0`-style prefix; one that conflicts with a declared
 prefix, or puts a default namespace on an element in no namespace,

@@ -13,7 +13,10 @@
 //! default) and only the ones their names use under `no-preserve`. Under
 //! `copy-namespaces no-inherit` a copied element does not inherit the
 //! namespaces of its new parent: the copy undeclares them (an empty URI),
-//! so its in-scope namespaces are only its own.
+//! so its in-scope namespaces are only its own. An element below the
+//! copied node keeps exactly its own in-scope namespaces and, under
+//! `inherit`, those of the new parent: none that a copied ancestor has
+//! and it lacks.
 //!
 //! Types: under `declare construction preserve`, the default, a
 //! constructed element is `xs:anyType` and a copied element or attribute
@@ -280,6 +283,9 @@ struct Frame {
     /// Prefixes that namespace fixup bound on this element (for its name
     /// or an attribute's), rather than a declaration.
     fixup: Vec<Arc<str>>,
+    /// Prefixes undeclared only because the parent's namespace fixup
+    /// bound them, which a namespace node may bind again.
+    released: Vec<Arc<str>>,
     /// The attributes added so far, for duplicate checks.
     attributes: Vec<QName>,
     /// Whether a child other than an attribute or namespace was added.
@@ -295,6 +301,7 @@ impl Frame {
             scope: Vec::new(),
             own: Vec::new(),
             fixup: Vec::new(),
+            released: Vec::new(),
             attributes: Vec::new(),
             content: false,
             document: true,
@@ -409,6 +416,7 @@ impl<'c> Builder<'c> {
             scope,
             own,
             fixup,
+            released: Vec::new(),
             attributes: Vec::new(),
             content: false,
             document: false,
@@ -560,8 +568,12 @@ impl<'c> Builder<'c> {
         }
         match frame.own.iter().find(|(p, _)| &**p == prefix) {
             Some((_, u)) if &**u == uri => return Ok(()),
-            // A prefix this element undeclares may be bound again.
-            Some((_, u)) if u.is_empty() && !prefix.is_empty() => {}
+            // A prefix this element undeclares may be bound again; the
+            // default namespace only when the undeclaration came from the
+            // parent's fixup.
+            Some((_, u))
+                if u.is_empty()
+                    && (!prefix.is_empty() || frame.released.iter().any(|p| &**p == prefix)) => {}
             Some(_) => {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
@@ -593,6 +605,7 @@ impl<'c> Builder<'c> {
         let name = element_name(name, cx, op.span)?;
         let mut own = namespaces.clone();
         let prefix = name.prefix().unwrap_or("");
+        let mut released = Vec::new();
         match self.frames.last() {
             // The root of a new tree: the namespace declaration attributes
             // of enclosing direct constructors are in scope, unless the
@@ -617,11 +630,15 @@ impl<'c> Builder<'c> {
                         && lookup(&parent.scope, p).is_some_and(|u| !u.is_empty())
                     {
                         own.push((Arc::clone(p), Arc::from("")));
+                        released.push(Arc::clone(p));
                     }
                 }
             }
         }
         self.start_element(name, own, op.span)?;
+        if let Some(f) = self.frames.last_mut() {
+            f.released = released;
+        }
         if self.preserve
             && let Some(k) = self.tree.open_key()
         {
@@ -775,11 +792,18 @@ impl<'c> Builder<'c> {
             NodeKind::Text => self.text(&tree.string_value(node), span),
             NodeKind::Comment | NodeKind::ProcessingInstruction => self.leaf(tree, node, span),
             NodeKind::Document | NodeKind::Element => {
+                // The namespaces the copies below the copied node may
+                // inherit: the new parent's, under `inherit`.
+                let target: Vec<Binding> = if copy.inherit {
+                    self.scope().to_vec()
+                } else {
+                    Vec::new()
+                };
                 // Walk the subtree without recursion: `open` holds the
                 // source elements being copied.
                 let mut open: Vec<NodeKey> = Vec::new();
                 let mut next = if tree.kind(node) == NodeKind::Element {
-                    self.open_copy(tree, node, copy, span)?;
+                    self.open_copy(tree, node, copy, None, span)?;
                     open.push(node);
                     tree.first_child(node)
                 } else {
@@ -789,7 +813,7 @@ impl<'c> Builder<'c> {
                     match next {
                         Some(k) => match tree.kind(k) {
                             NodeKind::Element => {
-                                self.open_copy(tree, k, copy, span)?;
+                                self.open_copy(tree, k, copy, Some(&target), span)?;
                                 open.push(k);
                                 next = tree.first_child(k);
                             }
@@ -832,12 +856,15 @@ impl<'c> Builder<'c> {
         r.map_err(|e| xml_error(&e, span))
     }
 
-    /// Opens a copy of a source element with its attributes.
+    /// Opens a copy of a source element with its attributes. `target` is
+    /// `None` for the copied node itself, and for an element below it the
+    /// namespaces it may inherit from the new parent of the copied node.
     fn open_copy(
         &mut self,
         tree: &dyn TreeSource,
         node: NodeKey,
         copy: CopyNamespaces,
+        target: Option<&[Binding]>,
         span: Span,
     ) -> R<()> {
         let Some(name) = tree.name(node) else {
@@ -855,10 +882,28 @@ impl<'c> Builder<'c> {
                 own.push((Arc::clone(p), Arc::clone(u)));
             }
         }
-        if !copy.inherit {
-            // The copy keeps only its own namespaces: every other binding
-            // of the new parent is undeclared, except prefixes its names
-            // use, which namespace fixup binds.
+        // Bindings of the new parent the copy does not get: under
+        // `no-inherit`, every one the source element lacks; below the
+        // copied node, those that come from its copied ancestors rather
+        // than from the new parent of the copy (XQuery 3.1, section
+        // 3.9.1.3, rule 1e). They are undeclared, or bound back to the
+        // new parent's namespace, except prefixes the element's names use,
+        // which namespace fixup binds.
+        let mut dropped: Vec<Binding> = Vec::new();
+        if target.is_some() || !copy.inherit {
+            for (p, u) in scope {
+                if &**p == "xml" || u.is_empty() || source.iter().any(|(q, _)| q == p) {
+                    continue;
+                }
+                let replacement = match target.and_then(|t| lookup(t, p)) {
+                    Some(t) if t == &**u => continue,
+                    Some(t) => Arc::from(t),
+                    None => Arc::from(""),
+                };
+                dropped.push((Arc::clone(p), replacement));
+            }
+        }
+        if !dropped.is_empty() {
             let mut used = vec![name.prefix().unwrap_or("").to_owned()];
             let mut a = tree.first_attribute(node);
             while let Some(k) = a {
@@ -867,15 +912,11 @@ impl<'c> Builder<'c> {
                 }
                 a = tree.next_attribute(k);
             }
-            for (p, u) in scope {
-                if &**p != "xml"
-                    && !u.is_empty()
-                    && !source.iter().any(|(q, _)| q == p)
-                    && !used.iter().any(|q| q == &**p)
-                {
-                    own.push((Arc::clone(p), Arc::from("")));
-                }
-            }
+            own.extend(
+                dropped
+                    .into_iter()
+                    .filter(|(p, _)| !used.iter().any(|q| q == &**p)),
+            );
         }
         self.start_element(name, own, span)?;
         let element = self.tree.open_key();

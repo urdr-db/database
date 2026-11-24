@@ -120,6 +120,16 @@ stylesheet text
      and in `xsl:iterate` it is the static error `XTSE3520`;
    - `xsl:map` merges its content with duplicates rejected: an item that
      is not a map is `XTTE3375`, a repeated key `XTDE3365`;
+   - a literal result element carries the stylesheet's namespaces as
+     namespace nodes, the default namespace included when its own name
+     has a prefix. `inherit-namespaces="no"` on it, `xsl:element` or
+     `xsl:copy` makes the content first and copies it in under the
+     pragma `urdr:copy-namespaces preserve, no-inherit`;
+     `copy-namespaces="no"` on `xsl:copy` leaves out the element's own
+     namespaces, and on `xsl:copy-of` copies each node with
+     `transform with {}` under `no-preserve`. With
+     `copy-accumulators="yes"` that copy is not made, since a copy would
+     lose the accumulator values, so the nodes keep their namespaces;
    - `xsl:evaluate` calls the engine function `xpath:evaluate` (decision
      `xsl-evaluate`) with the element's namespaces and
      `xpath-default-namespace`, or the in-scope namespaces of the

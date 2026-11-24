@@ -203,6 +203,40 @@ fn copy_namespaces_no_inherit() {
 }
 
 #[test]
+fn copies_below_the_copied_node_keep_their_namespaces() {
+    // `f` lacks `p` after a no-inherit copy; copying its tree again
+    // (preserve, inherit) does not give it `p` back from its copied
+    // ancestor, only the new parent's `r`.
+    assert_eq!(
+        xml(&format!(
+            "{PREFIXES} \
+             let $e := <e><f/></e> \
+             let $t := (# urdr:copy-namespaces preserve, no-inherit #) {{ <a xmlns:p='u'>{{$e}}</a> }} \
+             return (local:p($t//f), '|', local:p(<d xmlns:r='w'>{{$t}}</d>//f))"
+        )),
+        "xml | r xml"
+    );
+}
+
+#[test]
+fn copy_namespaces_pragma() {
+    // `urdr:copy-namespaces` sets the mode for the constructors in its
+    // body, as the prolog declaration does for the whole query.
+    assert_eq!(
+        xml(&format!(
+            "{PREFIXES} let $b := <b xmlns:q='v'/> \
+             return (local:p(((# urdr:copy-namespaces no-preserve, inherit #) {{ <a xmlns:p='u'>{{$b}}</a> }})/b), \
+                     '|', local:p(<a xmlns:p='u'>{{$b}}</a>/b))"
+        )),
+        "p xml | p q xml"
+    );
+    assert_eq!(
+        error("(# urdr:copy-namespaces keep #) { <a/> }"),
+        "err:XQST0013"
+    );
+}
+
+#[test]
 fn enclosing_declarations_and_fixup() {
     // Declarations of enclosing direct constructors are in scope for an
     // element built in an enclosed expression.
@@ -233,6 +267,15 @@ fn namespace_nodes_and_element_names() {
              return (prefix-from-QName(node-name($r)) != 'p', namespace-uri-for-prefix('p', $r))"
         ),
         "true u1"
+    );
+    // An element built into a parent whose name fixup bound the default
+    // namespace may bind it again with a namespace node.
+    assert_eq!(
+        xml(
+            "namespace-uri-for-prefix('', element { QName('u1', 'a') } { \
+               element { QName('u2', 'b:b') } { namespace { '' } { 'u1' } } }/*)"
+        ),
+        "u1"
     );
     // A default namespace on an element in no namespace is an error.
     assert_eq!(

@@ -848,3 +848,34 @@ fn xsl_evaluate_compiles_its_target_expression() {
         "XPTY0004"
     );
 }
+
+#[test]
+fn copied_elements_keep_the_namespaces_asked_for() {
+    let body = r#"
+        <xsl:variable name="inner"><r xmlns="uri:r" xmlns:s="uri:s"/></xsl:variable>
+        <xsl:template match="/">
+          <!-- inherit-namespaces="no": the copy does not get d. -->
+          <xsl:variable name="v">
+            <c xmlns:d="uri:d" xsl:inherit-namespaces="no"><xsl:copy-of select="$inner/*"/></c>
+          </xsl:variable>
+          <!-- copy-namespaces="no": the copy loses s, and inherits d. -->
+          <xsl:variable name="w">
+            <c xmlns:d="uri:d"><xsl:copy-of select="$inner/*" copy-namespaces="no"/></c>
+          </xsl:variable>
+          <!-- xsl:copy with inherit-namespaces="no". -->
+          <xsl:variable name="y">
+            <xsl:for-each select="$w/*">
+              <xsl:copy inherit-namespaces="no"><xsl:copy-of select="$inner/*"/></xsl:copy>
+            </xsl:for-each>
+          </xsl:variable>
+          <!-- A prefixed literal element has the default namespace too. -->
+          <xsl:variable name="x"><a xmlns="uri:a"><b:b xmlns:b="uri:b"/></a></xsl:variable>
+          <out v="{sort(in-scope-prefixes($v//*:r))}" w="{sort(in-scope-prefixes($w//*:r))}"
+               y="{sort(in-scope-prefixes($y//*:r))}" x="{namespace-uri-for-prefix('', $x//*:b)}"/>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, "<a/>"),
+        r#"<out v=" s xml" w=" d xml" y=" s xml" x="uri:a"/>"#
+    );
+}
