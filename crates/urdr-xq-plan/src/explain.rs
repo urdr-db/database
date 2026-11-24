@@ -365,7 +365,9 @@ fn label(kind: &OpKind) -> String {
         OpKind::Unary { negate, .. } => format!("Unary {}", if *negate { "-" } else { "+" }),
         OpKind::Range(..) => "Range".into(),
         OpKind::Concat(_) => "Concat".into(),
-        OpKind::SetOperation { op, .. } => format!("SetOperation {op:?}").to_lowercase(),
+        OpKind::SetOperation { op, .. } => {
+            format!("SetOperation {}", format!("{op:?}").to_lowercase())
+        }
         OpKind::NodeComparison { op, .. } => format!(
             "NodeComparison {}",
             match op {
