@@ -1,1 +1,0 @@
-- `urdr-engine`: the schema cache docs now say that schema-defined types are freed when their schema is dropped (security finding L7).
