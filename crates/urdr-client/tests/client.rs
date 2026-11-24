@@ -527,7 +527,11 @@ async fn fulltext_indexes() {
     let mut db = admin(&server).await;
     db.create_database("dictdb").await.unwrap();
     db.create_collection("dictdb", "dict").await.unwrap();
-    for (name, text) in [("a.xml", "černý pes"), ("b.xml", "pes a kočka")] {
+    for (name, text) in [
+        ("a.xml", "černý pes"),
+        ("b.xml", "pes a kočka"),
+        ("c.xml", "honí psa"),
+    ] {
         let doc = format!("<dict><entry><def>{text}</def></entry></dict>");
         db.store_document(
             "dictdb",
@@ -599,6 +603,27 @@ async fn fulltext_indexes() {
         .await
         .unwrap_err();
     assert_eq!(e.code(), Some("urdr:RES0001"), "{e}");
+
+    // FT-07: an index with lemmas answers searches by lemma.
+    db.create_fulltext_index(v1::CreateFullTextIndex {
+        name: "lemmas".into(),
+        lemmas: true,
+        ..index.clone()
+    })
+    .await
+    .unwrap();
+    let listed = db.list_indexes("dictdb", "dict").await.unwrap();
+    assert!(listed[0].full_text[0].lemmas, "{listed:?}");
+    let q = "ft:search(collection('dictdb/dict')//def, 'pes', map { 'lemma': true() }) ! string()";
+    let plan = db.explain(&Query::new(q)).await.unwrap();
+    assert!(
+        plan.contains("FullTextScan #0 fulltext-index lemmas"),
+        "{plan}"
+    );
+    let r = db.query(&Query::new(q)).await.unwrap();
+    let mut texts: Vec<String> = r.items.iter().map(urdr_client::Item::text).collect();
+    texts.sort();
+    assert_eq!(texts, ["honí psa", "pes a kočka", "černý pes"]);
 }
 
 /// Range indexes and the value index switch (decision `index-admin`).

@@ -926,6 +926,10 @@ message CreateFullTextIndex {
   string language = 8;
   // True to turn off the medieval Latin spelling rules for Latin text.
   bool no_latin_rules = 9;
+  // True to also file each word under its lemmas (base forms), so that
+  // `ft:search` with option `lemma` uses the index. Off by default: it adds
+  // a key for each lemma of each word (FT-07).
+  bool lemmas = 10;
 }
 
 // Lists the indexes of collection `collection` of `database`, or, with
@@ -948,6 +952,7 @@ message FullTextIndexInfo {
   repeated string skip = 5;
   string language = 6;
   bool no_latin_rules = 7;
+  bool lemmas = 8;
 }
 
 // The indexes of one collection.
