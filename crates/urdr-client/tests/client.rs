@@ -1391,3 +1391,75 @@ async fn queries_choose_their_language_and_serialization() {
         r.items[0].text()
     );
 }
+
+#[tokio::test]
+async fn query_streams_hand_out_items_and_cancel() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+
+    // Items one at a time, then the figures of ResultEnd.
+    let mut s = db.query_stream(&Query::new("1 to 3")).await.unwrap();
+    assert_eq!(s.elapsed_micros(), None);
+    let mut texts = Vec::new();
+    while let Some(item) = s.next().await.unwrap() {
+        texts.push(item.text());
+    }
+    assert_eq!(texts, ["1", "2", "3"]);
+    assert!(s.elapsed_micros().is_some());
+    assert_eq!(s.documents_changed(), Some(0));
+    // Cancelling a query that ended does nothing.
+    assert!(!s.cancel().await.unwrap());
+    drop(s);
+
+    // An item larger than a frame arrives in pieces and is handed out whole.
+    let big = "string-join((1 to 60000) ! 'ab')";
+    let mut s = db.query_stream(&Query::new(big)).await.unwrap();
+    let item = s.next().await.unwrap().unwrap();
+    assert_eq!(item.data.len(), 120_000);
+    assert!(s.next().await.unwrap().is_none());
+    drop(s);
+
+    // A long query stops when cancelled, and the connection goes on.
+    let long = "count((1 to 2000000000)[. mod 7 = 3])";
+    let mut s = db.query_stream(&Query::new(long)).await.unwrap();
+    assert!(s.cancel().await.unwrap());
+    assert!(s.next().await.unwrap().is_none());
+    drop(s);
+    let r = db.query(&Query::new("1 + 1")).await.unwrap();
+    assert_eq!(r.items[0].text(), "2");
+
+    // A stream dropped while its query runs cancels it with the next
+    // request, and what the server still sends for it is skipped.
+    let s = db.query_stream(&Query::new(long)).await.unwrap();
+    drop(s);
+    let r = db.query(&Query::new("2 + 2")).await.unwrap();
+    assert_eq!(r.items[0].text(), "4");
+
+    // An error ends the stream.
+    let mut s = db.query_stream(&Query::new("1 div 0")).await.unwrap();
+    let e = s.next().await.unwrap_err();
+    assert!(
+        matches!(&e, ClientError::Server(e) if e.code == "err:FOAR0001"),
+        "{e:?}"
+    );
+    assert!(s.next().await.unwrap().is_none());
+    drop(s);
+
+    // Streams work in a transaction too.
+    db.create_database("s").await.unwrap();
+    let mut t = db.begin("s").await.unwrap();
+    let mut s = t.query_stream(&Query::new("(4, 5)")).await.unwrap();
+    assert_eq!(s.next().await.unwrap().unwrap().text(), "4");
+    assert_eq!(s.next().await.unwrap().unwrap().text(), "5");
+    assert!(s.next().await.unwrap().is_none());
+    drop(s);
+    // A cancelled step changes nothing, and the transaction stays open.
+    let mut s = t.query_stream(&Query::new(long)).await.unwrap();
+    assert!(s.cancel().await.unwrap());
+    drop(s);
+    assert_eq!(
+        t.query(&Query::new("6")).await.unwrap().items[0].text(),
+        "6"
+    );
+    t.commit().await.unwrap();
+}

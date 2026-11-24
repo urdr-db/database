@@ -1,0 +1,2 @@
+- `urdr-client`: `Client::query_stream` and `Transaction::query_stream` hand out a query's items as they arrive, and `QueryStream::cancel` stops the query on the server; a stream dropped early is cancelled with the next request.
+- `urdr-shell`: query results print item by item as they arrive, and Ctrl+C while a query runs cancels it and keeps the shell open.
