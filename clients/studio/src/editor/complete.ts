@@ -1,6 +1,7 @@
 // Completion shared by query and document tabs: a drop-down of what fits
 // at the cursor, and the highlighted entry previewed as ghost text after
-// the cursor. Enter or Tab takes it, Esc closes the list, Ctrl+Space opens it.
+// the cursor. Enter or Tab takes it, Esc closes the list, Ctrl/⌘. (as
+// VS Code's quick fix) or Ctrl+Space opens it wherever the cursor is.
 import { Prec, type EditorState, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import {
@@ -9,6 +10,7 @@ import {
   completionKeymap,
   completionStatus,
   selectedCompletion,
+  startCompletion,
   type Completion,
   type CompletionSource,
 } from "@codemirror/autocomplete";
@@ -113,7 +115,7 @@ export function completion(sources?: CompletionSource[]): Extension[] {
     autocompletion({ override: sources, icons: false, maxRenderedOptions: 80, defaultKeymap: false }),
     // Above the editor's own keys, so that Tab and Enter take an entry
     // while the drop-down is open and indent or break the line otherwise.
-    Prec.high(keymap.of([...completionKeymap, { key: "Tab", run: acceptCompletion }])),
+    Prec.high(keymap.of([...completionKeymap, { key: "Tab", run: acceptCompletion }, { key: "Mod-.", run: startCompletion, preventDefault: true }])),
     ghostText,
     completionTheme,
   ];
