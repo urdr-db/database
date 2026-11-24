@@ -112,7 +112,14 @@ stylesheet text
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of
-     the modules must agree (`XTSE3087`).
+     the modules must agree (`XTSE3087`);
+   - a template parameter converts a supplied value to its type with
+     `XTTE0590` and its default with `XTTE0600`. A parameter with an
+     `as` type that excludes the empty sequence and no default is
+     implicitly mandatory: when no value is given it raises `XTDE0700`,
+     and in `xsl:iterate` it is the static error `XTSE3520`;
+   - `xsl:map` merges its content with duplicates rejected: an item that
+     is not a map is `XTTE3375`, a repeated key `XTDE3365`.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

@@ -649,8 +649,36 @@ impl<'s> Checker<'s> {
             {
                 return Err(self.err("XTSE0020", "the unnamed mode is always private", e.pos));
             }
+            "output" if e.text("method").is_some_and(|m| !is_method(m.trim())) => {
+                return Err(self.err(
+                    "XTSE1570",
+                    format!(
+                        "'{}' is not an output method",
+                        e.text("method").unwrap_or_default().trim()
+                    ),
+                    e.pos,
+                ));
+            }
+            "analyze-string"
+                if xsl_children(e, "matching-substring").next().is_none()
+                    && xsl_children(e, "non-matching-substring").next().is_none() =>
+            {
+                return Err(self.err(
+                    "XTSE1130",
+                    "xsl:analyze-string needs xsl:matching-substring or xsl:non-matching-substring",
+                    e.pos,
+                ));
+            }
             "iterate" => {
                 self.unique_params(e, "param", "XTSE0580")?;
+                // Every parameter of xsl:iterate needs an initial value.
+                if xsl_children(e, "param").any(crate::generate::implicitly_mandatory) {
+                    return Err(self.err(
+                        "XTSE3520",
+                        "a parameter of xsl:iterate needs a select attribute, content or a type that allows the empty sequence",
+                        e.pos,
+                    ));
+                }
             }
             "apply-templates" if self.s.declared_modes => match e.text("mode").map(str::trim) {
                 Some("#current") => {}
@@ -952,4 +980,20 @@ fn char_digit_value(c: char) -> Option<u32> {
         .iter()
         .find(|z| (**z..**z + 10).contains(&c))
         .map(|z| c - z)
+}
+
+/// Whether `m` names an output method: one of the methods of the
+/// serialization specification, or a name in a namespace (section 26).
+fn is_method(m: &str) -> bool {
+    use crate::xpath::is_ncname;
+    if matches!(m, "xml" | "html" | "xhtml" | "text" | "json" | "adaptive") {
+        return true;
+    }
+    if let Some(rest) = m.strip_prefix("Q{") {
+        return rest
+            .split_once('}')
+            .is_some_and(|(uri, local)| !uri.is_empty() && is_ncname(local));
+    }
+    m.split_once(':')
+        .is_some_and(|(p, l)| is_ncname(p) && is_ncname(l))
 }

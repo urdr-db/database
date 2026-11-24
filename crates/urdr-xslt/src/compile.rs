@@ -1381,11 +1381,16 @@ impl<'a, 'o> Compiler<'a, 'o> {
         }
     }
 
+    /// Checks that an element required to be empty has no content. The
+    /// tree keeps whitespace only where `xml:space="preserve"` is in
+    /// scope, and that whitespace is content, except in `xsl:mode`,
+    /// whose whitespace is always stripped (section 4.3).
     fn check_empty(&self, e: &Element) -> Result<()> {
+        let xml_space = |t: &str| t.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'));
         if let Some(n) = e
             .children
             .iter()
-            .find(|n| !matches!(n, Node::Text(t, _) if t.trim().is_empty()))
+            .find(|n| !matches!(n, Node::Text(t, _) if xml_space(t) && e.is_xsl("mode")))
         {
             let pos = match n {
                 Node::Element(c) => c.pos,
@@ -1506,16 +1511,20 @@ impl<'a, 'o> Compiler<'a, 'o> {
         })?;
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
         crate::pattern::check(&e).map_err(|x| self.at_span(x, pos))?;
-        // current-group() and current-grouping-key() have no value in a
-        // pattern.
+        // current-group(), current-grouping-key(), current-merge-group()
+        // and current-merge-key() have no value in a pattern. An
+        // unprefixed function name is in the default function namespace.
         let mut probe = e.clone();
         crate::xpath::walk_exprs(&mut probe, &mut |x| match &x.kind {
             urdr_xq_syntax::ast::ExprKind::FunctionCall { name, args }
-                if args.is_empty() && name.uri.as_deref() == Some(crate::names::FN_NS) =>
+                if name.uri.as_deref() == Some(crate::names::FN_NS)
+                    || name.uri.is_none() && name.prefix.is_none() =>
             {
-                let code = match name.local.as_str() {
-                    "current-group" => "XTSE1060",
-                    "current-grouping-key" => "XTSE1070",
+                let code = match (name.local.as_str(), args.len()) {
+                    ("current-group", 0) => "XTSE1060",
+                    ("current-grouping-key", 0) => "XTSE1070",
+                    ("current-merge-group", 0 | 1) => "XTSE3470",
+                    ("current-merge-key", 0) => "XTSE3500",
                     _ => return Ok(()),
                 };
                 Err((
@@ -1630,7 +1639,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             }
             Kind::Avt => Value::Avt(self.avt(&a.value, pos, settings)?),
             Kind::Text => {
-                if name == "priority" && a.value.trim().parse::<f64>().is_err() {
+                if name == "priority" && !is_decimal(a.value.trim()) {
                     return Err(self.at(
                         err(
                             "XTSE0530",
@@ -2451,4 +2460,14 @@ fn self_document_steps(e: &mut Expr, text: &crate::xpath::XPathText) {
         }
         _ => {}
     }
+}
+
+/// Whether `s` is in the lexical space of `xs:decimal`: an optional sign
+/// and digits with at most one decimal point, no exponent.
+fn is_decimal(s: &str) -> bool {
+    let digits = s.strip_prefix(['+', '-']).unwrap_or(s);
+    let (int, frac) = digits.split_once('.').unwrap_or((digits, ""));
+    !(int.is_empty() && frac.is_empty())
+        && int.bytes().all(|b| b.is_ascii_digit())
+        && frac.bytes().all(|b| b.is_ascii_digit())
 }
