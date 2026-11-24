@@ -292,6 +292,16 @@ test("suggests what the document's schema allows", async ({ page }) => {
   await page.keyboard.press("ArrowDown");
   await take(page);
   await expect.poll(() => text(page, "Document")).toContain('<l:letter status="sent"><');
+
+  // The tag has its status now, so it is not offered again.
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < "<l:letter".length; i++) await page.keyboard.press("ArrowRight");
+  await page.keyboard.type(" ");
+  await page.keyboard.press("ControlOrMeta+Period");
+  await page.waitForTimeout(300);
+  await expect(option(page, "status")).toHaveCount(0);
+  await page.keyboard.press("Escape");
 });
 
 test("the context form suggests databases, collections and documents as the user types", async ({ page }) => {

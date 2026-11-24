@@ -219,8 +219,30 @@ export function documentCompletions(outline: () => SchemaOutline | undefined = (
     }
     const source = known.source;
     const result = source(ctx) as CompletionResult | null;
-    return result && { ...result, options: result.options.map(withValue) };
+    if (!result) return null;
+    // An attribute the tag already has is not offered again.
+    const present = result.options.some((o) => o.type === "property") ? attributesOnTag(ctx.state.doc, result.from) : undefined;
+    const options = present?.size ? result.options.filter((o) => o.type !== "property" || !present.has(o.label)) : result.options;
+    return { ...result, options: options.map(withValue) };
   };
+}
+
+/** The names of the attributes on the tag around `pos`, read from the
+ * text (a tag being typed is not in the syntax tree yet), without the
+ * name being typed at `pos`. */
+export function attributesOnTag(doc: Text, pos: number): Set<string> {
+  const before = doc.sliceString(Math.max(0, pos - 2000), pos);
+  const open = before.lastIndexOf("<");
+  if (open < 0 || before.lastIndexOf(">") > open) return new Set();
+  const afterText = doc.sliceString(pos, Math.min(doc.length, pos + 2000));
+  const end = afterText.search(/[<>]/);
+  // Past the word being typed, so that it does not count as present.
+  const after = (end < 0 ? afterText : afterText.slice(0, end)).replace(/^[^\s=>/]*/, "");
+  const names = new Set<string>();
+  // Values are dropped first: text in one may look like `name=`.
+  const tag = `${before.slice(open)} ${after}`.replace(/"[^"]*"|'[^']*'/g, '""');
+  for (const m of tag.matchAll(/\s([^\s=>/"']+)\s*=/g)) names.add(m[1]!);
+  return names;
 }
 
 /** The ids the document has, as an attribute that refers to them takes
