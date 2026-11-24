@@ -102,7 +102,7 @@ test("shows the server's metrics to administrators", async ({ page }) => {
   await page.getByRole("radio", { name: "Metrics" }).click();
   await expect(page.getByText("What the server has counted since it started")).toBeVisible();
   const summary = page.getByLabel("Summary");
-  await expect(summary).toContainText(/Urdr \d+\.\d+\.\d+, up/);
+  await expect(summary).toContainText(/Urdr \d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?, up/);
   await expect(summary).toContainText(/\d+ open now/);
   const kinds = page.getByRole("table", { name: "Requests by kind" }).getByRole("row");
   await expect(kinds.filter({ hasText: "Run query" })).toBeVisible();
