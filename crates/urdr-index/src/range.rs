@@ -12,7 +12,7 @@
 //! engine supplies. [`SimpleKeyEvaluator`] covers plain relative paths and
 //! is the default until the engine plugs in the full evaluator.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -24,9 +24,11 @@ use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
 use urdr_xdm::{AtomicType, AtomicValue, NodeKey, NodeKind, Payload, TreeSource};
 use urdr_xsd_types::{NoPrefixes, cast};
 
+use crate::PathId;
 use crate::path::{
     IndexError, NameTest, NodeTest, PathIndex, Posting, Result, Step, StepAxis, corrupt,
 };
+use crate::pipeline::{BuildDoc, Pipeline, PipelineFailed};
 use crate::sort::{Merged, Sorter};
 use crate::value::ValueHit;
 
@@ -108,7 +110,18 @@ pub trait KeyEvaluator {
         doc: &Arc<StoredDocument>,
         node: NodeKey,
     ) -> std::result::Result<Vec<AtomicValue>, String>;
+
+    /// Makes evaluators that give the same answers on other threads, for
+    /// index builds that compute keys on helper threads (decision
+    /// `parallel-builds`); `None`, the default, keeps every evaluation on
+    /// the calling thread.
+    fn for_threads(&self) -> Option<EvaluatorFactory> {
+        None
+    }
 }
+
+/// Makes a [`KeyEvaluator`] for a helper thread ([`KeyEvaluator::for_threads`]).
+pub type EvaluatorFactory = Arc<dyn Fn() -> Box<dyn KeyEvaluator + Send> + Send + Sync>;
 
 /// Evaluates plain relative paths without the XQuery engine: `.`, child
 /// element names, `*`, and a final `@name` or `@*`, joined by `/`, with
@@ -173,6 +186,10 @@ fn local_matches(doc: &StoredDocument, k: NodeKey, want: Option<&str>) -> bool {
 }
 
 impl KeyEvaluator for SimpleKeyEvaluator {
+    fn for_threads(&self) -> Option<EvaluatorFactory> {
+        Some(Arc::new(|| Box::new(SimpleKeyEvaluator)))
+    }
+
     fn check(&self, expr: &str) -> std::result::Result<(), String> {
         simple_steps(expr).map(|_| ())
     }
@@ -289,6 +306,7 @@ fn put_double(out: &mut Vec<u8>, f: f64) -> Option<bool> {
 }
 
 /// A field encoder with its collation resolved.
+#[derive(Clone)]
 struct FieldCodec {
     ty: KeyType,
     collation: Option<Collation>,
@@ -536,6 +554,7 @@ fn summary(entries: &[Entry]) -> [u8; 12] {
 }
 
 /// A declared index ready for use: its ID, definition and encoders.
+#[derive(Clone)]
 pub struct RangeIndexHandle {
     id: u64,
     def: RangeIndexDef,
@@ -669,62 +688,76 @@ impl<F: Fs + Clone> RangeIndex<F> {
         paths: &PathIndex<F>,
         doc: &Arc<StoredDocument>,
     ) -> Result<Vec<Entry>> {
-        let targets = paths.match_paths(&index.def.target);
-        let mut out = Vec::new();
-        for (path, label) in paths.postings_of(doc).await? {
-            if !targets.contains(&path) {
-                continue;
-            }
-            let node = doc
-                .find(&label)
-                .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
-            // Each field's encoded values; the node is indexed under every
-            // combination.
-            let mut keys: Vec<(Vec<u8>, bool)> = vec![(index.id.to_be_bytes().to_vec(), false)];
-            for (f, codec) in index.def.fields.iter().zip(&index.codecs) {
-                let values = eval.evaluate(&f.expr, doc, node).map_err(|e| {
-                    IndexError::Evaluation(format!("key `{}` on node {label}: {e}", f.expr))
-                })?;
-                let mut encoded = Vec::new();
-                for v in &values {
-                    let mut b = Vec::new();
-                    if let Some(cut) = codec.put(&mut b, v) {
-                        encoded.push((b, cut));
-                    }
-                }
-                encoded.sort();
-                encoded.dedup();
-                if keys.len().saturating_mul(encoded.len()) > MAX_KEYS_PER_NODE {
-                    return Err(IndexError::Evaluation(format!(
-                        "node {label} has more than {MAX_KEYS_PER_NODE} keys"
-                    )));
-                }
-                keys = keys
-                    .iter()
-                    .flat_map(|(k, c)| {
-                        encoded.iter().map(move |(e, ec)| {
-                            let mut k = k.clone();
-                            k.extend_from_slice(e);
-                            (k, *c || *ec)
-                        })
-                    })
-                    .collect();
-            }
-            for (mut k, cut) in keys {
-                k.extend_from_slice(&doc.doc_id().to_be_bytes());
-                k.extend_from_slice(label.as_bytes());
-                out.push((
-                    k,
-                    if cut { TRUNCATED } else { 0 },
-                    doc.doc_id(),
-                    label.clone(),
-                ));
-            }
-        }
-        out.sort();
-        Ok(out)
+        let targets: HashSet<PathId> = paths.match_paths(&index.def.target).into_iter().collect();
+        entries_with(index, eval, &targets, paths.postings_of(doc).await?, doc)
     }
+}
 
+/// The entries of `doc` in `index`, given the IDs of the paths its target
+/// matches and the document's postings.
+fn entries_with(
+    index: &RangeIndexHandle,
+    eval: &dyn KeyEvaluator,
+    targets: &HashSet<PathId>,
+    postings: Vec<(PathId, OrdPath)>,
+    doc: &Arc<StoredDocument>,
+) -> Result<Vec<Entry>> {
+    let mut out = Vec::new();
+    for (path, label) in postings {
+        if !targets.contains(&path) {
+            continue;
+        }
+        let node = doc
+            .find(&label)
+            .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
+        // Each field's encoded values; the node is indexed under every
+        // combination.
+        let mut keys: Vec<(Vec<u8>, bool)> = vec![(index.id.to_be_bytes().to_vec(), false)];
+        for (f, codec) in index.def.fields.iter().zip(&index.codecs) {
+            let values = eval.evaluate(&f.expr, doc, node).map_err(|e| {
+                IndexError::Evaluation(format!("key `{}` on node {label}: {e}", f.expr))
+            })?;
+            let mut encoded = Vec::new();
+            for v in &values {
+                let mut b = Vec::new();
+                if let Some(cut) = codec.put(&mut b, v) {
+                    encoded.push((b, cut));
+                }
+            }
+            encoded.sort();
+            encoded.dedup();
+            if keys.len().saturating_mul(encoded.len()) > MAX_KEYS_PER_NODE {
+                return Err(IndexError::Evaluation(format!(
+                    "node {label} has more than {MAX_KEYS_PER_NODE} keys"
+                )));
+            }
+            keys = keys
+                .iter()
+                .flat_map(|(k, c)| {
+                    encoded.iter().map(move |(e, ec)| {
+                        let mut k = k.clone();
+                        k.extend_from_slice(e);
+                        (k, *c || *ec)
+                    })
+                })
+                .collect();
+        }
+        for (mut k, cut) in keys {
+            k.extend_from_slice(&doc.doc_id().to_be_bytes());
+            k.extend_from_slice(label.as_bytes());
+            out.push((
+                k,
+                if cut { TRUNCATED } else { 0 },
+                doc.doc_id(),
+                label.clone(),
+            ));
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+impl<F: Fs + Clone> RangeIndex<F> {
     /// An entry's value: its flags and the length of the label that ends
     /// its key.
     fn entry_value(flags: u8, label: &OrdPath) -> Result<Vec<u8>> {
@@ -808,6 +841,8 @@ impl<F: Fs + Clone> RangeIndex<F> {
             index,
             sorter,
             last_doc: None,
+            threads: crate::pipeline::default_threads(),
+            pipeline: None,
         })
     }
 
@@ -866,6 +901,21 @@ impl<F: Fs + Clone> RangeIndex<F> {
     }
 
     /// Deletes every entry of `index` in `txn`.
+    /// Removes the per-document summaries of `index` in `txn`, leaving
+    /// its entries, for a build that replaces those in place
+    /// ([`RangeWriter::rebuild`]).
+    pub async fn clear_documents(&self, txn: &Txn<F>, index: u64) -> Result<()> {
+        let prefix = index.to_be_bytes();
+        for (k, _) in self
+            .by_doc
+            .prefix(&self.db, txn.snapshot(), &prefix)
+            .await?
+        {
+            self.by_doc.delete(txn, &k).await?;
+        }
+        Ok(())
+    }
+
     pub async fn clear(&self, txn: &Txn<F>, index: u64) -> Result<()> {
         let prefix = index.to_be_bytes();
         for tree in [&self.entries, &self.by_doc] {
@@ -1009,37 +1059,71 @@ impl<F: Fs + Clone> RangeIndex<F> {
 
 /// A build of a range index over many documents, started with
 /// [`RangeIndex::build`]. Documents go in with [`add`](Self::add), in
-/// increasing ID order; [`finish`](Self::finish) writes their entries in
-/// key order. The index holds the same entries as if each document had
-/// been added with [`RangeIndex::add`].
+/// increasing ID order; their entries are written in key order at the
+/// end, by [`finish`](Self::finish) in a transaction or by
+/// [`RangeWriter::rebuild`] in place. The index holds the same entries as
+/// if each document had been added with [`RangeIndex::add`].
+///
+/// When the key evaluator offers evaluators for other threads
+/// ([`KeyEvaluator::for_threads`]), helper threads decode each document
+/// and compute its keys while the next documents are read (decision
+/// `parallel-builds`); the entries come back a fixed number of documents
+/// later whatever the number of threads, so the build reads and writes
+/// the same storage in the same order.
 pub struct RangeBuild<'a, F: Fs + Clone> {
     ranges: &'a RangeIndex<F>,
     index: &'a RangeIndexHandle,
     sorter: Sorter<F>,
     last_doc: Option<u64>,
+    threads: usize,
+    pipeline: Option<KeyPipeline>,
 }
+
+/// A helper thread's evaluator, made on first use.
+type ThreadEvaluator = Option<Box<dyn KeyEvaluator + Send>>;
+
+/// Documents in, each document's ID and entries out.
+type KeyPipeline = Pipeline<ThreadEvaluator, BuildDoc, Result<(u64, Vec<Entry>)>>;
+
+/// Documents a build has on helper threads at once.
+const IN_FLIGHT: usize = 16;
 
 impl<F: Fs + Clone> fmt::Debug for RangeBuild<'_, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RangeBuild")
             .field("index", &self.index.id)
             .field("last_doc", &self.last_doc)
+            .field("threads", &self.threads)
             .finish_non_exhaustive()
     }
 }
 
 impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
-    /// Computes the entries of `doc` and writes its summary in `txn`; the
-    /// entries are written at [`finish`](Self::finish). Fails when a key
+    /// The same build computing keys on up to `threads` threads, its
+    /// caller's included: with one, all on the calling thread. By default
+    /// as many as the machine runs at once, up to 8. The index is the
+    /// same whatever the number.
+    #[must_use]
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+
+    /// Adds `doc`, read from a snapshot no older than the one `paths` was
+    /// last brought up to date in: its entries are computed, now or on a
+    /// helper thread, and its summary is written in `txn`, possibly in a
+    /// later call. The entries are written at the end. Fails when a key
     /// expression fails on one of its nodes, or when documents come out
-    /// of ID order.
+    /// of ID order; errors of an earlier document may come from a later
+    /// call.
     pub async fn add(
         &mut self,
         txn: &Txn<F>,
         eval: &dyn KeyEvaluator,
         paths: &PathIndex<F>,
-        doc: &Arc<StoredDocument>,
+        doc: impl Into<BuildDoc>,
     ) -> Result<()> {
+        let doc = doc.into();
         let id = doc.doc_id();
         if self.last_doc.is_some_and(|d| d >= id) {
             return Err(corrupt(
@@ -1047,7 +1131,50 @@ impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
             ));
         }
         self.last_doc = Some(id);
-        let entries = self.ranges.entries_of(self.index, eval, paths, doc).await?;
+        if self.pipeline.is_none() {
+            if let Some(factory) = eval.for_threads() {
+                // Taken after the snapshot, so it knows every path the
+                // documents use.
+                let table = paths.table();
+                let targets: HashSet<PathId> = paths
+                    .match_paths(&self.index.def.target)
+                    .into_iter()
+                    .collect();
+                let index = self.index.clone();
+                self.pipeline = Some(Pipeline::new(
+                    self.threads,
+                    IN_FLIGHT,
+                    "urdr-index-ranges",
+                    move |ev: &mut ThreadEvaluator, doc: BuildDoc| {
+                        let ev = ev.get_or_insert_with(|| factory());
+                        let doc = doc.decode()?;
+                        let postings = table.postings_of(&doc)?;
+                        let entries = entries_with(&index, &**ev, &targets, postings, &doc)?;
+                        Ok((doc.doc_id(), entries))
+                    },
+                ));
+            }
+        }
+        let done = match &mut self.pipeline {
+            Some(p) => p.push(doc).map_err(helper_failed)?,
+            None => {
+                let doc = doc.decode()?;
+                let entries = self
+                    .ranges
+                    .entries_of(self.index, eval, paths, &doc)
+                    .await?;
+                Some(Ok((id, entries)))
+            }
+        };
+        if let Some(done) = done {
+            let (doc, entries) = done?;
+            self.keep(txn, doc, entries).await?;
+        }
+        Ok(())
+    }
+
+    /// Hands a document's entries to the sorter and writes its summary.
+    async fn keep(&mut self, txn: &Txn<F>, doc: u64, entries: Vec<Entry>) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
         }
@@ -1061,44 +1188,63 @@ impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
             .by_doc
             .put(
                 txn,
-                &RangeIndex::<F>::by_doc_key(self.index.id, id),
+                &RangeIndex::<F>::by_doc_key(self.index.id, doc),
                 &summary(&entries),
             )
             .await?;
         Ok(())
     }
 
-    /// Writes every entry in key order in `txn`.
+    /// Writes every entry in key order in `txn`, with the summaries of the
+    /// last documents.
     pub async fn finish(self, txn: &Txn<F>) -> Result<()> {
-        let mut w = self.into_writer().await?;
+        let mut w = self.into_writer(txn).await?;
         while !w.write(txn, usize::MAX).await? {}
         w.close().await
     }
 
-    /// Sorts the entries and returns a writer that writes them in key
-    /// order, a batch at a time, so a caller that need not add them in
-    /// one transaction can commit between batches: each transaction holds
-    /// a lock, a copy of the key, for every entry it writes.
-    pub async fn into_writer(self) -> Result<RangeWriter<'a, F>> {
+    /// Writes the summaries of the last documents in `txn`, sorts the
+    /// entries and returns a writer for them, so a caller that need not
+    /// add them in one transaction can write them in batches
+    /// ([`RangeWriter::write`]) or in place ([`RangeWriter::rebuild`]).
+    pub async fn into_writer(mut self, txn: &Txn<F>) -> Result<RangeWriter<'a, F>> {
+        if let Some(mut p) = self.pipeline.take() {
+            while p.pending() > 0 {
+                let (doc, entries) = p.take_next().map_err(helper_failed)??;
+                self.keep(txn, doc, entries).await?;
+            }
+        }
         Ok(RangeWriter {
             ranges: self.ranges,
+            index: self.index,
             merged: self.sorter.finish().await?,
         })
     }
 }
 
+fn helper_failed(e: PipelineFailed) -> IndexError {
+    corrupt(e.to_string())
+}
+
 /// The sorted entries of a [`RangeBuild`], written in key order by
-/// [`write`](Self::write). [`close`](Self::close) removes the run files.
+/// [`write`](Self::write) or [`rebuild`](Self::rebuild).
+/// [`close`](Self::close) removes the run files.
 pub struct RangeWriter<'a, F: Fs + Clone> {
     ranges: &'a RangeIndex<F>,
+    index: &'a RangeIndexHandle,
     merged: Merged<F>,
 }
 
 impl<F: Fs + Clone> fmt::Debug for RangeWriter<'_, F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RangeWriter").finish_non_exhaustive()
+        f.debug_struct("RangeWriter")
+            .field("index", &self.index.id)
+            .finish_non_exhaustive()
     }
 }
+
+/// Entries copied per read when a rebuild keeps other indexes' entries.
+const OLD_BATCH: usize = 4096;
 
 impl<F: Fs + Clone> RangeWriter<'_, F> {
     /// Writes up to `max` more entries in `txn`; returns whether all are
@@ -1111,6 +1257,78 @@ impl<F: Fs + Clone> RangeWriter<'_, F> {
             }
         }
         Ok(false)
+    }
+
+    /// Replaces the index's entries by the sorted ones in place, page by
+    /// page and without logging each entry, as the value index rebuild
+    /// does (decision `bulk-import`): the other range indexes' entries are
+    /// copied as they are, this index's old ones are dropped, and the new
+    /// tree is swapped in under the old root. Returns once the new
+    /// entries are durable, and removes the run files.
+    ///
+    /// No transaction can run meanwhile.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`](urdr_txn::TxnError::Busy) while a transaction
+    /// runs or another rebuild is under way; storage errors. The index
+    /// keeps its old entries unless the swap itself was logged.
+    pub async fn rebuild(mut self) -> Result<()> {
+        let written = self.rebuild_entries().await;
+        let closed = self.merged.close().await;
+        written?;
+        closed
+    }
+
+    async fn rebuild_entries(&mut self) -> Result<()> {
+        let db = &self.ranges.db;
+        let mut rebuild = self.ranges.entries.rebuild(db).await?;
+        let s = rebuild.snapshot().clone();
+        let prefix = self.index.id.to_be_bytes();
+        // The other indexes' entries: those before this index's, ...
+        let mut from = Vec::new();
+        loop {
+            let batch = self
+                .ranges
+                .entries
+                .range_limit(db, &s, &from, Some(&prefix), OLD_BATCH)
+                .await?;
+            for (k, v) in &batch {
+                rebuild.push(k, v).await?;
+            }
+            match batch.last() {
+                Some((k, _)) if batch.len() == OLD_BATCH => {
+                    from = k.clone();
+                    from.push(0);
+                }
+                _ => break,
+            }
+        }
+        // ... this index's new ones, ...
+        while let Some((k, v)) = self.merged.next().await? {
+            rebuild.push(&k, &v).await?;
+        }
+        // ... and those after.
+        if let Some(mut from) = prefix_end(&prefix) {
+            loop {
+                let batch = self
+                    .ranges
+                    .entries
+                    .range_limit(db, &s, &from, None, OLD_BATCH)
+                    .await?;
+                for (k, v) in &batch {
+                    rebuild.push(k, v).await?;
+                }
+                match batch.last() {
+                    Some((k, _)) if batch.len() == OLD_BATCH => {
+                        from = k.clone();
+                        from.push(0);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        rebuild.finish().await?;
+        Ok(())
     }
 
     /// Removes the run files.

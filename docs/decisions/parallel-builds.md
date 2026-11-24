@@ -43,6 +43,14 @@ snapshot: names and paths are never removed and are in place before
 any document using them commits, so the tables know every one the
 snapshot's documents use.
 
+Range index builds (`RangeIndex::build`) follow too, when the key
+evaluator offers evaluators for other threads
+(`KeyEvaluator::for_threads`): each helper decodes a document, finds its
+target nodes in a copy of the path summary and computes their keys with
+its own evaluator. The engine's XQuery evaluator compiles each key
+expression again per thread, so the keys are the same. An evaluator that
+offers none keeps the build on the database thread.
+
 Chosen over staying on one core (simpler, but the full-text and value
 index steps of a load would stay serial) and over helpers that each
 take a batch of documents in turn (tried first: it gained nothing,

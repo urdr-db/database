@@ -147,10 +147,6 @@ impl Default for CollectionSettings {
     }
 }
 
-/// How many entries a build of deferred indexes writes per transaction
-/// (`Catalog::build_deferred`).
-const DEFERRED_BATCH: usize = 50_000;
-
 /// How many documents a build of deferred indexes reads per transaction.
 const DEFERRED_BATCH_DOCS: usize = 16;
 
@@ -496,8 +492,8 @@ impl<F: Fs + Clone> Catalog<F> {
         Self::open_with_threads(db, clock, 0).await
     }
 
-    /// [`open`](Self::open), with full-text index builds and value index
-    /// rebuilds on up to `build_threads` threads, the caller's included,
+    /// [`open`](Self::open), with full-text and range index builds and
+    /// value index rebuilds on up to `build_threads` threads, the caller's included,
     /// from the start: with one, everything runs on the calling thread;
     /// with 0, as many as the machine runs at once, up to
     /// [`urdr_index::pipeline::MAX_PIPELINE_THREADS`]. The indexes are the
@@ -1054,6 +1050,8 @@ impl<F: Fs + Clone> Catalog<F> {
         }
         trees.flush_log().await?;
         drop(rebuild);
+        // The range builds need no snapshot older than the newest commit.
+        drop(s);
         let all: BTreeSet<u64> = marks
             .iter()
             .filter(|(_, all)| **all)
@@ -1067,31 +1065,44 @@ impl<F: Fs + Clone> Catalog<F> {
 
     /// Builds the full-text and range indexes of the collections in `ids`,
     /// which a bulk import deferred, from their documents, then clears
-    /// their marks. Each index is cleared first, so a build cut short is
-    /// simply done again. Until the marks are cleared nothing reads these
-    /// indexes, so the build commits every few documents or entries
-    /// ([`DEFERRED_BATCH`]): one transaction for all of them would hold a
-    /// lock, a copy of the key, for every entry it writes, gigabytes for a
-    /// large collection. The caller makes sure no other transaction
-    /// stores into these collections meanwhile: a document stored while
-    /// the mark is still there would get no entries.
-    /// [`rebuild_values`](Self::rebuild_values) calls it right after the
-    /// value index rebuild, which needs no transaction to be running, and
-    /// a database thread runs one job at a time.
+    /// their marks. Each full-text index is cleared first and built in
+    /// transactions of [`DEFERRED_BATCH_DOCS`] documents: nothing reads it
+    /// until the mark is cleared, and one transaction for all of it would
+    /// hold a lock, a copy of the key, for every entry, gigabytes for a
+    /// large collection. Each range index's keys are computed on helper
+    /// threads and its entries written in place, page by page, as the
+    /// value index rebuild writes (`RangeWriter::rebuild`), which needs no
+    /// transaction to be running. A build cut short is simply done again.
+    ///
+    /// The caller makes sure no other transaction stores into these
+    /// collections meanwhile: a document stored while the mark is still
+    /// there would get no entries. [`rebuild_values`](Self::rebuild_values)
+    /// calls it right after the value index rebuild, which also needs no
+    /// transaction to be running, and a database thread runs one job at a
+    /// time.
     async fn build_deferred(&self, ids: &BTreeSet<u64>) -> Result<()> {
-        let s = self.db.snapshot();
-        for c in self.collections(&s).await? {
-            if !ids.contains(&c.id) {
-                continue;
+        let mut work = Vec::new();
+        {
+            let s = self.db.snapshot();
+            for c in self.collections(&s).await? {
+                if !ids.contains(&c.id) {
+                    continue;
+                }
+                let mut docs = self.documents(&s, &c.name).await?;
+                docs.retain(|d| d.kind == DocumentKind::Xml);
+                docs.sort_unstable_by_key(|d| d.id);
+                let texts = self.fulltexts_of(&s, c.id).await?;
+                let ranges = self.indexes_of(&s, c.id).await?;
+                work.push((docs, texts, ranges));
             }
-            let mut docs = self.documents(&s, &c.name).await?;
-            docs.retain(|d| d.kind == DocumentKind::Xml);
-            docs.sort_unstable_by_key(|d| d.id);
-            for i in self.fulltexts_of(&s, c.id).await? {
+        }
+        for (docs, texts, ranges) in &work {
+            for i in texts {
                 let txn = self.db.begin().await?;
                 self.fulltext.clear(&txn, i.id).await?;
                 txn.commit().await?;
-                let h = self.fulltext_handle(&i)?;
+                let s = self.db.snapshot();
+                let h = self.fulltext_handle(i)?;
                 // Read after the snapshot, so it has every name its
                 // documents use.
                 let names = self.nodes.name_table().await?;
@@ -1102,8 +1113,9 @@ impl<F: Fs + Clone> Catalog<F> {
                 let mut txn = self.db.begin().await?;
                 for (n, d) in docs.iter().enumerate() {
                     if let Some(doc) = self.nodes.read_encoded(&s, d.id).await? {
-                        let doc = BuildDoc::Encoded(doc, names.clone());
-                        build.add(&txn, &self.paths, doc).await?;
+                        build
+                            .add(&txn, &self.paths, BuildDoc::Encoded(doc, names.clone()))
+                            .await?;
                     }
                     if n % DEFERRED_BATCH_DOCS == DEFERRED_BATCH_DOCS - 1 {
                         txn.commit().await?;
@@ -1114,38 +1126,39 @@ impl<F: Fs + Clone> Catalog<F> {
                 txn.commit().await?;
             }
             let eval = self.evaluator.borrow().clone();
-            for i in self.indexes_of(&s, c.id).await? {
+            for i in ranges {
+                let h = self.range_handle(i)?;
                 let txn = self.db.begin().await?;
-                self.ranges.clear(&txn, i.id).await?;
+                self.ranges.clear_documents(&txn, i.id).await?;
                 txn.commit().await?;
-                let h = self.range_handle(&i)?;
-                let mut build = self.ranges.build(&h, REBUILD_MEMORY).await?;
-                let mut txn = self.db.begin().await?;
-                for (n, d) in docs.iter().enumerate() {
-                    if let Some(doc) = self.nodes.read(&s, d.id).await? {
-                        build.add(&txn, &*eval, &self.paths, &Arc::new(doc)).await?;
+                let w = {
+                    let s = self.db.snapshot();
+                    let names = self.nodes.name_table().await?;
+                    let mut build = self.ranges.build(&h, REBUILD_MEMORY).await?;
+                    if let Some(n) = self.build_threads() {
+                        build = build.threads(n);
                     }
-                    if n % DEFERRED_BATCH_DOCS == DEFERRED_BATCH_DOCS - 1 {
-                        txn.commit().await?;
-                        txn = self.db.begin().await?;
+                    let mut txn = self.db.begin().await?;
+                    for (n, d) in docs.iter().enumerate() {
+                        if let Some(doc) = self.nodes.read_encoded(&s, d.id).await? {
+                            let doc = BuildDoc::Encoded(doc, names.clone());
+                            build.add(&txn, &*eval, &self.paths, doc).await?;
+                        }
+                        if n % DEFERRED_BATCH_DOCS == DEFERRED_BATCH_DOCS - 1 {
+                            txn.commit().await?;
+                            txn = self.db.begin().await?;
+                        }
                     }
-                }
-                txn.commit().await?;
-                let mut w = build.into_writer().await?;
-                loop {
-                    let txn = self.db.begin().await?;
-                    let done = w.write(&txn, DEFERRED_BATCH).await?;
+                    let w = build.into_writer(&txn).await?;
                     txn.commit().await?;
-                    if done {
-                        break;
-                    }
-                }
-                w.close().await?;
+                    w
+                };
+                // The old entries of this index go with the rebuild.
+                w.rebuild().await?;
             }
         }
-        drop(s);
-        // Cleared only once the entries are committed: a crash before
-        // leaves the marks, and the next open builds again.
+        // Cleared only once the entries are durable: a crash before leaves
+        // the marks, and the next open builds again.
         let trees = self.db.trees();
         for id in ids {
             self.deferred_tree.delete(trees, &id.to_be_bytes()).await?;

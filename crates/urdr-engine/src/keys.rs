@@ -67,6 +67,12 @@ impl KeyEvaluator for XQueryKeys {
         };
         evaluate_atomized(&plan, &context).map_err(|e| e.to_string())
     }
+
+    /// Each helper thread compiles the expressions again: the plans are
+    /// the same, so the keys are too.
+    fn for_threads(&self) -> Option<urdr_index::EvaluatorFactory> {
+        Some(Arc::new(|| Box::new(XQueryKeys::default())))
+    }
 }
 
 /// The plan's path in the index's terms.

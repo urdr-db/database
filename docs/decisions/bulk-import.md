@@ -43,9 +43,14 @@ each full-text index is cleared and built from the documents straight
 into packed shared records (`FullTextIndex::build`), and each range index
 is cleared and built by sorting its entries first and writing them in key
 order (`RangeIndex::build`). Nothing reads these indexes until the mark
-is cleared, so the build commits every 16 documents or 50,000 entries: one
+is cleared, so the full-text build commits every 16 documents: one
 transaction for all of it held a lock, a copy of the key, for every entry
-and took the 1 GB load to 3.5 GB of memory. The mark is cleared only
+and took the 1 GB load to 3.5 GB of memory. A range index build computes
+the keys on helper threads (decision `parallel-builds`; the engine's
+XQuery key evaluator makes one evaluator per thread), and writes the
+sorted entries in place, page by page and unlogged, like the value index
+rebuild: computing Czech collation keys on one thread and logging each
+entry took 175 of the 423 s left at 1 GB. The mark is cleared only
 after the last commit, so a crash in between builds again at the next
 open. A value index turned on or off with `set_value_index` still defers
 the value index alone.
@@ -54,9 +59,9 @@ Why: with only the value index deferred, at 100 MB of dictionary XML the
 full-text index's writes took about 37 of the load's 63 s and the lemma
 range index about 17 s, and once the indexes outgrew the page cache at
 1 GB nearly every write waited for the disk. On the 1 GB dictionary on a
-4-core test machine, the load went from 1,651 s to 423 s, and since the
+4-core test machine, the load went from 1,651 s to 216 s, and since the
 full-text index now comes out packed, packing went from 620 s to 0 and
-compaction from 135 s to 91 s. Peak memory went from 3.25 GB to 1.34 GB,
+compaction from 135 s to 67 s. Peak memory went from 3.25 GB to 1.36 GB,
 partly because the benchmark now gives the compaction copy the 128 MiB
 cache the server gives it, not the database's 1 GiB.
 

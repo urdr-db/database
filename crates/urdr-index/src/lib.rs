@@ -27,8 +27,8 @@ pub use path::{
     StepAxis,
 };
 pub use range::{
-    KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY, RangeBuild, RangeIndex,
-    RangeIndexDef, RangeIndexHandle, RangeWriter, SimpleKeyEvaluator,
+    EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
+    RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeWriter, SimpleKeyEvaluator,
 };
 pub use value::{
     HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueHit, ValueIndex, ValueRebuild,

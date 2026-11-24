@@ -1105,3 +1105,92 @@ fn deferred_full_text_indexes_are_built_when_the_database_opens() {
     })
     .unwrap();
 }
+
+/// Every record of the range index trees, as stored.
+async fn range_records(db: &Database<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let s = db.snapshot();
+    let mut out = Vec::new();
+    for name in ["idx.range", "idx.range.docs"] {
+        let tree = VTree::named(db, name).await.unwrap();
+        out.extend(tree.range_limit(db, &s, &[], None, 1 << 20).await.unwrap());
+    }
+    out
+}
+
+/// A deferred range index is built the same, byte for byte, on one thread
+/// and on several (decision `parallel-builds`), and keeps the entries of
+/// another collection's range index.
+#[test]
+fn deferred_range_indexes_are_the_same_on_any_number_of_threads() {
+    use urdr_index::{KeyField, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
+    let mut built = Vec::new();
+    for threads in [1, 4] {
+        let sim = Sim::new(23);
+        let fs = sim.fs();
+        let h = sim.handle();
+        let records = h
+            .block_on(async {
+                let db = Database::create(&fs, Path::new("/db"), *b"fulltext-test-db", config())
+                    .await
+                    .unwrap();
+                let cat = Catalog::open_with_threads(&db, Rc::new(SystemClock), threads)
+                    .await
+                    .unwrap();
+                let def = RangeIndexDef {
+                    target: vec![Step {
+                        axis: StepAxis::Descendant,
+                        kind: NodeTest::Element,
+                        name: NameTest::local("e"),
+                    }],
+                    fields: vec![KeyField {
+                        expr: ".".into(),
+                        ty: KeyType::String { collation: None },
+                    }],
+                };
+                let t = db.begin().await.unwrap();
+                for c in ["a", "c"] {
+                    cat.create_collection(&t, c, CollectionSettings::default())
+                        .await
+                        .unwrap();
+                    cat.create_index(&t, c, "r", def.clone()).await.unwrap();
+                }
+                cat.store_xml(&t, "a", "x", b"<r><e>kept</e></r>")
+                    .await
+                    .unwrap();
+                t.commit().await.unwrap();
+                assert!(cat.defer_value_index("c").await.unwrap());
+                for n in 0..40 {
+                    let t = db.begin().await.unwrap();
+                    let xml = format!("<r><e>w{}</e><e>v{n}</e></r>", n % 7);
+                    cat.store_xml(&t, "c", &format!("d{n}"), xml.as_bytes())
+                        .await
+                        .unwrap();
+                    t.commit().await.unwrap();
+                }
+                cat.build_value_indexes().await.unwrap();
+                let s = db.snapshot();
+                for c in ["a", "c"] {
+                    let info = cat.index(&s, c, "r").await.unwrap().unwrap();
+                    let h = cat.range_handle(&info).unwrap();
+                    let hits = cat
+                        .ranges()
+                        .range(
+                            &s,
+                            &h,
+                            std::ops::Bound::Unbounded,
+                            std::ops::Bound::Unbounded,
+                            None,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(hits.len(), if c == "a" { 1 } else { 80 });
+                }
+                drop(s);
+                range_records(&db).await
+            })
+            .unwrap();
+        built.push(records);
+    }
+    assert!(!built[0].is_empty());
+    assert_eq!(built[0], built[1]);
+}

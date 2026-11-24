@@ -193,12 +193,19 @@ and comparisons walk the nodes, with the same answers. After the value
 index rebuild, `build_value_indexes` clears each such index and builds it
 from the collection's documents in one transaction: the full-text index
 with `FullTextIndex::build`, whose postings go straight into packed shared
-records, and each range index with `RangeIndex::build`, which sorts the
-entries (in memory, then in run files like the value index rebuild) and
-writes them in key order. Only then are those marks cleared, so a crash
-in between leaves them, and the next open builds again. A database thread
-runs one job at a time and the value rebuild starts only when no
-transaction runs, so no document is stored between the two builds.
+records, committing every 16 documents (nothing reads it until the mark
+is cleared, and one transaction holds a lock, a copy of the key, for each
+entry it writes), and each range index with `RangeIndex::build`: helper
+threads decode the documents and compute their keys with evaluators from
+`KeyEvaluator::for_threads` (decision `parallel-builds`), the entries are
+sorted (in memory, then in run files like the value index rebuild), and
+`RangeWriter::rebuild` writes them in place, page by page and unlogged,
+copying the other range indexes' entries and swapping the new tree in
+under the old root, as the value index rebuild does. Only then are those
+marks cleared, so a crash in between leaves them, and the next open
+builds again. A database thread runs one job at a time and the rebuilds
+start only when no transaction runs, so no document is stored in
+between.
 
 The engine and the client use this for imports of 16 MB of XML or more
 (`Bulk::Auto`, `BULK_IMPORT_BYTES`): the import defers each collection it
