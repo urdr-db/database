@@ -51,18 +51,34 @@ fn error(code: &'static str, message: String) -> DynamicError {
     DynamicError::w3c(code, message, Span::default())
 }
 
-/// The `file:` URI of a path.
+/// The `file:` URI of a path: `file:///home/x/a.xq`, or on Windows
+/// `file:///D:/x/a.xq` (a backslash is not allowed in a URI).
 #[must_use]
 pub fn file_uri(path: &Path) -> String {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    format!("file://{}", path.display())
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+/// The path a `file:` URI made by [`file_uri`] names, percent-decoded.
+pub(super) fn uri_path(uri: &str) -> Option<String> {
+    let path = percent_decode(uri.strip_prefix("file://")?)?;
+    // `/D:/x` is the Windows path `D:/x`.
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        return Some(path[1..].to_owned());
+    }
+    Some(path)
 }
 
 impl Available {
     /// The suite file a `file:` URI names, if it is inside the suite.
     pub(crate) fn suite_file(&self, uri: &str) -> Option<PathBuf> {
-        let path = uri.strip_prefix("file://")?;
-        let path = percent_decode(path)?;
+        let path = uri_path(uri)?;
         let path = Path::new(&path).canonicalize().ok()?;
         let root = self.root.canonicalize().ok()?;
         path.starts_with(&root).then_some(path)
