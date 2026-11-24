@@ -1006,7 +1006,11 @@ impl<F: Fs + Clone> FullTextIndex<F> {
         index: &FullTextHandle,
         from: &str,
     ) -> Result<VecDeque<String>> {
-        const BATCH: usize = 32;
+        // A walk jumps past most terms, so a few records per seek do:
+        // each one read is copied and checked against the snapshot, and a
+        // term with many documents fills a batch on its own. Four made
+        // two-edit fuzzy words about twice as fast as 32 at 100 MB.
+        const BATCH: usize = 4;
         let id = post_id(index.id);
         let mut start = id.clone();
         put_escaped(&mut start, past_keys(from).as_bytes());

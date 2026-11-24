@@ -991,32 +991,41 @@ pub fn combine<T: TermPostings>(
             // the ones before, as a phrase reads its words.
             let mut order: Vec<usize> = (0..parts.len()).collect();
             order.sort_by_key(|&i| part_size(index, &parts[i], lookups));
-            let mut found: Vec<Spans> = vec![Spans::new(); parts.len()];
+            let mut lists: Vec<Spans> = vec![Spans::default(); parts.len()];
             let mut keep: Option<Postings> = None;
             for &i in &order {
                 let s = spans(index, &parts[i], lookups, keep.as_ref())?;
                 let mut k = Postings::with_capacity(s.len(), 0);
-                for (u, (words, _)) in &s {
-                    k.push(*u, *words, &[]);
+                for j in 0..s.len() {
+                    let (u, words, _) = s.get(j);
+                    k.push(u, words, &[]);
                 }
                 keep = Some(k);
-                found[i] = s;
+                lists[i] = s;
             }
-            let lists = found;
             let mut units = BTreeMap::new();
             if let Some((first, rest)) = lists.split_first() {
-                'unit: for (unit, (words, _)) in first {
-                    let mut per_part = Vec::with_capacity(lists.len());
-                    per_part.push(first[unit].1.as_slice());
-                    for l in rest {
-                        match l.get(unit) {
-                            Some((_, s)) => per_part.push(s.as_slice()),
-                            None => continue 'unit,
+                let mut at = vec![0usize; rest.len()];
+                let mut per_part: Vec<&[(u32, u32)]> = Vec::with_capacity(lists.len());
+                let mut starts = Vec::new();
+                'unit: for i in 0..first.len() {
+                    let (unit, words, s) = first.get(i);
+                    per_part.clear();
+                    per_part.push(s);
+                    for (j, l) in rest.iter().enumerate() {
+                        at[j] = l.seek(at[j], unit);
+                        if at[j] >= l.len() {
+                            break 'unit;
                         }
+                        let (v, _, s) = l.get(at[j]);
+                        if v != unit {
+                            continue 'unit;
+                        }
+                        per_part.push(s);
                     }
-                    let tf = near_count(&per_part, *distance, *ordered);
+                    let tf = near_count(&per_part, *distance, *ordered, &mut starts);
                     if tf > 0 {
-                        units.insert(*unit, (tf, *words));
+                        units.insert(unit, (tf, words));
                     }
                 }
             }
@@ -1025,11 +1034,105 @@ pub fn combine<T: TermPostings>(
     }
 }
 
-/// A part's matches in each unit: the unit's number of words and the
-/// first and last position of each match, sorted.
-type Spans = BTreeMap<UnitKey, (u32, Vec<(u32, u32)>)>;
+/// A part's matches in each unit, in unit order: the unit's number of
+/// words and the first and last position of each match, sorted, kept
+/// flat as [`Postings`] keeps positions, so that a part with matches in
+/// many units costs a few long vectors rather than a map entry and a
+/// vector per unit.
+#[derive(Debug, Clone, Default)]
+struct Spans {
+    units: Vec<UnitKey>,
+    words: Vec<u32>,
+    /// Where each unit's matches end in `spans`.
+    ends: Vec<usize>,
+    spans: Vec<(u32, u32)>,
+}
 
-/// The matches of `part` of a [`FtQuery::Near`], with their positions.
+impl Spans {
+    fn len(&self) -> usize {
+        self.units.len()
+    }
+
+    /// The unit at place `i`, its number of words and its matches.
+    fn get(&self, i: usize) -> (UnitKey, u32, &[(u32, u32)]) {
+        let from = i.checked_sub(1).map_or(0, |j| self.ends[j]);
+        (
+            self.units[i],
+            self.words[i],
+            &self.spans[from..self.ends[i]],
+        )
+    }
+
+    /// Adds the matches of `unit`, which comes after every unit added
+    /// before, in order; a unit without matches is left out.
+    fn push(&mut self, unit: UnitKey, words: u32, spans: impl IntoIterator<Item = (u32, u32)>) {
+        let before = self.spans.len();
+        self.spans.extend(spans);
+        if self.spans.len() > before {
+            self.units.push(unit);
+            self.words.push(words);
+            self.ends.push(self.spans.len());
+        }
+    }
+
+    /// The place of the first unit at or after `unit`, from place `from`
+    /// on, as [`Postings::seek`] finds it.
+    fn seek(&self, from: usize, unit: UnitKey) -> usize {
+        let rest = self.units.get(from..).unwrap_or_default();
+        let mut lo = 0;
+        let mut step = 1;
+        while lo + step <= rest.len() && rest[lo + step - 1] < unit {
+            lo += step;
+            step *= 2;
+        }
+        let hi = (lo + step).min(rest.len());
+        from + lo + rest[lo..hi].partition_point(|u| *u < unit)
+    }
+
+    /// The matches of both, each unit's sorted and without repeats.
+    fn union(self, other: Spans) -> Spans {
+        if self.units.is_empty() {
+            return other;
+        }
+        if other.units.is_empty() {
+            return self;
+        }
+        let mut out = Spans::default();
+        let (mut i, mut j) = (0, 0);
+        let mut merged = Vec::new();
+        while i < self.len() || j < other.len() {
+            let a = (i < self.len()).then(|| self.get(i));
+            let b = (j < other.len()).then(|| other.get(j));
+            match (a, b) {
+                (Some(a), Some(b)) if a.0 == b.0 => {
+                    merged.clear();
+                    merged.extend_from_slice(a.2);
+                    merged.extend_from_slice(b.2);
+                    merged.sort_unstable();
+                    merged.dedup();
+                    out.push(a.0, a.1, merged.iter().copied());
+                    i += 1;
+                    j += 1;
+                }
+                (Some(a), Some(b)) if b.0 < a.0 => {
+                    out.push(b.0, b.1, b.2.iter().copied());
+                    j += 1;
+                }
+                (Some(a), _) => {
+                    out.push(a.0, a.1, a.2.iter().copied());
+                    i += 1;
+                }
+                (None, Some(b)) => {
+                    out.push(b.0, b.1, b.2.iter().copied());
+                    j += 1;
+                }
+                (None, None) => break,
+            }
+        }
+        out
+    }
+}
+
 /// About how much reading `part` of a [`FtQuery::Near`] takes, to read
 /// the smallest part first.
 fn part_size<T: TermPostings>(index: &TextSearch, part: &FtQuery, lookups: &Lookups<T>) -> usize {
@@ -1062,18 +1165,23 @@ fn spans<T: TermPostings>(
     lookups: &Lookups<T>,
     keep: Option<&Postings>,
 ) -> std::result::Result<Spans, T::Error> {
-    let mut out = Spans::new();
     // Each position of `p` starts a match `last` words long, less one.
-    let add_postings = |p: &Postings, last: u32, out: &mut Spans| {
+    let of_postings = |p: &Postings, last: u32| {
+        let mut out = Spans::default();
         let mut within = keep.map(Within::new);
         for (i, (u, ps)) in p.iter().enumerate() {
             if within.as_mut().is_some_and(|w| !w.has(u)) {
                 continue;
             }
-            let e = out.entry(u).or_insert_with(|| (p.words(i), Vec::new()));
-            e.1.extend(ps.iter().map(|&x| (x, x.saturating_add(last))));
+            out.push(
+                u,
+                p.words(i),
+                ps.iter().map(|&x| (x, x.saturating_add(last))),
+            );
         }
+        out
     };
+    let mut out = Spans::default();
     match part {
         FtQuery::Words(_) | FtQuery::Lemma(_) => {
             let no_term = T::empty();
@@ -1094,10 +1202,11 @@ fn spans<T: TermPostings>(
                 // The phrase's last word, from its first.
                 let n = u32::try_from(seq.len().saturating_sub(1)).unwrap_or(u32::MAX);
                 if rest.is_empty() {
-                    add_postings(head, n, &mut out);
+                    out = out.union(of_postings(head, n));
                     continue;
                 }
                 let mut at = vec![0usize; rest.len()];
+                let mut found = Spans::default();
                 'unit: for (i, (u, ps)) in head.iter().enumerate() {
                     let mut others = Vec::with_capacity(rest.len());
                     for (j, list) in rest.iter().enumerate() {
@@ -1107,42 +1216,34 @@ fn spans<T: TermPostings>(
                             _ => continue 'unit,
                         }
                     }
-                    let found: Vec<(u32, u32)> =
+                    found.push(
+                        u,
+                        head.words(i),
                         ps.iter()
                             .filter(|&&p| {
                                 others.iter().zip(&plan[1..]).all(|(qs, &(_, d))| {
                                     qs.binary_search(&p.saturating_add(d)).is_ok()
                                 })
                             })
-                            .map(|&p| (p, p.saturating_add(n)))
-                            .collect();
-                    if !found.is_empty() {
-                        out.entry(u)
-                            .or_insert_with(|| (head.words(i), Vec::new()))
-                            .1
-                            .extend(found);
-                    }
+                            .map(|&p| (p, p.saturating_add(n))),
+                    );
                 }
+                out = out.union(found);
             }
         }
         FtQuery::Prefix(text) => {
             if let Some(p) = lookups.prefixes.get(text) {
-                add_postings(p, 0, &mut out);
+                out = of_postings(p, 0);
             }
         }
         FtQuery::Wildcard(_) | FtQuery::Fuzzy(..) => {
             if let Some(p) = pattern_key(part).and_then(|k| lookups.patterns.get(&k)) {
-                add_postings(p, 0, &mut out);
+                out = of_postings(p, 0);
             }
         }
         FtQuery::Or(parts) => {
             for p in parts {
-                for (u, (words, s)) in spans(index, p, lookups, keep)? {
-                    out.entry(u)
-                        .or_insert_with(|| (words, Vec::new()))
-                        .1
-                        .extend(s);
-                }
+                out = out.union(spans(index, p, lookups, keep)?);
             }
         }
         _ => {
@@ -1153,18 +1254,14 @@ fn spans<T: TermPostings>(
             .into());
         }
     }
-    for (_, s) in out.values_mut() {
-        s.sort_unstable();
-        s.dedup();
-    }
     Ok(out)
 }
 
 /// How many matches of the first part (in text order, or of any part
 /// when not `ordered`) start a run of every part, each at most `distance`
 /// words after the one before.
-fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool) -> u32 {
-    let chains = |order: &[usize], starts: &mut BTreeSet<u32>| {
+fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool, starts: &mut Vec<u32>) -> u32 {
+    let chains = |order: &[usize], starts: &mut Vec<u32>| {
         let first = parts[order[0]];
         for &(start, end) in first {
             let mut end = end;
@@ -1181,19 +1278,19 @@ fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool) -> u32 {
                 }
             }
             if ok {
-                starts.insert(start);
+                starts.push(start);
             }
         }
     };
-    let mut starts = BTreeSet::new();
+    starts.clear();
     let mut order: Vec<usize> = (0..parts.len()).collect();
     if ordered {
-        chains(&order, &mut starts);
+        chains(&order, starts);
     } else {
         // Every order of the parts (Heap's algorithm).
         let n = order.len();
         let mut c = vec![0usize; n];
-        chains(&order, &mut starts);
+        chains(&order, starts);
         let mut i = 1;
         while i < n {
             if c[i] < i {
@@ -1202,7 +1299,7 @@ fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool) -> u32 {
                 } else {
                     order.swap(c[i], i);
                 }
-                chains(&order, &mut starts);
+                chains(&order, starts);
                 c[i] += 1;
                 i = 1;
             } else {
@@ -1211,6 +1308,8 @@ fn near_count(parts: &[&[(u32, u32)]], distance: u32, ordered: bool) -> u32 {
             }
         }
     }
+    starts.sort_unstable();
+    starts.dedup();
     u32::try_from(starts.len()).unwrap_or(u32::MAX)
 }
 
@@ -1309,6 +1408,58 @@ fn leaf(leaves: &mut Vec<Leaf>, units: BTreeMap<UnitKey, (u32, u32)>, stop: bool
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    type SpanMap = BTreeMap<UnitKey, BTreeSet<(u32, u32)>>;
+
+    fn flat(m: &SpanMap) -> Spans {
+        let mut s = Spans::default();
+        for (&u, spans) in m {
+            s.push(u, u.1 + 10, spans.iter().copied());
+        }
+        s
+    }
+
+    fn unflat(s: &Spans) -> SpanMap {
+        (0..s.len())
+            .map(|i| {
+                let (u, words, spans) = s.get(i);
+                assert_eq!(words, u.1 + 10);
+                (u, spans.iter().copied().collect())
+            })
+            .collect()
+    }
+
+    proptest::proptest! {
+        /// Flat spans join as maps of sets do, and seek finds the first
+        /// unit at or after the one asked.
+        #[test]
+        fn spans_join_and_seek_as_maps_do(
+            a in proptest::collection::btree_map(
+                (0u64..6, 0u32..4),
+                proptest::collection::btree_set((0u32..9, 0u32..9), 1..4),
+                0..12,
+            ),
+            b in proptest::collection::btree_map(
+                (0u64..6, 0u32..4),
+                proptest::collection::btree_set((0u32..9, 0u32..9), 1..4),
+                0..12,
+            ),
+            from in 0usize..12,
+            unit in (0u64..7, 0u32..5),
+        ) {
+            let mut want = a.clone();
+            for (u, s) in &b {
+                want.entry(*u).or_default().extend(s);
+            }
+            let joined = flat(&a).union(flat(&b));
+            proptest::prop_assert_eq!(unflat(&joined), want);
+            let at = joined.seek(from.min(joined.len()), unit);
+            let units: Vec<UnitKey> = (0..joined.len()).map(|i| joined.get(i).0).collect();
+            let first = from.min(units.len());
+            let expected = first + units[first..].iter().take_while(|u| **u < unit).count();
+            proptest::prop_assert_eq!(at, expected);
+        }
+    }
 
     proptest::proptest! {
         /// The best units by another document order are those sorting
