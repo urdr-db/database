@@ -102,11 +102,11 @@ fn predefined_entity(name: &str) -> Option<char> {
 }
 
 fn start_element(e: &BytesStart<'_>, line: usize) -> Result<Element, String> {
-    let name = String::from_utf8(e.name().as_ref().to_vec()).map_err(|err| err.to_string())?;
+    let name = e.name().as_ref().to_owned();
     let mut attrs = Vec::new();
     for a in e.attributes() {
         let a = a.map_err(|err| err.to_string())?;
-        let key = String::from_utf8(a.key.as_ref().to_vec()).map_err(|err| err.to_string())?;
+        let key = a.key.as_ref().to_owned();
         let value = a
             .normalized_value(quick_xml::XmlVersion::Implicit1_0)
             .map_err(|err| err.to_string())?;
@@ -165,22 +165,22 @@ pub(crate) fn parse(text: &str) -> Result<Element, XmlError> {
                 }
             }
             Event::Text(t) => {
-                let s = t.xml10_content().map_err(|e| err(e.to_string()))?;
+                let s = t.xml10_content();
                 push_text(&mut stack, &s);
             }
             Event::CData(t) => {
-                let s = t.xml10_content().map_err(|e| err(e.to_string()))?;
+                let s = t.xml10_content();
                 push_text(&mut stack, &s);
             }
             Event::GeneralRef(r) => {
                 let ch = if r.is_char_ref() {
                     r.resolve_char_ref().map_err(|e| err(e.to_string()))?
                 } else {
-                    let name = r.decode().map_err(|e| err(e.to_string()))?;
+                    let name = std::borrow::Cow::<str>::Borrowed(&r);
                     predefined_entity(&name)
                 };
                 let Some(ch) = ch else {
-                    let name = r.decode().map_err(|e| err(e.to_string()))?;
+                    let name = std::borrow::Cow::<str>::Borrowed(&r);
                     return Err(err(format!("unknown entity &{name};")));
                 };
                 push_text(&mut stack, ch.encode_utf8(&mut [0; 4]));

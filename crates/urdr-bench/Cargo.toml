@@ -12,7 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-quick-xml = "0.41.0"
+quick-xml = "0.42.0"
 serde_json = "1.0.154"
 urdr-bufmgr = { path = "../urdr-bufmgr" }
 urdr-catalog = { path = "../urdr-catalog" }
@@ -26,7 +26,7 @@ urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
 urdr-storage-mem = { path = "../urdr-storage-mem" }
-criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
+criterion = { version = "0.8.2", default-features = false, features = ["cargo_bench_support"] }
 
 [[bench]]
 name = "parse"
