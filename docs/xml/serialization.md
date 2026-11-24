@@ -67,6 +67,10 @@ A few behaviours the specification leaves to the implementation:
   Other encodings are `SESU0007`.
 - **`normalization-form`**: `NFC`, `NFD`, `NFKC` and `NFKD`;
   `fully-normalized` is written as NFC.
+- **`escape-uri-attributes`** writes the non-ASCII characters of a URI
+  attribute as `%HH` escapes of their UTF-8 bytes, after normalizing the
+  value to NFC (as RFC 3987, section 3.1, does when turning an IRI into a
+  URI) unless `normalization-form` asks for another form.
 - **Character maps** replace characters in text, attribute values and JSON
   strings with their string, written without escaping, and are not
   normalized.

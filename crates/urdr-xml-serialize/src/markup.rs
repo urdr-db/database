@@ -616,7 +616,16 @@ impl<'o, 'p> Markup<'o, 'p> {
                 && self.params.escape_uri_attributes
                 && URI_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str())
             {
-                escape_uri(&self.out.normalize(&value))
+                let value = self.out.normalize(&value);
+                // A URI written from an IRI is in NFC (RFC 3987, section
+                // 3.1), unless another normalization form was asked for.
+                if self.params.normalization_form == crate::params::NormalizationForm::None {
+                    escape_uri(
+                        &icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&value),
+                    )
+                } else {
+                    escape_uri(&value)
+                }
             } else {
                 value
             };
@@ -750,7 +759,8 @@ fn is_content_type_meta(node: &NodeHandle) -> bool {
 }
 
 /// `escape-uri-attributes`: characters outside printable ASCII are written
-/// as `%HH` escapes of their UTF-8 bytes.
+/// as `%HH` escapes of their UTF-8 bytes (of the value in NFC, unless the
+/// `normalization-form` parameter asks for another form).
 fn escape_uri(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {

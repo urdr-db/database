@@ -1665,7 +1665,12 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     ));
                 }
                 self.check_text(element, name, a, settings)?;
-                Value::Text(a.value.trim().to_owned())
+                // A separator's whitespace is its value.
+                Value::Text(if name == "item-separator" {
+                    a.value.clone()
+                } else {
+                    a.value.trim().to_owned()
+                })
             }
         })
     }

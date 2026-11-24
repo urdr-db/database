@@ -289,6 +289,12 @@ fn html_and_xhtml() {
         with(&link, &[("method", "html")]).unwrap(),
         "<a href=\"b c/%C3%A9.html\">x</a>"
     );
+    // The value is escaped in NFC: a decomposed é gives the same URI.
+    let decomposed = Sequence::one(doc("<a href='b c/e\u{301}.html'>x</a>"));
+    assert_eq!(
+        with(&decomposed, &[("method", "html")]).unwrap(),
+        "<a href=\"b c/%C3%A9.html\">x</a>"
+    );
 }
 
 #[test]
