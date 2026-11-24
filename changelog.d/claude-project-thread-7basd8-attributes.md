@@ -1,0 +1,1 @@
+- `studio`: attribute suggestions leave out the attributes the tag already has (ST-11).
