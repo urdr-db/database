@@ -103,7 +103,11 @@ stylesheet text
      not empty, and a computed collation sorts strings by
      `collation-key`;
    - `xsl:on-completion` runs as the body of an inline function called at
-     once, so its focus is absent.
+     once, so its focus is absent;
+   - `xsl:global-context-item` becomes a check in front of the entry
+     point: `XTDE3086` when a required context item is missing,
+     `XTTE0590` when it is not of the declared type. The declarations of
+     the modules must agree (`XTSE3087`).
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing

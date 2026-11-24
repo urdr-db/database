@@ -198,8 +198,15 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
     let mut module = generated.module;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
-    urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
-        .map_err(|e| XsltError::new(e.code(), e.message().to_owned()))?;
+    urdr_xq_analyze::analyze(&mut module, &sc, &NoModules).map_err(|e| {
+        let code = match e.code() {
+            // An unknown collation in the `order by` of `xsl:sort` or
+            // `xsl:merge-key`.
+            "XQST0076" => "XTDE1035",
+            c => c,
+        };
+        XsltError::new(code, e.message().to_owned())
+    })?;
     let base = stylesheet.settings.base_uri.clone();
     let plan = urdr_xq_plan::lower_with(
         &module,
@@ -337,6 +344,8 @@ pub fn run(
             "XQDY0102" => "XTDE0430",
             // A map or function item in the content of a node.
             "XQTY0105" => "XTDE0450",
+            // A variable whose value depends on itself (a circularity).
+            "XQDY0054" => "XTDE0640",
             c => c,
         };
         XsltError::new(code.to_owned(), e.message.clone())

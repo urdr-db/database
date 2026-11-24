@@ -1890,7 +1890,8 @@ impl<'a, 'o> Compiler<'a, 'o> {
             "choose" => Some(&["when", "otherwise"]),
             "apply-templates" => Some(&["sort", "with-param"]),
             "call-template" | "next-iteration" => Some(&["with-param"]),
-            "apply-imports" | "next-match" => Some(&["with-param", "fallback"]),
+            "apply-imports" => Some(&["with-param"]),
+            "next-match" => Some(&["with-param", "fallback"]),
             "analyze-string" => Some(&["matching-substring", "non-matching-substring", "fallback"]),
             "attribute-set" => Some(&["attribute"]),
             "character-map" => Some(&["output-character"]),
@@ -1915,6 +1916,23 @@ impl<'a, 'o> Compiler<'a, 'o> {
         let mut seen_catch = false;
         let mut last_leading: Option<&str> = None;
         let mut on_completion = false;
+        // Children that come in a fixed order, with how many of each may
+        // appear (`None`: any number).
+        let ordered: &[(&str, Option<usize>)] = match parent {
+            "analyze-string" => &[
+                ("matching-substring", Some(1)),
+                ("non-matching-substring", Some(1)),
+                ("fallback", None),
+            ],
+            "merge" => &[
+                ("merge-source", None),
+                ("merge-action", Some(1)),
+                ("fallback", None),
+            ],
+            _ => &[],
+        };
+        let mut rank = 0;
+        let mut seen_at_rank = 0;
         for (i, n) in nodes.iter().enumerate() {
             let el = match n {
                 Node::Text(t, pos) => {
@@ -2011,6 +2029,24 @@ impl<'a, 'o> Compiler<'a, 'o> {
                         ),
                         el.pos,
                     ));
+                }
+                if let Some(r) = ordered.iter().position(|(n, _)| *n == l) {
+                    if r < rank
+                        || (r == rank && ordered[r].1.is_some_and(|max| seen_at_rank >= max))
+                    {
+                        return Err(self.at(
+                            err(
+                                "XTSE0010",
+                                format!("xsl:{l} is out of place in xsl:{parent}"),
+                            ),
+                            el.pos,
+                        ));
+                    }
+                    if r > rank {
+                        seen_at_rank = 0;
+                    }
+                    rank = r;
+                    seen_at_rank += 1;
                 }
                 match (parent, l) {
                     ("choose", "when") => {
