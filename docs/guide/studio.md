@@ -22,6 +22,9 @@ new tab, or the same tab once closed, asks for the password again.
 **Disconnect** ends the token on the server. Changing your password ends
 every token, so other tabs ask for it on their next reload. An older server
 without tokens (protocol before 1.9) logs you out on a reload, as before.
+While Studio checks the kept login after a reload, the window shows the
+marbled ink with a line after the old Norse poems; a quick check passes
+before it appears.
 
 If the server uses a self-signed certificate, the browser refuses the
 connection without saying why. Studio then links to the server's own
@@ -189,7 +192,10 @@ in folders. Think of it as a drawer on your workbench. The database never
 sees it; it only sees what you later choose to save into it.
 
 - **The Projects page** (the box icon on the left rail) lists your
-  projects. **New project** asks for a name, an icon and a colour. Each
+  projects. **New project** asks for a name, an icon and a colour, and,
+  where the browser can open folders, whether to keep the files in this
+  browser or in a folder on this computer (you pick an empty folder
+  next). Right-click the open project to **Close** it. Each
   card shows the project's name, then what is in it and when it changed,
   then its buttons: **Edit** changes the name, icon and colour, **Export**
   downloads it as a zip, and **Delete** deletes the project with its files.
@@ -198,7 +204,8 @@ sees it; it only sees what you later choose to save into it.
   section of the panel on the left, under the project's name, and its
   icon and colour show in
   the title bar. Click the name to switch to another project, close it,
-  or go to all projects. With no project open, the panel offers to make
+  or go to all projects; right-click it, in the panel or in the title
+  bar, for **Close project**. With no project open, the panel offers to make
   or open one.
 - **Each project has its own tabs.** Switching projects puts away one
   project's tabs and brings back the other's, as you left them. Queries
@@ -206,8 +213,9 @@ sees it; it only sees what you later choose to save into it.
 - **Files and folders.** **New file** and **New folder** in the panel
   head add to the folder you last clicked; right-click a folder or file
   for the same, and for **Rename** and **Delete**, and right-click the
-  empty space below the files to add at the top. A new file's **Kind**
-  gives it an extension if its name has none. The extension decides how
+  empty space below the files to add at the top. A new file's **Kind**,
+  picked from the chips under its name, gives it an extension if its
+  name has none. The extension decides how
   its tab works: an XQuery or XPath file runs with **Run** (an XPath file
   as XPath), an XML file is checked as you type and can be formatted, and
   an XSLT file runs as a stylesheet.
@@ -215,11 +223,13 @@ sees it; it only sees what you later choose to save into it.
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
 - **Save to project.** A query or stylesheet tab that is not a project
-  file yet has **Save to project** while a project is open, in its
-  toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
+  file yet has **Save to project** while a project is open, as the save
+  icon in its toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
   Give it a name (a query gets `.xq` and a stylesheet `.xsl` if the name
   has none) and, if the project has folders, a folder. The tab then edits
-  that file. A stored document's tab offers **Save a copy to project**,
+  that file. A project kept in a folder on your computer saves it there, as
+  an ordinary file; one kept in the browser saves it in the browser's
+  storage. A stored document's tab offers **Save a copy to project**,
   which opens the copy in a tab of its own and leaves the stored document
   as it is.
 - **Renaming to another kind.** The extension always decides the kind, so
@@ -411,6 +421,11 @@ do with it. For a document:
 documents, schemas (`.xsd`, `.rng`, `.sch`) and stylesheets (`.xsl`,
 `.xslt`) as XML, and XQuery and XPath files (`.xq`, `.xqm`, `.xquery`,
 `.xpath` and the like) exactly as written, as binary resources.
+
+You can also drag files from your computer anywhere onto a collection's
+table: they are stored as Upload stores them. A folder dragged there is
+imported as Upload folder imports one; several folders dropped together
+keep their names as sub-collections.
 
 **Upload folder** in a collection imports a whole folder from your
 computer into it, as `urdr import` does: the folder's files go straight
@@ -687,7 +702,8 @@ nothing of it.
 **Metrics**, also for administrators, shows what the server has counted
 since it started: how long it has run, how many connections are open,
 how many requests came in and how many failed, and how much disk each
-database takes. A table lists each kind of request with how many there
+database takes, each as a card: the headline figures large, with bars
+for the requests of each kind and the size of each database. A table lists each kind of request with how many there
 were, how many failed, and how long they took: on average, for half of
 them (the median) and for 95 in 100 (the 95th percentile). The figures
 refresh every few seconds while the page shows. The same figures can go

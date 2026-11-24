@@ -21,7 +21,7 @@ import { SERVER_COLOURS } from "./servers";
 export type FileKind = "xquery" | "xpath" | "xml" | "xslt";
 
 /** The icons a project can have, drawn in Studio's icon set. */
-export const PROJECT_ICONS = ["book", "scroll", "letter", "map", "seal", "quill", "globe", "flask", "tree", "star", "flag", "archive"] as const;
+export const PROJECT_ICONS = ["book", "scroll", "letter", "map", "seal", "quill", "globe", "flask", "tree", "star", "flag", "archive", "anchor", "compass", "music", "crown"] as const;
 export type ProjectIcon = (typeof PROJECT_ICONS)[number];
 
 /** The colours a project can have: the server colours (lib/servers),

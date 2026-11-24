@@ -22,6 +22,8 @@ export interface ProjectsPageProps {
   create?: number;
   onCreating(): void;
   onOpen(id: string): void;
+  /** Closes the open project; the page stays. */
+  onClose(): void;
   /** A project was deleted, so its tabs go. */
   onDeleted(id: string): void;
 }
@@ -36,7 +38,7 @@ function ago(t: number): string {
   return new Date(t).toLocaleDateString();
 }
 
-export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: ProjectsPageProps) {
+export function ProjectsPage({ open, create, onCreating, onOpen, onClose, onDeleted }: ProjectsPageProps) {
   const { projects, error } = useProjects();
   const [counts, setCounts] = useState(new Map<string, number>());
   const [modal, setModal] = useState<Modal>();
@@ -116,7 +118,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
       <div className="home-head">
         <div className="hello">
           <h1>Projects</h1>
-          <span className="sub">Your own XQuery, XPath, XML and XSLT files, kept in this browser apart from the database. Open one to work on it in Query.</span>
+          <span className="sub">Your own XQuery, XPath, XML and XSLT files, kept in this browser or in a folder on your computer, apart from the database. Open one to work on it in Query.</span>
         </div>
         <span className="actions">
           {foldersSupported() && (
@@ -169,7 +171,7 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
             style={{ "--project": p.color } as CSSProperties}
             onContextMenu={(e) =>
               menu.open(e, p.name, [
-                { label: "Open", onSelect: () => onOpen(p.id) },
+                p.id === open ? { label: "Close", onSelect: onClose } : { label: "Open", onSelect: () => onOpen(p.id) },
                 { label: "Edit…", onSelect: () => setModal({ kind: "edit", project: p }) },
                 { label: "Export as zip", onSelect: () => void exportZip(p) },
                 !p.folder && foldersSupported() && { label: "Keep in a folder on disk…", onSelect: () => void toFolder(p) },
@@ -210,8 +212,29 @@ export function ProjectsPage({ open, create, onCreating, onOpen, onDeleted }: Pr
           title="New project"
           action="Create"
           initial={{ name: "", icon: "book", color: freeProjectColour(projects ?? []) }}
+          askPlace
           onClose={() => setModal(undefined)}
           onSubmit={async (v) => {
+            if (v.place === "folder") {
+              // The folder is asked for first, while the click still
+              // counts as the user's: browsers refuse a picker later.
+              let handle: FileSystemDirectoryHandle;
+              try {
+                handle = await pickFolder();
+              } catch (e) {
+                if (e instanceof DOMException && e.name === "AbortError") throw new Error("Pick a folder to keep the project in, or keep it in this browser.");
+                throw e;
+              }
+              const p = await createProject(v.name, v.icon, v.color);
+              try {
+                await moveToFolder(p.id, handle);
+              } catch (e) {
+                await deleteProject(p.id).catch(() => {});
+                throw e;
+              }
+              onOpen(p.id);
+              return;
+            }
             const p = await createProject(v.name, v.icon, v.color);
             onOpen(p.id);
           }}

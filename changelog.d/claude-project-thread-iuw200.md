@@ -1,0 +1,3 @@
+- `studio`: close the open project from its right-click menu in the title bar, the project panel and the Projects page; a new project asks whether to keep its files in the browser or in a folder on the computer; New file picks its kind from chips under a full-width name; Save to project is a save icon.
+- `studio`: drop files or folders anywhere on a collection's table in Browse to upload them; the Logs page keeps Studio, Server and Metrics in place at the right; Metrics shows its figures as cards with bars.
+- `studio`: a full-window marbled screen with changing lines while Studio checks a kept login; design mode's stand-in server no longer reports `XPST0003` for a comment ending in `:)`.

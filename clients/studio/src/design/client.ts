@@ -548,7 +548,7 @@ class DesignServer {
     let quote = "";
     let line = 1;
     let column = 0;
-    let comment = false;
+    let comment = 0;
     for (let i = 0; i < query.length; i++) {
       const c = query[i]!;
       column++;
@@ -556,8 +556,18 @@ class DesignServer {
         line++;
         column = 0;
       }
+      // Comments nest; the second character of "(:" and ":)" is skipped so
+      // the closing ")" is not taken for a bracket.
       if (comment) {
-        if (c === ":" && query[i + 1] === ")") comment = false;
+        if (c === ":" && query[i + 1] === ")") {
+          comment--;
+          i++;
+          column++;
+        } else if (c === "(" && query[i + 1] === ":") {
+          comment++;
+          i++;
+          column++;
+        }
         continue;
       }
       if (quote) {
@@ -565,7 +575,9 @@ class DesignServer {
         continue;
       }
       if (c === "(" && query[i + 1] === ":") {
-        comment = true;
+        comment = 1;
+        i++;
+        column++;
         continue;
       }
       if (c === '"' || c === "'") quote = c;

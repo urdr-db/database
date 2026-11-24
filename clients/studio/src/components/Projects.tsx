@@ -18,7 +18,7 @@ import { HeadButton } from "./PanelHead";
 import { Select } from "./Select";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDIT_LIMIT } from "../editor/documentEditor";
-import { FolderAccessError } from "../lib/folderStore";
+import { FolderAccessError, foldersSupported } from "../lib/folderStore";
 import {
   badName,
   createFile,
@@ -70,9 +70,16 @@ const ICON_NAMES: Record<ProjectIcon, string> = {
   star: "Star",
   flag: "Flag",
   archive: "Archive",
+  anchor: "Anchor",
+  compass: "Compass",
+  music: "Music",
+  crown: "Crown",
 };
 
 const OPEN_KEY = "urdr-studio.projects-open";
+
+/** Where a new project keeps its files. */
+export type ProjectPlace = "browser" | "folder";
 
 /** The projects, kept current as any of them changes. */
 export function useProjects(): { projects?: Project[]; error?: string } {
@@ -107,15 +114,21 @@ export function ProjectDialog({
   title,
   action,
   initial,
+  askPlace,
   onSubmit,
   onClose,
 }: {
   title: string;
   action: string;
   initial: Pick<Project, "name" | "icon" | "color" | "httpSchemas">;
-  onSubmit(v: Pick<Project, "name" | "icon" | "color" | "httpSchemas">): Promise<void>;
+  /** A new project: asks whether it is kept in this browser or in a
+   * folder on the computer, where folders can be opened. */
+  askPlace?: boolean;
+  onSubmit(v: Pick<Project, "name" | "icon" | "color" | "httpSchemas"> & { place: ProjectPlace }): Promise<void>;
   onClose(): void;
 }) {
+  // A folder on the computer is preferred, where the browser can open one.
+  const [place, setPlace] = useState<ProjectPlace>(() => (foldersSupported() ? "folder" : "browser"));
   const [name, setName] = useState(initial.name);
   const [icon, setIcon] = useState(initial.icon);
   const [color, setColor] = useState(initial.color);
@@ -124,14 +137,34 @@ export function ProjectDialog({
   const answered = initial.httpSchemas !== undefined;
   const httpSchemas = answered ? (http ? "allowed" : "refused") : undefined;
   return (
-    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color, httpSchemas })}>
+    <FormDialog title={title} action={action} valid={!!name.trim()} onClose={onClose} onSubmit={() => onSubmit({ name: name.trim(), icon, color, httpSchemas, place })}>
       <label className="field">
         <span>Name</span>
         <input className="input" value={name} onChange={(e) => setName(e.target.value)} required spellCheck={false} autoCapitalize="off" />
       </label>
+      {askPlace && foldersSupported() && (
+        <div className="field">
+          <span id="project-place">Keep its files</span>
+          <span className="segmented wide" role="radiogroup" aria-labelledby="project-place">
+            <button type="button" role="radio" aria-checked={place === "folder"} onClick={() => setPlace("folder")}>
+              <Icon name="folder" size={14} />
+              A folder on this computer
+            </button>
+            <button type="button" role="radio" aria-checked={place === "browser"} onClick={() => setPlace("browser")}>
+              <Icon name="globe" size={14} />
+              This browser
+            </button>
+          </span>
+          <span className="place-note">
+            {place === "folder"
+              ? "Pick an empty folder next. The files are ordinary files there, which other programs and Git can use."
+              : "Studio keeps the files in this browser's storage. Export the project as a zip to copy it elsewhere."}
+          </span>
+        </div>
+      )}
       <div className="field">
         <span id="project-icon">Icon</span>
-        <div className="pick-grid" role="radiogroup" aria-labelledby="project-icon">
+        <div className="pick-grid fill rows-8" role="radiogroup" aria-labelledby="project-icon">
           {PROJECT_ICONS.map((i) => (
             <button
               key={i}
@@ -151,7 +184,7 @@ export function ProjectDialog({
       </div>
       <div className="field">
         <span id="project-colour">Colour</span>
-        <div className="pick-grid" role="radiogroup" aria-labelledby="project-colour">
+        <div className="pick-grid fill rows-8" role="radiogroup" aria-labelledby="project-colour">
           {PROJECT_COLOURS.map((c) => (
             <button
               key={c.value}
@@ -402,6 +435,15 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
             aria-expanded={switching}
             title="Switch project"
             onClick={() => setSwitching((s) => !s)}
+            onContextMenu={(e) =>
+              menu.open(e, project.name, [
+                { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: "" }) },
+                { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: "" }) },
+                "-",
+                { label: "Close project", onSelect: () => onSwitch(undefined) },
+                { label: "All projects…", onSelect: () => onManage() },
+              ])
+            }
           >
             <ProjectMark project={project} size={14} />
             <span className="name">{project.name}</span>
@@ -513,7 +555,8 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
       {menu.menu}
       {modal?.kind === "new-file" && (
         <NewFileDialog
-          where={modal.at ? `${project.name} / ${modal.at}` : project.name}
+          project={project}
+          at={modal.at}
           onClose={() => setModal(undefined)}
           onSubmit={async (name) => {
             const ref = { project: project.id, path: join(modal.at, name) };
@@ -796,7 +839,24 @@ export function iconFor(kind: FileKind) {
   return kind === "xslt" ? ("transform" as const) : kind === "xml" ? ("xml" as const) : ("query" as const);
 }
 
-function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose(): void; onSubmit(name: string): Promise<void> }) {
+/** "Saved as" and the file's name, under the name field: a long name is
+ * cut in the middle, so its end and extension stay in sight. */
+function SavedAs({ name }: { name: string }) {
+  const dot = name.lastIndexOf(".");
+  // The last few letters of the name stay with the extension.
+  const cut = Math.max(0, (dot > 0 ? dot : name.length) - 6);
+  return (
+    <span className="saved-as" title={name}>
+      Saved as{" "}
+      <span className="mono name">
+        <span className="start">{name.slice(0, cut)}</span>
+        <span className="end">{name.slice(cut)}</span>
+      </span>
+    </span>
+  );
+}
+
+function NewFileDialog({ project, at, onClose, onSubmit }: { project: Project; at: string; onClose(): void; onSubmit(name: string): Promise<void> }) {
   const [name, setName] = useState("");
   const [kind, setKind] = useState<FileKind>("xquery");
   // A name without an extension gets the kind's.
@@ -804,9 +864,17 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
   return (
     <FormDialog
       title="New file"
-      lead={`In ${where}`}
+      lead={
+        // Where it goes: the project, as its mark shows it, and the folder.
+        <span className="dialog-place">
+          <ProjectMark project={project} size={12} />
+          <span>{project.name}</span>
+          {at && <span className="folder">/ {at}</span>}
+        </span>
+      }
       action="Create"
       valid={!!name.trim()}
+      aside={full && <SavedAs name={full} />}
       onClose={onClose}
       onSubmit={async () => {
         const wrong = badName(full);
@@ -814,27 +882,45 @@ function NewFileDialog({ where, onClose, onSubmit }: { where: string; onClose():
         await onSubmit(full);
       }}
     >
-      <FieldRow>
-        <label className="field">
-          <span>Name</span>
-          <input
-            className="input"
-            value={name}
-            onChange={(e) => {
-              setName(e.target.value);
-              if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
-            }}
-            required
-            spellCheck={false}
-            autoCapitalize="off"
-          />
-        </label>
-        <label className="field">
-          <span>Kind</span>
-          <Select label="Kind" value={kind} options={KINDS} onChange={setKind} />
-        </label>
-      </FieldRow>
-      {full && full !== name.trim() && <div className="dialog-note">Saved as <span className="mono">{full}</span></div>}
+      <label className="field">
+        <span>Name</span>
+        <input
+          className="input"
+          value={name}
+          onChange={(e) => {
+            setName(e.target.value);
+            if (e.target.value.lastIndexOf(".") > 0) setKind(fileKind(e.target.value));
+          }}
+          required
+          autoFocus
+          spellCheck={false}
+          autoCapitalize="off"
+        />
+      </label>
+      <div className="field">
+        <span id="new-file-kind">Kind</span>
+        <div className="segmented wide" role="radiogroup" aria-labelledby="new-file-kind">
+          {KINDS.map((k) => (
+            <button
+              key={k.value}
+              type="button"
+              role="radio"
+              aria-checked={kind === k.value}
+              title={`${k.label}, saved as .${EXTENSION[k.value]}`}
+              onClick={() => {
+                setKind(k.value);
+                // A typed extension gives way to the kind picked.
+                const n = name.trim();
+                const dot = n.lastIndexOf(".");
+                if (dot > 0 && fileKind(n) !== k.value) setName(`${n.slice(0, dot)}.${EXTENSION[k.value]}`);
+              }}
+            >
+              <Icon name={iconFor(k.value)} size={14} />
+              {k.value === "xslt" ? "XSLT" : k.label}
+            </button>
+          ))}
+        </div>
+      </div>
     </FormDialog>
   );
 }

@@ -42,7 +42,7 @@ import { Sections } from "../components/Sections";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton } from "../components/PanelHead";
-import { useContextMenu } from "../components/Menu";
+import { Menu, useContextMenu } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Combobox, rank, type Suggestion } from "../components/Combobox";
@@ -421,6 +421,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [closingTx, setClosingTx] = useState<number>();
   const [beginOpen, setBeginOpen] = useState(false);
   const beginButton = useRef<HTMLButtonElement>(null);
+  /** Where the toolbar's More menu opens, while it is open. */
+  const [moreAt, setMoreAt] = useState<{ x: number; y: number }>();
 
   const [tabs, setTabs] = useState<Tab[]>(() =>
     loadTabs(scope).map((t) => {
@@ -1811,17 +1813,33 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             <span className="tools">
               {client?.supportsUpdates && !active.tx && (
                 <span style={{ position: "relative" }}>
+                  {/* Rarely needed, so behind a small menu rather than on the
+                      toolbar itself. */}
                   <button
                     ref={beginButton}
                     type="button"
-                    className="btn"
-                    title="Run the next queries as one transaction, saved only when you commit"
-                    aria-expanded={beginOpen}
+                    className="btn icon"
+                    aria-label="More"
+                    title="More"
+                    aria-haspopup="menu"
+                    aria-expanded={!!moreAt || beginOpen}
                     disabled={running}
-                    onClick={() => setBeginOpen((o) => !o)}
+                    onClick={(e) => {
+                      const r = e.currentTarget.getBoundingClientRect();
+                      setMoreAt((m) => (m ? undefined : { x: r.right - 200, y: r.bottom + 4 }));
+                    }}
                   >
-                    Begin transaction
+                    <Icon name="more" size={14} />
                   </button>
+                  {moreAt && (
+                    <Menu
+                      label="More"
+                      x={moreAt.x}
+                      y={moreAt.y}
+                      items={[{ label: "Begin transaction…", onSelect: () => setBeginOpen(true) }]}
+                      onClose={() => setMoreAt(undefined)}
+                    />
+                  )}
                   {beginOpen && (
                     <BeginForm
                       trigger={beginButton}
@@ -1847,9 +1865,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 </button>
               )}
               {project && !active.file && !active.document && (
-                <button type="button" className="btn" title={`Save this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`} onClick={() => setSavingTo(active.id)}>
+                <button
+                  type="button"
+                  className="btn icon"
+                  aria-label="Save to project"
+                  title={`Save to project: keep this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`}
+                  onClick={() => setSavingTo(active.id)}
+                >
                   <Icon name="save" size={14} />
-                  Save to project
                 </button>
               )}
               {active.file && (
@@ -2338,9 +2361,14 @@ function DocumentBar({
           </button>
         )}
         {onSaveToProject && (
-          <button type="button" className="btn" title={`Save this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`} onClick={onSaveToProject}>
+          <button
+            type="button"
+            className="btn icon"
+            aria-label="Save to project"
+            title={`Save to project: keep this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`}
+            onClick={onSaveToProject}
+          >
             <Icon name="save" size={14} />
-            Save to project
           </button>
         )}
         {file && onSaveToDatabase && (
