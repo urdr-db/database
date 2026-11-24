@@ -539,3 +539,47 @@ fn a_database_without_a_packages_folder_has_no_packages() {
     let e = run(&engine, "admin", &request("xsl/uses.xsl", None)).unwrap_err();
     assert!(e.to_string().contains("XTSE3000"), "{e}");
 }
+
+#[test]
+fn a_sent_stylesheet_without_a_place_reads_stored_documents() {
+    // No database and no path: the base URI is `urdr:/`, so
+    // `/database/path` still names a stored document.
+    let (_dir, engine) = engine();
+    let r = TransformRequest {
+        stylesheet_text: Some(
+            br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                  <xsl:output method="text"/>
+                  <xsl:template name="xsl:initial-template">
+                    <xsl:value-of select="doc('/dict/entries/e1.xml')//form"/>
+                  </xsl:template>
+                </xsl:stylesheet>"#
+                .to_vec(),
+        ),
+        ..TransformRequest::default()
+    };
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "water");
+}
+
+#[test]
+fn a_stylesheet_stored_in_latin_1_keeps_its_accents() {
+    // Read back as UTF-8, its declaration must not still say ISO-8859-1.
+    let (_dir, engine) = engine();
+    let mut latin = b"<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n".to_vec();
+    latin.extend_from_slice(
+        b"<xsl:stylesheet version=\"3.0\" xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\">\
+          <xsl:output method=\"text\"/>\
+          <xsl:template name=\"xsl:initial-template\">caf\xe9</xsl:template>\
+          </xsl:stylesheet>",
+    );
+    engine
+        .session("admin")
+        .store_document("dict", "xsl/latin.xsl", StoreMode::Upsert, latin)
+        .unwrap();
+    let stored = engine
+        .session("admin")
+        .retrieve_document("dict", "xsl/latin.xsl")
+        .unwrap();
+    assert!(stored.starts_with(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"));
+    let out = run(&engine, "admin", &request("xsl/latin.xsl", None)).unwrap();
+    assert_eq!(text(&out), "café");
+}

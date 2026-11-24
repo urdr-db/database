@@ -36,6 +36,8 @@ use crate::slots::Slots;
 pub struct TransformRequest {
     /// The stylesheet: the stored document at this path, or
     /// [`stylesheet_text`](Self::stylesheet_text) as if stored there.
+    /// A sent text may leave the database empty: its base URI is then
+    /// `urdr:/`, so `/database/path` still names stored documents.
     pub stylesheet: DocumentRef,
     /// The stylesheet's text, when it is sent rather than stored. Its
     /// imports and includes still resolve against
@@ -117,7 +119,7 @@ pub(crate) fn transform(
     let deadline = limits.deadline(started, request.timeout_ms);
     // Held while the stylesheet runs (see `crate::slots`).
     let _slot = slots.take(deadline, cancel)?;
-    let base = stored_uri(&request.stylesheet);
+    let base = stylesheet_base(request);
     let loader = StoredLoader { resources, user };
     let packages = DatabasePackages::for_base(resources, user, &base);
     let text = match &request.stylesheet_text {
@@ -351,6 +353,17 @@ fn stored_uri(doc: &DocumentRef) -> String {
         doc.database,
         doc.path.trim_start_matches('/')
     )
+}
+
+/// The stylesheet's base URI: `urdr:/database/path`, or `urdr:/` for a
+/// sent text that names no database, against which `/database/path`
+/// still names a stored document (as for `fn:transform`).
+fn stylesheet_base(request: &TransformRequest) -> String {
+    if request.stylesheet_text.is_some() && request.stylesheet.database.is_empty() {
+        ROOT_URI.to_owned()
+    } else {
+        stored_uri(&request.stylesheet)
+    }
 }
 
 /// A stored XML document's text, as the user may read it.

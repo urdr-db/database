@@ -41,6 +41,10 @@ fn escape_attribute(s: &str, out: &mut String) {
 /// the XML declaration, document type declaration, comments and processing
 /// instructions are kept. `<a/>` stays an empty-element tag.
 ///
+/// The text is UTF-8, so a declared encoding other than UTF-8 (such as
+/// `ISO-8859-1`) is written as `encoding="UTF-8"`: the declaration then
+/// describes the bytes it heads.
+///
 /// Whitespace outside the document element is not reported by the parser;
 /// a line feed is written after each declaration and between the document
 /// element and the comments and processing instructions around it. The result is canonical-equal to the
@@ -82,9 +86,16 @@ pub fn write_events(events: &[Event]) -> String {
                 out.push_str("<?xml version=\"");
                 out.push_str(version);
                 out.push('"');
+                // The text is UTF-8 whatever the stored document was
+                // written in, so the declaration says so; a parser would
+                // otherwise misread every non-ASCII character.
                 if let Some(enc) = encoding {
                     out.push_str(" encoding=\"");
-                    out.push_str(enc);
+                    out.push_str(if enc.eq_ignore_ascii_case("UTF-8") {
+                        enc
+                    } else {
+                        "UTF-8"
+                    });
                     out.push('"');
                 }
                 if let Some(s) = standalone {

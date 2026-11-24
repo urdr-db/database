@@ -48,6 +48,14 @@ usually leave it off. The alternatives were dropping messages, or writing
 them to the server's log, where the person running the stylesheet cannot
 see them.
 
-**Known gaps.** Stylesheets are compiled on every run (no cache yet); a
-whole `Transform` travels in one frame, so a sent text must fit the
-frame limit (16 MiB by default); Studio has no transform screen yet.
+**Known gaps.** A whole `Transform` travels in one frame, so a sent text
+must fit the frame limit (16 MiB by default). Compiled stylesheets are
+now kept (decision `stylesheet-cache`), and Studio runs stylesheets in
+stylesheet tabs (ST-10).
+
+**A sent stylesheet with no place.** Fixed on 24 Nov 2026: a
+`stylesheet_text` sent with neither database nor path has the base URI
+`urdr:/`, as a stylesheet run by `fn:transform` from a query, so
+`doc('/database/path')` reads stored documents. Before, its base URI was
+`urdr:///`, under which no stored document could be named
+(`err:FODC0005`).
