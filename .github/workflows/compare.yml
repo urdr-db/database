@@ -35,12 +35,12 @@ jobs:
     env:
       SIZE: ${{ inputs.size || '100MB' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
@@ -59,7 +59,7 @@ jobs:
           if [ "$status" -gt 1 ]; then
             exit "$status"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: compare-${{ env.SIZE }}
           retention-days: 1
@@ -112,22 +112,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 240
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: "21"
       - name: Cache QT3 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/qt3
           key: qt3-${{ hashFiles('crates/urdr-qt3-runner/qt3-commit.txt') }}
       - name: Cache XSLT 3.0 suite
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: testdata/xslt30
           key: xslt30-${{ hashFiles('crates/urdr-qt3-runner/xslt30-commit.txt') }}
@@ -154,7 +154,7 @@ jobs:
                 | "| \(.run.processor) | \(.run.spec) | \($t.pass) | \($a) | \(if $a > 0 then (1000 * $t.pass / $a | round / 10) else 0 end)% | \($g[0].total) |"' "$d/index.json"
             done
           } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: qt3-reference
           retention-days: 7
