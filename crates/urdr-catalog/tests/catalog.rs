@@ -1354,3 +1354,50 @@ fn interleaved_open_transactions_survive_a_crash_whole_or_not_at_all() {
             .map_err(|e| e.to_string())?
         });
 }
+
+/// Path matches are kept per expression; a path that appears later, in a
+/// new document or one that was aborted, is matched as soon as it exists.
+#[test]
+fn path_matches_follow_new_paths() {
+    let sim = Sim::new(13);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (db, cat) = open(&fs, true).await;
+            let t = db.begin().await.unwrap();
+            cat.create_collection(&t, "c", CollectionSettings::default())
+                .await
+                .unwrap();
+            cat.store_xml(&t, "c", "a.xml", b"<r><a/></r>")
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            let b = [Step {
+                axis: StepAxis::Descendant,
+                kind: NodeTest::Element,
+                name: NameTest::local("b"),
+            }];
+            let any = [Step {
+                axis: StepAxis::Descendant,
+                kind: NodeTest::Element,
+                name: NameTest::default(),
+            }];
+            assert!(cat.paths().match_paths(&b).is_empty());
+            let before = cat.paths().match_paths(&any);
+            assert_eq!(before.len(), 2);
+            // Asked again, the same answer.
+            assert_eq!(cat.paths().match_paths(&any), before);
+
+            let t = db.begin().await.unwrap();
+            cat.store_xml(&t, "c", "b.xml", b"<r><b/><a/></r>")
+                .await
+                .unwrap();
+            t.commit().await.unwrap();
+            assert_eq!(cat.paths().match_paths(&b).len(), 1);
+            assert_eq!(cat.paths().match_paths(&any).len(), 3);
+            let s = db.snapshot();
+            let found = cat.paths().find(&s, &b, None).await.unwrap();
+            assert_eq!(found.len(), 1);
+        })
+        .unwrap();
+}

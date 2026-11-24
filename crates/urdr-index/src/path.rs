@@ -274,7 +274,16 @@ pub struct PathIndex<F: Fs + Clone> {
     paths: RefCell<HashMap<PathId, (PathId, PathStep)>>,
     next: Cell<PathId>,
     pending: RefCell<HashSet<PathId>>,
+    /// [`match_paths`](Self::match_paths) answers by path expression, so
+    /// a query does not match every known path again. Paths are only
+    /// added (and taken back if writing them fails), so any change to
+    /// `paths` clears it.
+    matched: RefCell<HashMap<Vec<Step>, Vec<PathId>>>,
 }
+
+/// The most path expressions [`PathIndex::match_paths`] keeps answers
+/// for; past it, they are all dropped and gathered again.
+const MATCHED_CACHE: usize = 1024;
 
 impl<F: Fs + Clone> fmt::Debug for PathIndex<F> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -449,6 +458,7 @@ impl<F: Fs + Clone> PathIndex<F> {
             paths: RefCell::new(paths),
             next: Cell::new(next),
             pending: RefCell::default(),
+            matched: RefCell::default(),
         })
     }
 
@@ -473,6 +483,7 @@ impl<F: Fs + Clone> PathIndex<F> {
             self.next.set(id + 1);
             self.ids.borrow_mut().insert(key.clone(), id);
             self.paths.borrow_mut().insert(id, key.clone());
+            self.matched.borrow_mut().clear();
             self.pending.borrow_mut().insert(id);
             let enc = encode_step(parent, step);
             let mut by_id = vec![BY_ID];
@@ -488,6 +499,7 @@ impl<F: Fs + Clone> PathIndex<F> {
             if let Err(e) = r {
                 self.ids.borrow_mut().remove(&key);
                 self.paths.borrow_mut().remove(&id);
+                self.matched.borrow_mut().clear();
                 return Err(e.into());
             }
             return Ok(id);
@@ -610,6 +622,20 @@ impl<F: Fs + Clone> PathIndex<F> {
     /// The path IDs whose paths match `steps`, a path expression of child
     /// (`/`) and descendant (`//`) steps from the document node.
     pub fn match_paths(&self, steps: &[Step]) -> Vec<PathId> {
+        if let Some(ids) = self.matched.borrow().get(steps) {
+            return ids.clone();
+        }
+        let out = self.match_paths_now(steps);
+        let mut matched = self.matched.borrow_mut();
+        if matched.len() >= MATCHED_CACHE {
+            matched.clear();
+        }
+        matched.insert(steps.to_vec(), out.clone());
+        out
+    }
+
+    /// [`match_paths`](Self::match_paths), worked out from every path.
+    fn match_paths_now(&self, steps: &[Step]) -> Vec<PathId> {
         let paths = self.paths.borrow();
         let mut out = Vec::new();
         for &id in paths.keys() {

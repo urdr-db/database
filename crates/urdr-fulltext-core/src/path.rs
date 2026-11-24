@@ -12,7 +12,7 @@ pub enum NodeTest {
 }
 
 /// A name test of a query step: `None` parts are wildcards.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default)]
 pub struct NameTest {
     /// Namespace URI to match (empty string for no namespace).
     pub uri: Option<String>,
@@ -31,7 +31,7 @@ impl NameTest {
 }
 
 /// How a query step relates to the one before it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StepAxis {
     /// `/` (the child axis; the attribute axis for attribute steps).
     Child,
@@ -40,7 +40,7 @@ pub enum StepAxis {
 }
 
 /// One step of a path query, from the document node down.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Step {
     /// `/` or `//`.
     pub axis: StepAxis,
