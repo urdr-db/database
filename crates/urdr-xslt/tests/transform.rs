@@ -558,3 +558,89 @@ fn on_completion_has_no_focus() {
     let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:param name="n" select="0"/><xsl:on-completion>{$n}</xsl:on-completion><xsl:next-iteration><xsl:with-param name="n" select="$n + ."/></xsl:next-iteration></xsl:iterate></xsl:template>"#;
     assert_eq!(run(body, "<a/>"), "6");
 }
+
+#[test]
+fn error_codes_of_the_xslt_specification() {
+    // A global variable used in its own declaration is out of scope.
+    assert_eq!(
+        error(
+            r#"<xsl:variable name="v" select="$v"/><xsl:template match="/">{$v}</xsl:template>"#,
+            "<a/>"
+        ),
+        "XPST0008"
+    );
+    // An unknown collation in xsl:sort and in xsl:for-each-group.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:for-each select="a"><xsl:sort select="." collation="urn:none"/>{.}</xsl:for-each></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE1035"
+    );
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:for-each-group select="a" group-by="." collation="urn:none">{.}</xsl:for-each-group></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE1110"
+    );
+    // A sort `lang` that is not a language code, and a `terminate` that
+    // is neither yes nor no.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:for-each select="a"><xsl:sort select="." lang="'de'"/>{.}</xsl:for-each></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE0030"
+    );
+    assert_eq!(
+        error(
+            r#"<xsl:param name="t" select="'maybe'"/><xsl:template match="/"><xsl:message terminate="{$t}"/></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTDE0030"
+    );
+    // Children of xsl:analyze-string out of order.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:analyze-string select="'a'" regex="a"><xsl:non-matching-substring/><xsl:matching-substring/></xsl:analyze-string></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTSE0010"
+    );
+}
+
+#[test]
+fn global_context_item_declarations() {
+    let gci = |decl: &str| format!(r#"{decl}<xsl:template match="/">ok</xsl:template>"#);
+    assert_eq!(
+        error(
+            &gci(r#"<xsl:global-context-item use="absent" as="node()"/>"#),
+            "<a/>"
+        ),
+        "XTSE3089"
+    );
+    assert_eq!(
+        error(
+            &gci(r#"<xsl:global-context-item/><xsl:global-context-item/>"#),
+            "<a/>"
+        ),
+        "XTSE3087"
+    );
+    assert_eq!(
+        error(
+            &gci(r#"<xsl:global-context-item as="document-node(element(b))"/>"#),
+            "<a/>"
+        ),
+        "XTTE0590"
+    );
+    assert_eq!(
+        run(
+            &gci(r#"<xsl:global-context-item as="document-node(element(a))"/>"#),
+            "<a/>"
+        ),
+        "ok"
+    );
+    let body = r#"<xsl:global-context-item use="required"/><xsl:template name="xsl:initial-template">ok</xsl:template>"#;
+    assert_eq!(error(body, ""), "XTDE3086");
+}

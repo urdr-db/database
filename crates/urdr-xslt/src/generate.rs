@@ -863,6 +863,97 @@ fn bind_merge(e: &mut Expr, g: &Name) {
     });
 }
 
+/// The checks of `xsl:global-context-item` (section 5.3.3): the
+/// declarations of the stylesheet's modules must agree (`XTSE3087`, and
+/// `XTSE3089` for `as` with `use="absent"`), and the global context item
+/// must be there when required (`XTDE3086`) and of the declared type
+/// (`XTTE0590`). An expression that raises the dynamic errors, if any is
+/// needed.
+fn global_context_item(s: &Stylesheet) -> Result<Option<Expr>> {
+    let mut own: Vec<&XslElement> = Vec::new();
+    let mut checks = Vec::new();
+    for d in &s.declarations {
+        let e = &d.element;
+        if e.name != "global-context-item" {
+            continue;
+        }
+        let used = e.text("use").map_or("optional", str::trim);
+        if used == "absent" && e.attr("as").is_some() {
+            return Err(err(
+                "XTSE3089",
+                "xsl:global-context-item with use=\"absent\" cannot have an as attribute",
+            ));
+        }
+        if d.package != 0 {
+            // A used package's declaration is ignored, unless it
+            // requires a context item, which the package cannot have.
+            if used == "required" {
+                checks.push(error_call(
+                    "XTTE0590",
+                    "a used package requires a global context item",
+                ));
+            }
+            continue;
+        }
+        let as_text = |e: &XslElement| {
+            e.text("as")
+                .map(|t| t.split_whitespace().collect::<String>())
+        };
+        for o in &own {
+            let same_module = o.pos.file == e.pos.file;
+            let o_use = o.text("use").map_or("optional", str::trim);
+            if same_module || o_use != used || as_text(o) != as_text(e) {
+                return Err(err(
+                    "XTSE3087",
+                    if same_module {
+                        "a stylesheet module has more than one xsl:global-context-item"
+                    } else {
+                        "the xsl:global-context-item declarations do not agree"
+                    },
+                ));
+            }
+        }
+        own.push(e);
+    }
+    if let Some(e) = own.first() {
+        let item = try_(ex(ExprKind::ContextItem), empty());
+        if e.text("use").map(str::trim) == Some("required") {
+            checks.push(if_(
+                fn_("empty", vec![item.clone()]),
+                error_call("XTDE3086", "the stylesheet requires a global context item"),
+                empty(),
+            ));
+        }
+        if let Some(ty) = type_attr(e) {
+            let fits = ex(ExprKind::InstanceOf(Box::new(item.clone()), Box::new(ty)));
+            checks.push(if_(
+                and(fn_("exists", vec![item]), fn_("not", vec![fits])),
+                error_call(
+                    "XTTE0590",
+                    "the global context item does not match the type xsl:global-context-item declares",
+                ),
+                empty(),
+            ));
+        }
+    }
+    Ok((!checks.is_empty()).then(|| seq(checks)))
+}
+
+/// Whether `l` is empty or a valid `xs:language`.
+fn is_language(l: &str) -> bool {
+    l.is_empty()
+        || l.split('-').enumerate().all(|(i, part)| {
+            (1..=8).contains(&part.len())
+                && part.chars().all(|c| {
+                    if i == 0 {
+                        c.is_ascii_alphabetic()
+                    } else {
+                        c.is_ascii_alphanumeric()
+                    }
+                })
+        })
+}
+
 /// Variables and their values, bound in order.
 type Bindings = Vec<(Name, Expr)>;
 
@@ -1344,6 +1435,10 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
                 ],
             )
         }
+    };
+    let body = match global_context_item(s)? {
+        Some(check) => seq(vec![check, body]),
+        None => body,
     };
     // `current-group()` and `current-grouping-key()` still here are
     // outside any group: `xsl:for-each-group` bound its own.
@@ -1922,6 +2017,14 @@ impl<'s> Gen<'s> {
                 var_refs(x, &mut |r| {
                     refs.push((r.uri.clone().unwrap_or_default(), r.local.clone()));
                 });
+            }
+            // A global variable is not in scope in its own declaration
+            // (XSLT 3.0, section 9.7).
+            if refs.contains(n) {
+                return Err(err(
+                    "XPST0008",
+                    format!("global variable ${} is used in its own declaration", n.1),
+                ));
             }
             for r in refs {
                 visit(&r, by_name, done, visiting, out)?;
@@ -3277,6 +3380,26 @@ impl Gen<'_> {
             };
             // A computed collation: strings compare by their collation
             // keys, which order as the collation does.
+            // `lang` must be a language code (XTDE0030); the sorting
+            // itself does not use it.
+            let lang_check = format!(
+                "let $Q{{{GEN_NS}}}l := normalize-space($Q{{{GEN_NS}}}_v) return \
+                 if ($Q{{{GEN_NS}}}l eq '' or $Q{{{GEN_NS}}}l castable as Q{{{XS_NS}}}language) then () \
+                 else error(QName('{ERR_NS}', 'err:XTDE0030'), \
+                   '''' || $Q{{{GEN_NS}}}l || ''' is not a language code for xsl:sort')"
+            );
+            let bad_lang = match avt_text(s, "lang") {
+                Some(l) => (!is_language(l.trim())).then(|| {
+                    error_call(
+                        "XTDE0030",
+                        &format!("'{}' is not a language code for xsl:sort", l.trim()),
+                    )
+                }),
+                None => computed(self, "lang", &lang_check)?,
+            };
+            if let Some(check) = bad_lang {
+                key = seq(vec![check, key]);
+            }
             let c = computed(self, "collation", "string($Q{urn:urdr:xslt}_v)")?;
             let collation = match c {
                 Some(c) => {
@@ -3507,7 +3630,19 @@ impl Gen<'_> {
             ks_hole = hole_or_empty(&holes, "_ks"),
             st_hole = hole_or_empty(&holes, "_st"),
         );
-        let grouped = parse_template(&text, holes)?;
+        let mut grouped = parse_template(&text, holes)?;
+        // An unknown collation is XTDE1110, before any grouping.
+        if x.attr("collation").is_some() {
+            let check = parse_template(
+                &format!(
+                    "try {{ compare('', ''{coll})[. ne 0] }} catch * {{ \
+                       error(QName('{ERR_NS}', 'err:XTDE1110'), \
+                         'xsl:for-each-group names an unknown collation') }}"
+                ),
+                Vec::new(),
+            )?;
+            grouped = seq(vec![check, grouped]);
+        }
         Ok(lets(
             computed_collation.into_iter().chain(computed).collect(),
             grouped,
@@ -5190,8 +5325,15 @@ impl Gen<'_> {
         let stop = match terminate {
             None => empty(),
             Some(t) => if_(
+                // Any other value than yes or no is XTDE0030.
                 parse_template(
-                    "normalize-space($Q{urn:urdr:xslt}_t) = ('yes', 'true', '1')",
+                    &format!(
+                        "let $Q{{{GEN_NS}}}t := normalize-space($Q{{{GEN_NS}}}_t) return \
+                         if ($Q{{{GEN_NS}}}t = ('yes', 'true', '1')) then true() \
+                         else if ($Q{{{GEN_NS}}}t = ('no', 'false', '0')) then false() \
+                         else error(QName('{ERR_NS}', 'err:XTDE0030'), \
+                           'terminate=''' || $Q{{{GEN_NS}}}t || ''' is neither yes nor no')"
+                    ),
                     vec![("_t", t)],
                 )?,
                 // The message is the error's value, `$err:value` in a
