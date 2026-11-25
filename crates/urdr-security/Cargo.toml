@@ -13,12 +13,18 @@ workspace = true
 
 [dependencies]
 base64 = "0.23"
+cap-fs-ext = "4"
+cap-std = "4"
 getrandom = "0.4"
 hmac = "0.13"
 pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
 sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+
+[target.'cfg(unix)'.dependencies]
+# Only the O_NONBLOCK flag, so opening a pipe cannot block a query.
+rustix = { version = "1", default-features = false, features = ["fs", "std"] }
 
 [dev-dependencies]
 tempfile = "3"

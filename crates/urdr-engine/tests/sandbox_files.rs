@@ -253,6 +253,41 @@ fn files_over_the_memory_limit_are_refused() {
     );
 }
 
+/// Files that each fit in the memory limit but not together are refused:
+/// the documents a query keeps count with everything else it holds.
+#[test]
+fn files_count_against_the_query_memory_together() {
+    let t = Setup::new(QueryLimits {
+        memory: Some(64 << 10),
+        ..QueryLimits::default()
+    });
+    let xml = format!("<a>{}</a>", "x".repeat(40 << 10));
+    std::fs::write(t.dir.path().join("open/one.xml"), &xml).unwrap();
+    std::fs::write(t.dir.path().join("open/two.xml"), &xml).unwrap();
+    let s = t.session("files");
+    let (one, two) = (t.uri("open/one.xml"), t.uri("open/two.xml"));
+    assert_eq!(run(&s, &format!("count(doc('{one}')/a)")).unwrap(), "1");
+    assert_eq!(
+        code(run(
+            &s,
+            &format!("count(doc('{one}')/a) + count(doc('{two}')/a)")
+        )),
+        "urdr:LIMT0001"
+    );
+    // Text that is read and let go is given back: reading the same file
+    // twice in turn fits.
+    assert_eq!(
+        run(
+            &s,
+            &format!(
+                "string-length(unparsed-text('{one}')) + string-length(unparsed-text('{two}'))"
+            )
+        )
+        .unwrap(),
+        (2 * xml.len()).to_string()
+    );
+}
+
 #[test]
 fn nothing_is_open_without_a_sandbox() {
     let dir = tempfile::tempdir().unwrap();

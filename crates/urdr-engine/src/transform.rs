@@ -190,10 +190,12 @@ pub(crate) fn transform(
         .collect();
     if let Some(streamer) = &streamer {
         let sink = Arc::new(Messages::default());
+        let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
+        available.count_memory_in(&interrupt);
         let options = TransformOptions {
             params,
             documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
-            interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
+            interrupt,
             messages: Some(Arc::clone(&sink)),
             assertions: request.assertions,
             ..TransformOptions::default()
@@ -266,6 +268,8 @@ pub(crate) fn transform(
         ));
     }
     let sink = Arc::new(Messages::default());
+    let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
+    available.count_memory_in(&interrupt);
     let result = urdr_xslt::run(
         stylesheet,
         &prepared,
@@ -273,7 +277,7 @@ pub(crate) fn transform(
             context_item,
             params,
             documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
-            interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
+            interrupt,
             messages: Some(Arc::clone(&sink)),
             assertions: request.assertions,
             ..TransformOptions::default()

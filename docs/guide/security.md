@@ -108,9 +108,15 @@ and in stylesheets. The URI may be computed by the query. The rules:
   without a scheme, such as `/srv/tei/a.xml`, names a stored database
   (here `srv`), as it always has.
 - The path is resolved first, `..` and symbolic links included, so a link
-  inside an opened folder that points out of it is refused.
-- Only plain files are read, never folders, devices or pipes, and none
-  larger than the query's memory limit (`urdr:LIMT0001`).
+  inside an opened folder that points out of it is refused. The file is
+  then opened from the opened folder down, one name at a time, following
+  no link, so a link swapped in after the check cannot lead out either.
+- Only plain files are read, never folders, devices or pipes.
+- File contents count toward the query's memory limit, together with
+  everything else the query holds: a file larger than the limit, or files
+  that together go over it, stop the query with `urdr:LIMT0001`. An XML
+  document stays counted until the query ends; text is given back once
+  the query lets go of it.
 - An XML file is read once per query: `doc` gives the same node each time.
   Its external entities and DTD are not read.
 - A file that is missing, outside every opened folder, or that the user may
