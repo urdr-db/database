@@ -119,23 +119,63 @@ pub fn frame_size(body_len: usize) -> usize {
     (RECORD_HEADER_SIZE + body_len).next_multiple_of(RECORD_ALIGN)
 }
 
+/// Bytes [`zero_runs`] tests at once: half of [`MIN_ZERO_RUN`], so every
+/// run long enough to leave out covers at least one whole block that
+/// starts at a multiple of this.
+const PROBE: usize = MIN_ZERO_RUN / 2;
+const _: () = assert!(PROBE > 0);
+
+/// Whether every byte of `block` is zero, read eight bytes at a time.
+fn all_zero(block: &[u8]) -> bool {
+    let (words, rest) = block.as_chunks::<8>();
+    words.iter().all(|w| u64::from_le_bytes(*w) == 0) && rest.iter().all(|&b| b == 0)
+}
+
+/// How many zero bytes `bytes` starts with, read eight bytes at a time.
+fn zero_prefix(bytes: &[u8]) -> usize {
+    let (words, rest) = bytes.as_chunks::<8>();
+    for (i, w) in words.iter().enumerate() {
+        let word = u64::from_le_bytes(*w);
+        if word != 0 {
+            // Little-endian: the lowest set bit is in the first non-zero byte.
+            return i * 8 + (word.trailing_zeros() / 8) as usize;
+        }
+    }
+    words.len() * 8 + rest.iter().take_while(|&&b| b == 0).count()
+}
+
+/// How many zero bytes `bytes` ends with.
+fn zero_suffix(bytes: &[u8]) -> usize {
+    bytes.iter().rev().take_while(|&&b| b == 0).count()
+}
+
 /// The runs of zero bytes in `body` worth leaving out, as (offset, length)
-/// in order.
+/// in order: every run of at least [`MIN_ZERO_RUN`] bytes that cannot be
+/// made longer.
+///
+/// Most bodies are short notes without such a run, and a page image has
+/// one long one, so this does not look at every byte. A run of 64 or more
+/// zero bytes always covers a whole 32-byte block that starts at a multiple
+/// of 32, so only those blocks are tested. Around a block of zeros, the
+/// run is measured to both ends.
 fn zero_runs(body: &[u8]) -> Vec<(usize, usize)> {
     let mut runs = Vec::new();
-    let mut i = 0;
-    while i < body.len() {
-        if body[i] != 0 {
-            i += 1;
+    // Where the last run of zeros that was measured ends. The zeros of a
+    // later run start after it.
+    let mut measured = 0;
+    let mut at = 0;
+    while at + PROBE <= body.len() {
+        if !all_zero(&body[at..at + PROBE]) {
+            at += PROBE;
             continue;
         }
-        let start = i;
-        while i < body.len() && body[i] == 0 {
-            i += 1;
+        let start = at - zero_suffix(&body[measured..at]);
+        let end = at + PROBE + zero_prefix(&body[at + PROBE..]);
+        if end - start >= MIN_ZERO_RUN {
+            runs.push((start, end - start));
         }
-        if i - start >= MIN_ZERO_RUN {
-            runs.push((start, i - start));
-        }
+        measured = end;
+        at = end.next_multiple_of(PROBE);
     }
     runs
 }
@@ -159,40 +199,92 @@ pub fn record_size(body: &[u8]) -> usize {
     frame_size(stored_body_len(body))
 }
 
+/// A record about to be written: its header fields, its body as the
+/// caller holds it, and the body's zero runs, found once
+/// ([`Frame::new`]) and used both to size the frame and to encode it.
+#[derive(Debug)]
+pub(crate) struct Frame<'a> {
+    pub(crate) lsn: Lsn,
+    pub(crate) epoch: u32,
+    pub(crate) kind: RecordKind,
+    pub(crate) txn: u64,
+    pub(crate) prev_lsn: Lsn,
+    pub(crate) durable_before: Lsn,
+    body: &'a [u8],
+    runs: Vec<(usize, usize)>,
+}
+
+impl<'a> Frame<'a> {
+    /// A frame for `body`, with zeroed header fields for the caller to
+    /// fill in.
+    pub(crate) fn new(kind: RecordKind, body: &'a [u8]) -> Self {
+        Self {
+            lsn: Lsn::ZERO,
+            epoch: 0,
+            kind,
+            txn: 0,
+            prev_lsn: Lsn::ZERO,
+            durable_before: Lsn::ZERO,
+            body,
+            runs: zero_runs(body),
+        }
+    }
+
+    /// Bytes the frame occupies in the log, padding included: what
+    /// [`record_size`] gives for the body.
+    pub(crate) fn size(&self) -> usize {
+        frame_size(stored_len(self.body.len(), &self.runs))
+    }
+
+    /// Appends the encoded frame to `out`.
+    pub(crate) fn encode(&self, out: &mut Vec<u8>) {
+        let (body, runs) = (self.body, &self.runs);
+        let start = out.len();
+        let stored = stored_len(body.len(), runs);
+        let len = RECORD_HEADER_SIZE + stored;
+        out.reserve(frame_size(stored));
+        out.extend_from_slice(&(len as u32).to_le_bytes());
+        out.extend_from_slice(&[0; 4]); // checksum, filled below
+        out.extend_from_slice(&self.lsn.0.to_le_bytes());
+        out.extend_from_slice(&self.epoch.to_le_bytes());
+        out.push(self.kind.0);
+        out.push(if runs.is_empty() { 0 } else { FLAG_ZERO_RUN });
+        out.extend_from_slice(&[0; 2]);
+        out.extend_from_slice(&self.txn.to_le_bytes());
+        out.extend_from_slice(&self.prev_lsn.0.to_le_bytes());
+        out.extend_from_slice(&self.durable_before.0.to_le_bytes());
+        if runs.is_empty() {
+            out.extend_from_slice(body);
+        } else {
+            out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
+            for (at, n) in runs {
+                out.extend_from_slice(&(*at as u32).to_le_bytes());
+                out.extend_from_slice(&(*n as u32).to_le_bytes());
+            }
+            let mut from = 0;
+            for (at, n) in runs {
+                out.extend_from_slice(&body[from..*at]);
+                from = at + n;
+            }
+            out.extend_from_slice(&body[from..]);
+        }
+        let crc = CRC.checksum(&out[start + 8..start + len]);
+        out[start + 4..start + 8].copy_from_slice(&crc.to_le_bytes());
+        out.resize(start + frame_size(stored), 0);
+    }
+}
+
 /// Appends the encoded frame of `rec` to `out`.
 pub fn encode_record(rec: &Record, out: &mut Vec<u8>) {
-    let start = out.len();
-    let runs = zero_runs(&rec.body);
-    let stored = stored_len(rec.body.len(), &runs);
-    let len = RECORD_HEADER_SIZE + stored;
-    out.extend_from_slice(&(len as u32).to_le_bytes());
-    out.extend_from_slice(&[0; 4]); // checksum, filled below
-    out.extend_from_slice(&rec.lsn.0.to_le_bytes());
-    out.extend_from_slice(&rec.epoch.to_le_bytes());
-    out.push(rec.kind.0);
-    out.push(if runs.is_empty() { 0 } else { FLAG_ZERO_RUN });
-    out.extend_from_slice(&[0; 2]);
-    out.extend_from_slice(&rec.txn.to_le_bytes());
-    out.extend_from_slice(&rec.prev_lsn.0.to_le_bytes());
-    out.extend_from_slice(&rec.durable_before.0.to_le_bytes());
-    if runs.is_empty() {
-        out.extend_from_slice(&rec.body);
-    } else {
-        out.extend_from_slice(&(runs.len() as u32).to_le_bytes());
-        for (at, n) in &runs {
-            out.extend_from_slice(&(*at as u32).to_le_bytes());
-            out.extend_from_slice(&(*n as u32).to_le_bytes());
-        }
-        let mut from = 0;
-        for (at, n) in &runs {
-            out.extend_from_slice(&rec.body[from..*at]);
-            from = at + n;
-        }
-        out.extend_from_slice(&rec.body[from..]);
+    Frame {
+        lsn: rec.lsn,
+        epoch: rec.epoch,
+        txn: rec.txn,
+        prev_lsn: rec.prev_lsn,
+        durable_before: rec.durable_before,
+        ..Frame::new(rec.kind, &rec.body)
     }
-    let crc = CRC.checksum(&out[start + 8..start + len]);
-    out[start + 4..start + 8].copy_from_slice(&crc.to_le_bytes());
-    out.resize(start + frame_size(stored), 0);
+    .encode(out);
 }
 
 fn u32_at(b: &[u8], off: usize) -> u32 {
@@ -369,7 +461,119 @@ mod tests {
             })
     }
 
+    /// The zero runs of `body` found the plain way, one byte at a time:
+    /// what `zero_runs` must give.
+    fn zero_runs_byte_by_byte(body: &[u8]) -> Vec<(usize, usize)> {
+        let mut runs = Vec::new();
+        let mut i = 0;
+        while i < body.len() {
+            if body[i] != 0 {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < body.len() && body[i] == 0 {
+                i += 1;
+            }
+            if i - start >= MIN_ZERO_RUN {
+                runs.push((start, i - start));
+            }
+        }
+        runs
+    }
+
+    /// A body made of stretches of zeros and of other bytes, with lengths
+    /// around the sizes the scan works in (8, 32 and 64 bytes).
+    fn striped_body() -> impl Strategy<Value = Vec<u8>> {
+        let len = prop_oneof![
+            0usize..12,
+            24usize..40,
+            56usize..72,
+            90usize..140,
+            Just(31),
+            Just(32),
+            Just(33),
+            Just(63),
+            Just(64),
+            Just(65),
+            1000usize..9000,
+        ];
+        proptest::collection::vec((any::<bool>(), len, 1u8..=255), 0..12).prop_map(|stripes| {
+            let mut body = Vec::new();
+            for (zeros, len, fill) in stripes {
+                body.extend(std::iter::repeat_n(if zeros { 0 } else { fill }, len));
+            }
+            body
+        })
+    }
+
+    #[test]
+    fn zero_runs_at_the_edges_of_the_scan() {
+        // Every length around the 64-byte limit, at every offset in a
+        // 32-byte block, with and without bytes before and after.
+        for len in 0..200usize {
+            for lead in 0..70usize {
+                for tail in [0usize, 1, 31, 32, 33] {
+                    let mut body = vec![7u8; lead];
+                    body.extend(std::iter::repeat_n(0, len));
+                    body.extend(std::iter::repeat_n(9, tail));
+                    assert_eq!(
+                        zero_runs(&body),
+                        zero_runs_byte_by_byte(&body),
+                        "{lead} bytes, {len} zeros, {tail} bytes"
+                    );
+                }
+            }
+        }
+        assert_eq!(zero_runs(&[0; 8200]), vec![(0, 8200)]);
+        assert_eq!(zero_prefix(&[0, 0, 0, 5, 0, 0, 0, 0, 0]), 3);
+        assert_eq!(zero_prefix(&[0; 19]), 19);
+        assert_eq!(zero_suffix(&[1, 0, 2, 0, 0]), 2);
+    }
+
     proptest! {
+        /// The scan in blocks finds exactly the runs a byte-by-byte scan
+        /// finds, so the bytes written to the log are the same.
+        #[test]
+        fn zero_runs_match_a_byte_by_byte_scan(
+            body in striped_body(),
+            holes in proptest::collection::vec((any::<usize>(), 1u8..=255), 0..6),
+        ) {
+            let mut body = body;
+            for (at, byte) in holes {
+                if !body.is_empty() {
+                    let at = at % body.len();
+                    body[at] = byte;
+                }
+            }
+            prop_assert_eq!(zero_runs(&body), zero_runs_byte_by_byte(&body));
+        }
+
+        /// A frame sized and encoded from one scan, as the log appends it,
+        /// is byte for byte what `encode_record` writes, and takes the
+        /// space `record_size` says.
+        #[test]
+        fn a_frame_is_the_encoded_record(rec in record(), body in striped_body()) {
+            for body in [rec.body.clone(), body] {
+                let rec = Record { body, ..rec.clone() };
+                let frame = Frame {
+                    lsn: rec.lsn,
+                    epoch: rec.epoch,
+                    txn: rec.txn,
+                    prev_lsn: rec.prev_lsn,
+                    durable_before: rec.durable_before,
+                    ..Frame::new(rec.kind, &rec.body)
+                };
+                let (mut a, mut b) = (vec![9], vec![9]);
+                frame.encode(&mut a);
+                encode_record(&rec, &mut b);
+                prop_assert_eq!(&a, &b);
+                prop_assert_eq!(frame.size(), record_size(&rec.body));
+                prop_assert_eq!(a.len(), 1 + frame.size());
+                prop_assert_eq!(decode_frame(&a[1..], rec.lsn), Some((rec.clone(), frame.size())));
+            }
+        }
+
         #[test]
         fn records_round_trip(rec in record()) {
             let mut out = vec![1, 2, 3];
