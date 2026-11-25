@@ -2330,7 +2330,7 @@ pub fn generate_with(
         prolog.push(g.function(f)?);
     }
     for i in 0..g.keys.len() {
-        prolog.push(g.key_function(i)?);
+        prolog.extend(g.key_function(i)?);
     }
     for i in 0..g.accumulators.len() {
         prolog.extend(g.accumulator_functions(i)?);
@@ -2717,6 +2717,10 @@ fn namespace_aliases(s: &Stylesheet) -> Result<Vec<(String, String, Option<Strin
 }
 
 /// The URI of the codepoint collation.
+/// The map key an `xsl:key` index files the context value under: see
+/// [`Gen::key_function`].
+const KEY_BUCKET: &str = "(if (. instance of xs:numeric) then xs:double(.) else if (. instance of xs:string or . instance of xs:untypedAtomic or . instance of xs:anyURI) then string(.) else 'Q{urn:urdr:xslt}other')";
+
 const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// Gives the functions in `e` that compare strings and are called
@@ -5598,10 +5602,24 @@ impl Gen<'_> {
     /// The function of key `i`: `k{i}($values, $top)` returns the nodes
     /// under `$top` (or `$top` itself) that one of the key's declarations
     /// matches and whose key value equals one of `$values`.
-    fn key_function(&mut self, i: usize) -> Result<PrologDecl> {
+    ///
+    /// Where every value compares by codepoints and no declaration is
+    /// composite, the key is indexed (section 20.2.2 leaves how to the
+    /// processor): `kt{i}($top)` maps each key value to its nodes, and
+    /// is declared `memo` so the map is built once per tree for the whole
+    /// run. A lookup reads the map and then checks the few nodes it finds
+    /// with the same comparison as the walk, so the answer is exactly the
+    /// walk's. The map's keys are coarser than that comparison and never
+    /// finer: numbers as `xs:double` (so `3.7` finds `3.7e0`), strings,
+    /// untyped values and URIs as strings, and every other type under one
+    /// shared key. Other keys walk the tree on each call.
+    fn key_function(&mut self, i: usize) -> Result<Vec<PrologDecl>> {
         let decls = self.keys[i].1.clone();
         let (values, top, node) = (gname("values"), gname("top"), gname("n"));
         let mut tests = Vec::new();
+        let mut entries = Vec::new();
+        let mut indexable = true;
+        let mut string_keys = None;
         let mut namespaces = false;
         for d in decls {
             self.names = d.settings.names.clone();
@@ -5618,20 +5636,25 @@ impl Gen<'_> {
                 Some(u) => u,
                 None => self.constructor(&body(d))?,
             };
-            let collation = match d.attr("collation") {
+            let collation_uri = match d.attr("collation") {
                 Some(_) => avt_text(d, "collation"),
                 None => d.settings.default_collation.clone(),
-            }
-            .map(|c| format!(", '{}'", c.replace('\'', "''")))
-            .unwrap_or_default();
+            };
+            let collation = collation_uri
+                .as_ref()
+                .map(|c| format!(", '{}'", c.replace('\'', "''")))
+                .unwrap_or_default();
             // With XSLT 1.0 behaviour the values compare as strings
             // (section 20.2.2).
-            let as_string = if d.settings.backwards_compatible() {
-                " ! string(.)"
-            } else {
-                ""
-            };
-            let compare = if yes(d, "composite") {
+            let backwards = d.settings.backwards_compatible();
+            let as_string = if backwards { " ! string(.)" } else { "" };
+            let composite = yes(d, "composite");
+            indexable &= !composite
+                && collation_uri
+                    .as_deref()
+                    .is_none_or(|c| c == CODEPOINT_COLLATION)
+                && *string_keys.get_or_insert(backwards) == backwards;
+            let compare = if composite {
                 format!("deep-equal($Q{{{GEN_NS}}}u, data($Q{{{GEN_NS}}}values){collation})")
             } else {
                 format!(
@@ -5642,49 +5665,123 @@ impl Gen<'_> {
                 &format!(
                     "$Q{{{GEN_NS}}}_match and (let $Q{{{GEN_NS}}}u := data($Q{{{GEN_NS}}}n ! ($Q{{{GEN_NS}}}_use)) return {compare})"
                 ),
-                vec![("_match", matches), ("_use", use_)],
+                vec![("_match", matches.clone()), ("_use", use_.clone())],
             )?);
+            if indexable {
+                entries.push(parse_template(
+                    &format!(
+                        "if ($Q{{{GEN_NS}}}_match) then (for $Q{{{GEN_NS}}}a in data($Q{{{GEN_NS}}}n ! ($Q{{{GEN_NS}}}_use)){as_string} ! {KEY_BUCKET} return map:entry($Q{{{GEN_NS}}}a, $Q{{{GEN_NS}}}n)) else ()"
+                    ),
+                    vec![("_match", matches), ("_use", use_)],
+                )?);
+            }
+        }
+        // Namespace nodes are indexed only when a pattern can match one
+        // (section 20.2.1 allows it in XSLT 3.0).
+        // XQuery has no namespace axis, so that path is built as a tree.
+        let namespace_nodes = || {
+            use urdr_xq_syntax::ast::Axis;
+            ex(ExprKind::Path {
+                root: PathRoot::Relative,
+                steps: vec![
+                    expr_step(var(top.clone())),
+                    axis_step(
+                        Axis::DescendantOrSelf,
+                        kind(KindTest::Element {
+                            name: None,
+                            ty: None,
+                        }),
+                        Vec::new(),
+                    ),
+                    axis_step(Axis::Namespace, kind(KindTest::AnyKind), Vec::new()),
+                ],
+            })
+        };
+        let ns_union = if namespaces {
+            format!(" | $Q{{{GEN_NS}}}_ns")
+        } else {
+            String::new()
+        };
+        let nodes = format!(
+            "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
+        );
+        let param = |n: Name| Param { name: n, ty: None };
+        if indexable && !entries.is_empty() {
+            let each = entries
+                .into_iter()
+                .reduce(|a, b| seq(vec![a, b]))
+                .unwrap_or_else(empty);
+            let mut holes = vec![("_each", each)];
+            if namespaces {
+                holes.push(("_ns", namespace_nodes()));
+            }
+            let table = parse_template(
+                &format!(
+                    "map:merge(for $Q{{{GEN_NS}}}n in {nodes} return $Q{{{GEN_NS}}}_each, map {{ 'duplicates': 'combine' }})"
+                ),
+                holes,
+            )?;
+            let as_string = if string_keys == Some(true) {
+                " ! string(.)"
+            } else {
+                ""
+            };
+            let test = tests
+                .into_iter()
+                .reduce(|a, b| binary(BinaryOp::Or, a, b))
+                .unwrap_or_else(false_);
+            let lookup = parse_template(
+                &format!(
+                    "let $Q{{{GEN_NS}}}m := $Q{{{GEN_NS}}}_table return ((for $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values){as_string} ! {KEY_BUCKET} return $Q{{{GEN_NS}}}m($Q{{{GEN_NS}}}b)) | ())[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
+                ),
+                vec![
+                    (
+                        "_table",
+                        call(GEN_NS, &format!("kt{i}"), vec![var(top.clone())]),
+                    ),
+                    ("_test", test),
+                ],
+            )?;
+            return Ok(vec![
+                PrologDecl::Function {
+                    annotations: vec![urdr_xq_syntax::ast::Annotation {
+                        name: name(
+                            urdr_xq_plan::MEMO_ANNOTATION.0,
+                            urdr_xq_plan::MEMO_ANNOTATION.1,
+                        ),
+                        values: Vec::new(),
+                    }],
+                    name: gname(&format!("kt{i}")),
+                    params: vec![param(top.clone())],
+                    ret: None,
+                    external: false,
+                    body: Some(table),
+                    span: sp(),
+                },
+                PrologDecl::Function {
+                    annotations: Vec::new(),
+                    name: gname(&format!("k{i}")),
+                    params: vec![param(values), param(top)],
+                    ret: None,
+                    external: false,
+                    body: Some(lookup),
+                    span: sp(),
+                },
+            ]);
         }
         let any = tests
             .into_iter()
             .reduce(|a, b| binary(BinaryOp::Or, a, b))
             .unwrap_or_else(false_);
-        // Namespace nodes are indexed only when a pattern can match one
-        // (section 20.2.1 allows it in XSLT 3.0).
-        // XQuery has no namespace axis, so that path is built as a tree.
         let mut holes = vec![("_test", any)];
-        let namespace_nodes = if namespaces {
-            use urdr_xq_syntax::ast::Axis;
-            holes.push((
-                "_ns",
-                ex(ExprKind::Path {
-                    root: PathRoot::Relative,
-                    steps: vec![
-                        expr_step(var(top.clone())),
-                        axis_step(
-                            Axis::DescendantOrSelf,
-                            kind(KindTest::Element {
-                                name: None,
-                                ty: None,
-                            }),
-                            Vec::new(),
-                        ),
-                        axis_step(Axis::Namespace, kind(KindTest::AnyKind), Vec::new()),
-                    ],
-                }),
-            ));
-            format!(" | $Q{{{GEN_NS}}}_ns")
-        } else {
-            String::new()
-        };
+        if namespaces {
+            holes.push(("_ns", namespace_nodes()));
+        }
         let body = parse_template(
-            &format!(
-                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){namespace_nodes})[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
-            ),
+            &format!("{nodes}[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"),
             holes,
         )?;
-        let param = |n: Name| Param { name: n, ty: None };
-        Ok(PrologDecl::Function {
+        Ok(vec![PrologDecl::Function {
             annotations: Vec::new(),
             name: gname(&format!("k{i}")),
             params: vec![param(values), param(top)],
@@ -5692,7 +5789,7 @@ impl Gen<'_> {
             external: false,
             body: Some(body),
             span: sp(),
-        })
+        }])
     }
 
     /// The function name of the chain of rules after rule `k` of mode

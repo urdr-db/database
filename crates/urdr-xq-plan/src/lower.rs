@@ -759,6 +759,10 @@ impl<'m> Lower<'m> {
             ));
         };
         let updating = is_updating(annotations);
+        let memo = annotations.iter().any(|a| {
+            a.name.local == crate::MEMO_ANNOTATION.1
+                && a.name.uri.as_deref() == Some(crate::MEMO_ANNOTATION.0)
+        });
         let scope = std::mem::take(&mut self.scope);
         let result = self.params(params, *span).and_then(|params| {
             let ret = ret
@@ -789,6 +793,7 @@ impl<'m> Lower<'m> {
                 ret,
                 body,
                 updating,
+                memo,
             })
         });
         self.scope = scope;

@@ -116,7 +116,15 @@ stylesheet text
      substrings for `regex-group()` from a hidden `#regex` tunnel entry,
      which `xsl:non-matching-substring` removes. A key indexes namespace
      nodes only when one of its patterns can match one (its last step is
-     on the namespace axis or tests `namespace-node()`);
+     on the namespace axis or tests `namespace-node()`). A key whose
+     values compare by codepoints and that is not `composite` is built
+     once per tree as a map, in a function the evaluator keeps the
+     result of (`%Q{urn:urdr:internal}memo`); `key()` then looks the
+     values up and checks the nodes found with the same comparison as
+     the tree walk, so it gives the walk's answer without reading the
+     whole tree on every call. Numbers are filed as `xs:double`, strings,
+     untyped values and URIs as strings, other types under one shared
+     entry. Other keys walk the tree on each call;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another;

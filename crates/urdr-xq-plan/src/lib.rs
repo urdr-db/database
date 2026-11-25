@@ -94,6 +94,12 @@ pub const ERR_NAMESPACE: &str = "http://www.w3.org/2005/xqt-errors";
 /// The namespace of Urdr's own error codes (`urdr:` prefix).
 pub const URDR_NAMESPACE: &str = "urn:urdr:errors";
 
+/// The annotation that marks a function whose results the evaluator may
+/// keep for the rest of the run: `%Q{urn:urdr:internal}memo`, as
+/// `(namespace, local name)`. Only code Urðr generates writes it (the
+/// XSLT compiler's `xsl:key` tables); see [`UserFunction::memo`].
+pub const MEMO_ANNOTATION: (&str, &str) = ("urn:urdr:internal", "memo");
+
 /// The axes plans navigate. The namespace axis is not supported yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(missing_docs)]
@@ -1020,6 +1026,11 @@ pub struct UserFunction {
     pub body: Option<Arc<Op>>,
     /// Declared `%updating` (XQuery Update): calls produce updates.
     pub updating: bool,
+    /// Declared with [`MEMO_ANNOTATION`]: the result depends only on the
+    /// arguments, so a call whose arguments are all single nodes may
+    /// reuse the result of an earlier call with the same nodes, compared
+    /// by identity, for the rest of the run.
+    pub memo: bool,
 }
 
 /// An inline function expression.
