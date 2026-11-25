@@ -2753,6 +2753,20 @@ textarea.input.mono {
   color: #fff;
 }
 
+/* On the highlight's accent fill, an icon drawn in its own colour (a new
+   tab's kind, a project's mark) takes the item's white; in its usual grey
+   or project colour it would sink into the accent. */
+.menu-item:focus svg,
+.listbox .option.active svg {
+  color: inherit;
+}
+
+.menu-item:focus .project-mark,
+.listbox .option.active .project-mark {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+}
+
 .menu-item[aria-disabled="true"] {
   color: var(--faint);
   background: transparent;
