@@ -133,19 +133,19 @@ scripts/evalbench-instructions.sh target/evalbench loop call  # only these cases
 
 The first prints the time per item, as the median and the fastest of the runs. Times wobble by a few percent from run to run and more from machine to machine. `scripts/evalbench-instructions.sh` counts CPU instructions per item instead: it runs each case once under valgrind's callgrind, which counts only inside the measured part (the function `evalbench_measured`). The count is the same on every run and does not depend on the machine's load, so it shows a change of one percent. It is about 50 times slower than a plain run, so the script uses a fifth of the size (`SCALE=0.2`); the count per item is the same at any size (`walk` gives 771 at a fifth and 770 at full size). Like `urdr-readbench`, the program uses mimalloc on Linux, as the server does; with the system allocator a quarter of the instructions of `loop` were allocation.
 
-Where the evaluator stood on 25 Nov 2026 (commit ba6b8d1, before the work on finding Q4), on an Intel Xeon at 2.1 GHz with 4 cores:
+Where the evaluator stood on 25 Nov 2026 (commit 4fb92ce, before the work on finding Q4), on an Intel Xeon at 2.1 GHz with 4 cores:
 
 | Case | Instructions per item | ns per item |
 | --- | ---: | ---: |
-| `loop` | 3,026 | 400 |
-| `builtin` | 4,117 | 610 |
-| `call` | 4,592 | 653 |
-| `construct` | 9,482 | 1,628 |
-| `walk` | 771 | 153 |
-| `predicate` | 6,093 | 941 |
-| `compare` | 3,779 | 570 |
-| `xslt-copy` | 23,503 | 4,411 |
-| `xslt-templates` | 76,834 | 15,491 |
+| `loop` | 3,026 | 392 |
+| `builtin` | 4,118 | 616 |
+| `call` | 4,592 | 651 |
+| `construct` | 9,482 | 1,631 |
+| `walk` | 771 | 155 |
+| `predicate` | 6,092 | 947 |
+| `compare` | 3,779 | 583 |
+| `xslt-copy` | 21,719 | 4,283 |
+| `xslt-templates` | 60,594 | 12,512 |
 
 A pull request that changes the evaluator's cost per item gives this table before and after.
 
