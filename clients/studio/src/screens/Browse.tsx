@@ -14,7 +14,7 @@ import { NewDocumentDialog } from "../components/NewDocument";
 import { AddToProjectDialog } from "../components/Projects";
 import { Icon } from "../components/Icon";
 import { HeadButton, PanelHead } from "../components/PanelHead";
-import { useContextMenu, type MenuEntry } from "../components/Menu";
+import { MoreButton, useContextMenu, type MenuEntry } from "../components/Menu";
 import { Splitter } from "../components/Splitter";
 import { SchemaCheck, type CheckTarget } from "./SchemaCheck";
 import { EDIT_LIMIT } from "../editor/documentEditor";
@@ -487,20 +487,22 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     }
   };
 
-  /** The menu of a database (empty path) or collection. */
-  const placeMenu = (e: MouseEvent, p: Place) => {
+  /** The menu of a database (empty path) or collection: its right-click
+   * menu, and with `bar` its head bar's ⋯, which leaves out what the bar
+   * shows as buttons. */
+  const placeItems = (p: Place, bar = false): (MenuEntry | false)[] => {
     const canWrite = p.path ? perms.canWrite(p.database, p.path) : perms.canManage(p.database);
     const manage = perms.canManage(p.database);
     // Backing up and compacting are Manage's; dropping stays in both.
     const administer = manageMode && manage;
-    const items: (MenuEntry | false)[] = [
-      { label: "Open", onSelect: () => void show(p) },
-      { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
+    return [
+      !bar && { label: "Open", onSelect: () => void show(p) },
+      !bar && { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
       { label: "Check against schema…", onSelect: () => setChecking({ ...p, document: false }) },
       "-",
-      canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
+      !bar && canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "New document…", onSelect: () => setModal({ kind: "new-document", place: p }) },
-      !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
+      !bar && !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
       canUploadFolder(p) && { label: "Upload folder…", onSelect: () => startFolderUpload(p) },
       // Before a big import: here, where documents go in, so Edit has it
       // too (decision `studio-modes`); Settings › Indexes shows the state.
@@ -515,16 +517,18 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       { label: "Copy query", hint: "for $doc in collection(…)", onSelect: () => void navigator.clipboard?.writeText(collectionQuery(p)) },
       manage && { label: p.path ? "Drop collection…" : "Drop database…", onSelect: () => setModal({ kind: "drop", place: p }) },
     ];
-    contextMenu.open(e, p.path ? last(p.path) : p.database, items);
   };
+  const placeMenu = (e: MouseEvent, p: Place) => contextMenu.open(e, p.path ? last(p.path) : p.database, placeItems(p));
 
-  /** The menu of a document in the listing. */
-  const documentMenu = (e: MouseEvent, p: Place, r: ResourceEntry) => {
+  /** The menu of a document in the listing: its right-click menu, and
+   * with `bar` the preview's ⋯, which leaves out what the preview's bar
+   * shows as buttons. */
+  const documentItems = (p: Place, r: ResourceEntry, bar = false): (MenuEntry | false | undefined)[] => {
     const ref: DocumentRef = { database: p.database, path: join(p.path, r.name) };
     const xml = r.kind === "xml";
     const xsl = xml && /\.xslt?$/i.test(r.name);
-    contextMenu.open(e, r.name, [
-      xml && { label: "Query this document", onSelect: () => onQuery("/*\n", ref) },
+    return [
+      !bar && xml && { label: "Query this document", onSelect: () => onQuery("/*\n", ref) },
       xml && { label: "Use as query context", onSelect: () => onContext(ref) },
       xml && {
         label: (
@@ -534,14 +538,14 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
         ),
         onSelect: () => onQuery(`let $doc := doc("${uri(ref.database, ref.path)}")\nreturn $doc/*\n`, null),
       },
-      xml && {
+      !bar && xml && {
         // A stylesheet opens in a tab that can also run it.
         label: xsl ? "Open as stylesheet" : "Edit as XML",
         disabled: r.size > EDIT_LIMIT,
         hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
         onSelect: () => onEdit(ref),
       },
-      !xml && queryFile(r.name) && {
+      !bar && !xml && queryFile(r.name) && {
         label: "Open in editor",
         disabled: r.size > EDIT_LIMIT,
         hint: r.size > EDIT_LIMIT ? "Too large" : undefined,
@@ -555,10 +559,12 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       project && (xml || queryFile(r.name)) && r.size <= EDIT_LIMIT && { label: `Copy into ${project.name}`, onSelect: () => void copyIn(ref) },
       { label: "Copy path", hint: uri(ref.database, ref.path), onSelect: () => void navigator.clipboard?.writeText(uri(ref.database, ref.path)) },
       xml && { label: <>Copy as <span className="mono">doc()</span></>, onSelect: () => void navigator.clipboard?.writeText(`doc("${uri(ref.database, ref.path)}")`) },
-      { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
+      // A file the editor cannot open has Download on the bar instead.
+      !(bar && !xml && !queryFile(r.name)) && { label: "Download", onSelect: () => void downloadDocument(client, ref, r) },
       perms.canWrite(p.database, p.path) && { label: "Delete…", onSelect: () => setModal({ kind: "delete", ref }) },
-    ]);
+    ];
   };
+  const documentMenu = (e: MouseEvent, p: Place, r: ResourceEntry) => contextMenu.open(e, r.name, documentItems(p, r));
 
   const tree = (p: Place, depth: number) => {
     const k = key(p);
@@ -640,93 +646,47 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             <div className="placeholder">Pick a database or collection.</div>
           ) : (
             <>
-              <div className="listing-head">
-                <div style={{ display: "flex", flexDirection: "column", gap: 2, minWidth: 0 }}>
-                  <nav className="crumbs" aria-label="Path">
-                    {crumbs.map((c, i) => {
-                      const p = { database: at.database, path: crumbs.slice(1, i + 1).join("/") };
-                      return (
-                        <span key={i} style={{ display: "contents" }}>
-                          {i > 0 && <span>/</span>}
-                          {i === crumbs.length - 1 ? (
-                            <span className="here">{c}</span>
-                          ) : (
-                            <button type="button" className="crumb" onClick={() => void show(p)}>
-                              {c}
-                            </button>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </nav>
-                  {listing && (
-                    <span className="meta">
-                      {resources.length} {resources.length === 1 ? "document" : "documents"} · {listing.collections.length}{" "}
-                      {listing.collections.length === 1 ? "sub-collection" : "sub-collections"}
-                      {resources.length > 0 && ` · ${formatSize(total)}`}
-                    </span>
-                  )}
-                </div>
-                {/* Dropping first, away from the rest; the main action last, at
-                    the right, where a dialog's is. */}
-                <span className="actions">
-                  {perms.canManage(at.database) && (
-                    <button
-                      type="button"
-                      className="btn danger icon apart"
-                      aria-label={at.path ? "Drop collection" : "Drop database"}
-                      title={at.path ? "Drop collection" : "Drop database"}
-                      onClick={() => setModal({ kind: "drop", place: at })}
-                    >
-                      <Icon name="trash" size={15} />
-                    </button>
-                  )}
+              {/* The editor's toolbar (docs/studio/design.md, Browse): where
+                  we are on the left, then ⋯, the secondary buttons and the
+                  one primary on the right, all text. */}
+              <div className="pickers listing-bar">
+                <nav className="quiet located crumbs" aria-label="Path">
+                  {crumbs.map((c, i) => {
+                    const p = { database: at.database, path: crumbs.slice(1, i + 1).join("/") };
+                    return (
+                      <span key={i} style={{ display: "contents" }}>
+                        {i > 0 && <span>/</span>}
+                        {i === crumbs.length - 1 ? (
+                          <span className="here">{c}</span>
+                        ) : (
+                          <button type="button" className="crumb" onClick={() => void show(p)}>
+                            {c}
+                          </button>
+                        )}
+                      </span>
+                    );
+                  })}
+                </nav>
+                {listing && (
+                  <span className="meta">
+                    {resources.length} {resources.length === 1 ? "document" : "documents"} · {listing.collections.length}{" "}
+                    {listing.collections.length === 1 ? "sub-collection" : "sub-collections"}
+                    {resources.length > 0 && ` · ${formatSize(total)}`}
+                  </span>
+                )}
+                <span className="tools">
+                  <MoreButton items={() => placeItems(at, true)} />
                   <button type="button" className="btn" onClick={() => onQuery(collectionQuery(at), null)}>
-                    <Icon name="query" size={14} />
-                    Query this {at.path ? "collection" : "database"}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn icon"
-                    aria-label="Add to project"
-                    title={`Add this ${at.path ? "collection" : "database"} to a project`}
-                    onClick={() => setModal({ kind: "add-to-project", place: placeBookmark(at) })}
-                  >
-                    <Icon name="project" badge="plus" size={15} />
+                    Query
                   </button>
                   {(at.path ? perms.canWrite(at.database, at.path) : perms.canManage(at.database)) && (
-                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-collection", place: at })}>
-                      <Icon name="folder" badge="plus" size={14} />
+                    // A database holds collections only: making one is its main verb.
+                    <button type="button" className={at.path ? "btn" : "btn primary"} onClick={() => setModal({ kind: "new-collection", place: at })}>
                       New collection
                     </button>
                   )}
                   {at.path && perms.canWrite(at.database, at.path) && (
-                    <button type="button" className="btn" onClick={() => setModal({ kind: "new-document", place: at })}>
-                      <Icon name="file" badge="plus" size={14} />
-                      New document
-                    </button>
-                  )}
-                  {canUploadFolder(at) && (
-                    <button type="button" className="btn" disabled={!!importing} onClick={() => startFolderUpload(at)}>
-                      <Icon name="folder" badge="down" size={14} />
-                      Upload folder
-                    </button>
-                  )}
-                  {!at.path && manageMode && perms.canManage(at.database) && (
-                    <>
-                      <button type="button" className="btn" onClick={() => void backUp(at.database)}>
-                        <Icon name="backup" size={14} />
-                        Back up
-                      </button>
-                      <button type="button" className="btn" onClick={() => setModal({ kind: "compact", database: at.database })}>
-                        <Icon name="compress" size={14} />
-                        Compact
-                      </button>
-                    </>
-                  )}
-                  {at.path && perms.canWrite(at.database, at.path) && (
                     <button type="button" className="btn primary" onClick={() => startUpload(at)}>
-                      <Icon name="upload" size={14} />
                       Upload
                     </button>
                   )}
@@ -841,10 +801,9 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
             client={client}
             place={at}
             entry={doc}
-            canDelete={perms.canWrite(at.database, at.path)}
+            more={() => documentItems(at, doc, true)}
             onQuery={onQuery}
             onEdit={onEdit}
-            onDelete={(ref) => setModal({ kind: "delete", ref })}
           />
         )}
       </main>
@@ -995,24 +954,24 @@ function Preview({
   client,
   place,
   entry,
-  canDelete,
+  more,
   onQuery,
   onEdit,
-  onDelete,
 }: {
   width: number;
   client: Client;
   place: Place;
   entry: ResourceEntry;
-  canDelete: boolean;
+  /** The ⋯ menu's items: the document's right-click menu less the bar's buttons. */
+  more: () => (MenuEntry | false | undefined)[];
   onQuery: BrowseProps["onQuery"];
   onEdit: BrowseProps["onEdit"];
-  onDelete: (ref: DocumentRef) => void;
 }) {
   const ref: DocumentRef = { database: place.database, path: join(place.path, entry.name) };
   const [text, setText] = useState<string>();
   const [error, setError] = useState<string>();
   const query = entry.kind !== "xml" && queryFile(entry.name);
+  const xsl = entry.kind === "xml" && /\.xslt?$/i.test(entry.name);
   useEffect(() => {
     if (entry.kind !== "xml" && !query) return;
     let live = true;
@@ -1029,31 +988,33 @@ function Preview({
 
   return (
     <section className="panel preview" aria-label="Preview" style={{ flex: `0 1 ${width}px` }}>
-      <div className="preview-head">
-        <Icon name={query ? "query" : "xml"} size={16} />
-        <span className="title">{entry.name}</span>
+      {/* The editor's toolbar: the name, then ⋯, Query and the main
+          verb, Edit (Open for a stylesheet or query), or Download for a
+          file the editor cannot open. */}
+      <div className="pickers preview-bar">
+        <span className="quiet located" title={`/${ref.database}/${ref.path}`}>
+          <span className="value mono">{entry.name}</span>
+        </span>
         <span className="tools">
+          <MoreButton items={more} />
           {entry.kind === "xml" && (
-            <button type="button" className="btn ghost icon" aria-label="Query this document" title="Query this document" onClick={() => onQuery("/*\n", ref)}>
-              <Icon name="query" />
+            <button type="button" className="btn" onClick={() => onQuery("/*\n", ref)}>
+              Query
             </button>
           )}
-          {entry.kind === "xml" && entry.size <= EDIT_LIMIT && (
-            <button type="button" className="btn ghost icon" aria-label="Edit as XML" title="Edit as XML" onClick={() => onEdit(ref)}>
-              <Icon name="edit" />
+          {entry.kind === "xml" || query ? (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={entry.size > EDIT_LIMIT}
+              title={entry.size > EDIT_LIMIT ? "Too large to open in the editor" : xsl ? "Open as stylesheet" : query ? "Open in editor" : "Edit as XML"}
+              onClick={() => onEdit(query ? { ...ref, binary: true } : ref)}
+            >
+              {xsl || query ? "Open" : "Edit"}
             </button>
-          )}
-          {query && entry.size <= EDIT_LIMIT && (
-            <button type="button" className="btn ghost icon" aria-label="Open in editor" title="Open in editor" onClick={() => onEdit({ ...ref, binary: true })}>
-              <Icon name="edit" />
-            </button>
-          )}
-          <button type="button" className="btn ghost icon" aria-label="Download" title="Download" onClick={() => void downloadDocument(client, ref, entry)}>
-            <Icon name="download" />
-          </button>
-          {canDelete && (
-            <button type="button" className="btn ghost icon" aria-label="Delete document" title="Delete" onClick={() => onDelete(ref)}>
-              <Icon name="trash" />
+          ) : (
+            <button type="button" className="btn primary" onClick={() => void downloadDocument(client, ref, entry)}>
+              Download
             </button>
           )}
         </span>

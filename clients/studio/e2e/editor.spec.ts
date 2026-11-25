@@ -100,7 +100,7 @@ test("edits, checks, formats and saves a stored document", async ({ page }) => {
   // Opening the same document again switches to its tab.
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("row", { name: /one\.xml/ }).click();
-  await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Edit as XML" }).click();
+  await page.getByRole("region", { name: "Preview" }).getByRole("button", { name: "Edit", exact: true }).click();
   await expect(page.getByRole("tab", { name: /one\.xml/ })).toHaveCount(1);
 
   // Closing a tab with unsaved changes asks first.
