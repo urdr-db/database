@@ -214,6 +214,7 @@ export const BUILTIN_FUNCTIONS: readonly BuiltinFunction[] = [
   {"prefix":"urdr","name":"accumulator-applicable","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"accumulator-original","arities":[1],"since":"1.0"},
   {"prefix":"urdr","name":"analyze-string","arities":[2,3],"since":"1.0"},
+  {"prefix":"urdr","name":"attributes-first","arities":[1],"since":"1.0"},
   {"prefix":"urdr","name":"copy-accumulators","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"guard","arities":[3],"since":"1.0"},
   {"prefix":"urdr","name":"unescaped-text","arities":[1],"since":"1.0"},

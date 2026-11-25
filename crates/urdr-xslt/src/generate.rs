@@ -663,23 +663,15 @@ fn makes_attributes(instrs: &[&Instr]) -> bool {
 
 /// Element content `c` with XSLT's rules for attributes (section 11.1.3):
 /// an attribute replaces an earlier one of the same name, and an
-/// attribute after other content is `XTDE0410`.
-fn attributes_first(c: Expr) -> Result<Expr> {
-    let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
-    let (cv, iv, av, x, y, p) = (g("ac"), g("ai"), g("aa"), g("ax"), g("ay"), g("ap"));
-    let text = format!(
-        "let {cv} := $Q{{{GEN_NS}}}_content \
-         let {iv} := ((for {x} at {p} in {cv} return if ({x} instance of attribute() or {x} instance of namespace-node()) then () else {p})[1], count({cv}) + 1)[1] \
-         let {av} := subsequence({cv}, 1, {iv} - 1) \
-         return ( \
-           if (some {x} in subsequence({cv}, {iv}) satisfies {x} instance of attribute()) \
-           then error(QName('{err_ns}', 'err:XTDE0410'), 'an attribute is added to an element after its other content') else (), \
-           for {x} at {p} in {av} return \
-             if ({x} instance of attribute() and (some {y} in subsequence({av}, {p} + 1) satisfies {y} instance of attribute() and node-name({y}) eq node-name({x}))) then () else {x}, \
-           subsequence({cv}, {iv}))",
-        err_ns = crate::names::ERR_NS
-    );
-    parse_template(&text, vec![("_content", c)])
+/// attribute after other content is `XTDE0410`. The rules are
+/// `urdr:attributes-first`, one call instead of loops over the content
+/// for each element made.
+fn attributes_first(c: Expr) -> Expr {
+    call(
+        urdr_xq_functions::URDR_NAMESPACE,
+        "attributes-first",
+        vec![c],
+    )
 }
 
 /// The map that xsl:map makes of its content `c`: an item that is not a
@@ -5151,7 +5143,7 @@ impl Gen<'_> {
         content.push(built?);
         let mut content = seq(content);
         if sets || makes_attributes(&children) {
-            content = attributes_first(content)?;
+            content = attributes_first(content);
         }
         let inherit = !l
             .xsl_attrs
@@ -5266,6 +5258,9 @@ impl Gen<'_> {
         namespace: Option<Expr>,
         use_default: bool,
     ) -> Expr {
+        if let Some(q) = fixed_name(e, &lexical, namespace.as_ref(), use_default) {
+            return q;
+        }
         let entries = e
             .settings
             .names
@@ -6777,7 +6772,7 @@ impl Gen<'_> {
                 let q = self.computed_name(x, n, ns, true);
                 let validation = self.validation(x)?;
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
-                let c = attributes_first(seq(vec![sets, content(self)?]))?;
+                let c = attributes_first(seq(vec![sets, content(self)?]));
                 let c = validation.content(c);
                 let v = self.fresh("content");
                 validation.apply(inheriting(v, !no(x, "inherit-namespaces"), c, |c| {
@@ -7021,7 +7016,7 @@ impl Gen<'_> {
                 self.rule_absent |= sel.is_some();
                 let body = content(self);
                 self.rule_absent = absent;
-                let c = validation.content(attributes_first(seq(vec![sets, body?]))?);
+                let c = validation.content(attributes_first(seq(vec![sets, body?])));
                 let dot = || ex(ExprKind::ContextItem);
                 // `copy-namespaces="no"` leaves out the element's own
                 // namespaces; namespace fixup adds those its names use.
@@ -8997,6 +8992,64 @@ fn simple_content(e: Expr, sep: Expr) -> Expr {
         Ok(t) => let_(sep_var, sep, t),
         Err(_) => plain(e, sep),
     }
+}
+
+/// The QName [`Gen::computed_name`] computes, worked out here when the
+/// lexical name and the namespace (if given) are fixed strings and the
+/// name is right: `fn:QName` of the URI and the name, as the computation
+/// at run time ends. A name that is an error gives `None`, so the error
+/// is still raised when, and only when, the instruction runs.
+fn fixed_name(
+    e: &XslElement,
+    lexical: &Expr,
+    namespace: Option<&Expr>,
+    use_default: bool,
+) -> Option<Expr> {
+    let text = |x: &Expr| match &x.kind {
+        ExprKind::Literal(Literal::String(t)) => Some(t.clone()),
+        _ => None,
+    };
+    let lexical = text(lexical)?;
+    // As `fn:normalize-space` does.
+    let l = lexical
+        .split([' ', '\t', '\r', '\n'])
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let (p, n) = l.split_once(':').unwrap_or(("", &l));
+    // Names in ASCII only, where being an NCName is plain to see; any
+    // other name is checked when the instruction runs.
+    let plain = |t: &str| {
+        t.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+            && t.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+    };
+    if !plain(n) || !(p.is_empty() || plain(p)) || (l.contains(':') && p.is_empty()) {
+        return None;
+    }
+    let u = match namespace {
+        Some(ns) => Some(text(ns)?),
+        None if !use_default && l == "xmlns" => return None,
+        None => e
+            .settings
+            .names
+            .namespaces
+            .iter()
+            .find(|(q, _)| (use_default || !q.is_empty()) && q.as_ref() as &str == p)
+            .map(|(_, u)| u.to_string()),
+    };
+    if (u.is_none() && !p.is_empty()) || u.as_deref() == Some("http://www.w3.org/2000/xmlns/") {
+        return None;
+    }
+    let local = if u.as_deref().unwrap_or("").is_empty() || p == "xmlns" {
+        n
+    } else {
+        &l
+    };
+    Some(fn_(
+        "QName",
+        vec![u.as_deref().map_or_else(empty, string), string(local)],
+    ))
 }
 
 /// The name of the function of template `i` in mode `mode`.
