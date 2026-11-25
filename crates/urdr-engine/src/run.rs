@@ -211,9 +211,7 @@ fn evaluate_and_save(
     {
         ran = run(plan, values, variables, false)?;
     }
-    let (sequence, pul) = ran.result.map_err(|e| {
-        EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end))
-    })?;
+    let (sequence, pul) = ran.result.map_err(dynamic_error)?;
     let mut changed = 0;
     if let Some(changes) = crate::update::changes(&pul, ran.available.as_deref())? {
         if cancel.is_cancelled() {
@@ -438,9 +436,11 @@ fn plan(
         analyze_program(&request.query, &static_context, &imports).map_err(|e| static_error(&e))?;
     let module = &program.main;
     let outputs = output_declarations(module, &static_context);
+    let places = urdr_xq_exec::module_places(&program.sources);
     let options = LowerOptions {
         schemas: &program.schemas,
         libraries: &program.libraries,
+        places: &places,
         ..LowerOptions::default()
     };
     let plan = lower_with(module, &options).map_err(|e| {
@@ -479,6 +479,29 @@ fn static_error(e: &urdr_xq_analyze::StaticError) -> EngineError {
         (None, None) => e.message().to_owned(),
     };
     EngineError::query(crate::W3C_ERRORS, e.code(), message, (span.start, span.end))
+}
+
+/// A dynamic error as the engine reports it. One raised in the code of an
+/// imported library module names the module's place, line and column in
+/// its message, and has no span, since its span is in the module's text,
+/// not the query's.
+fn dynamic_error(e: urdr_xq_exec::DynamicError) -> EngineError {
+    let Some(place) = e.module() else {
+        return EngineError::query(e.namespace, e.code, e.message, (e.span.start, e.span.end));
+    };
+    let (line, column) = place.line_column(e.span.start);
+    let name = place.name.clone();
+    let mut error = EngineError::query(
+        e.namespace,
+        e.code,
+        format!(
+            "in module {name}, line {line}, column {column}: {}",
+            e.message
+        ),
+        (0, 0),
+    );
+    error.span = None;
+    error
 }
 
 /// The plan the query would run with, as indented text, without running

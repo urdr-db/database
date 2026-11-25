@@ -97,8 +97,10 @@ pub(crate) const TIME_LIMIT: Duration = Duration::from_secs(10);
 /// that test instead of exhausting the CI runner's memory.
 pub(crate) const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 
-/// How deeply function calls may nest: the runner's thread has a 512 MB
-/// stack, room for far more than the engine's default.
+/// How deeply function calls may nest: far more than the engine's
+/// default. The runners' threads have a 1 GB stack: one level of a
+/// runaway recursion through an XSLT key (test `error-0640a`) takes
+/// about 30 KB in a release build, so 20 000 levels need about 600 MB.
 pub(crate) const CALL_DEPTH: usize = 20_000;
 
 /// The engine's processor.
@@ -495,6 +497,7 @@ impl UrdrProcessor {
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
                     libraries: &program.libraries,
+                    places: &[],
                     schemas: &program.schemas,
                     collations: &host_collations(&static_context.collations),
                     no_builtin_schemas: false,

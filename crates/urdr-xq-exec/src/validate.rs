@@ -116,6 +116,7 @@ fn validated(
                     span,
                     raised: None,
                     global: false,
+                    module: None,
                 });
             }
             let message = errors

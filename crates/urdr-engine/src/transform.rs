@@ -6,7 +6,9 @@
 //! so `xsl:import`, `xsl:include` and relative `fn:doc` URIs resolve
 //! against its place in the database, as schema locations do (decision
 //! `schema-sources`). Imported modules are read with the caller's
-//! permissions.
+//! permissions, and a stored stylesheet, module or package runs only if
+//! everyone who may change it holds every privilege of the caller, as for
+//! XQuery library modules (decision `module-imports`, package MOD-04).
 //!
 //! As for queries, the evaluator never waits for storage: the documents
 //! the stylesheet names with `fn:doc`, `fn:collection` and
@@ -28,6 +30,7 @@ use urdr_xslt::{
 use crate::available::STORED_SCHEME;
 use crate::error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 use crate::query::{CancelToken, DocumentRef, QueryLimits, Value};
+use crate::query_modules::{Code, trusted};
 use crate::resources::Resources;
 use crate::slots::Slots;
 
@@ -124,7 +127,12 @@ pub(crate) fn transform(
     let packages = DatabasePackages::for_base(resources, user, &base);
     let text = match &request.stylesheet_text {
         Some(t) => t.clone(),
-        None => read_stored(resources, user, &request.stylesheet)?,
+        None => {
+            let text = read_stored(resources, user, &request.stylesheet)?;
+            trusted_stylesheet(resources, user, &request.stylesheet)
+                .map_err(|why| EngineError::new(ErrorCode::PERM0001, why))?;
+            text
+        }
     };
     // Compiled once and kept: each run still reads the stylesheet and its
     // modules with the user's permissions, and the kept form is used only
@@ -526,6 +534,14 @@ fn stylesheet_base(request: &TransformRequest) -> String {
     }
 }
 
+/// `Ok` if the stored stylesheet `doc` may run for `user`: everyone who
+/// may change it holds every privilege of `user` (decision
+/// `module-imports`, package MOD-04). Otherwise why not.
+fn trusted_stylesheet(resources: &Resources, user: &str, doc: &DocumentRef) -> Result<(), String> {
+    let path = format!("/{}/{}", doc.database, doc.path.trim_start_matches('/'));
+    trusted(resources, user, &path, Code::Stylesheet)
+}
+
 /// A stored XML document's text, as the user may read it.
 fn read_stored(
     resources: &Resources,
@@ -580,15 +596,13 @@ impl ModuleLoader for StoredLoader<'_> {
             .split_once('/')
             .filter(|(d, p)| !d.is_empty() && !p.is_empty())
             .ok_or_else(not_stored)?;
-        read_stored(
-            self.resources,
-            self.user,
-            &DocumentRef {
-                database: database.to_owned(),
-                path: path.to_owned(),
-            },
-        )
-        .map_err(|e| e.to_string())
+        let doc = DocumentRef {
+            database: database.to_owned(),
+            path: path.to_owned(),
+        };
+        let text = read_stored(self.resources, self.user, &doc).map_err(|e| e.to_string())?;
+        trusted_stylesheet(self.resources, self.user, &doc)?;
+        Ok(text)
     }
 }
 
@@ -701,6 +715,7 @@ impl urdr_xslt::PackageLoader for DatabasePackages<'_> {
             path: path.clone(),
         };
         let text = read_stored(self.resources, self.user, &doc).map_err(|e| e.to_string())?;
+        trusted_stylesheet(self.resources, self.user, &doc)?;
         Ok((stored_uri(&doc), text))
     }
 }

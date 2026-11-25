@@ -44,6 +44,9 @@ pub struct Program {
     pub main: Module,
     /// Each library module file once, in the order they were loaded.
     pub libraries: Vec<Module>,
+    /// The text and place of each of [`Program::libraries`], in the same
+    /// order, as the resolver gave them.
+    pub sources: Vec<LibrarySource>,
     /// The in-scope schema definitions (SA-05): the host's, then each
     /// schema a module imports, once each.
     pub schemas: Vec<Arc<xsd::Schema>>,
@@ -68,10 +71,11 @@ pub fn analyze_program(
             update: ctx.update,
         },
     )?;
-    let (libraries, schemas) = analyze_all(&mut main, ctx, resolver)?;
+    let (libraries, sources, schemas) = analyze_all(&mut main, ctx, resolver)?;
     Ok(Program {
         main,
         libraries,
+        sources,
         schemas,
     })
 }
@@ -103,21 +107,27 @@ pub fn analyze_with_libraries(
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
 ) -> Result<Vec<Module>, StaticError> {
-    analyze_all(module, ctx, resolver).map(|(libraries, _)| libraries)
+    analyze_all(module, ctx, resolver).map(|(libraries, _, _)| libraries)
 }
 
-/// [`analyze_with_libraries`], also giving the in-scope schemas.
+/// What [`analyze_all`] gives: the libraries, their sources and the
+/// in-scope schemas.
+type Analyzed = (Vec<Module>, Vec<LibrarySource>, Vec<Arc<xsd::Schema>>);
+
+/// [`analyze_with_libraries`], also giving the libraries' sources and the
+/// in-scope schemas.
 fn analyze_all(
     module: &mut Module,
     ctx: &StaticContext,
     resolver: &dyn ModuleResolver,
-) -> Result<(Vec<Module>, Vec<Arc<xsd::Schema>>), StaticError> {
+) -> Result<Analyzed, StaticError> {
     let mut global = Global {
         ctx,
         resolver,
         modules: HashMap::new(),
         files: 0,
         libraries: Vec::new(),
+        sources: Vec::new(),
         declarations: Vec::new(),
         schemas: ctx.schema.iter().cloned().collect(),
     };
@@ -128,15 +138,15 @@ fn analyze_all(
     }
     if ctx.update && ctx.language == Language::XQuery {
         let updating = crate::update::updating_functions(global.libraries.iter().chain([&*module]));
-        for lib in &global.libraries {
+        for (lib, source) in global.libraries.iter().zip(&global.sources) {
             crate::update::check_module(lib, &updating).map_err(|e| match &lib.module_decl {
-                Some(d) => e.in_module(&d.uri),
+                Some(d) => e.in_source(&d.uri, source),
                 None => e,
             })?;
         }
         crate::update::check_module(module, &updating)?;
     }
-    Ok((global.libraries, global.schemas))
+    Ok((global.libraries, global.sources, global.schemas))
 }
 
 /// What a library module makes visible to modules that import it.
@@ -183,6 +193,8 @@ struct Global<'c> {
     files: usize,
     /// The library modules analyzed so far.
     libraries: Vec<Module>,
+    /// Their texts and places, in the same order.
+    sources: Vec<LibrarySource>,
     /// XQuery 1.0 only: each variable and function declaration with the
     /// file it is in, what it refers to and where it is.
     declarations: Vec<DeclRefs>,
@@ -2455,8 +2467,10 @@ fn load_library(
             format!("the module found for '{namespace}' has namespace '{declared}'"),
         );
     }
-    g.libraries
-        .extend(modules.into_iter().map(|(m, _, _, _)| m));
+    for (module, _, _, source) in modules {
+        g.libraries.push(module);
+        g.sources.push(source);
+    }
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
 }
 

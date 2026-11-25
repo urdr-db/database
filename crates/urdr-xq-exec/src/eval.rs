@@ -319,6 +319,7 @@ impl Query<'_> {
                 span,
                 raised: None,
                 global: false,
+                module: None,
             });
         }
         self.depth.set(depth);
@@ -763,6 +764,7 @@ pub(crate) fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
             span,
             raised: None,
             global: false,
+            module: None,
         }
     } else {
         DynamicError::from_xdm(e, span)
@@ -837,12 +839,17 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         OpKind::FtScore(e) => {
             result(crate::xqft::score(e, &cx).map(|s| vec![Item::Atomic(AtomicValue::double(s))]))
         }
-        OpKind::Scope { scope, body } => eval(
-            body,
-            Cx {
-                scope: Some(Arc::clone(scope)),
-                ..cx
-            },
+        // An error leaving a module's code is marked with the module, so
+        // the host can say where its span is.
+        OpKind::Scope { scope, body } => Box::new(
+            eval(
+                body,
+                Cx {
+                    scope: Some(Arc::clone(scope)),
+                    ..cx
+                },
+            )
+            .map(|r| r.map_err(|e| e.raised_in(scope.module.as_ref()))),
         ),
         OpKind::Compat { xpath1, body } => eval(
             body,

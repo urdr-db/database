@@ -432,6 +432,7 @@ pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span)
             span,
             raised: None,
             global: false,
+            module: None,
         });
     };
     invoke_body(
@@ -1331,6 +1332,7 @@ fn raise(mut args: Vec<Vec<Item>>, span: Span) -> DynamicError {
         span,
         raised: Some(Box::new(crate::RaisedError { code, value })),
         global: false,
+        module: None,
     }
 }
 

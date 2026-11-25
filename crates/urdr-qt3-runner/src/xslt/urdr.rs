@@ -490,6 +490,7 @@ fn xpath_text(
             base_uri: None,
             default_collation: None,
             libraries: &program.libraries,
+            places: &[],
             schemas: &program.schemas,
             collations: &[],
             no_builtin_schemas: false,

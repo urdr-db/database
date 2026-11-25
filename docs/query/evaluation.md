@@ -589,7 +589,22 @@ inline functions and the initializers of variables are each wrapped in a
 - the decimal formats `fn:format-number` sees: each module sees only its
   own, then those of the host;
 - the base URI of nodes constructed in a library, and of
-  `resolve-uri#1` and `static-base-uri#0` called through a function item.
+  `resolve-uri#1` and `static-base-uri#0` called through a function item;
+- the module an error came from: the host may give each library a place
+  (`LowerOptions::places`, a `ModulePlace` with its name, base URI and
+  text), which is its base URI unless it declares one. A dynamic error
+  leaving a placed library's `Scope` carries the place
+  (`DynamicError::module`), and its span is then in that module's text,
+  so a host reports it by the place's line and column. The innermost
+  `Scope` marks it, so an error in a query's function item that a
+  library calls stays the query's.
+
+In a placed library, a relative literal first argument of `fn:doc`,
+`fn:doc-available`, `fn:collection`, `fn:uri-collection`,
+`fn:unparsed-text` and its relatives, and `fn:json-doc` is resolved
+against the library's base URI when the query is lowered, so a host that
+reads the documents a plan names before it runs (as the engine does)
+reads the ones the call will ask for.
 
 A function item for a built-in function that reads the context keeps the
 context where it was made (XPath 3.1, section 3.1.5.1): `fn:name#0`

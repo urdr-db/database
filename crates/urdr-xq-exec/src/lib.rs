@@ -59,7 +59,7 @@ pub use schema_xpath::SchemaXPath;
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
 use urdr_xdm::{Item, NodeHandle, Sequence, XdmError};
-use urdr_xq_plan::{Op, PlanError};
+use urdr_xq_plan::{ModulePlace, Op, PlanError};
 
 /// An error raised while running a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +81,11 @@ pub struct DynamicError {
     /// `try`/`catch` that refers to the variable catches it (XQuery 3.1,
     /// section 3.17).
     pub(crate) global: bool,
+    /// Where it was raised, once known: `Some(Some(place))` inside a
+    /// library module with a place, `Some(None)` elsewhere. Set where the
+    /// error leaves the code of a module ([`urdr_xq_plan::OpKind::Scope`]);
+    /// `None` until then, which is the main module.
+    pub(crate) module: Option<Option<Arc<ModulePlace>>>,
 }
 
 /// The code and value of an error raised by `fn:error`.
@@ -107,6 +112,24 @@ impl PartialEq for RaisedError {
 impl Eq for RaisedError {}
 
 impl DynamicError {
+    /// The library module whose code raised the error, when it has a place
+    /// ([`urdr_xq_plan::LowerOptions::places`]): [`DynamicError::span`] is
+    /// then a span of that module's text, not the query's.
+    #[must_use]
+    pub fn module(&self) -> Option<&ModulePlace> {
+        self.module.as_ref().and_then(|m| m.as_deref())
+    }
+
+    /// The error, marked as raised in the code of `place` (`None` for a
+    /// module without one) unless it was marked before, nearer to where it
+    /// was raised.
+    pub(crate) fn raised_in(mut self, place: Option<&Arc<ModulePlace>>) -> Self {
+        if self.module.is_none() {
+            self.module = Some(place.cloned());
+        }
+        self
+    }
+
     /// A W3C error.
     #[must_use]
     pub fn w3c(code: &'static str, message: impl Into<String>, span: Span) -> Self {
@@ -117,6 +140,7 @@ impl DynamicError {
             span,
             raised: None,
             global: false,
+            module: None,
         }
     }
 
@@ -131,6 +155,7 @@ impl DynamicError {
             span,
             raised: None,
             global: false,
+            module: None,
         }
     }
 
@@ -149,6 +174,7 @@ impl DynamicError {
             span,
             raised: None,
             global: false,
+            module: None,
         }
     }
 
@@ -196,6 +222,7 @@ impl From<PlanError> for DynamicError {
             span: e.span,
             raised: None,
             global: false,
+            module: None,
         }
     }
 }
@@ -294,6 +321,26 @@ pub trait TraceSink: fmt::Debug + Send + Sync {
     fn trace(&self, label: &str, value: &Sequence);
 }
 
+/// The place of each library module the analyzer loaded
+/// ([`urdr_xq_analyze::Program::sources`]), for
+/// [`urdr_xq_plan::LowerOptions::places`]: `None` for one its resolver gave
+/// no location. A module without its own base URI has its location as
+/// its base URI.
+#[must_use]
+pub fn module_places(sources: &[urdr_xq_analyze::LibrarySource]) -> Vec<Option<ModulePlace>> {
+    sources
+        .iter()
+        .map(|source| {
+            let name = source.location.as_deref()?;
+            Some(ModulePlace {
+                name: name.into(),
+                base_uri: source.base_uri.as_deref().unwrap_or(name).into(),
+                text: source.text.as_str().into(),
+            })
+        })
+        .collect()
+}
+
 /// Library modules a host offers to `fn:load-xquery-module`.
 pub trait ModuleSource: fmt::Debug + Send + Sync {
     /// The source text of each library module file with target namespace
@@ -321,7 +368,7 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
             .into_iter()
             .map(|text| urdr_xq_analyze::LibrarySource {
                 text,
-                location: None,
+                ..urdr_xq_analyze::LibrarySource::default()
             })
             .collect())
     }

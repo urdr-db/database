@@ -934,6 +934,44 @@ pub struct StaticScope {
     /// results of `fn:json-to-xml` and `fn:analyze-string`: false for a
     /// host that is not schema-aware ([`LowerOptions::no_builtin_schemas`]).
     pub builtin_schemas: bool,
+    /// The library module this code comes from, when the host gave it a
+    /// place ([`LowerOptions::places`]); the evaluator marks errors
+    /// leaving its code with it.
+    pub module: Option<Arc<ModulePlace>>,
+}
+
+/// Where a library module came from: its static base URI, and what names
+/// it, with its text, in errors raised in its code (decision
+/// `module-imports`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModulePlace {
+    /// How messages name it, such as `/edition/modules/text.xqm`.
+    pub name: Arc<str>,
+    /// Its static base URI, unless it declares its own, such as
+    /// `urdr:/edition/modules/text.xqm`. `fn:static-base-uri()` and
+    /// relative URIs in its code use it.
+    pub base_uri: Arc<str>,
+    /// Its text, which spans of errors in its code refer to.
+    pub text: Arc<str>,
+}
+
+impl ModulePlace {
+    /// The line and column, both from 1, of byte offset `offset` in the
+    /// module's text; the column counts characters.
+    #[must_use]
+    pub fn line_column(&self, offset: u32) -> (usize, usize) {
+        let text = &*self.text;
+        let mut end = usize::try_from(offset)
+            .unwrap_or(usize::MAX)
+            .min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let before = &text[..end];
+        let line = before.matches('\n').count() + 1;
+        let start = before.rfind('\n').map_or(0, |i| i + 1);
+        (line, before[start..].chars().count() + 1)
+    }
 }
 
 impl StaticScope {
@@ -953,6 +991,7 @@ impl StaticScope {
             construction_strip: false,
             strip_keeps_ids: false,
             builtin_schemas: true,
+            module: None,
         }
     }
 }

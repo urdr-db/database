@@ -117,10 +117,12 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
         .join(", ");
     let program = analyze_program(&format!("{import}[{body}]"), &ctx, &resolver)
         .map_err(|e| error("FOQM0003", e.message().to_owned(), span))?;
+    let places = crate::module_places(&program.sources);
     let plan = lower_with(
         &program.main,
         &LowerOptions {
             libraries: &program.libraries,
+            places: &places,
             schemas: &program.schemas,
             ..LowerOptions::default()
         },
