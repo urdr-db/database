@@ -77,6 +77,14 @@ and the remaining bytes follow in order. Reading puts the zeros back, so
 callers see the full body. This cut the log of a 10 MB dictionary load
 by about 30%. Logs written before the flag existed read unchanged.
 
+Finding the runs must be cheap, because every record is searched and most
+have none: a typical record is a short note about one key. A run of 64
+zero bytes or more always covers a whole 32-byte block that starts at a
+multiple of 32, so the writer tests only those blocks, eight bytes at a
+time, and measures a run to both ends when it finds one all zero. The
+runs are the same ones a byte-by-byte search finds, so the bytes in the
+log are the same.
+
 A record is valid only at the LSN stored in it, so stale bytes from an
 earlier use of the same position are never mistaken for a record there.
 When a record does not fit in the rest of a segment, a segment-end record
@@ -85,8 +93,10 @@ next segment.
 
 ## Writing and group commit
 
-`append` copies the record into an in-memory buffer and returns its LSN
-at once. `flush(upto)` makes every record before `upto` durable: it writes
+`append` encodes the record into an in-memory buffer and returns its LSN
+at once. It searches the body for zero runs once, and uses the result both
+to work out how much room the record takes and to encode it; the body goes
+from the caller straight into the buffer. `flush(upto)` makes every record before `upto` durable: it writes
 the buffered bytes and calls `sync_data` on each segment touched. While
 one flush is running, other callers wait for it and then check whether
 their records are now durable; if not, one of them starts the next flush.
@@ -159,7 +169,9 @@ through `PoolFs`, wrapped to count and fail syncs: reopen cycles, segment
 rollover and exact boundaries, group commit, poisoning, torn tails, stale
 bytes from older epochs, mid-log damage within and across segments,
 checkpoints and truncation. Property tests in `format.rs` check that
-records round-trip and that any flipped bit is detected.
+records round-trip, that any flipped bit is detected, that the search for
+zero runs finds exactly what a byte-by-byte search finds, and that a
+record encoded by `append` is byte for byte what `encode_record` writes.
 
 `crates/urdr-wal/tests/crash.rs` is the acceptance suite. It runs the log
 on the simulated disk (`urdr-sim`): four writers append and commit, a
