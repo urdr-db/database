@@ -160,7 +160,7 @@ impl Transaction {
             self.engine
                 .resources
                 .document_in(&self.user, self.scope(), &self.database, path)?;
-        let text = urdr_xml_serialize::write_events(&doc.events());
+        let text = doc.to_xml();
         Ok((text.into_bytes().into(), Version::of_id(doc.doc_id())))
     }
 

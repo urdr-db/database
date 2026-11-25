@@ -177,6 +177,12 @@ events: `push` for each record, `finish` at the end. It keeps only the
 open elements, so a document of any size is turned into events in the
 memory of its deepest path. `StoredDocument::events` is built on it.
 
+`StoredDocument::to_xml` writes a document held whole as XML text. It
+walks the records the same way but hands each name and string to
+`urdr_xml_serialize::EventWriter` as it is, without building the events:
+the text is byte for byte what `write_events` makes of `events()`, and
+the engine uses it wherever a stored document is returned as text.
+
 Every call must use the snapshot the cursor was opened on: the cursor
 holds the chunk keys of that version, and a later snapshot may no longer
 see them. The engine keeps the snapshot and the cursor together on the

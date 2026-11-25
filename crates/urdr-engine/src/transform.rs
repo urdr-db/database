@@ -251,7 +251,7 @@ pub(crate) fn transform(
             } else {
                 // `xsl:strip-space` applies as the source is built, so the
                 // stored document is read again with the stylesheet's rules.
-                let text = urdr_xml_serialize::write_events(&stored.events());
+                let text = stored.to_xml();
                 Some(parse_source(
                     text.as_bytes(),
                     Some(&stored_uri(doc)),
@@ -553,7 +553,7 @@ fn read_stored(
     doc: &DocumentRef,
 ) -> Result<Vec<u8>, EngineError> {
     let stored = resources.document(user, &doc.database, &doc.path)?;
-    Ok(urdr_xml_serialize::write_events(&stored.events()).into_bytes())
+    Ok(stored.to_xml().into_bytes())
 }
 
 /// Builds the source tree, leaving out the whitespace the stylesheet
