@@ -203,6 +203,14 @@ impl TreeSource for PreservedTree {
         self.inner.next_sibling(node)
     }
 
+    fn links_backward(&self) -> bool {
+        self.inner.links_backward()
+    }
+
+    fn previous_in_order(&self, node: NodeKey) -> Option<NodeKey> {
+        self.inner.previous_in_order(node)
+    }
+
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
         self.inner.first_attribute(node)
     }

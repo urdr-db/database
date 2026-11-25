@@ -96,6 +96,12 @@ pub(crate) struct Query<'a> {
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
     pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Vec<Item>>>>,
+    /// Whether each operator a focus is made for reads the context size,
+    /// by the operator's address: finding out walks the operator's whole
+    /// tree, and a predicate or a path step is given a focus each time it
+    /// runs. The operators are borrowed for `'a`, so no address is reused
+    /// by another operator while the run can read this table.
+    pub(crate) reads_size: Rc<RefCell<HashMap<usize, bool>>>,
     /// The initial context item: the caller's, or the one the program
     /// declares.
     pub(crate) context_item: Rc<RefCell<Option<Item>>>,
@@ -183,6 +189,7 @@ impl<'a> Query<'a> {
             scores: Rc::clone(&self.scores),
             accumulators: Rc::clone(&self.accumulators),
             memo: Rc::clone(&self.memo),
+            reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
             evaluating: program.evaluating,
             program: p,
@@ -389,8 +396,15 @@ fn reads_size(op: &Op) -> bool {
 
 /// Items paired with the focus each gives the expression `inner`: the
 /// input is collected first when `inner` reads the context size.
-fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
-    if reads_size(inner) {
+fn focuses<'a>(items: Items<'a>, inner: &'a Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
+    let key = std::ptr::from_ref(inner) as usize;
+    let known = cx.q.reads_size.borrow().get(&key).copied();
+    let sized = known.unwrap_or_else(|| {
+        let r = reads_size(inner);
+        cx.q.reads_size.borrow_mut().insert(key, r);
+        r
+    });
+    if sized {
         let (v, reservation) = collect(items, cx.ctx(), span)?;
         let size = v.len();
         return Ok(Box::new(v.into_iter().enumerate().map(move |(i, item)| {
@@ -606,6 +620,7 @@ pub(crate) fn run_updating<'a>(
         scores: Rc::default(),
         accumulators: Rc::default(),
         memo: Rc::default(),
+        reads_size: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
         program: 0,

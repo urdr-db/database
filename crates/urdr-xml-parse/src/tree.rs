@@ -185,6 +185,24 @@ impl TreeSource for Tree {
             .and_then(|n| link(n.next))
     }
 
+    fn links_backward(&self) -> bool {
+        true
+    }
+
+    /// The nodes are in document order, so the node before is the one at
+    /// the index before, past any attributes of an element.
+    fn previous_in_order(&self, node: NodeKey) -> Option<NodeKey> {
+        let n = self.get(node)?;
+        if n.kind == NodeKind::Attribute {
+            return link(n.parent);
+        }
+        let mut i = usize::try_from(node.0).ok()?.checked_sub(1)?;
+        while self.nodes.get(i)?.kind == NodeKind::Attribute {
+            i = i.checked_sub(1)?;
+        }
+        Some(NodeKey(i as u64))
+    }
+
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
         self.get(node).and_then(|n| link(n.first_attribute))
     }
