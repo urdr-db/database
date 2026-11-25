@@ -101,12 +101,18 @@ an index that misses a document gives wrong answers quietly).
 
 Why, and what it gave: the performance review of 25 Nov 2026 counted
 three decodes of each document and expected 30 to 60 s of the 1 GB load
-back. Decoding already ran on helper threads that had time to spare, so
-the wall-clock gain from decoding once is smaller than the CPU time it
-saves. On the 1 GB dictionary on a 4-core test machine the index build
-went from 116.7 s to 93.5 s and the load from 195.0 s to
-170.2 s; peak memory rose from 1,454 MB to 1,612 MB, since the
-value and range sorts now fill their buffers at the same time. What is
-left of the build is mostly writing: the bulk-loaded pages of the value
-and range indexes (1.8 GB), and the full-text records, which still go
-through logged transactions.
+back. On the 1 GB dictionary on a 4-core test machine the index build
+went from 113.5 s to 81.3 s and the load from 186.0 s to 152.0 s, with
+the same peak memory (1,433 MB before, 1,441 MB after) and the same
+query times. Decoding once gave about 5 s of that: decoding already ran
+on helper threads that had time to spare, so the time on the clock fell
+less than the CPU time. Most of the rest came from a checkpoint after
+the pass's last commit: the pages its transactions changed go to disk
+together, before the page-by-page writes of the range and value indexes
+fill the page cache and push them out one at a time. A shared budget of
+192 MiB built no faster than 64 MiB and peaked 190 MB higher. The cost of
+the smaller shares: the full-text postings are written in more batches,
+so that index is 5% larger (347 MB, not 331 MB) until it is packed or the
+database compacted. What is left of the build is mostly writing: the
+bulk-loaded pages of the value and range indexes (1.8 GB), and the
+full-text records, which still go through logged transactions.
