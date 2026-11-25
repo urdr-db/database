@@ -37,6 +37,22 @@ The result is the same AST with names resolved (decision D14: annotate the
 parser's AST rather than build a second tree). The planner lowers it into its
 own plan representation.
 
+### Stack per nesting level
+
+The walk over the expressions recurses once per nesting level of the
+query, as parsing and planning do, and a stack overflow aborts the whole
+process. So the function that looks at the kind of an expression only
+chooses, and each kind is analyzed by a function of its own: a level
+holds what its own kind needs and not room for every kind. In a debug
+build that brought a level from 27 to 40 KB of stack down to 2 to 4 KB,
+and the deepest nesting the parser accepts (395 nested `for` expressions)
+from 15.3 MB, close to the 16 MiB of the server's query threads, to
+1.0 MB. A release build needed 0.4 MB before and after.
+`crates/urdr-xq-analyze/tests/nesting_stack.rs` analyzes each kind of
+nesting at that depth with 4 MiB of stack in a debug build and 1 MiB in
+a release build. The XQuery an XSLT stylesheet compiles to nests deeply,
+and tests run it on threads with 2 MiB.
+
 ### XML 1.1
 
 Queries follow XML 1.0 by default. A host that sets `StaticContext::xml11`
