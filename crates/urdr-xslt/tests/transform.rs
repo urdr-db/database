@@ -1785,3 +1785,28 @@ fn disable_output_escaping_marks_result_text() {
         "<out>&lt;b/&gt;&lt;&amp;amp;</out>"
     );
 }
+
+#[test]
+fn many_rules_by_element_name_keep_their_order() {
+    // Eight or more rules that each name one element are picked by the
+    // element's name; rules that name no element still rank among them.
+    let body = r#"
+        <xsl:template match="/"><out><xsl:for-each select="r/node()"><xsl:apply-templates select="."/>,</xsl:for-each></out></xsl:template>
+        <xsl:template match="n:a[@k]" xmlns:n="urn:n">A!</xsl:template>
+        <xsl:template match="n:a" xmlns:n="urn:n">A</xsl:template>
+        <xsl:template match="n:b" xmlns:n="urn:n">B<xsl:next-match/></xsl:template>
+        <xsl:template match="n:c" xmlns:n="urn:n">c</xsl:template>
+        <xsl:template match="n:d" xmlns:n="urn:n">d</xsl:template>
+        <xsl:template match="n:e" xmlns:n="urn:n">e</xsl:template>
+        <xsl:template match="n:f" xmlns:n="urn:n">f</xsl:template>
+        <xsl:template match="n:g" xmlns:n="urn:n">g</xsl:template>
+        <xsl:template match="n:h" xmlns:n="urn:n">h</xsl:template>
+        <xsl:template match="x">X</xsl:template>
+        <xsl:template match="*[@hi]" priority="5">H</xsl:template>
+        <xsl:template match="*[@mid]" priority="0.25">M</xsl:template>
+        <xsl:template match="*" priority="-1">?</xsl:template>
+        <xsl:template match="text()">t</xsl:template>
+    "#;
+    let source = r#"<r xmlns:n="urn:n"><n:a k="1"/><n:a/><n:a mid="1"/><n:a k="1" mid="1"/><n:b/><n:c hi="1"/><n:h/><x/><x mid="1"/><y/><m:a xmlns:m="urn:m"/>txt</r>"#;
+    assert_eq!(run(body, source), "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>");
+}

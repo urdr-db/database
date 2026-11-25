@@ -1,0 +1,2 @@
+- `urdr-xslt`: a mode with eight or more template rules that each match elements of one name picks the rules to test from the element's name, through a map built once per run, instead of testing every rule in turn (X-02).
+- `urdr-xq-exec`: whether a predicate or path step reads `last()` is found once per run, not each time it is given a focus.

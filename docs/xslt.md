@@ -106,6 +106,17 @@ stylesheet text
      them;
    - a template in a **union pattern** becomes one rule per alternative,
      each with its own next rule, which is how `xsl:next-match` works;
+     a mode's rules are tested best first, and when eight or more of
+     them each match elements of one name (the last step of the pattern
+     is `child::` with a name test), a map built once per run (`mx{i}_{k}`)
+     takes the element's namespace and local name to a function that
+     tests only the rules naming it, together with the rules that name
+     no element, in the same order. Rules that name no element are also
+     written once as a chain of segments (`mg{i}_{k}_{s}`), and a name's
+     function calls the segment of those ranked below its last rule, so
+     the generated code grows with the rules and the names, not their
+     product. A mode with `on-multiple-match="fail"` or
+     `warning-on-multiple-match` keeps the chain of all rules;
      named templates receive the caller's current mode and rule through
      hidden entries in the tunnel map;
    - `xsl:function`, global variables and parameters become prolog

@@ -674,7 +674,8 @@ Some calls are rewritten while planning:
 - `position()` and `last()` read the focus and become the `Position` and
   `Last` operators. The context size is only known after the whole input
   is read, so a predicate or path step that uses `last()` collects its
-  input first; every other one keeps streaming.
+  input first; every other one keeps streaming. Whether one uses `last()`
+  is found once per run and operator, not each time it is given a focus.
 - A function whose argument defaults to the context item, such as
   `string()` or `name()`, gets `.` as an explicit argument.
 
