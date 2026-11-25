@@ -848,6 +848,41 @@ fn transactions_in_the_shell() {
 }
 
 #[test]
+fn store_create_only_or_replace_only() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let doc = dir.path().join("b.xml");
+    std::fs::write(&doc, "<b/>").unwrap();
+    let doc = doc.to_str().unwrap();
+    let run = |statements: &[&str]| {
+        let args: Vec<&str> = statements.iter().flat_map(|s| ["-c", s]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&["\\create-database d", "\\create-collection d c"]));
+    // --replace needs a document to replace; --create one that is new.
+    let o = run(&[&format!("\\store d c/b.xml {doc} --replace")]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));
+    stdout(&run(&[&format!("\\store d c/b.xml {doc} --create")]));
+    let o = run(&[&format!("\\store d c/b.xml {doc} --create")]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0002"));
+    stdout(&run(&[&format!("\\store d c/b.xml --replace {doc}")]));
+    // The same inside a transaction, and for binary resources.
+    let o = run(&[
+        "\\begin d",
+        &format!("\\store-binary d c/raw.bin {doc} --replace"),
+    ]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("urdr:RES0001"));
+    // Not both.
+    let o = run(&[&format!("\\store d c/b.xml {doc} --create --replace")]);
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("give one of them"));
+    assert_eq!(stdout(&run(&["\\get d c/b.xml"])), "<b/>\n");
+}
+
+#[test]
 fn describe_schema_in_the_shell() {
     let (dir, data) = init();
     let live = serve(&data);
