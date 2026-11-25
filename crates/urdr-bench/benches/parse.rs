@@ -1,15 +1,18 @@
-//! Parse-only baseline over XMark documents.
+//! Parse-only throughput over XMark documents.
 //!
-//! Until `urdr-xml-parse` (P0-12) exists this measures the raw `quick-xml`
-//! event stream it will be built on, decoding every name, attribute and
-//! text node. When P0-12 lands, a `urdr-xml-parse` group is added next to
-//! it, so the overhead of our layer is visible.
+//! `quick-xml` is the raw event stream `urdr-xml-parse` is built on,
+//! decoding every name, attribute and text node; `urdr-xml-parse` is the
+//! parser the database stores documents with (namespaces on, as
+//! `NodeStore::store_xml` parses). The gap between the two is the cost of
+//! our layer: well-formedness and namespace checks, and the owned names,
+//! attributes and text of each event.
 
 use std::path::Path;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use quick_xml::Reader;
 use quick_xml::events::Event;
+use urdr_xml_parse::{Event as UrdrEvent, ParseOptions, Parser};
 
 fn scan(data: &[u8]) -> usize {
     let mut reader = Reader::from_reader(data);
@@ -33,6 +36,27 @@ fn scan(data: &[u8]) -> usize {
     work
 }
 
+fn urdr(data: &[u8]) -> usize {
+    let mut parser = Parser::new(data, ParseOptions::default()).expect("open XMark document");
+    let mut work = 0usize;
+    while let Some(event) = parser
+        .next_event()
+        .unwrap_or_else(|e| panic!("XMark document is not well-formed: {e}"))
+    {
+        match event {
+            UrdrEvent::StartElement(e) => {
+                work += e.name.local.len();
+                for a in &e.attributes {
+                    work += a.value.len();
+                }
+            }
+            UrdrEvent::Text(t) => work += t.len(),
+            _ => {}
+        }
+    }
+    work
+}
+
 fn parse(c: &mut Criterion) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("xmark");
     let mut group = c.benchmark_group("parse");
@@ -43,6 +67,9 @@ fn parse(c: &mut Criterion) {
         group.throughput(Throughput::Bytes(data.len() as u64));
         group.bench_with_input(BenchmarkId::new("quick-xml", scale), &data, |b, d| {
             b.iter(|| scan(std::hint::black_box(d)));
+        });
+        group.bench_with_input(BenchmarkId::new("urdr-xml-parse", scale), &data, |b, d| {
+            b.iter(|| urdr(std::hint::black_box(d)));
         });
     }
     group.finish();
