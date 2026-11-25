@@ -280,6 +280,9 @@ test("checks a document against the schema it names", async ({ page }) => {
   await expect(problem.locator(".code-name")).toHaveText("Schema");
   await expect(problem.locator(".constraint")).toHaveText(/^cvc-/);
   await expect(problem.locator(".where")).toHaveText(/^line 3, column \d+$/);
+  // A click anywhere in the entry, not only on its place, moves the cursor there.
+  await problem.locator("pre").click();
+  await expect(page.getByText(/^Ln 3, Col \d+$/)).toBeVisible();
 
   // A document that names no schema is only checked for well-formedness,
   // and Studio says why.
