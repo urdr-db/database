@@ -885,6 +885,15 @@ impl AvailableDocuments for StrippedDocuments {
             .collect())
     }
 
+    /// Stripping type annotations leaves as many documents as there
+    /// were, and a host that can count them may not have read them.
+    fn collection_count(
+        &self,
+        uri: Option<&str>,
+    ) -> Option<std::result::Result<usize, urdr_xq_exec::DynamicError>> {
+        self.inner.collection_count(uri)
+    }
+
     fn uri_collection(
         &self,
         uri: Option<&str>,

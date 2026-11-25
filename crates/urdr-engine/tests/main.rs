@@ -12,6 +12,8 @@ mod bulk;
 mod collections;
 mod compact;
 mod conditional_store;
+mod counted;
+mod doc_reads;
 mod explain;
 mod fn_transform;
 mod format_upgrade;
