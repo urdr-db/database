@@ -802,6 +802,13 @@ A call converts each argument to its parameter's declared type (function
 conversion rules: atomization, untyped values cast to the expected type,
 integers and decimals promoted to `xs:double`, URIs to strings) and
 checks the result against the declared return type (`XPTY0004`).
+When the parameter's type has no atomic, union or function item type
+(`element()*`, `item()+`, or no type at all), the rules pass the value
+as it is, so a variable given as the argument hands the function the
+variable's own sequence instead of a copy: calling a function with a
+long list in a loop does not copy the list each time, and a filter over
+the parameter sees the same sequence on every call (see the lookup
+tables under [Evaluation](#evaluation-p1-03-decision-27)).
 
 Each nested call uses stack on the evaluating thread, so calls may nest
 only `DynamicContext::max_call_depth` deep (200 by default); deeper
@@ -1274,9 +1281,11 @@ something with side effects or code the plan cannot see (`fn:trace`,
 full-text and index scans, updates). Declared functions count by their
 bodies. The filter's input must be a variable, global or local, holding
 at least 16 items: that is how the evaluator knows the sequence is the
-same one (`Sequence::identity`). A filter whose input is a fresh
-sequence each time (a function parameter, a path) is tested item by
-item.
+same one (`Sequence::identity`). A function parameter counts when the
+caller passes a variable and the parameter's type keeps the value as
+it is (see function calls above). A filter whose input is a fresh
+sequence each time (a path, a parameter whose type converts the
+value) is tested item by item.
 
 The table gives exactly what testing each item gives. It is used only
 where `=` compares strings by their characters: every key and probe

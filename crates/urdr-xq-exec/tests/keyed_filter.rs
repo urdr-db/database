@@ -36,6 +36,41 @@ fn repeated_lookups_stay_linear() {
     let q = "let $s := (1 to 20000) ! <e><k>{.}</k></e>
              return count(for $i in 1 to 20000 return $s[string($i) = k])";
     assert_eq!(run(q).unwrap(), "20000");
+    // The same through a function parameter, with and without a type:
+    // the function gets the caller's sequence, not a copy of it.
+    for ty in ["", " as element()*", " as item()+"] {
+        let q = format!(
+            "declare function local:find($s{ty}, $k) {{ $s[k = $k] }};
+             let $s := (1 to 20000) ! <e><k>{{.}}</k></e>
+             return count(for $i in 1 to 20000 return local:find($s, string($i)))"
+        );
+        assert_eq!(run(&q).unwrap(), "20000", "{ty}");
+    }
+}
+
+#[test]
+fn parameters_keep_their_types_and_conversions() {
+    let f = "declare function local:f($s as element(e)*) { count($s) };";
+    assert_eq!(
+        run(&format!("{f} let $s := (<e/>, <e/>) return local:f($s)")).unwrap(),
+        "2"
+    );
+    assert_eq!(
+        run(&format!("{f} let $s := (<e/>, <x/>) return local:f($s)")).unwrap_err(),
+        "XPTY0004"
+    );
+    // Atomic parameters still atomize and promote what they are given.
+    let f = "declare function local:f($s as xs:double*) { sum($s) };";
+    assert_eq!(
+        run(&format!(
+            "{f} let $s := (<e>1</e>, <e>2</e>) return local:f($s)"
+        ))
+        .unwrap(),
+        "3"
+    );
+    let f = "declare variable $g := (1, 2, 3);
+             declare function local:f($s as xs:decimal+) { $s instance of xs:integer+ };";
+    assert_eq!(run(&format!("{f} local:f($g)")).unwrap(), "true");
 }
 
 #[test]
