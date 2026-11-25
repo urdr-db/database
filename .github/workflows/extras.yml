@@ -44,6 +44,13 @@ on:
 permissions:
   contents: read
 
+# A new push cancels this pull request's older, still-running extra checks,
+# as in ci.yml. Adding a label starts a run in its own group, so it never
+# cancels the checks of another label or of a push.
+concurrency:
+  group: extras-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name || 'push' }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings

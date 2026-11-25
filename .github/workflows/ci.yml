@@ -39,6 +39,11 @@ jobs:
   # Inside the TypeScript job, Studio's browser tests run only when something
   # Studio shows may have changed (decision `studio-e2e-scope`). Pushes to
   # main run everything.
+  # On pull requests it also skips what already passed with the same inputs
+  # (decision `ci-skip-passed`): the tests of each crate, the QT3 and XSLT
+  # 3.0 reports and the TypeScript job run only if their code changed since
+  # they last passed on this pull request or on main. The `record` job at
+  # the end keeps the list of what passed in the Actions cache.
   # A skipped job counts as passed for branch protection, so required checks
   # still clear.
   changes:
@@ -52,16 +57,46 @@ jobs:
       typescript: ${{ steps.select.outputs.typescript }}
       studio: ${{ steps.select.outputs.studio }}
       deny: ${{ steps.select.outputs.deny }}
+      test: ${{ steps.select.outputs.test }}
+      test_args: ${{ steps.select.outputs.test_args }}
+      doc_args: ${{ steps.select.outputs.doc_args }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
+      # What passed before: main's latest list, and this pull request's.
+      # The keys never match exactly; the prefix finds the newest entry.
+      - name: Restore what passed on main
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-pass/main
+          key: ci-pass-main-none
+          restore-keys: ci-pass-main-
+      - name: Restore what passed on this pull request
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v6
+        with:
+          path: .ci-pass/pr
+          key: ci-pass-pr${{ github.event.pull_request.number }}-none
+          restore-keys: ci-pass-pr${{ github.event.pull_request.number }}-
       - id: select
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: python3 scripts/ci-select.py "$GITHUB_EVENT_NAME" "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          python3 scripts/ci-select.py "$GITHUB_EVENT_NAME" "$BASE" "$HEAD" .ci-pass/main/ledger.txt .ci-pass/pr/ledger.txt > select.txt
+          grep -v '^units=' select.txt | tee -a "$GITHUB_OUTPUT"
+          mkdir -p .ci-pass/run
+          sed -n 's/^units=//p' select.txt > .ci-pass/run/units.json
+          cp .ci-pass/main/ledger.txt .ci-pass/run/main.txt 2>/dev/null || true
+          cp .ci-pass/pr/ledger.txt .ci-pass/run/pr.txt 2>/dev/null || true
+      # Each unit's input hash and the lists read above, for the record job.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-units
+          path: .ci-pass/run
+          retention-days: 1
 
   lint:
     name: Format, clippy, layers
@@ -154,7 +189,8 @@ jobs:
   test:
     name: Test (ubuntu-latest)
     needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    # Only the crates whose tests have not passed with this code yet.
+    if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -204,7 +240,10 @@ jobs:
       # one test binary at a time. Settings in .config/nextest.toml.
       # (Splitting the tests across two runners was tried and measured
       # slower: 6.5 vs 5 minutes, because both halves wait for one build.)
-      - run: cargo nextest run --workspace --profile ci
+      # Only the crates that have not passed with this code (all of them on
+      # main). `--no-tests=pass`: a crate without tests is not an error.
+      - id: nextest
+        run: cargo nextest run --profile ci --no-tests=pass ${{ needs.changes.outputs.test_args }}
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
@@ -212,7 +251,28 @@ jobs:
           # here, for the chart notebook step below.
           URDR_XSDTESTS_REPORT: ${{ github.workspace }}/target/xsdtests
       # nextest does not run documentation examples.
-      - run: cargo test --workspace --doc
+      - id: doctest
+        if: needs.changes.outputs.doc_args != ''
+        run: cargo test --doc ${{ needs.changes.outputs.doc_args }}
+      # The crates whose tests all passed, from nextest's JUnit report, for
+      # the record job. A failed documentation example counts against all.
+      - name: List the crates that passed
+        if: ${{ !cancelled() }}
+        env:
+          DOC: ${{ steps.doctest.outcome }}
+          ARGS: ${{ needs.changes.outputs.test_args }}
+        run: |
+          mkdir -p target/ci-pass
+          if [ "$DOC" = failure ]; then echo '[]'; else
+            python3 scripts/ci-select.py passed target/nextest/ci/junit.xml "$ARGS"
+          fi > target/ci-pass/test.json
+          cat target/ci-pass/test.json
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: ci-test-passed
+          path: target/ci-pass/test.json
+          retention-days: 1
       # XSD test suite totals, for the maintainer's chart notebook, after
       # merges to main. Skipped without the CHARTBOOK_TOKEN secret; never
       # fails CI.
@@ -320,3 +380,55 @@ jobs:
       - uses: ./.github/actions/typescript
         with:
           studio: ${{ needs.changes.outputs.studio }}
+
+  # Saves what passed with this run's code (decision `ci-skip-passed`): the
+  # units the jobs above passed, plus those that had passed before with the
+  # same inputs. The next run on this pull request, and every pull request
+  # after a push to main, skips them. Never fails the workflow.
+  record:
+    name: Record what passed
+    needs: [changes, test, qt3-report, xslt30-report, typescript]
+    if: ${{ !cancelled() && needs.changes.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-units
+          path: .ci-pass/run
+      - uses: actions/download-artifact@v8
+        if: needs.test.result != 'skipped'
+        continue-on-error: true
+        with:
+          name: ci-test-passed
+          path: .ci-pass/test
+      - env:
+          QT3: ${{ needs.qt3-report.result == 'success' }}
+          XSLT30: ${{ needs.xslt30-report.result == 'success' }}
+          TYPESCRIPT: ${{ needs.typescript.result == 'success' }}
+          STUDIO: ${{ needs.typescript.result == 'success' && needs.changes.outputs.studio == 'true' }}
+          SCOPE: ${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+        run: |
+          python3 - <<'PY' > .ci-pass/run/results.json
+          import json, os, pathlib
+          test = pathlib.Path(".ci-pass/test/test.json")
+          print(json.dumps({
+              "test": json.loads(test.read_text()) if test.exists() else [],
+              "qt3": os.environ["QT3"] == "true",
+              "xslt30": os.environ["XSLT30"] == "true",
+              "typescript": os.environ["TYPESCRIPT"] == "true",
+              "studio": os.environ["STUDIO"] == "true",
+          }))
+          PY
+          mkdir -p ".ci-pass/$SCOPE"
+          python3 scripts/ci-select.py record .ci-pass/run/units.json .ci-pass/run/results.json \
+            .ci-pass/run/main.txt .ci-pass/run/pr.txt > ".ci-pass/$SCOPE/ledger.txt"
+          echo "$(wc -l < ".ci-pass/$SCOPE/ledger.txt") units passed with this code"
+      - uses: actions/cache/save@v6
+        with:
+          path: .ci-pass/${{ github.event_name == 'pull_request' && 'pr' || 'main' }}
+          key: ci-pass-${{ github.event_name == 'pull_request' && format('pr{0}', github.event.pull_request.number) || 'main' }}-${{ github.run_id }}-${{ github.run_attempt }}
