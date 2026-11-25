@@ -159,6 +159,8 @@ impl XsltProcessor for UrdrXsltProcessor {
             // The one Unicode version the character data comes from, as
             // for QT3 (docs/testing/qt3.md).
             "unicode-version" => value == urdr_collation::UNICODE_VERSION,
+            // `xsl:use-package` picks the highest matching version.
+            "package_version_resolution" => value != "lowest_version",
             _ => true,
         }
     }

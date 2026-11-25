@@ -1282,7 +1282,7 @@ fn dynamic_errors_of_keys_groups_and_documents() {
     let base = r#"<xsl:variable name="t" as="text()"><xsl:value-of select="'x'"/></xsl:variable>
         <xsl:template match="/">{count(document('a.xml', $t))}</xsl:template>"#;
     assert_eq!(error(base, "<a/>"), "XTDE1162");
-    let namespace = r#"<xsl:template match="/"><out><xsl:namespace name="p">a#b#c</xsl:namespace></out></xsl:template>"#;
+    let namespace = r#"<xsl:template match="/"><out><xsl:namespace name="p">http://www.w3.org/2000/xmlns/</xsl:namespace></out></xsl:template>"#;
     assert_eq!(error(namespace, "<a/>"), "XTDE0905");
     let property = r#"<xsl:param name="p" select="''"/><xsl:template match="/">{system-property($p || ':x')}</xsl:template>"#;
     assert_eq!(error(property, "<a/>"), "XTDE1390");
@@ -1587,6 +1587,14 @@ fn a_namespace_node_cannot_rebind_the_prefix_of_a_literal_result_element() {
   <p:item xmlns:p="http://p.uri/"><xsl:namespace name="p">http://q.uri/</xsl:namespace></p:item>
 </xsl:template>"#;
     assert_eq!(error(body, "<a/>"), "XTDE0430");
+}
+
+#[test]
+fn a_namespace_node_takes_any_xsd_1_1_uri() {
+    // XSD 1.1 puts nearly every string in the lexical space of
+    // xs:anyURI, so this is no XTDE0905.
+    let body = r#####"<xsl:template match="/"><out><xsl:namespace name="ns">####</xsl:namespace></out></xsl:template>"#####;
+    assert_eq!(run(body, "<a/>"), "<out xmlns:ns=\"####\"/>");
 }
 
 #[test]
