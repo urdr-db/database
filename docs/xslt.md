@@ -156,7 +156,10 @@ stylesheet text
      place of a node among its siblings is a lookup instead of a count of
      the siblings before it. An attribute or namespace node, a `from`
      pattern with `level="any"`, or a pattern with variables counts the
-     nodes before it, as before;
+     nodes before it, as before. When the `format`, `lang`, `ordinal`,
+     `grouping-separator` and `grouping-size` of an `xsl:number` are all
+     constant, the format is parsed once into a global map (`nfmt{i}`)
+     instead of on every call;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another;
