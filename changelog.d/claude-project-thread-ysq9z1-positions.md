@@ -1,3 +1,4 @@
 - `urdr-xq-exec`: a global variable's value is shared instead of copied on each reference, and `count($g)`, `$g[$i]`, `subsequence($g, ...)`, `$s[last()]` and `$s[last() - $i]` go straight to the length or position of a bound sequence, local or global (X-02).
 - `urdr-xslt`: `xsl:number level="single"` and `"multiple"` find a node's place among its counted siblings in an index built once per parent, and `level="any"` looks the node up by `generate-id` instead of a binary search through user functions (X-02).
 - `urdr-xslt`: an `xsl:key` whose patterns each name the elements they match builds its index from those elements only, not from every node and attribute of the tree (X-02).
+- `urdr-compare`: `xslt/compare.py` masks `generate-id()` values, the processor's name and the space in `<br />` when comparing outputs, and the findings in `docs/testing/xslt-comparison.md` are updated (X-02).
