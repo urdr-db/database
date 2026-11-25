@@ -50,6 +50,6 @@ pub use generate::Entry;
 pub use package::{Component, ComponentId, ComponentKind, PackageLoader, Visibility};
 pub use space::{SpaceRules, parse_source};
 pub use transform::{
-    Messages, Prepared, ResultDocument, TransformOptions, TransformResult, prepare, result_tree,
-    run, transform,
+    Messages, Note, Prepared, ResultDocument, TransformOptions, TransformResult, prepare,
+    result_tree, run, transform,
 };

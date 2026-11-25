@@ -73,43 +73,66 @@ pub struct TransformOptions {
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
-/// document node, in the order they were made, and its warnings: a mode's
-/// `warning-on-no-match` and `warning-on-multiple-match` (section 6.6.1).
+/// document node, and its warnings, a mode's `warning-on-no-match` and
+/// `warning-on-multiple-match` (section 6.6.1), in the order they were
+/// made.
 #[derive(Debug, Default)]
-pub struct Messages {
-    messages: std::sync::Mutex<Vec<Sequence>>,
-    warnings: std::sync::Mutex<Vec<String>>,
+pub struct Messages(std::sync::Mutex<Vec<Note>>);
+
+/// One message or warning of a transformation.
+#[derive(Debug, Clone)]
+pub enum Note {
+    /// The document an `xsl:message` or failed `xsl:assert` made.
+    Message(Sequence),
+    /// A warning's text.
+    Warning(String),
 }
 
 impl Messages {
-    /// The messages so far, leaving none.
-    pub fn take(&self) -> Vec<Sequence> {
-        std::mem::take(
-            &mut *self
-                .messages
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+    fn notes(&self) -> std::sync::MutexGuard<'_, Vec<Note>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// The warnings so far, leaving none.
+    /// The messages and warnings so far, in order, leaving none.
+    pub fn take_all(&self) -> Vec<Note> {
+        std::mem::take(&mut *self.notes())
+    }
+
+    /// The messages so far, leaving none; warnings stay.
+    pub fn take(&self) -> Vec<Sequence> {
+        let mut notes = self.notes();
+        let mut out = Vec::new();
+        notes.retain(|n| match n {
+            Note::Message(m) => {
+                out.push(m.clone());
+                false
+            }
+            Note::Warning(_) => true,
+        });
+        out
+    }
+
+    /// The warnings so far, leaving none; messages stay.
     pub fn take_warnings(&self) -> Vec<String> {
-        std::mem::take(
-            &mut *self
-                .warnings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        )
+        let mut notes = self.notes();
+        let mut out = Vec::new();
+        notes.retain(|n| match n {
+            Note::Warning(w) => {
+                out.push(w.clone());
+                false
+            }
+            Note::Message(_) => true,
+        });
+        out
     }
 }
 
 impl urdr_xq_exec::TraceSink for Messages {
     fn trace(&self, label: &str, value: &Sequence) {
         if label == crate::generate::MESSAGE_LABEL {
-            self.messages
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(value.clone());
+            self.notes().push(Note::Message(value.clone()));
         } else if label == crate::generate::WARNING_LABEL {
             let text = value
                 .iter()
@@ -120,10 +143,7 @@ impl urdr_xq_exec::TraceSink for Messages {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            self.warnings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(text);
+            self.notes().push(Note::Warning(text));
         }
     }
 }
