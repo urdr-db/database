@@ -318,3 +318,35 @@ fn schemas_that_import_each_other() {
         .unwrap();
     assert_eq!(r.status, urdr_engine::ValidationStatus::Invalid, "{r:?}");
 }
+
+#[test]
+fn strict_revalidation_checks_a_stored_document_before_it_is_saved() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    let update = |n: &str| {
+        format!(
+            "declare revalidation strict; {IMPORT} \
+             replace value of node /l:letters/l:letter[1]/@n with {n}"
+        )
+    };
+    let stored = || {
+        String::from_utf8(
+            a.retrieve_document("d", "letters/one.xml")
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap()
+    };
+    // `n` must be a positive integer.
+    assert!(code(run(&a, &update("0"))).contains("XQDY0027"));
+    assert!(stored().contains(r#"n="2""#));
+    run(&a, &update("3")).unwrap();
+    assert!(stored().contains(r#"n="3""#));
+    // Lax revalidation checks what the schema declares too.
+    let lax = format!(
+        "declare revalidation lax; {IMPORT} \
+         replace value of node /l:letters/l:letter[1]/l:sent with 'soon'"
+    );
+    assert!(code(run(&a, &lax)).contains("XQDY0027"));
+    assert!(stored().contains("1750-03-01"));
+}

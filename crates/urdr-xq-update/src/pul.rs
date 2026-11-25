@@ -150,6 +150,31 @@ pub struct PendingUpdates {
     primitives: Vec<Primitive>,
     /// Some primitive was made under `copy-namespaces …, no-inherit`.
     no_inherit: bool,
+    /// How the changed trees are revalidated, under `declare revalidation
+    /// strict` or `lax`.
+    revalidation: Option<Revalidation>,
+}
+
+/// Revalidates the new version of a tree (`upd:revalidate`): gives the
+/// validated tree, or the error that it is not valid.
+pub type Revalidate = dyn Fn(&NodeHandle) -> Result<NodeHandle, UpdateError> + Send + Sync;
+
+/// How [`apply`](crate::apply) revalidates the trees it changes, as the
+/// evaluator sets it from `declare revalidation`.
+#[derive(Clone)]
+pub struct Revalidation {
+    /// `strict` (`true`) or `lax`.
+    pub strict: bool,
+    /// Validates one tree in that mode.
+    pub validate: Arc<Revalidate>,
+}
+
+impl std::fmt::Debug for Revalidation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Revalidation")
+            .field("strict", &self.strict)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The edits [`PendingUpdates::edits`] gathers for one node, in the order
@@ -211,6 +236,24 @@ impl PendingUpdates {
     pub fn merge(&mut self, other: PendingUpdates) {
         self.primitives.extend(other.primitives);
         self.no_inherit |= other.no_inherit;
+        if self.revalidation.is_none() {
+            self.revalidation = other.revalidation;
+        }
+    }
+
+    /// Records that the changed trees are to be revalidated
+    /// (`declare revalidation strict` or `lax`). The first mode set stays:
+    /// one query rarely mixes modes.
+    pub fn set_revalidation(&mut self, revalidation: Revalidation) {
+        if self.revalidation.is_none() {
+            self.revalidation = Some(revalidation);
+        }
+    }
+
+    /// How the changed trees are revalidated, if they are.
+    #[must_use]
+    pub fn revalidation(&self) -> Option<&Revalidation> {
+        self.revalidation.as_ref()
     }
 
     /// Records that the list was made under `copy-namespaces …,

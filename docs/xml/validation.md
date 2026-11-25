@@ -316,7 +316,11 @@ What it checks so far:
   `xs:ID` or `xs:IDREF` counts, also inside lists and unions; an ID belongs
   to the element that holds it as an attribute or child (an ID in the
   document element's own content belongs to none), so one element may
-  repeat an ID, two may not; every IDREF must name an ID;
+  repeat an ID, two may not; every IDREF must name an ID. Only when
+  validation starts at a document node: an element validated on its own
+  (XQuery's `validate` of an element, XSLT's validation of constructed
+  elements, revalidation after an update of a parentless element) may
+  refer to IDs outside it (decision [`validate-idrefs`](../decisions/validate-idrefs.md));
 - identity constraints, once an element and everything in it is
   validated: the selector's elements must have distinct values of the
   fields for a unique constraint (`cvc-identity-constraint.4.1`), and for

@@ -245,6 +245,17 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             strip_keeps_ids: options.strip_keeps_ids,
             typed_copy_clauses: options.typed_copy_clauses,
             module: places[m].clone(),
+            revalidation: module.prolog.iter().find_map(|d| match d {
+                PrologDecl::Revalidation {
+                    mode: ast::Revalidation::Strict,
+                    ..
+                } => Some(crate::ValidateMode::Strict),
+                PrologDecl::Revalidation {
+                    mode: ast::Revalidation::Lax,
+                    ..
+                } => Some(crate::ValidateMode::Lax),
+                _ => None,
+            }),
             construction_strip: module.prolog.iter().any(|d| {
                 matches!(
                     d,
@@ -515,7 +526,7 @@ impl<'m> Lower<'m> {
             // `contains text` of the module.
             | PrologDecl::FtOption { .. }
             | PrologDecl::BaseUri { .. } => Ok(()),
-            // Analysis accepts only `skip`, which validates nothing.
+            // The module's static scope holds the mode.
             PrologDecl::Revalidation { .. } => Ok(()),
             PrologDecl::EmptyOrder { greatest, .. } => {
                 self.empty_greatest = *greatest;

@@ -17,7 +17,7 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
 | XSLT 3.0 | 11,840 | 11,584 | 256 | 2,761 |
-| XQuery Update (XQUTS) | 742 | 741 | 1 | 73 |
+| XQuery Update (XQUTS) | 781 | 780 | 1 | 34 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
 Most tests that do not apply are written for another version of the language. These include:
@@ -60,12 +60,12 @@ Their tests do not apply. Each feature could be added later to bring its tests i
   - the `CB` calendar and the `xib` language in date formatting;
   - the `FULLY-NORMALIZED` form;
   - XML 1.0 before its fifth edition.
-- **XQUTS:** `revalidation:strict` and `revalidation:lax` (41). Martin chose to offer them: revalidating in-memory trees, and checking stored documents without keeping their types.
+- **XQUTS:** the update static typing feature (27).
 
 ## Still failing, to fix
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
-- **XQUTS:** one test validates an element whose `xs:IDREF` names an ID outside it and expects no error, where XML Schema asks for `XQDY0027`, which Urdr raises. It may be wrong; see [XQUTS](xquts.md).
+- **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
 - **XSLT:** 232 visible and 24 holdout tests. The largest groups:
   - accumulators on copied nodes (`accumulator-064` to `-070`);
   - streamability errors the analysis does not raise yet (`XTSE3430`);

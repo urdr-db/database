@@ -76,7 +76,7 @@ Settled earlier and binding here: XML Schema 1.1 rules for atomic types (decisio
 - **RELAX NG:** XML and compact syntax, the XSD datatype library, TEI's schemas (SA-11).
 - **Schematron:** ISO Schematron with patterns, phases, abstract patterns, `let`, diagnostics and SVRL reports (SA-12).
 - **Database:** schemas of every language stored and registered in the database, or fetched from the web and kept there (SA-D3); collections that check documents on store against any of them (SA-08).
-- **Not in scope:** schema-aware XSLT (`docs/work-packages/xslt.md` waits for this track); `declare revalidation` in Update beyond `skip`; stored type annotations (SA-D2); NVDL and other schema languages.
+- **Not in scope:** schema-aware XSLT (`docs/work-packages/xslt.md` waits for this track); stored type annotations (SA-D2); NVDL and other schema languages.
 
 ## How the parts fit
 

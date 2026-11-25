@@ -56,16 +56,20 @@ pub struct XqutsRunOptions {
     pub report_slow: Option<Duration>,
 }
 
-/// The optional features Urdr offers (`docs/testing/xquts.md`):
-/// revalidation mode `skip` only, the full axis feature (every axis is
-/// part of XQuery 3.1), and `fn:put` of documents and elements only
-/// (no `put:comment` and the like). Static typing of updates is not
-/// offered.
-pub const XQUTS_FEATURES: &[&str] = &["revalidation:skip", "full-axis"];
+/// The optional features Urdr offers (`docs/testing/xquts.md`): every
+/// revalidation mode, the full axis feature (every axis is part of
+/// XQuery 3.1), and `fn:put` of documents and elements only (no
+/// `put:comment` and the like). Static typing of updates is not offered.
+pub const XQUTS_FEATURES: &[&str] = &[
+    "revalidation:skip",
+    "revalidation:strict",
+    "revalidation:lax",
+    "full-axis",
+];
 
 /// Why a test does not apply, or `None` if it does. A query that imports
-/// a schema or validates needs schema awareness, which Urdr does not offer
-/// (as QT3's `schemaImport` and `schemaValidation` features).
+/// a schema or validates needs schema awareness, which a processor may
+/// lack (as QT3's `schemaImport` and `schemaValidation` features).
 fn not_applicable(
     group: &XqutsGroup,
     case: &XqutsCase,

@@ -808,11 +808,8 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                         self.ft_options.push(o.clone());
                     }
                 }
-                PrologDecl::Revalidation { mode, span } => {
+                PrologDecl::Revalidation { span, .. } => {
                     once("revalidation", "XUST0003", *span)?;
-                    if *mode != Revalidation::Skip {
-                        return err("XUST0026", *span, "only revalidation skip is supported");
-                    }
                 }
                 _ => {}
             }

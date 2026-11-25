@@ -128,6 +128,8 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
 | [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |
+| [`update-revalidation`](update-revalidation.md) | 2026-11-25 | `declare revalidation strict` and `lax` revalidate changed in-memory trees, which keep the new types; stored documents are checked before they are saved and stay untyped |
+| [`validate-idrefs`](validate-idrefs.md) | 2026-11-25 | `validate` and update revalidation check that IDREFs name IDs only when they validate a document, as XSLT does; an element validated alone may refer outside it |
 | [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |
 | [`xsl-evaluate`](xsl-evaluate.md) | 2026-11-24 | `xsl:evaluate` compiles its target expression while the stylesheet runs, through the engine function `xpath:evaluate` in `urn:urdr:xpath`, which queries may call too |
 | [`xslt-shared-engine`](xslt-shared-engine.md) | 2026-11-21 | Stylesheets compile into the query tree XQuery uses and run on the shared analyzer, planner and evaluator |
