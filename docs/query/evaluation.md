@@ -388,6 +388,30 @@ catalog lists the documents. The engine now answers from those
   documents are read, usually as partial reads (decision
   `partial-reads`). With `n` or fewer hits in all, the scan is read as
   before.
+- **Conditions the value index decides.** The scan may stand under the
+  one predicate its value key came from ("Value lookups" above):
+  `count(collection("db/dict")//entry[@type = "x"])`,
+  `exists(…//lemma[. = $w])`, `(…//lemma[starts-with(., "pro")])[1]`. The
+  value index finds the nodes with that value. When it decides every hit
+  (`ValueHit::certain`), the hits are exactly the nodes the predicate
+  keeps: their number is the count, and the first `n` of them in path
+  order are the first nodes. When one hit is undecided (a value longer
+  than the 200 bytes the index keeps, asked with a longer value, or a
+  wrapper element, which has a marker instead of a value), every hit is
+  read as before and the query filters them. The shape is decided by
+  `urdr_xq_plan::exact_scan`, for host and evaluator alike:
+  - the predicate is the comparison alone, not one side of an `and`, and
+    no other predicate follows it;
+  - `=` may compare the node itself, an attribute or a child element,
+    since it is true when any of several nodes matches, which is what
+    the index finds (an `entry` with two matching `lemma` children is
+    one hit);
+  - `eq` and `starts-with` fail for more than one compared node, which
+    the index cannot see, so they count only on the node itself or on an
+    attribute named in full (`@type`, not `@*`);
+  - the value is an `xs:string` or `xs:untypedAtomic`. An `xs:anyURI`
+    from an external variable makes the node's value a URI first, without
+    the white space around it, so it is left to the query.
 - **Counted collections.** A `collection()` call that is the whole
   argument of one of the three functions is listed, not read
   (`DocumentCall::counted`): the evaluator asks the host how many
@@ -407,19 +431,25 @@ The answer is the one reading would give, for these reasons:
 - A source that cannot be answered (a collection that does not exist, a
   document the user may not read) gets no number. The evaluator then
   does what it did before and raises the same error.
-- The host and the evaluator decide which calls only count with one
-  test (`urdr_xq_plan::counts_its_argument`), so a scan the host counted
-  is never asked for its nodes. The evaluator asks for the count before
+- The value index is written in the same transaction too. A collection
+  that keeps none, or a bulk import that deferred it, gets no value
+  lookup, and then no count either. Stored documents carry no type
+  annotations, so a node compares by its string value, which is what
+  the index files.
+- The host and the evaluator decide which calls only count with the same
+  tests (`urdr_xq_plan::counts_its_argument`, `exact_scan`), so a scan
+  the host counted is never asked for its nodes. The evaluator asks for the count before
   it leaves its streaming shortcuts in XPath 1.0 compatibility mode:
   the three functions take `item()*`, so that mode converts nothing.
 
 Only exact shapes count, and every place a scan occurs must have one. A
 step, a filter or a variable between the call and the scan
 (`count(collection("db/dict")//lemma[@n])`, `let $l := … return
-(count($l), $l[1])`), a scan with a value key
-(`count(collection("db/dict")//entry[@type = "x"])`), a function item (`count#1`), or a
-position that is not among the first (`[last()]`, `[position() ge 3]`)
-reads every hit as before. A scan both counted and used through its
+(count($l), $l[1])`), a condition that is more than one value
+comparison (`count(…//entry[@type = "x" and @n])`,
+`count(…//entry[contains(lemma, "x")])`), a function item (`count#1`),
+or a position that is not among the first (`[last()]`,
+`[position() ge 3]`) reads every hit as before. A scan both counted and used through its
 first nodes does too. `count(collection(…)//*)` is counted in the index;
 `(collection(…)//*)[1]` is not, since every document has a hit.
 
@@ -447,6 +477,21 @@ The first nodes cost as much as the count because the hits of every
 document are counted first, to know which documents hold the first `n`
 in path order (the index files its entries by document id, not by
 path).
+
+With a condition, same database, the engine before and after conditions
+were counted in the value index:
+
+| Query | Hits | Before | After |
+| --- | --- | --- | --- |
+| `count(collection("db/dict")//usg[. = "zř."])` | 81,044 | 2.13 s | 18 ms |
+| `count(collection("db/dict")//lemma[starts-with(., "pro")])` | 1,988 | 124 ms | 13 ms |
+| `(collection("db/dict")//lemma[starts-with(., "pro")])[1]` | 1,988 | 122 ms | 13 ms |
+| `count(collection("db/dict")//entry[starts-with(@search, "a")])` | 52 | 25 ms | 3.2 ms |
+| `count(collection("db/dict")//subEntry[@page = "1"])` | 6 | 0.77 ms | 0.08 ms |
+| `exists(collection("db/dict")//entry[@search = "aae"])` | 1 | 0.28 ms | 0.08 ms |
+
+The gain grows with the number of hits, since each hit used to bring
+its document in.
 
 ### Range indexes
 
@@ -1407,13 +1452,113 @@ whose probe does not read the focus, and where neither side calls
 something with side effects or code the plan cannot see (`fn:trace`,
 `fn:random-number-generator`, function items, higher-order functions,
 full-text and index scans, updates). Declared functions count by their
-bodies. The filter's input must be a variable, global or local, holding
-at least 16 items: that is how the evaluator knows the sequence is the
-same one (`Sequence::identity`). A function parameter counts when the
-caller passes a variable and the parameter's type keeps the value as
-it is (see function calls above). A filter whose input is a fresh
-sequence each time (a path, a parameter whose type converts the
-value) is tested item by item.
+bodies and by the functions those call (`urdr_xq_plan::FunctionFacts`,
+worked out once for a program).
+
+The evaluator must also know that the sequence is the same one as last
+time. For a variable holding at least 16 items that is its storage
+(`Sequence::identity`). A function parameter counts when the caller
+passes a variable and the parameter's type keeps the value as it is
+(see function calls above).
+
+A join is more often written with a path than with a variable:
+
+```xquery
+for $p in $d/person
+return $d/order[@buyer = $p/@id]
+```
+
+Here `$d/order` is evaluated again for every person, and it gives the
+same nodes each time, because the only thing it reads, `$d`, does not
+change inside the loop. Think of someone who walks to the archive for
+the same folder a thousand times: the second time they could have kept
+it on the desk. `urdr_xq_plan::repeatable` says which inputs are safe
+to keep and what they read: the context item and local variables. An
+input qualifies when it has no side effects, does not read the context
+position or size, and makes no new nodes (a constructor or
+`fn:parse-xml` gives different nodes on every evaluation, and
+`is` or `|` would tell a kept one from a new one), in its own code or in
+a declared function it calls. Index scans qualify: a host gives a scan
+the same nodes each time.
+
+The first time such a filter runs, the evaluator only notes the values
+of what its input reads: for the context item and for a variable
+holding one node, that node; for a longer sequence, its storage. A
+single atomic value is never taken to be the same again. While the
+filter runs again with every value the same, the evaluator may evaluate
+the input once more, in full, build the table and keep the items that
+have a key (the others can never be found). Later runs with the same
+values look the probe up and never touch the input. A run with other
+values (another `$d`) drops the kept items and starts noting again, so
+a path inside a function is indexed for each document the function is
+called with in turn.
+
+Building the table reads the whole input, and not every query does
+that. `exists($d//order[@buyer = $id])` and `(...)[1]` stop at the
+first match, and `(1 to 1000000000)[. = $n][1]` reads only the start of
+an input nobody could keep. So the table has to be earned: the plain
+runs count how many items of the input they read (for a step, how many
+nodes passed its node test), and the table is built only once reading
+that many again reaches the end of the input. A join that reads all of
+its input each time earns it on the first run and has its table on the
+second. Lookups that stop early earn it later, once they have read, all
+together, as much as the input holds; until then each try stops at the
+count reached so far, and the next waits until the count has doubled,
+so the tries never read more than twice what the query read anyway. A
+query that only ever reads the start of a long input never builds a
+table. The evaluator also gives up, for good, when the first item's key
+is not a string, and when the input has more than about four million
+items.
+
+Many filtered paths are never asked twice about the same input. In
+`$d/order[item/part[@id = $x]]` the inner path starts from another
+`order` each time. Noting and comparing its values on every run would
+cost such queries a few percent for nothing, so after eight runs in a
+row that each found other values, the evaluator stops looking: it lets
+8 runs pass, checks two runs against each other, then lets 16 pass, and
+so on up to 1,024. As soon as two runs in a row agree it is back to
+normal. A path that settles on one input after a long stretch of
+changing ones therefore gets its table up to about a thousand runs
+late.
+
+The table covers
+
+- a filter over any such input: `($d/order)[@buyer = $id]`,
+  `local:orders()[@buyer = $id]`;
+- a step with predicates at the end of a path:
+  `$d/order[@buyer = $id]`, `//order[@buyer = $id]`. The table is
+  built for the first predicate that has a key. Predicates before it
+  belong to the kept input, so they may count positions as usual.
+  Predicates after it are applied to what the table finds, which is
+  only right when they do not count positions: each must give a boolean
+  or nodes and not read `fn:position` or `fn:last`. The key must not
+  read them either, since a step counts positions within the nodes of
+  one context node. A step that fails these is evaluated node by node.
+
+A join written with `where` gets the same treatment, because lowering
+moves the condition into the `for` it tests:
+
+```xquery
+for $p in $d/person, $o in $d/order
+where $o/@buyer = $p/@id
+return ...
+```
+
+becomes `for $o in ($d/order)[./@buyer = $p/@id]`
+(`push_where` in `urdr-xq-plan`). The move is made only where it
+cannot change the result: the `where` directly follows the `for`; the
+`for` binds nothing but its variable (no `at`, `score`,
+`allowing empty` or type); the condition is an `=`, or one operand of a
+chain of `and`, with the variable on exactly one side; every mention
+of the variable stands where `.` would mean the same item (not inside a
+step, a predicate, a `!` or a function item); and neither side reads
+the context item of the surrounding expression, which the predicate
+would hide. The rest of an `and` stays in the `where`.
+
+With these, the join above over 4,000 by 4,000 nodes takes about 20
+milliseconds instead of 22 seconds (28 seconds written with `where`),
+and XMark's join of people with closed auctions on a 10 MB document
+about 20 milliseconds instead of 8.7 seconds.
 
 The table gives exactly what testing each item gives. It is used only
 where `=` compares strings by their characters: every key and probe
@@ -1422,9 +1567,11 @@ collation is the Unicode code point collation, and XPath 1.0
 compatibility mode is off. Anything else falls back to testing each
 item, which keeps the comparison's own result and errors: a number
 among the keys, a probe value that is not a string, a key that raises an
-error (it would only have been raised for a non-empty probe), or a
-table that would take the query over its memory limit. A program keeps
-at most 32 tables at a time, each counted against that limit.
+error (it would only have been raised for a non-empty probe), an input
+that raises an error when it is read to the end (the query may never
+have read that far), or a table that would take the query over its
+memory limit. A program keeps at most 32 tables at a time, each counted
+against that limit together with the items it keeps.
 
 The namespace axis (XPath only; XQuery has none) gives an element's
 namespace nodes: one for each in-scope namespace, plus `xml`, ordered by

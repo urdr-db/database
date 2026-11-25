@@ -155,6 +155,8 @@ Accumulators are named as EQNames, `Q{uri}local`.
 | --- | --- |
 | `urdr:use-accumulators($items, $names)` | Returns `$items`, after making only the accumulators in `$names` apply to the trees of its nodes. |
 | `urdr:accumulator-applicable($node, $name)` | Whether the accumulator `$name` applies to the tree of `$node`. It is true for a tree that `urdr:use-accumulators` never named. |
+| `urdr:copy-accumulators($copies, $originals)` | Returns `$copies`, after recording each node in it as a copy of the node at the same position in `$originals`, so that it keeps that node's accumulator values. |
+| `urdr:accumulator-original($node)` | The node whose accumulator values `$node` has: the node at the same place in the original, for a node inside a recorded copy, and otherwise `$node`. |
 
 The marks last for one query or transformation.
 

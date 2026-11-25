@@ -207,7 +207,13 @@ stylesheet text
      not apply). A streamed document is read whole, so an accumulator not
      declared streamable may apply to it too, which the specification
      allows. A copy made with `copy-accumulators="yes"` keeps the nodes
-     themselves (below), so it keeps their accumulators;
+     themselves (below), so it keeps their accumulators. The copies that
+     `fn:copy-of` and `fn:snapshot` make, and validated copies with
+     `copy-accumulators="yes"`, are recorded with
+     `urdr:copy-accumulators`; `accumulator-before` and `accumulator-after`
+     on a node of such a copy read the values of the node it was copied
+     from (found with `urdr:accumulator-original`), and only the
+     accumulators that apply to the original apply to the copy;
    - circularities that would otherwise recurse until the stack runs out
      are errors: an accumulator rule that needs its own accumulator's
      value at the node it is computing, directly or through other
