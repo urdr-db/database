@@ -838,13 +838,15 @@ pub(crate) fn is_updating(f: &Item, cx: &Cx<'_>, span: Span) -> R<bool> {
     })
 }
 
-/// Calls a built-in function with evaluated arguments.
-pub(crate) fn builtin(
+/// The arguments of a call of `f` as the function receives them: checked
+/// against an older language version's signature, converted in XPath 1.0
+/// compatibility mode, and cast from `xs:untypedAtomic`.
+fn converted(
     f: &BuiltinFunction,
     args: Vec<Vec<Item>>,
     cx: &Cx<'_>,
     span: Span,
-) -> R<Vec<Item>> {
+) -> R<Vec<Vec<Item>>> {
     cx.q.ctx.interrupt.check(span)?;
     if cx.q.ctx.version < urdr_xq_syntax::Version::V3_1 {
         older_signature(f, &args, cx.q.ctx.version, span)?;
@@ -854,7 +856,31 @@ pub(crate) fn builtin(
     } else {
         args
     };
-    let mut args = untyped_arguments(f, args, span)?;
+    untyped_arguments(f, args, span)
+}
+
+/// How many items the call `collection(args)` of `fn:collection` gives,
+/// without the items when the host can count them
+/// ([`crate::documents::collection_size`]). The arguments are converted
+/// as [`builtin`] converts them, so the call fails as it would there.
+pub(crate) fn collection_size(
+    collection: &BuiltinFunction,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<usize> {
+    let args = converted(collection, args, cx, span)?;
+    crate::documents::collection_size(&args, cx, span)
+}
+
+/// Calls a built-in function with evaluated arguments.
+pub(crate) fn builtin(
+    f: &BuiltinFunction,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let mut args = converted(f, args, cx, span)?;
     // A static call of `resolve-uri#1` gets the base URI while lowering;
     // one through a function item gets it here.
     if f.namespace == Namespace::Fn && f.local == "resolve-uri" && args.len() == 1 {
@@ -896,6 +922,12 @@ pub(crate) fn builtin(
     }
     if f.namespace == Namespace::Urdr && f.local == "validate" {
         return crate::validate::constructed(&args, cx, span);
+    }
+    if f.namespace == Namespace::Urdr && f.local == "use-accumulators" {
+        return Ok(use_accumulators(args, cx));
+    }
+    if f.namespace == Namespace::Urdr && f.local == "accumulator-applicable" {
+        return Ok(accumulator_applicable(&args, cx));
     }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
@@ -1973,4 +2005,53 @@ fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         processed.insert(key.clone(), out.into_iter().collect());
     }
     Ok(vec![Item::Map(processed)])
+}
+
+/// `urdr:use-accumulators($items as item()*, $names as xs:string*) as
+/// item()*`: `$items`, after making only the accumulators named in
+/// `$names` (`Q{uri}local`) applicable to the trees of its nodes (XSLT 3.0,
+/// section 18.2.2). A tree it never names keeps every accumulator.
+fn use_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
+    let names: Arc<[String]> = args
+        .get(1)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| match n {
+            Item::Atomic(v) => v.as_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    let items = if args.is_empty() {
+        Vec::new()
+    } else {
+        args.swap_remove(0)
+    };
+    let mut trees = cx.q.accumulators.borrow_mut();
+    for i in &items {
+        if let Item::Node(n) = i {
+            trees.insert(n.tree().tree_id(), Arc::clone(&names));
+        }
+    }
+    items
+}
+
+/// `urdr:accumulator-applicable($node as node(), $name as xs:string) as
+/// xs:boolean`: whether the accumulator named `$name` (`Q{uri}local`)
+/// applies to the tree of `$node`.
+fn accumulator_applicable(args: &[Vec<Item>], cx: &Cx<'_>) -> Vec<Item> {
+    let applicable = match (
+        args.first().map(Vec::as_slice),
+        args.get(1).map(Vec::as_slice),
+    ) {
+        (Some([Item::Node(n)]), Some([Item::Atomic(name)])) => {
+            match cx.q.accumulators.borrow().get(&n.tree().tree_id()) {
+                Some(names) => name
+                    .as_str()
+                    .is_some_and(|name| names.iter().any(|a| a == name)),
+                None => true,
+            }
+        }
+        _ => true,
+    };
+    vec![Item::Atomic(AtomicValue::boolean(applicable))]
 }

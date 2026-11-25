@@ -490,6 +490,161 @@ fn path_lists_hold_many_nodes_and_are_rebuilt_from_an_older_layout() {
     .unwrap();
 }
 
+/// `PathIndex::count_each` counts in the entries what `find` lists:
+/// for every document or one, over more entries than it reads at a time,
+/// as an older snapshot and a transaction's own see them, and it stops
+/// when told to.
+#[test]
+fn path_counts_agree_with_the_nodes_found() {
+    use std::collections::BTreeMap;
+    let sim = Sim::new(16);
+    let fs = sim.fs();
+    let h = sim.handle();
+    let step = |axis, kind, name: Option<&str>| Step {
+        axis,
+        kind,
+        name: name.map_or_else(NameTest::default, NameTest::local),
+    };
+    let (child, below) = (StepAxis::Child, StepAxis::Descendant);
+    let (element, attribute) = (NodeTest::Element, NodeTest::Attribute);
+    let paths: Vec<Vec<Step>> = vec![
+        vec![step(below, element, Some("e"))],
+        vec![
+            step(child, element, Some("r")),
+            step(child, element, Some("e")),
+        ],
+        vec![
+            step(below, element, Some("f")),
+            step(child, element, Some("e")),
+        ],
+        vec![step(below, attribute, Some("n"))],
+        vec![step(below, element, None)],
+        vec![step(below, attribute, None)],
+        vec![step(below, element, Some("nothing"))],
+        vec![step(child, element, Some("e"))],
+    ];
+    // Many nodes on one path in one document (several lists), nodes on
+    // several paths that one step finds, and more documents with a node
+    // on one path than `count_each` reads entries at a time.
+    let big = format!(
+        "<r>{}<f><e n='1'/><e/><f><e n='2'/></f></f></r>",
+        "<e/>".repeat(3000)
+    );
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "big.xml", big.as_bytes())
+            .await
+            .unwrap();
+        for i in 0..1300 {
+            let xml = if i % 7 == 0 {
+                "<r><g a='1' n='3'/></r>"
+            } else {
+                "<r><e/><g a='1'/></r>"
+            };
+            cat.store_xml(&t, "c", &format!("s{i:04}.xml"), xml.as_bytes())
+                .await
+                .unwrap();
+        }
+        t.commit().await.unwrap();
+
+        // What `find` lists, by document.
+        let found = async |s: &Snapshot, steps: &[Step], doc: Option<u64>| {
+            let mut by_doc: BTreeMap<u64, usize> = BTreeMap::new();
+            for p in cat.paths().find(s, steps, doc).await.unwrap() {
+                *by_doc.entry(p.doc).or_default() += 1;
+            }
+            by_doc
+        };
+        let counted = async |s: &Snapshot, steps: &[Step], doc: Option<u64>| {
+            let mut by_doc: BTreeMap<u64, usize> = BTreeMap::new();
+            cat.paths()
+                .count_each(s, steps, doc, |d, n| {
+                    assert!(n > 0);
+                    *by_doc.entry(d).or_default() += n;
+                    true
+                })
+                .await
+                .unwrap();
+            by_doc
+        };
+        let id =
+            async |s: &Snapshot, name: &str| cat.document(s, "c", name).await.unwrap().unwrap().id;
+
+        let s = db.snapshot();
+        let big_id = id(&s, "big.xml").await;
+        let small_id = id(&s, "s0001.xml").await;
+        let other_id = id(&s, "s0007.xml").await;
+        for steps in &paths {
+            let all = found(&s, steps, None).await;
+            assert_eq!(counted(&s, steps, None).await, all, "{steps:?}");
+            for doc in [big_id, small_id, other_id, u64::MAX] {
+                assert_eq!(
+                    counted(&s, steps, Some(doc)).await,
+                    found(&s, steps, Some(doc)).await,
+                    "{steps:?} in document {doc}"
+                );
+            }
+        }
+        let e = &paths[0];
+        let all = counted(&s, e, None).await;
+        assert_eq!(all.get(&big_id), Some(&3003));
+        // 1300 small documents, less every seventh: more entries on the
+        // one path than are read at a time.
+        assert_eq!(all.len(), 1 + 1300 - 186);
+        assert_eq!(all.values().sum::<usize>(), 3003 + 1300 - 186);
+
+        // It stops when told to: at the first entry, or part of the way,
+        // in a later batch too.
+        for stop_after in [1, 5, 1030] {
+            let mut calls = 0;
+            cat.paths()
+                .count_each(&s, e, None, |_, _| {
+                    calls += 1;
+                    calls < stop_after
+                })
+                .await
+                .unwrap();
+            assert_eq!(calls, stop_after);
+        }
+
+        // A transaction counts its own changes; a snapshot from before
+        // them counts what it saw, also after they commit.
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "big.xml").await.unwrap();
+        cat.store_xml(&t, "c", "s0001.xml", b"<r><e/><e/><e n='4'/></r>")
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "new.xml", b"<r><f><e/></f></r>")
+            .await
+            .unwrap();
+        for steps in &paths {
+            let mine = found(t.snapshot(), steps, None).await;
+            assert_eq!(counted(t.snapshot(), steps, None).await, mine, "{steps:?}");
+            assert_eq!(counted(&s, steps, None).await, found(&s, steps, None).await);
+        }
+        assert_eq!(
+            counted(t.snapshot(), e, None).await.values().sum::<usize>(),
+            1300 - 186 + 2 + 1
+        );
+        assert_eq!(counted(&db.snapshot(), e, None).await, all);
+        t.commit().await.unwrap();
+        assert_eq!(counted(&s, e, None).await, all);
+        for steps in &paths {
+            let now = db.snapshot();
+            assert_eq!(
+                counted(&now, steps, None).await,
+                found(&now, steps, None).await,
+                "{steps:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn value_lists_hold_many_nodes_with_one_value() {
     let sim = Sim::new(15);

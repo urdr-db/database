@@ -97,6 +97,12 @@ def canonical(path, method):
         text = data.decode("utf-8", "replace")
     # Run times differ between runs.
     text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?", "DATETIME", text)
+    # generate-id() values and the processor's name are each processor's
+    # own (Saxon d123e45, Urdr d1n45), and an empty tag may be written
+    # `<br/>` or `<br />`.
+    text = re.sub(r"\bd\d+[en]\d+\b", "GENERATED-ID", text)
+    text = re.sub(r"SAXON HE [\d.]+|Urdr [\d.]+", "PROCESSOR", text)
+    text = text.replace(" />", "/>")
     # One line per tag; whitespace-only text (indentation) is ignored, as
     # serializers may indent differently.
     return [x.strip() for x in re.split(r"(?=<)", text) if x.strip()]

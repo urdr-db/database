@@ -1787,6 +1787,35 @@ fn disable_output_escaping_marks_result_text() {
 }
 
 #[test]
+fn accumulators_apply_to_the_trees_that_name_them() {
+    // The initial match selection takes the accumulators of the initial
+    // mode's `use-accumulators`, none without it; a temporary tree takes
+    // every accumulator (XSLT 3.0, section 18.2.2). Calling one that does
+    // not apply is XTDE3362.
+    let acc = r#"
+        <xsl:accumulator name="n" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:template match="/"><out>{accumulator-after('n')}</out></xsl:template>"#;
+    assert_eq!(error(acc, "<a><b/><b/></a>"), "XTDE3362");
+    let named = format!(r#"<xsl:mode use-accumulators="n"/>{acc}"#);
+    assert_eq!(run(&named, "<a><b/><b/></a>"), "<out>2</out>");
+    let all = format!(r##"<xsl:mode use-accumulators="#all"/>{acc}"##);
+    assert_eq!(run(&all, "<a><b/><b/></a>"), "<out>2</out>");
+    let none = format!(r#"<xsl:mode use-accumulators=""/>{acc}"#);
+    assert_eq!(error(&none, "<a><b/><b/></a>"), "XTDE3362");
+    let temporary = r#"
+        <xsl:accumulator name="n" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:variable name="v"><a><b/><b/><b/></a></xsl:variable>
+        <xsl:template name="xsl:initial-template">
+          <out><xsl:for-each select="$v">{accumulator-after('n')}</xsl:for-each></out>
+        </xsl:template>"#;
+    assert_eq!(run(temporary, ""), "<out>3</out>");
+}
+
+#[test]
 fn many_rules_by_element_name_keep_their_order() {
     // Eight or more rules that each name one element are picked by the
     // element's name; rules that name no element still rank among them.
@@ -1809,4 +1838,49 @@ fn many_rules_by_element_name_keep_their_order() {
     "#;
     let source = r#"<r xmlns:n="urn:n"><n:a k="1"/><n:a/><n:a mid="1"/><n:a k="1" mid="1"/><n:b/><n:c hi="1"/><n:h/><x/><x mid="1"/><y/><m:a xmlns:m="urn:m"/>txt</r>"#;
     assert_eq!(run(body, source), "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>");
+}
+
+#[test]
+fn numbers_in_a_mode_picked_by_element_name() {
+    // `xsl:number` indexes sit beside the name dispatch of many rules.
+    let mut body = String::from(
+        r#"<xsl:template match="/"><out><xsl:apply-templates select="//*"/></out></xsl:template>
+        <xsl:template match="p">[<xsl:number level="any"/>:<xsl:number level="multiple" count="d|p"/>]</xsl:template>"#,
+    );
+    for n in ["a", "b", "c", "e", "f", "g", "h", "i"] {
+        body.push_str(&format!(r#"<xsl:template match="{n}">{n}</xsl:template>"#));
+    }
+    body.push_str(r#"<xsl:template match="*"/>"#);
+    let source = "<r><d><p/><a/><p/></d><d><b/><p/><p/><p/></d></r>";
+    assert_eq!(
+        run(&body, source),
+        "<out>[1:1.1]a[2:1.2]b[3:2.1][4:2.2][5:2.3]</out>"
+    );
+}
+
+#[test]
+fn number_single_and_multiple_place_among_counted_siblings() {
+    // The place among siblings comes from one index per parent.
+    let body = r#"<xsl:template match="/"><out><xsl:apply-templates select="//a"/><xsl:apply-templates select="//@x"/></out></xsl:template>
+        <xsl:template match="a">[<xsl:number/>|<xsl:number level="multiple" count="a"/>|<xsl:number count="a|b"/>]</xsl:template>
+        <xsl:template match="@x">(<xsl:number/>|<xsl:number count="a"/>)</xsl:template>"#;
+    let source = "<r><a/><b/><a/>t<a x='1'><a/><b/><a/></a></r>";
+    assert_eq!(
+        run(body, source),
+        "<out>[1|1|1][2|2|3][3|3|4][1|3.1|1][2|3.2|3](1|3)</out>"
+    );
+}
+
+#[test]
+fn keys_on_named_elements_read_only_those_elements() {
+    // Keys whose patterns each name their elements index only those
+    // elements; the patterns still decide (`n:b[@n]`), and a subtree
+    // given as the third argument includes its own top.
+    let body = r#"<xsl:key name="k" match="a | n:b[@n]" use="@n" xmlns:n="urn:n"/>
+<xsl:key name="g" match="*[@n]" use="@n"/>
+<xsl:template match="/">
+  <out>{key('k', ('1', '2', '3'))/name()} | {key('g', '2')/name()} | {key('k', '1', (//a)[1])/@x}</out>
+</xsl:template>"#;
+    let source = r#"<d xmlns:n="urn:n"><a n="1" x="top"><a n="1" x="in"/></a><n:b n="2"/><n:b/><c n="3"/><b n="2"/></d>"#;
+    assert_eq!(run(body, source), "<out>a a n:b | n:b b | top in</out>");
 }

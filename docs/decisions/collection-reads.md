@@ -20,3 +20,11 @@ evaluator reaches it (low memory and computed names, but the evaluator
 would wait for storage and need snapshots held across calls). Partial
 reads of the hit documents (decision 61) can follow once the planner can
 tell that a query stays inside the found nodes.
+
+Refined on 25 Nov 2026 (performance review, finding R1): a path the query
+only counts (`count`, `exists`, `empty`) is counted in the path index and
+reads no document, a path it uses only through its first `n` nodes (`[1]`,
+`[position() le n]`, `head`, `subsequence`) reads only the first documents
+with hits, and a collection it only counts is listed in the catalog, not
+read. The answers are the same; see "Counts and first nodes from the
+index" in [query/evaluation](../query/evaluation.md).

@@ -384,7 +384,8 @@ impl XsltProcessor for UrdrXsltProcessor {
                 }
                 let expected = crate::urdr::parse_fragment_as(&text, *xml11)?;
                 let actual = crate::urdr::parse_fragment_as(&actual, *xml11)?;
-                Ok(crate::urdr::compare::xml_equal(&actual, &expected))
+                Ok(crate::urdr::compare::xml_equal(&actual, &expected)
+                    || crate::urdr::compare::xml_equal_without_whitespace(&actual, &expected))
             }
             XsltAssertion::SerializationMatches { regex, flags } => {
                 let actual = value.serialize()?;

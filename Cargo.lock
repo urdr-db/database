@@ -2906,6 +2906,7 @@ dependencies = [
  "urdr-txn",
  "urdr-wal",
  "urdr-xdm",
+ "urdr-xml-parse",
 ]
 
 [[package]]

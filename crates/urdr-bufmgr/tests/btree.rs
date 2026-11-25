@@ -421,6 +421,181 @@ fn large_tree_grows_several_levels() {
         .unwrap();
 }
 
+/// A page is checked in full once for each version of its bytes: reads
+/// of an unchanged tree check nothing again, and a put or delete costs one
+/// check, of the leaf it changed, however many times the walk, the latch
+/// and the change look at pages (decision `page-check-once`).
+#[test]
+fn pages_are_checked_once_per_version() {
+    let sim = Sim::new(11);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            // The whole tree stays in memory.
+            let (t, tree) = create(&fs, ROOT, 4096).await.unwrap();
+            let keys: Vec<Vec<u8>> = (0..3_000u64).map(|n| key_of(n, 0)).collect();
+            for (n, k) in keys.iter().enumerate() {
+                tree.put(&t, k, &value_of(n as u64, 1, 100)).await.unwrap();
+            }
+            let pages = tree.pages(&t).await.unwrap().len() as u64;
+            assert!(pages > 30, "{pages} pages");
+            // Reading everything checks each page at most once more (the
+            // leaves changed last by the puts above)...
+            let before = t.node_checks();
+            for (n, k) in keys.iter().enumerate() {
+                let v = tree.get(&t, k).await.unwrap();
+                assert_eq!(v, Some(value_of(n as u64, 1, 100)));
+            }
+            assert!(t.node_checks() - before <= pages);
+            // ...and reading it all again, by key and by scan, checks
+            // nothing at all.
+            let before = t.node_checks();
+            for k in &keys {
+                assert!(tree.get(&t, k).await.unwrap().is_some());
+            }
+            assert_eq!(contents(&t, &tree).await.unwrap().len(), keys.len());
+            assert_eq!(
+                t.node_checks(),
+                before,
+                "an unchanged page was checked again"
+            );
+            // Replacing values of the same size splits nothing: each put
+            // changes one leaf, which is checked once when it is next
+            // looked at. Without the mark each put checked every page on
+            // its way down and its leaf three times more.
+            let before = t.node_checks();
+            for (n, k) in keys.iter().enumerate() {
+                tree.put(&t, k, &value_of(n as u64, 2, 100)).await.unwrap();
+            }
+            let checks = t.node_checks() - before;
+            assert!(
+                checks <= keys.len() as u64,
+                "{checks} checks for {} puts",
+                keys.len()
+            );
+            // The same for a put after a get of the same key, which is how
+            // a transaction writes.
+            let before = t.node_checks();
+            for (n, k) in keys.iter().enumerate() {
+                assert!(tree.get(&t, k).await.unwrap().is_some());
+                tree.put(&t, k, &value_of(n as u64, 3, 100)).await.unwrap();
+            }
+            let checks = t.node_checks() - before;
+            assert!(
+                checks <= keys.len() as u64,
+                "{checks} checks for {} puts",
+                keys.len()
+            );
+            // Deletes that empty no leaf.
+            let before = t.node_checks();
+            let mut deleted = 0;
+            for k in keys.iter().step_by(7) {
+                assert!(tree.delete(&t, k).await.unwrap());
+                deleted += 1;
+            }
+            let checks = t.node_checks() - before;
+            assert!(
+                checks <= deleted + 1,
+                "{checks} checks for {deleted} deletes"
+            );
+            for (n, k) in keys.iter().enumerate() {
+                let want = (n % 7 != 0).then(|| value_of(n as u64, 3, 100));
+                assert_eq!(tree.get(&t, k).await.unwrap(), want);
+            }
+        })
+        .unwrap();
+}
+
+/// The checked mark never hides damage: a page damaged by a change is
+/// checked again before anyone trusts it, in memory and after it was
+/// written out and read back, and so is a page once it is repaired.
+#[test]
+fn damage_is_found_on_pages_that_were_checked_before() {
+    use urdr_storage_api::{PAGE_HEADER_SIZE, PageId};
+    use urdr_storage_page::node::NodeRef;
+    let sim = Sim::new(12);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let (t, tree) = create(&fs, ROOT, 16).await.unwrap();
+            let keys: Vec<Vec<u8>> = (0..3_000u64).map(|n| key_of(n, 0)).collect();
+            for (n, k) in keys.iter().enumerate() {
+                tree.put(&t, k, &value_of(n as u64, 1, 100)).await.unwrap();
+            }
+            // A leaf away from both ends, a key on it and its upper fence.
+            let mut leaf: Option<(PageId, Vec<u8>, Vec<u8>)> = None;
+            for id in tree.pages(&t).await.unwrap() {
+                let found = t
+                    .buffers()
+                    .read(id, |b| {
+                        let n = NodeRef::from_bytes(b).unwrap();
+                        (n.level() == 0 && !n.lower().is_empty() && !n.upper().is_empty())
+                            .then(|| (n.key(n.len() / 2), n.upper().to_vec()))
+                    })
+                    .await
+                    .unwrap();
+                if let Some((key, upper)) = found {
+                    leaf = Some((id, key, upper));
+                    break;
+                }
+            }
+            let (leaf, key, upper) = leaf.unwrap();
+            // The keys on the leaves after it.
+            let others: Vec<&Vec<u8>> = keys.iter().filter(|k| **k > upper).collect();
+            assert!(others.len() > 500, "{} keys after the leaf", others.len());
+            // Checked and trusted.
+            assert!(tree.get(&t, &key).await.unwrap().is_some());
+            assert!(tree.get(&t, &key).await.unwrap().is_some());
+
+            // Damage it through a latch, as a faulty change would: the
+            // slot count now points far outside the page.
+            let slot_count = PAGE_HEADER_SIZE..PAGE_HEADER_SIZE + 2;
+            let good = {
+                let mut p = t.buffers().fix_exclusive(leaf).await.unwrap();
+                let good = p.bytes()[slot_count.clone()].to_vec();
+                p.bytes_mut()[slot_count.clone()].copy_from_slice(&[0xff, 0xff]);
+                good
+            };
+            let damaged = |r: Result<Option<Vec<u8>>, StorageError>| match r {
+                Err(e) => e.to_string().contains("B+tree"),
+                Ok(_) => false,
+            };
+            assert!(
+                damaged(tree.get(&t, &key).await),
+                "damage in memory was trusted"
+            );
+            assert!(tree.put(&t, &key, b"x").await.is_err());
+            assert!(tree.delete(&t, &key).await.is_err());
+            // Other leaves still work.
+            assert!(tree.get(&t, others[0]).await.unwrap().is_some());
+
+            // Written out, pushed out of the 16-page cache and read back.
+            t.checkpoint().await.unwrap();
+            let misses = t.buffers().stats().misses;
+            for k in &others {
+                assert!(tree.get(&t, k).await.unwrap().is_some());
+            }
+            assert!(t.buffers().stats().misses > misses + 16);
+            assert!(
+                damaged(tree.get(&t, &key).await),
+                "damage from disk was trusted"
+            );
+
+            // Repaired: checked again, and good again.
+            {
+                let mut p = t.buffers().fix_exclusive(leaf).await.unwrap();
+                p.bytes_mut()[slot_count].copy_from_slice(&good);
+            }
+            assert!(tree.get(&t, &key).await.unwrap().is_some());
+            tree.put(&t, &key, b"x").await.unwrap();
+            assert_eq!(
+                tree.get(&t, &key).await.unwrap().as_deref(),
+                Some(&b"x"[..])
+            );
+        })
+        .unwrap();
+}
+
 /// Keys that arrive in order in several places of the tree at once, like
 /// the entries of each new document under every path of an index, leave
 /// the pages behind them nearly full: a page splits where they arrive, not

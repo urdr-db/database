@@ -88,6 +88,10 @@ pub(crate) struct Query<'a> {
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
     pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
+    /// The accumulators applicable to a tree, for the trees whose
+    /// accumulators `urdr:use-accumulators` restricted; every
+    /// accumulator applies to the others.
+    pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
@@ -183,6 +187,7 @@ impl<'a> Query<'a> {
             collation: program.collation,
             collations: program.collations,
             scores: Rc::clone(&self.scores),
+            accumulators: Rc::clone(&self.accumulators),
             memo: Rc::clone(&self.memo),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
@@ -613,6 +618,7 @@ pub(crate) fn run_updating<'a>(
         collation: Collation::codepoint(),
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
+        accumulators: Rc::default(),
         memo: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),
@@ -1125,8 +1131,11 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 ebv(eval(b, cx), b.span)
             }
         })),
-        OpKind::Variable { name, source } => match variable(name, source, &cx, span) {
-            Ok(items) => Box::new(items.into_iter().map(Ok)),
+        // The global's value is shared, not copied on every reference.
+        OpKind::Variable { name, source } => match global_sequence(name, source, &cx, span) {
+            Ok(value) => {
+                Box::new((0..value.len()).filter_map(move |i| value.get(i).cloned().map(Ok)))
+            }
             Err(e) => fail(e),
         },
         OpKind::LocalVariable(v) => match cx.env.get(v.id) {
@@ -1697,21 +1706,40 @@ fn literal_position(p: &Op) -> Option<usize> {
     }
 }
 
-/// `$s[$i]`, `$s[$i - 1]`, `$s[$t[$j]]`: a predicate made only of variables, numeric
-/// literals and arithmetic does not depend on the focus, so it is
-/// evaluated once; when it is one number, the item at that position of a
-/// bound sequence is taken directly instead of testing every item (which
-/// makes a loop over positions quadratic). `None` when the filter is not
-/// of this kind.
+/// The value of a variable reference, local or global, as the shared
+/// sequence it is bound to; `None` for other expressions, and for a local
+/// variable that is not bound (the general case reports it).
+fn bound_value(op: &Op, cx: &Cx<'_>) -> Option<R<Sequence>> {
+    match &op.kind {
+        OpKind::LocalVariable(v) => cx.env.get(v.id).cloned().map(Ok),
+        OpKind::Variable { name, source } => Some(global_sequence(name, source, cx, op.span)),
+        _ => None,
+    }
+}
+
+/// `$s[$i]`, `$s[$i - 1]`, `$s[$t[$j]]`, `$s[last()]`: a predicate made
+/// only of variables, numeric literals, arithmetic and `last()` does not
+/// depend on the item tested, so it is evaluated once, with the length of
+/// the sequence as the context size; when it is one number, the item at
+/// that position of a bound sequence, local or global, is taken directly
+/// instead of testing every item (which makes a loop over positions
+/// quadratic). `None` when the filter is not of this kind.
 fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a>> {
-    let OpKind::LocalVariable(seq) = &input.kind else {
-        return None;
-    };
-    if !focus_free_number(predicate) {
+    if !matches!(
+        input.kind,
+        OpKind::LocalVariable(_) | OpKind::Variable { .. }
+    ) || !focus_free_number(predicate, true)
+    {
         return None;
     }
-    let values = cx.env.get(seq.id)?;
-    let mut index = eval(predicate, cx.clone());
+    let values = match bound_value(input, cx)? {
+        Ok(v) => v,
+        Err(e) => return Some(fail(e)),
+    };
+    let first = values.get(0)?.clone();
+    let mut inner = cx.clone();
+    inner.focus = Some(Focus::sized(first, 1, values.len()));
+    let mut index = eval(predicate, inner);
     let first = match index.next() {
         None => return Some(empty()),
         Some(Ok(Item::Atomic(a))) => a,
@@ -1735,19 +1763,26 @@ fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a
     })
 }
 
-/// Whether `op` is built only from local variables, numeric literals,
-/// arithmetic and filters of a variable by such a predicate (`$s[$j]`):
-/// it reads no outer focus and calls nothing, so it has the same value
-/// for every item a predicate tests.
-fn focus_free_number(op: &Op) -> bool {
+/// Whether `op` is built only from variables, numeric literals,
+/// arithmetic and filters of a variable by such a predicate (`$s[$j]`),
+/// and, when `size` allows it, `last()`: it reads nothing of the focus
+/// but its size and calls nothing, so it has the same value for every
+/// item a predicate tests.
+fn focus_free_number(op: &Op, size: bool) -> bool {
     match &op.kind {
-        OpKind::LocalVariable(_) => true,
+        OpKind::LocalVariable(_) | OpKind::Variable { .. } => true,
+        OpKind::Last => size,
         OpKind::Filter { input, predicate } => {
-            matches!(input.kind, OpKind::LocalVariable(_)) && focus_free_number(predicate)
+            matches!(
+                input.kind,
+                OpKind::LocalVariable(_) | OpKind::Variable { .. }
+            ) && focus_free_number(predicate, true)
         }
         OpKind::Literal(v) => numeric_value(v).is_some(),
-        OpKind::Arithmetic { lhs, rhs, .. } => focus_free_number(lhs) && focus_free_number(rhs),
-        OpKind::Unary { operand, .. } => focus_free_number(operand),
+        OpKind::Arithmetic { lhs, rhs, .. } => {
+            focus_free_number(lhs, size) && focus_free_number(rhs, size)
+        }
+        OpKind::Unary { operand, .. } => focus_free_number(operand, size),
         _ => false,
     }
 }
@@ -2231,6 +2266,45 @@ fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
         cx,
         span,
     ))
+}
+
+/// How many items `op` gives, when the host can say without them: a scan
+/// from a document function whose nodes the host counted in its index
+/// ([`IndexResults::scan_count`]), a full-text scan whose hits it counted
+/// ([`counted_search`]), or a call of `fn:collection`, whose documents
+/// the host may know the number of
+/// ([`AvailableDocuments::collection_count`]). `None` for every other
+/// expression, and for a scan the host did not count.
+///
+/// A call of `fn:collection` always gets an answer here, counting its
+/// items when the host has no number, so that its argument is evaluated
+/// once.
+///
+/// [`IndexResults::scan_count`]: crate::IndexResults::scan_count
+/// [`AvailableDocuments::collection_count`]: crate::AvailableDocuments::collection_count
+fn host_count(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
+    match &op.kind {
+        OpKind::IndexScan {
+            id,
+            source: Some(_),
+            ..
+        } => cx.ctx().index.as_ref()?.scan_count(*id).map(Ok),
+        OpKind::FullTextScan { .. } => counted_search(op, cx),
+        OpKind::Call { function, args }
+            if function.namespace == urdr_xq_functions::Namespace::Fn
+                && function.local == "collection" =>
+        {
+            Some(
+                args.iter()
+                    .map(|a| values(a, cx))
+                    .collect::<R<Vec<_>>>()
+                    .and_then(|args| {
+                        crate::functions::collection_size(function, args, cx, op.span)
+                    }),
+            )
+        }
+        _ => None,
+    }
 }
 
 /// [`known_range`] for `fn:subsequence(args)`.
@@ -2824,14 +2898,11 @@ fn streamed_call<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Option<Items<'a>> {
-    // XPath 1.0 compatibility mode converts the arguments first, which
-    // the general call does.
-    if function.namespace != urdr_xq_functions::Namespace::Fn || cx.xpath1() {
-        return None;
-    }
-    let input = args.first()?;
-    if let ("count" | "exists" | "empty", 1) = (function.local, args.len())
-        && let Some(n) = counted_search(input, cx)
+    // What the host can count without its nodes: asked first and in every
+    // mode, since a host that gave a count may not have read the nodes
+    // (XPath 1.0 compatibility mode converts no argument of these three).
+    if urdr_xq_plan::counts_its_argument(function, args.len())
+        && let Some(n) = host_count(&args[0], cx)
     {
         return Some(match (function.local, n) {
             (_, Err(e)) => fail(e),
@@ -2841,6 +2912,12 @@ fn streamed_call<'a>(
             (local, Ok(n)) => boolean(Ok((n > 0) == (local == "exists"))),
         });
     }
+    // XPath 1.0 compatibility mode converts the arguments first, which
+    // the general call does.
+    if function.namespace != urdr_xq_functions::Namespace::Fn || cx.xpath1() {
+        return None;
+    }
+    let input = args.first()?;
     if matches!(
         (function.local, args.len()),
         ("count", 1) | ("subsequence", 2 | 3)
@@ -2863,13 +2940,16 @@ fn streamed_call<'a>(
             });
         }
     }
-    // `count($v)`: a bound sequence knows its length.
-    if let ("count", 1, OpKind::LocalVariable(v)) = (function.local, args.len(), &input.kind)
-        && let Some(value) = cx.env.get(v.id)
+    // `count($v)`: a bound sequence, local or global, knows its length.
+    if let ("count", 1) = (function.local, args.len())
+        && let Some(value) = bound_value(input, cx)
     {
-        return Some(one(Item::Atomic(AtomicValue::integer(
-            i64::try_from(value.len()).unwrap_or(i64::MAX),
-        ))));
+        return Some(match value {
+            Ok(value) => one(Item::Atomic(AtomicValue::integer(
+                i64::try_from(value.len()).unwrap_or(i64::MAX),
+            ))),
+            Err(e) => fail(e),
+        });
     }
     // Only the calls handled below may evaluate the argument: building
     // the iterator can already run it (a function call or a conditional
@@ -2950,10 +3030,11 @@ fn streamed_call<'a>(
             // A bound sequence is sliced where it is, instead of reading
             // it from the first item to `start` on every call (which makes
             // a loop over groups of a long sequence quadratic).
-            if let OpKind::LocalVariable(v) = &input.kind
-                && let Some(value) = cx.env.get(v.id)
-            {
-                return Some(slice(value, start, end));
+            if let Some(value) = bound_value(input, cx) {
+                return Some(match value {
+                    Ok(value) => slice(&value, start, end),
+                    Err(e) => fail(e),
+                });
             }
             let mut position = 0usize;
             #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
