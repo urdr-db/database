@@ -176,60 +176,134 @@ impl Streamer {
         out: &mut dyn Write,
         options: &TransformOptions,
     ) -> Result<StreamStats> {
-        let mut run = Run {
-            streamer: self,
-            stylesheet,
-            options,
-            base_uri: parse.base_uri,
-            unparsed: Vec::new(),
-            writer: Writer::new(out, self.method, self.declaration.clone()),
-            frames: Vec::new(),
-            stats: StreamStats::default(),
-        };
+        let mut run = self.start(stylesheet, parse.base_uri, out, options);
         let mut parser = Parser::new(input, parse).map_err(|e| parse_error(&e))?;
-        let mut started = false;
-        // Character data since the last other event.
-        let mut text = String::new();
         while let Some(event) = parser.next_event().map_err(|e| parse_error(&e))? {
-            match event {
-                Event::Text(t) | Event::CData(t) => {
-                    text.push_str(&t);
-                    continue;
-                }
-                Event::StartEntity(_)
-                | Event::EndEntity(_)
-                | Event::SkippedEntity(_)
-                | Event::XmlDeclaration { .. }
-                | Event::Doctype { .. } => continue,
-                _ => {}
-            }
-            if !started {
+            if !run.started && is_node(&event) {
                 // The document type declaration comes before the first
                 // node: the trees made for the nodes keep its unparsed
                 // entities.
-                started = true;
-                run.unparsed = parser.unparsed_entities();
-                run.document()?;
+                run.run.unparsed = parser.unparsed_entities();
             }
-            if !text.is_empty() {
-                let t = std::mem::take(&mut text);
-                run.text(t)?;
+            run.event(event)?;
+        }
+        run.finish()
+    }
+
+    /// Starts streaming a document whose parser events the host gives
+    /// one by one ([`StreamRun::event`]), as a document stored in the
+    /// database is read: `base_uri` is the document's URI, and the rest
+    /// is as for [`Streamer::run`].
+    pub fn start<'a, 'w>(
+        &'a self,
+        stylesheet: &'a Stylesheet,
+        base_uri: Option<&'a str>,
+        out: &'w mut dyn Write,
+        options: &'a TransformOptions,
+    ) -> StreamRun<'a, 'w> {
+        StreamRun {
+            run: Run {
+                streamer: self,
+                stylesheet,
+                options,
+                base_uri,
+                unparsed: Vec::new(),
+                writer: Writer::new(out, self.method, self.declaration.clone()),
+                frames: Vec::new(),
+                stats: StreamStats::default(),
+            },
+            started: false,
+            text: String::new(),
+        }
+    }
+}
+
+/// Whether `e` is a node of the document, not a declaration or an
+/// entity boundary.
+fn is_node(e: &Event) -> bool {
+    !matches!(
+        e,
+        Event::StartEntity(_)
+            | Event::EndEntity(_)
+            | Event::SkippedEntity(_)
+            | Event::XmlDeclaration { .. }
+            | Event::Doctype { .. }
+    )
+}
+
+/// A streamed transformation in progress, fed the parser events of its
+/// document ([`Streamer::start`]).
+pub struct StreamRun<'a, 'w> {
+    run: Run<'a, 'w>,
+    /// The document node was dispatched.
+    started: bool,
+    /// Character data since the last other event.
+    text: String,
+}
+
+impl std::fmt::Debug for StreamRun<'_, '_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamRun")
+            .field("started", &self.started)
+            .field("stats", &self.run.stats)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StreamRun<'_, '_> {
+    /// Takes the next event of the document, in the order a parser
+    /// reports them; entity boundaries and declarations are passed over.
+    ///
+    /// # Errors
+    /// The dynamic errors of the transformation, and `FODC0002` for
+    /// events that do not make a well-formed document.
+    pub fn event(&mut self, event: Event) -> Result<()> {
+        match event {
+            Event::Text(t) | Event::CData(t) => {
+                self.text.push_str(&t);
+                return Ok(());
             }
-            match event {
-                Event::StartElement(s) => run.start(s)?,
-                Event::EndElement(_) => run.end()?,
-                other => run.leaf(other)?,
-            }
+            ref e if !is_node(e) => return Ok(()),
+            _ => {}
         }
-        if !started {
-            run.document()?;
+        if !self.started {
+            self.started = true;
+            self.run.document()?;
         }
-        if !text.is_empty() {
-            run.text(text)?;
+        if !self.text.is_empty() {
+            let t = std::mem::take(&mut self.text);
+            self.run.text(t)?;
         }
-        run.end()?;
-        run.writer.finish()?;
-        Ok(run.stats)
+        match event {
+            Event::StartElement(s) => self.run.start(s),
+            Event::EndElement(_) => self.run.end(),
+            other => self.run.leaf(other),
+        }
+    }
+
+    /// Ends the document: runs what is left and writes the rest of the
+    /// result.
+    ///
+    /// # Errors
+    /// As for [`StreamRun::event`], and `SERE0001` when the output cannot
+    /// be written.
+    pub fn finish(mut self) -> Result<StreamStats> {
+        if !self.started {
+            self.run.document()?;
+        }
+        if !self.text.is_empty() {
+            let t = std::mem::take(&mut self.text);
+            self.run.text(t)?;
+        }
+        self.run.end()?;
+        if self.run.frames.iter().any(|f| f.start.is_some()) {
+            return Err(XsltError::new(
+                "FODC0002",
+                "the streamed document ends inside an element",
+            ));
+        }
+        self.run.writer.finish()?;
+        Ok(self.run.stats)
     }
 }
 

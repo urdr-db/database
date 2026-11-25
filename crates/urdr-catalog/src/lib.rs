@@ -1636,6 +1636,28 @@ impl<F: Fs + Clone> Catalog<F> {
         )))
     }
 
+    /// Opens a stored XML document for reading a few chunks at a time
+    /// with [`NodeStore::read_next`] on the same snapshot, as streamed
+    /// transformations read it; `None` when there is no such XML
+    /// document.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn open_xml_cursor(
+        &self,
+        snapshot: &Snapshot,
+        collection: &str,
+        name: &str,
+    ) -> Result<Option<urdr_nodestore::ChunkCursor>> {
+        let Some(d) = self.document(snapshot, collection, name).await? else {
+            return Ok(None);
+        };
+        if d.kind != DocumentKind::Xml {
+            return Ok(None);
+        }
+        Ok(self.nodes.open_cursor(snapshot, d.id).await?)
+    }
+
     /// Reads a binary resource.
     pub async fn read_binary(
         &self,

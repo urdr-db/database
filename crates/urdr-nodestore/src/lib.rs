@@ -21,8 +21,10 @@ pub mod record;
 mod store;
 mod version;
 
-pub use doc::StoredDocument;
+pub use doc::{RecordEvents, StoredDocument};
 pub use error::{NodeStoreError, Result};
 pub use names::Name;
 pub use ordpath::{OrdPath, OrdPathError};
-pub use store::{CHUNK_TARGET, DocStats, EncodedDocument, NameTable, NodeStore, PART_SIZE};
+pub use store::{
+    CHUNK_TARGET, ChunkCursor, DocStats, EncodedDocument, NameTable, NodeStore, PART_SIZE,
+};
