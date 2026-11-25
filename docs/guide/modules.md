@@ -26,6 +26,13 @@ declare function t:title($s as xs:string) as xs:string {
 urdr import ./modules edition modules
 ```
 
+In Studio, keep the modules in a project folder and publish it: right-click
+the folder, choose **Publish to a collection…**, and pick the database and
+collection once. Each later **Publish** lists the new and changed files,
+stores them only if nobody changed the stored copies since your last
+publish, and lists any conflict instead of overwriting it (see
+[Publish a folder](studio.md#projects-your-own-files)).
+
 The text must be UTF-8 (a byte order mark is fine). A module stored as an
 XML document is refused.
 
@@ -140,6 +147,3 @@ modules.
 ## Not yet
 
 - Finding a module by its namespace alone, without `at`.
-- Publishing a Studio project's module folder to a collection with one
-  click (planned, decision `module-imports`); until then use `urdr
-  import` or **Upload folder**.

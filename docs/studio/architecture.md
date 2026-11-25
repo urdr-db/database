@@ -157,10 +157,12 @@ purpose:
 | **Projects**: the user's own files and folders | IndexedDB, one record per file | `lib/projects.ts` (decision `studio-projects`) |
 | Projects kept in a folder on disk: the folder's handle in IndexedDB, the files on disk, with `.urdr-project.json` for the project's settings | File System Access API | `lib/folderStore.ts` |
 | Project zip files, export and import | downloads and uploads only | `lib/projectZip.ts`, `lib/zip.ts` |
+| Publish targets: a project folder mapped to a collection, with each file's last published version and a hash of its text (MOD-03) | the project record, or `.urdr-project.json` for a folder project | `lib/projects.ts`, `lib/publish.ts` |
 | Studio's own request log | memory, while the page is open | `lib/requests.ts` |
 
 The server never sees a project. It sees only what the user later stores
-in a database, as an ordinary store.
+in a database, as an ordinary store; publishing a folder is a series of
+such stores, each with an expected version or `create` mode.
 
 ## Logs and metrics pages
 

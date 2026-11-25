@@ -28,6 +28,7 @@ Applications built on eXist-db and BaseX keep their shared code in XQuery librar
 - **Crate:** `clients/studio` only.
 - **Do:** MOD-D4.
 - **Done when:** a project folder mapped to a collection publishes new and changed files with their expected versions, lists them first, reports conflicts, and the mapping survives export, import and a folder project reopened from disk.
+- **Status:** done. `clients/studio/e2e/projects.spec.ts` passes `publishes a project folder to a collection, listing changes first and leaving conflicts alone`. Targets are kept in the project record, or in `.urdr-project.json` for a folder project, as `publish: [{ folder, database, collection, published }]`, where `published` holds each file's last stored version and a hash of its text.
 
 ### MOD-04 Module places at run time, and trusted stylesheets
 - **Crates:** `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-engine`. Done in the same pull request as MOD-01, at Martin's request.

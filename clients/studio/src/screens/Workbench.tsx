@@ -1730,6 +1730,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     client,
     onBrowse,
     onSaveToDatabase: (ref) => void saveFileToDatabase(ref),
+    onStatus,
   });
 
   /** The toolbar's "⋯" button with its menu, and the transaction form it
