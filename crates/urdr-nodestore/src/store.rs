@@ -29,9 +29,9 @@ use std::sync::Arc;
 
 use urdr_io::Fs;
 use urdr_txn::{Database, Snapshot, Txn, VTree, prefix_end};
-use urdr_xml_parse::{Event, ParseOptions, parse_to_events};
+use urdr_xml_parse::Event;
 
-use crate::build::{build, names_in, relabel};
+use crate::build::{Built, build, build_xml, relabel};
 use crate::doc::StoredDocument;
 use crate::error::{NodeStoreError, Result, corrupt};
 use crate::names::{Name, Names};
@@ -197,6 +197,31 @@ struct LoadedChunk {
     last: Option<(OrdPath, bool)>,
 }
 
+/// A document parsed into the records it is stored as, ready for
+/// [`NodeStore::store_parsed_doc`]. Parsing builds the records one parser
+/// event at a time, so the events are never all in memory, and it needs
+/// no database, so it can run on another thread.
+#[derive(Debug)]
+pub struct ParsedDocument(Built);
+
+impl ParsedDocument {
+    /// Parses `xml` (namespaces on, no external entities).
+    ///
+    /// # Errors
+    /// [`NodeStoreError::Xml`] if `xml` is not well-formed.
+    pub fn parse(xml: &[u8]) -> Result<Self> {
+        Ok(Self(build_xml(xml)?))
+    }
+
+    /// The document made of `events`.
+    ///
+    /// # Errors
+    /// [`NodeStoreError::BadEvents`] if the events do not form a document.
+    pub fn from_events(events: &[Event]) -> Result<Self> {
+        Ok(Self(build(events)?))
+    }
+}
+
 /// The node store of one database.
 pub struct NodeStore<F: Fs + Clone> {
     db: Database<F>,
@@ -312,8 +337,7 @@ impl<F: Fs + Clone> NodeStore<F> {
     /// Parses `xml` (namespaces on, no external entities) and stores it as
     /// document `doc`, replacing any document stored under that ID.
     pub async fn store_xml(&self, txn: &Txn<F>, doc: u64, xml: &[u8]) -> Result<DocStats> {
-        let events = parse_to_events(xml, ParseOptions::default())?;
-        self.store_events(txn, doc, &events).await
+        Ok(self.store_xml_doc(txn, doc, xml).await?.0)
     }
 
     /// Stores the document made of `events` as document `doc`, replacing
@@ -331,8 +355,8 @@ impl<F: Fs + Clone> NodeStore<F> {
         doc: u64,
         xml: &[u8],
     ) -> Result<(DocStats, StoredDocument)> {
-        let events = parse_to_events(xml, ParseOptions::default())?;
-        self.store_events_doc(txn, doc, &events).await
+        self.store_parsed_doc(txn, doc, ParsedDocument::parse(xml)?)
+            .await
     }
 
     /// Like [`store_events`](Self::store_events), also returning the stored
@@ -343,10 +367,23 @@ impl<F: Fs + Clone> NodeStore<F> {
         doc: u64,
         events: &[Event],
     ) -> Result<(DocStats, StoredDocument)> {
+        self.store_parsed_doc(txn, doc, ParsedDocument::from_events(events)?)
+            .await
+    }
+
+    /// Like [`store_events_doc`](Self::store_events_doc), for a document
+    /// parsed with [`ParsedDocument::parse`], which can run on another
+    /// thread and never holds all of the parser's events at once.
+    pub async fn store_parsed_doc(
+        &self,
+        txn: &Txn<F>,
+        doc: u64,
+        parsed: ParsedDocument,
+    ) -> Result<(DocStats, StoredDocument)> {
         self.delete(txn, doc).await?;
-        let ids = self.intern(events).await?;
-        let records = build(events, &ids)?;
-        self.write_records(txn, doc, records, ids).await
+        let mut built = parsed.0;
+        let names = self.intern(&mut built).await?;
+        self.write_records(txn, doc, built.records, names).await
     }
 
     /// Stores an edited document as a new version, document `doc`, made
@@ -387,8 +424,9 @@ impl<F: Fs + Clone> NodeStore<F> {
                 old.doc_id()
             )));
         }
-        let ids = self.intern(events).await?;
-        let mut records = build(events, &ids)?;
+        let mut built = build(events)?;
+        let names = self.intern(&mut built).await?;
+        let mut records = built.records;
         relabel(&mut records, kept, doc)?;
         // A kept node must have been in `old`, as a node of the same kind.
         let nodes = records.iter().filter(|r| r.label.is_some()).skip(1);
@@ -405,17 +443,21 @@ impl<F: Fs + Clone> NodeStore<F> {
         }
         keep_markup(&mut records, old);
         self.delete(txn, doc).await?;
-        self.write_records(txn, doc, records, ids).await
+        self.write_records(txn, doc, records, names).await
     }
 
-    /// Interns every name in `events`.
-    async fn intern(&self, events: &[Event]) -> Result<HashMap<Name, u32>> {
-        let mut ids = HashMap::new();
-        for n in names_in(events) {
+    /// Interns every name `built` uses and gives its records their
+    /// names' dictionary IDs; returns the names by ID.
+    async fn intern(&self, built: &mut Built) -> Result<HashMap<u32, Arc<Name>>> {
+        let mut ids = Vec::with_capacity(built.names.len());
+        let mut names = HashMap::with_capacity(built.names.len());
+        for n in std::mem::take(&mut built.names) {
             let id = self.names.intern(&n).await?;
-            ids.insert(n, id);
+            ids.push(id);
+            names.insert(id, Arc::new(n));
         }
-        Ok(ids)
+        built.resolve(&ids)?;
+        Ok(names)
     }
 
     /// Writes `records` as document `doc`, in chunks in key order.
@@ -424,7 +466,7 @@ impl<F: Fs + Clone> NodeStore<F> {
         txn: &Txn<F>,
         doc: u64,
         records: Vec<Record>,
-        ids: HashMap<Name, u32>,
+        names: HashMap<u32, Arc<Name>>,
     ) -> Result<(DocStats, StoredDocument)> {
         let mut stats = DocStats {
             nodes: records.iter().filter(|r| r.label.is_some()).count(),
@@ -453,7 +495,6 @@ impl<F: Fs + Clone> NodeStore<F> {
                     .ok_or_else(|| corrupt("too many chunks"))?;
             }
         }
-        let names = ids.into_iter().map(|(n, id)| (id, Arc::new(n))).collect();
         Ok((stats, StoredDocument::new(doc, records, names)?))
     }
 

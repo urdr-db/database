@@ -2796,6 +2796,7 @@ dependencies = [
  "urdr-fulltext",
  "urdr-index",
  "urdr-io",
+ "urdr-nodestore",
  "urdr-storage-api",
  "urdr-storage-mem",
  "urdr-txn",

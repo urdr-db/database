@@ -545,13 +545,15 @@ fn entries_with(
     nodes.sort();
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut head_len = 0;
-    let mut prev: &[u8] = &[];
     let mut more = Vec::new();
-    for (head, label, entry) in &nodes {
+    // Each node's buffers are freed or moved into `out` as it is
+    // consumed, so the nodes and the entries are not both in memory whole.
+    let mut prev = OrdPath::default();
+    for (head, label, entry) in nodes {
         let l = label.as_bytes();
         more.clear();
-        put_label(prev, l, &mut more);
-        more.extend_from_slice(entry);
+        put_label(prev.as_bytes(), l, &mut more);
+        more.extend_from_slice(&entry);
         match out.last_mut() {
             Some((k, list))
                 if k[..head_len] == head[..] && list.len() < LIST_BYTES && fits(k, list, &more) =>
@@ -559,13 +561,13 @@ fn entries_with(
                 list.extend_from_slice(&more);
             }
             _ => {
-                let mut k = head.clone();
+                let mut k = head;
+                head_len = k.len();
                 k.extend_from_slice(l);
-                head_len = head.len();
-                out.push((k, entry.clone()));
+                out.push((k, entry));
             }
         }
-        prev = l;
+        prev = label;
     }
     Ok(out)
 }

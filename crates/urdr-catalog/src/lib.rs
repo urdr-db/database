@@ -32,7 +32,7 @@ use urdr_index::{
     RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
-use urdr_nodestore::{NodeStore, NodeStoreError, OrdPath, StoredDocument};
+use urdr_nodestore::{NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
 
@@ -104,6 +104,7 @@ impl From<IndexError> for CatalogError {
 enum Xml<'a> {
     Text(&'a [u8]),
     Events(&'a [Event]),
+    Parsed(ParsedDocument),
 }
 
 impl From<NodeStoreError> for CatalogError {
@@ -1487,6 +1488,20 @@ impl<F: Fs + Clone> Catalog<F> {
             .await
     }
 
+    /// Like [`store_xml`](Self::store_xml), for a document the caller has
+    /// parsed already with [`ParsedDocument::parse`], so the parse can run
+    /// on another thread and the text can be freed before storing.
+    pub async fn store_parsed(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        parsed: ParsedDocument,
+    ) -> Result<DocumentInfo> {
+        self.store_document(txn, collection, name, Xml::Parsed(parsed))
+            .await
+    }
+
     async fn store_document(
         &self,
         txn: &Txn<F>,
@@ -1499,6 +1514,7 @@ impl<F: Fs + Clone> Catalog<F> {
         let (stats, doc) = match xml {
             Xml::Text(text) => self.nodes.store_xml_doc(txn, info.id, text).await?,
             Xml::Events(events) => self.nodes.store_events_doc(txn, info.id, events).await?,
+            Xml::Parsed(parsed) => self.nodes.store_parsed_doc(txn, info.id, parsed).await?,
         };
         self.add_content(txn, &coll, doc).await?;
         info.size = stats.bytes as u64;

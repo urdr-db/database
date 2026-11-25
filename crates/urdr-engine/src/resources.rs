@@ -15,12 +15,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind};
 use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
-use urdr_nodestore::{NodeStoreError, StoredDocument};
+use urdr_nodestore::{NodeStoreError, ParsedDocument, StoredDocument};
 use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
 use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::AtomicValue;
-use urdr_xml_parse::{Event, ParseOptions, XmlError, parse_to_events};
+use urdr_xml_parse::XmlError;
 use urdr_xq_plan::{
     Op, OpKind, RangeBound, RangeIndexSpec, VarName, fulltext_candidates, operand_fits,
     use_fulltext_indexes, use_range_indexes,
@@ -350,7 +350,8 @@ fn conflict(what: &str) -> EngineError {
 /// What [`Resources::store`] stores: an XML document's parser events, or
 /// the error parsing it gave, or a binary resource's bytes.
 enum Content {
-    Xml(Result<Vec<Event>, XmlError>),
+    /// Parsed into records on the caller's thread; the text is freed then.
+    Xml(Result<ParsedDocument, NodeStoreError>),
     Binary(Vec<u8>),
 }
 
@@ -840,7 +841,11 @@ impl Resources {
         // error is reported where storing would have found it, after the
         // checks below.
         let content = match kind {
-            DocumentKind::Xml => Content::Xml(parse_to_events(&data, ParseOptions::default())),
+            DocumentKind::Xml => {
+                let parsed = ParsedDocument::parse(&data);
+                drop(data);
+                Content::Xml(parsed)
+            }
             DocumentKind::Binary => Content::Binary(data),
         };
         let user = user.to_owned();
@@ -864,20 +869,21 @@ impl Resources {
                     _ => {}
                 }
                 check_version(&path, current, expected.as_ref())?;
-                if let Content::Xml(Err(e)) = &content {
-                    return Err(xml_error(e));
-                }
+                let content = match content {
+                    Content::Xml(Err(e)) => return Err(catalog_error(CatalogError::Store(e))),
+                    Content::Xml(Ok(parsed)) => Ok(parsed),
+                    Content::Binary(data) => Err(data),
+                };
                 ctx.txns.writing();
-                let info = match &content {
-                    Content::Xml(Ok(events)) => {
+                let info = match content {
+                    Ok(parsed) => {
                         ctx.catalog
-                            .store_events(txn, &collection, &name, events)
+                            .store_parsed(txn, &collection, &name, parsed)
                             .await
                     }
-                    Content::Xml(Err(e)) => return Err(xml_error(e)),
-                    Content::Binary(data) => {
+                    Err(data) => {
                         ctx.catalog
-                            .store_binary(txn, &collection, &name, data)
+                            .store_binary(txn, &collection, &name, &data)
                             .await
                     }
                 }
@@ -1697,6 +1703,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use urdr_security::scram::ScramCredential;
+    use urdr_xml_parse::{ParseOptions, parse_to_events};
 
     const A: &str = urdr_security::users::ADMIN_USER;
 

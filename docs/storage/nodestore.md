@@ -45,6 +45,20 @@ is one text node whose segments remember the reference); elsewhere it is a
 marker record with its element depth. Reading a document gives back the
 exact parser events it was stored from.
 
+Storing a document builds its records straight from the parser, one
+event at a time, moving each event's strings into the records, so the
+parser's events are never all in memory (`ParsedDocument::parse`). That
+needs no database, so the server parses on the caller's thread and frees
+the document's text before handing the records to the database's thread;
+names get their dictionary IDs there (`NodeStore::store_parsed_doc`). The
+records of the whole document stay in memory until it is stored, because
+the indexes are filled from them. In memory a record is kept small: a
+text node holds one segment of 32 bytes, the rare XML and document type
+declarations are boxed, and the decoded document's links between nodes
+take 24 bytes per node. Storing a 94 MB XMark document peaks at about
+1.4 GB with a 1 GiB page cache, down from 3.3 GB when all of the events
+were kept (`urdr-storebench`).
+
 The records are cut into chunks of about 4 KiB, always after a labeled
 record. A lookup that returns one node must decompress its chunk and read
 it from the start up to that node, so the chunk size sets the cost of

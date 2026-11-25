@@ -29,26 +29,35 @@ pub enum Segment {
     EndEntity(String),
     /// A reference to an entity that was not read.
     SkippedEntity(String),
-    /// The XML declaration.
-    XmlDeclaration {
-        /// `version`.
-        version: String,
-        /// `encoding`, as written.
-        encoding: Option<String>,
-        /// `standalone`.
-        standalone: Option<bool>,
-    },
+    /// The XML declaration. Boxed, like the document type declaration,
+    /// so the common segments stay small.
+    XmlDeclaration(Box<XmlDeclaration>),
     /// The document type declaration, kept as written.
-    Doctype {
-        /// The root element name it names.
-        name: String,
-        /// Public identifier.
-        public_id: Option<String>,
-        /// System identifier.
-        system_id: Option<String>,
-        /// The internal subset as written.
-        internal_subset: Option<String>,
-    },
+    Doctype(Box<Doctype>),
+}
+
+/// What an XML declaration says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XmlDeclaration {
+    /// `version`.
+    pub version: String,
+    /// `encoding`, as written.
+    pub encoding: Option<String>,
+    /// `standalone`.
+    pub standalone: Option<bool>,
+}
+
+/// A document type declaration, kept as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doctype {
+    /// The root element name it names.
+    pub name: String,
+    /// Public identifier.
+    pub public_id: Option<String>,
+    /// System identifier.
+    pub system_id: Option<String>,
+    /// The internal subset as written.
+    pub internal_subset: Option<String>,
 }
 
 impl Segment {
@@ -182,11 +191,12 @@ fn put_segments(out: &mut Vec<u8>, segs: &[Segment]) {
                 out.push(S_SKIPPED);
                 put_str(out, n);
             }
-            Segment::XmlDeclaration {
-                version,
-                encoding,
-                standalone,
-            } => {
+            Segment::XmlDeclaration(d) => {
+                let XmlDeclaration {
+                    version,
+                    encoding,
+                    standalone,
+                } = &**d;
                 out.push(S_XMLDECL);
                 put_str(out, version);
                 put_opt_str(out, encoding.as_deref());
@@ -196,12 +206,13 @@ fn put_segments(out: &mut Vec<u8>, segs: &[Segment]) {
                     Some(true) => 2,
                 });
             }
-            Segment::Doctype {
-                name,
-                public_id,
-                system_id,
-                internal_subset,
-            } => {
+            Segment::Doctype(d) => {
+                let Doctype {
+                    name,
+                    public_id,
+                    system_id,
+                    internal_subset,
+                } = &**d;
                 out.push(S_DOCTYPE);
                 put_str(out, name);
                 put_opt_str(out, public_id.as_deref());
@@ -386,7 +397,7 @@ impl<'a> Reader<'a> {
                 S_START => Segment::StartEntity(self.string()?),
                 S_END => Segment::EndEntity(self.string()?),
                 S_SKIPPED => Segment::SkippedEntity(self.string()?),
-                S_XMLDECL => Segment::XmlDeclaration {
+                S_XMLDECL => Segment::XmlDeclaration(Box::new(XmlDeclaration {
                     version: self.string()?,
                     encoding: self.opt_string()?,
                     standalone: match self.byte()? {
@@ -395,13 +406,13 @@ impl<'a> Reader<'a> {
                         2 => Some(true),
                         _ => return Err(corrupt("bad standalone flag")),
                     },
-                },
-                S_DOCTYPE => Segment::Doctype {
+                })),
+                S_DOCTYPE => Segment::Doctype(Box::new(Doctype {
                     name: self.string()?,
                     public_id: self.opt_string()?,
                     system_id: self.opt_string()?,
                     internal_subset: self.opt_string()?,
-                },
+                })),
                 t => return Err(corrupt(format!("unknown segment kind {t}"))),
             });
         }
@@ -609,17 +620,17 @@ mod tests {
                 body: Body::Marker {
                     depth: 0,
                     segments: vec![
-                        Segment::XmlDeclaration {
+                        Segment::XmlDeclaration(Box::new(XmlDeclaration {
                             version: "1.0".into(),
                             encoding: Some("UTF-8".into()),
                             standalone: Some(true),
-                        },
-                        Segment::Doctype {
+                        })),
+                        Segment::Doctype(Box::new(Doctype {
                             name: "TEI".into(),
                             public_id: None,
                             system_id: Some("tei.dtd".into()),
                             internal_subset: Some("<!ENTITY a 'b'>".into()),
-                        },
+                        })),
                     ],
                 },
             },
