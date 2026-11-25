@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: a filter such as `$tracks[artist = $a]` that runs again over the same sequence is answered from a hash table of its keys, built once, instead of testing every item each time. Joins of two lists no longer grow with their product: QT3's `itunes` demo now runs in about 3 seconds instead of 100. Results and errors stay exactly those of testing each item.

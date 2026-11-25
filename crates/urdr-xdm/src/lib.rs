@@ -53,5 +53,5 @@ pub use map::{MapKey, XdmMap};
 pub use node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource, UnparsedEntity, XML_NAMESPACE};
 pub use numeric::{Decimal, Integer};
 pub use qname::QName;
-pub use sequence::{Sequence, SequenceBuilder};
+pub use sequence::{Sequence, SequenceBuilder, SequenceIdentity};
 pub use untyped::strip_type_annotations;
