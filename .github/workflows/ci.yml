@@ -35,7 +35,10 @@ jobs:
   # client, Studio and the Docker files changes; the QT3 report, TypeScript
   # client and cargo deny jobs run only when files they cover change, or
   # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
-  # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`. Pushes to main run everything.
+  # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`.
+  # Inside the TypeScript job, Studio's browser tests run only when something
+  # Studio shows may have changed (decision `studio-e2e-scope`). Pushes to
+  # main run everything.
   # A skipped job counts as passed for branch protection, so required checks
   # still clear.
   changes:
@@ -47,6 +50,7 @@ jobs:
       qt3: ${{ steps.select.outputs.qt3 }}
       xslt30: ${{ steps.select.outputs.xslt30 }}
       typescript: ${{ steps.select.outputs.typescript }}
+      studio: ${{ steps.select.outputs.studio }}
       deny: ${{ steps.select.outputs.deny }}
     steps:
       - uses: actions/checkout@v7
@@ -314,3 +318,5 @@ jobs:
       - uses: actions/checkout@v7
       # Shared with extras.yml.
       - uses: ./.github/actions/typescript
+        with:
+          studio: ${{ needs.changes.outputs.studio }}

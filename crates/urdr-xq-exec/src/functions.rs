@@ -391,7 +391,7 @@ fn invoke_body(
     ret: Option<&SeqType>,
     body: &Op,
     mut env: Env,
-    args: Vec<Vec<Item>>,
+    args: Vec<Sequence>,
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
@@ -399,14 +399,33 @@ fn invoke_body(
     // Every call is a chance to stop a long-running query.
     cx.q.ctx.interrupt.check(span)?;
     for (p, value) in params.iter().zip(args) {
-        let value = convert(
-            value,
-            p.ty.as_ref(),
-            &format!("the argument for ${}", p.var.name),
-            span,
-        )
-        .map_err(|e| older_conversion_error(e, cx))?;
-        env = env.bind(p.var.id, Sequence::from(value));
+        let what = || format!("the argument for ${}", p.var.name);
+        let value = if keeps_items(p.ty.as_ref()) {
+            // The value is passed as it is: the parameter gets the
+            // caller's sequence itself, not a copy, so a filter over it
+            // in the body sees the same sequence on every call (and can
+            // use a lookup table, `crate::keyed`).
+            if let Some(ty) = &p.ty
+                && !matches_type(value.as_slice(), ty)
+            {
+                return Err(older_conversion_error(
+                    type_error(format!("{} does not match its declared type", what()), span),
+                    cx,
+                ));
+            }
+            value
+        } else {
+            Sequence::from(
+                convert(
+                    value.iter().cloned().collect(),
+                    p.ty.as_ref(),
+                    &what(),
+                    span,
+                )
+                .map_err(|e| older_conversion_error(e, cx))?,
+            )
+        };
+        env = env.bind(p.var.id, value);
     }
     let inner = Cx {
         q: Rc::clone(&cx.q),
@@ -420,8 +439,35 @@ fn invoke_body(
     convert(out, ret, "the function result", span)
 }
 
+/// Whether the function conversion rules pass every value of type `ty`
+/// through unchanged, only checking that it matches: they atomize,
+/// promote or cast values only for atomic, union and numeric types, and
+/// wrap function items only for function types.
+fn keeps_items(ty: Option<&SeqType>) -> bool {
+    !matches!(
+        ty.and_then(|t| t.item.as_ref()),
+        Some(
+            ItemTest::Atomic(_)
+                | ItemTest::Schema(_)
+                | ItemTest::Numeric
+                | ItemTest::Function { .. }
+        )
+    )
+}
+
 /// Calls the declared function number `i`.
 pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    call_user_with(i, args.into_iter().map(Sequence::from).collect(), cx, span)
+}
+
+/// Calls the declared function number `i` with arguments that may share
+/// their items with the caller's variables.
+pub(crate) fn call_user_with(
+    i: usize,
+    args: Vec<Sequence>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
     let functions = Arc::clone(&cx.q.functions);
     let f = &functions[i];
     let Some(body) = &f.body else {
@@ -540,7 +586,7 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                     inline.ret.as_ref(),
                     &inline.body,
                     env.clone(),
-                    args,
+                    args.into_iter().map(Sequence::from).collect(),
                     &crate::eval::in_program(*p, cx, span)?,
                     span,
                 ),

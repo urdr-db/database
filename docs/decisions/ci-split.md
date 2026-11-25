@@ -11,3 +11,5 @@ Two smaller fixes come with it. Files under `docs/` other than Markdown and imag
 Measured on the 35 pull requests before this decision, the Studio-only ones spent about 150 of their 220 billed Linux minutes on Rust jobs, and their checks took about 8 minutes instead of under 3. The `ci: everything` label still runs every job on any pull request.
 
 This updates decision `ci-labels` and the CI rules in `docs/ci.md`.
+
+Decision `studio-e2e-scope` (25 Nov 2026) narrows this: deeper crates keep the TypeScript client's tests but no longer run Studio's browser tests on pull requests.
