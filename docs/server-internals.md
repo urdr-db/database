@@ -74,10 +74,10 @@ after the upgrade is the same code as the raw protocol.
 Engine calls block: they wait on a database's worker thread, or evaluate
 a query. So they run in `tokio::task::spawn_blocking`, on Tokio's
 blocking pool, never on the async threads that move bytes. The runtime
-gives its threads a 16 MiB stack (`QUERY_THREAD_STACK`). Parsing and
-evaluating recurse once per nesting level, and a stack overflow would
-abort the whole process, so the stack is sized for the deepest query
-the parser accepts.
+gives its threads a 16 MiB stack (`QUERY_THREAD_STACK`). Parsing,
+planning and evaluating recurse once per nesting level, and a stack
+overflow would abort the whole process, so the stack is sized for the
+deepest query the parser accepts.
 
 **Ending a connection.** On a fatal error, such as an oversized frame,
 the server sends `Error` and `Goodbye`, closes its side, and then reads

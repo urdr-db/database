@@ -835,6 +835,7 @@ impl<'m> Lower<'m> {
             .collect()
     }
 
+    #[inline(never)]
     fn inline_function(
         &mut self,
         updating: bool,
@@ -870,6 +871,7 @@ impl<'m> Lower<'m> {
     }
 
     /// `name#arity`.
+    #[inline(never)]
     fn function_ref(&mut self, name: &ast::Name, arity: &str, span: Span) -> R<OpKind> {
         // The grammar allows only digits, so a failed parse is an arity too
         // large to represent: a numeric overflow.
@@ -1141,6 +1143,7 @@ impl<'m> Lower<'m> {
     /// A string constructor (XQuery 3.1, section 3.10.2) is
     /// `string-join((text, string-join(e1, " "), text, ...), "")`: each
     /// interpolation is atomized and its values joined by a space.
+    #[inline(never)]
     fn string_constructor(&mut self, parts: &[ast::StringPart], span: Span) -> R<OpKind> {
         let join = urdr_xq_functions::lookup(FN, "string-join", Version::V4_0)
             .ok_or_else(|| PlanError::not_implemented("fn:string-join", span))?;
@@ -1201,9 +1204,202 @@ impl<'m> Lower<'m> {
         });
     }
 
-    #[allow(clippy::too_many_lines)] // One arm per kind of expression.
+    /// Lowers one expression.
+    ///
+    /// Lowering recurses once per nesting level of the query, so this
+    /// function only chooses: each group of expressions is lowered by its
+    /// own function, which is never inlined here. The stack then holds, for
+    /// each level, the few values that level needs and not room for every
+    /// kind of expression (see `tests/nesting_stack.rs`).
+    ///
+    /// A function for a group answers "not implemented" for a kind outside
+    /// its group, which this function never sends it.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
+            ExprKind::Path { root, steps } => return self.path(*root, steps, e),
+            ExprKind::Ordered(body) | ExprKind::Unordered(body) => {
+                return self.optional(body.as_deref(), e.span);
+            }
+            ExprKind::Extension { pragmas, body } => {
+                return self.extension(pragmas, body.as_deref(), e);
+            }
+            ExprKind::Literal(l) => literal(l, e).map(OpKind::Literal),
+            ExprKind::ContextItem => Ok(OpKind::ContextItem),
+            ExprKind::VarRef(n) => self.var_ref(n),
+            ExprKind::StringConstructor(parts) => self.string_constructor(parts, e.span),
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e),
+            ExprKind::Flwor { clauses, ret } => self.flwor(clauses, ret, e.span),
+            ExprKind::Sequence(_)
+            | ExprKind::Filter { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::If { .. } => self.expr_plain(e),
+            ExprKind::FunctionCall { name, args } => self.function_call(name, None, args, e.span),
+            ExprKind::Arrow {
+                base,
+                target: ast::ArrowTarget::Name(name),
+                args,
+            } => self.function_call(name, Some(base), args, e.span),
+            ExprKind::DynamicCall { base, args } => self.dynamic_call(base, None, args),
+            ExprKind::Arrow {
+                base,
+                target: ast::ArrowTarget::Expr(target),
+                args,
+            } => self.dynamic_call(target, Some(base), args),
+            ExprKind::NamedFunctionRef { name, arity } => self.function_ref(name, arity, e.span),
+            ExprKind::InlineFunction {
+                annotations,
+                params,
+                ret,
+                body,
+            } => self.inline_function(
+                is_updating(annotations),
+                params,
+                ret.as_deref(),
+                body.as_deref(),
+                e.span,
+            ),
+            ExprKind::FtContains { .. }
+            | ExprKind::Map(_)
+            | ExprKind::SquareArray(_)
+            | ExprKind::CurlyArray(_)
+            | ExprKind::UnaryLookup(_)
+            | ExprKind::Lookup { .. } => self.expr_lookup(e),
+            ExprKind::Quantified {
+                every,
+                bindings,
+                satisfies,
+            } => self.quantified(*every, bindings, satisfies, e.span),
+            ExprKind::Switch {
+                operand,
+                cases,
+                default,
+            } => self.switch(operand, cases, default),
+            ExprKind::Typeswitch {
+                operand,
+                cases,
+                default_var,
+                default,
+            } => self.typeswitch(operand, cases, default_var.as_ref(), default, e.span),
+            ExprKind::TryCatch { body, catches } => {
+                self.try_catch(body.as_deref(), catches, e.span)
+            }
+            ExprKind::InstanceOf(..)
+            | ExprKind::TreatAs(..)
+            | ExprKind::CastAs(..)
+            | ExprKind::CastableAs(..) => self.expr_type(e),
+            ExprKind::DirElement {
+                name,
+                attributes,
+                content,
+            } => self.dir_element(name, attributes, content),
+            ExprKind::CompElement(name, body) => self.comp_element(name, body.as_deref()),
+            ExprKind::DirComment(_)
+            | ExprKind::DirPi { .. }
+            | ExprKind::CompDocument(_)
+            | ExprKind::CompAttribute(..)
+            | ExprKind::CompNamespace(..)
+            | ExprKind::CompText(_)
+            | ExprKind::CompComment(_)
+            | ExprKind::CompPi(..) => self.expr_constructor(e),
+            ExprKind::Validate { .. }
+            | ExprKind::Insert { .. }
+            | ExprKind::Delete { .. }
+            | ExprKind::Replace { .. }
+            | ExprKind::Rename { .. }
+            | ExprKind::CopyModify { .. }
+            | ExprKind::TransformWith { .. }
+            | ExprKind::InvokeUpdating { .. } => self.expr_update(e),
+        }?;
+        Ok(Op::new(kind, e.span))
+    }
+
+    /// Sequences, filters, unary operators and conditionals.
+    #[inline(never)]
+    fn expr_plain(&mut self, e: &Expr) -> R<OpKind> {
+        Ok(match &e.kind {
+            ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
+            ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
+            ExprKind::Filter { base, predicate } => OpKind::Filter {
+                input: self.boxed(base)?,
+                predicate: self.boxed(predicate)?,
+            },
+            ExprKind::Unary { negate, expr } => OpKind::Unary {
+                negate: *negate,
+                operand: self.boxed(expr)?,
+            },
+            ExprKind::If {
+                cond,
+                then,
+                otherwise,
+            } => OpKind::If {
+                cond: self.boxed(cond)?,
+                then: self.boxed(then)?,
+                otherwise: self.boxed(otherwise)?,
+            },
+            _ => return Err(PlanError::not_implemented("this expression", e.span)),
+        })
+    }
+
+    /// A call of a named function, `name(args)` or `first => name(args)`,
+    /// or a partial application of it.
+    #[inline(never)]
+    fn function_call(
+        &mut self,
+        name: &ast::Name,
+        first: Option<&Expr>,
+        args: &[ast::Argument],
+        span: Span,
+    ) -> R<OpKind> {
+        let args = self.all_arguments(first, args)?;
+        self.call_or_partial(
+            |l, arity| l.named_function(name, arity, span),
+            |l, args| l.call(name, args, span),
+            args,
+        )
+    }
+
+    /// A call of a function item, `function(args)` or
+    /// `first => function(args)`.
+    #[inline(never)]
+    fn dynamic_call(
+        &mut self,
+        function: &Expr,
+        first: Option<&Expr>,
+        args: &[ast::Argument],
+    ) -> R<OpKind> {
+        // The order shows in the plan, where variables and functions are
+        // numbered as they are met: an arrow lowers its operand and
+        // arguments before its function, a plain call its function first.
+        if first.is_some() {
+            let args = self.all_arguments(first, args)?;
+            let function = self.expr(function)?;
+            Ok(dynamic(function, args))
+        } else {
+            let function = self.expr(function)?;
+            let args = self.arguments(args)?;
+            Ok(dynamic(function, args))
+        }
+    }
+
+    /// The arguments of a call, after the operand of an arrow expression
+    /// where there is one.
+    fn all_arguments(
+        &mut self,
+        first: Option<&Expr>,
+        args: &[ast::Argument],
+    ) -> R<Vec<Option<Op>>> {
+        let Some(first) = first else {
+            return self.arguments(args);
+        };
+        let mut all = vec![Some(self.expr(first)?)];
+        all.extend(self.arguments(args)?);
+        Ok(all)
+    }
+
+    /// Full-text `contains text`, maps, arrays and lookups.
+    #[inline(never)]
+    fn expr_lookup(&mut self, e: &Expr) -> R<OpKind> {
+        Ok(match &e.kind {
             ExprKind::FtContains {
                 expr,
                 selection,
@@ -1223,32 +1419,6 @@ impl<'m> Lower<'m> {
                     ignore,
                 }
             }
-            ExprKind::StringConstructor(parts) => self.string_constructor(parts, e.span)?,
-            ExprKind::Sequence(items) if items.is_empty() => OpKind::Empty,
-            ExprKind::Sequence(items) => OpKind::Sequence(self.exprs(items)?),
-            ExprKind::Literal(l) => OpKind::Literal(literal(l, e)?),
-            ExprKind::ContextItem => OpKind::ContextItem,
-            ExprKind::FunctionCall { name, args } => {
-                let args = self.arguments(args)?;
-                self.call_or_partial(
-                    |l, arity| l.named_function(name, arity, e.span),
-                    |l, args| l.call(name, args, e.span),
-                    args,
-                )?
-            }
-            ExprKind::NamedFunctionRef { name, arity } => self.function_ref(name, arity, e.span)?,
-            ExprKind::InlineFunction {
-                annotations,
-                params,
-                ret,
-                body,
-            } => self.inline_function(
-                is_updating(annotations),
-                params,
-                ret.as_deref(),
-                body.as_deref(),
-                e.span,
-            )?,
             ExprKind::Map(entries) => OpKind::MapConstructor(
                 entries
                     .iter()
@@ -1271,100 +1441,124 @@ impl<'m> Lower<'m> {
                 base: Some(self.boxed(base)?),
                 key: self.lookup_key(key, e.span)?,
             },
-            ExprKind::DynamicCall { base, args } => {
-                let function = self.expr(base)?;
-                let args = self.arguments(args)?;
-                dynamic(function, args)
-            }
-            ExprKind::Arrow {
-                base,
-                target: ast::ArrowTarget::Expr(target),
-                args,
-            } => {
-                let mut all = vec![Some(self.expr(base)?)];
-                all.extend(self.arguments(args)?);
-                let function = self.expr(target)?;
-                dynamic(function, all)
-            }
-            ExprKind::Arrow {
-                base,
-                target: ast::ArrowTarget::Name(name),
-                args,
-            } => {
-                let mut all = vec![Some(self.expr(base)?)];
-                all.extend(self.arguments(args)?);
-                self.call_or_partial(
-                    |l, arity| l.named_function(name, arity, e.span),
-                    |l, args| l.call(name, args, e.span),
-                    all,
-                )?
-            }
-            ExprKind::VarRef(n) => {
-                let name = var_name(n);
-                if let Some(local) = self.scope.iter().rev().find(|v| v.name == name) {
-                    OpKind::LocalVariable(local.clone())
-                } else {
-                    if !self.globals.contains_key(&name)
-                        && let Some((decl, m)) = self.declared.get(&name).copied()
-                    {
-                        self.in_module(m, |l| l.declaration(decl))?;
-                    }
-                    // A name the prolog does not declare was declared by the
-                    // host in the static context (the analyzer checked it).
-                    let source = self
-                        .globals
-                        .get(&name)
-                        .cloned()
-                        .unwrap_or(VarSource::External {
-                            ty: None,
-                            default: None,
-                        });
-                    OpKind::Variable { name, source }
-                }
-            }
-            ExprKind::Path { root, steps } => return self.path(*root, steps, e),
-            ExprKind::Filter { base, predicate } => OpKind::Filter {
-                input: self.boxed(base)?,
-                predicate: self.boxed(predicate)?,
-            },
-            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e)?,
-            ExprKind::Unary { negate, expr } => OpKind::Unary {
-                negate: *negate,
-                operand: self.boxed(expr)?,
-            },
-            ExprKind::If {
-                cond,
-                then,
-                otherwise,
-            } => OpKind::If {
-                cond: self.boxed(cond)?,
-                then: self.boxed(then)?,
-                otherwise: self.boxed(otherwise)?,
-            },
-            ExprKind::Flwor { clauses, ret } => self.flwor(clauses, ret, e.span)?,
-            ExprKind::Quantified {
-                every,
-                bindings,
-                satisfies,
-            } => {
-                let mark = self.scope.len();
-                let mut out = Vec::new();
-                for (name, ty, input) in bindings {
-                    let input = self.expr(input)?;
-                    let ty = ty
-                        .as_ref()
-                        .map(|t| seq_type(&self.schemas, t, e.span))
-                        .transpose()?;
-                    out.push((self.bind(name), ty, input));
-                }
-                let satisfies = self.boxed(satisfies)?;
-                self.scope.truncate(mark);
-                OpKind::Quantified {
-                    every: *every,
-                    bindings: out,
-                    satisfies,
-                }
-            }
+            _ => return Err(PlanError::not_implemented("this expression", e.span)),
+        })
+    }
+
+    /// `some` and `every`.
+    #[inline(never)]
+    fn quantified(
+        &mut self,
+        every: bool,
+        bindings: &[(ast::Name, Option<ast::SequenceType>, Expr)],
+        satisfies: &Expr,
+        span: Span,
+    ) -> R<OpKind> {
+        let mark = self.scope.len();
+        let mut out = Vec::new();
+        for (name, ty, input) in bindings {
+            let input = self.expr(input)?;
+            let ty = ty
+                .as_ref()
+                .map(|t| seq_type(&self.schemas, t, span))
+                .transpose()?;
+            out.push((self.bind(name), ty, input));
+        }
+        let satisfies = self.boxed(satisfies)?;
+        self.scope.truncate(mark);
+        Ok(OpKind::Quantified {
+            every,
+            bindings: out,
+            satisfies,
+        })
+    }
+
+    /// `switch`.
+    #[inline(never)]
+    fn switch(&mut self, operand: &Expr, cases: &[ast::SwitchCase], default: &Expr) -> R<OpKind> {
+        Ok(OpKind::Switch {
+            operand: self.boxed(operand)?,
+            cases: cases
+                .iter()
+                .map(|c| Ok((self.exprs(&c.operands)?, self.expr(&c.ret)?)))
+                .collect::<R<Vec<_>>>()?,
+            default: self.boxed(default)?,
+        })
+    }
+
+    /// `typeswitch`.
+    #[inline(never)]
+    fn typeswitch(
+        &mut self,
+        operand: &Expr,
+        cases: &[ast::TypeswitchCase],
+        default_var: Option<&ast::Name>,
+        default: &Expr,
+        span: Span,
+    ) -> R<OpKind> {
+        let operand = self.boxed(operand)?;
+        let mut out = Vec::new();
+        for c in cases {
+            let types = c
+                .types
+                .iter()
+                .map(|t| seq_type(&self.schemas, t, span))
+                .collect::<R<Vec<_>>>()?;
+            let mark = self.scope.len();
+            let var = c.var.as_ref().map(|v| self.bind(v));
+            let ret = self.expr(&c.ret)?;
+            self.scope.truncate(mark);
+            out.push(TypeCase { var, types, ret });
+        }
+        let mark = self.scope.len();
+        let default_var = default_var.map(|v| self.bind(v));
+        let default = self.boxed(default)?;
+        self.scope.truncate(mark);
+        Ok(OpKind::Typeswitch {
+            operand,
+            cases: out,
+            default_var,
+            default,
+        })
+    }
+
+    /// `try`/`catch`.
+    #[inline(never)]
+    fn try_catch(
+        &mut self,
+        body: Option<&Expr>,
+        catches: &[ast::CatchClause],
+        span: Span,
+    ) -> R<OpKind> {
+        let body = Box::new(self.optional(body, span)?);
+        let mut out = Vec::new();
+        for c in catches {
+            let tests = c
+                .tests
+                .iter()
+                .map(|t| catch_test(t, span))
+                .collect::<R<Vec<_>>>()?;
+            let mark = self.scope.len();
+            let vars = CATCH_VARIABLES
+                .iter()
+                .map(|local| {
+                    self.bind_name(VarName {
+                        namespace: Arc::from(ERR),
+                        local: Arc::from(*local),
+                    })
+                })
+                .collect();
+            let body = self.expr(&c.body)?;
+            self.scope.truncate(mark);
+            out.push(Catch { tests, vars, body });
+        }
+        Ok(OpKind::TryCatch { body, catches: out })
+    }
+
+    /// `instance of`, `treat as`, `cast as` and `castable as`.
+    #[inline(never)]
+    fn expr_type(&mut self, e: &Expr) -> R<OpKind> {
+        Ok(match &e.kind {
             ExprKind::InstanceOf(input, ty) => OpKind::InstanceOf {
                 input: self.boxed(input)?,
                 ty: seq_type(&self.schemas, ty, e.span)?,
@@ -1415,79 +1609,26 @@ impl<'m> Lower<'m> {
                     namespaces: None,
                 })
             }
-            ExprKind::Switch {
-                operand,
-                cases,
-                default,
-            } => OpKind::Switch {
-                operand: self.boxed(operand)?,
-                cases: cases
-                    .iter()
-                    .map(|c| Ok((self.exprs(&c.operands)?, self.expr(&c.ret)?)))
-                    .collect::<R<Vec<_>>>()?,
-                default: self.boxed(default)?,
-            },
-            ExprKind::Typeswitch {
-                operand,
-                cases,
-                default_var,
-                default,
-            } => {
-                let operand = self.boxed(operand)?;
-                let mut out = Vec::new();
-                for c in cases {
-                    let types = c
-                        .types
-                        .iter()
-                        .map(|t| seq_type(&self.schemas, t, e.span))
-                        .collect::<R<Vec<_>>>()?;
-                    let mark = self.scope.len();
-                    let var = c.var.as_ref().map(|v| self.bind(v));
-                    let ret = self.expr(&c.ret)?;
-                    self.scope.truncate(mark);
-                    out.push(TypeCase { var, types, ret });
-                }
-                let mark = self.scope.len();
-                let default_var = default_var.as_ref().map(|v| self.bind(v));
-                let default = self.boxed(default)?;
-                self.scope.truncate(mark);
-                OpKind::Typeswitch {
-                    operand,
-                    cases: out,
-                    default_var,
-                    default,
-                }
-            }
-            ExprKind::TryCatch { body, catches } => {
-                let body = Box::new(self.optional(body.as_deref(), e.span)?);
-                let mut out = Vec::new();
-                for c in catches {
-                    let tests = c
-                        .tests
-                        .iter()
-                        .map(|t| catch_test(t, e.span))
-                        .collect::<R<Vec<_>>>()?;
-                    let mark = self.scope.len();
-                    let vars = CATCH_VARIABLES
-                        .iter()
-                        .map(|local| {
-                            self.bind_name(VarName {
-                                namespace: Arc::from(ERR),
-                                local: Arc::from(*local),
-                            })
-                        })
-                        .collect();
-                    let body = self.expr(&c.body)?;
-                    self.scope.truncate(mark);
-                    out.push(Catch { tests, vars, body });
-                }
-                OpKind::TryCatch { body, catches: out }
-            }
-            ExprKind::DirElement {
-                name,
-                attributes,
-                content,
-            } => self.dir_element(name, attributes, content)?,
+            _ => return Err(PlanError::not_implemented("this expression", e.span)),
+        })
+    }
+
+    /// A computed element constructor.
+    #[inline(never)]
+    fn comp_element(&mut self, name: &ast::CompName, body: Option<&Expr>) -> R<OpKind> {
+        Ok(OpKind::ElementConstructor {
+            name: self.node_name(name, true)?,
+            namespaces: Vec::new(),
+            inherited: self.direct_namespaces.clone().into(),
+            content: body.into_iter().map(|b| self.expr(b)).collect::<R<_>>()?,
+            copy: self.copy,
+        })
+    }
+
+    /// The node constructors other than those of elements.
+    #[inline(never)]
+    fn expr_constructor(&mut self, e: &Expr) -> R<OpKind> {
+        Ok(match &e.kind {
             ExprKind::DirComment(text) => {
                 OpKind::CommentConstructor(Box::new(string_literal(text, e.span)))
             }
@@ -1497,13 +1638,6 @@ impl<'m> Lower<'m> {
             },
             ExprKind::CompDocument(body) => OpKind::DocumentConstructor {
                 content: Box::new(self.optional(body.as_deref(), e.span)?),
-                copy: self.copy,
-            },
-            ExprKind::CompElement(name, body) => OpKind::ElementConstructor {
-                name: self.node_name(name, true)?,
-                namespaces: Vec::new(),
-                inherited: self.direct_namespaces.clone().into(),
-                content: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
                 copy: self.copy,
             },
             ExprKind::CompAttribute(name, body) => OpKind::AttributeConstructor {
@@ -1524,246 +1658,14 @@ impl<'m> Lower<'m> {
                 target: self.node_name(name, false)?,
                 value: Box::new(self.optional(body.as_deref(), e.span)?),
             },
-            ExprKind::Ordered(body) | ExprKind::Unordered(body) => {
-                return self.optional(body.as_deref(), e.span);
-            }
-            ExprKind::Extension { pragmas, body } => {
-                // `urdr:default-collation URI` lowers its body with that
-                // default collation (XQST0038 for one Urdr does not know).
-                if let Some(p) = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "default-collation"
-                }) {
-                    let uri = p.contents.trim();
-                    let uri: Option<Arc<str>> = match uri {
-                        CODEPOINT => None,
-                        u if self.knows_collation(u) => Some(Arc::from(u)),
-                        u => {
-                            return Err(PlanError::w3c(
-                                "XQST0038",
-                                format!("the default collation {u} is not a collation Urdr knows"),
-                                e.span,
-                            ));
-                        }
-                    };
-                    let rest: Vec<_> = pragmas
-                        .iter()
-                        .filter(|q| !std::ptr::eq(*q, p))
-                        .cloned()
-                        .collect();
-                    let inner = Expr::new(
-                        ExprKind::Extension {
-                            pragmas: rest,
-                            body: body.clone(),
-                        },
-                        e.span,
-                    );
-                    let outer = std::mem::replace(&mut self.default_collation, uri.clone());
-                    let body = self.expr(&inner);
-                    self.default_collation = outer;
-                    return Ok(Op::new(
-                        OpKind::Collation {
-                            uri,
-                            body: Box::new(body?),
-                        },
-                        e.span,
-                    ));
-                }
-                // `urdr:copy-namespaces preserve, no-inherit` lowers its
-                // body with that copy-namespaces mode, as the prolog
-                // declaration would (XQST0013 for contents that are not
-                // a mode).
-                if let Some(p) = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "copy-namespaces"
-                }) {
-                    let mode: Vec<&str> = p.contents.split(',').map(str::trim).collect();
-                    let copy = match mode.as_slice() {
-                        [
-                            preserve @ ("preserve" | "no-preserve"),
-                            inherit @ ("inherit" | "no-inherit"),
-                        ] => CopyNamespaces {
-                            preserve: *preserve == "preserve",
-                            inherit: *inherit == "inherit",
-                        },
-                        _ => {
-                            return Err(PlanError::w3c(
-                                "XQST0013",
-                                format!(
-                                    "urdr:copy-namespaces takes a mode such as 'preserve, inherit', not '{}'",
-                                    p.contents.trim()
-                                ),
-                                e.span,
-                            ));
-                        }
-                    };
-                    let rest: Vec<_> = pragmas
-                        .iter()
-                        .filter(|q| !std::ptr::eq(*q, p))
-                        .cloned()
-                        .collect();
-                    let inner = Expr::new(
-                        ExprKind::Extension {
-                            pragmas: rest,
-                            body: body.clone(),
-                        },
-                        e.span,
-                    );
-                    let outer = std::mem::replace(&mut self.copy, copy);
-                    let body = self.expr(&inner);
-                    self.copy = outer;
-                    return body;
-                }
-                // `urdr:static-base-uri URI` lowers and runs its body with
-                // that static base URI: `fn:static-base-uri`, one-argument
-                // `fn:resolve-uri`, relative URIs of `fn:doc` and the like,
-                // and the base URI of constructed nodes follow it.
-                if let Some(p) = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "static-base-uri"
-                }) {
-                    let uri: Arc<str> = Arc::from(p.contents.trim());
-                    let rest: Vec<_> = pragmas
-                        .iter()
-                        .filter(|q| !std::ptr::eq(*q, p))
-                        .cloned()
-                        .collect();
-                    let inner = Expr::new(
-                        ExprKind::Extension {
-                            pragmas: rest,
-                            body: body.clone(),
-                        },
-                        e.span,
-                    );
-                    let outer = self.base_uri.replace(Arc::clone(&uri));
-                    let body = self.expr(&inner);
-                    self.base_uri = outer;
-                    let mut scope = StaticScope {
-                        base_uri: Some(uri),
-                        ..self
-                            .scopes
-                            .get(self.module)
-                            .map_or_else(StaticScope::predeclared, |s| (**s).clone())
-                    };
-                    if let Some(strip) = self.construction {
-                        scope.construction_strip = strip;
-                    }
-                    return Ok(Op::new(
-                        OpKind::Scope {
-                            scope: Arc::new(scope),
-                            body: Box::new(body?),
-                        },
-                        e.span,
-                    ));
-                }
-                // `urdr:namespaces p1=uri1 p2=uri2` adds namespace
-                // bindings to the statically known namespaces of its body,
-                // so that a host such as XSLT can give casts to QName and
-                // NOTATION types the namespaces of the place they are
-                // written. An empty prefix (`=uri`) binds the default.
-                if let Some(p) = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "namespaces"
-                }) {
-                    let mut bindings = Vec::new();
-                    for b in p.contents.split_whitespace() {
-                        let Some((prefix, uri)) = b.split_once('=') else {
-                            return Err(PlanError::w3c(
-                                "XQST0013",
-                                format!("urdr:namespaces takes prefix=uri pairs, not '{b}'"),
-                                e.span,
-                            ));
-                        };
-                        bindings.push((Arc::from(prefix), Arc::from(uri)));
-                    }
-                    let rest: Vec<_> = pragmas
-                        .iter()
-                        .filter(|q| !std::ptr::eq(*q, p))
-                        .cloned()
-                        .collect();
-                    let inner = Expr::new(
-                        ExprKind::Extension {
-                            pragmas: rest,
-                            body: body.clone(),
-                        },
-                        e.span,
-                    );
-                    let mark = self.namespaces.len();
-                    self.namespaces.extend(bindings);
-                    let body = self.expr(&inner);
-                    self.namespaces.truncate(mark);
-                    return body;
-                }
-                // `urdr:construction strip` (or `preserve`) evaluates its
-                // body with that construction mode, as the prolog
-                // declaration would, so a host such as XSLT can choose
-                // the mode for each constructor.
-                if let Some(p) = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "construction"
-                }) {
-                    let strip = match p.contents.trim() {
-                        "strip" => true,
-                        "preserve" => false,
-                        other => {
-                            return Err(PlanError::w3c(
-                                "XQST0013",
-                                format!(
-                                    "urdr:construction takes 'strip' or 'preserve', not '{other}'"
-                                ),
-                                e.span,
-                            ));
-                        }
-                    };
-                    let rest: Vec<_> = pragmas
-                        .iter()
-                        .filter(|q| !std::ptr::eq(*q, p))
-                        .cloned()
-                        .collect();
-                    let inner = Expr::new(
-                        ExprKind::Extension {
-                            pragmas: rest,
-                            body: body.clone(),
-                        },
-                        e.span,
-                    );
-                    let outer = self.construction.replace(strip);
-                    let body = self.expr(&inner);
-                    self.construction = outer;
-                    let scope = StaticScope {
-                        base_uri: self.base_uri.clone(),
-                        construction_strip: strip,
-                        ..self
-                            .scopes
-                            .get(self.module)
-                            .map_or_else(StaticScope::predeclared, |s| (**s).clone())
-                    };
-                    return Ok(Op::new(
-                        OpKind::Scope {
-                            scope: Arc::new(scope),
-                            body: Box::new(body?),
-                        },
-                        e.span,
-                    ));
-                }
-                // `urdr:xpath1-compatibility` is the other pragma
-                // recognized; others leave the body as written.
-                let body = self.optional(body.as_deref(), e.span)?;
-                let compat = pragmas.iter().rev().find(|p| {
-                    p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE)
-                        && p.name.local == "xpath1-compatibility"
-                });
-                return Ok(match compat {
-                    Some(p) => Op::new(
-                        OpKind::Compat {
-                            xpath1: p.contents.trim() != "no",
-                            body: Box::new(body),
-                        },
-                        e.span,
-                    ),
-                    None => body,
-                });
-            }
+            _ => return Err(PlanError::not_implemented("this expression", e.span)),
+        })
+    }
+
+    /// `validate` and the updating expressions.
+    #[inline(never)]
+    fn expr_update(&mut self, e: &Expr) -> R<OpKind> {
+        Ok(match &e.kind {
             ExprKind::Validate { mode, body } => OpKind::Validate {
                 input: self.boxed(body)?,
                 mode: match mode {
@@ -1863,8 +1765,231 @@ impl<'m> Lower<'m> {
                 function: self.boxed(function)?,
                 args: self.exprs(args)?,
             },
+            _ => return Err(PlanError::not_implemented("this expression", e.span)),
+        })
+    }
+
+    /// A reference to a variable: a local one, or a global one, whose
+    /// declaration is lowered on first use.
+    #[inline(never)]
+    fn var_ref(&mut self, n: &ast::Name) -> R<OpKind> {
+        let name = var_name(n);
+        if let Some(local) = self.scope.iter().rev().find(|v| v.name == name) {
+            return Ok(OpKind::LocalVariable(local.clone()));
+        }
+        if !self.globals.contains_key(&name)
+            && let Some((decl, m)) = self.declared.get(&name).copied()
+        {
+            self.in_module(m, |l| l.declaration(decl))?;
+        }
+        // A name the prolog does not declare was declared by the
+        // host in the static context (the analyzer checked it).
+        let source = self
+            .globals
+            .get(&name)
+            .cloned()
+            .unwrap_or(VarSource::External {
+                ty: None,
+                default: None,
+            });
+        Ok(OpKind::Variable { name, source })
+    }
+
+    /// An extension expression `(# pragma #) { body }`: Urdr's own pragmas
+    /// change how the body is lowered, others leave it as written.
+    ///
+    /// One pragma is applied at a time: its function lowers `inner`, the
+    /// same expression without that pragma, which comes back here for the
+    /// next one.
+    #[inline(never)]
+    fn extension(&mut self, pragmas: &[ast::Pragma], body: Option<&Expr>, e: &Expr) -> R {
+        type Apply<'m> = fn(&mut Lower<'m>, &ast::Pragma, &Expr) -> R;
+        let known: [(&str, Apply<'m>); 5] = [
+            ("default-collation", Self::pragma_default_collation),
+            ("copy-namespaces", Self::pragma_copy_namespaces),
+            ("static-base-uri", Self::pragma_static_base_uri),
+            ("namespaces", Self::pragma_namespaces),
+            ("construction", Self::pragma_construction),
+        ];
+        for (name, apply) in known {
+            if let Some(p) = urdr_pragma(pragmas, name) {
+                let rest = pragmas
+                    .iter()
+                    .filter(|q| !std::ptr::eq(*q, p))
+                    .cloned()
+                    .collect();
+                let inner = Expr::new(
+                    ExprKind::Extension {
+                        pragmas: rest,
+                        body: body.cloned().map(Box::new),
+                    },
+                    e.span,
+                );
+                return apply(self, p, &inner);
+            }
+        }
+        // `urdr:xpath1-compatibility` is the other pragma
+        // recognized; others leave the body as written.
+        let body = self.optional(body, e.span)?;
+        Ok(match urdr_pragma(pragmas, "xpath1-compatibility") {
+            Some(p) => Op::new(
+                OpKind::Compat {
+                    xpath1: p.contents.trim() != "no",
+                    body: Box::new(body),
+                },
+                e.span,
+            ),
+            None => body,
+        })
+    }
+
+    /// `urdr:default-collation URI` lowers its body with that default
+    /// collation (XQST0038 for one Urdr does not know).
+    #[inline(never)]
+    fn pragma_default_collation(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let uri = p.contents.trim();
+        let uri: Option<Arc<str>> = match uri {
+            CODEPOINT => None,
+            u if self.knows_collation(u) => Some(Arc::from(u)),
+            u => {
+                return Err(PlanError::w3c(
+                    "XQST0038",
+                    format!("the default collation {u} is not a collation Urdr knows"),
+                    inner.span,
+                ));
+            }
         };
-        Ok(Op::new(kind, e.span))
+        let outer = std::mem::replace(&mut self.default_collation, uri.clone());
+        let body = self.expr(inner);
+        self.default_collation = outer;
+        Ok(Op::new(
+            OpKind::Collation {
+                uri,
+                body: Box::new(body?),
+            },
+            inner.span,
+        ))
+    }
+
+    /// `urdr:copy-namespaces preserve, no-inherit` lowers its body with
+    /// that copy-namespaces mode, as the prolog declaration would
+    /// (XQST0013 for contents that are not a mode).
+    #[inline(never)]
+    fn pragma_copy_namespaces(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let mode: Vec<&str> = p.contents.split(',').map(str::trim).collect();
+        let copy = match mode.as_slice() {
+            [
+                preserve @ ("preserve" | "no-preserve"),
+                inherit @ ("inherit" | "no-inherit"),
+            ] => CopyNamespaces {
+                preserve: *preserve == "preserve",
+                inherit: *inherit == "inherit",
+            },
+            _ => {
+                return Err(PlanError::w3c(
+                    "XQST0013",
+                    format!(
+                        "urdr:copy-namespaces takes a mode such as 'preserve, inherit', not '{}'",
+                        p.contents.trim()
+                    ),
+                    inner.span,
+                ));
+            }
+        };
+        let outer = std::mem::replace(&mut self.copy, copy);
+        let body = self.expr(inner);
+        self.copy = outer;
+        body
+    }
+
+    /// `urdr:static-base-uri URI` lowers and runs its body with that
+    /// static base URI: `fn:static-base-uri`, one-argument
+    /// `fn:resolve-uri`, relative URIs of `fn:doc` and the like, and the
+    /// base URI of constructed nodes follow it.
+    #[inline(never)]
+    fn pragma_static_base_uri(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let uri: Arc<str> = Arc::from(p.contents.trim());
+        let outer = self.base_uri.replace(Arc::clone(&uri));
+        let body = self.expr(inner);
+        self.base_uri = outer;
+        let mut scope = StaticScope {
+            base_uri: Some(uri),
+            ..self
+                .scopes
+                .get(self.module)
+                .map_or_else(StaticScope::predeclared, |s| (**s).clone())
+        };
+        if let Some(strip) = self.construction {
+            scope.construction_strip = strip;
+        }
+        Ok(Op::new(
+            OpKind::Scope {
+                scope: Arc::new(scope),
+                body: Box::new(body?),
+            },
+            inner.span,
+        ))
+    }
+
+    /// `urdr:namespaces p1=uri1 p2=uri2` adds namespace bindings to the
+    /// statically known namespaces of its body, so that a host such as
+    /// XSLT can give casts to QName and NOTATION types the namespaces of
+    /// the place they are written. An empty prefix (`=uri`) binds the
+    /// default.
+    #[inline(never)]
+    fn pragma_namespaces(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let mut bindings = Vec::new();
+        for b in p.contents.split_whitespace() {
+            let Some((prefix, uri)) = b.split_once('=') else {
+                return Err(PlanError::w3c(
+                    "XQST0013",
+                    format!("urdr:namespaces takes prefix=uri pairs, not '{b}'"),
+                    inner.span,
+                ));
+            };
+            bindings.push((Arc::from(prefix), Arc::from(uri)));
+        }
+        let mark = self.namespaces.len();
+        self.namespaces.extend(bindings);
+        let body = self.expr(inner);
+        self.namespaces.truncate(mark);
+        body
+    }
+
+    /// `urdr:construction strip` (or `preserve`) evaluates its body with
+    /// that construction mode, as the prolog declaration would, so a host
+    /// such as XSLT can choose the mode for each constructor.
+    #[inline(never)]
+    fn pragma_construction(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let strip = match p.contents.trim() {
+            "strip" => true,
+            "preserve" => false,
+            other => {
+                return Err(PlanError::w3c(
+                    "XQST0013",
+                    format!("urdr:construction takes 'strip' or 'preserve', not '{other}'"),
+                    inner.span,
+                ));
+            }
+        };
+        let outer = self.construction.replace(strip);
+        let body = self.expr(inner);
+        self.construction = outer;
+        let scope = StaticScope {
+            base_uri: self.base_uri.clone(),
+            construction_strip: strip,
+            ..self
+                .scopes
+                .get(self.module)
+                .map_or_else(StaticScope::predeclared, |s| (**s).clone())
+        };
+        Ok(Op::new(
+            OpKind::Scope {
+                scope: Arc::new(scope),
+                body: Box::new(body?),
+            },
+            inner.span,
+        ))
     }
 
     /// `input cast as T` for a simple type `T` of the in-scope schema
@@ -1977,6 +2102,7 @@ impl<'m> Lower<'m> {
     /// are in scope for its name, attributes and content; whitespace-only
     /// literal text between tags and enclosed expressions is dropped
     /// unless `declare boundary-space preserve` is in effect.
+    #[inline(never)]
     fn dir_element(
         &mut self,
         name: &ast::Name,
@@ -2103,18 +2229,12 @@ impl<'m> Lower<'m> {
         })
     }
 
-    /// Lowers a `where` clause onto `out`, as a predicate of the `for`
-    /// it tests where that is the same ([`crate::keyed::push_where`]).
+    /// Lowers a FLWOR expression.
     ///
-    /// A function of its own so that [`Lower::flwor`], which recurses
-    /// for every nested FLWOR expression, keeps a small stack frame.
+    /// Like [`Lower::expr`], this recurses for every nested FLWOR
+    /// expression, so each kind of clause is lowered by a function of its
+    /// own that is never inlined here.
     #[inline(never)]
-    fn where_clause(&mut self, cond: &Expr, out: &mut Vec<Clause>) -> R<()> {
-        let cond = self.expr(cond)?;
-        crate::keyed::push_where(out, cond);
-        Ok(())
-    }
-
     fn flwor(&mut self, clauses: &[ast::Clause], ret: &Expr, span: Span) -> R<OpKind> {
         let mark = self.scope.len();
         let mut out = Vec::new();
@@ -2122,184 +2242,245 @@ impl<'m> Lower<'m> {
         let mut bound: Vec<LocalVar> = Vec::new();
         for c in clauses {
             match c {
-                ast::Clause::ForScore { binding: b, score } => {
-                    let input = self.expr(&b.expr)?;
-                    let ty =
-                        b.ty.as_ref()
-                            .map(|t| seq_type(&self.schemas, t, span))
-                            .transpose()?;
-                    let var = self.bind(&b.var);
-                    let position = b.position.as_ref().map(|p| self.bind(p));
-                    let score = self.bind(score);
-                    bound.push(var.clone());
-                    bound.extend(position.clone());
-                    bound.push(score.clone());
-                    out.push(Clause::For {
-                        var,
-                        position,
-                        score: Some(score),
-                        allowing_empty: b.allowing_empty,
-                        ty,
-                        input,
-                    });
+                ast::Clause::ForScore { binding, score } => {
+                    self.for_clause(binding, Some(score), span, &mut out, &mut bound)
                 }
+                ast::Clause::For(bindings) => bindings
+                    .iter()
+                    .try_for_each(|b| self.for_clause(b, None, span, &mut out, &mut bound)),
                 ast::Clause::LetScore { score, expr } => {
-                    let scored = self.expr(expr)?;
-                    let value = Op::new(OpKind::FtScore(Box::new(scored)), expr.span);
-                    let var = self.bind(score);
-                    bound.push(var.clone());
-                    out.push(Clause::Let {
-                        var,
-                        ty: None,
-                        value,
-                    });
+                    self.let_score(score, expr, &mut out, &mut bound)
                 }
-                ast::Clause::For(bindings) => {
-                    for b in bindings {
-                        let input = self.expr(&b.expr)?;
-                        let ty =
-                            b.ty.as_ref()
-                                .map(|t| seq_type(&self.schemas, t, span))
-                                .transpose()?;
-                        let var = self.bind(&b.var);
-                        let position = b.position.as_ref().map(|p| self.bind(p));
-                        bound.push(var.clone());
-                        bound.extend(position.clone());
-                        out.push(Clause::For {
-                            var,
-                            position,
-                            score: None,
-                            allowing_empty: b.allowing_empty,
-                            ty,
-                            input,
-                        });
-                    }
-                }
-                ast::Clause::Let(bindings) => {
-                    for b in bindings {
-                        let value = self.expr(&b.expr)?;
-                        let ty =
-                            b.ty.as_ref()
-                                .map(|t| seq_type(&self.schemas, t, span))
-                                .transpose()?;
-                        let var = self.bind(&b.var);
-                        bound.push(var.clone());
-                        out.push(Clause::Let { var, ty, value });
-                    }
-                }
-                ast::Clause::Where(cond) => self.where_clause(cond, &mut out)?,
+                ast::Clause::Let(bindings) => bindings
+                    .iter()
+                    .try_for_each(|b| self.let_clause(b, span, &mut out, &mut bound)),
+                ast::Clause::Where(cond) => self.where_clause(cond, &mut out),
                 ast::Clause::Count(name) => {
                     let var = self.bind(name);
                     bound.push(var.clone());
                     out.push(Clause::Count(var));
+                    Ok(())
                 }
                 ast::Clause::OrderBy { stable, specs } => {
-                    let specs = specs
-                        .iter()
-                        .map(|s| {
-                            Ok(OrderSpec {
-                                key: self.expr(&s.expr)?,
-                                descending: s.descending.unwrap_or(false),
-                                empty_greatest: s.empty_greatest.unwrap_or(self.empty_greatest),
-                                collation: self.collation(s.collation.as_deref(), span)?,
-                            })
-                        })
-                        .collect::<R<Vec<_>>>()?;
-                    out.push(Clause::OrderBy {
-                        stable: *stable,
-                        specs,
-                    });
+                    self.order_by(*stable, specs, span, &mut out)
                 }
-                ast::Clause::GroupBy(specs) => {
-                    // `group by $k := e` is `let $k := e` followed by
-                    // `group by $k`; all the lets come first, so a key
-                    // names the last binding of its variable (`group by
-                    // $y := $y, $y := $y mod 2` groups twice on the second).
-                    let mut specs_named = Vec::with_capacity(specs.len());
-                    for g in specs {
-                        if let Some(value) = &g.expr {
-                            let mut value = self.expr(value)?;
-                            let ty =
-                                g.ty.as_ref()
-                                    .map(|t| seq_type(&self.schemas, t, span))
-                                    .transpose()?;
-                            if ty.is_some() {
-                                // The declared type is that of the atomized key.
-                                let data = urdr_xq_functions::lookup(FN, "data", Version::V3_1)
-                                    .ok_or_else(|| PlanError::not_implemented("fn:data", span))?;
-                                let s = value.span;
-                                value = Op::new(
-                                    OpKind::Call {
-                                        function: data,
-                                        args: vec![value],
-                                    },
-                                    s,
-                                );
-                            }
-                            let var = self.bind(&g.var);
-                            out.push(Clause::Let { var, ty, value });
-                        }
-                        specs_named.push((var_name(&g.var), g));
-                    }
-                    let mut keys = Vec::new();
-                    for (name, g) in specs_named {
-                        let var = self
-                            .scope
-                            .iter()
-                            .rev()
-                            .find(|v| v.name == name)
-                            .cloned()
-                            .ok_or_else(|| {
-                                PlanError::w3c(
-                                    "XQST0094",
-                                    format!(
-                                        "the grouping variable {name} is not bound by this FLWOR"
-                                    ),
-                                    span,
-                                )
-                            })?;
-                        let c = self.collation(g.collation.as_deref(), span)?;
-                        keys.push((var, c));
-                    }
-                    let others = bound
-                        .iter()
-                        .filter(|v| !keys.iter().any(|(k, _)| k.id == v.id))
-                        .cloned()
-                        .collect();
-                    for (k, _) in &keys {
-                        if !bound.iter().any(|v| v.id == k.id) {
-                            bound.push(k.clone());
-                        }
-                    }
-                    out.push(Clause::GroupBy { keys, others });
-                }
-                ast::Clause::Window(w) => {
-                    let input = self.expr(&w.expr)?;
-                    let ty =
-                        w.ty.as_ref()
-                            .map(|t| seq_type(&self.schemas, t, span))
-                            .transpose()?;
-                    let start = self.window_condition(&w.start, &mut bound)?;
-                    let end = match &w.end {
-                        Some((only, c)) => Some((*only, self.window_condition(c, &mut bound)?)),
-                        None => None,
-                    };
-                    let var = self.bind(&w.var);
-                    bound.push(var.clone());
-                    out.push(Clause::Window(Box::new(Window {
-                        tumbling: w.tumbling,
-                        var,
-                        ty,
-                        input,
-                        start,
-                        end,
-                    })));
-                }
-            }
+                ast::Clause::GroupBy(specs) => self.group_by(specs, span, &mut out, &mut bound),
+                ast::Clause::Window(w) => self.window(w, span, &mut out, &mut bound),
+            }?;
         }
         let ret = self.boxed(ret)?;
         self.scope.truncate(mark);
         Ok(OpKind::Flwor { clauses: out, ret })
+    }
+
+    /// One binding of a `for` clause, with its score variable if it has
+    /// one (XQuery Full Text).
+    #[inline(never)]
+    fn for_clause(
+        &mut self,
+        b: &ast::ForBinding,
+        score: Option<&ast::Name>,
+        span: Span,
+        out: &mut Vec<Clause>,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<()> {
+        let input = self.expr(&b.expr)?;
+        let ty =
+            b.ty.as_ref()
+                .map(|t| seq_type(&self.schemas, t, span))
+                .transpose()?;
+        let var = self.bind(&b.var);
+        let position = b.position.as_ref().map(|p| self.bind(p));
+        let score = score.map(|s| self.bind(s));
+        bound.push(var.clone());
+        bound.extend(position.clone());
+        bound.extend(score.clone());
+        out.push(Clause::For {
+            var,
+            position,
+            score,
+            allowing_empty: b.allowing_empty,
+            ty,
+            input,
+        });
+        Ok(())
+    }
+
+    /// One binding of a `let` clause.
+    #[inline(never)]
+    fn let_clause(
+        &mut self,
+        b: &ast::LetBinding,
+        span: Span,
+        out: &mut Vec<Clause>,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<()> {
+        let value = self.expr(&b.expr)?;
+        let ty =
+            b.ty.as_ref()
+                .map(|t| seq_type(&self.schemas, t, span))
+                .transpose()?;
+        let var = self.bind(&b.var);
+        bound.push(var.clone());
+        out.push(Clause::Let { var, ty, value });
+        Ok(())
+    }
+
+    /// `let score $s := e` (XQuery Full Text).
+    #[inline(never)]
+    fn let_score(
+        &mut self,
+        score: &ast::Name,
+        expr: &Expr,
+        out: &mut Vec<Clause>,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<()> {
+        let scored = self.expr(expr)?;
+        let value = Op::new(OpKind::FtScore(Box::new(scored)), expr.span);
+        let var = self.bind(score);
+        bound.push(var.clone());
+        out.push(Clause::Let {
+            var,
+            ty: None,
+            value,
+        });
+        Ok(())
+    }
+
+    /// Lowers a `where` clause onto `out`, as a predicate of the `for`
+    /// it tests where that is the same ([`crate::keyed::push_where`]).
+    #[inline(never)]
+    fn where_clause(&mut self, cond: &Expr, out: &mut Vec<Clause>) -> R<()> {
+        let cond = self.expr(cond)?;
+        crate::keyed::push_where(out, cond);
+        Ok(())
+    }
+
+    /// An `order by` clause.
+    #[inline(never)]
+    fn order_by(
+        &mut self,
+        stable: bool,
+        specs: &[ast::OrderSpec],
+        span: Span,
+        out: &mut Vec<Clause>,
+    ) -> R<()> {
+        let specs = specs
+            .iter()
+            .map(|s| {
+                Ok(OrderSpec {
+                    key: self.expr(&s.expr)?,
+                    descending: s.descending.unwrap_or(false),
+                    empty_greatest: s.empty_greatest.unwrap_or(self.empty_greatest),
+                    collation: self.collation(s.collation.as_deref(), span)?,
+                })
+            })
+            .collect::<R<Vec<_>>>()?;
+        out.push(Clause::OrderBy { stable, specs });
+        Ok(())
+    }
+
+    /// A `group by` clause.
+    #[inline(never)]
+    fn group_by(
+        &mut self,
+        specs: &[ast::GroupingSpec],
+        span: Span,
+        out: &mut Vec<Clause>,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<()> {
+        // `group by $k := e` is `let $k := e` followed by
+        // `group by $k`; all the lets come first, so a key
+        // names the last binding of its variable (`group by
+        // $y := $y, $y := $y mod 2` groups twice on the second).
+        let mut specs_named = Vec::with_capacity(specs.len());
+        for g in specs {
+            if let Some(value) = &g.expr {
+                let mut value = self.expr(value)?;
+                let ty =
+                    g.ty.as_ref()
+                        .map(|t| seq_type(&self.schemas, t, span))
+                        .transpose()?;
+                if ty.is_some() {
+                    // The declared type is that of the atomized key.
+                    let data = urdr_xq_functions::lookup(FN, "data", Version::V3_1)
+                        .ok_or_else(|| PlanError::not_implemented("fn:data", span))?;
+                    let s = value.span;
+                    value = Op::new(
+                        OpKind::Call {
+                            function: data,
+                            args: vec![value],
+                        },
+                        s,
+                    );
+                }
+                let var = self.bind(&g.var);
+                out.push(Clause::Let { var, ty, value });
+            }
+            specs_named.push((var_name(&g.var), g));
+        }
+        let mut keys = Vec::new();
+        for (name, g) in specs_named {
+            let var = self
+                .scope
+                .iter()
+                .rev()
+                .find(|v| v.name == name)
+                .cloned()
+                .ok_or_else(|| {
+                    PlanError::w3c(
+                        "XQST0094",
+                        format!("the grouping variable {name} is not bound by this FLWOR"),
+                        span,
+                    )
+                })?;
+            let c = self.collation(g.collation.as_deref(), span)?;
+            keys.push((var, c));
+        }
+        let others = bound
+            .iter()
+            .filter(|v| !keys.iter().any(|(k, _)| k.id == v.id))
+            .cloned()
+            .collect();
+        for (k, _) in &keys {
+            if !bound.iter().any(|v| v.id == k.id) {
+                bound.push(k.clone());
+            }
+        }
+        out.push(Clause::GroupBy { keys, others });
+        Ok(())
+    }
+
+    /// A window clause.
+    #[inline(never)]
+    fn window(
+        &mut self,
+        w: &ast::WindowClause,
+        span: Span,
+        out: &mut Vec<Clause>,
+        bound: &mut Vec<LocalVar>,
+    ) -> R<()> {
+        let input = self.expr(&w.expr)?;
+        let ty =
+            w.ty.as_ref()
+                .map(|t| seq_type(&self.schemas, t, span))
+                .transpose()?;
+        let start = self.window_condition(&w.start, bound)?;
+        let end = match &w.end {
+            Some((only, c)) => Some((*only, self.window_condition(c, bound)?)),
+            None => None,
+        };
+        let var = self.bind(&w.var);
+        bound.push(var.clone());
+        out.push(Clause::Window(Box::new(Window {
+            tumbling: w.tumbling,
+            var,
+            ty,
+            input,
+            start,
+            end,
+        })));
+        Ok(())
     }
 
     /// Binds a window condition's variables, then lowers its `when`
@@ -2329,6 +2510,7 @@ impl<'m> Lower<'m> {
         })
     }
 
+    #[inline(never)]
     fn binary(&mut self, op: BinaryOp, lhs: &Expr, rhs: &Expr, e: &Expr) -> R<OpKind> {
         if op == BinaryOp::Concat {
             let mut parts = Vec::new();
@@ -2354,10 +2536,18 @@ impl<'m> Lower<'m> {
         Ok(())
     }
 
+    #[inline(never)]
     fn path(&mut self, root: PathRoot, steps: &[ast::Step], e: &Expr) -> R {
         let schemas = Arc::clone(&self.schemas);
         path(&schemas, root, steps, e, &mut |x| self.expr(x))
     }
+}
+
+/// The last pragma of an extension expression that is Urdr's `urdr:local`.
+fn urdr_pragma<'a>(pragmas: &'a [ast::Pragma], local: &str) -> Option<&'a ast::Pragma> {
+    pragmas.iter().rev().find(|p| {
+        p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE) && p.name.local == local
+    })
 }
 
 fn catch_test(t: &ast::NameTest, span: Span) -> R<ErrorTest> {
