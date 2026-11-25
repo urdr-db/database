@@ -5,7 +5,8 @@
 //! - Function arguments (XPath 3.1, section 3.1.5.2): where a function
 //!   expects a single item, only the first item of the argument is passed;
 //!   where it expects a string, the argument becomes `fn:string` of it;
-//!   where it expects a number, `fn:number` of it.
+//!   where it expects a number, `fn:number` of it, so an empty argument
+//!   is `NaN` there.
 //! - Arithmetic (section 3.5): each operand is its first atomic value,
 //!   converted with `fn:number`; an empty operand makes the result `NaN`.
 //! - General comparisons (section 3.7.2): a boolean operand turns the other
@@ -90,7 +91,10 @@ fn convert(arg: &mut Vec<Item>, ty: &str, span: Span) -> R<()> {
         None => (ty, false),
     };
     arg.truncate(1);
-    let missing = arg.is_empty() && !optional;
+    // `fn:number(())` is `NaN`, so an empty argument for a number is one
+    // even where the parameter is optional: `round(())` is `NaN`.
+    let numeric = matches!(base, "xs:double" | "xs:numeric");
+    let missing = arg.is_empty() && (!optional || numeric);
     match base {
         "xs:string" => {
             let fits = matches!(arg.first(), Some(Item::Atomic(a))

@@ -255,10 +255,23 @@ pub(crate) fn substitute_xslt_functions(
                     }
                     _ => {
                         let arity = integer_arg(args);
+                        // Outside static expressions, stylesheet functions
+                        // and a computed arity are for the call to decide
+                        // when it runs.
+                        let builtin = [XSLT_NS, FN_NS, crate::generate::EXSLT_COMMON_NS]
+                            .contains(&qname.uri.as_str());
+                        if !strict && (!builtin || (args.len() == 2 && arity.is_none())) {
+                            return Ok(());
+                        }
                         let available = if qname.uri == XSLT_NS || qname.uri == FN_NS {
                             xslt_function(&qname.local, arity.unwrap_or(1))
                                 || (qname.local == "stream-available"
                                     && arity.is_none_or(|a| a == 1))
+                                // The functions that need a stylesheet's
+                                // dynamic context are not available in a
+                                // static expression.
+                                || (!strict
+                                    && crate::generate::is_xslt_function(&qname.local, arity))
                                 || urdr_xq_functions::lookup(FN_NS, &qname.local, Version::V3_1)
                                     .is_some_and(|f| arity.is_none_or(|a| f.accepts(a)))
                         } else if qname.uri == crate::generate::EXSLT_COMMON_NS {

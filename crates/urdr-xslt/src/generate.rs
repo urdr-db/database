@@ -610,7 +610,7 @@ fn copy_of(items: Expr) -> Result<Expr> {
 
 /// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
 /// is replaced by the expression `holes` gives for `_name`.
-fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
+pub(crate) fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
     let options = urdr_xq_syntax::ParseOptions {
         language: urdr_xq_syntax::Language::XQuery,
         version: urdr_xq_syntax::Version::V3_1,
@@ -986,18 +986,15 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
             } else {
                 "0 to 20".to_owned()
             };
-            let xslt_functions = [
-                ("system-property", "1"),
-                ("element-available", "1"),
-                ("type-available", "1"),
-                ("function-available", "(1, 2)"),
-                ("available-system-properties", "0"),
-                ("stream-available", "1"),
-            ]
-            .iter()
-            .map(|(f, k)| format!("({l} eq {} and {a} = {k})", quote(f)))
-            .collect::<Vec<_>>()
-            .join(" or ");
+            // One comparison with a list, which stays shallow however
+            // many functions it holds.
+            let xslt_functions = format!(
+                "(for {n} in {a} return {l} || '#' || {n}) = ({})",
+                xslt_only_functions()
+                    .map(|(f, k)| quote(&format!("{f}#{k}")))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
             format!(
                 "let {a} := {arities} return \
                  ({u} = ({xslt}, {}) and ({xslt_functions})) or \
@@ -1028,6 +1025,21 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
                 then {error} else ({value})",
         quote(default)
     )
+}
+
+/// The functions XSLT adds to those of XPath, by name and arity: the
+/// ones the engine does not have.
+fn xslt_only_functions() -> impl Iterator<Item = (&'static str, u8)> {
+    XSLT_FUNCTION_REFS
+        .iter()
+        .copied()
+        .chain([("key", 2), ("key", 3), ("current-output-uri", 0)])
+}
+
+/// Whether `local` is one of the functions XSLT adds, in the standard
+/// function namespace, with `arity` arguments or, with `None`, any.
+pub(crate) fn is_xslt_function(local: &str, arity: Option<usize>) -> bool {
+    xslt_only_functions().any(|(f, a)| f == local && arity.is_none_or(|n| n == usize::from(a)))
 }
 
 /// The XSLT functions, by name and arity, that the engine does not have
@@ -2214,6 +2226,14 @@ pub fn generate_with(
             && d.element.name == "global-context-item"
             && d.element.text("use").map(str::trim) == Some("absent")
     });
+    // The global variables of a used package have no focus either: the
+    // global context item is absent in a library package (section 5.3.3).
+    let from_used: Vec<&XslElement> = s
+        .declarations
+        .iter()
+        .filter(|d| d.package != 0)
+        .map(|d| &d.element)
+        .collect();
     for d in g.globals_in_order()? {
         let n = qname_of(d, "name").unwrap_or_default();
         let is_param = d.name == "param";
@@ -2222,7 +2242,7 @@ pub fn generate_with(
         g.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
         g.collation = d.settings.default_collation.clone();
         let mut value = g.variable_value(d)?;
-        if absent_focus {
+        if absent_focus || from_used.iter().any(|e| std::ptr::eq(*e, d)) {
             value = ex(ExprKind::DynamicCall {
                 base: Box::new(inline_fn(Vec::new(), value)),
                 args: Vec::new(),
@@ -3648,6 +3668,39 @@ impl<'s> Gen<'s> {
     /// The built-in template rule of mode `i` for `$node` (section 6.8).
     fn builtin_rule(&self, i: usize) -> Expr {
         let node = || gvar("node");
+        let recurse = |sel: Expr| {
+            call(
+                GEN_NS,
+                &format!("m{i}"),
+                vec![sel, gvar("params"), gvar("tunnel")],
+            )
+        };
+        // An array: templates are applied to its members.
+        let is_array = || {
+            ex(ExprKind::InstanceOf(
+                Box::new(node()),
+                Box::new(SequenceType::Item(
+                    urdr_xq_syntax::ast::ItemType::AnyArray,
+                    urdr_xq_syntax::ast::Occurrence::One,
+                )),
+            ))
+        };
+        let members = || {
+            recurse(ex(ExprKind::Lookup {
+                base: Box::new(node()),
+                key: urdr_xq_syntax::ast::KeySpecifier::Wildcard,
+            }))
+        };
+        let rule = self.builtin_node_rule(i);
+        match self.modes[i].1.on_no_match.as_str() {
+            "deep-copy" | "deep-skip" | "fail" => rule,
+            _ => if_(is_array(), members(), rule),
+        }
+    }
+
+    /// The built-in template rule of mode `i` for anything but an array.
+    fn builtin_node_rule(&self, i: usize) -> Expr {
+        let node = || gvar("node");
         let children = || {
             path(
                 node(),
@@ -3662,7 +3715,6 @@ impl<'s> Gen<'s> {
                 vec![sel, gvar("params"), gvar("tunnel")],
             )
         };
-        // On the streamed node the children are streamed instead.
         let streamed = self.streamed(i);
         let recurse_children = || {
             let r = recurse(children());
@@ -5161,17 +5213,21 @@ impl Gen<'_> {
         } else {
             let start_at = if x.attr("group-adjacent").is_some() {
                 keyed(self, "group-adjacent", true)?;
-                format!("not(deep-equal({klv}[$p], {klv}[$p - 1]{coll}))")
+                format!("not(deep-equal({klv}[$Q{{{GEN_NS}}}p], {klv}[$Q{{{GEN_NS}}}p - 1]{coll}))")
             } else if let Some(pattern) = pattern_attr(x, "group-starting-with") {
                 let pattern = self.prepare_pattern(pattern.clone());
                 let m = self.matches(&pattern, var(gname("_item")));
                 holes.push(("_match", m));
-                format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p] return $Q{{{GEN_NS}}}_match)")
+                format!(
+                    "(let $Q{{{GEN_NS}}}_item := {sv}[$Q{{{GEN_NS}}}p] return $Q{{{GEN_NS}}}_match)"
+                )
             } else if let Some(pattern) = pattern_attr(x, "group-ending-with") {
                 let pattern = self.prepare_pattern(pattern.clone());
                 let m = self.matches(&pattern, var(gname("_item")));
                 holes.push(("_match", m));
-                format!("(let $Q{{{GEN_NS}}}_item := {sv}[$p - 1] return $Q{{{GEN_NS}}}_match)")
+                format!(
+                    "(let $Q{{{GEN_NS}}}_item := {sv}[$Q{{{GEN_NS}}}p - 1] return $Q{{{GEN_NS}}}_match)"
+                )
             } else {
                 return Err(err(
                     "XTSE1080",
@@ -5182,7 +5238,7 @@ impl Gen<'_> {
                 "_st",
                 parse_template(
                     &format!(
-                        "for $p in 1 to {nv} return if ($p eq 1 or {start_at}) then $p else ()"
+                        "for $Q{{{GEN_NS}}}p in 1 to {nv} return if ($Q{{{GEN_NS}}}p eq 1 or {start_at}) then $Q{{{GEN_NS}}}p else ()"
                     ),
                     Vec::new(),
                 )?,
