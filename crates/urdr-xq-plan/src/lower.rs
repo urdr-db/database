@@ -2103,6 +2103,18 @@ impl<'m> Lower<'m> {
         })
     }
 
+    /// Lowers a `where` clause onto `out`, as a predicate of the `for`
+    /// it tests where that is the same ([`crate::keyed::push_where`]).
+    ///
+    /// A function of its own so that [`Lower::flwor`], which recurses
+    /// for every nested FLWOR expression, keeps a small stack frame.
+    #[inline(never)]
+    fn where_clause(&mut self, cond: &Expr, out: &mut Vec<Clause>) -> R<()> {
+        let cond = self.expr(cond)?;
+        crate::keyed::push_where(out, cond);
+        Ok(())
+    }
+
     fn flwor(&mut self, clauses: &[ast::Clause], ret: &Expr, span: Span) -> R<OpKind> {
         let mark = self.scope.len();
         let mut out = Vec::new();
@@ -2175,10 +2187,7 @@ impl<'m> Lower<'m> {
                         out.push(Clause::Let { var, ty, value });
                     }
                 }
-                ast::Clause::Where(cond) => {
-                    let cond = self.expr(cond)?;
-                    crate::keyed::push_where(&mut out, cond);
-                }
+                ast::Clause::Where(cond) => self.where_clause(cond, &mut out)?,
                 ast::Clause::Count(name) => {
                     let var = self.bind(name);
                     bound.push(var.clone());
