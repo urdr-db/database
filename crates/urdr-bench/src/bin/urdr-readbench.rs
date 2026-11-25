@@ -20,7 +20,9 @@
 //! - one big document (XMark at `--xmark`, 0.1 by default: about 10 MB)
 //!   fetched whole.
 //!
-//! It uses mimalloc, as the server does (decision `memory-allocator`).
+//! It uses mimalloc, as the server does (decision `memory-allocator`), on
+//! Linux, where the benchmark runs: mimalloc is built from C, and the
+//! cross-target clippy jobs cannot compile it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -34,6 +36,7 @@ use urdr_engine::{
     StoreMode,
 };
 
+#[cfg(target_os = "linux")]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
