@@ -133,6 +133,23 @@ fn nilled_and_ids_come_from_validation() {
 }
 
 #[test]
+fn ids_of_a_preserved_copy_are_looked_up_in_the_copy() {
+    // A copy keeps the `is-id` property of its typed nodes, so fn:id finds
+    // them in the new tree, and repeated calls give the same answer.
+    assert!(boolean(
+        "let $d := document { /root/item } return \
+         id('x', $d) is $d/item[1]/key and element-with-id('y', $d) is $d/item[2] \
+         and id('x', $d) is id('x', $d) and empty(id('z', $d))"
+    ));
+    // The first element in document order wins when an ID repeats, and
+    // xml:id identifies a constructed element.
+    assert!(boolean(
+        "let $d := document { /root/item, /root/item[1], <c xml:id='w'/> } return \
+         id('x', $d) is $d/item[1]/key and id('w', $d) is $d/c"
+    ));
+}
+
+#[test]
 fn construction_preserve_keeps_the_types_of_copies() {
     // The default construction mode is preserve (XQuery 3.1, section C.1).
     assert!(boolean(
