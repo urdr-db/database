@@ -22,3 +22,8 @@ opt-level = 1
 opt-level = 1
 [profile.dev.package.urdr-nodestore]
 opt-level = 1
+# Third-party crates build without debug info (the workspace crates keep
+# file and line numbers for backtraces): a smaller target directory, so the
+# test job stays within the runner's disk.
+[profile.dev.package."*"]
+debug = false
