@@ -23,6 +23,7 @@ prefixes below are already declared in every query, so you can write
 | `validate` | `urn:urdr:validate` | RELAX NG and Schematron checks |
 | `xpath` | `urn:urdr:xpath` | Running XPath given as a string |
 | `urdr` | `urn:urdr` | Unparsed entities of a document; deleting and renaming documents in update queries |
+| `file` | `http://expath.org/ns/file` | Reading files and listing folders the server opens: the [EXPath File Module](https://expath.org/spec/file/4.0) |
 
 ## Full-text search (`ft:`)
 
@@ -158,6 +159,35 @@ like `insert node` or `fn:put`:
 The standard `fn:put($node, $uri)` stores a new document, or replaces
 one. One query may do only one of these three things to each document,
 or it fails with `urdr:UPD0001`.
+
+## Files and folders (`file:`)
+
+The EXPath File Module, as BaseX and eXist-db ship it, reads files and
+lists folders, but only in folders the server opens, and only for users
+with the `files` grant ([Reading files with
+`file:`](security.md#reading-files-with-file)). Paths are native
+(`/srv/tei/a.xml`, `C:\tei\a.xml`) or `file:` URIs, and must be
+absolute.
+
+| Function | Gives |
+| --- | --- |
+| `file:exists($path)`, `file:is-dir($path)`, `file:is-file($path)` | Whether something, a folder or a plain file is there. |
+| `file:size($path)`, `file:last-modified($path)` | Its size in bytes (0 for a folder), and when it last changed, in UTC. |
+| `file:list($dir)`, `file:list($dir, true())`, `file:list($dir, true(), '*.xml')` | The names in a folder, sorted; with `true()` also those in its sub-folders, as relative paths; with a pattern only names that match it (`*` any characters, `?` one). A folder's name ends with the separator. |
+| `file:children($dir)`, `file:descendants($dir)` | The same as full paths, one level or all of them. |
+| `file:read-text($file)`, `file:read-text($file, 'ISO-8859-1')`, `file:read-text($file, 'UTF-8', true())` | The text of a file, in UTF-8 or the encoding named; with `true()`, bytes that do not decode become `�` instead of an error. |
+| `file:read-text-lines($file, ...)` | The same, one string per line. |
+| `file:read-binary($file)`, `file:read-binary($file, $offset, $length)` | The bytes, as `xs:base64Binary`, or a part of them. |
+| `file:path-to-native($path)` | The path of something that exists, with `.` and `..` taken out. |
+| `file:name($path)`, `file:parent($path)`, `file:resolve-path($path, $base)`, `file:path-to-uri($path)`, `file:is-absolute($path)` | Work on the text of a path, touch no file and need no grant. |
+| `file:dir-separator()`, `file:path-separator()`, `file:line-separator()`, `file:base-dir()` | The server's separators, and the folder of the query's base URI when that is a `file:` URI. |
+
+Errors have the module's own codes, which `try`/`catch` can catch by name:
+`file:not-found`, `file:is-dir`, `file:no-dir`, `file:is-relative`,
+`file:unknown-encoding`, `file:out-of-range`, and `file:io-error` for a
+path outside the opened folders or without the grant. Writing files is
+not available yet; `file:current-dir` and `file:temp-dir` are left out,
+since the server's own folders are none of a query's business.
 
 ## See also
 

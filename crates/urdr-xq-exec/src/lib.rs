@@ -36,6 +36,7 @@ pub use flwor::ORDER_KEYS;
 mod documents;
 mod eval;
 mod evaluate;
+mod file;
 mod flwor;
 mod fulltext;
 mod functions;
@@ -54,8 +55,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
+pub use file::file_uri_path;
 pub use functions::builtin_schema_documents;
 pub use schema_xpath::SchemaXPath;
+pub use urdr_xq_functions::FILE_NAMESPACE;
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
 use urdr_xdm::{Item, NodeHandle, Sequence, XdmError};
@@ -64,7 +67,8 @@ use urdr_xq_plan::{ModulePlace, Op, PlanError};
 /// An error raised while running a query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DynamicError {
-    /// The error code's namespace: [`ERR_NAMESPACE`] or [`URDR_NAMESPACE`].
+    /// The error code's namespace: [`ERR_NAMESPACE`], [`URDR_NAMESPACE`],
+    /// or [`FILE_NAMESPACE`] for the errors of the EXPath File functions.
     pub namespace: &'static str,
     /// The local part of the code, such as `XPTY0004`.
     pub code: &'static str,
@@ -159,6 +163,16 @@ impl DynamicError {
         }
     }
 
+    /// An error of the EXPath File functions, in [`FILE_NAMESPACE`], such
+    /// as `file:not-found`.
+    #[must_use]
+    pub fn file(code: &'static str, message: impl Into<String>, span: Span) -> Self {
+        Self {
+            namespace: FILE_NAMESPACE,
+            ..Self::w3c(code, message, span)
+        }
+    }
+
     /// `urdr:CANC0001` or `urdr:TIME0001`.
     #[must_use]
     pub fn stopped(reason: StopReason, span: Span) -> Self {
@@ -204,10 +218,10 @@ impl DynamicError {
                 None => r.code.local_name().to_owned(),
             };
         }
-        let prefix = if self.namespace == URDR_NAMESPACE {
-            "urdr"
-        } else {
-            "err"
+        let prefix = match self.namespace {
+            URDR_NAMESPACE => "urdr",
+            FILE_NAMESPACE => "file",
+            _ => "err",
         };
         format!("{prefix}:{}", self.code)
     }
@@ -790,6 +804,85 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     fn resource_bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
         self.unparsed_text(uri, None).map(String::into_bytes)
     }
+
+    /// What is at the absolute path `path`, for the EXPath File functions
+    /// (`file:exists`, `file:size` and the like), or `None` if nothing is
+    /// there. The default opens no files.
+    ///
+    /// # Errors
+    /// `file:io-error` if the path may not be used or cannot be read.
+    fn file_entry(&self, path: &std::path::Path) -> Result<Option<FileEntry>, DynamicError> {
+        Err(no_files(path))
+    }
+
+    /// The entries of the folder `path`, sorted by name, for `file:list`
+    /// and its relatives.
+    ///
+    /// # Errors
+    /// `file:no-dir` if `path` is not a folder, `file:io-error` as for
+    /// [`AvailableDocuments::file_entry`].
+    fn file_list(&self, path: &std::path::Path) -> Result<Vec<FileEntry>, DynamicError> {
+        Err(no_files(path))
+    }
+
+    /// The bytes of the file `path`, for `file:read-binary`.
+    ///
+    /// # Errors
+    /// `file:not-found`, `file:is-dir`, or `file:io-error` as for
+    /// [`AvailableDocuments::file_entry`]; `urdr:LIMT0001` past the query's
+    /// memory limit.
+    fn file_bytes(&self, path: &std::path::Path) -> Result<Vec<u8>, DynamicError> {
+        Err(no_files(path))
+    }
+
+    /// The text of the file `path` in `encoding`, for `file:read-text`:
+    /// bytes that do not decode, and characters XML cannot hold, become
+    /// U+FFFD with `fallback`, else they are an error.
+    ///
+    /// # Errors
+    /// As [`AvailableDocuments::file_bytes`]; `file:unknown-encoding` for
+    /// an encoding the host does not know, and `file:io-error` for text
+    /// that does not decode.
+    fn file_text(
+        &self,
+        path: &std::path::Path,
+        encoding: &str,
+        fallback: bool,
+    ) -> Result<String, DynamicError> {
+        let _ = (encoding, fallback);
+        Err(no_files(path))
+    }
+}
+
+/// One file or folder, as [`AvailableDocuments::file_entry`] and
+/// [`AvailableDocuments::file_list`] give it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileEntry {
+    /// Its name, without its folder.
+    pub name: String,
+    /// A folder.
+    pub folder: bool,
+    /// A plain file. An entry that is neither is a device, pipe or socket.
+    pub file: bool,
+    /// Reached through a symbolic link: `file:list` does not go into such
+    /// a folder, so a link cannot make it go round in circles.
+    pub link: bool,
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was last changed, in nanoseconds since 1970-01-01 UTC, if
+    /// known.
+    pub modified: Option<i128>,
+}
+
+fn no_files(path: &std::path::Path) -> DynamicError {
+    DynamicError::file(
+        "io-error",
+        format!(
+            "cannot use {}: no files are open to this query",
+            path.display()
+        ),
+        Span::default(),
+    )
 }
 
 /// A lazy stream of result items. Errors end the stream.
