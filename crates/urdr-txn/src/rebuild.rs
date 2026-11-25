@@ -92,6 +92,48 @@ impl VTree {
     }
 }
 
+impl<F: Fs + Clone> Database<F> {
+    /// Checks that nothing else uses the database: no transaction runs, no
+    /// rebuild or backup is under way, and no snapshot is in use. It
+    /// changes nothing and holds nothing off.
+    ///
+    /// For a build that first commits transactions of its own and then
+    /// rebuilds trees ([`VTree::rebuild`]), such as the index build after
+    /// a bulk import (decision `bulk-import`): a snapshot taken before
+    /// those commits is older than the newest commit once they are made,
+    /// so the rebuild at the end would be refused, and a transaction left
+    /// open would refuse it too. Asking first saves the work in between.
+    /// The rebuild itself still checks when it starts.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`] while a transaction runs, a rebuild or a backup
+    /// is under way, or any snapshot is in use; [`TxnError::Retired`]
+    /// after a compaction.
+    pub async fn check_idle(&self) -> Result<()> {
+        self.reap().await?;
+        let s = self.inner.state.borrow();
+        if s.retired {
+            return Err(TxnError::Retired);
+        }
+        if !s.active.is_empty() {
+            return Err(TxnError::Busy(format!(
+                "{} transactions are running",
+                s.active.len()
+            )));
+        }
+        if s.copying {
+            return Err(TxnError::Busy("a backup is copying the database".into()));
+        }
+        if s.rebuilding {
+            return Err(TxnError::Busy("a tree is being rebuilt".into()));
+        }
+        if !self.inner.readers.borrow().is_empty() {
+            return Err(TxnError::Busy("a reader uses a snapshot".into()));
+        }
+        Ok(())
+    }
+}
+
 impl<F: Fs + Clone> Rebuild<F> {
     /// The snapshot to read the new records' sources from. No transaction
     /// commits until the rebuild ends, so it stays the newest.

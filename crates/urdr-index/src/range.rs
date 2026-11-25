@@ -12,7 +12,7 @@
 //! engine supplies. [`SimpleKeyEvaluator`] covers plain relative paths and
 //! is the default until the engine plugs in the full evaluator.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fmt;
 use std::ops::Bound;
 use std::sync::Arc;
@@ -847,7 +847,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
         doc: &Arc<StoredDocument>,
     ) -> Result<Vec<Entry>> {
         let targets: HashSet<PathId> = paths.match_paths(&index.def.target).into_iter().collect();
-        entries_with(index, eval, &targets, paths.postings_of(doc).await?, doc)
+        entries_with(index, eval, &targets, &paths.postings_of(doc).await?, doc)
     }
 }
 
@@ -857,14 +857,79 @@ fn entries_with(
     index: &RangeIndexHandle,
     eval: &dyn KeyEvaluator,
     targets: &HashSet<PathId>,
-    postings: Vec<(PathId, OrdPath)>,
+    postings: &[(PathId, OrdPath)],
     doc: &Arc<StoredDocument>,
 ) -> Result<Vec<Entry>> {
     let labels = postings
-        .into_iter()
+        .iter()
         .filter(|(path, _)| targets.contains(path))
-        .map(|(_, label)| label);
+        .map(|(_, label)| label.clone());
     node_entries(index, eval, labels, doc)
+}
+
+/// Finds the entries documents make in one range index, without storage:
+/// the index and the paths its target matches. A build that reads each
+/// document once for several indexes (decision `bulk-import`) hands one
+/// to its helper threads for each range index.
+#[derive(Debug, Clone)]
+pub struct RangeKeys {
+    index: RangeIndexHandle,
+    targets: HashSet<PathId>,
+}
+
+impl RangeKeys {
+    /// For `index`, with the paths its target matches in `paths` now: take
+    /// it after the snapshot the documents are read from, so it knows
+    /// every path they use.
+    pub fn new<F: Fs + Clone>(index: &RangeIndexHandle, paths: &PathIndex<F>) -> Self {
+        Self {
+            index: index.clone(),
+            targets: paths.match_paths(&index.def.target).into_iter().collect(),
+        }
+    }
+
+    /// The ID of the index.
+    pub fn index(&self) -> u64 {
+        self.index.id
+    }
+
+    /// The entries of `doc`, given the path of each of its elements and
+    /// attributes in document order
+    /// ([`PathTable::postings_of`](crate::PathTable::postings_of)), with
+    /// its keys computed by `eval`.
+    ///
+    /// # Errors
+    /// A key expression that fails on one of the document's nodes.
+    pub fn entries(
+        &self,
+        eval: &dyn KeyEvaluator,
+        postings: &[(PathId, OrdPath)],
+        doc: &Arc<StoredDocument>,
+    ) -> Result<RangeEntries> {
+        Ok(RangeEntries {
+            index: self.index.id,
+            doc: doc.doc_id(),
+            entries: entries_with(&self.index, eval, &self.targets, postings, doc)?,
+        })
+    }
+}
+
+/// The entries of one document in one range index
+/// ([`RangeKeys::entries`]), for [`RangeRebuild::push`].
+pub struct RangeEntries {
+    index: u64,
+    doc: u64,
+    entries: Vec<Entry>,
+}
+
+impl fmt::Debug for RangeEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeEntries")
+            .field("index", &self.index)
+            .field("doc", &self.doc)
+            .field("entries", &self.entries.len())
+            .finish()
+    }
 }
 
 /// The entries of the nodes `labels` of `doc` in `index`, sorted.
@@ -1015,6 +1080,34 @@ impl<F: Fs + Clone> RangeIndex<F> {
         })
     }
 
+    /// Starts replacing every entry of the indexes `indexes` in place
+    /// (decision `bulk-import`), for a build that reads each document once
+    /// for several indexes: the documents' entries, found elsewhere
+    /// ([`RangeKeys::entries`]), are pushed into the returned
+    /// [`RangeRebuild`], which sorts them, in memory up to about `memory`
+    /// bytes and in run files of its own beyond that, so it can run beside
+    /// a value index rebuild. [`RangeRebuild::finish`] writes them page by
+    /// page.
+    ///
+    /// Remove the indexes' per-document summaries first
+    /// ([`clear_documents`](Self::clear_documents)): each push writes the
+    /// document's new one.
+    ///
+    /// # Errors
+    /// Storage errors removing the runs an earlier sort left.
+    pub async fn rebuild(
+        &self,
+        indexes: impl IntoIterator<Item = u64>,
+        memory: usize,
+    ) -> Result<RangeRebuild<'_, F>> {
+        let sorter = Sorter::named(self.db.fs().clone(), self.db.dir(), "ranges", memory).await?;
+        Ok(RangeRebuild {
+            ranges: self,
+            indexes: indexes.into_iter().collect(),
+            sorter,
+        })
+    }
+
     fn by_doc_key(index: u64, doc: u64) -> [u8; 16] {
         let mut k = [0u8; 16];
         k[..8].copy_from_slice(&index.to_be_bytes());
@@ -1115,7 +1208,7 @@ impl<F: Fs + Clone> RangeIndex<F> {
     /// Deletes every entry of `index` in `txn`.
     /// Removes the per-document summaries of `index` in `txn`, leaving
     /// its entries, for a build that replaces those in place
-    /// ([`RangeWriter::rebuild`]).
+    /// ([`RangeRebuild`]).
     pub async fn clear_documents(&self, txn: &Txn<F>, index: u64) -> Result<()> {
         let prefix = index.to_be_bytes();
         for (k, _) in self
@@ -1272,9 +1365,10 @@ impl<F: Fs + Clone> RangeIndex<F> {
 /// A build of a range index over many documents, started with
 /// [`RangeIndex::build`]. Documents go in with [`add`](Self::add), in
 /// increasing ID order; their entries are written in key order at the
-/// end, by [`finish`](Self::finish) in a transaction or by
-/// [`RangeWriter::rebuild`] in place. The index holds the same entries as
-/// if each document had been added with [`RangeIndex::add`].
+/// end, by [`finish`](Self::finish) in a transaction. The index holds the
+/// same entries as if each document had been added with
+/// [`RangeIndex::add`]. A build after a bulk import, which replaces the
+/// entries in place, uses [`RangeRebuild`].
 ///
 /// When the key evaluator offers evaluators for other threads
 /// ([`KeyEvaluator::for_threads`]), helper threads decode each document
@@ -1361,7 +1455,7 @@ impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
                         let ev = ev.get_or_insert_with(|| factory());
                         let doc = doc.decode()?;
                         let postings = table.postings_of(&doc)?;
-                        let entries = entries_with(&index, &**ev, &targets, postings, &doc)?;
+                        let entries = entries_with(&index, &**ev, &targets, &postings, &doc)?;
                         Ok((doc.doc_id(), entries))
                     },
                 ));
@@ -1418,7 +1512,7 @@ impl<'a, F: Fs + Clone> RangeBuild<'a, F> {
     /// Writes the summaries of the last documents in `txn`, sorts the
     /// entries and returns a writer for them, so a caller that need not
     /// add them in one transaction can write them in batches
-    /// ([`RangeWriter::write`]) or in place ([`RangeWriter::rebuild`]).
+    /// ([`RangeWriter::write`]).
     pub async fn into_writer(mut self, txn: &Txn<F>) -> Result<RangeWriter<'a, F>> {
         if let Some(mut p) = self.pipeline.take() {
             while p.pending() > 0 {
@@ -1439,8 +1533,7 @@ fn helper_failed(e: PipelineFailed) -> IndexError {
 }
 
 /// The sorted entries of a [`RangeBuild`], written in key order by
-/// [`write`](Self::write) or [`rebuild`](Self::rebuild).
-/// [`close`](Self::close) removes the run files.
+/// [`write`](Self::write). [`close`](Self::close) removes the run files.
 pub struct RangeWriter<'a, F: Fs + Clone> {
     ranges: &'a RangeIndex<F>,
     index: &'a RangeIndexHandle,
@@ -1455,9 +1548,6 @@ impl<F: Fs + Clone> fmt::Debug for RangeWriter<'_, F> {
     }
 }
 
-/// Entries copied per read when a rebuild keeps other indexes' entries.
-const OLD_BATCH: usize = 4096;
-
 impl<F: Fs + Clone> RangeWriter<'_, F> {
     /// Writes up to `max` more entries in `txn`; returns whether all are
     /// written.
@@ -1471,81 +1561,162 @@ impl<F: Fs + Clone> RangeWriter<'_, F> {
         Ok(false)
     }
 
-    /// Replaces the index's entries by the sorted ones in place, page by
-    /// page and without logging each entry, as the value index rebuild
-    /// does (decision `bulk-import`): the other range indexes' entries are
-    /// copied as they are, this index's old ones are dropped, and the new
-    /// tree is swapped in under the old root. Returns once the new
-    /// entries are durable, and removes the run files.
+    /// Removes the run files.
+    pub async fn close(self) -> Result<()> {
+        self.merged.close().await
+    }
+}
+
+/// Entries copied per read when a rebuild keeps other indexes' entries.
+const OLD_BATCH: usize = 4096;
+
+/// A rebuild of some range indexes in place, started with
+/// [`RangeIndex::rebuild`] (decision `bulk-import`). The entries of each
+/// document go in with [`push`](Self::push), which also writes the
+/// document's summary; [`finish`](Self::finish) replaces the indexes'
+/// entries by them. Each index then holds the same entries as if each
+/// document had been added with [`RangeIndex::add`]. Dropped unfinished,
+/// it leaves the entries as they were.
+pub struct RangeRebuild<'a, F: Fs + Clone> {
+    ranges: &'a RangeIndex<F>,
+    /// The indexes whose entries are replaced.
+    indexes: BTreeSet<u64>,
+    sorter: Sorter<F>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for RangeRebuild<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeRebuild")
+            .field("indexes", &self.indexes)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> RangeRebuild<'_, F> {
+    /// Takes one document's entries in one of the indexes and writes its
+    /// summary in `txn`. Push each document once per index.
     ///
-    /// No transaction can run meanwhile.
+    /// # Errors
+    /// Entries of an index this rebuild does not replace; storage errors,
+    /// including those of the run files.
+    pub async fn push(&mut self, txn: &Txn<F>, entries: RangeEntries) -> Result<()> {
+        let RangeEntries {
+            index,
+            doc,
+            entries,
+        } = entries;
+        if !self.indexes.contains(&index) {
+            return Err(corrupt(format!(
+                "entries of range index {index}, which is not being rebuilt"
+            )));
+        }
+        if entries.is_empty() {
+            return Ok(());
+        }
+        for (k, flags, _, label) in &entries {
+            self.sorter
+                .push(k, &RangeIndex::<F>::entry_value(*flags, label)?)
+                .await?;
+        }
+        self.ranges
+            .by_doc
+            .put(
+                txn,
+                &RangeIndex::<F>::by_doc_key(index, doc),
+                &summary(&entries),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Replaces the indexes' entries by those pushed, page by page and
+    /// without logging each entry, as the value index rebuild does: the
+    /// other range indexes' entries are copied as they are, these
+    /// indexes' old ones are dropped, and the new tree is swapped in
+    /// under the old root. Returns once the new entries are durable, and
+    /// removes the run files.
+    ///
+    /// No transaction can run meanwhile, so finish the one the summaries
+    /// were written in first.
     ///
     /// # Errors
     /// [`TxnError::Busy`](urdr_txn::TxnError::Busy) while a transaction
-    /// runs or another rebuild is under way; storage errors. The index
-    /// keeps its old entries unless the swap itself was logged.
-    pub async fn rebuild(mut self) -> Result<()> {
-        let written = self.rebuild_entries().await;
-        let closed = self.merged.close().await;
+    /// runs, another rebuild is under way, or a snapshot older than the
+    /// newest commit is in use; storage errors. The indexes keep their
+    /// old entries unless the swap itself was logged.
+    pub async fn finish(self) -> Result<()> {
+        let Self {
+            ranges,
+            indexes,
+            sorter,
+        } = self;
+        let mut merged = sorter.finish().await?;
+        let written = Self::swap(ranges, &indexes, &mut merged).await;
+        let closed = merged.close().await;
         written?;
         closed
     }
 
-    async fn rebuild_entries(&mut self) -> Result<()> {
-        let db = &self.ranges.db;
-        let mut rebuild = self.ranges.entries.rebuild(db).await?;
+    async fn swap(
+        ranges: &RangeIndex<F>,
+        indexes: &BTreeSet<u64>,
+        merged: &mut Merged<F>,
+    ) -> Result<()> {
+        let db = &ranges.db;
+        let mut rebuild = ranges.entries.rebuild(db).await?;
         let s = rebuild.snapshot().clone();
-        let prefix = self.index.id.to_be_bytes();
-        // The other indexes' entries: those before this index's, ...
-        let mut from = Vec::new();
+        let mut next = merged.next().await?;
+        // Where the entries kept next start; `None` once none can follow.
+        let mut from = Some(Vec::new());
+        for index in indexes {
+            let prefix = index.to_be_bytes();
+            // The other indexes' entries up to this index, ...
+            if let Some(from) = &from {
+                Self::copy(ranges, &mut rebuild, &s, from, Some(&prefix)).await?;
+            }
+            // ... then this index's new ones.
+            while let Some((k, v)) = next.take_if(|(k, _)| k.starts_with(&prefix)) {
+                rebuild.push(&k, &v).await?;
+                next = merged.next().await?;
+            }
+            from = prefix_end(&prefix);
+        }
+        if next.is_some() {
+            return Err(corrupt("range index entries out of order in a rebuild"));
+        }
+        // The entries after the last of them.
+        if let Some(from) = &from {
+            Self::copy(ranges, &mut rebuild, &s, from, None).await?;
+        }
+        rebuild.finish().await?;
+        Ok(())
+    }
+
+    /// Copies the entries from `from` up to `to` as they are.
+    async fn copy(
+        ranges: &RangeIndex<F>,
+        rebuild: &mut urdr_txn::Rebuild<F>,
+        s: &Snapshot,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Result<()> {
+        let mut from = from.to_vec();
         loop {
-            let batch = self
-                .ranges
+            let batch = ranges
                 .entries
-                .range_limit(db, &s, &from, Some(&prefix), OLD_BATCH)
+                .range_limit(&ranges.db, s, &from, to, OLD_BATCH)
                 .await?;
             for (k, v) in &batch {
                 rebuild.push(k, v).await?;
             }
             match batch.last() {
                 Some((k, _)) if batch.len() == OLD_BATCH => {
-                    from = k.clone();
+                    from.clone_from(k);
                     from.push(0);
                 }
-                _ => break,
+                _ => return Ok(()),
             }
         }
-        // ... this index's new ones, ...
-        while let Some((k, v)) = self.merged.next().await? {
-            rebuild.push(&k, &v).await?;
-        }
-        // ... and those after.
-        if let Some(mut from) = prefix_end(&prefix) {
-            loop {
-                let batch = self
-                    .ranges
-                    .entries
-                    .range_limit(db, &s, &from, None, OLD_BATCH)
-                    .await?;
-                for (k, v) in &batch {
-                    rebuild.push(k, v).await?;
-                }
-                match batch.last() {
-                    Some((k, _)) if batch.len() == OLD_BATCH => {
-                        from = k.clone();
-                        from.push(0);
-                    }
-                    _ => break,
-                }
-            }
-        }
-        rebuild.finish().await?;
-        Ok(())
-    }
-
-    /// Removes the run files.
-    pub async fn close(self) -> Result<()> {
-        self.merged.close().await
     }
 }
 

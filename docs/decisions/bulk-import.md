@@ -71,3 +71,48 @@ times slower) and over a separate index for newly stored documents merged
 later (fast searches and loads, but a large new storage design). The
 cost: during a large import, full-text searches and range lookups in that
 collection are slow.
+
+## Extended: one pass for all deferred indexes (25 Nov 2026, Martin)
+
+The build at the end of a bulk import now reads the documents once. Each
+document is read back and decoded one time, and that one decoded
+document gives its value entries, its words in each full-text index and
+its keys in each range index (`crates/urdr-catalog/src/build.rs`).
+Before, the value index rebuild, the full-text build and the range index
+build each read and decoded every document again. The three builders
+share one memory budget of 64 MiB, in equal shares, where each had 64 MiB
+of its own. A build cut short starts the whole pass again at the next
+open or the next build.
+
+The value index is swapped in with transactions held off, and the pass
+before it commits transactions of its own (the full-text records, 16
+documents at a time), so it cannot hold transactions off from its start.
+The build therefore checks first that nothing else uses the database
+(`Database::check_idle`), and at the end, once transactions are held off
+for the swap, checks that the collections it built still hold exactly
+the documents and indexes it read. If not, it fails as busy and the
+marks stay: the indexes stay unread and the next build does the pass
+again, as after a crash. Chosen over holding transactions off for the
+whole build, which needs the full-text records and the range summaries
+written without transactions (a larger change to how those are stored),
+and over trusting that a database thread runs one job at a time (true
+for the server, but nothing in the storage layer would enforce it, and
+an index that misses a document gives wrong answers quietly).
+
+Why, and what it gave: the performance review of 25 Nov 2026 counted
+three decodes of each document and expected 30 to 60 s of the 1 GB load
+back. On the 1 GB dictionary on a 4-core test machine the index build
+went from 113.5 s to 81.3 s and the load from 186.0 s to 152.0 s, with
+the same peak memory (1,433 MB before, 1,441 MB after) and the same
+query times. Decoding once gave about 5 s of that: decoding already ran
+on helper threads that had time to spare, so the time on the clock fell
+less than the CPU time. Most of the rest came from a checkpoint after
+the pass's last commit: the pages its transactions changed go to disk
+together, before the page-by-page writes of the range and value indexes
+fill the page cache and push them out one at a time. A shared budget of
+192 MiB built no faster than 64 MiB and peaked 190 MB higher. The cost of
+the smaller shares: the full-text postings are written in more batches,
+so that index is 5% larger (347 MB, not 331 MB) until it is packed or the
+database compacted. What is left of the build is mostly writing: the
+bulk-loaded pages of the value and range indexes (1.8 GB), and the
+full-text records, which still go through logged transactions.
