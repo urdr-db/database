@@ -28,10 +28,10 @@ pub use path::{
 };
 pub use range::{
     EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
-    RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeParts, RangeWriter,
-    SimpleKeyEvaluator,
+    RangeBuild, RangeEntries, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeKeys, RangeParts,
+    RangeRebuild, RangeWriter, SimpleKeyEvaluator,
 };
 pub use value::{
-    HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit, ValueIndex,
-    ValueRebuild,
+    DocValues, HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit,
+    ValueIndex, ValueRebuild,
 };

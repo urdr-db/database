@@ -429,7 +429,7 @@ fn run_with(ops: Vec<Op>, stream_min: Option<usize>) -> Result<(), String> {
             // files.
             for half in [true, false] {
                 let mut r = cat.values().rebuild(256).await.unwrap();
-                let s = r.snapshot().clone();
+                let s = r.snapshot().unwrap().clone();
                 for d in cat.documents(&s, "c").await.unwrap() {
                     if !half || d.id % 2 == 0 {
                         let doc = cat.read_xml(&s, "c", &d.name).await.unwrap().unwrap();

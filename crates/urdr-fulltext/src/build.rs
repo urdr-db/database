@@ -121,11 +121,13 @@ impl Kept {
     }
 }
 
-/// One document's words grouped by term, as a helper hands them back: the
-/// terms end to end in one string and their kept postings end to end in
-/// one buffer, so a document's result is a few allocations, not a few per
-/// term.
-struct DocWords {
+/// One document's words in one full-text index, grouped by term, as
+/// [`FullTextReader::read`] finds them on a helper thread, for
+/// [`FullTextBuild::add_words`]: the terms end to end in one string and
+/// their kept postings end to end in one buffer, so a document's result
+/// is a few allocations, not a few per term.
+pub struct DocWords {
+    index: u64,
     doc: u64,
     records: DocRecords,
     text: String,
@@ -192,6 +194,7 @@ impl Grouper {
             }
         };
         let mut out = DocWords {
+            index: index.id(),
             doc: self.doc,
             records,
             text: String::new(),
@@ -224,8 +227,84 @@ impl Grouper {
     }
 }
 
+impl std::fmt::Debug for DocWords {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocWords")
+            .field("index", &self.index)
+            .field("doc", &self.doc)
+            .field("terms", &self.terms.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads the words documents have in one full-text index, without
+/// storage: the index and the paths of its units. A build that reads each
+/// document once for several indexes (decision `bulk-import`) hands one
+/// to its helper threads for each full-text index; [`FullTextBuild`] uses
+/// one itself.
+#[derive(Debug, Clone)]
+pub struct FullTextReader {
+    index: FullTextHandle,
+    units: HashSet<PathId>,
+}
+
+/// What a thread keeps from one document to the next while it reads
+/// words ([`FullTextReader::read`]): buffers only, so any reader may use
+/// any thread's.
+#[derive(Default)]
+pub struct ReadBuffers(Grouper);
+
+impl std::fmt::Debug for ReadBuffers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReadBuffers").finish_non_exhaustive()
+    }
+}
+
+impl FullTextReader {
+    /// For `index`, with the paths its units match in `paths` now: take
+    /// it after the snapshot the documents are read from, so it knows
+    /// every path they use.
+    pub fn new<F: Fs + Clone>(index: &FullTextHandle, paths: &PathIndex<F>) -> Self {
+        Self {
+            index: index.clone(),
+            units: index
+                .def()
+                .units
+                .iter()
+                .flat_map(|steps| paths.match_paths(steps))
+                .collect(),
+        }
+    }
+
+    /// The ID of the index.
+    pub fn index(&self) -> u64 {
+        self.index.id()
+    }
+
+    /// Reads the units of `doc`, given the path of each of its elements
+    /// and attributes in document order
+    /// ([`PathTable::postings_of`](urdr_index::PathTable::postings_of)),
+    /// cuts their text into words and groups them by term.
+    ///
+    /// # Errors
+    /// A damaged document.
+    pub fn read(
+        &self,
+        buffers: &mut ReadBuffers,
+        doc: &StoredDocument,
+        postings: &[(PathId, OrdPath)],
+    ) -> Result<DocWords> {
+        let labels: Vec<OrdPath> = postings
+            .iter()
+            .filter(|(p, _)| self.units.contains(p))
+            .map(|(_, l)| l.clone())
+            .collect();
+        buffers.0.read(&self.index, doc, &labels)
+    }
+}
+
 /// Reads documents' words on helper threads.
-type Words = Pipeline<Grouper, BuildDoc, Result<DocWords>>;
+type Words = Pipeline<ReadBuffers, BuildDoc, Result<DocWords>>;
 
 fn helper_failed(e: PipelineFailed) -> urdr_index::IndexError {
     corrupt(e.to_string())
@@ -337,31 +416,45 @@ impl<'a, F: Fs + Clone> FullTextBuild<'a, F> {
         Ok(())
     }
 
+    /// Adds one document's words, read already
+    /// ([`FullTextReader::read`]), in `txn`: for a build that reads each
+    /// document once for several indexes. Unlike [`add`](Self::add), it
+    /// merges them at once, so a build uses one or the other.
+    ///
+    /// # Errors
+    /// Words of another index, a document whose ID is not above every one
+    /// added before, or storage errors.
+    pub async fn add_words(&mut self, txn: &Txn<F>, words: DocWords) -> Result<()> {
+        if words.index != self.index.id() {
+            return Err(corrupt("words of another full-text index"));
+        }
+        if self.words.as_ref().is_some_and(|w| w.pending() > 0) {
+            return Err(corrupt(
+                "words added to a full-text build that is still reading documents",
+            ));
+        }
+        if self.last_doc.is_some_and(|d| d >= words.doc) {
+            return Err(corrupt("documents added to a full-text build out of order"));
+        }
+        if usize::try_from(words.doc).is_err() {
+            return Err(corrupt("document ID too large"));
+        }
+        self.last_doc = Some(words.doc);
+        self.apply(txn, words).await
+    }
+
     /// The pipeline reading the documents' words: decoding each, finding
     /// its units and grouping their words.
     fn start(&self, paths: &PathIndex<F>) -> Words {
         let table = paths.table();
-        let units: HashSet<PathId> = self
-            .index
-            .def()
-            .units
-            .iter()
-            .flat_map(|steps| paths.match_paths(steps))
-            .collect();
-        let index = self.index.clone();
+        let reader = FullTextReader::new(self.index, paths);
         Pipeline::new(
             self.threads,
             IN_FLIGHT,
             "urdr-fulltext-build",
-            move |grouper: &mut Grouper, doc: BuildDoc| {
+            move |buffers: &mut ReadBuffers, doc: BuildDoc| {
                 let doc = doc.decode()?;
-                let labels: Vec<OrdPath> = table
-                    .postings_of(&doc)?
-                    .into_iter()
-                    .filter(|(p, _)| units.contains(p))
-                    .map(|(_, l)| l)
-                    .collect();
-                grouper.read(&index, &doc, &labels)
+                reader.read(buffers, &doc, &table.postings_of(&doc)?)
             },
         )
     }

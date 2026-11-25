@@ -83,6 +83,12 @@ so on one thread too, so the database sees the same reads and writes in
 the same order whatever the number of threads, and the index is the
 same.
 
+The build of the indexes a bulk import deferred reads each document once
+for all of the collection's indexes (`docs/storage/indexes.md`): a
+`FullTextReader` finds one document's words on the helper thread that
+decoded it, and `FullTextBuild::add_words` takes them on the database's
+thread, as above.
+
 Searches read both trees for a term. Packing replaces a term's records
 in both trees by new shared records, in batches of terms per
 transaction. Removing a document deletes its own records; for a term

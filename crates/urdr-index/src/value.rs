@@ -1086,14 +1086,38 @@ impl<F: Fs + Clone> ValueIndex<F> {
         // Claimed first: only one rebuild at a time uses the run files.
         let rebuild = self.entries.rebuild(&self.db).await?;
         let sorter = Sorter::new(self.db.fs().clone(), self.db.dir(), memory).await?;
-        Ok(ValueRebuild {
+        Ok(self.rebuilding(Some(rebuild), sorter))
+    }
+
+    /// Like [`rebuild`](Self::rebuild), but transactions are held off
+    /// only from [`ValueRebuild::hold`] on, which
+    /// [`finish`](ValueRebuild::finish) calls if nothing did: for a build
+    /// that gathers the entries while it commits transactions of its own,
+    /// as the one after a bulk import does for the full-text and range
+    /// indexes it fills in the same pass over the documents. Until then
+    /// the caller must see to it that the documents it adds do not
+    /// change.
+    ///
+    /// Its run files, `~sort-build-N`, are its own, since other sorts may
+    /// run in transactions before it holds them off; the caller must see
+    /// to it that only one such rebuild runs at a time.
+    ///
+    /// # Errors
+    /// Storage errors removing the runs an earlier sort left.
+    pub async fn rebuild_later(&self, memory: usize) -> Result<ValueRebuild<F>> {
+        let sorter = Sorter::named(self.db.fs().clone(), self.db.dir(), "build", memory).await?;
+        Ok(self.rebuilding(None, sorter))
+    }
+
+    fn rebuilding(&self, rebuild: Option<Rebuild<F>>, sorter: Sorter<F>) -> ValueRebuild<F> {
+        ValueRebuild {
             db: self.db.clone(),
             entries: self.entries,
             rebuild,
             sorter: Some(sorter),
             threads: pipeline::default_threads(),
             pipeline: None,
-        })
+        }
     }
 
     /// Reads the entries of `path` whose folded key starts with `key`
@@ -1460,12 +1484,14 @@ fn doc_of(k: &[u8]) -> Result<u64> {
 const OLD_BATCH: usize = 1024;
 
 /// A rebuild of the value index in progress, from
-/// [`ValueIndex::rebuild`]. Transactions are held off until it is
-/// dropped. Dropping it unfinished leaves the index as it was.
+/// [`ValueIndex::rebuild`] or [`ValueIndex::rebuild_later`]. Transactions
+/// are held off from the start, or from [`hold`](Self::hold) on, until it
+/// is dropped. Dropping it unfinished leaves the index as it was.
 pub struct ValueRebuild<F: Fs + Clone> {
     db: Database<F>,
     entries: VTree,
-    rebuild: Rebuild<F>,
+    /// `None` until transactions are held off.
+    rebuild: Option<Rebuild<F>>,
     /// `None` once finished.
     sorter: Option<Sorter<F>>,
     /// Threads finding documents' entries, the caller's included.
@@ -1483,6 +1509,34 @@ const IN_FLIGHT: usize = 16;
 /// A document's entries, as [`entries_of`] gives them.
 type Entries = Vec<(Vec<u8>, Vec<u8>)>;
 
+/// The value index entries of one document, found without storage
+/// ([`DocValues::of`]), for [`ValueRebuild::push`].
+pub struct DocValues(Entries);
+
+impl fmt::Debug for DocValues {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocValues")
+            .field("entries", &self.0.len())
+            .finish()
+    }
+}
+
+impl DocValues {
+    /// The entries of `doc`, given the path of each of its elements and
+    /// attributes in document order ([`PathTable::postings_of`]). Reads
+    /// no storage, so a build runs it on helper threads. It takes the
+    /// postings whole, so a build that needs them for other indexes too
+    /// finds this one's entries last.
+    ///
+    /// # Errors
+    /// Postings that are not those of `doc`.
+    ///
+    /// [`PathTable::postings_of`]: crate::PathTable::postings_of
+    pub fn of(doc: &StoredDocument, postings: Vec<(PathId, OrdPath)>) -> Result<Self> {
+        entries_with(doc, postings).map(Self)
+    }
+}
+
 /// Finds documents' entries on helper threads.
 type EntryPipeline = Pipeline<(), BuildDoc, Result<Entries>>;
 
@@ -1493,13 +1547,44 @@ impl<F: Fs + Clone> fmt::Debug for ValueRebuild<F> {
 }
 
 impl<F: Fs + Clone> ValueRebuild<F> {
-    /// The snapshot to read the documents from. Nothing commits until the
-    /// rebuild ends.
-    pub fn snapshot(&self) -> &Snapshot {
-        self.rebuild.snapshot()
+    /// The snapshot to read the documents from, once transactions are
+    /// held off: nothing commits from then until the rebuild ends.
+    /// `None` before [`hold`](Self::hold).
+    pub fn snapshot(&self) -> Option<&Snapshot> {
+        self.rebuild.as_ref().map(Rebuild::snapshot)
     }
 
-    /// Adds the entries of `doc`, read from [`snapshot`](Self::snapshot).
+    /// Holds transactions off from now until the rebuild is dropped, if
+    /// they are not yet, and returns the snapshot nothing can change
+    /// until then: the newest. A rebuild started with
+    /// [`ValueIndex::rebuild_later`] calls it once every transaction of
+    /// its own is finished and no snapshot it took before them is in use.
+    ///
+    /// # Errors
+    /// [`TxnError::Busy`](urdr_txn::TxnError::Busy) while a transaction
+    /// runs, another rebuild or a backup is under way, or a snapshot older
+    /// than the newest commit is in use; storage errors.
+    pub async fn hold(&mut self) -> Result<&Snapshot> {
+        let rebuild = match self.rebuild.take() {
+            Some(r) => r,
+            None => self.entries.rebuild(&self.db).await?,
+        };
+        Ok(self.rebuild.insert(rebuild).snapshot())
+    }
+
+    /// Adds the entries of one document, found already
+    /// ([`DocValues::of`]): for a build that reads each document once for
+    /// several indexes. The document must not change before the rebuild
+    /// ends.
+    ///
+    /// # Errors
+    /// Storage errors, including those of the run files.
+    pub async fn push(&mut self, entries: DocValues) -> Result<()> {
+        self.sort(entries.0).await
+    }
+
+    /// Adds the entries of `doc`, read from [`snapshot`](Self::snapshot),
+    /// or from one that shows the same documents.
     ///
     /// The entries are found on helper threads while the next documents
     /// are added (decision `parallel-builds`), and sorted a fixed number
@@ -1584,8 +1669,9 @@ impl<F: Fs + Clone> ValueRebuild<F> {
                 self.sort(entries?).await?;
             }
         }
+        self.hold().await?;
         let sorter = self.sorter.take().ok_or_else(finished)?;
-        let rebuild = &mut self.rebuild;
+        let rebuild = self.rebuild.as_mut().ok_or_else(finished)?;
         let mut added = sorter.finish().await?;
         let merged = async {
             let mut old = OldEntries {
@@ -2217,7 +2303,7 @@ mod tests {
                 }
                 txn.commit().await.unwrap();
                 let mut rebuild = values.rebuild(4096).await.unwrap().threads(threads);
-                let s = rebuild.snapshot().clone();
+                let s = rebuild.snapshot().unwrap().clone();
                 for id in 1..=docs {
                     let doc = store.read(&s, id).await.unwrap().unwrap();
                     rebuild.add(&paths, doc).await.unwrap();
