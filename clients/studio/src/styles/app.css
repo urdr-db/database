@@ -2364,6 +2364,12 @@ textarea.input.mono {
   .home-split > :nth-child(2) {
     grid-column: 1 / -1;
   }
+
+  /* The empty stand-in for a missing card holds its column side by side;
+     stacked, it would only add a gap. */
+  .home-split > :empty {
+    display: none;
+  }
 }
 
 .card.continue {
