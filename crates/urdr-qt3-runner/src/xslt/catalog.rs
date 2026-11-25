@@ -312,6 +312,8 @@ pub enum XsltAssertion {
         file: Option<PathBuf>,
         /// Ignore namespace prefixes.
         ignore_prefixes: bool,
+        /// Read both sides as XML 1.1 (`xml-version="1.1"`).
+        xml11: bool,
     },
     /// The serialised result matches the regular expression.
     SerializationMatches {
@@ -796,6 +798,7 @@ impl Cx<'_> {
                     expected: file.is_none().then(|| el.text()),
                     file,
                     ignore_prefixes: self.bool_attr(el, "ignore-prefixes")?.unwrap_or(false),
+                    xml11: el.attr("xml-version") == Some("1.1"),
                 }
             }
             "serialization-matches" => XsltAssertion::SerializationMatches {

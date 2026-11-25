@@ -128,6 +128,8 @@ pub(crate) struct Out<'p> {
     repertoire: Repertoire,
     maps: &'p BTreeMap<char, String>,
     form: NormalizationForm,
+    /// Markup is XML 1.0, which has no way to write the C0 controls.
+    xml10: bool,
 }
 
 impl<'p> Out<'p> {
@@ -138,6 +140,7 @@ impl<'p> Out<'p> {
                 .ok_or_else(|| unsupported(&params.encoding))?,
             maps: &params.character_maps,
             form: params.normalization_form,
+            xml10: params.version.as_deref() != Some("1.1"),
         })
     }
 
@@ -275,10 +278,17 @@ impl<'p> Out<'p> {
                 (_, '\r') => Some("&#xD;"),
                 _ => None,
             };
+            let markup = matches!(escape, Escape::XmlText | Escape::XmlAttribute);
             if let Some(r) = reference {
                 self.buf.push_str(r);
+            } else if markup && self.xml10 && n < 0x20 && c != '\t' && c != '\n' {
+                // XML 1.0 has no character reference for these either.
+                return Err(XdmError::new(
+                    "SERE0006",
+                    format!("the character U+{n:04X} cannot be written in XML 1.0"),
+                ));
             } else if !self.encodable(c)
-                || (matches!(escape, Escape::XmlText | Escape::XmlAttribute)
+                || (markup
                     && (n < 0x20 && c != '\t' && c != '\n'
                         || (0x7F..=0x9F).contains(&n)
                         || n == 0x2028))

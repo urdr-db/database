@@ -175,6 +175,8 @@ pub fn call_transform(
         packages: packages.as_deref(),
         // fn:transform runs streamable constructs without streaming.
         streamability: false,
+        // Stylesheets fn:transform reads are XML 1.0.
+        xml11: false,
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),
@@ -288,6 +290,7 @@ pub fn call_transform(
             // `fn:transform` inside the called stylesheet has no XSLT
             // processor: the host is only borrowed for this call.
             transformer: None,
+            xml11: false,
         },
     )
     .map_err(|e| match interrupt.reason() {

@@ -112,6 +112,10 @@ pub struct CompileOptions<'a> {
     /// feature must: `XTSE3430` otherwise. Off, they simply run without
     /// streaming.
     pub streamability: bool,
+    /// Read stylesheet modules that declare `version="1.1"` by the XML 1.1
+    /// rules (`urdr_xml_parse::ParseOptions::xml11`). Off, every module is
+    /// read as XML 1.0.
+    pub xml11: bool,
 }
 
 impl std::fmt::Debug for CompileOptions<'_> {
@@ -124,6 +128,7 @@ impl std::fmt::Debug for CompileOptions<'_> {
             .field("loader", &self.loader.is_some())
             .field("packages", &self.packages.is_some())
             .field("streamability", &self.streamability)
+            .field("xml11", &self.xml11)
             .finish()
     }
 }
@@ -825,6 +830,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             resolver
                 .as_ref()
                 .map(|r| r as &dyn urdr_xml_parse::EntityResolver),
+            self.options.xml11,
         )?;
         let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
@@ -1360,8 +1366,8 @@ impl<'a, 'o> Compiler<'a, 'o> {
             .map_err(|m| self.at(err("XTSE0165", m), pos))?;
         let file = self.out.sources.add(&uri, Arc::from(text.as_slice()));
         let resolver = EntityLoader { loader };
-        let root =
-            tree::read_module(&text, file, &uri, Some(&resolver)).map_err(|e| self.at(e, pos))?;
+        let root = tree::read_module(&text, file, &uri, Some(&resolver), self.options.xml11)
+            .map_err(|e| self.at(e, pos))?;
         Ok((root, uri))
     }
 

@@ -168,6 +168,11 @@ impl XsltProcessor for UrdrXsltProcessor {
         }
     }
 
+    fn switchable(&self, kind: &str, value: &str) -> bool {
+        // A test that needs XML 1.1 runs with it, and the others without.
+        kind == "feature" && value == "XML_1.1"
+    }
+
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun {
         let unsupported = |why: &str| XsltRun::of(Execution::Unsupported(why.to_owned()));
         let test = &request.test_case.test;
@@ -234,6 +239,8 @@ impl XsltProcessor for UrdrXsltProcessor {
             // Tests that need `streaming-fallback` expect constructs written
             // for streaming to run without it, so without the analysis.
             streamability: TARGET_FEATURES.contains(&"streaming") && !needs_fallback(request),
+            // A test that needs XML 1.1 runs with it (`switchable`).
+            xml11: needs_feature(request, "XML_1.1"),
         };
         let stylesheet =
             match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {
@@ -339,9 +346,18 @@ impl XsltProcessor for UrdrXsltProcessor {
                 let expected = xpath(c, &[], None, self.schema.as_ref())?;
                 Ok(crate::urdr::compare::deep_equal(&raw(result), &expected))
             }
-            XsltAssertion::AssertXml { expected, file, .. } => {
+            XsltAssertion::AssertXml {
+                expected,
+                file,
+                xml11,
+                ..
+            } => {
+                // XML 1.1 keeps the result's control characters and its
+                // namespace undeclarations.
                 let params = Params {
                     omit_xml_declaration: true,
+                    version: xml11.then(|| "1.1".to_owned()),
+                    undeclare_prefixes: *xml11,
                     ..Params::default()
                 };
                 let actual = urdr_xml_serialize::serialize(result, &params)
@@ -355,8 +371,8 @@ impl XsltProcessor for UrdrXsltProcessor {
                 if std::env::var_os("URDR_XSLT_SHOW").is_some() {
                     eprintln!("expected: {text}\nactual:   {actual}");
                 }
-                let expected = crate::urdr::parse_fragment(&text)?;
-                let actual = crate::urdr::parse_fragment(&actual)?;
+                let expected = crate::urdr::parse_fragment_as(&text, *xml11)?;
+                let actual = crate::urdr::parse_fragment_as(&actual, *xml11)?;
                 Ok(crate::urdr::compare::xml_equal(&actual, &expected))
             }
             XsltAssertion::SerializationMatches { regex, flags } => {
@@ -931,6 +947,7 @@ impl UrdrXsltProcessor {
             _ => None,
         };
         let options = TransformOptions {
+            xml11: needs_feature(request, "XML_1.1"),
             entry,
             context_item,
             select,
@@ -1002,17 +1019,19 @@ impl UrdrXsltProcessor {
 /// Whether the test, or its test set, needs the `streaming-fallback`
 /// feature.
 fn needs_fallback(request: &XsltRequest<'_>) -> bool {
+    needs_feature(request, "streaming-fallback")
+}
+
+/// Whether the test or its test set needs `feature` (a dependency on it
+/// that is `satisfied`).
+fn needs_feature(request: &XsltRequest<'_>, feature: &str) -> bool {
     request
         .test_set
         .dependencies
         .iter()
         .chain(&request.test_case.dependencies)
         .any(|d| {
-            d.kind == "feature"
-                && d.satisfied
-                && d.value
-                    .split_whitespace()
-                    .any(|v| v == "streaming-fallback")
+            d.kind == "feature" && d.satisfied && d.value.split_whitespace().any(|v| v == feature)
         })
 }
 

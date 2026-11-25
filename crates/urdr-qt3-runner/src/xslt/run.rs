@@ -84,6 +84,14 @@ pub trait XsltProcessor {
     /// `satisfied="false"`.
     fn supports(&self, kind: &str, value: &str) -> bool;
 
+    /// Whether the processor can run a test both with and without this
+    /// feature, choosing per test (as XML 1.1 is): a dependency on it is
+    /// then met whether or not it is `satisfied`.
+    fn switchable(&self, kind: &str, value: &str) -> bool {
+        let _ = (kind, value);
+        false
+    }
+
     /// Runs one transformation.
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun;
 
@@ -118,6 +126,12 @@ fn not_applicable(deps: &[&Dependency], processor: &dyn XsltProcessor) -> Option
     for d in deps {
         let met = if d.kind == "spec" {
             xslt_spec_matches(&d.value)
+        } else if d
+            .value
+            .split_whitespace()
+            .any(|v| processor.switchable(&d.kind, v))
+        {
+            d.satisfied
         } else if d.value.is_empty() {
             processor.supports(&d.kind, "")
         } else {

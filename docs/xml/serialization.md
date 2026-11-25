@@ -68,6 +68,10 @@ A few behaviours the specification leaves to the implementation:
   attributes, a `\uXXXX` escape in JSON, and an error (`SERE0008`) where
   neither is possible, such as in a comment or with the `text` method.
   Other encodings are `SESU0007`.
+- **Control characters**: with `version="1.1"` the C0 controls other than
+  tab, line feed and carriage return are written as character references
+  in text and attributes. XML 1.0 has no way to write them, so with the
+  default `version="1.0"` they are `SERE0006`.
 - **Quotes in attribute values** are written `&#34;`, which XML and every
   HTML version read the same way.
 - **`normalization-form`**: `NFC`, `NFD`, `NFKC` and `NFKD`, applied to
