@@ -24,7 +24,7 @@ use urdr_xdm::{AtomicType, AtomicValue, Item};
 use urdr_xq_plan::Span;
 
 use crate::eval::{Cx, R, atomize_all};
-use crate::{AvailableDocuments, DynamicError, FileEntry};
+use crate::{AvailableDocuments, DynamicError, FileData, FileEntry};
 
 /// Runs the EXPath File function `local`.
 pub(crate) fn call(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
@@ -182,12 +182,224 @@ pub(crate) fn call(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> 
                     .collect())
             }
         }
+        "write" | "append" => {
+            let path = absolute(arg(0), span)?;
+            let params = args.get(2).cloned().unwrap_or_default();
+            let encoding = match params.as_slice() {
+                [Item::Map(m)] => m
+                    .get(&AtomicValue::string("encoding"))
+                    .and_then(|v| v.get(0))
+                    .and_then(|i| match i {
+                        Item::Atomic(a) => a.as_str().map(str::to_owned),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            let text = serialize(arg(1).to_vec(), params, cx, span)?;
+            write(
+                &path,
+                FileData::Text {
+                    text: &text,
+                    encoding: encoding.as_deref().unwrap_or("UTF-8"),
+                },
+                local == "append",
+                cx,
+                span,
+            )
+        }
+        "write-text" | "append-text" | "write-text-lines" | "append-text-lines" => {
+            let path = absolute(arg(0), span)?;
+            let text = if local.ends_with("-lines") {
+                let separator = if cfg!(windows) { "\r\n" } else { "\n" };
+                let mut text = String::new();
+                for a in atoms(arg(1), span)? {
+                    let line = a.as_str().ok_or_else(|| {
+                        DynamicError::w3c("XPTY0004", "the lines must be strings", span)
+                    })?;
+                    text.push_str(line);
+                    text.push_str(separator);
+                }
+                text
+            } else {
+                path_text(arg(1), span).map_err(|_| {
+                    DynamicError::w3c("XPTY0004", "the text must be a single string", span)
+                })?
+            };
+            let encoding =
+                string_argument(arg(2), "the encoding", span)?.unwrap_or_else(|| "UTF-8".into());
+            write(
+                &path,
+                FileData::Text {
+                    text: &text,
+                    encoding: &encoding,
+                },
+                local.starts_with("append"),
+                cx,
+                span,
+            )
+        }
+        "write-binary" | "append-binary" => {
+            let path = absolute(arg(0), span)?;
+            let bytes = match atoms(arg(1), span)?.as_slice() {
+                [a] => match a.payload() {
+                    Payload::Binary(b) => b.clone(),
+                    _ => {
+                        return Err(DynamicError::w3c(
+                            "XPTY0004",
+                            "the value must be xs:base64Binary or xs:hexBinary",
+                            span,
+                        ));
+                    }
+                },
+                _ => {
+                    return Err(DynamicError::w3c(
+                        "XPTY0004",
+                        "the value must be one binary value",
+                        span,
+                    ));
+                }
+            };
+            write(
+                &path,
+                FileData::Bytes(&bytes),
+                local == "append-binary",
+                cx,
+                span,
+            )
+        }
+        "create-dir" => {
+            let path = absolute(arg(0), span)?;
+            host(cx, span)?
+                .file_create_dir(&path)
+                .map_err(|e| at(e, span))?;
+            Ok(Vec::new())
+        }
+        "delete" => {
+            let path = absolute(arg(0), span)?;
+            let recursive = optional_boolean(arg(1), span)?.unwrap_or(false);
+            host(cx, span)?
+                .file_delete(&path, recursive)
+                .map_err(|e| at(e, span))?;
+            Ok(Vec::new())
+        }
+        "move" => {
+            let (from, to) = (absolute(arg(0), span)?, absolute(arg(1), span)?);
+            host(cx, span)?
+                .file_move(&from, &to)
+                .map_err(|e| at(e, span))?;
+            Ok(Vec::new())
+        }
+        "copy" => {
+            let (from, to) = (absolute(arg(0), span)?, absolute(arg(1), span)?);
+            copy(&from, &to, cx, span)?;
+            Ok(Vec::new())
+        }
         _ => Err(DynamicError::urdr(
             "NIMP0001",
             format!("the function file:{local} is not implemented yet"),
             span,
         )),
     }
+}
+
+/// The EXPath File functions that change files.
+const WRITING: &[&str] = &[
+    "append",
+    "append-binary",
+    "append-text",
+    "append-text-lines",
+    "copy",
+    "create-dir",
+    "delete",
+    "move",
+    "write",
+    "write-binary",
+    "write-text",
+    "write-text-lines",
+];
+
+/// Whether running `plan` may change files: it calls or names one of the
+/// EXPath File functions that write, or looks functions up by name. A
+/// host must then run it only once: writes happen as the query runs and
+/// cannot be taken back.
+#[must_use]
+pub fn writes_files(plan: &urdr_xq_plan::Op) -> bool {
+    use urdr_xq_functions::Namespace;
+    use urdr_xq_plan::{FunctionRef, OpKind};
+    let writing = |f: &urdr_xq_functions::BuiltinFunction| {
+        (f.namespace == Namespace::File && WRITING.contains(&f.local))
+            || (f.namespace == Namespace::Fn
+                && matches!(f.local, "function-lookup" | "load-xquery-module"))
+    };
+    urdr_xq_plan::any_operator(plan, &|op| match &op.kind {
+        OpKind::Call { function, .. } => writing(function),
+        OpKind::FunctionRef(FunctionRef::Builtin(f, _) | FunctionRef::Focused(f, _)) => writing(f),
+        _ => false,
+    })
+}
+
+fn write(path: &Path, data: FileData<'_>, append: bool, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    host(cx, span)?
+        .file_write(path, data, append)
+        .map_err(|e| at(e, span))?;
+    Ok(Vec::new())
+}
+
+/// `$items` serialized as `fn:serialize` does with `$params`.
+fn serialize(items: Vec<Item>, params: Vec<Item>, cx: &Cx<'_>, span: Span) -> R<String> {
+    let f = urdr_xq_functions::lookup(
+        urdr_xq_functions::Namespace::Fn.uri(),
+        "serialize",
+        urdr_xq_syntax::Version::V3_1,
+    )
+    .ok_or_else(|| DynamicError::urdr("NIMP0001", "fn:serialize is missing", span))?;
+    let out = crate::functions::builtin(f, vec![items, params], cx, span)?;
+    match out.as_slice() {
+        [Item::Atomic(a)] => Ok(a.as_str().unwrap_or_default().to_owned()),
+        _ => Ok(String::new()),
+    }
+}
+
+/// Copies the file or folder `from` to `to`, or into `to` if that is a
+/// folder. A folder is copied with everything in it, except symbolic
+/// links, which are not followed.
+fn copy(from: &Path, to: &Path, cx: &Cx<'_>, span: Span) -> R<()> {
+    let source = entry(from, cx, span)?.ok_or_else(|| not_found(from, span))?;
+    let target = match (entry(to, cx, span)?, from.file_name()) {
+        (Some(e), Some(name)) if e.folder => to.join(name),
+        _ => to.to_path_buf(),
+    };
+    if !source.folder {
+        let bytes = host(cx, span)?.file_bytes(from).map_err(|e| at(e, span))?;
+        write(&target, FileData::Bytes(&bytes), false, cx, span)?;
+        return Ok(());
+    }
+    if target.starts_with(from) {
+        return Err(DynamicError::file(
+            "io-error",
+            format!("cannot copy {} into itself", from.display()),
+            span,
+        ));
+    }
+    copy_folder(from, &target, cx, span)
+}
+
+fn copy_folder(from: &Path, to: &Path, cx: &Cx<'_>, span: Span) -> R<()> {
+    let docs = host(cx, span)?;
+    docs.file_create_dir(to).map_err(|e| at(e, span))?;
+    for e in docs.file_list(from).map_err(|e| at(e, span))? {
+        if e.link {
+            continue;
+        }
+        let (source, target) = (from.join(&e.name), to.join(&e.name));
+        if e.folder {
+            copy_folder(&source, &target, cx, span)?;
+        } else {
+            let bytes = docs.file_bytes(&source).map_err(|e| at(e, span))?;
+            write(&target, FileData::Bytes(&bytes), false, cx, span)?;
+        }
+    }
+    Ok(())
 }
 
 /// Adds the entries of `dir`, below `rel`, to `found` as relative paths;

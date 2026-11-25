@@ -14,8 +14,8 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
-| QT3, XQuery 3.1 | 31,628 | 31,626 | 2 | 193 |
-| QT3, XPath 3.1 | 22,460 | 22,460 | 0 | 9,361 |
+| QT3, XQuery 3.1 | 31,631 | 31,629 | 2 | 190 |
+| QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
 | XSLT 3.0 | 11,720 | 11,464 | 256 | 2,881 |
 | XQuery Update (XQUTS) | 712 | 712 | 0 | 103 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
@@ -56,9 +56,7 @@ Urdr does what the specification says here. Each test is reported, not special-c
 Their tests do not apply. Each feature could be added later to bring its tests in.
 
 - **QT3:**
-  - `arbitraryPrecisionDecimal` (2);
   - `fn-format-integer-CLDR` (2);
-  - `directory-as-collection-uri` (1);
   - the `CB` calendar and the `xib` language in date formatting;
   - the `FULLY-NORMALIZED` form;
   - XML 1.0 before its fifth edition.

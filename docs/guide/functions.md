@@ -185,9 +185,26 @@ absolute.
 Errors have the module's own codes, which `try`/`catch` can catch by name:
 `file:not-found`, `file:is-dir`, `file:no-dir`, `file:is-relative`,
 `file:unknown-encoding`, `file:out-of-range`, and `file:io-error` for a
-path outside the opened folders or without the grant. Writing files is
-not available yet; `file:current-dir` and `file:temp-dir` are left out,
-since the server's own folders are none of a query's business.
+path outside the opened folders or without the grant.
+
+In folders the server opens for writing (`--allow-folder-write`; see
+[Writing files with `file:`](security.md#writing-files-with-file)),
+these change files at once, as the query runs, and return nothing:
+
+| Function | Does |
+| --- | --- |
+| `file:write($file, $items)`, `file:write($file, $items, map { 'method': 'json' })` | Writes `$items` serialized, as `fn:serialize` does, replacing the file. |
+| `file:write-text($file, $text, $encoding?)`, `file:write-text-lines($file, $lines, $encoding?)` | Writes text, or lines each ended by the server's line separator. |
+| `file:write-binary($file, $bytes)` | Writes an `xs:base64Binary` or `xs:hexBinary`. |
+| `file:append`, `file:append-text`, `file:append-text-lines`, `file:append-binary` | The same, after what the file holds. |
+| `file:create-dir($dir)` | Creates the folder and any missing folders above it. |
+| `file:copy($from, $to)`, `file:move($from, $to)` | Copies or moves a file or folder; into `$to` if that is a folder. |
+| `file:delete($path)`, `file:delete($path, true())` | Deletes a file or an empty folder; with `true()` a folder with everything in it. |
+
+Further errors: `file:exists` when a file is in the way of a new folder.
+`file:current-dir`, `file:temp-dir` and the temporary-file functions
+are left out, since the server's own folders are none of a query's
+business, and `file:write-binary` takes no offset yet.
 
 ## See also
 

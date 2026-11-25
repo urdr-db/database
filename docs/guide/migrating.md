@@ -57,7 +57,7 @@ EXPath modules either ships:
 | --- | --- |
 | `xmldb:store(...)`, `util:eval(...)`, `db:open(...)` | `err:XPST0081`: the prefix is not declared |
 | The same with the EXPath namespace declared, such as `http:send-request` | `err:XPST0017`: no such function |
-| `file:write(...)`, `file:temp-dir()` and the other EXPath File functions that write or name the server's own folders | `err:XPST0017`: no such function |
+| `file:temp-dir()`, `file:current-dir()` and the temporary-file functions | `err:XPST0017`: no such function |
 | `declare option exist:serialize ...`, `declare option db:chop ...` | `err:XPST0081` |
 
 What to use instead:
@@ -73,7 +73,8 @@ What to use instead:
 | `exist:serialize`, `output:` options | standard serialization: `declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";` and `declare option output:method "json";` |
 | `file:read-text`, `file:list`, `file:exists` and the other EXPath File functions that read | the same functions, in an opened folder: see [Files and the network](#files-and-the-network) below |
 | `doc("/path")` (BaseX) | `doc("file:///path")` in an opened folder |
-| `file:write` and the other EXPath File functions that write, `http:`, `proc:` | nothing yet: see [Files and the network](#files-and-the-network) below |
+| `file:write` and the other EXPath File functions that write | the same functions, in a folder opened for writing (`--allow-folder-write`) |
+| `http:`, `proc:` | nothing yet: see [Files and the network](#files-and-the-network) below |
 
 Before moving a whole application, search its queries for these
 prefixes; each hit needs one of the changes above.
@@ -96,12 +97,15 @@ Two differences to watch for:
 - **Write `file:` URIs, not bare paths.** BaseX reads `doc("/srv/tei/a.xml")`
   from the disk; in Urdr that names the stored database `srv`. Change
   such calls to `doc("file:///srv/tei/a.xml")`.
-- **EXPath `file:` reads, and `http:` is not there yet.**
+- **EXPath `file:` works, and `http:` is not there yet.**
   `file:read-text`, `file:list`, `file:exists` and the other reading
   functions work in opened folders, with absolute paths only (a relative
   path gives `file:is-relative`, because the server's working folder
-  means nothing to a query). `file:write` and `http:send-request`
-  answer `err:XPST0017` for now. To fetch from the web, use `doc`,
+  means nothing to a query). `file:write` and the other writing
+  functions work only in folders opened with `--allow-folder-write`;
+  folders opened with `--allow-folder` are read-only, which BaseX and
+  eXist-db do not distinguish. `http:send-request` answers
+  `err:XPST0017` for now. To fetch from the web, use `doc`,
   `unparsed-text` and `json-doc`, which fetch `https:` addresses from
   hosts the server opens
   (`--allow-host`, with the `network` grant; see [Fetching from hosts in

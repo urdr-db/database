@@ -203,8 +203,11 @@ fn evaluate_and_save(
     // result may be short, and it runs again with every hit (decision
     // `best-hits-first`). Its result is collected before any of it is
     // sent, so the first run leaves no trace.
-    let again = (!crate::topn::top_searches(&plan).is_empty())
-        .then(|| (plan.clone(), values.clone(), variables.clone()));
+    // A query that writes files runs once: its writes cannot be taken
+    // back.
+    let again = (!crate::topn::top_searches(&plan).is_empty()
+        && !urdr_xq_exec::writes_files(&plan))
+    .then(|| (plan.clone(), values.clone(), variables.clone()));
     let mut ran = run(plan, values, variables, again.is_some())?;
     if ran.ran_out
         && let Some((plan, values, variables)) = again

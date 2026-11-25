@@ -56,7 +56,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
-pub use file::file_uri_path;
+pub use file::{file_uri_path, writes_files};
 pub use functions::builtin_schema_documents;
 pub use schema_xpath::SchemaXPath;
 pub use urdr_xq_functions::FILE_NAMESPACE;
@@ -873,6 +873,69 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
         let _ = (encoding, fallback);
         Err(no_files(path))
     }
+
+    /// Writes `data` to the file `path` at once, replacing what it held or
+    /// after it with `append`, for `file:write` and its relatives.
+    ///
+    /// # Errors
+    /// `file:no-dir` if its folder does not exist, `file:is-dir` if it is
+    /// a folder, `file:unknown-encoding`, or `file:io-error` if the path
+    /// is not open for writing or writing fails.
+    fn file_write(
+        &self,
+        path: &std::path::Path,
+        data: FileData<'_>,
+        append: bool,
+    ) -> Result<(), DynamicError> {
+        let _ = (data, append);
+        Err(no_files(path))
+    }
+
+    /// Creates the folder `path` and the folders above it that are
+    /// missing, for `file:create-dir`.
+    ///
+    /// # Errors
+    /// `file:exists` if a file is in the way, `file:io-error` as for
+    /// [`AvailableDocuments::file_write`].
+    fn file_create_dir(&self, path: &std::path::Path) -> Result<(), DynamicError> {
+        Err(no_files(path))
+    }
+
+    /// Deletes the file or folder `path`, a folder that is not empty only
+    /// with `recursive`, for `file:delete`.
+    ///
+    /// # Errors
+    /// `file:not-found`, `file:is-dir` for a folder that is not empty, or
+    /// `file:io-error` as for [`AvailableDocuments::file_write`].
+    fn file_delete(&self, path: &std::path::Path, recursive: bool) -> Result<(), DynamicError> {
+        let _ = recursive;
+        Err(no_files(path))
+    }
+
+    /// Moves the file or folder `from` to `to`, or into `to` if that is a
+    /// folder, for `file:move`.
+    ///
+    /// # Errors
+    /// `file:not-found`, `file:no-dir`, or `file:io-error` as for
+    /// [`AvailableDocuments::file_write`].
+    fn file_move(&self, from: &std::path::Path, to: &std::path::Path) -> Result<(), DynamicError> {
+        let _ = to;
+        Err(no_files(from))
+    }
+}
+
+/// What [`AvailableDocuments::file_write`] writes.
+#[derive(Clone, Copy, Debug)]
+pub enum FileData<'a> {
+    /// These bytes.
+    Bytes(&'a [u8]),
+    /// This text, encoded in the named encoding.
+    Text {
+        /// The text.
+        text: &'a str,
+        /// The encoding's name, such as `UTF-8`.
+        encoding: &'a str,
+    },
 }
 
 /// One file or folder, as [`AvailableDocuments::file_entry`] and
