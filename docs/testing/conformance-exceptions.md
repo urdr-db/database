@@ -16,7 +16,7 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,628 | 31,626 | 2 | 193 |
 | QT3, XPath 3.1 | 22,460 | 22,460 | 0 | 9,361 |
-| XSLT 3.0 | 11,720 | 11,463 | 257 | 2,881 |
+| XSLT 3.0 | 11,720 | 11,464 | 256 | 2,881 |
 | XQuery Update (XQUTS) | 712 | 712 | 0 | 103 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -32,7 +32,7 @@ The rest need an optional feature that Urdr does not offer (below).
 
 These are choices, so their tests stay failing or do not apply.
 
-- **XML Schema 1.1 only** (maintainer, 21 Nov 2026). Casts, lexical forms and the validator follow XSD 1.1. The tests that expect XSD 1.0's stricter rules do not apply: 37 in the XQuery run and 19 in the XPath run. The XSLT runner offers `XSD_1.1` for the same reason, so the XSD 1.0 variants of the `regex-syntax` tests and `type-available-0151` do not apply. See [QT3](qt3.md).
+- **XML Schema 1.1 only** (maintainer, 21 Nov 2026). Casts, lexical forms and the validator follow XSD 1.1. The tests that expect XSD 1.0's stricter rules do not apply: 37 in the XQuery run and 19 in the XPath run. The XSLT runner offers `XSD_1.1` for the same reason, so the XSD 1.0 variants of the `regex-syntax` tests, `type-available-0151` and `error-0905a` do not apply, and `xsl:namespace` takes any namespace URI that XSD 1.1 accepts. See [QT3](qt3.md).
 - **One Unicode version** (maintainer, 21 Nov 2026). Character data comes from one Unicode version. Tests for older versions expect characters those versions left unassigned, so they do not apply. Urdr does not ship old Unicode data.
 - **Unsupported-feature errors never pass in Full Text** (maintainer, 24 Nov 2026). Urdr offers every part of Full Text, so an `FTST0001`-style error is always a failure, even where the catalog accepts it. See [XQFTTS](xqftts.md).
 - **No network and no schema location hints.** Queries never fetch from the web, and `import schema` does not follow location hints. So the tests that need `remote_http` (2) or `schema-location-hint` (3) do not apply.
@@ -73,7 +73,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:**
   - `itunes` takes about 100 seconds against the 10-second limit. It needs faster child steps, predicates and general comparisons in the engine.
-- **XSLT:** 233 visible and 24 holdout tests. The largest groups:
+- **XSLT:** 232 visible and 24 holdout tests. The largest groups:
   - accumulators on copied nodes (`accumulator-064` to `-070`);
   - streamability errors the analysis does not raise yet (`XTSE3430`);
   - schemas with features the validator does not read yet (`import-schema`, `validation`);
