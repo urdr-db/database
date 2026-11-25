@@ -7,7 +7,8 @@ use std::fmt;
 pub struct ErrorCode {
     /// Namespace URI of the code.
     pub namespace_uri: &'static str,
-    /// Conventional prefix, `err` or `urdr`.
+    /// Conventional prefix: `err`, `urdr`, or `file` for the EXPath File
+    /// functions.
     pub prefix: &'static str,
     /// Local part, for example `XPST0003`.
     pub local_name: &'static str,
@@ -17,6 +18,9 @@ pub struct ErrorCode {
 pub const W3C_ERRORS: &str = "http://www.w3.org/2005/xqt-errors";
 /// Namespace of Urdr's own errors.
 pub const URDR_ERRORS: &str = "urn:urdr:errors";
+/// Namespace of the errors of the EXPath File functions, such as
+/// `file:not-found`.
+pub const FILE_ERRORS: &str = "http://expath.org/ns/file";
 
 const fn urdr(local_name: &'static str) -> ErrorCode {
     ErrorCode {
@@ -125,6 +129,12 @@ impl EngineError {
     ) -> Self {
         let code = if namespace_uri == URDR_ERRORS {
             urdr(local_name)
+        } else if namespace_uri == FILE_ERRORS {
+            ErrorCode {
+                namespace_uri: FILE_ERRORS,
+                prefix: "file",
+                local_name,
+            }
         } else {
             ErrorCode {
                 namespace_uri: W3C_ERRORS,

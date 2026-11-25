@@ -157,10 +157,13 @@ test("every server has a colour that marks the title bar", async ({ page }) => {
   await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Connect", exact: true }).click();
   await expect(page.getByText("Connected", { exact: true })).toBeVisible();
-  const bar = page.locator(".titlebar");
-  await expect(bar.getByText("Urðr", { exact: true })).toBeVisible();
-  await expect(bar.getByText(address(), { exact: true })).toBeVisible();
-  await expect(bar.locator(".server-dot")).toHaveCSS("background-color", "rgb(138, 63, 160)");
+  await expect(page.locator(".titlebar").getByText("Urðr", { exact: true })).toBeVisible();
+  // The address sits in the status line, with the saved name on hover.
+  const status = page.locator(".statusline");
+  await expect(status.getByText(address(), { exact: true })).toBeVisible();
+  await expect(status.locator(".server")).toHaveAttribute("title", "Test server");
+  await expect(status.locator(".dot")).toHaveAttribute("style", /--server: #8a3fa0/);
+  await expect(page.locator(".titlebar")).not.toContainText(address());
   // The logo goes home; it does not disconnect.
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("button", { name: "Home" }).click();

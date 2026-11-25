@@ -21,6 +21,8 @@ pub mod ns {
     /// `validate`: Urdr's validation functions (decision
     /// `validation-functions`).
     pub const VALIDATE: &str = "urn:urdr:validate";
+    /// The EXPath File Module, predeclared as `file`.
+    pub const FILE: &str = "http://expath.org/ns/file";
     /// `xpath`: Urdr's run-time XPath evaluation (decision `xsl-evaluate`).
     pub const XPATH: &str = "urn:urdr:xpath";
     /// `urdr`: Urdr's own functions, such as `urdr:delete-document`.

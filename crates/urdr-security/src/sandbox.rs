@@ -308,6 +308,156 @@ impl Sandbox {
         Ok((file, resolved))
     }
 
+    /// What is at `path`, for the EXPath File functions (`file:exists`,
+    /// `file:size` and the like): `None` if nothing is there. The user
+    /// needs the `files` grant, and the path, resolved, must lie in an
+    /// allowed folder, as for [`Sandbox::file`]; a missing path must lie
+    /// below an existing folder that is allowed, so the answer says
+    /// nothing about what lies outside. The entry is read from the
+    /// allowed folder down without following links.
+    ///
+    /// # Errors
+    /// [`AccessError::Denied`] if the user or the path is not allowed, or
+    /// the entry cannot be read.
+    pub fn entry(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+    ) -> Result<Option<Entry>, AccessError> {
+        access.check(user, &Action::Capability(ServerPrivilege::Files))?;
+        let Some(resolved) = self.resolve_existing(path)? else {
+            return Ok(None);
+        };
+        let denied =
+            |why: &dyn fmt::Display| AccessError::Denied(format!("{}: {why}", path.display()));
+        let (root, inside) = self.beneath(&resolved).ok_or_else(|| self.closed(path))?;
+        let names = plain_names(inside).map_err(|e| denied(&e))?;
+        let metadata = match names.split_last() {
+            None => cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())
+                .and_then(|d| d.dir_metadata()),
+            Some((name, folders)) => {
+                dir_beneath(root, folders).and_then(|d| d.symlink_metadata(name))
+            }
+        }
+        .map_err(|e| denied(&e))?;
+        if metadata.file_type().is_symlink() {
+            // The resolved path had none: one was put there since.
+            return Err(denied(&"it changed while it was read"));
+        }
+        let name = resolved
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        Ok(Some(Entry::new(name, &metadata, false)))
+    }
+
+    /// The entries of the folder `path`, sorted by name, as
+    /// [`Sandbox::entry`] allows it. A symbolic link in it is listed as
+    /// what it points to, with [`Entry::link`] set, if that lies in an
+    /// allowed folder too; other links are left out.
+    ///
+    /// # Errors
+    /// As [`Sandbox::entry`]; [`AccessError::NotFound`] if there is no such
+    /// folder, or `path` is not one.
+    pub fn list(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+    ) -> Result<Vec<Entry>, AccessError> {
+        access.check(user, &Action::Capability(ServerPrivilege::Files))?;
+        let not_found = || AccessError::NotFound(format!("{} is not a folder", path.display()));
+        let resolved = self.resolve_existing(path)?.ok_or_else(not_found)?;
+        let denied =
+            |why: &dyn fmt::Display| AccessError::Denied(format!("{}: {why}", path.display()));
+        let (root, inside) = self.beneath(&resolved).ok_or_else(|| self.closed(path))?;
+        let names = plain_names(inside).map_err(|e| denied(&e))?;
+        let dir = match dir_beneath(root, &names) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => return Err(not_found()),
+            Err(e) => return Err(denied(&e)),
+        };
+        let mut entries = Vec::new();
+        for entry in dir.entries().map_err(|e| denied(&e))? {
+            let entry = entry.map_err(|e| denied(&e))?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let metadata = entry.metadata().map_err(|e| denied(&e))?;
+            if !metadata.file_type().is_symlink() {
+                entries.push(Entry::new(name, &metadata, false));
+                continue;
+            }
+            // Followed only to where queries may go anyway.
+            let target = resolved.join(entry.file_name());
+            if let Ok(t) = target.canonicalize()
+                && self.beneath(&t).is_some()
+                && let Ok(m) = std::fs::metadata(&t)
+            {
+                entries.push(Entry::from_std(name, &m, true));
+            }
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(entries)
+    }
+
+    /// `path` with its `..` and links resolved, if it exists. A path that
+    /// does not exist must lie below an existing folder queries may reach.
+    fn resolve_existing(&self, path: &Path) -> Result<Option<PathBuf>, AccessError> {
+        if !path.is_absolute() {
+            return Err(self.closed(path));
+        }
+        match path.canonicalize() {
+            Ok(resolved) => {
+                if self.beneath(&resolved).is_some() {
+                    Ok(Some(resolved))
+                } else {
+                    Err(self.closed(path))
+                }
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                let folder = path
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|a| a.canonicalize().ok())
+                    .ok_or_else(|| self.closed(path))?;
+                if self.beneath(&folder).is_some() {
+                    Ok(None)
+                } else {
+                    Err(self.closed(path))
+                }
+            }
+            Err(e) => Err(AccessError::Denied(format!("{}: {e}", path.display()))),
+        }
+    }
+
+    /// The outermost allowed folder holding the resolved path `resolved`
+    /// (a folder can be allowed both on its own and inside another), and
+    /// the rest of the path below it, unless it lies in the server's own
+    /// folders.
+    fn beneath<'a>(&'a self, resolved: &'a Path) -> Option<(&'a Path, &'a Path)> {
+        if self.protected.iter().any(|p| resolved.starts_with(p)) {
+            return None;
+        }
+        self.folders
+            .iter()
+            .filter_map(|f| {
+                resolved
+                    .strip_prefix(f)
+                    .ok()
+                    .map(|rest| (f.as_path(), rest))
+            })
+            .min_by_key(|(f, _)| f.as_os_str().len())
+    }
+
+    fn closed(&self, path: &Path) -> AccessError {
+        AccessError::Denied(format!("{} is not open to queries", path.display()))
+    }
+
     /// Checks that `user` may connect to `host` on `port`: the user needs
     /// the `network` grant, and a host pattern must match.
     pub fn host(
@@ -411,23 +561,14 @@ impl Sandbox {
 /// waiting for a writer (Unix), then refused with the other files that
 /// are not plain.
 fn open_beneath(root: &Path, inside: &Path) -> std::io::Result<std::fs::File> {
-    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+    use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
     use std::io::{Error, ErrorKind};
 
-    let mut names = Vec::new();
-    for c in inside.components() {
-        match c {
-            Component::Normal(name) => names.push(name),
-            _ => return Err(Error::new(ErrorKind::InvalidInput, "not a plain path")),
-        }
-    }
+    let names = plain_names(inside)?;
     let Some((file_name, folders)) = names.split_last() else {
         return Err(Error::new(ErrorKind::InvalidInput, "a folder, not a file"));
     };
-    let mut dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
-    for name in folders {
-        dir = dir.open_dir_nofollow(name)?;
-    }
+    let dir = dir_beneath(root, folders)?;
     let mut options = cap_std::fs::OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -440,6 +581,102 @@ fn open_beneath(root: &Path, inside: &Path) -> std::io::Result<std::fs::File> {
         return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
     }
     Ok(file)
+}
+
+/// The names of the relative path `inside`, which must hold nothing but
+/// plain names.
+fn plain_names(inside: &Path) -> std::io::Result<Vec<&std::ffi::OsStr>> {
+    inside
+        .components()
+        .map(|c| match c {
+            Component::Normal(name) => Ok(name),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "not a plain path",
+            )),
+        })
+        .collect()
+}
+
+/// Opens the folder `names` in `root`, one name at a time without
+/// following any symbolic link.
+fn dir_beneath(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<cap_std::fs::Dir> {
+    use cap_fs_ext::DirExt;
+    let mut dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    for name in names {
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    Ok(dir)
+}
+
+/// One file or folder, as [`Sandbox::entry`] and [`Sandbox::list`] give
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Its name, without its folder; empty for a filesystem root.
+    pub name: String,
+    /// A folder.
+    pub folder: bool,
+    /// A plain file. An entry that is neither is a device, pipe or socket.
+    pub file: bool,
+    /// Reached through a symbolic link.
+    pub link: bool,
+    /// Its size in bytes.
+    pub size: u64,
+    /// When it was last changed, in nanoseconds since 1970-01-01 UTC, if
+    /// the system knows.
+    pub modified: Option<i128>,
+}
+
+impl Entry {
+    fn new(name: String, metadata: &cap_std::fs::Metadata, link: bool) -> Self {
+        let modified = metadata
+            .modified()
+            .ok()
+            .map(cap_std::time::SystemTime::into_std);
+        Entry::from_parts(
+            name,
+            metadata.is_dir(),
+            metadata.is_file(),
+            link,
+            metadata.len(),
+            modified,
+        )
+    }
+
+    fn from_std(name: String, metadata: &std::fs::Metadata, link: bool) -> Self {
+        let modified = metadata.modified().ok();
+        Entry::from_parts(
+            name,
+            metadata.is_dir(),
+            metadata.is_file(),
+            link,
+            metadata.len(),
+            modified,
+        )
+    }
+
+    fn from_parts(
+        name: String,
+        folder: bool,
+        file: bool,
+        link: bool,
+        size: u64,
+        modified: Option<std::time::SystemTime>,
+    ) -> Self {
+        let modified = modified.and_then(|t| match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i128::try_from(d.as_nanos()).ok(),
+            Err(e) => i128::try_from(e.duration().as_nanos()).ok().map(|n| -n),
+        });
+        Entry {
+            name,
+            folder,
+            file,
+            link,
+            size,
+            modified,
+        }
+    }
 }
 
 #[cfg(test)]

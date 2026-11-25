@@ -103,9 +103,9 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await dialog(page).getByRole("radio", { name: "Plum" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
 
-  // Creating opens it in Query, named in the panel and the title bar.
+  // Creating opens it in Query, named in the panel (not the title bar).
   await expect(panel(page).getByRole("button", { name: "Project Letters" })).toBeVisible();
-  await expect(page.locator(".titlebar .title-project")).toHaveText("Letters");
+  await expect(page.locator(".titlebar")).not.toContainText("Letters");
 
   // A folder, and a file in it: the kind gives the extension.
   await panel(page).getByRole("button", { name: "New folder" }).click();
@@ -201,7 +201,6 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(cards(page).getByRole("listitem")).toHaveCount(1);
   await rail(page, "Query").click();
   await expect(panel(page)).toContainText("No project is open.");
-  await expect(page.locator(".titlebar .title-project")).toHaveCount(0);
 });
 
 // Tabs kept only in Studio save into the open project, and a file's kind
@@ -253,17 +252,8 @@ test("closes the open project from its right-click menus", async ({ page }) => {
   await login(page);
   await rail(page, "Projects").click();
   await newProject(page, "Atlas", "Map", "Slate");
-  const title = page.locator(".titlebar .title-project");
-  await expect(title).toHaveText("Atlas");
-
-  // The title bar's project.
-  await title.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close project" }).click();
-  await expect(title).toHaveCount(0);
 
   // The project panel's name.
-  await rail(page, "Projects").click();
-  await cards(page).getByRole("button", { name: "Open Atlas" }).click();
   await panel(page).getByRole("button", { name: "Project Atlas" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close project" }).click();
   await expect(panel(page)).toContainText("No project is open.");
@@ -274,8 +264,9 @@ test("closes the open project from its right-click menus", async ({ page }) => {
   await rail(page, "Projects").click();
   await cards(page).getByRole("listitem", { name: "Atlas" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-  await expect(title).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await rail(page, "Query").click();
+  await expect(panel(page)).toContainText("No project is open.");
 });
 
 test("saves editor tabs into the open project, and a rename changes the kind", async ({ page }) => {
@@ -784,7 +775,8 @@ test("renames a folder project from the workbench, and adds databases to project
   // Browse adds the database it shows to any project.
   await rail(page, "Browse").click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "registers" }).click();
-  await page.getByRole("button", { name: "Add to project" }).click();
+  await page.getByRole("region", { name: "Collection" }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Add to another project…" }).click();
   await choose(dialog(page).getByLabel("Project"), "Other");
   await dialog(page).getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.locator(".notice", { hasText: "Added to Other." })).toBeVisible();

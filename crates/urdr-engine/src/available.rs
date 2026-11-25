@@ -35,6 +35,7 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -42,7 +43,7 @@ use urdr_catalog::{CollectionInfo, DocumentKind};
 use urdr_index::{KeyForm, Step};
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
-use urdr_xq_exec::{AvailableDocuments, DynamicError, IndexResults};
+use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
     VarSource, any_operator, changes_nodes_in_place, document_calls, fulltext_scans, index_scans,
@@ -1852,6 +1853,44 @@ impl AvailableDocuments for Available {
             Some(outside) => outside.bytes(uri),
             None => Err(crate::outside::no_text(uri)),
         }
+    }
+
+    fn file_entry(&self, path: &Path) -> Result<Option<FileEntry>, DynamicError> {
+        self.files(path)?.file_entry(path)
+    }
+
+    fn file_list(&self, path: &Path) -> Result<Vec<FileEntry>, DynamicError> {
+        self.files(path)?.file_list(path)
+    }
+
+    fn file_bytes(&self, path: &Path) -> Result<Vec<u8>, DynamicError> {
+        self.files(path)?.file_bytes(path)
+    }
+
+    fn file_text(
+        &self,
+        path: &Path,
+        encoding: &str,
+        fallback: bool,
+    ) -> Result<String, DynamicError> {
+        self.files(path)?.file_text(path, encoding, fallback)
+    }
+}
+
+impl Available {
+    /// The files and hosts open to the query, for the EXPath File
+    /// functions.
+    fn files(&self, path: &Path) -> Result<&crate::outside::Outside, DynamicError> {
+        self.outside.as_ref().ok_or_else(|| {
+            DynamicError::file(
+                "io-error",
+                format!(
+                    "cannot use {}: no files are open to this query",
+                    path.display()
+                ),
+                urdr_xq_plan::Span::default(),
+            )
+        })
     }
 }
 

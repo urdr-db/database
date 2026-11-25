@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: the EXPath File Module's reading functions (`file:exists`, `file:list`, `file:read-text`, `file:read-binary`, the path functions and their relatives), with the prefix `file` predeclared, in folders the server opens and for users with the `files` grant; errors carry the module's own codes, such as `file:not-found` (P1-21).

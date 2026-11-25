@@ -996,19 +996,6 @@ textarea.input.mono {
   font-size: var(--sm);
 }
 
-.titlebar .server-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 4px;
-  flex: none;
-}
-
-.titlebar .address {
-  font-family: var(--font-code);
-  font-size: var(--sm);
-  color: var(--muted);
-}
-
 .titlebar .user {
   color: var(--muted);
 }
@@ -1134,6 +1121,12 @@ textarea.input.mono {
 .statusline .first {
   margin-left: 23px;
   color: var(--text);
+}
+
+/* The server's address, which the title bar showed before; its saved
+   name is the tooltip. */
+.statusline .address {
+  font-family: var(--font-code);
 }
 
 .statusline .right {
@@ -1745,6 +1738,61 @@ textarea.input.mono {
 
 .pickers span.located:hover {
   background: var(--surface);
+}
+
+/* Browse's panels wear the editor's toolbar: where the collection is, as
+   clickable steps in the location's mono, its counts after it, and the
+   previewed document's name. */
+.pickers .located.crumbs {
+  flex-wrap: nowrap;
+  gap: 6px;
+  font-family: var(--font-code);
+  color: var(--muted);
+}
+
+.pickers .located .crumb {
+  margin: 0 -2px;
+  padding: 1px 2px;
+}
+
+/* One row however narrow: the counts give way first, then the path. */
+.listing-bar {
+  flex-wrap: nowrap;
+}
+
+.listing-bar .located.crumbs {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.listing-bar .meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--sm);
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.listing-bar .tools {
+  flex: none;
+}
+
+.preview-bar + .facts {
+  padding-top: 12px;
+}
+
+.preview-bar .located {
+  min-width: 0;
+}
+
+.preview-bar .located .value {
+  max-width: none;
+}
+
+.preview-bar .tools {
+  flex: none;
 }
 
 .document-bar .check-state {
@@ -4264,23 +4312,6 @@ body[data-resizing="y"] {
   gap: 6px;
 }
 
-.titlebar .title-project {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px 0 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--sm);
-}
-
-.titlebar .title-project:hover {
-  background: var(--hover);
-}
-
 .project-rows {
   display: flex;
   flex-direction: column;
@@ -5379,10 +5410,6 @@ body[data-resizing="y"] {
   margin-top: -8px;
 }
 
-/* A destructive action kept apart from the others in a head's actions. */
-.listing-head .actions .apart {
-  margin-right: 12px;
-}
 
 /* The schema languages, under Schema in a new file's kinds. */
 .segmented.wide.sub {

@@ -19,7 +19,7 @@ import { Logs } from "./screens/Logs";
 import { TAB_LANGUAGES, Workbench, type LanguagePick, type OpenRequest } from "./screens/Workbench";
 import { Select } from "./components/Select";
 import { ProjectsPage } from "./screens/ProjectsPage";
-import { ProjectMark, useProjects } from "./components/Projects";
+import { useProjects } from "./components/Projects";
 import { openProjectId, setOpenProjectId } from "./lib/projects";
 import { forgetTabs } from "./lib/storage";
 import { DESIGN, OFFLINE_APP } from "./lib/app";
@@ -473,35 +473,6 @@ export function App() {
       <header className="titlebar">
         <span className="side">
           <span className="app">Urðr</span>
-          {session ? (
-            <>
-              <span className="server-dot" style={{ background: session.color }} title={session.name} aria-hidden="true" />
-              <span className="address" title={session.name}>
-                {session.address}
-              </span>
-            </>
-          ) : (
-            <span className="address">No server</span>
-          )}
-          {project && (
-            <button
-              type="button"
-              className="title-project"
-              title="Open the Projects page"
-              onClick={() => setPage("projects")}
-              onContextMenu={(e) =>
-                fallbackMenu.open(e, project.name, [
-                  { label: "Open in Query", onSelect: () => setPage("query") },
-                  { label: "All projects…", onSelect: () => setPage("projects") },
-                  "-",
-                  { label: "Close project", onSelect: closeProject },
-                ])
-              }
-            >
-              <ProjectMark project={project} size={12} />
-              <span>{project.name}</span>
-            </button>
-          )}
         </span>
         <Search client={session?.client} commands={commands} onBrowse={browse} onGuide={openGuide} />
         {session ? (
@@ -688,8 +659,8 @@ export function App() {
           <>
             <span className={connected ? "dot" : "dot off"} style={{ "--server": session.color } as CSSProperties} aria-hidden="true" />
             <span className="first">{connected ? "Connected" : "Disconnected"}</span>
-            <span>
-              {session.name} · {session.user}
+            <span className="server" title={session.name}>
+              <span className="address">{session.address}</span> · {session.user}
             </span>
           </>
         ) : (

@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use std::net::IpAddr;
@@ -41,9 +41,10 @@ use urdr_security::schema_sites::{DEFAULT_MAX_FILE_BYTES, DEFAULT_TIMEOUT, Schem
 
 use crate::error::{EngineError, ErrorCode};
 use crate::fetch::{Gate, SchemaTls};
+use urdr_security::access::AccessError;
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xq_exec::{DynamicError, Interrupt, Reservation};
+use urdr_xq_exec::{DynamicError, FileEntry, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
 /// What reading an XML file gave.
@@ -277,17 +278,23 @@ impl Outside {
 
     /// Reads the file `uri` if the sandbox allows it.
     fn read_file(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
-        let path = file_path(uri).ok_or_else(|| {
+        let path = urdr_xq_exec::file_uri_path(uri).ok_or_else(|| {
             Failure::BadUri(format!(
                 "'{uri}' is not a file URI this server can read: use file:///absolute/path"
             ))
         })?;
+        self.read_path(&path, uri)
+    }
+
+    /// Reads the file `path`, named `uri` in messages, if the sandbox
+    /// allows it.
+    fn read_path(&self, path: &Path, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let unreadable = |why: String| Failure::Unreadable(format!("cannot read '{uri}': {why}"));
         // Opened from the allowed folder down without following links, so
         // nothing swapped in since the check can lead out of it.
         let (file, _) = self
             .sandbox
-            .open_file(&self.access, &self.user, &path)
+            .open_file(&self.access, &self.user, path)
             .map_err(|e| unreadable(e.to_string()))?;
         let size = file
             .metadata()
@@ -334,6 +341,128 @@ impl Outside {
     }
 }
 
+/// The EXPath File functions (`file:exists`, `file:list`,
+/// `file:read-text` and their relatives) on absolute paths, through the
+/// same sandbox as `file:` URIs.
+impl Outside {
+    pub(crate) fn file_entry(&self, path: &Path) -> Result<Option<FileEntry>, DynamicError> {
+        self.sandbox
+            .entry(&self.access, &self.user, path)
+            .map(|e| e.map(file_entry))
+            .map_err(|e| file_error(&e))
+    }
+
+    pub(crate) fn file_list(&self, path: &Path) -> Result<Vec<FileEntry>, DynamicError> {
+        self.sandbox
+            .list(&self.access, &self.user, path)
+            .map(|l| l.into_iter().map(file_entry).collect())
+            .map_err(|e| file_error(&e))
+    }
+
+    pub(crate) fn file_bytes(&self, path: &Path) -> Result<Vec<u8>, DynamicError> {
+        match self.file_entry(path)? {
+            None => {
+                return Err(DynamicError::file(
+                    "not-found",
+                    format!("{} does not exist", path.display()),
+                    Span::default(),
+                ));
+            }
+            Some(e) if e.folder => {
+                return Err(DynamicError::file(
+                    "is-dir",
+                    format!("{} is a folder", path.display()),
+                    Span::default(),
+                ));
+            }
+            Some(_) => {}
+        }
+        let name = path.display().to_string();
+        self.read_path(path, &name)
+            .map(|(bytes, _)| bytes)
+            .map_err(|f| match f {
+                Failure::BadUri(why) | Failure::Unreadable(why) => {
+                    DynamicError::file("io-error", why, Span::default())
+                }
+                Failure::TooLarge(why) => limit(why),
+                Failure::Total(e) => e,
+            })
+    }
+
+    pub(crate) fn file_text(
+        &self,
+        path: &Path,
+        encoding: &str,
+        fallback: bool,
+    ) -> Result<String, DynamicError> {
+        let named = encoding_for(encoding).ok_or_else(|| {
+            DynamicError::file(
+                "unknown-encoding",
+                format!("the encoding '{encoding}' is not supported"),
+                Span::default(),
+            )
+        })?;
+        let bytes = self.file_bytes(path)?;
+        let (named, bom) = encoding_rs::Encoding::for_bom(&bytes).unwrap_or((named, 0));
+        let bytes = &bytes[bom..];
+        let bad = || {
+            DynamicError::file(
+                "io-error",
+                format!(
+                    "{} is not text in {}, or holds characters XML cannot hold",
+                    path.display(),
+                    named.name()
+                ),
+                Span::default(),
+            )
+        };
+        let text = if fallback {
+            named.decode_without_bom_handling(bytes).0.into_owned()
+        } else {
+            named
+                .decode_without_bom_handling_and_without_replacement(bytes)
+                .ok_or_else(bad)?
+                .into_owned()
+        };
+        if text.chars().all(xml_char) {
+            Ok(text)
+        } else if fallback {
+            Ok(text
+                .chars()
+                .map(|c| if xml_char(c) { c } else { '\u{FFFD}' })
+                .collect())
+        } else {
+            Err(bad())
+        }
+    }
+}
+
+/// A character XML 1.0 can hold.
+fn xml_char(c: char) -> bool {
+    matches!(c, '\t' | '\n' | '\r') || (c >= ' ' && c != '\u{FFFE}' && c != '\u{FFFF}')
+}
+
+fn file_entry(e: urdr_security::sandbox::Entry) -> FileEntry {
+    FileEntry {
+        name: e.name,
+        folder: e.folder,
+        file: e.file,
+        link: e.link,
+        size: e.size,
+        modified: e.modified,
+    }
+}
+
+/// `file:no-dir` for a path that is not a folder, `file:io-error` for
+/// one the user or the server does not open.
+fn file_error(e: &AccessError) -> DynamicError {
+    let (code, message) = match e {
+        AccessError::NotFound(m) => ("no-dir", m.clone()),
+        other => ("io-error", other.to_string()),
+    };
+    DynamicError::file(code, message, Span::default())
+}
+
 fn error(code: &'static str, message: String) -> DynamicError {
     DynamicError::w3c(code, message, Span::default())
 }
@@ -348,70 +477,6 @@ fn text_error(f: Failure) -> DynamicError {
         Failure::TooLarge(why) => limit(why),
         Failure::Total(e) => e,
     }
-}
-
-/// The local path a `file:` URI names: `file:///p`, `file://localhost/p`
-/// or `file:/p`, percent-escapes decoded. `None` for another host, a
-/// relative path, a query or fragment, or an escape that does not decode.
-fn file_path(uri: &str) -> Option<PathBuf> {
-    if !is_file_uri(uri) {
-        return None;
-    }
-    let rest = &uri[5..];
-    if rest.contains(['?', '#']) {
-        return None;
-    }
-    let path = match rest.strip_prefix("//") {
-        Some(after) => {
-            let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
-            if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
-                return None;
-            }
-            path
-        }
-        None => rest,
-    };
-    if !path.starts_with('/') {
-        return None;
-    }
-    let decoded = percent_decode(path)?;
-    if decoded.contains('\0') {
-        return None;
-    }
-    Some(PathBuf::from(local(&decoded)))
-}
-
-/// On Windows, `/C:/data` is the drive path `C:/data`.
-#[cfg(windows)]
-fn local(path: &str) -> &str {
-    let b = path.as_bytes();
-    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
-        &path[1..]
-    } else {
-        path
-    }
-}
-
-#[cfg(not(windows))]
-fn local(path: &str) -> &str {
-    path
-}
-
-fn percent_decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// The encoding a label names. `UTF-16` without a byte order mark is big
@@ -437,34 +502,6 @@ fn decode(bytes: &[u8], named: Option<&'static encoding_rs::Encoding>) -> Option
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
     use super::*;
-
-    #[test]
-    fn file_uris() {
-        let p = |u: &str| file_path(u).map(|p| p.to_string_lossy().into_owned());
-        assert_eq!(p("file:///data/a.xml").as_deref(), Some("/data/a.xml"));
-        assert_eq!(p("FILE:///data/a.xml").as_deref(), Some("/data/a.xml"));
-        assert_eq!(p("file:/data/a.xml").as_deref(), Some("/data/a.xml"));
-        assert_eq!(
-            p("file://localhost/data/a%20b.xml").as_deref(),
-            Some("/data/a b.xml")
-        );
-        assert_eq!(
-            p("file:///data/%C3%BArdr.xml").as_deref(),
-            Some("/data/úrdr.xml")
-        );
-        for bad in [
-            "file://server/share/a.xml",
-            "file:a.xml",
-            "file:///a.xml?x=1",
-            "file:///a.xml#top",
-            "file:///a%2",
-            "file:///a%00b",
-            "http://example.org/a.xml",
-            "db/coll/a.xml",
-        ] {
-            assert_eq!(p(bad), None, "{bad}");
-        }
-    }
 
     #[test]
     fn decoding() {
