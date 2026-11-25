@@ -28,6 +28,7 @@ mod permissions;
 mod range_index;
 mod resources;
 mod sandbox_files;
+mod sandbox_hosts;
 mod schema_import;
 mod slice1;
 mod stored_modules;

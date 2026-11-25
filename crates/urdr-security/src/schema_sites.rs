@@ -222,7 +222,7 @@ impl SchemaSites {
     /// listed host with `plain_http`: only when the user who asks has
     /// agreed to it. The other checks are the same.
     pub fn check_with(&self, url: &str, plain_http: bool) -> Result<SchemaUrl, AccessError> {
-        let parsed = parse_url(url, plain_http)?;
+        let parsed = parse_url(url, plain_http, "schema address")?;
         let default_port = if parsed.secure { 443 } else { 80 };
         // Patterns write IPv6 addresses in brackets.
         let name = if parsed.host.contains(':') {
@@ -271,16 +271,18 @@ pub fn is_plain_http(url: &str) -> bool {
 }
 
 /// Splits an `https:` address, or with `plain_http` an `http:` one, into
-/// host, port and path.
-fn parse_url(url: &str, plain_http: bool) -> Result<SchemaUrl, AccessError> {
-    let denied = |why: &str| AccessError::Denied(format!("schema address {url:?}: {why}"));
+/// host, port and path. `what` names the address in messages.
+pub(crate) fn parse_url(url: &str, plain_http: bool, what: &str) -> Result<SchemaUrl, AccessError> {
+    let denied = |why: &str| AccessError::Denied(format!("{what} {url:?}: {why}"));
     let url = url.split('#').next().unwrap_or(url);
     let Some((scheme, rest)) = url.split_once("://") else {
         return Err(denied("not an absolute https: address"));
     };
     let secure = scheme.eq_ignore_ascii_case("https");
     if !secure && !(plain_http && scheme.eq_ignore_ascii_case("http")) {
-        return Err(denied(if scheme.eq_ignore_ascii_case("http") {
+        return Err(denied(if plain_http {
+            "only https: and http: addresses are fetched"
+        } else if scheme.eq_ignore_ascii_case("http") {
             "schemas are fetched over plain http: only when the user agrees to it"
         } else {
             "schemas are fetched over https: only"
