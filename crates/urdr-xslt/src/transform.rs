@@ -73,16 +73,30 @@ pub struct TransformOptions {
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
-/// document node, in the order they were made.
+/// document node, in the order they were made, and its warnings: a mode's
+/// `warning-on-no-match` and `warning-on-multiple-match` (section 6.6.1).
 #[derive(Debug, Default)]
-pub struct Messages(std::sync::Mutex<Vec<Sequence>>);
+pub struct Messages {
+    messages: std::sync::Mutex<Vec<Sequence>>,
+    warnings: std::sync::Mutex<Vec<String>>,
+}
 
 impl Messages {
     /// The messages so far, leaving none.
     pub fn take(&self) -> Vec<Sequence> {
         std::mem::take(
             &mut *self
-                .0
+                .messages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    /// The warnings so far, leaving none.
+    pub fn take_warnings(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .warnings
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         )
@@ -92,10 +106,24 @@ impl Messages {
 impl urdr_xq_exec::TraceSink for Messages {
     fn trace(&self, label: &str, value: &Sequence) {
         if label == crate::generate::MESSAGE_LABEL {
-            self.0
+            self.messages
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(value.clone());
+        } else if label == crate::generate::WARNING_LABEL {
+            let text = value
+                .iter()
+                .map(|i| match i {
+                    urdr_xdm::Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                    urdr_xdm::Item::Node(n) => n.string_value(),
+                    _ => String::new(),
+                })
+                .collect::<Vec<_>>()
+                .join(" ");
+            self.warnings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(text);
         }
     }
 }
@@ -225,6 +253,9 @@ pub(crate) fn prepare_with(
             // An unknown collation in the `order by` of `xsl:sort` or
             // `xsl:merge-key`.
             "XQST0076" => "XTDE1035",
+            // A stylesheet function clashing with a constructor function
+            // (duplicates are found before generating).
+            "XQST0034" => "XTSE0770",
             c => c,
         };
         XsltError::new(code, e.message().to_owned())

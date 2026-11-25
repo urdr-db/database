@@ -655,6 +655,11 @@ fn default_visibility(used: Visibility) -> Visibility {
 /// A stylesheet that is not a package exposes every named template and
 /// mode (section 3.5).
 fn own_components(s: &Stylesheet, decls: &[Declaration]) -> Result<Vec<Component>> {
+    let rule_modes: Vec<Option<QName>> = decls
+        .iter()
+        .filter(|d| d.element.name == "template" && d.element.attr("match").is_some())
+        .flat_map(|d| mode_tokens(&d.element))
+        .collect();
     let mut comps: Vec<(Component, Option<Visibility>, bool)> = Vec::new();
     for d in decls {
         let e = &d.element;
@@ -750,8 +755,16 @@ fn own_components(s: &Stylesheet, decls: &[Declaration]) -> Result<Vec<Component
             let v = match v {
                 Some(v) => v,
                 // A mode used without a declaration may start a
-                // transformation unless an xsl:expose says otherwise.
-                None if c.id.kind == ComponentKind::Mode && !explicit_mode => Visibility::Public,
+                // transformation unless an xsl:expose says otherwise. In
+                // a package that holds only for a mode template rules
+                // name (bug 29827); one only xsl:apply-templates names is
+                // private.
+                None if c.id.kind == ComponentKind::Mode
+                    && !explicit_mode
+                    && (!s.is_package || rule_modes.contains(&Some(c.id.name.clone()))) =>
+                {
+                    Visibility::Public
+                }
                 None => Visibility::Private,
             };
             if v == Visibility::Abstract && declared != Some(Visibility::Abstract) {
