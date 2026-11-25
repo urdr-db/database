@@ -1211,6 +1211,9 @@ impl<'m> Lower<'m> {
     /// own function, which is never inlined here. The stack then holds, for
     /// each level, the few values that level needs and not room for every
     /// kind of expression (see `tests/nesting_stack.rs`).
+    ///
+    /// A function for a group answers "not implemented" for a kind outside
+    /// its group, which this function never sends it.
     fn expr(&mut self, e: &Expr) -> R {
         let kind = match &e.kind {
             ExprKind::Path { root, steps } => return self.path(*root, steps, e),
