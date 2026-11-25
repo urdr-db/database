@@ -262,7 +262,8 @@ pub type UnparsedEntity = (Arc<str>, Option<Arc<str>>);
 struct NamespaceNodes {
     id: TreeId,
     element: NodeHandle,
-    /// `(prefix, uri)`, sorted by prefix: the order of the nodes.
+    /// `(prefix, uri)`, in the order of the nodes: sorted by prefix for
+    /// the namespace axis.
     bindings: Vec<(Arc<str>, Arc<str>)>,
 }
 
@@ -420,13 +421,28 @@ impl NodeHandle {
     /// in-scope namespace, and one for the `xml` prefix, which is always in
     /// scope. Empty for other nodes.
     pub fn namespace_nodes(&self) -> Vec<NodeHandle> {
+        self.namespace_nodes_in(true)
+    }
+
+    /// The namespace nodes of an element for its in-scope namespaces other
+    /// than `xml`, in the order the tree lists them (for a parsed tree, the
+    /// element's own declarations first, as written, then its ancestors').
+    /// A copy of the element declares its namespaces in this order. Empty
+    /// for other nodes.
+    pub fn declared_namespace_nodes(&self) -> Vec<NodeHandle> {
+        self.namespace_nodes_in(false)
+    }
+
+    /// The namespace nodes of an element: sorted by prefix with `xml`
+    /// among them (`axis`), or as the tree lists them without `xml`.
+    fn namespace_nodes_in(&self, axis: bool) -> Vec<NodeHandle> {
         if self.kind() != NodeKind::Element {
             return Vec::new();
         }
         let mut bindings: Vec<(Arc<str>, Arc<str>)> = Vec::new();
         for (prefix, uri) in self.tree.in_scope_namespaces(self.key) {
             // An undeclared default namespace is no binding.
-            if uri.is_empty() {
+            if uri.is_empty() || (!axis && &*prefix == "xml") {
                 continue;
             }
             match bindings.iter_mut().find(|(p, _)| *p == prefix) {
@@ -434,10 +450,12 @@ impl NodeHandle {
                 None => bindings.push((prefix, uri)),
             }
         }
-        if !bindings.iter().any(|(p, _)| &**p == "xml") {
-            bindings.push((Arc::from("xml"), Arc::from(XML_NAMESPACE)));
+        if axis {
+            if !bindings.iter().any(|(p, _)| &**p == "xml") {
+                bindings.push((Arc::from("xml"), Arc::from(XML_NAMESPACE)));
+            }
+            bindings.sort_by(|a, b| a.0.cmp(&b.0));
         }
-        bindings.sort_by(|a, b| a.0.cmp(&b.0));
         let count = bindings.len() as u64;
         let tree: Arc<dyn TreeSource> = Arc::new(NamespaceNodes {
             id: TreeId::fresh(),

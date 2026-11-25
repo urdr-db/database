@@ -12,6 +12,7 @@ import { startCompletion, type Completion, type CompletionResult, type Completio
 import { withGhost } from "./complete";
 import { completeFromSchema, type AttrSpec, type ElementSpec } from "@codemirror/lang-xml";
 import { analyse, namespaceAt, referenceKind, type Analysis } from "./xmlrefs";
+import { contentOf, parentOf } from "./elements";
 
 /** Only this much of a document is read for names. */
 export const SCAN_LIMIT = 4 * 1024 * 1024;
@@ -167,6 +168,57 @@ function merge(schema: ElementSpec[], seen: ElementSpec[]): ElementSpec[] {
   return [...byName.values()];
 }
 
+/** The elements a document tab knows: the schema's, written as the text
+ * names them, merged with the names the text itself uses. */
+export function elementSpecs(text: string, schema: SchemaOutline | undefined): ElementSpec[] {
+  let elements = namesIn(text);
+  // Without a root yet, any name may start the document.
+  if (!elements.some((e) => e.top)) for (const e of elements) (e as { top?: boolean }).top = true;
+  if (schema?.found) elements = merge(outlineNames(schema, text), elements);
+  return elements;
+}
+
+/** An element "Surround with Tags" offers. */
+export interface ElementChoice {
+  name: string;
+  /** Its required attributes, which become places to fill in the start tag. */
+  required: string[];
+  /** Whether it may also hold what is selected: its child elements, and
+   * its text if there is any. */
+  fits: boolean;
+  /** Whether the schema lists it, rather than only the document using it. */
+  schema: boolean;
+}
+
+/**
+ * The elements that may wrap `from`..`to` of `text` (Surround with Tags,
+ * issue #666): those allowed in the parent there, the ones that may also
+ * hold the selected content first, each group by name. Without a schema,
+ * the names the text already uses under that parent.
+ */
+export function elementChoices(text: string, from: number, to: number, schema: SchemaOutline | undefined): ElementChoice[] {
+  const specs = elementSpecs(text, schema);
+  const byName = new Map(specs.map((e) => [e.name, e]));
+  const parent = parentOf(text, from, to);
+  const parentSpec = parent && byName.get(parent.open.name);
+  let names: readonly string[];
+  if (!parent) names = specs.filter((e) => e.top).map((e) => e.name);
+  else if (parentSpec?.children) names = parentSpec.children;
+  // A parent that allows anything, or one nothing is known of.
+  else names = specs.map((e) => e.name);
+  const content = contentOf(text, from, to);
+  const out = [...new Set(names)].map((name): ElementChoice => {
+    const spec = byName.get(name);
+    const o = spec && described.get(spec);
+    const required = (spec?.attributes ?? []).flatMap((a) => (typeof a !== "string" && a.completion?.detail === "required" ? [a.name] : []));
+    const holdsChildren = !spec?.children || !!o?.anyChildren || content.children.every((c) => spec.children!.includes(c));
+    // The text an element may hold is known only from the schema.
+    const holdsText = !content.text || !o || o.text || o.anyChildren || o.textValues.length > 0;
+    return { name, required, fits: holdsChildren && holdsText, schema: !!o };
+  });
+  return out.sort((a, b) => Number(b.fits) - Number(a.fits) || a.name.localeCompare(b.name));
+}
+
 /** The completion source of document tabs; `outline` gives the schema's
  * outline when the server has described it. */
 export function documentCompletions(outline: () => SchemaOutline | undefined = () => undefined): CompletionSource {
@@ -176,11 +228,7 @@ export function documentCompletions(outline: () => SchemaOutline | undefined = (
     const schema = outline();
     let known = sources.get(ctx.state.doc);
     if (!known || known.outline !== schema) {
-      const text = ctx.state.doc.toString();
-      let elements = namesIn(text);
-      // Without a root yet, any name may start the document.
-      if (!elements.some((e) => e.top)) for (const e of elements) (e as { top?: boolean }).top = true;
-      if (schema?.found) elements = merge(outlineNames(schema, text), elements);
+      const elements = elementSpecs(ctx.state.doc.toString(), schema);
       known = { outline: schema, elements, source: completeFromSchema(elements, []) };
       sources.set(ctx.state.doc, known);
     }

@@ -264,7 +264,11 @@ stylesheet text
      namespace nodes, the default namespace included when its own name
      has a prefix. `inherit-namespaces="no"` on it, `xsl:element` or
      `xsl:copy` makes the content first and copies it in under the
-     pragma `urdr:copy-namespaces preserve, no-inherit`;
+     pragma `urdr:copy-namespaces preserve, no-inherit`. `xsl:copy` of
+     an element takes the element's namespaces from
+     `urdr:in-scope-namespaces`, one call that gives them in the order
+     the element declares them, so the copy declares them in that order
+     too;
      `copy-namespaces="no"` on `xsl:copy` leaves out the element's own
      namespaces, and on `xsl:copy-of` copies each node with
      `transform with {}` under `no-preserve`. With

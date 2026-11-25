@@ -217,6 +217,7 @@ export const BUILTIN_FUNCTIONS: readonly BuiltinFunction[] = [
   {"prefix":"urdr","name":"attributes-first","arities":[1],"since":"1.0"},
   {"prefix":"urdr","name":"copy-accumulators","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"guard","arities":[3],"since":"1.0"},
+  {"prefix":"urdr","name":"in-scope-namespaces","arities":[1],"since":"1.0"},
   {"prefix":"urdr","name":"unescaped-text","arities":[1],"since":"1.0"},
   {"prefix":"urdr","name":"unparsed-entity-public-id","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"unparsed-entity-uri","arities":[2],"since":"1.0"},

@@ -2066,3 +2066,18 @@ fn default_priorities_of_steps_on_other_forward_axes() {
 <xsl:template match="document-node()" mode="d" priority="-0.25">doc</xsl:template>"#;
     assert_eq!(run(body, "<a><b><c/></b></a>"), "<out>node|doc</out>");
 }
+
+#[test]
+fn copies_declare_namespaces_in_the_order_of_the_original() {
+    let body = r##"<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>"##;
+    // Not sorted by prefix: as the source declares them, and an inner
+    // element declares only what its parent does not.
+    let source = r#"<r xmlns:z="urn:z" xmlns:b="urn:b" xmlns:m="urn:m" xml:lang="en"><x xmlns:a="urn:a" xmlns:b="urn:b2" b:k="1"><y/></x></r>"#;
+    assert_eq!(run(body, source), source);
+    // `copy-namespaces="no"` keeps only what the names need.
+    let body = r##"<xsl:template match="@*|node()"><xsl:copy copy-namespaces="no"><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>"##;
+    assert_eq!(
+        run(body, source),
+        r#"<r xml:lang="en"><x xmlns:b="urn:b2" b:k="1"><y/></x></r>"#
+    );
+}
