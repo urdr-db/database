@@ -1027,7 +1027,6 @@ fn needs_fallback(request: &XsltRequest<'_>) -> bool {
     needs_feature(request, "streaming-fallback")
 }
 
-/// Whether the test or its test set needs `feature` (a dependency on it
 /// The stylesheet a source document names in its `xml-stylesheet`
 /// processing instruction (the W3C recommendation "Associating Style
 /// Sheets with XML documents"): its file and its URI, with the fragment
@@ -1083,7 +1082,7 @@ fn stylesheet_of(source: &Path) -> Result<(PathBuf, String), String> {
 }
 
 /// The pseudo-attributes of an `xml-stylesheet` processing instruction,
-/// with the predefined entity and character references expanded.
+/// with the predefined entity references expanded.
 fn pseudo_attributes(data: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = data.trim_start();
@@ -1107,6 +1106,7 @@ fn pseudo_attributes(data: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Whether the test or its test set needs `feature` (a dependency on it
 /// that is `satisfied`).
 fn needs_feature(request: &XsltRequest<'_>, feature: &str) -> bool {
     request
