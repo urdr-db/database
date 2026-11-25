@@ -19,7 +19,7 @@
 mod path;
 pub mod pipeline;
 mod range;
-mod sort;
+pub mod sort;
 mod value;
 
 pub use path::{
@@ -28,7 +28,8 @@ pub use path::{
 };
 pub use range::{
     EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
-    RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeWriter, SimpleKeyEvaluator,
+    RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeParts, RangeWriter,
+    SimpleKeyEvaluator,
 };
 pub use value::{
     HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit, ValueIndex,

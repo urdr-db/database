@@ -77,7 +77,12 @@ cargo run --release -p urdr-bench --bin urdr-xmark -- 0.9 target/x100.xml
 cargo run --release -p urdr-bench --bin urdr-storebench -- target/x100.xml target/storebench
 ```
 
-By default it parses the document into records first and frees its text, as the server does, so parsing and storing show apart; `--split no` stores it from its text in one step. `--cache-mb` sets the buffer pool size (default 1024, the server's default); the pages the store fills count toward its memory.
+By default it parses the document into records first and frees its text, as the server does, so parsing and storing show apart; `--split no` stores it from its text in one step. `--cache-mb` sets the buffer pool size (default 1024, the server's default); the pages the store fills count toward its memory. `--indexes yes` declares a full-text index on XMark's `//item` and a range index on its `@id` first, and adds an "index pending" step after the checkpoint, which fills them for a document stored in batches (`Catalog::index_pending`). `--replace yes` adds a "replace" step that stores the document again under its name, removing the old version's entries. `--stream-mb N` sets the size above which `store_xml` stores in batches (default 16); a large value stores whole, for comparison:
+
+```sh
+cargo run --release -p urdr-bench --bin urdr-storebench -- target/x100.xml target/storebench \
+  --split no --indexes yes --replace yes
+```
 
 ## Nightly archive
 

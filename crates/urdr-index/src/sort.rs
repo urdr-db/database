@@ -1,5 +1,6 @@
 //! Sorting more key-value records than fit in memory, for an index
-//! rebuild (decision `bulk-import`).
+//! rebuild (decision `bulk-import`) and for the entries of a document too
+//! big to index in memory.
 //!
 //! Records collect in one buffer until it holds the memory budget; then
 //! they are sorted by key and written to a run file in the database
@@ -62,7 +63,7 @@ fn record(buf: &[u8], at: usize) -> (&[u8], &[u8]) {
 }
 
 /// Collects records and hands them back in key order.
-pub(crate) struct Sorter<F: Fs> {
+pub struct Sorter<F: Fs> {
     fs: F,
     dir: PathBuf,
     /// Run files are `~sort-<name>-N`.
@@ -76,21 +77,25 @@ pub(crate) struct Sorter<F: Fs> {
     threads: usize,
 }
 
+impl<F: Fs> std::fmt::Debug for Sorter<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Sorter")
+            .field("name", &self.name)
+            .field("runs", &self.runs.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<F: Fs> Sorter<F> {
     /// A sorter spilling to run files in `dir` once `budget` bytes of
     /// records are in memory. Removes the runs an earlier sort left.
-    pub(crate) async fn new(fs: F, dir: &Path, budget: usize) -> Result<Self> {
+    pub async fn new(fs: F, dir: &Path, budget: usize) -> Result<Self> {
         Self::named(fs, dir, "run", budget).await
     }
 
     /// Like [`new`](Self::new), with run files `~sort-<name>-N`, so sorts
     /// with different names can run side by side.
-    pub(crate) async fn named(
-        fs: F,
-        dir: &Path,
-        name: &'static str,
-        budget: usize,
-    ) -> Result<Self> {
+    pub async fn named(fs: F, dir: &Path, name: &'static str, budget: usize) -> Result<Self> {
         for n in 0.. {
             match fs.remove(&run_path(dir, name, n)).await {
                 Ok(()) => {}
@@ -113,7 +118,7 @@ impl<F: Fs> Sorter<F> {
     }
 
     /// Adds a record.
-    pub(crate) async fn push(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
+    pub async fn push(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         let (Ok(k), Ok(v)) = (u16::try_from(key.len()), u16::try_from(value.len())) else {
             return Err(corrupt("sorted record over 64 KiB"));
         };
@@ -197,7 +202,7 @@ impl<F: Fs> Sorter<F> {
 
     /// Every record, in key order. Records with equal keys come in no
     /// particular order.
-    pub(crate) async fn finish(mut self) -> Result<Merged<F>> {
+    pub async fn finish(mut self) -> Result<Merged<F>> {
         let mut sources = Vec::new();
         if !self.runs.is_empty() && !self.buf.is_empty() {
             self.spill().await?;
@@ -319,16 +324,24 @@ impl<T: File> Source<T> {
 
 /// The records of a [`Sorter`] in key order. Removes its run files when
 /// [`close`](Self::close)d.
-pub(crate) struct Merged<F: Fs> {
+pub struct Merged<F: Fs> {
     fs: F,
     runs: Vec<PathBuf>,
     sources: Vec<Source<F::File>>,
     heap: BinaryHeap<Reverse<(Record, usize)>>,
 }
 
+impl<F: Fs> std::fmt::Debug for Merged<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Merged")
+            .field("runs", &self.runs.len())
+            .finish_non_exhaustive()
+    }
+}
+
 impl<F: Fs> Merged<F> {
     /// The next record in key order.
-    pub(crate) async fn next(&mut self) -> Result<Option<Record>> {
+    pub async fn next(&mut self) -> Result<Option<Record>> {
         let Some(Reverse((r, i))) = self.heap.pop() else {
             return Ok(None);
         };
@@ -339,7 +352,7 @@ impl<F: Fs> Merged<F> {
     }
 
     /// Removes the run files, newest first.
-    pub(crate) async fn close(self) -> Result<()> {
+    pub async fn close(self) -> Result<()> {
         drop(self.sources);
         for path in self.runs.iter().rev() {
             self.fs.remove(path).await.map_err(io_error)?;

@@ -846,6 +846,34 @@ impl<F: Fs + Clone> ValueEntries<F> {
         write(&mut batch).await
     }
 
+    /// Deletes the entries in `txn`, in key order: those of a document
+    /// already stored, read again a batch of records at a time, to remove
+    /// it. Entries that are not there are skipped, as
+    /// [`ValueIndex::remove`] does.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn remove_from(self, values: &ValueIndex<F>, txn: &Txn<F>) -> Result<()> {
+        let mut batch: Vec<Vec<u8>> = Vec::new();
+        let delete = async |batch: &mut Vec<Vec<u8>>| -> Result<()> {
+            let keys: Vec<&[u8]> = batch.iter().map(Vec::as_slice).collect();
+            values.entries.prefetch(txn.database(), &keys).await?;
+            for k in batch.drain(..) {
+                values.entries.delete(txn, &k).await?;
+            }
+            Ok(())
+        };
+        self.each(async |k, _| {
+            batch.push(k);
+            if batch.len() >= WRITE_BATCH {
+                delete(&mut batch).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        delete(&mut batch).await
+    }
+
     /// Hands each entry to `f`, in key order, then removes the files.
     async fn each(mut self, mut f: impl AsyncFnMut(Vec<u8>, Vec<u8>) -> Result<()>) -> Result<()> {
         while let Some(e) = self.open.pop() {
