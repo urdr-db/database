@@ -494,7 +494,10 @@ streamable that is not guaranteed streamable:
   `select` or content, type-adjusted to the accumulator's `as`;
 - stylesheet functions with a `streamability` category (`absorbing`,
   `inspection`, `filter`, `shallow-descent`, `deep-descent`, `ascent`);
-  a category on a function without parameters is `XTSE3155`;
+  a category on a function without parameters is `XTSE3155`. The body
+  must have the posture its category names: grounded for `absorbing`
+  and `inspection`, striding for `filter` and `shallow-descent`,
+  crawling for `deep-descent`, climbing or grounded for `ascent`;
 - streamable attribute sets used from such constructs.
 
 The analysis follows the spec's rules: each construct gets a posture
