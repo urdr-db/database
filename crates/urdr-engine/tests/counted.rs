@@ -146,7 +146,8 @@ fn counted_scans_read_no_document() {
             "7",
         ),
         (
-            format!("let $c := collection('dict/dict') return count($c//lemma) - count($c//note)"),
+            "let $c := collection('dict/dict') return count($c//lemma) - count($c//note)"
+                .to_owned(),
             "3",
         ),
         (
