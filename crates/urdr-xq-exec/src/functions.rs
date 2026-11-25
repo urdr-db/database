@@ -435,7 +435,25 @@ pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span)
             module: None,
         });
     };
-    invoke_body(
+    // A memo function called with one node in each argument: the same
+    // nodes give the same result for the rest of the run.
+    let key = if f.memo {
+        args.iter()
+            .map(|a| match a.as_slice() {
+                [Item::Node(n)] => Some(n.clone()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(|nodes| (cx.q.program, i, nodes))
+    } else {
+        None
+    };
+    if let Some(key) = &key
+        && let Some(found) = cx.q.memo.borrow().get(key)
+    {
+        return Ok(found.clone());
+    }
+    let out = invoke_body(
         &f.params,
         f.ret.as_ref(),
         body,
@@ -443,7 +461,11 @@ pub(crate) fn call_user(i: usize, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span)
         args,
         cx,
         span,
-    )
+    )?;
+    if let Some(key) = key {
+        cx.q.memo.borrow_mut().insert(key, out.clone());
+    }
+    Ok(out)
 }
 
 /// Calls a function item, map or array with evaluated arguments.

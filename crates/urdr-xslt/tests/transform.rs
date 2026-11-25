@@ -1360,6 +1360,51 @@ fn pattern_errors_and_namespace_patterns() {
 }
 
 #[test]
+fn indexed_keys_find_what_the_tree_walk_finds() {
+    // Numbers of different types compare as `eq` does, not as map keys.
+    let body = r#"
+        <xsl:key name="n" match="i" use="number(@v)"/>
+        <xsl:template match="/"><out>{key('n', 3.7) ! @id} {key('n', 2) ! @id} {key('n', xs:float(1)) ! @id}</out></xsl:template>
+    "#;
+    let source =
+        r#"<a><i id="a" v="1"/><i id="b" v="2.0"/><i id="c" v="3.7"/><i id="d" v="2"/></a>"#;
+    assert_eq!(
+        run(
+            &body.replace(
+                "<xsl:template",
+                r#"<xsl:template exclude-result-prefixes="xs" xmlns:xs="http://www.w3.org/2001/XMLSchema""#
+            ),
+            source
+        ),
+        "<out>c b d a</out>"
+    );
+    // Untyped values, strings and URIs find each other; two declarations
+    // of one key both count; the result is in document order, once each.
+    let body = r#"
+        <xsl:key name="k" match="i" use="@a"/>
+        <xsl:key name="k" match="i" use="@b"/>
+        <xsl:template match="/"><out>{key('k', ('x', 'y')) ! @id}</out></xsl:template>
+    "#;
+    let source =
+        r#"<a><i id="1" a="y"/><i id="2" a="x" b="y"/><i id="3" b="z"/><i id="4" b="x"/></a>"#;
+    assert_eq!(run(body, source), "<out>1 2 4</out>");
+    // Other types share one map key and are told apart by `eq`.
+    let body = r#"
+        <xsl:key name="d" match="i" use="xs:date(@d)" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:template match="/" exclude-result-prefixes="xs" xmlns:xs="http://www.w3.org/2001/XMLSchema"><out>{key('d', xs:date('2026-11-25')) ! @id}</out></xsl:template>
+    "#;
+    let source = r#"<a><i id="1" d="2026-11-24"/><i id="2" d="2026-11-25"/></a>"#;
+    assert_eq!(run(body, source), "<out>2</out>");
+    // Each tree has its own index.
+    let body = r#"
+        <xsl:key name="k" match="i" use="@a"/>
+        <xsl:variable name="other"><a><i id="o" a="x"/></a></xsl:variable>
+        <xsl:template match="/"><out>{key('k', 'x') ! @id} {key('k', 'x', $other) ! @id}</out></xsl:template>
+    "#;
+    assert_eq!(run(body, r#"<a><i id="m" a="x"/></a>"#), "<out>m o</out>");
+}
+
+#[test]
 fn keys_on_namespace_nodes_and_xmlns_attribute_names() {
     // A key whose pattern matches namespace nodes indexes them.
     let body = r#"

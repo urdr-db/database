@@ -57,6 +57,10 @@ pub(crate) fn held<'a>(
 
 /// State shared by every operator of one query run, as one program of
 /// the run sees it.
+/// A call of a `memo` function: its program, its index there, and the
+/// node each argument holds.
+pub(crate) type MemoKey = (usize, usize, Vec<urdr_xdm::NodeHandle>);
+
 pub(crate) struct Query<'a> {
     pub(crate) ctx: &'a DynamicContext,
     /// Values of global variables computed so far: each is evaluated once,
@@ -81,6 +85,10 @@ pub(crate) struct Query<'a> {
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
     pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
+    /// Results of functions declared with `memo`
+    /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
+    /// argument nodes.
+    pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Vec<Item>>>>,
     /// The initial context item: the caller's, or the one the program
     /// declares.
     pub(crate) context_item: Rc<RefCell<Option<Item>>>,
@@ -163,6 +171,7 @@ impl<'a> Query<'a> {
             collation: program.collation,
             collations: program.collations,
             scores: Rc::clone(&self.scores),
+            memo: Rc::clone(&self.memo),
             context_item: program.context_item,
             evaluating: program.evaluating,
             program: p,
@@ -583,6 +592,7 @@ pub(crate) fn run_updating<'a>(
         collation: Collation::codepoint(),
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
+        memo: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
         program: 0,
