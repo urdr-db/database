@@ -421,8 +421,10 @@ a copy of itself, so it opens with no network at all.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
-  need no server. **Run**, **Explain**, transactions, database
-  suggestions and **Copy to database** wait until
+  need no server, and run a project's stylesheets ([Running stylesheets
+  without a server](#running-stylesheets-without-a-server)). Running
+  queries, **Explain**, transactions, database suggestions and **Copy to
+  database** wait until
   you log in. **Log in** at the top right opens the login; once you are
   in, Studio stays on the page you were on, and anything that waited for
   the server works.
@@ -716,6 +718,26 @@ next to the data, in stylesheet tabs of the query workbench.
   than transforming them. Store it in the database and point documents to
   it, or use **Check against schema…**
   ([Checking documents against their schema](#checking-documents-against-their-schema)).
+
+### Running stylesheets without a server
+
+While you are not logged in, as in the offline app, **Run** in a
+stylesheet tab runs it in your browser, with the same XSLT processor
+the server uses, so the outputs, messages and error codes are the same.
+The status line says *in this browser*.
+
+- **Files come from the project.** `xsl:include`, `xsl:import` and
+  `doc()` read the open project's files, relative to the stylesheet's
+  place in the project; a web address is downloaded over https, as
+  schemas are. A file that is not there is named under **Messages**, for
+  example *names.xsl is not in the project*.
+- **Source** is an open XML tab, read as it is now, saved or not. A
+  document stored on a server needs a login; so does a stylesheet that
+  reads `collection()` or uses an `xsl:use-package`, which find nothing
+  offline.
+- **Timeout** and **Cancel** (Esc) stop the run as on the server.
+- Once you log in, **Run** asks the server again, which also reads
+  stored documents.
 
 ## Checking documents against their schema
 

@@ -30,6 +30,7 @@
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
 import { checkOffline, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
+import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { EditorState } from "@codemirror/state";
@@ -1160,12 +1161,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const id = tab.id;
     const text = (view.current?.state ?? states.current.get(id)!).doc.toString();
     if (!text.trim()) return;
-    if (!client) {
-      offline(id);
-      return;
-    }
+    // A stylesheet runs in the browser while not logged in (decision
+    // `offline-transform`); a query needs a server.
     if (tab.stylesheet) {
       if (mode === "run") await transform(tab, text);
+      else if (!client) offline(id);
+      return;
+    }
+    if (!client) {
+      offline(id);
       return;
     }
     aborts.current.get(id)?.abort();
@@ -1278,10 +1282,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
 
   /** Runs a stylesheet tab's text with Transform over its source
    * document, as if stored at its document's place when it has one, so
-   * that its imports and relative `doc()` calls resolve there. */
+   * that its imports and relative `doc()` calls resolve there. Not logged
+   * in, it runs in the browser, reading its modules and documents from
+   * the project (decision `offline-transform`). */
   const transform = async (tab: Tab, text: string) => {
     const id = tab.id;
-    if (!client) return offline(id);
+    if (!client && !VALIDATOR_BUILT) return offline(id);
     const schema = schemaNotStylesheet(text);
     if (schema) {
       note(id, { kind: "error", ...schema }, true);
@@ -1319,6 +1325,11 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       onStatus("Not run");
       return;
     }
+    if (!client && !sourceTab && tab.context) {
+      note(id, { kind: "error", text: `${tab.context.database} / ${tab.context.path} is stored on a server.`, hint: "Log in to run over it, or pick an open tab as Source." }, true);
+      onStatus("Not run");
+      return;
+    }
     if (sourceTab) {
       // The tab's text as it is now, read as if stored where its document
       // is, so its relative URIs resolve as they would once saved.
@@ -1331,14 +1342,43 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     patch(id, (t) => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results", messages: t.messages.filter((m) => !m.fromStylesheet) }));
     onStatus("Transforming…");
     const started = performance.now();
+    // In the browser: the files are the project's, read at `project:/`.
+    const inBrowser = async (): Promise<Output[]> => {
+      const at = (t: Tab, name: string) => (t.file ? projectUri(t.file.path) : `${PROJECT_SCHEME}${name}`);
+      const done = await transformOffline(
+        {
+          stylesheet: text,
+          base: at(tab, "stylesheet.xsl"),
+          ...(sourceTab ? { source: tabText(sourceTab.id), sourceBase: at(sourceTab, "source.xml") } : {}),
+          parameters,
+          initialTemplate: options.initialTemplate,
+          initialMode: options.initialMode,
+          assertions: !!tab.assertions,
+        },
+        tab.file?.project ?? project?.id,
+        abort.signal,
+        tab.timeoutMs,
+      ).catch((e: unknown) => {
+        if (e instanceof OfflineTransformError) e.messages.forEach((m) => options.onMessage!(m));
+        throw e;
+      });
+      done.messages.forEach((m) => options.onMessage!(m));
+      return done.outputs;
+    };
     try {
-      const results = await client.transform(sheet, options);
-      const outputs = results.map((r) => ({ href: r.href, method: r.method, mediaType: r.mediaType, text: r.text() }));
+      const outputs = client ? (await client.transform(sheet, options)).map((r) => ({ href: r.href, method: r.method, mediaType: r.mediaType, text: r.text() })) : await inBrowser();
       const elapsedMs = performance.now() - started;
+      const took = `${formatMs(elapsedMs)}${client ? "" : " in this browser"}`;
       patch(id, (t) => ({ run: { ...t.run, status: "done", elapsedMs }, outputs, messages: [...said, ...t.messages] }));
-      onStatus(said.length ? `Done in ${formatMs(elapsedMs)}, ${said.length} ${said.length === 1 ? "message" : "messages"}` : `Done in ${formatMs(elapsedMs)}`);
+      onStatus(said.length ? `Done in ${took}, ${said.length} ${said.length === 1 ? "message" : "messages"}` : `Done in ${took}`);
     } catch (e) {
       const elapsedMs = performance.now() - started;
+      if (e instanceof DOMException && e.name === "TimeoutError") {
+        const m: Message = { kind: "error", text: `The run took longer than its timeout of ${formatMs(tab.timeoutMs)} and was stopped.` };
+        patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...said, ...t.messages] }));
+        onStatus("Timed out");
+        return;
+      }
       if (abort.signal.aborted) {
         patch(id, (t) => ({ run: { ...t.run, status: "cancelled", elapsedMs }, messages: [{ kind: "info", text: `Cancelled after ${formatMs(elapsedMs)}.` }, ...said, ...t.messages] }));
         onStatus("Cancelled");
@@ -1348,7 +1388,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const m: Message =
         err instanceof UrdrError
           ? { kind: "error", code: err.code, text: err.message.replace(`${err.code}: `, ""), span: err.span }
-          : { kind: "error", text: err.message };
+          : err instanceof OfflineTransformError
+            ? { kind: "error", code: err.code, text: err.message }
+            : { kind: "error", text: err.message };
       patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...said, ...t.messages] }));
       onStatus(m.code ? `Failed: ${m.code}` : "Failed");
       if (m.span && view.current && !m.span.moduleUri && id === activeRef.current) showError(view.current, m.span, m.text);
@@ -1991,7 +2033,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                     Cancel
                   </button>
                 ) : (
-                  <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
+                  <button
+                    type="button"
+                    className="btn primary"
+                    title={client || VALIDATOR_BUILT ? `Run${client ? "" : " in this browser"} (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"}
+                    disabled={!client && !VALIDATOR_BUILT}
+                    onClick={() => void execute("run")}
+                  >
                     Run
                   </button>
                 ))

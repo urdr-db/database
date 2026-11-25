@@ -19,8 +19,27 @@ Prints `key=true|false` lines for GitHub Actions outputs:
               (end-to-end) tests inside the TypeScript job (decision
               `studio-e2e-scope`)
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
+  test        the test job has crates left to test (see "Skipping what
+              already passed" below)
+  test_args   `-p <crate>` arguments for cargo nextest, or `--workspace`
+  doc_args    the same for `cargo test --doc`, library crates only
+  units       JSON: every unit's input hash, for the record step
 
-Usage: scripts/ci-select.py <event> <base> <head>
+Usage: scripts/ci-select.py <event> <base> <head> [ledger file ...]
+       scripts/ci-select.py passed <junit.xml> <test_args> > passed.json
+       scripts/ci-select.py record <units.json> <results.json> <ledger
+                            file ...> > new-ledger
+
+Skipping what already passed (decision `ci-skip-passed`). A "unit" is one
+thing CI checks: the tests of one crate (`test:<crate>`), the QT3 report,
+the XSLT 3.0 report, the TypeScript client tests and Studio's browser tests.
+Each unit's input hash covers every file it can read: its crates and the
+workspace crates they depend on (normal, dev and build dependencies), plus
+the files outside `crates/` that any build or test reads (GLOBAL). The
+ledger files hold `unit hash` lines of units that passed, saved by earlier
+runs of this pull request and of `main`. On a pull request a unit whose hash
+is in a ledger is skipped: the same inputs already passed. Pushes to `main`
+and the `ci: everything` label skip nothing.
 
 <event> is the GitHub event name. Pushes (to main) and any change to shared
 build files run everything. Labels on the pull request, as a JSON list in
@@ -37,6 +56,7 @@ needs no change here. Only standard library modules, so it runs on a bare
 runner.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -84,6 +104,24 @@ STUDIO_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/
 
 JOBS = ("rust", "qt3", "xslt30", "typescript", "studio", "deny")
 
+# Files outside crates/ that count towards every unit's hash: everything
+# except documentation, the TypeScript client, Studio, the desktop app, the
+# slice 1 scenarios and the Docker files (none of which a Rust build or test
+# reads), plus the exceptions in GLOBAL_EXTRA.
+NOT_GLOBAL = re.compile(
+    r"^(changelog\.d/|clients/|tests/slice1/|Dockerfile(\.studio)?$|\.dockerignore$|docker-compose\.yml$)"
+    r"|\.md$|(^|/)LICENSE[^/]*$|^docs/.*\.(png|svg|jpe?g|gif|webp)$"
+)
+# Files that the rules above leave out but a Rust test reads anyway:
+# urdr-xq-functions checks its catalog against the TypeScript client's list.
+GLOBAL_EXTRA = re.compile(r"^clients/typescript/src/functions\.ts$")
+# Files inside crates/ that every unit reads: the commits of the fetched test
+# suites, which tests of several crates read from testdata/ without
+# depending on the crate that pins them.
+GLOBAL_PINS = re.compile(r"^crates/[^/]+/[^/]*-commit\.txt$")
+# What the TypeScript job reads besides the server and its crates.
+TYPESCRIPT_INPUTS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
+
 
 def changed_files(base, head):
     """Files changed between base and head, or None if git cannot tell."""
@@ -100,7 +138,8 @@ def changed_files(base, head):
 
 
 def workspace():
-    """(crate directory -> name, name -> workspace dependencies)."""
+    """(crate directory -> name, name -> workspace dependencies (normal and
+    build), name -> workspace dev-dependencies, library crates)."""
     meta = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--format-version", "1", "--no-deps"],
@@ -113,11 +152,16 @@ def workspace():
     names = {p["name"] for p in meta["packages"]}
     dirs = {}
     deps = {}
+    dev = {}
+    libs = set()
     for p in meta["packages"]:
         rel = Path(p["manifest_path"]).parent.relative_to(root).as_posix()
         dirs[rel] = p["name"]
-        deps[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names}
-    return dirs, deps
+        deps[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names and d["kind"] != "dev"}
+        dev[p["name"]] = {d["name"] for d in p["dependencies"] if d["name"] in names and d["kind"] == "dev"}
+        if any(k in ("lib", "proc-macro") for t in p["targets"] for k in t["kind"]):
+            libs.add(p["name"])
+    return dirs, deps, dev, libs
 
 
 def closure(name, deps):
@@ -139,6 +183,99 @@ def crate_of(path, dirs):
             if best is None or len(d) > len(best):
                 best = d
     return dirs[best] if best else None
+
+
+def tracked_blobs():
+    """(path, blob id) of every file in the checked-out tree."""
+    out = subprocess.run(
+        ["git", "ls-files", "-s"], check=True, capture_output=True, text=True
+    ).stdout
+    blobs = []
+    for line in out.splitlines():
+        meta, path = line.split("\t", 1)
+        blobs.append((path, meta.split()[1]))
+    return blobs
+
+
+def digest(lines):
+    h = hashlib.sha256()
+    for line in sorted(lines):
+        h.update(line.encode())
+        h.update(b"\n")
+    return h.hexdigest()[:20]
+
+
+def test_closure(name, deps, dev):
+    """What a crate's tests compile: the crate, its dev-dependencies, and
+    their normal and build dependencies (a dependency's own dev-dependencies
+    are not built)."""
+    seen = set()
+    for root in {name} | dev.get(name, set()):
+        seen |= closure(root, deps)
+    return seen
+
+
+def unit_hashes(blobs, dirs, deps, dev):
+    """unit name -> hash of every file the unit can read."""
+    per_crate = {name: [] for name in dirs.values()}
+    global_lines = []
+    typescript_lines = []
+    for path, blob in blobs:
+        line = f"{path} {blob}"
+        crate = crate_of(path, dirs)
+        if crate:
+            per_crate[crate].append(line)
+        if GLOBAL_PINS.search(path) or GLOBAL_EXTRA.search(path) or (
+            not crate and not NOT_GLOBAL.search(path)
+        ):
+            global_lines.append(line)
+        if TYPESCRIPT_INPUTS.search(path):
+            typescript_lines.append(line)
+    crate_hash = {name: digest(lines) for name, lines in per_crate.items()}
+    global_hash = digest(global_lines)
+
+    def of(crates, *extra):
+        return digest([global_hash, *extra, *(f"{c} {crate_hash[c]}" for c in crates)])
+
+    units = {f"test:{name}": of(test_closure(name, deps, dev)) for name in crate_hash}
+    units["qt3"] = of(closure("urdr-qt3-runner", deps), "qt3")
+    units["xslt30"] = of(closure("urdr-qt3-runner", deps), "xslt30")
+    server = closure("urdr-server", deps)
+    units["typescript"] = of(server, "typescript", digest(typescript_lines))
+    units["studio"] = of(server, "studio", digest(typescript_lines))
+    return units
+
+
+def read_ledgers(paths):
+    """Set of (unit, hash) pairs that passed, from ledger files."""
+    passed = set()
+    for path in paths:
+        try:
+            text = Path(path).read_text()
+        except OSError:
+            continue
+        for line in text.splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                passed.add((parts[0], parts[1]))
+    return passed
+
+
+def skip_passed(result, units, passed, dirs, libs):
+    """Drops from `result` what already passed with the same inputs; adds
+    the test job's outputs."""
+    done = {unit for unit, h in units.items() if (unit, h) in passed}
+    for job in ("qt3", "xslt30"):
+        if job in done:
+            result[job] = False
+    if "typescript" in done and (not result["studio"] or "studio" in done):
+        result["typescript"] = False
+        result["studio"] = False
+    crates = sorted(n for n in dirs.values() if f"test:{n}" not in done)
+    result["test"] = result["rust"] and bool(crates)
+    result["test_args"] = " ".join(f"-p {c}" for c in crates)
+    result["doc_args"] = " ".join(f"-p {c}" for c in crates if c in libs)
+    return result
 
 
 def select(event, files, labels, dirs, deps):
@@ -171,15 +308,83 @@ def select(event, files, labels, dirs, deps):
     return result
 
 
+def record(units, results, passed):
+    """Ledger lines for the units that pass with this run's inputs: those an
+    earlier run already recorded, and those this run passed.
+
+    `results` maps "test" to the crates whose tests passed, and "qt3",
+    "xslt30", "typescript", "studio" to true when that job ran and passed.
+    """
+    tested = set(results.get("test", []))
+    lines = []
+    for unit, h in sorted(units.items()):
+        if (unit, h) in passed:
+            ok = True
+        elif unit.startswith("test:"):
+            ok = unit[len("test:"):] in tested
+        else:
+            ok = bool(results.get(unit))
+        if ok:
+            lines.append(f"{unit} {h}")
+    return lines
+
+
+def junit_passed(junit, test_args):
+    """The crates in `test_args` (`-p a -p b`) none of whose tests failed in
+    nextest's JUnit report. No report (the build failed) means none."""
+    import xml.etree.ElementTree as ET
+
+    crates = test_args.split()[1::2]
+    try:
+        root = ET.parse(junit).getroot()
+    except (OSError, ET.ParseError):
+        return []
+    failed = set()
+    for suite in root.iter("testsuite"):
+        # nextest names each suite after its test binary: `crate`,
+        # `crate::test-file` or `crate::bin/name`.
+        crate = suite.get("name", "").split("::")[0]
+        if int(suite.get("failures", "0")) or int(suite.get("errors", "0")):
+            failed.add(crate)
+    return [c for c in crates if c not in failed]
+
+
 def main():
+    if sys.argv[1] == "passed":
+        print(json.dumps(junit_passed(sys.argv[2], sys.argv[3])))
+        return
+    if sys.argv[1] == "record":
+        units = json.loads(Path(sys.argv[2]).read_text())
+        results = json.loads(Path(sys.argv[3]).read_text())
+        for line in record(units, results, read_ledgers(sys.argv[4:])):
+            print(line)
+        return
     event, base, head = sys.argv[1:4]
     labels = set(json.loads(os.environ.get("LABELS") or "[]"))
     files = changed_files(base, head)
     if files is None:
         print(f"Could not diff {base}..{head}; running everything", file=sys.stderr)
-    dirs, deps = workspace()
-    for job, run in select(event, files, labels, dirs, deps).items():
-        print(f"{job}={'true' if run else 'false'}")
+    dirs, deps, dev, libs = workspace()
+    # Dev-dependencies count for the job selection as before: a change to a
+    # crate's dev-dependency can break its tests.
+    every_dep = {n: deps[n] | dev[n] for n in deps}
+    result = select(event, files, labels, dirs, every_dep)
+    units = unit_hashes(tracked_blobs(), dirs, deps, dev)
+    # Pushes to main and `ci: everything` run every unit, so main's ledger
+    # is always a full, fresh record.
+    passed = set()
+    if event == "pull_request" and "ci: everything" not in labels:
+        passed = read_ledgers(sys.argv[4:])
+    # A `ci: <job>` label forces that job even when it already passed.
+    for job in ("qt3", "xslt30", "typescript"):
+        if f"ci: {job}" in labels:
+            passed = {(u, h) for u, h in passed if u != job and not (job == "typescript" and u == "studio")}
+    result = skip_passed(result, units, passed, dirs, libs)
+    for job, value in result.items():
+        if isinstance(value, bool):
+            value = "true" if value else "false"
+        print(f"{job}={value}")
+    print(f"units={json.dumps(units, separators=(',', ':'))}")
 
 
 if __name__ == "__main__":

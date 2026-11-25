@@ -19,6 +19,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`chunk-size`](chunk-size.md) | 2026-11-24 | Stored documents are cut into chunks of about 4 KiB, not 16 KiB, so index lookups decompress and scan less |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
+| [`ci-skip-passed`](ci-skip-passed.md) | 2026-11-25 | On pull requests, each crate's tests, the QT3 and XSLT 3.0 reports and the TypeScript job are skipped when the same code already passed on the pull request or on `main` |
 | [`ci-split`](ci-split.md) | 2026-11-21 | Changes only to the TypeScript client, Studio or Docker files skip the Rust jobs; Rust changes still run the TypeScript job for any crate the server uses |
 | [`client-parity-priorities`](client-parity-priorities.md) | 2026-11-24 | Tool parity gaps that need no server change are closed first: Studio's stylesheet messages and query variables, XPath, serialization, cancel and streaming in the Rust client and shell, a full `\transform` |
 | [`collection-reads`](collection-reads.md) | 2026-11-20 | Queries over collections read only the documents the path and value indexes find; other calls read whole documents within the memory limit |

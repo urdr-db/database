@@ -19,3 +19,9 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 fail-fast = false
 # Print the output of failing tests at the end, after the summary.
 failure-output = "immediate-final"
+
+# A JUnit report (target/nextest/ci/junit.xml) tells CI which crates passed,
+# so later runs can skip them while their code is unchanged (decision
+# `ci-skip-passed`).
+[profile.ci.junit]
+path = "junit.xml"

@@ -97,8 +97,33 @@ pub const URDR_NAMESPACE: &str = "urn:urdr:errors";
 /// The annotation that marks a function whose results the evaluator may
 /// keep for the rest of the run: `%Q{urn:urdr:internal}memo`, as
 /// `(namespace, local name)`. Only code Urðr generates writes it (the
-/// XSLT compiler's `xsl:key` tables); see [`UserFunction::memo`].
+/// XSLT compiler's `xsl:key` tables and indexes, and `xsl:function`
+/// with `new-each-time="no"` or `cache="yes"`); see
+/// [`UserFunction::memo`].
 pub const MEMO_ANNOTATION: (&str, &str) = ("urn:urdr:internal", "memo");
+
+/// Like [`MEMO_ANNOTATION`], for a function that must behave as if every
+/// call ran its body (an XSLT function that is not declared
+/// `new-each-time="no"`): `%Q{urn:urdr:internal}memo-unobserved`. See
+/// [`Memo::Unobserved`].
+pub const MEMO_UNOBSERVED_ANNOTATION: (&str, &str) = ("urn:urdr:internal", "memo-unobserved");
+
+/// Whether the evaluator keeps a function's results
+/// ([`UserFunction::memo`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Memo {
+    /// Every call runs the body.
+    #[default]
+    Never,
+    /// Declared with [`MEMO_ANNOTATION`]: the result of every call is
+    /// kept, new nodes included, so equal calls return the same nodes.
+    Always,
+    /// Declared with [`MEMO_UNOBSERVED_ANNOTATION`]: the result of a
+    /// call is kept only when the call made no new node and wrote
+    /// nothing with `fn:trace`, so that reusing it cannot be told from
+    /// running the body again.
+    Unobserved,
+}
 
 /// The axes plans navigate. The namespace axis is not supported yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -1036,11 +1061,13 @@ pub struct UserFunction {
     pub body: Option<Arc<Op>>,
     /// Declared `%updating` (XQuery Update): calls produce updates.
     pub updating: bool,
-    /// Declared with [`MEMO_ANNOTATION`]: the result depends only on the
-    /// arguments, so a call whose arguments are all single nodes may
-    /// reuse the result of an earlier call with the same nodes, compared
-    /// by identity, for the rest of the run.
-    pub memo: bool,
+    /// Declared with [`MEMO_ANNOTATION`] or
+    /// [`MEMO_UNOBSERVED_ANNOTATION`]: the result depends only on the
+    /// arguments, so a call whose arguments hold only nodes and atomic
+    /// values may reuse the result of an earlier call with the same
+    /// arguments for the rest of the run: nodes compared by identity,
+    /// atomic values by type and `op:same-key`.
+    pub memo: Memo,
 }
 
 /// An inline function expression.
