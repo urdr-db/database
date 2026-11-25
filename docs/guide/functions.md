@@ -193,6 +193,22 @@ XSLT's literal result elements, `xsl:element` and `xsl:copy` run on it.
 (: <e b="2" a="3">x</e> :)
 ```
 
+## An element's namespaces as declared (`urdr:in-scope-namespaces`)
+
+`urdr:in-scope-namespaces($element)` returns a namespace node for each
+namespace in scope for `$element`, other than `xml`: the element's own
+declarations first, in the order they are written, then those of its
+ancestors that still hold. These are the nodes of XPath's namespace axis,
+which XQuery does not have and which lists them by prefix instead. Put in
+the content of a constructor, they make the new element declare the
+namespaces the original does, in the same order. XSLT's `xsl:copy` runs
+on it. The argument must be one element.
+
+```xquery
+let $e := <r xmlns:z="urn:z" xmlns:b="urn:b"/>
+return urdr:in-scope-namespaces($e) ! name()   (: "z", "b" :)
+```
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
