@@ -73,9 +73,10 @@ fn parse_args() -> Result<Args, String> {
 }
 
 fn main() -> ExitCode {
-    // Deeply nested queries recurse deeply in the compiler and evaluator.
+    // Deeply nested queries recurse deeply in the compiler and evaluator. The stack
+    // must hold `CALL_DEPTH` levels of recursion (see `urdr::CALL_DEPTH`).
     std::thread::Builder::new()
-        .stack_size(512 << 20)
+        .stack_size(1 << 30)
         .spawn(run)
         .map_or(ExitCode::FAILURE, |t| t.join().unwrap_or(ExitCode::FAILURE))
 }
