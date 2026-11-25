@@ -210,6 +210,15 @@ never reports: inside tags (`<a  b="1" >`) and between the nodes outside
 the document element, where a line feed is written. The output parses to
 the same events and is canonical-equal to the original.
 
+`write_events` takes a list of events. `EventWriter` writes the same text
+one event at a time from borrowed strings: `start_element`, then
+`namespace` and `attribute` for what the start tag holds, then
+`start_end`, and so on. The node store writes a stored document with it
+straight from its records (`StoredDocument::to_xml`), so that fetching a
+document does not first copy every name and string into a list of events
+(performance review of 25 Nov 2026, finding R6). `write_events` is a loop
+over `EventWriter::event`, so the two cannot differ.
+
 ## Conformance
 
 On the QT3 suite (21 Nov 2026), the six `method-*` test sets pass 331 of

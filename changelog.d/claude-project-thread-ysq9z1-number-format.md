@@ -1,0 +1,1 @@
+- `urdr-xslt`: an `xsl:number` whose format, language, ordinal and grouping settings are constant parses its format once, in a global variable, instead of on every call (X-02).

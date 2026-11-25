@@ -61,7 +61,7 @@ mod output;
 mod params;
 
 pub use canonical::canonical;
-pub use events::write_events;
+pub use events::{EventWriter, write_events};
 pub use params::{
     ElementName, JsonNodes, Method, NormalizationForm, OUTPUT_NAMESPACE, PARAMETER_NAMES, Params,
     URDR_SERIALIZATION_NAMESPACE, is_parameter_document,

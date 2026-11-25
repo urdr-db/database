@@ -12,8 +12,8 @@ use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
 use urdr_storage_api::{ChecksumAlgorithm, Lsn};
 
 use crate::format::{
-    RECORD_ALIGN, RECORD_HEADER_SIZE, Record, RecordKind, SEGMENT_HEADER_SIZE, SegmentHeader,
-    decode_frame, decode_record, encode_record, record_size, segment_name,
+    Frame, RECORD_ALIGN, RECORD_HEADER_SIZE, Record, RecordKind, SEGMENT_HEADER_SIZE,
+    SegmentHeader, decode_frame, decode_record, segment_name,
 };
 use crate::{Result, WalError};
 
@@ -354,7 +354,10 @@ impl<F: Fs> Wal<F> {
     /// Appends a record to the in-memory buffer and returns its LSN. The
     /// record is durable only after a [`flush`](Self::flush) covering it.
     pub fn append(&self, kind: RecordKind, txn: u64, prev_lsn: Lsn, body: &[u8]) -> Result<Lsn> {
-        let size = record_size(body);
+        // The body is scanned for runs of zeros once, here; the frame is
+        // sized and encoded from that.
+        let mut rec = Frame::new(kind, body);
+        let size = rec.size();
         let max = self.config.max_body();
         if body.len() > max {
             return Err(WalError::RecordTooLarge { size, max });
@@ -374,36 +377,27 @@ impl<F: Fs> Wal<F> {
         if off + size as u64 > seg_size {
             // Close this segment and continue in the next one.
             if seg_size - off >= RECORD_HEADER_SIZE as u64 {
-                let end = Record {
-                    lsn: Lsn(s.next_lsn),
-                    epoch: s.epoch,
-                    kind: RecordKind::SEGMENT_END,
-                    txn: 0,
-                    prev_lsn: Lsn::ZERO,
-                    durable_before: Lsn(s.durable),
-                    body: Vec::new(),
-                };
+                let mut end = Frame::new(RecordKind::SEGMENT_END, &[]);
+                end.lsn = Lsn(s.next_lsn);
+                end.epoch = s.epoch;
+                end.durable_before = Lsn(s.durable);
                 Self::push_record(&mut s, segment, off, &end);
             }
             segment += 1;
             s.next_lsn = segment * seg_size + SEGMENT_HEADER_SIZE;
         }
         let lsn = s.next_lsn;
-        let rec = Record {
-            lsn: Lsn(lsn),
-            epoch: s.epoch,
-            kind,
-            txn,
-            prev_lsn,
-            durable_before: Lsn(s.durable),
-            body: body.to_vec(),
-        };
+        rec.lsn = Lsn(lsn);
+        rec.epoch = s.epoch;
+        rec.txn = txn;
+        rec.prev_lsn = prev_lsn;
+        rec.durable_before = Lsn(s.durable);
         Self::push_record(&mut s, segment, lsn % seg_size, &rec);
         s.next_lsn = lsn + size as u64;
         Ok(Lsn(lsn))
     }
 
-    fn push_record(s: &mut State, segment: u64, off: u64, rec: &Record) {
+    fn push_record(s: &mut State, segment: u64, off: u64, rec: &Frame<'_>) {
         let needs_chunk = s.chunks.back().is_none_or(|c| c.segment != segment);
         if needs_chunk {
             let base = off - off % ALIGN;
@@ -416,7 +410,7 @@ impl<F: Fs> Wal<F> {
         if let Some(c) = s.chunks.back_mut() {
             let at = (off - c.base) as usize;
             c.data.resize(at, 0);
-            encode_record(rec, &mut c.data);
+            rec.encode(&mut c.data);
         }
     }
 

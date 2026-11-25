@@ -155,8 +155,28 @@ Accumulators are named as EQNames, `Q{uri}local`.
 | --- | --- |
 | `urdr:use-accumulators($items, $names)` | Returns `$items`, after making only the accumulators in `$names` apply to the trees of its nodes. |
 | `urdr:accumulator-applicable($node, $name)` | Whether the accumulator `$name` applies to the tree of `$node`. It is true for a tree that `urdr:use-accumulators` never named. |
+| `urdr:copy-accumulators($copies, $originals)` | Returns `$copies`, after recording each node in it as a copy of the node at the same position in `$originals`, so that it keeps that node's accumulator values. |
+| `urdr:accumulator-original($node)` | The node whose accumulator values `$node` has: the node at the same place in the original, for a node inside a recorded copy, and otherwise `$node`. |
 
 The marks last for one query or transformation.
+
+## Circularities (`urdr:guard`)
+
+`urdr:guard($key, $code, $f)` returns `$f()`, the result of a function
+of no arguments. If a call with the same `$key` is being evaluated
+already, it raises the error `$code` in the `err` namespace instead, so a
+circularity is an error rather than recursion that runs out of stack.
+XSLT uses it for `XTDE3400`, an accumulator rule that needs its own
+accumulator's value at the node it is computing (the key names the
+accumulator, the node and the phase), and `XTDE0640`, a key whose pattern
+or values need the key itself.
+
+```xquery
+declare function local:f($n) {
+  urdr:guard('f', 'XTDE0640', function() { if ($n gt 0) then local:f($n - 1) else 0 })
+};
+local:f(1)   (: raises err:XTDE0640 :)
+```
 
 ## Deleting and moving documents (`urdr:`)
 

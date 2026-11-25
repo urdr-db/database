@@ -26,5 +26,7 @@ only counts (`count`, `exists`, `empty`) is counted in the path index and
 reads no document, a path it uses only through its first `n` nodes (`[1]`,
 `[position() le n]`, `head`, `subsequence`) reads only the first documents
 with hits, and a collection it only counts is listed in the catalog, not
-read. The answers are the same; see "Counts and first nodes from the
-index" in [query/evaluation](../query/evaluation.md).
+read. The same holds for a path under one value condition
+(`count(…//entry[@type = "x"])`) when the value index decides every hit.
+The answers are the same; see "Counts and first nodes from the index" in
+[query/evaluation](../query/evaluation.md).
