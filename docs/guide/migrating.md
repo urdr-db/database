@@ -197,15 +197,17 @@ Make a backup as you usually do (the dashboard's **Trigger Backup**, or
 `bin/backup.sh`; unzip it if it is a zip). The backup is a folder tree
 with your documents as files, which `urdr import` loads directly.
 
-Each folder of an eXist-db backup also holds a `__contents__.xml` file
-describing it. `urdr import` would store those as documents too, so
-delete them first, then import the folder of one project's collection
-(below, `backup/db/edition`; the folder names follow your collections):
+Import the folder of one project's collection (below,
+`backup/db/edition`; the folder names follow your collections). `--all`
+keeps the images, PDFs and other files beside your documents:
 
 ```sh
-find backup/db/edition -name __contents__.xml -delete
-urdr import --ca urdr-data/tls/server.crt backup/db/edition edition letters
+urdr import --all --ca urdr-data/tls/server.crt backup/db/edition edition letters
 ```
+
+Each folder of an eXist-db backup also holds a `__contents__.xml` file
+describing it for eXist-db's restore. `urdr import` recognises these and
+leaves them out, so there is nothing to delete first.
 
 That stores everything under `backup/db/edition` in the collection
 `letters` of the database `edition`. The database must exist (create it
@@ -224,17 +226,21 @@ folder, and `urdr import` loads that folder in the same way:
 ```
 
 ```sh
-urdr import --ca urdr-data/tls/server.crt /tmp/edition edition letters
+urdr import --all --ca urdr-data/tls/server.crt /tmp/edition edition letters
 ```
 
 ### What `urdr import` takes
 
 It stores `.xml` files and schemas and stylesheets (`.xsd`, `.rng`,
 `.sch`, `.xsl`, `.xslt`) as XML, and XQuery files (`.xq`, `.xqy`,
-`.xquery`, `.xql`, `.xqm`) byte for byte. **Everything else is skipped**,
-images and PDFs included; the summary line says how many
-(`skipped 1 file`). Store those with a client or an HTTP `PUT`
-([Storing and fetching documents over HTTP](http/documents.md#binary-files-and-query-files)).
+`.xquery`, `.xql`, `.xqm`) byte for byte. Without `--all`, **everything
+else is skipped**, images and PDFs included: the summary line says how
+many (`skipped 1 file`), and a note suggests `--all`. With `--all`, those
+files are stored too, exactly as they are, as binary resources; hidden
+files and folders (names starting with `.`, such as `.git`) are still
+left out. In Studio, **Upload folder** offers **Store the N skipped
+files too** after an upload that skipped some (decision
+`import-all-files`).
 A file that is not well-formed is listed and the rest go on. Running the
 import again replaces the documents, so you can fix a file and repeat.
 
