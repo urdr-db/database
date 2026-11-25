@@ -518,6 +518,19 @@ one snapshot (`urdr-engine`, `stored_stream.rs`; see
 through a filter in about 55 MB with a small page cache; what grows is
 the document's chunk directory, about 4 MB per 100 MB.
 
+## `disable-output-escaping`
+
+`xsl:text` and `xsl:value-of` with `disable-output-escaping="yes"` make
+their text node with `urdr:unescaped-text`, which marks it to be
+serialized as it is (decision `disable-output-escaping`). The mark
+survives being copied into the result tree, by literal result elements
+and by `xsl:copy-of`, and the streaming executor honours it too. In
+temporary output state the attribute has no effect: inside a variable,
+a function or a key it is plain text, and a template called from one
+checks the tunnel map, as `xsl:result-document` does.
+`CompileOptions::ignore_disable_output_escaping` ignores the attribute
+everywhere.
+
 ## Embedded stylesheets
 
 A stylesheet can sit inside the document it transforms. `read_stylesheet`
