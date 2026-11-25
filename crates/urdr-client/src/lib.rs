@@ -59,7 +59,8 @@ pub use error::{ClientError, ServerError};
 pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{
     BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS,
-    IMPORT_XML_EXTENSIONS, ImportKind, ImportOptions, ImportReport, import_kind,
+    IMPORT_XML_EXTENSIONS, ImportFiles, ImportKind, ImportOptions, ImportReport, import_kind,
+    import_kind_with, is_exist_contents,
 };
 pub use stream::{CANCELLED, QueryStream};
 pub use transaction::Transaction;

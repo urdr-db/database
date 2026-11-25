@@ -375,6 +375,38 @@ fn urdr_import_loads_a_folder() {
         out.starts_with("compacted dict: ") && out.ends_with("\"1\"\n"),
         "{out}"
     );
+
+    // Other files: skipped with a note on standard error, stored byte for
+    // byte with `--all`; hidden files never (decision `import-all-files`).
+    std::fs::write(src.join("facsimile.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    std::fs::write(src.join(".DS_Store"), "x").unwrap();
+    let o = compact(&["import", "--no-compact", &src_arg, "dict", "lex"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(
+        String::from_utf8_lossy(&o.stdout).contains("skipped 2 files"),
+        "{o:?}"
+    );
+    assert!(
+        String::from_utf8_lossy(&o.stderr).contains("--all"),
+        "{o:?}"
+    );
+    let o = compact(&["import", "--all", "--no-compact", &src_arg, "dict", "lex"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8_lossy(&o.stdout).trim(),
+        "stored 2 documents, created 0 collections, skipped 1 file, 0 failed"
+    );
+    assert!(String::from_utf8_lossy(&o.stderr).is_empty(), "{o:?}");
+    let out = stdout(&shell(
+        &data,
+        live.port,
+        &["-c", &format!(r"\import {} dict lex --all", src.display())],
+        None,
+    ));
+    assert_eq!(
+        out.trim(),
+        "stored 2 documents, created 0 collections, skipped 1 file, 0 failed"
+    );
 }
 
 #[test]

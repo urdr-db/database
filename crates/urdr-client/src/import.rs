@@ -44,14 +44,31 @@ pub enum Bulk {
     Never,
 }
 
+/// Which files of a folder an import stores (decisions `folder-import`
+/// and `import-all-files`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImportFiles {
+    /// XML documents, schemas, stylesheets and query files
+    /// ([`import_kind`]); other files are skipped.
+    #[default]
+    Known,
+    /// Those, and every other file byte for byte as a binary resource:
+    /// images, PDFs, CSS and the like ([`import_kind_with`]). Hidden files
+    /// and folders (names starting with `.`) and the `Thumbs.db` and
+    /// `desktop.ini` files Windows leaves behind are still skipped.
+    All,
+}
+
 /// How an import runs. A [`Compaction`] alone converts into options with
-/// the default [`Bulk`] mode.
+/// the default [`Bulk`] mode and [`ImportFiles::Known`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ImportOptions {
     /// Whether to compact the database at the end.
     pub compaction: Compaction,
     /// Whether to defer the value index while storing.
     pub bulk: Bulk,
+    /// Which files of a folder to store.
+    pub files: ImportFiles,
 }
 
 impl From<Compaction> for ImportOptions {
@@ -102,8 +119,10 @@ pub struct ImportReport {
     pub bytes: u64,
     /// Collections created for folders (ones that existed are reused).
     pub collections: usize,
-    /// Files left out because [`import_kind`] skips them, and symbolic
-    /// links, which are never followed.
+    /// Files left out because [`import_kind_with`] skips them, hidden
+    /// folders in [`ImportFiles::All`] mode, eXist-db backup descriptors
+    /// ([`is_exist_contents`]), and symbolic links, which are never
+    /// followed.
     pub skipped: Vec<PathBuf>,
     /// Files and folders that could not be imported, and why. The import
     /// goes on after each of these.
@@ -183,6 +202,65 @@ pub fn import_kind(path: &Path) -> ImportKind {
     }
 }
 
+/// How an import stores a file found in a folder, in `files` mode:
+/// [`import_kind`] for [`ImportFiles::Known`]; for [`ImportFiles::All`]
+/// the same, except that a file it skips is stored as binary unless it is
+/// hidden (its name starts with `.`) or is `Thumbs.db` or `desktop.ini`.
+/// The TypeScript client's `importKind` with `{ all: true }` gives the same
+/// answers.
+#[must_use]
+pub fn import_kind_with(path: &Path, files: ImportFiles) -> ImportKind {
+    match (import_kind(path), files) {
+        (ImportKind::Skip, ImportFiles::All) => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if is_hidden(name) || is_os_litter(name) {
+                ImportKind::Skip
+            } else {
+                ImportKind::Binary
+            }
+        }
+        (kind, _) => kind,
+    }
+}
+
+/// Whether a file or folder name is hidden: it starts with `.`.
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
+/// Files Windows leaves in folders, never part of the content.
+fn is_os_litter(name: &str) -> bool {
+    ["Thumbs.db", "desktop.ini"]
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name))
+}
+
+/// The namespace of eXist-db's backup descriptors.
+const EXIST_NAMESPACE: &[u8] = b"http://exist.sourceforge.net/NS/exist";
+
+/// Whether `path` is the descriptor eXist-db writes into each folder of a
+/// backup: a file named `__contents__.xml` whose start names eXist-db's
+/// namespace. It lists the collection's resources and permissions for
+/// eXist-db's restore, and is not content, so a folder import skips it
+/// (decision `import-all-files`).
+#[must_use]
+pub fn is_exist_contents(path: &Path) -> bool {
+    use std::io::Read;
+    if path.file_name().and_then(|n| n.to_str()) != Some("__contents__.xml") {
+        return false;
+    }
+    let mut start = Vec::with_capacity(1024);
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    if file.take(1024).read_to_end(&mut start).is_err() {
+        return false;
+    }
+    start
+        .windows(EXIST_NAMESPACE.len())
+        .any(|w| w == EXIST_NAMESPACE)
+}
+
 impl Client {
     /// Imports `source` into `collection` of `database`.
     ///
@@ -191,9 +269,13 @@ impl Client {
     /// same name, recursively. XML documents, schemas and stylesheets are
     /// stored as XML, XQuery and XPath files byte for byte (protocol 1.6),
     /// and other files and symbolic links are skipped ([`import_kind`],
-    /// decision `folder-import`). A file named as the source is stored as
-    /// XML unless its name says it is a query file. `collection` is created if it does not exist (its parent
-    /// must), and so are the sub-collections. Documents that exist are
+    /// decision `folder-import`); [`ImportFiles::All`] stores the other
+    /// files byte for byte too. The `__contents__.xml` descriptors of an
+    /// eXist-db backup are skipped ([`is_exist_contents`]). A file named as
+    /// the source is stored as XML unless its name says it is a query file
+    /// (or, with [`ImportFiles::All`], anything but an XML file).
+    /// `collection` is created if it does not exist (its parent must), and
+    /// so are the sub-collections. Documents that exist are
     /// replaced, so running an import again brings the database up to date
     /// with the folder.
     ///
@@ -227,8 +309,8 @@ impl Client {
             .await
     }
 
-    /// [`import`](Self::import), in bulk import mode and with a compaction
-    /// as `options` say. A [`Compaction`] alone chooses only the
+    /// [`import`](Self::import), with the files, bulk import mode and
+    /// compaction `options` say. A [`Compaction`] alone chooses only the
     /// compaction.
     ///
     /// # Errors
@@ -241,7 +323,11 @@ impl Client {
         collection: &str,
         options: impl Into<ImportOptions>,
     ) -> Result<ImportReport, ClientError> {
-        let ImportOptions { compaction, bulk } = options.into();
+        let ImportOptions {
+            compaction,
+            bulk,
+            files,
+        } = options.into();
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source)
             .map_err(|e| ClientError::Config(format!("{}: {e}", source.display())))?;
@@ -260,13 +346,13 @@ impl Client {
             return Err(report.failed.pop().map_or(ClientError::Closed, |(_, e)| e));
         }
         if meta.is_dir() {
-            self.import_folder(source, database, collection, &mut report)
+            self.import_folder(source, files, database, collection, &mut report)
                 .await?;
         } else if meta.is_file() {
             let mut flight = InFlight::default();
-            let kind = match import_kind(source) {
-                ImportKind::Binary => ImportKind::Binary,
-                _ => ImportKind::Xml,
+            let kind = match (import_kind(source), files) {
+                (ImportKind::Xml, _) | (ImportKind::Skip, ImportFiles::Known) => ImportKind::Xml,
+                _ => ImportKind::Binary,
             };
             self.import_file(source, kind, database, collection, &mut report, &mut flight)
                 .await?;
@@ -435,6 +521,7 @@ impl Client {
     async fn import_folder(
         &mut self,
         folder: &Path,
+        files: ImportFiles,
         database: &str,
         collection: &str,
         report: &mut ImportReport,
@@ -458,10 +545,16 @@ impl Client {
             let mut flight = InFlight::default();
             for entry in entries {
                 let path = entry.path();
+                let hidden =
+                    files == ImportFiles::All && is_hidden(&entry.file_name().to_string_lossy());
                 match entry.file_type() {
-                    Ok(t) if t.is_dir() => folders.push(path),
-                    Ok(t) if t.is_file() && import_kind(&path) != ImportKind::Skip => {
-                        let kind = import_kind(&path);
+                    Ok(t) if t.is_dir() && !hidden => folders.push(path),
+                    Ok(t)
+                        if t.is_file()
+                            && import_kind_with(&path, files) != ImportKind::Skip
+                            && !is_exist_contents(&path) =>
+                    {
+                        let kind = import_kind_with(&path, files);
                         self.import_file(&path, kind, database, &collection, report, &mut flight)
                             .await?;
                     }

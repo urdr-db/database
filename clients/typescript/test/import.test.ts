@@ -172,6 +172,44 @@ test("by default schemas and stylesheets are XML, query files binary", () => {
   assert.equal(importKind("a.xml/b"), "skip");
 });
 
+test("with all, other files are binary and hidden ones skipped", () => {
+  assert.equal(importKind("facs/p1.jpg", { all: true }), "binary");
+  assert.equal(importKind("LICENSE", { all: true }), "binary");
+  assert.equal(importKind("a.xml", { all: true }), "xml");
+  assert.equal(importKind("m.xqm", { all: true }), "binary");
+  assert.equal(importKind(".DS_Store", { all: true }), "skip");
+  assert.equal(importKind("x/Thumbs.db", { all: true }), "skip");
+  assert.equal(importKind("desktop.ini", { all: true }), "skip");
+  assert.equal(importKind("facs/p1.jpg"), "skip");
+});
+
+test("eXist-db backup descriptors are skipped, and all stores the other files", async () => {
+  const contents = '<collection xmlns="http://exist.sourceforge.net/NS/exist" name="/db/c"/>';
+  const entries = (): ImportEntry[] => [
+    file("1.xml"),
+    file("__contents__.xml", contents),
+    file("facs/p1.jpg", "jpeg"),
+    file(".DS_Store", "x"),
+    { kind: "folder", path: ".git" },
+    file(".git/objects/ab/cd", "x"),
+  ];
+  const known = server();
+  const r1 = await importEntries(known.target, "db", "c", entries());
+  assert.equal(r1.stored, 1);
+  assert.deepEqual(r1.skipped.sort(), [".DS_Store", ".git/objects/ab/cd", "__contents__.xml", "facs/p1.jpg"]);
+
+  const s = server();
+  const r2 = await importEntries(s.target, "db", "c", entries(), { all: true });
+  assert.equal(r2.stored, 2);
+  assert.deepEqual(r2.skipped.sort(), [".DS_Store", ".git", "__contents__.xml"]);
+  assert.ok(s.log.includes("binary db/c/facs/p1.jpg"));
+  assert.ok(!s.log.some((l) => l.includes(".git")));
+  // A file merely named like a descriptor is stored.
+  const own = server();
+  const r3 = await importEntries(own.target, "db", "c", [file("__contents__.xml", "<toc/>")]);
+  assert.equal(r3.stored, 1);
+});
+
 test("paths that leave the folder are refused", async () => {
   const s = server();
   const report = await importEntries(s.target, "db", "c", [file("../1.xml"), file("a/./2.xml")]);

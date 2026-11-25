@@ -96,7 +96,8 @@ pub use bulk::{BULK_IMPORT_BYTES, Bulk};
 pub use fulltext::FullTextSpec;
 pub use import::{
     COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS,
-    ImportKind, ImportOptions, ImportReport, import_kind,
+    ImportFiles, ImportKind, ImportOptions, ImportReport, import_kind, import_kind_with,
+    is_exist_contents,
 };
 pub use index_list::{CollectionIndexes, RangeIndexInfo};
 pub use outline::SchemaDescription;
