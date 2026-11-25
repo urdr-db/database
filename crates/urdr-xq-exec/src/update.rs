@@ -18,7 +18,7 @@ use urdr_xq_plan::{CopyNamespaces, InsertPosition, LocalVar, Namespaces, Op, Spa
 use urdr_xq_update::{InsertPlace, PendingUpdates, Primitive, UpdateError};
 
 use crate::DynamicError;
-use crate::construct::{new_name, untyped_copy, update_content, update_text};
+use crate::construct::{deep_copy, new_name, untyped_copy, update_content, update_text};
 use crate::eval::{Cx, Env, Focus, R, values};
 
 fn push(cx: &Cx<'_>, primitive: Primitive) {
@@ -339,9 +339,11 @@ fn modify_copies(pul: &PendingUpdates, copies: &[NodeHandle], span: Span) -> R<V
 /// The single node a copy source gives, copied (`XUTY0013` otherwise).
 /// The copy is untyped, whatever the construction mode: elements
 /// `xs:untyped`, attributes `xs:untypedAtomic`, and only `xml:id` an ID
-/// (XQUF 3.0, section 5.6).
+/// (XQUF 3.0, section 5.6). XSLT's deep copies follow the construction
+/// mode instead ([`urdr_xq_plan::StaticScope::typed_copy_clauses`]).
 fn copy_source(items: Vec<Item>, copy: CopyNamespaces, cx: &Cx<'_>, span: Span) -> R<NodeHandle> {
     match items.as_slice() {
+        [Item::Node(n)] if cx.scope().typed_copy_clauses => deep_copy(n, copy, cx, span),
         [Item::Node(n)] => untyped_copy(n, copy, cx, span),
         _ => Err(DynamicError::w3c(
             "XUTY0013",
