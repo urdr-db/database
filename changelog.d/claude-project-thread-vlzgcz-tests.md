@@ -1,0 +1,1 @@
+- Tests: `urdr-engine` and `urdr-xq-exec` build their integration tests as one test program each (`tests/main.rs`) instead of 63 separate programs, which cuts their build output from about 13 GB to under 1 GB in a local debug build and keeps CI within the runner's disk.
