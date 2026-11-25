@@ -26,3 +26,8 @@ documents larger than memory. Stylesheets the executor does not stream yet
 `position()` in rules, schema awareness, serialization parameters other
 than the method, `omit-xml-declaration` and `standalone`) run on the whole
 document as before.
+
+The executor takes its events pushed one at a time (`Streamer::start`), so
+the server streams documents stored in the database too: it reads their
+chunks a few at a time on one snapshot that stays on the database's
+thread, and never builds the source as a tree.
