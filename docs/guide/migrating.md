@@ -69,23 +69,35 @@ What to use instead:
 | `transform:transform`, `xslt:transform` | the standard `fn:transform` ([Running XSLT stylesheets](xslt.md)) |
 | `validation:validate`, BaseX's `validate:xsd`, `validate:rng` | XML Schema with the standard `import schema` and `validate { }`; RELAX NG and Schematron with Urdr's `validate:rng` and `validate:schematron` ([Checking documents against a schema](validation.md)) |
 | `exist:serialize`, `output:` options | standard serialization: `declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";` and `declare option output:method "json";` |
-| `file:`, `http:`, `proc:` | nothing yet: see [Files and the network](#files-and-the-network) below |
+| `file:read-text`, `file:read`, `doc("/path")` (BaseX) | `unparsed-text("file:///path")`, `doc("file:///path")` in an opened folder: see [Files and the network](#files-and-the-network) below |
+| other `file:`, `http:`, `proc:` | nothing yet: see [Files and the network](#files-and-the-network) below |
 
 Before moving a whole application, search its queries for these
 prefixes; each hit needs one of the changes above.
 
 ### Files and the network
 
-eXist-db and BaseX let queries read files and fetch web pages. Urdr's
-queries cannot yet: `doc("file:///...")` and `doc("https://...")` answer
-`err:FODC0005`, and `unparsed-text("file:///...")` answers
-`err:FOUT1170`. The server already has settings to open chosen folders,
-hosts and programs (`--allow-folder`, `--allow-host`, `--allow-program`,
-with the `files`, `network` and `processes` grants, see [Users, security
-and limits](security.md#sandbox-what-queries-can-reach)), but no query
-function uses them yet, so opening a folder does not make it readable
-from a query. Load files with `urdr import`, below, and fetch web data
-in your own program.
+eXist-db and BaseX let queries read files and fetch web pages. In Urdr,
+a query reads a file only when the server opens its folder
+(`--allow-folder`) and the user holds the `files` grant (see [Users,
+security and limits](security.md#reading-files-in-queries)). Then the
+standard functions work on `file:` URIs:
+
+```xquery
+doc("file:///srv/tei/a.xml"), unparsed-text("file:///srv/tei/notes.txt"),
+json-doc("file:///srv/tei/config.json")
+```
+
+Two differences to watch for:
+
+- **Write `file:` URIs, not bare paths.** BaseX reads `doc("/srv/tei/a.xml")`
+  from the disk; in Urdr that names the stored database `srv`. Change
+  such calls to `doc("file:///srv/tei/a.xml")`.
+- **EXPath `file:` and `http:` are not there yet.** `file:read-text`,
+  `file:list`, `file:write` and `http:send-request` answer
+  `err:XPST0017`; use `unparsed-text`, `doc` and `json-doc` for reading.
+  `doc("https://...")` does not fetch yet either: fetch web data in your
+  own program, or load files with `urdr import`, below.
 
 ### Your own library modules
 

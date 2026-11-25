@@ -1653,6 +1653,9 @@ pub(crate) struct Available {
     pub(crate) databases: BTreeMap<String, Got>,
     /// Databases that could not be read, and why.
     pub(crate) failed: BTreeMap<String, DynamicError>,
+    /// Files in the folders the server opens to queries, read as the
+    /// query names them (`file:` URIs).
+    pub(crate) outside: Option<crate::outside::Outside>,
 }
 
 fn bad_uri(code: &'static str, uri: &str) -> DynamicError {
@@ -1792,6 +1795,9 @@ impl Available {
 
 impl AvailableDocuments for Available {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        if let Some(outside) = crate::outside::Outside::for_uri(self.outside.as_ref(), uri)? {
+            return outside.doc(uri);
+        }
         let (db, path) = parse_uri(uri)
             .filter(|(_, p)| p.contains('/'))
             .ok_or_else(|| bad_uri("FODC0005", uri))?;
@@ -1824,6 +1830,20 @@ impl AvailableDocuments for Available {
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
         let (db, paths) = self.collection_paths(uri)?;
         Ok(paths.iter().map(|p| join(&db, p)).collect())
+    }
+
+    fn unparsed_text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
+        match crate::outside::Outside::for_uri(self.outside.as_ref(), uri)? {
+            Some(outside) => outside.text(uri, encoding),
+            None => Err(crate::outside::no_text(uri)),
+        }
+    }
+
+    fn resource_bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
+        match crate::outside::Outside::for_uri(self.outside.as_ref(), uri)? {
+            Some(outside) => outside.bytes(uri),
+            None => Err(crate::outside::no_text(uri)),
+        }
     }
 }
 

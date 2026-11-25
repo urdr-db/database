@@ -62,6 +62,7 @@ mod index_list;
 mod keys;
 mod names;
 mod outline;
+mod outside;
 mod plans;
 mod query;
 mod query_schemas;
@@ -184,7 +185,6 @@ impl Default for OpenOptions {
 #[derive(Clone, Debug)]
 pub struct Engine {
     resources: Arc<Resources>,
-    sandbox: Arc<Sandbox>,
     /// Schemas on the web: the sites, the downloader and the kept copies.
     web: Arc<schemas::Web>,
     limits: QueryLimits,
@@ -244,7 +244,6 @@ impl Engine {
     ) -> Result<Self, EngineError> {
         Ok(Self {
             resources: Arc::new(Resources::open(root.as_ref(), access, options)?),
-            sandbox: Arc::new(Sandbox::deny_all()),
             web: Arc::new(schemas::Web::new(root.as_ref(), SchemaSites::none(), None)),
             limits: QueryLimits::default(),
             running: Arc::default(),
@@ -314,10 +313,13 @@ impl Engine {
 
     /// Sets what queries may reach outside the database: the folders,
     /// hosts and programs the server opens (architecture invariant 15).
-    /// Without this call nothing is open, whatever the grants.
+    /// Without this call nothing is open, whatever the grants. Queries
+    /// read files in the opened folders by `file:` URI (`fn:doc`,
+    /// `fn:unparsed-text`, `fn:json-doc`). Clones of this engine share the
+    /// setting.
     #[must_use]
-    pub fn with_sandbox(mut self, sandbox: Sandbox) -> Self {
-        self.sandbox = Arc::new(sandbox);
+    pub fn with_sandbox(self, sandbox: Sandbox) -> Self {
+        self.resources.set_sandbox(sandbox);
         self
     }
 
@@ -484,7 +486,8 @@ impl Session {
     /// returns.
     pub fn sandbox_file(&self, path: &Path) -> Result<PathBuf, EngineError> {
         self.engine
-            .sandbox
+            .resources
+            .sandbox()
             .file(self.engine.resources.access(), &self.user, path)
             .map_err(access_error)
     }
@@ -494,7 +497,8 @@ impl Session {
     /// otherwise.
     pub fn sandbox_host(&self, host: &str, port: u16) -> Result<(), EngineError> {
         self.engine
-            .sandbox
+            .resources
+            .sandbox()
             .host(self.engine.resources.access(), &self.user, host, port)
             .map_err(access_error)
     }
@@ -504,7 +508,8 @@ impl Session {
     /// opens. `urdr:PERM0001` otherwise.
     pub fn sandbox_program(&self, program: &Path) -> Result<PathBuf, EngineError> {
         self.engine
-            .sandbox
+            .resources
+            .sandbox()
             .program(self.engine.resources.access(), &self.user, program)
             .map_err(access_error)
     }

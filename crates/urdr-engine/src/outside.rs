@@ -1,0 +1,350 @@
+//! Files a query reads from the folders the server opens to queries
+//! (P1-21, architecture invariant 15): `fn:doc`, `fn:doc-available`,
+//! `fn:unparsed-text` (with `-lines` and `-available`) and `fn:json-doc`
+//! on `file:` URIs.
+//!
+//! Every read asks the [`Sandbox`] first and uses only the path it gives
+//! back: the user needs the `files` grant, and the file must lie in a
+//! folder the server opens and outside the server's own (its `..` and
+//! symbolic links resolved). Only plain files are read, never devices or
+//! pipes, and none larger than the query's memory limit.
+//!
+//! Files are named with `file:` URIs only (`file:///data/a.xml`): a URI
+//! without a scheme names a stored database, collection or document
+//! (decision `collection-uris`).
+//!
+//! Each file is read when the query first asks for it, and an XML file is
+//! read once per query: the same URI gives the same document node. No
+//! external entity or DTD of a file is read.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::Read;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use urdr_security::access::AccessControl;
+use urdr_security::sandbox::Sandbox;
+use urdr_xdm::NodeHandle;
+use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xq_exec::DynamicError;
+use urdr_xq_plan::Span;
+
+/// The files one query may read, and the XML documents it has read.
+#[derive(Debug)]
+pub(crate) struct Outside {
+    sandbox: Arc<Sandbox>,
+    access: Arc<AccessControl>,
+    user: String,
+    /// The query's memory limit: no file read may be larger.
+    max_bytes: Option<usize>,
+    /// The XML documents read so far, by URI.
+    docs: Mutex<HashMap<String, Result<NodeHandle, DynamicError>>>,
+}
+
+/// Why a file could not be read.
+enum Failure {
+    /// Not a `file:` URI this server can read.
+    BadUri(String),
+    /// Not open to this user's queries, missing, or not a plain file.
+    Unreadable(String),
+    /// Larger than the query's memory limit.
+    TooLarge(String),
+}
+
+/// The error the text resource functions raise for a URI that names no
+/// text resource: anything but a `file:` URI.
+pub(crate) fn no_text(uri: &str) -> DynamicError {
+    DynamicError::w3c(
+        "FOUT1170",
+        format!("there is no text resource '{uri}': name a file with a file: URI"),
+        Span::default(),
+    )
+}
+
+/// Whether `uri` has the `file:` scheme, in any case.
+pub(crate) fn is_file_uri(uri: &str) -> bool {
+    uri.get(..5)
+        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+}
+
+impl Outside {
+    pub(crate) fn new(
+        sandbox: Arc<Sandbox>,
+        access: Arc<AccessControl>,
+        user: &str,
+        max_bytes: Option<usize>,
+    ) -> Self {
+        Outside {
+            sandbox,
+            access,
+            user: user.to_owned(),
+            max_bytes,
+            docs: Mutex::default(),
+        }
+    }
+
+    /// `Some(outside)` if `uri` is a `file:` URI, for `outside` to read;
+    /// `None` for any other URI. A `file:` URI with no `outside` (a query
+    /// run without one) cannot be read.
+    pub(crate) fn for_uri<'a>(
+        outside: Option<&'a Outside>,
+        uri: &str,
+    ) -> Result<Option<&'a Outside>, DynamicError> {
+        if !is_file_uri(uri) {
+            return Ok(None);
+        }
+        outside.map(Some).ok_or_else(|| {
+            DynamicError::w3c(
+                "FODC0002",
+                format!("cannot read '{uri}': no files are open to this query"),
+                Span::default(),
+            )
+        })
+    }
+
+    /// The document node of the XML file `uri`, for `fn:doc`: the same
+    /// node every time within the query.
+    pub(crate) fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(got) = docs.get(uri) {
+            return got.clone();
+        }
+        let got = self.parse(uri);
+        docs.insert(uri.to_owned(), got.clone());
+        got
+    }
+
+    fn parse(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        let bytes = self.read(uri).map_err(|f| match f {
+            Failure::BadUri(why) => error("FODC0005", why),
+            Failure::Unreadable(why) => error("FODC0002", why),
+            Failure::TooLarge(why) => limit(why),
+        })?;
+        let options = ParseOptions {
+            base_uri: Some(uri),
+            ..ParseOptions::default()
+        };
+        let tree = parse_tree(&bytes, options)
+            .map_err(|e| error("FODC0002", format!("cannot read '{uri}' as XML: {e}")))?;
+        Ok(tree.root_handle())
+    }
+
+    /// The bytes of the file `uri`, for `fn:json-doc` and the external
+    /// entities of `fn:parse-xml`.
+    pub(crate) fn bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
+        self.read(uri).map_err(text_error)
+    }
+
+    /// The text of the file `uri`, for `fn:unparsed-text`: decoded by its
+    /// byte order mark, else by `encoding`, else as UTF-8.
+    pub(crate) fn text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
+        // An unknown encoding is an error even when the file has a byte
+        // order mark.
+        let named = match encoding {
+            Some(label) => Some(encoding_for(label).ok_or_else(|| {
+                error(
+                    "FOUT1190",
+                    format!("the encoding '{label}' is not supported"),
+                )
+            })?),
+            None => None,
+        };
+        let bytes = self.read(uri).map_err(text_error)?;
+        decode(&bytes, named).ok_or_else(|| {
+            error(
+                "FOUT1190",
+                format!("'{uri}' is not text in the expected encoding"),
+            )
+        })
+    }
+
+    /// Reads the file `uri` if the sandbox allows it.
+    fn read(&self, uri: &str) -> Result<Vec<u8>, Failure> {
+        let path = file_path(uri).ok_or_else(|| {
+            Failure::BadUri(format!(
+                "'{uri}' is not a file URI this server can read: use file:///absolute/path"
+            ))
+        })?;
+        let unreadable = |why: String| Failure::Unreadable(format!("cannot read '{uri}': {why}"));
+        let resolved = self
+            .sandbox
+            .file(&self.access, &self.user, &path)
+            .map_err(|e| unreadable(e.to_string()))?;
+        // Only plain files: reading a device or a pipe might never end.
+        let meta = std::fs::metadata(&resolved).map_err(|e| unreadable(e.to_string()))?;
+        if !meta.is_file() {
+            return Err(unreadable("it is not a file".to_owned()));
+        }
+        let too_large = |size: u64, max: usize| {
+            Failure::TooLarge(format!(
+                "'{uri}' is {size} bytes, over the query memory limit of {max} bytes"
+            ))
+        };
+        if let Some(max) = self.max_bytes
+            && meta.len() > max as u64
+        {
+            return Err(too_large(meta.len(), max));
+        }
+        let file = File::open(&resolved).map_err(|e| unreadable(e.to_string()))?;
+        // The path the sandbox gave has no links in it. If one was put in
+        // its place since, the file opened may lie elsewhere: check again.
+        let opened = file.metadata().map_err(|e| unreadable(e.to_string()))?;
+        if !opened.is_file() || resolved.canonicalize().ok().as_ref() != Some(&resolved) {
+            return Err(unreadable("it changed while it was read".to_owned()));
+        }
+        let cap = self.max_bytes.map_or(u64::MAX, |m| m as u64 + 1);
+        let mut bytes = Vec::new();
+        file.take(cap)
+            .read_to_end(&mut bytes)
+            .map_err(|e| unreadable(e.to_string()))?;
+        if let Some(max) = self.max_bytes
+            && bytes.len() > max
+        {
+            return Err(too_large(bytes.len() as u64, max));
+        }
+        Ok(bytes)
+    }
+}
+
+fn error(code: &'static str, message: String) -> DynamicError {
+    DynamicError::w3c(code, message, Span::default())
+}
+
+fn limit(message: String) -> DynamicError {
+    DynamicError::urdr("LIMT0001", message, Span::default())
+}
+
+fn text_error(f: Failure) -> DynamicError {
+    match f {
+        Failure::BadUri(why) | Failure::Unreadable(why) => error("FOUT1170", why),
+        Failure::TooLarge(why) => limit(why),
+    }
+}
+
+/// The local path a `file:` URI names: `file:///p`, `file://localhost/p`
+/// or `file:/p`, percent-escapes decoded. `None` for another host, a
+/// relative path, a query or fragment, or an escape that does not decode.
+fn file_path(uri: &str) -> Option<PathBuf> {
+    if !is_file_uri(uri) {
+        return None;
+    }
+    let rest = &uri[5..];
+    if rest.contains(['?', '#']) {
+        return None;
+    }
+    let path = match rest.strip_prefix("//") {
+        Some(after) => {
+            let (host, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+            if !(host.is_empty() || host.eq_ignore_ascii_case("localhost")) {
+                return None;
+            }
+            path
+        }
+        None => rest,
+    };
+    if !path.starts_with('/') {
+        return None;
+    }
+    let decoded = percent_decode(path)?;
+    if decoded.contains('\0') {
+        return None;
+    }
+    Some(PathBuf::from(local(&decoded)))
+}
+
+/// On Windows, `/C:/data` is the drive path `C:/data`.
+#[cfg(windows)]
+fn local(path: &str) -> &str {
+    let b = path.as_bytes();
+    if b.len() >= 3 && b[0] == b'/' && b[1].is_ascii_alphabetic() && b[2] == b':' {
+        &path[1..]
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn local(path: &str) -> &str {
+    path
+}
+
+fn percent_decode(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = text.get(i + 1..i + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The encoding a label names. `UTF-16` without a byte order mark is big
+/// endian (RFC 2781), where the WHATWG labels read it as little endian.
+fn encoding_for(label: &str) -> Option<&'static encoding_rs::Encoding> {
+    let label = label.trim();
+    if label.eq_ignore_ascii_case("utf-16") {
+        return Some(encoding_rs::UTF_16BE);
+    }
+    encoding_rs::Encoding::for_label(label.as_bytes())
+}
+
+/// Decodes text: a byte order mark wins, then `named`, then UTF-8. `None`
+/// if the bytes do not decode.
+fn decode(bytes: &[u8], named: Option<&'static encoding_rs::Encoding>) -> Option<String> {
+    let (encoding, skip) =
+        encoding_rs::Encoding::for_bom(bytes).unwrap_or((named.unwrap_or(encoding_rs::UTF_8), 0));
+    let (text, had_errors) = encoding.decode_without_bom_handling(&bytes[skip..]);
+    (!had_errors).then(|| text.into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    #[test]
+    fn file_uris() {
+        let p = |u: &str| file_path(u).map(|p| p.to_string_lossy().into_owned());
+        assert_eq!(p("file:///data/a.xml").as_deref(), Some("/data/a.xml"));
+        assert_eq!(p("FILE:///data/a.xml").as_deref(), Some("/data/a.xml"));
+        assert_eq!(p("file:/data/a.xml").as_deref(), Some("/data/a.xml"));
+        assert_eq!(
+            p("file://localhost/data/a%20b.xml").as_deref(),
+            Some("/data/a b.xml")
+        );
+        assert_eq!(
+            p("file:///data/%C3%BArdr.xml").as_deref(),
+            Some("/data/úrdr.xml")
+        );
+        for bad in [
+            "file://server/share/a.xml",
+            "file:a.xml",
+            "file:///a.xml?x=1",
+            "file:///a.xml#top",
+            "file:///a%2",
+            "file:///a%00b",
+            "http://example.org/a.xml",
+            "db/coll/a.xml",
+        ] {
+            assert_eq!(p(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn decoding() {
+        assert_eq!(decode(b"\xEF\xBB\xBFa", None).unwrap(), "a");
+        assert_eq!(decode(b"\xFF\xFEa\0", None).unwrap(), "a");
+        assert_eq!(decode(b"\0a", encoding_for("UTF-16")).unwrap(), "a");
+        assert_eq!(decode(b"\xE9", encoding_for("iso-8859-1")).unwrap(), "é");
+        assert!(decode(b"\xE9", None).is_none());
+        assert!(encoding_for("klingon").is_none());
+    }
+}

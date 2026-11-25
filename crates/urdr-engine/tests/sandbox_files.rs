@@ -1,0 +1,269 @@
+//! Queries read files from the folders the server opens (P1-21,
+//! architecture invariant 15): `fn:doc`, `fn:doc-available`,
+//! `fn:unparsed-text`, `fn:unparsed-text-lines`,
+//! `fn:unparsed-text-available` and `fn:json-doc` on `file:` URIs, only
+//! with the `files` grant and only inside an opened folder.
+#![allow(clippy::unwrap_used)]
+
+use std::path::Path;
+use std::sync::Arc;
+
+use urdr_engine::{
+    AccessControl, CancelToken, Engine, EngineError, Grant, QueryLimits, QueryRequest, Sandbox,
+    SandboxConfig, ScramCredential, ServerPrivilege, Session,
+};
+
+const PASSWORD: &str = "a long enough password";
+
+struct Setup {
+    dir: tempfile::TempDir,
+    engine: Engine,
+}
+
+impl Setup {
+    /// An engine whose sandbox opens the folder `open`, holding `a.xml`,
+    /// `notes.txt` and `data.json`, next to the closed folder `closed`
+    /// holding `secret.xml`. User `files` has the `files` grant, user
+    /// `plain` has none.
+    fn new(limits: QueryLimits) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (data, open, closed) = (root.join("data"), root.join("open"), root.join("closed"));
+        for d in [&data, &open, &closed] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::write(open.join("a.xml"), "<a><b>one</b><b>two</b></a>").unwrap();
+        std::fs::write(open.join("notes.txt"), "first\nsecond\n").unwrap();
+        std::fs::write(open.join("data.json"), r#"{"name": "Urðr"}"#).unwrap();
+        std::fs::create_dir_all(open.join("sub dir")).unwrap();
+        std::fs::write(open.join("sub dir/c.xml"), "<c/>").unwrap();
+        std::fs::write(closed.join("secret.xml"), "<secret/>").unwrap();
+        let sandbox = Sandbox::new(
+            &SandboxConfig {
+                folders: vec![open],
+                ..SandboxConfig::default()
+            },
+            &[&data],
+        )
+        .unwrap();
+        let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+        let engine = Engine::open(&data, Arc::new(AccessControl::in_memory(admin)))
+            .unwrap()
+            .with_limits(limits)
+            .with_sandbox(sandbox);
+        let a = engine.session("admin");
+        for user in ["files", "plain"] {
+            a.create_user(user, PASSWORD).unwrap();
+        }
+        a.grant_user(
+            "files",
+            Grant::Server {
+                privilege: ServerPrivilege::Files,
+            },
+        )
+        .unwrap();
+        Setup { dir, engine }
+    }
+
+    fn session(&self, user: &str) -> Session {
+        self.engine.session(user)
+    }
+
+    /// The `file:` URI of `rel` under the temporary folder.
+    fn uri(&self, rel: &str) -> String {
+        file_uri(&self.dir.path().canonicalize().unwrap().join(rel))
+    }
+}
+
+fn file_uri(path: &Path) -> String {
+    let text = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .replace(' ', "%20");
+    format!("file:///{}", text.trim_start_matches('/'))
+}
+
+fn run(s: &Session, query: &str) -> Result<String, EngineError> {
+    let request = QueryRequest {
+        query: query.into(),
+        ..QueryRequest::default()
+    };
+    let mut out = Vec::new();
+    for item in s.execute(&request, &CancelToken::new())? {
+        out.push(String::from_utf8(item?.data).unwrap());
+    }
+    Ok(out.join(" "))
+}
+
+fn code(r: Result<String, EngineError>) -> String {
+    r.unwrap_err().code.to_string()
+}
+
+#[test]
+fn reads_files_in_an_open_folder() {
+    let t = Setup::new(QueryLimits::default());
+    let s = t.session("files");
+    let a = t.uri("open/a.xml");
+    assert_eq!(
+        run(&s, &format!("doc('{a}')//b/string()")).unwrap(),
+        "one two"
+    );
+    assert_eq!(
+        run(&s, &format!("doc('{a}') is doc('{a}')")).unwrap(),
+        "true"
+    );
+    assert_eq!(
+        run(&s, &format!("document-uri(doc('{a}')) = '{a}'")).unwrap(),
+        "true"
+    );
+    assert_eq!(run(&s, &format!("doc-available('{a}')")).unwrap(), "true");
+    // A URI the query computes works too.
+    let parts = a.rsplit_once('/').unwrap().0;
+    assert_eq!(
+        run(
+            &s,
+            &format!("count(doc(concat('{parts}', '/', 'a.xml'))//b)")
+        )
+        .unwrap(),
+        "2"
+    );
+    let c = t.uri("open/sub dir/c.xml");
+    assert_eq!(run(&s, &format!("name(doc('{c}')/*)")).unwrap(), "c");
+    let notes = t.uri("open/notes.txt");
+    assert_eq!(
+        run(&s, &format!("unparsed-text-lines('{notes}')")).unwrap(),
+        "first second"
+    );
+    assert_eq!(
+        run(&s, &format!("string-length(unparsed-text('{notes}'))")).unwrap(),
+        "13"
+    );
+    assert_eq!(
+        run(&s, &format!("unparsed-text-available('{notes}')")).unwrap(),
+        "true"
+    );
+    let json = t.uri("open/data.json");
+    assert_eq!(
+        run(&s, &format!("json-doc('{json}')?name")).unwrap(),
+        "Urðr"
+    );
+}
+
+#[test]
+fn needs_the_files_grant() {
+    let t = Setup::new(QueryLimits::default());
+    let s = t.session("plain");
+    let a = t.uri("open/a.xml");
+    assert_eq!(code(run(&s, &format!("doc('{a}')"))), "err:FODC0002");
+    assert_eq!(run(&s, &format!("doc-available('{a}')")).unwrap(), "false");
+    let notes = t.uri("open/notes.txt");
+    assert_eq!(
+        code(run(&s, &format!("unparsed-text('{notes}')"))),
+        "err:FOUT1170"
+    );
+    assert_eq!(
+        run(&s, &format!("unparsed-text-available('{notes}')")).unwrap(),
+        "false"
+    );
+    let json = t.uri("open/data.json");
+    assert_eq!(
+        code(run(&s, &format!("json-doc('{json}')"))),
+        "err:FOUT1170"
+    );
+}
+
+#[test]
+fn reads_nothing_outside_the_open_folders() {
+    let t = Setup::new(QueryLimits::default());
+    let s = t.session("files");
+    for rel in [
+        "closed/secret.xml",
+        "open/../closed/secret.xml",
+        "missing.xml",
+    ] {
+        let uri = t.uri(rel);
+        assert_eq!(
+            code(run(&s, &format!("doc('{uri}')"))),
+            "err:FODC0002",
+            "{rel}"
+        );
+        assert_eq!(
+            run(&s, &format!("unparsed-text-available('{uri}')")).unwrap(),
+            "false",
+            "{rel}"
+        );
+    }
+    // The server's own files stay closed.
+    let data = t.uri("data");
+    assert_eq!(
+        code(run(&s, &format!("unparsed-text('{data}/security.json')"))),
+        "err:FOUT1170"
+    );
+    // A folder is not a file.
+    let open = t.uri("open");
+    assert_eq!(
+        code(run(&s, &format!("unparsed-text('{open}')"))),
+        "err:FOUT1170"
+    );
+    // Another host, a relative path and a fragment are not local files.
+    for uri in ["file://server/share/a.xml", "file:a.xml"] {
+        assert_eq!(
+            code(run(&s, &format!("doc('{uri}')"))),
+            "err:FODC0005",
+            "{uri}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_cannot_point_out_of_an_open_folder() {
+    let t = Setup::new(QueryLimits::default());
+    let root = t.dir.path();
+    std::os::unix::fs::symlink(root.join("closed/secret.xml"), root.join("open/link.xml")).unwrap();
+    std::os::unix::fs::symlink(root.join("closed"), root.join("open/door")).unwrap();
+    let s = t.session("files");
+    for rel in ["open/link.xml", "open/door/secret.xml"] {
+        let uri = t.uri(rel);
+        assert_eq!(
+            code(run(&s, &format!("doc('{uri}')"))),
+            "err:FODC0002",
+            "{rel}"
+        );
+    }
+}
+
+#[test]
+fn files_over_the_memory_limit_are_refused() {
+    let t = Setup::new(QueryLimits {
+        memory: Some(64 << 10),
+        ..QueryLimits::default()
+    });
+    std::fs::write(t.dir.path().join("open/big.txt"), "x".repeat(100 << 10)).unwrap();
+    let s = t.session("files");
+    let big = t.uri("open/big.txt");
+    assert_eq!(
+        code(run(&s, &format!("unparsed-text('{big}')"))),
+        "urdr:LIMT0001"
+    );
+    let notes = t.uri("open/notes.txt");
+    assert_eq!(
+        run(&s, &format!("string-length(unparsed-text('{notes}'))")).unwrap(),
+        "13"
+    );
+}
+
+#[test]
+fn nothing_is_open_without_a_sandbox() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a.xml"), "<a/>").unwrap();
+    let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+    let engine = Engine::open(
+        dir.path().join("data"),
+        Arc::new(AccessControl::in_memory(admin)),
+    )
+    .unwrap();
+    let uri = file_uri(&dir.path().canonicalize().unwrap().join("a.xml"));
+    let s = engine.session("admin");
+    assert_eq!(code(run(&s, &format!("doc('{uri}')"))), "err:FODC0002");
+}

@@ -277,7 +277,10 @@ fn evaluate(
     let uses_documents = request.context.is_some()
         || !document_calls(&plan).is_empty()
         || index_scans(&plan).iter().any(|s| s.source.is_some())
-        || !fulltext_scans(&plan).is_empty();
+        || !fulltext_scans(&plan).is_empty()
+        // Files the server opens may be named by any URI the query
+        // computes, so every query may read them.
+        || !resources.sandbox().is_closed();
     if uses_documents {
         let (rewritten, available) = resources.prepare(
             user,
