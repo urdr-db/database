@@ -11,6 +11,7 @@ be built on it.
 | How walks stay correct while pages change | Optimistic: no latches on the way down, restart from the root if a page changed | Decided by Martin |
 | What happens to pages emptied by deletes | Free empty leaves; never merge half-empty pages | Decided by Martin |
 | How page changes are logged | A short note per change, plus a full page image on a page's first change after a checkpoint | Decided by Martin |
+| How often a page is checked for damage | In full once per version of its bytes, not on every access (decision `page-check-once`) | Decided by Martin |
 | How a compaction or backup fills its copy | Page by page from keys in order, unlogged, checkpointed before the copy is used (decision `unlogged-copies`) | Decided by Martin |
 
 ## Shape
@@ -44,6 +45,37 @@ than the lookup itself. After a batch the scan reads the same leaf again
 from the next key, or walks down from the root if the leaf changed.
 `scan_owned` hands on the copies themselves, so `VTree::range` keeps them
 without copying each key and value twice more.
+
+## Checking a page once
+
+Before a walk, a scan or a change trusts a page, the page passes the full
+node check (`NodeRef::from_bytes`): the header, both fences and every slot
+must point inside the page. A damaged page is an error, and a walk that
+lands on a page that is no longer a node starts again.
+
+The check reads every slot, so a lookup that wanted one entry out of
+hundreds paid for all of them, on every level, every time, and a put paid
+three times more on its leaf. Now the check runs once for each version of
+a page's bytes (decision `page-check-once`). The first look at a page
+that was just read from disk or just changed runs the check and sets the
+buffer manager's checked mark (see `buffer-manager.md`); every later look
+sees the mark and views the page as it is (`NodeRef::from_checked_bytes`).
+Any change to the page clears the mark, so the changed page is checked
+again before anyone trusts it.
+
+In numbers: reading an unchanged tree checks nothing; a put or a delete
+costs one check, of the leaf it changed, where it used to cost one per
+level of the tree plus three. `Trees::node_checks` counts the full checks.
+
+A put checks its leaf (or finds it checked) under the latch, logs the
+change, and only then changes the page. Logging stores the record's LSN
+in the page header, which clears the mark like any change; the LSN is
+outside the node, and the latch is held throughout, so the node is still
+as it was checked, and the insert goes ahead without a second check.
+
+Recovery, splits building their next pages on copies, and the bulk
+loader work on bytes outside the buffer manager or on pages they look at
+once, and always run the full check.
 
 ## Changing the tree without waiting under a latch
 
@@ -210,6 +242,14 @@ still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
 - **Scans:** over leaves of hundreds of small entries, scans from six
   starts to five ends, stopped after 1 to 10,000 entries (around every
   batch boundary), give exactly the entries of a sorted map.
+- **Checking once:** over a tree held in memory, reading every key again
+  by lookup and by scan runs no full check; 3,000 puts run at most 3,000,
+  also when each follows a get of its key, as a transaction's writes do;
+  deletes run one each.
+- **Damage:** a leaf that was checked and trusted is damaged through a
+  latch. The next get, put and delete of a key on it report the damage;
+  so does a get after the page was written out, pushed out of a 16-page
+  cache and read back. Once repaired, the leaf works again.
 - **Depth:** 20,000 keys build a three-level tree; deleting 90% of them
   frees leaves and keeps the rest.
 - **Fill:** keys arriving in order in 16 places at once take less than 1.3

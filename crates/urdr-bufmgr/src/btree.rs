@@ -15,6 +15,21 @@
 //! page (which may wait), then latches them all without waiting. No latch is
 //! held across an `.await`.
 //!
+//! # Checking pages once
+//!
+//! Before any code trusts a page as a node, the page passes the full node
+//! check ([`NodeRef::from_bytes`]): a damaged page is an error, and a walk
+//! that lands on a page that is no longer a node starts again. The check
+//! reads every entry, so it runs once for each version of a page's bytes
+//! and not on every access (decision `page-check-once`): the first reader
+//! of a page that was just read from disk or changed checks it and sets the
+//! buffer manager's checked mark ([`BufferManager::read_checked`],
+//! [`PageWrite::mark_checked`]); later readers see the mark and view the
+//! page as it is. Every change to the page's bytes clears the mark. All
+//! page views in this module go through `Trees::node_at` and
+//! `Trees::node_of`, which do exactly that; [`Trees::node_checks`] counts
+//! the full checks.
+//!
 //! # Logging
 //!
 //! Every change is logged before it is made (the write-ahead rule):
@@ -144,6 +159,8 @@ pub struct Trees<B: StorageBackend, F: Fs> {
     /// change. It moves when a checkpoint starts.
     redo_start: Cell<Lsn>,
     restarts: Cell<u64>,
+    /// Full node checks so far.
+    node_checks: Cell<u64>,
     /// The key last put into each leaf, so a split can tell keys arriving
     /// in order in the middle of a page.
     last_put: RefCell<HashMap<u64, Vec<u8>>>,
@@ -168,6 +185,7 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
             wal,
             redo_start: Cell::new(redo_start),
             restarts: Cell::new(0),
+            node_checks: Cell::new(0),
             last_put: RefCell::new(HashMap::new()),
         }
     }
@@ -193,6 +211,48 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
     /// Walks that started again because the tree changed under them.
     pub fn restarts(&self) -> u64 {
         self.restarts.get()
+    }
+
+    /// Full node checks so far: one for each version of a page's bytes that
+    /// a walk, scan or change looked at, however often it looked. A page
+    /// that is read from disk again or changed is a new version.
+    pub fn node_checks(&self) -> u64 {
+        self.node_checks.get()
+    }
+
+    /// Runs the full node check on `bytes` and counts it.
+    fn check_node(&self, bytes: &[u8; PAGE_SIZE]) -> std::result::Result<(), NodeError> {
+        self.node_checks.set(self.node_checks.get() + 1);
+        NodeRef::from_bytes(bytes).map(|_| ())
+    }
+
+    /// Views page bytes read with [`BufferManager::read_checked`] as a
+    /// node. The full check runs unless this version of the page already
+    /// passed it (`checked`); when it passes now, `checked` is set, which
+    /// marks the page.
+    fn node_at<'a>(
+        &self,
+        bytes: &'a [u8; PAGE_SIZE],
+        checked: &mut bool,
+    ) -> std::result::Result<NodeRef<'a>, NodeError> {
+        if !*checked {
+            self.check_node(bytes)?;
+            *checked = true;
+        }
+        Ok(NodeRef::from_checked_bytes(bytes))
+    }
+
+    /// Views a latched page as a node. The full check runs unless the
+    /// page's bytes are marked as checked; when it passes, they are marked.
+    fn node_of<'a>(
+        &self,
+        page: &'a PageWrite<'_, B, Rc<Wal<F>>>,
+    ) -> std::result::Result<NodeRef<'a>, NodeError> {
+        if !page.is_checked() {
+            self.check_node(page.bytes())?;
+            page.mark_checked();
+        }
+        Ok(NodeRef::from_checked_bytes(page.bytes()))
     }
 
     /// Takes a checkpoint: writes every changed page, logs the checkpoint
@@ -240,6 +300,29 @@ impl<B: StorageBackend, F: Fs> Trees<B, F> {
         let lsn = self.append(kind, body)?;
         page.set_lsn(lsn);
         Ok(())
+    }
+
+    /// Logs a note about a change to the node on `page`
+    /// ([`log_change`](Self::log_change)) and opens the node to make the
+    /// change. The node passes the full check first, unless the page is
+    /// marked as checked, as it is when the caller looked at it under this
+    /// latch.
+    fn log_and_open<'p>(
+        &self,
+        page: &'p mut PageWrite<'_, B, Rc<Wal<F>>>,
+        kind: RecordKind,
+        body: &[u8],
+    ) -> Result<Node<'p>> {
+        // Before anything is logged, so a damaged page fails the change
+        // with nothing written.
+        self.node_of(page).map_err(node_error)?;
+        // Storing the record's LSN in the page header clears the checked
+        // mark, as every change to the page's bytes does. The LSN is not
+        // part of the node (the check reads the payload only), and the
+        // latch is held from the check above to the change, so the node
+        // still is as it was checked.
+        self.log_change(page, kind, body)?;
+        Ok(Node::open_checked_bytes(page.bytes_mut()))
     }
 
     /// Logs a split of `p` into `p` and `n` under parent `q` as one
@@ -454,8 +537,8 @@ impl BTree {
             let mut expect: Option<u8> = None;
             loop {
                 let step =
-                    t.bm.read(id, |b| {
-                        let Ok(n) = NodeRef::from_bytes(b) else {
+                    t.bm.read_checked(id, |b, checked| {
+                        let Ok(n) = t.node_at(b, checked) else {
                             return Step::Restart;
                         };
                         if !n.covers(key)
@@ -534,9 +617,9 @@ impl BTree {
             }
             let mut below: Vec<(PageId, Range<usize>)> = Vec::new();
             for (id, under) in level {
-                let children = t.bm.read(id, |b| {
+                let children = t.bm.read_checked(id, |b, checked| {
                     let mut out: Vec<(PageId, Range<usize>)> = Vec::new();
-                    let Ok(n) = NodeRef::from_bytes(b) else {
+                    let Ok(n) = t.node_at(b, checked) else {
                         return (out, false);
                     };
                     if n.level() == 0 || n.level() == DEAD_LEVEL {
@@ -582,7 +665,9 @@ impl BTree {
             Err(e) if is_stale(&e) => return Ok(None),
             Err(e) => return Err(e),
         };
-        let ok = NodeRef::from_bytes(page.bytes()).is_ok_and(|n| n.level() == 0 && n.covers(key));
+        let ok = t
+            .node_of(&page)
+            .is_ok_and(|n| n.level() == 0 && n.covers(key));
         Ok(ok.then_some(page))
     }
 
@@ -605,9 +690,7 @@ impl BTree {
                 t.restart(&mut restarts)?;
                 continue;
             };
-            let fits = NodeRef::from_bytes(page.bytes())
-                .map_err(node_error)?
-                .fits(key, value);
+            let fits = t.node_of(&page).map_err(node_error)?.fits(key, value);
             match fits {
                 Ok(()) => {
                     let mut body = Vec::with_capacity(10 + key.len() + value.len());
@@ -615,9 +698,8 @@ impl BTree {
                     body.extend_from_slice(&(key.len() as u16).to_le_bytes());
                     body.extend_from_slice(key);
                     body.extend_from_slice(value);
-                    t.log_change(&mut page, RecordKind::BTREE_PUT, &body)?;
-                    Node::open_bytes(page.bytes_mut())
-                        .and_then(|mut n| n.insert(key, value))
+                    t.log_and_open(&mut page, RecordKind::BTREE_PUT, &body)?
+                        .insert(key, value)
                         .map_err(node_error)?;
                     let mut last = t.last_put.borrow_mut();
                     if last.len() >= LAST_PUT_PAGES {
@@ -653,15 +735,14 @@ impl BTree {
                 t.restart(&mut restarts)?;
                 continue;
             };
-            let n = NodeRef::from_bytes(page.bytes()).map_err(node_error)?;
+            let n = t.node_of(&page).map_err(node_error)?;
             if n.search(key).is_err() {
                 return Ok(false);
             }
             let mut body = Vec::with_capacity(8 + key.len());
             body.extend_from_slice(&leaf.0.to_le_bytes());
             body.extend_from_slice(key);
-            t.log_change(&mut page, RecordKind::BTREE_DEL, &body)?;
-            let mut node = Node::open_bytes(page.bytes_mut()).map_err(node_error)?;
+            let mut node = t.log_and_open(&mut page, RecordKind::BTREE_DEL, &body)?;
             node.remove(key);
             let empty = node.as_ref().is_empty();
             drop(page);
@@ -752,8 +833,8 @@ impl BTree {
             let mut leaf = None;
             if let Some(id) = next {
                 let r =
-                    t.bm.read(id, |b| {
-                        NodeRef::from_bytes(b)
+                    t.bm.read_checked(id, |b, checked| {
+                        t.node_at(b, checked)
                             .ok()
                             .filter(|n| n.level() == 0 && n.covers(&cursor))
                             .map(|n| collect(&n, &cursor, max))
@@ -816,8 +897,8 @@ impl BTree {
         while let Some(id) = todo.pop() {
             out.push(id);
             let children =
-                t.bm.read(id, |b| -> Result<Vec<PageId>> {
-                    let n = NodeRef::from_bytes(b).map_err(node_error)?;
+                t.bm.read_checked(id, |b, checked| -> Result<Vec<PageId>> {
+                    let n = t.node_at(b, checked).map_err(node_error)?;
                     if n.level() == 0 {
                         // A leaf's link is its right sibling, not a child.
                         return Ok(Vec::new());
@@ -963,10 +1044,7 @@ impl BTree {
         (gq, gp, gn): Three<'_, 'g, B, F>,
     ) -> Result<Split> {
         let (p, n) = (gp.id(), gn.id());
-        let (Ok(qn), Ok(pn)) = (
-            NodeRef::from_bytes(gq.bytes()),
-            NodeRef::from_bytes(gp.bytes()),
-        ) else {
+        let (Ok(qn), Ok(pn)) = (t.node_of(gq), t.node_of(gp)) else {
             return Ok(Split::Retry);
         };
         if qn.level() != level + 1 || !qn.covers(key) || qn.child_for(key) != Some(p) {
@@ -1054,7 +1132,7 @@ impl BTree {
         (gl, gr, root): Three<'_, 'g, B, F>,
     ) -> Result<Split> {
         let (l_id, r_id) = (gl.id(), gr.id());
-        let Ok(rn) = NodeRef::from_bytes(root.bytes()) else {
+        let Ok(rn) = t.node_of(root) else {
             return Ok(Split::Retry);
         };
         if rn.level() != level || !rn.covers(key) {
@@ -1096,8 +1174,8 @@ impl BTree {
         // The left neighbour under the same parent, and the parent's entry
         // index for `p`.
         let pos =
-            t.bm.read(q, |b| {
-                let n = NodeRef::from_bytes(b).ok()?;
+            t.bm.read_checked(q, |b, checked| {
+                let n = t.node_at(b, checked).ok()?;
                 let i = match n.search(key) {
                     Ok(i) | Err(i) => i,
                 };
@@ -1149,11 +1227,7 @@ impl BTree {
         (gq, gl, gp): Three<'_, 'g, B, F>,
     ) -> Result<bool> {
         let (p, l) = (gp.id(), gl.id());
-        let (Ok(qn), Ok(ln), Ok(pn)) = (
-            NodeRef::from_bytes(gq.bytes()),
-            NodeRef::from_bytes(gl.bytes()),
-            NodeRef::from_bytes(gp.bytes()),
-        ) else {
+        let (Ok(qn), Ok(ln), Ok(pn)) = (t.node_of(gq), t.node_of(gl), t.node_of(gp)) else {
             return Ok(false);
         };
         if qn.level() != 1 || !qn.covers(key) || qn.child_for(key) != Some(p) {

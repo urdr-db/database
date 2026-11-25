@@ -426,10 +426,12 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Validate, "schematron", 0b1100, None),
     sig(Namespace::Validate, "schematron-report", 0b1100, None),
     sig(Namespace::Xpath, "evaluate", 0b110, None),
+    sig(Namespace::Urdr, "accumulator-applicable", 0b100, None),
     sig(Namespace::Urdr, "analyze-string", 0b1100, None),
     sig(Namespace::Urdr, "unescaped-text", 0b10, None),
     sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),
     sig(Namespace::Urdr, "unparsed-entity-uri", 0b100, None),
+    sig(Namespace::Urdr, "use-accumulators", 0b100, None),
     sig(Namespace::Urdr, "validate", 0b100, None),
     sig(Namespace::File, "append", 0b1100, None),
     sig(Namespace::File, "append-binary", 0b100, None),
@@ -514,8 +516,8 @@ mod tests {
         );
         assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`, 5 of `urdr`, 33 of `file`.
-        assert_eq!(FUNCTIONS.len(), 244);
+        // 1 of `xpath`, 7 of `urdr`, 33 of `file`.
+        assert_eq!(FUNCTIONS.len(), 246);
         assert!(
             lookup(FILE_NAMESPACE, "read-text", Version::V3_1)
                 .is_some_and(|f| f.accepts(1) && f.accepts(3) && !f.accepts(4))
