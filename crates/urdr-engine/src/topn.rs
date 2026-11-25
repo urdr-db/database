@@ -177,12 +177,9 @@ pub(crate) fn counted_searches(plan: &Op) -> HashSet<usize> {
         match &op.kind {
             OpKind::FullTextScan { id, .. } => seen.borrow_mut().entry(*id).or_default().0 += 1,
             OpKind::Call { function, args }
-                if function.namespace == urdr_xq_functions::Namespace::Fn
-                    && matches!(function.local, "count" | "exists" | "empty") =>
+                if urdr_xq_plan::counts_its_argument(function, args.len()) =>
             {
-                if let [arg] = args.as_slice()
-                    && let OpKind::FullTextScan { id, .. } = &arg.kind
-                {
+                if let OpKind::FullTextScan { id, .. } = &args[0].kind {
                     seen.borrow_mut().entry(*id).or_default().1 += 1;
                 }
             }

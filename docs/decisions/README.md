@@ -15,6 +15,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |
 | [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
+| [`caller-thread-decode`](caller-thread-decode.md) | 2026-11-25 | The database's thread only fetches stored chunks, in batches of about 256 KiB; the caller's thread decodes them; a compaction waits for reads between batches |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`chunk-size`](chunk-size.md) | 2026-11-24 | Stored documents are cut into chunks of about 4 KiB, not 16 KiB, so index lookups decompress and scan less |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |
@@ -71,6 +72,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`own-privileges`](own-privileges.md) | 2026-11-21 | Any user may read their own roles and grants with `ShowPrivileges`, so clients offer only what they may do |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
+| [`page-check-once`](page-check-once.md) | 2026-11-25 | A B+tree page is checked in full once for each version of its bytes, remembered by a mark in the buffer manager that every change clears, instead of on every access |
 | [`parallel-builds`](parallel-builds.md) | 2026-11-21 | Bulk loads and index builds may use several CPU cores: helper threads do work that needs no storage, and the database thread applies their results in document order, so what is stored is the same |
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |

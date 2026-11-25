@@ -306,6 +306,37 @@ pub(crate) fn exists(what: &str, name: &str) -> EngineError {
 }
 
 /// `urdr:STOR0001`: the storage below failed.
+/// Fetches the first chunks of the XML document with node store ID
+/// `id`, called `path`, as stored. Runs on the database's thread;
+/// [`decoded_xml`] makes the document of them on the caller's.
+async fn fetch_xml(
+    ctx: &Ctx,
+    snapshot: urdr_txn::Snapshot,
+    scope: Scope,
+    id: u64,
+    path: String,
+) -> Result<crate::doc_reads::Batch, EngineError> {
+    let want = crate::doc_reads::Want {
+        id,
+        name: path,
+        part: None,
+    };
+    crate::doc_reads::start(ctx, snapshot, scope, vec![want]).await
+}
+
+/// The document [`fetch_xml`] began to fetch, with document URI `uri`:
+/// decodes its chunks and fetches the rest, on the caller's thread.
+fn decoded_xml(
+    worker: &Worker,
+    first: crate::doc_reads::Batch,
+    uri: String,
+) -> Result<Arc<StoredDocument>, EngineError> {
+    let doc = crate::doc_reads::finish(worker, first)?
+        .pop()
+        .ok_or_else(|| storage_error("a document was fetched without its chunks"))?;
+    Ok(Arc::new(doc.with_document_uri(uri)))
+}
+
 pub(crate) fn storage_error(message: impl Into<String>) -> EngineError {
     EngineError::new(ErrorCode::STOR0001, message)
 }
@@ -1057,18 +1088,30 @@ impl Resources {
                 collection: &collection,
             },
         )?;
+        let worker = self.worker(database)?;
+        let uri = format!("/{collection}/{name}");
         let path = path.to_owned();
         let user = user.to_owned();
-        self.call(database, move |ctx| {
+        // The database's thread fetches the document's chunks; they are
+        // decoded here, on the caller's thread (decision
+        // `caller-thread-decode`).
+        let first = worker.call(move |ctx| {
             Box::pin(async move {
                 let snapshot = crate::txns::snapshot(ctx, scope, &user)?;
-                match ctx.catalog.read_xml(&snapshot, &collection, &name).await {
-                    Ok(Some(doc)) => Ok(doc),
-                    Ok(None) => Err(not_xml(ctx, &snapshot, &collection, &name, &path).await),
-                    Err(e) => Err(catalog_error(e)),
+                let info = ctx.catalog.document(&snapshot, &collection, &name).await;
+                match info.map_err(catalog_error)? {
+                    Some(d) if d.kind == DocumentKind::Xml => {
+                        fetch_xml(ctx, snapshot, scope, d.id, path).await
+                    }
+                    Some(_) => Err(EngineError::new(
+                        ErrorCode::RES0001,
+                        format!("{path:?} is a binary resource, not an XML document"),
+                    )),
+                    None => Err(not_found("document", &path)),
                 }
             })
-        })
+        })?;
+        decoded_xml(&worker, first, uri)
     }
 
     /// What the stored document at `path` is now, without reading it: the
@@ -1138,34 +1181,42 @@ impl Resources {
                 collection: &collection,
             },
         )?;
+        let worker = self.worker(database)?;
+        let uri = format!("/{collection}/{name}");
         let path = path.to_owned();
         let user = user.to_owned();
-        self.call(database, move |ctx| {
+        let (found, version) = worker.call(move |ctx| {
             Box::pin(async move {
                 let snapshot = crate::txns::snapshot(ctx, scope, &user)?;
                 let info = ctx.catalog.document(&snapshot, &collection, &name).await;
                 let info = info
                     .map_err(catalog_error)?
                     .ok_or_else(|| not_found("document", &path))?;
-                let kind = info.kind;
-                let found = match kind {
-                    DocumentKind::Xml => ctx
-                        .catalog
-                        .read_xml(&snapshot, &collection, &name)
-                        .await
-                        .map_err(catalog_error)?
-                        .map(Found::Xml),
-                    DocumentKind::Binary => ctx
-                        .catalog
-                        .read_binary(&snapshot, &collection, &name)
-                        .await
-                        .map_err(catalog_error)?
-                        .map(Found::Binary),
-                };
-                let found = found.ok_or_else(|| not_found("document", &path))?;
-                Ok((found, Version::of_id(info.id)))
+                let version = Version::of_id(info.id);
+                match info.kind {
+                    DocumentKind::Xml => {
+                        let first = fetch_xml(ctx, snapshot, scope, info.id, path).await?;
+                        Ok((Ok(first), version))
+                    }
+                    DocumentKind::Binary => {
+                        let data = ctx
+                            .catalog
+                            .read_binary(&snapshot, &collection, &name)
+                            .await
+                            .map_err(catalog_error)?
+                            .ok_or_else(|| not_found("document", &path))?;
+                        Ok((Err(data), version))
+                    }
+                }
             })
-        })
+        })?;
+        // An XML document's chunks are decoded here, on the caller's
+        // thread (decision `caller-thread-decode`).
+        let found = match found {
+            Ok(first) => Found::Xml(decoded_xml(&worker, first, uri)?),
+            Err(data) => Found::Binary(data),
+        };
+        Ok((found, version))
     }
 
     /// The databases `user` can see: all of them for a user who may
@@ -1541,6 +1592,12 @@ impl Resources {
                 Ok(Ok(read)) => Ok(read),
                 Err(e) => Err(e),
             };
+            // The database's thread fetched the documents' chunks; they
+            // are decoded here, on the caller's thread.
+            let result = result.and_then(|(mut got, rewritten)| {
+                got.decode(&db, &*self.worker(&db)?)?;
+                Ok((got, rewritten))
+            });
             match result {
                 Ok((got, rewritten)) => {
                     if let Some(p) = rewritten {

@@ -282,6 +282,16 @@ fn counting_hits_reads_no_document() {
             format!("count(ft:search({UNITS}, 'pes')) + count(ft:search({UNITS}, 'neb*'))"),
             "8",
         ),
+        // XPath 1.0 compatibility mode converts none of these arguments,
+        // and the count is still all the query gets.
+        (
+            format!("(# urdr:xpath1-compatibility yes #) {{ count(ft:search({UNITS}, 'neb*')) }}"),
+            "6",
+        ),
+        (
+            format!("(# urdr:xpath1-compatibility yes #) {{ exists(ft:search({UNITS}, 'zzz')) }}"),
+            "false",
+        ),
     ] {
         let got = run(&s, &q).unwrap().join(" ");
         assert_eq!(got, want, "{q}");

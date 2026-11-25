@@ -12,6 +12,7 @@ the disk only after the log records that describe the change.
 | How a cached page is found | A reserved memory map with one slot per page ID (vmcache) | Decided by Martin |
 | Which page is evicted | Clock (second chance) | Decided by Martin |
 | How readers and writers share a page | Optimistic reads, locked writes | Decided by Martin |
+| How often a page's contents are checked | Once per version of its bytes, remembered by a checked mark (decision `page-check-once`) | Decided by Martin |
 
 ## Finding a page: one slot per page ID
 
@@ -29,7 +30,8 @@ that word. The `unsafe` code is `vm.rs` and the two functions in
 ## The state word
 
 The top byte of a page's state word says what the page is doing; the low
-56 bits are its version.
+55 bits are its version, and the bit between them is its *checked mark*
+(see below).
 
 | State | Meaning |
 | --- | --- |
@@ -56,6 +58,41 @@ page is evicted. That is what makes optimistic reads work.
 - `allocate()` allocates a page in the backend and returns it locked and
   zeroed. `free(id)` drops the page from the cache without writing it back
   and frees it in the backend.
+
+## The checked mark
+
+Whoever reads a page usually checks its contents before trusting them. For
+a B+tree page that is the full node check, which reads every entry on the
+page. Doing that on every access was 18% of the work of saving a document.
+A page's bytes need the check only once, so the manager remembers the
+result (decision `page-check-once`): one bit of the state word says "the
+bytes of this version passed the check".
+
+Think of a proofread stamp on a page of a phone book. The first person to
+open the page proofreads it and stamps it. Everyone after sees the stamp
+and just reads. Whoever takes the page out to rewrite it gets it with the
+stamp removed, so the next reader proofreads the new text.
+
+- `read_checked(id, f)` is `read` for a reader that checks: `f` is told
+  whether the mark is set. If it is not, `f` checks the bytes and says
+  whether they passed, and the manager then sets the mark, but only if the
+  page did not change while `f` ran: the mark is set by a compare-and-swap
+  against the very state word the bytes were read under.
+- A writer asks its latch with `is_checked()` and sets the mark with
+  `mark_checked()` after checking.
+- The mark is cleared whenever the manager hands out a page's bytes for
+  changing. All such bytes come from one private function, which clears
+  the mark first, so no change can keep it: `PageWrite::bytes_mut`,
+  `set_lsn`, a load from disk and an allocation all go through it.
+- Every new version starts without the mark: releasing an exclusive latch
+  (even one that changed nothing), an eviction, a load, an allocation.
+  Shared latches and the clock's "not used lately" state keep it, as they
+  keep the version.
+
+The manager does not know what the check is. All readers of a page must
+mean the same one; the B+tree is the only user, and means the node check
+of `urdr-storage-page`. The mark lives in memory only: a page read from
+disk never has it.
 
 **Pins.** `pin(id)` keeps a page in memory until the pin is dropped. A pin
 is not a latch: it blocks nobody, so it may be held across an `.await`;
@@ -135,6 +172,11 @@ run. The log is flushed once per run, to the highest LSN in it.
   - runs: with a backend that takes four pages a write, a flush of 20
     neighbouring pages with one freed in the middle writes the other 19 in
     six writes, after the log, and a second flush writes nothing;
+  - the checked mark: it stays through reads, shared latches and the
+    clock hand passing; it goes with the first `bytes_mut` or `set_lsn`
+    under a latch, with the release of any exclusive latch, with an
+    eviction and reload, and with a freed page whose ID is used again; a
+    reader whose check fails leaves none;
   - reading ahead: with a backend that counts reads in flight, a prefetch
     of 20 pages plus duplicates and IDs past the end reads the 20 pages,
     16 at most at once, skips the rest, and reading them afterwards misses
@@ -143,7 +185,10 @@ run. The log is flushed once per run, to the highest LSN in it.
     and read shared pages, over a page store on the simulated disk, with
     caches of 8, 16 and 64 pages and one that holds every page. Each read
     must return the page's latest contents, and after `flush_all` the store
-    must hold them too. Plain `cargo test` runs 100 seeds per cache size.
+    must hold them too. A third of the reads use the checked mark: a page
+    that carries it must hold a version some task checked and marked, never
+    one written since, and a writer must find the mark gone after its
+    change. Plain `cargo test` runs 100 seeds per cache size.
 
 ## Hit-path benchmark
 

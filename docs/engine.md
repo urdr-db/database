@@ -49,6 +49,19 @@ document to store, compiling a query and serializing results are done
 by the caller before or after its job, so many callers in parallel keep
 the worker busy with storage work only.
 
+Reading works the same way (decision `caller-thread-decode`,
+`doc_reads.rs`). Documents are stored as compressed chunks, and turning
+them back into a tree is most of the work of a read. The librarian only
+hands the chunks over as stored, and each reader unwraps their own: the
+worker fetches, the caller's thread decompresses and decodes. A read of
+many documents, or of a big one, is handed over a batch at a time (about
+256 KiB of chunks, or a millisecond's worth when pages come from disk),
+one job per batch, so that other callers get their turn in between. The
+read's snapshot stays on the worker between its batches, in
+`OpenDocReads`, so all batches see the same documents. A read that fits
+in one batch is one job, and so is every read inside an open
+transaction.
+
 Between jobs the worker also does upkeep:
 
 | What | When |
@@ -56,7 +69,8 @@ Between jobs the worker also does upkeep:
 | Checkpoint (write cached pages and trim the log) | After a job once 256 MiB were logged since the last one, and after 30 s idle following a change |
 | Build value indexes a bulk import deferred | After 5 minutes idle, and when the database opens |
 | Roll back transactions left open | After their idle timeout (5 minutes by default) |
-| Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy |
+| Compaction, when asked | Copies the database into `compact/`, closes it and reopens it on the copy. It waits for reads that are between two batches, and reads that start while it waits are fetched in one job each |
+| Drop document reads left open | After 5 minutes without a request for the next batch |
 
 `resources.rs` keeps the map of open workers. Its lock is held only while
 a database is created, opened or dropped, never while a job runs.
@@ -79,7 +93,15 @@ a database is created, opened or dropped, never while a job runs.
    changes stored nodes in place: an update's new version is built from
    the tree it read, so it reads its documents whole. Everything else is read
    whole, within the query's memory limit (`urdr:LIMT0001` before reading
-   otherwise).
+   otherwise). The worker finds the documents and fetches their chunks;
+   the caller's thread decodes them (`doc_reads.rs`).
+   A scan the query only counts (`count`, `exists`, `empty`) is counted
+   in the path index and reads no document, a scan it uses only through
+   its first `n` nodes (`[1]`, `[position() le n]`, `head`,
+   `subsequence`) reads only the first documents with hits, and a
+   collection it only counts is listed, not read (`counted.rs`; see
+   "Counts and first nodes from the index" in
+   [query/evaluation](query/evaluation.md)).
 3. **Top-N shortcut** (`topn.rs`). For the exact shape
    `(for $x in SCAN order by string($x) return $x)[position() le N]`,
    the engine sorts index hits by their stored string values and hands
@@ -88,8 +110,10 @@ a database is created, opened or dropped, never while a job runs.
    documents gathered in step 2, and **serialize each item** as the
    caller pulls it, so results stream out under the result-size limit.
 
-Only step 2 is a job on the database's worker; the rest runs on the
-caller's thread, so queries on one database evaluate in parallel.
+Only the lookups and the fetching of step 2 are jobs on the database's
+worker, one job for a small read and one per batch for a big one; the
+rest runs on the caller's thread, so queries on one database decode
+their documents and evaluate in parallel.
 
 External variables arrive as protocol `Value`s and become XDM items in
 `vars.rs`.
@@ -122,6 +146,7 @@ External variables arrive as protocol `Value`s and become XDM items in
 | `format.rs` | The data-format version each database records in the tree `urdr.format`; opening another version is `urdr:STOR0002`; `Engine::upgrade` backs up and then runs each upgrade step as a compaction | `format-upgrade` |
 | `keys.rs`, `index_list.rs`, `fulltext.rs` | Declared range indexes (key expressions run by the evaluator), index listings, full-text index definitions | 51, 56, `list-indexes` |
 | `transform.rs` | XSLT over stored documents (`urdr-xslt`); a stylesheet's base URI is `urdr:/database/path`, so imports resolve inside the database | `transform-request` |
+| `doc_reads.rs` | Reads of stored documents for queries and retrievals: the worker fetches chunks as stored, a batch per job, and the caller's thread decodes them | `caller-thread-decode` |
 | `stored_stream.rs` | Streamed reads of stored documents for transforms whose initial mode is streamable: the snapshot and chunk cursor stay on the database's thread, and the transform reads 64 chunks per call | `xslt-streaming-executor` |
 | `validation.rs`, `outline.rs` | The `Validate` and `DescribeSchema` requests; the checking rules themselves are `urdr_xml_validate::check`, shared with Studio | `validate-request`, `describe-schema`, `offline-validation` |
 | `schemas.rs`, `fetch.rs`, `schema_store.rs` | Where schemas come from: stored documents, or web copies kept in `#schemas/` | `schema-sources` |

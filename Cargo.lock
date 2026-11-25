@@ -2897,6 +2897,7 @@ dependencies = [
  "serde_json",
  "urdr-bufmgr",
  "urdr-catalog",
+ "urdr-engine",
  "urdr-fulltext",
  "urdr-index",
  "urdr-io",

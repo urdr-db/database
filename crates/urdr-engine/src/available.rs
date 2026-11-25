@@ -25,6 +25,15 @@
 //!    ([`changes_nodes_in_place`]): the new version of a changed document
 //!    is built from the tree the query read.
 //!
+//! 5. A scan the query only counts (`count(collection("db/c")//entry)`,
+//!    `exists(...)`, `empty(...)`) is counted in the path index, and a
+//!    scan it uses only the first nodes of (`(...)[1]`,
+//!    `[position() le 10]`, `head(...)`) gets only those hits
+//!    ([`crate::counted`]): no document is read for the first, and only
+//!    the first documents with hits for the second. A collection that is
+//!    only counted (`count(collection("db/c"))`) is listed in the catalog,
+//!    not read.
+//!
 //! Documents are read in path order, so nodes of different documents come
 //! out in path order too. Each document is read once per query: the same
 //! URI gives the same document node, also when it is the context document.
@@ -50,6 +59,7 @@ use urdr_xq_plan::{
     operand_fits, range_scans, use_range_indexes,
 };
 
+use crate::counted::Use;
 use crate::error::{EngineError, ErrorCode};
 use crate::keys;
 use crate::names;
@@ -210,6 +220,9 @@ pub(crate) struct Scan {
     /// How many of its hits the query can use, in what order, when it
     /// uses them only through a top-N `order by` ([`crate::topn`]).
     pub(crate) top: Option<crate::topn::TopN>,
+    /// How the query uses the scan's nodes, when it only counts them or
+    /// uses only the first few ([`crate::counted::scan_uses`]).
+    pub(crate) uses: Option<Use>,
 }
 
 /// One `ft:search` a full-text index answers (FT-03).
@@ -359,7 +372,12 @@ impl Plan {
         if let Some((db, path)) = context {
             out.wanted(db).context = Some(path.clone());
         }
-        for DocumentCall { function, uri } in document_calls(plan) {
+        for DocumentCall {
+            function,
+            uri,
+            counted,
+        } in document_calls(plan)
+        {
             let Ok(uri) = call_uri(uri, values) else {
                 continue;
             };
@@ -376,7 +394,11 @@ impl Plan {
                 "doc" | "doc-available" => {
                     w.docs.insert(path);
                 }
-                "collection" => {
+                // A collection the query only counts is listed, like
+                // one `fn:uri-collection` names, not read: the evaluator
+                // asks how many documents it holds
+                // ([`Available::collection_count`]) and never for them.
+                "collection" if !counted => {
                     w.collections.insert(path);
                 }
                 _ => {
@@ -385,8 +407,14 @@ impl Plan {
             }
         }
         let tops = crate::topn::top_scans(plan);
+        let uses = crate::counted::scan_uses(plan);
         for scan in index_scans(plan) {
-            out.add_scan(&scan, values, tops.get(&scan.id).cloned());
+            out.add_scan(
+                &scan,
+                values,
+                tops.get(&scan.id).cloned(),
+                uses.get(&scan.id).copied(),
+            );
         }
         let top_searches = if best_first {
             crate::topn::top_searches(plan)
@@ -440,8 +468,12 @@ impl Plan {
         scan: &ScanRef<'_>,
         values: &HashMap<VarName, AtomicValue>,
         top: Option<crate::topn::TopN>,
+        uses: Option<Use>,
     ) {
         let steps = keys::index_steps(scan.path);
+        // Only the path index counts: a scan with a value key is filtered
+        // again by the query ([`crate::counted::scan_uses`] finds none).
+        let uses = uses.filter(|_| scan.value.is_none());
         let value = scan.value.and_then(|v| {
             let value = string_value(&v.value, values)?;
             // Every string starts with "": the index cannot narrow that.
@@ -474,12 +506,14 @@ impl Plan {
         // attribute) below: the index cannot narrow that, and listing
         // every node from it is slower than walking the documents, which
         // the scan's fallback does when the scan has no result here.
+        // Counting them in the index still beats reading every document.
         let everything = scan
             .path
             .steps
             .last()
             .is_some_and(|s| s.descendant && s.local.is_none() && s.namespace.is_none());
-        if everything && value.is_none() {
+        let counted = matches!(uses, Some(Use::Any | Use::Count));
+        if everything && value.is_none() && !counted {
             let w = self.wanted(&db);
             match over {
                 Over::Collection(c) => {
@@ -498,6 +532,7 @@ impl Plan {
             steps,
             value,
             top,
+            uses,
         });
     }
 }
@@ -512,8 +547,13 @@ pub(crate) type ContextScans = (TreeId, HashMap<usize, Vec<NodeKey>>, Arc<dyn Tr
 /// What was read from one database.
 #[derive(Debug, Default)]
 pub(crate) struct Got {
-    /// Every document read, by path.
+    /// Every document read, by path: decoded on the caller's thread by
+    /// [`Got::decode`].
     pub(crate) docs: BTreeMap<String, Arc<StoredDocument>>,
+    /// The paths of the documents to read and the first of their chunks,
+    /// as the database's thread fetched them, until [`Got::decode`] makes
+    /// `docs` of them.
+    pub(crate) fetched: Option<(Vec<String>, crate::doc_reads::Batch)>,
     /// The documents `fn:doc` asked for: their paths, or why not.
     pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
     /// The document paths of each collection asked for, or why not.
@@ -521,10 +561,40 @@ pub(crate) struct Got {
     /// The hits of each scan that starts at a document function:
     /// document path and node labels.
     pub(crate) scans: Vec<(usize, Hits)>,
+    /// How many nodes each scan the query only counts finds
+    /// ([`Use::Count`]), or 1 for any number of them when it only asks
+    /// whether there is any ([`Use::Any`]). Their documents are not read
+    /// for them, and they are not among `scans`.
+    pub(crate) scan_counts: Vec<(usize, usize)>,
     /// The hits of each path and range scan of the context document.
     pub(crate) context_scans: Vec<(usize, Vec<OrdPath>)>,
     /// The hits of each full-text search.
     pub(crate) searches: Vec<SearchHits>,
+}
+
+impl Got {
+    /// Decodes the documents the database's thread fetched for the query,
+    /// and fetches and decodes the rest a batch at a time (decision
+    /// `caller-thread-decode`). Runs on the caller's thread; `db` is the
+    /// database's name and `worker` its thread.
+    ///
+    /// # Errors
+    /// Storage errors, and a damaged document.
+    pub(crate) fn decode(
+        &mut self,
+        db: &str,
+        worker: &crate::worker::Worker,
+    ) -> Result<(), EngineError> {
+        let Some((paths, first)) = self.fetched.take() else {
+            return Ok(());
+        };
+        let docs = crate::doc_reads::finish(worker, first)?;
+        for (path, doc) in paths.into_iter().zip(docs) {
+            let uri = join(db, &path);
+            self.docs.insert(path, Arc::new(doc.with_document_uri(uri)));
+        }
+        Ok(())
+    }
 }
 
 /// The hits of one full-text search, best first: document path, label and
@@ -1258,14 +1328,76 @@ pub(crate) async fn read(
                 }
             }
             None => {
-                let found = catalog
-                    .paths()
-                    .find(&snapshot, &scan.steps, only)
-                    .await
-                    .map_err(|e| storage_error(format!("path index: {e}")))?;
-                for p in found {
-                    if scope.contains(p.doc) {
-                        hits.entry(p.doc).or_default().insert(p.label);
+                let path_error = |e| storage_error(format!("path index: {e}"));
+                // A scan the query never needs every node of: how many
+                // nodes it finds in each document, from the index
+                // entries, without their labels.
+                let mut counts: HashMap<u64, usize> = HashMap::new();
+                let mut total = 0usize;
+                if let Some(uses) = scan.uses {
+                    catalog
+                        .paths()
+                        .count_each(&snapshot, &scan.steps, only, |doc, n| {
+                            if scope.contains(doc) {
+                                total = total.saturating_add(n);
+                                if matches!(uses, Use::First(_)) {
+                                    *counts.entry(doc).or_default() += n;
+                                }
+                            }
+                            // Whether there is any is known at the first.
+                            !(uses == Use::Any && total > 0)
+                        })
+                        .await
+                        .map_err(path_error)?;
+                }
+                match scan.uses {
+                    // Only counted: the number is the answer, and no
+                    // document is read for it.
+                    Some(Use::Any | Use::Count) => {
+                        got.scan_counts.push((scan.id, total));
+                        continue;
+                    }
+                    // Only the first `n` nodes are used: the documents
+                    // that hold them, the first in path order, the order
+                    // the hits come out in.
+                    Some(Use::First(n)) if total > n => {
+                        let mut docs: Vec<(&str, u64)> = counts
+                            .keys()
+                            .filter_map(|doc| Some((known.path(*doc)?, *doc)))
+                            .collect();
+                        docs.sort_unstable();
+                        let mut left = n;
+                        for (_, doc) in docs {
+                            if left == 0 {
+                                break;
+                            }
+                            let found = catalog
+                                .paths()
+                                .find(&snapshot, &scan.steps, Some(doc))
+                                .await
+                                .map_err(path_error)?;
+                            // In document order.
+                            let first: BTreeSet<OrdPath> =
+                                found.into_iter().take(left).map(|p| p.label).collect();
+                            left -= first.len();
+                            if !first.is_empty() {
+                                hits.insert(doc, first);
+                            }
+                        }
+                    }
+                    // Every node, also when the first `n` are all there
+                    // are.
+                    Some(Use::First(_)) | None => {
+                        let found = catalog
+                            .paths()
+                            .find(&snapshot, &scan.steps, only)
+                            .await
+                            .map_err(path_error)?;
+                        for p in found {
+                            if scope.contains(p.doc) {
+                                hits.entry(p.doc).or_default().insert(p.label);
+                            }
+                        }
                     }
                 }
             }
@@ -1382,25 +1514,28 @@ pub(crate) async fn read(
         .iter()
         .flat_map(|(_, hits)| hits)
         .map(|(path, labels)| (path, labels.as_slice()));
+    // A partial read pays per hit for every record it reads, so with
+    // many hits in one document reading it whole is faster. A document
+    // moves to `whole` as soon as it has too many hits, so that the set
+    // of its hits is never built past the limit only to be dropped.
     for (path, labels) in scan_hits.chain(search_hits) {
-        if wanted.partial && !whole.contains(path) {
-            parts
-                .entry(path.clone())
-                .or_default()
-                .extend(labels.iter().cloned());
-        } else {
+        if !wanted.partial {
+            whole.insert(path.clone());
+            continue;
+        }
+        if whole.contains(path) {
+            continue;
+        }
+        let set = parts.entry(path.clone()).or_default();
+        let many = labels.iter().any(|l| {
+            set.insert(l.clone());
+            set.len() > PARTIAL_READ_MAX_HITS
+        });
+        if many {
+            parts.remove(path);
             whole.insert(path.clone());
         }
     }
-    // A partial read pays per hit for every record it reads, so with
-    // many hits in one document reading it whole is faster.
-    parts.retain(|path, labels| {
-        let few = labels.len() <= PARTIAL_READ_MAX_HITS;
-        if !few {
-            whole.insert(path.clone());
-        }
-        few
-    });
     let mut needed: BTreeSet<String> = whole.clone();
     needed.extend(parts.keys().cloned());
     // The context document is not counted, as before this read existed
@@ -1431,25 +1566,26 @@ pub(crate) async fn read(
             ),
         ));
     }
+    // Only fetched here, as stored: the caller decodes them on its own
+    // thread, and asks for the rest in batches when they are many or big
+    // (decision `caller-thread-decode`).
+    let mut paths = Vec::new();
+    let mut wants = Vec::new();
     for path in needed {
         let Some(e) = known.entry(&path) else {
             continue;
         };
-        let read = match parts.get(&path) {
-            Some(labels) => {
-                let labels: Vec<OrdPath> = labels.iter().cloned().collect();
-                catalog.nodes().read_partial(&snapshot, e.id, &labels).await
-            }
-            None => catalog.nodes().read(&snapshot, e.id).await,
-        };
-        let doc = read
-            .map_err(|e| storage_error(e.to_string()))?
-            .ok_or_else(|| storage_error(format!("document {path:?} has no content")))?;
-        got.docs.insert(
-            path.clone(),
-            Arc::new(doc.with_document_uri(join(db, &path))),
-        );
+        wants.push(crate::doc_reads::Want {
+            id: e.id,
+            name: path.clone(),
+            part: parts
+                .remove(&path)
+                .map(|labels| labels.into_iter().collect()),
+        });
+        paths.push(path);
     }
+    let first = crate::doc_reads::start(ctx, snapshot, scope, wants).await?;
+    got.fetched = Some((paths, first));
     Ok((got, rewritten))
 }
 
@@ -1764,6 +1900,16 @@ impl Available {
             .collect()
     }
 
+    /// How many nodes each scan the query only counts finds
+    /// ([`Got::scan_counts`]).
+    pub(crate) fn scan_counts(&self) -> HashMap<usize, usize> {
+        let mut out = HashMap::new();
+        for (id, n) in self.databases.values().flat_map(|got| &got.scan_counts) {
+            *out.entry(*id).or_default() += n;
+        }
+        out
+    }
+
     /// The full-text scans that got only their best hits, read first.
     pub(crate) fn cut_searches(&self) -> HashSet<usize> {
         self.databases
@@ -1834,6 +1980,12 @@ impl AvailableDocuments for Available {
                     .ok_or_else(|| not_read(uri.unwrap_or("the default collection")))
             })
             .collect()
+    }
+
+    /// The catalog's list of the collection's documents says how many
+    /// there are, whether they were read or only listed.
+    fn collection_count(&self, uri: Option<&str>) -> Option<Result<usize, DynamicError>> {
+        Some(self.collection_paths(uri).map(|(_, paths)| paths.len()))
     }
 
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
@@ -1931,6 +2083,8 @@ pub(crate) fn database_error(db: &str, e: &EngineError) -> DynamicError {
 pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
     pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
+    /// The number of nodes of the scans the query only counts.
+    pub(crate) scan_counts: HashMap<usize, usize>,
     pub(crate) fulltext: HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>>,
     /// The number of hits of the full-text scans the query only counts.
     pub(crate) counts: HashMap<usize, Result<usize, String>>,
@@ -1967,6 +2121,10 @@ impl IndexResults for Prefetched {
 
     fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
         Some(Box::new(self.sources.get(&id)?.iter().cloned()))
+    }
+
+    fn scan_count(&self, id: usize) -> Option<usize> {
+        self.scan_counts.get(&id).copied()
     }
 
     fn fulltext(&self, id: usize) -> Option<Result<Vec<(NodeHandle, f64)>, DynamicError>> {

@@ -6,6 +6,8 @@
 //! reads a set of shared pages; every read must return the page's latest
 //! contents, and after `flush_all` the store must hold them too. The
 //! simulator fails a run if a task awaits while it holds a page latch.
+//! Readers also use the checked mark: a page that carries it must hold
+//! bytes that someone checked and marked, never bytes written since.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::cell::{Cell, RefCell};
@@ -255,6 +257,130 @@ fn shared_latches_count_and_release() {
         assert_eq!(held_latches(), 0);
         // With all readers gone a writer gets the page.
         drop(bm.fix_exclusive(id).await.unwrap());
+    });
+}
+
+/// Reads `id` with [`BufferManager::read_checked`] and returns whether it
+/// carried the checked mark. `mark` says whether the reader's check passes.
+async fn was_checked(bm: &BufferManager<MemBackend>, id: PageId, mark: bool) -> bool {
+    bm.read_checked(id, |_, checked| {
+        let was = *checked;
+        *checked |= mark;
+        was
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+fn checked_mark_lasts_until_the_page_changes() {
+    block_on(async {
+        let bm = mem(4);
+        let mut p = bm.allocate().await.unwrap();
+        let id = p.id();
+        fill(p.bytes_mut(), id, 1);
+        assert!(!p.is_checked());
+        drop(p);
+        // A reader whose check fails leaves no mark; one whose check passes
+        // leaves it, and later readers see it.
+        assert!(!was_checked(&bm, id, false).await);
+        assert!(!was_checked(&bm, id, false).await);
+        assert!(!was_checked(&bm, id, true).await);
+        assert!(was_checked(&bm, id, false).await);
+        assert!(bm.read(id, |b| holds(b, id, 1)).await.unwrap());
+        // Shared latches come and go without touching it.
+        let (a, b) = (
+            bm.fix_shared(id).await.unwrap(),
+            bm.fix_shared(id).await.unwrap(),
+        );
+        drop((a, b));
+        assert!(was_checked(&bm, id, false).await);
+        // A writer sees it, and loses it with the first change.
+        let mut p = bm.fix_exclusive(id).await.unwrap();
+        assert!(p.is_checked());
+        assert!(holds(p.bytes(), id, 1));
+        assert!(p.is_checked());
+        fill(p.bytes_mut(), id, 2);
+        assert!(!p.is_checked());
+        // Marked again under the latch, then changed again: gone again,
+        // whether the bytes or only the page LSN changed.
+        p.mark_checked();
+        assert!(p.is_checked());
+        p.set_lsn(Lsn(7));
+        assert!(!p.is_checked());
+        p.mark_checked();
+        let _ = p.bytes_mut();
+        assert!(!p.is_checked());
+        // A mark set under the latch does not outlive it.
+        p.mark_checked();
+        drop(p);
+        assert!(!was_checked(&bm, id, true).await);
+        assert!(was_checked(&bm, id, false).await);
+        // Nor does a mark outlive a latch that changed nothing.
+        drop(bm.fix_exclusive(id).await.unwrap());
+        assert!(!was_checked(&bm, id, true).await);
+        let p = bm.try_fix_exclusive(id).unwrap();
+        assert!(p.is_checked());
+        drop(p);
+        assert!(!was_checked(&bm, id, false).await);
+    });
+}
+
+#[test]
+fn checked_mark_does_not_survive_eviction_or_reuse() {
+    block_on(async {
+        let bm = mem(4);
+        let mut ids = Vec::new();
+        for v in 0..4 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            drop(p);
+            assert!(!was_checked(&bm, id, true).await);
+            ids.push(id);
+        }
+        // All four are in memory and marked. The clock hand passing over
+        // them (to make room for a fifth page) marks them unused, which
+        // leaves the checked mark of those that stay.
+        let extra = bm.allocate().await.unwrap().id();
+        assert!(bm.stats().evictions > 0);
+        let mut kept = 0;
+        for &id in &ids {
+            let misses = bm.stats().misses;
+            let was = was_checked(&bm, id, false).await;
+            if bm.stats().misses == misses {
+                // Still in memory: the same bytes, still marked.
+                assert!(was, "{id} lost its mark in memory");
+                kept += 1;
+            } else {
+                // Read from disk again: checked again.
+                assert!(!was, "{id} kept its mark across a reload");
+            }
+        }
+        assert!(kept > 0, "no page stayed in memory");
+        // Push every page out, then read them back: no mark is left.
+        bm.flush_all().await.unwrap();
+        let mut more = vec![extra];
+        for v in 10..20 {
+            let mut p = bm.allocate().await.unwrap();
+            let id = p.id();
+            fill(p.bytes_mut(), id, v);
+            more.push(id);
+        }
+        for (v, &id) in ids.iter().enumerate() {
+            assert!(!was_checked(&bm, id, true).await, "{id} after eviction");
+            assert!(bm.read(id, |b| holds(b, id, v as u64)).await.unwrap());
+        }
+        // A freed page's ID comes back for a new page, without the mark.
+        let id = ids[0];
+        was_checked(&bm, id, true).await;
+        assert!(was_checked(&bm, id, false).await);
+        bm.free(id).await.unwrap();
+        let p = bm.allocate().await.unwrap();
+        assert_eq!(p.id(), id);
+        assert!(!p.is_checked());
+        drop(p);
+        assert!(!was_checked(&bm, id, false).await);
     });
 }
 
@@ -613,6 +739,10 @@ struct Model {
     /// Latest version of every live page.
     pages: BTreeMap<PageId, u64>,
     next_version: u64,
+    /// The page versions some task checked and marked as checked.
+    marked: std::collections::BTreeSet<(PageId, u64)>,
+    /// Reads and latches that found a page's checked mark set.
+    marks_seen: u64,
 }
 
 impl Model {
@@ -633,7 +763,30 @@ async fn check_page(
     let want = model.borrow().pages[&id];
     let ok = match how {
         0 => bm.read(id, |b| holds(b, id, want)).await,
-        _ => bm.fix_shared(id).await.map(|p| holds(p.bytes(), id, want)),
+        1 => bm.fix_shared(id).await.map(|p| holds(p.bytes(), id, want)),
+        _ => {
+            // The check here is "holds its latest version". A page that
+            // carries the mark must hold a version somebody marked.
+            let (ok, was) = bm
+                .read_checked(id, |b, checked| {
+                    let (ok, was) = (holds(b, id, want), *checked);
+                    *checked |= ok;
+                    (ok, was)
+                })
+                .await
+                .map_err(|e| format!("{id}: {e}"))?;
+            let mut m = model.borrow_mut();
+            if was && !m.marked.contains(&(id, want)) {
+                return Err(format!(
+                    "{id} is marked as checked, but nobody checked version {want}"
+                ));
+            }
+            m.marks_seen += u64::from(was);
+            if ok {
+                m.marked.insert((id, want));
+            }
+            Ok(ok)
+        }
     }
     .map_err(|e| format!("{id}: {e}"))?;
     if ok {
@@ -671,16 +824,33 @@ async fn worker(
                 .fix_exclusive(id)
                 .await
                 .map_err(|e| format!("fix {id}: {e}"))?;
+            let old = model.borrow().pages[&id];
+            if p.is_checked() {
+                if !model.borrow().marked.contains(&(id, old)) {
+                    return Err(format!(
+                        "{id} is marked as checked under a latch, but nobody checked version {old}"
+                    ));
+                }
+                model.borrow_mut().marks_seen += 1;
+            }
             let v = model.borrow_mut().bump();
             fill(p.bytes_mut(), id, v);
+            if p.is_checked() {
+                return Err(format!("{id} kept its checked mark through a change"));
+            }
+            if h.random_below(2) == 0 {
+                // Marked under the latch: the mark ends with the latch, so
+                // version `v` is not recorded as marked.
+                p.mark_checked();
+            }
             drop(p);
             model.borrow_mut().pages.insert(id, v);
         } else if roll < 80 {
             let id = mine[h.random_below(mine.len() as u64) as usize];
-            check_page(&bm, &model, id, h.random_below(2)).await?;
+            check_page(&bm, &model, id, h.random_below(3)).await?;
         } else if roll < 97 {
             let id = shared[h.random_below(shared.len() as u64) as usize];
-            check_page(&bm, &model, id, h.random_below(2)).await?;
+            check_page(&bm, &model, id, h.random_below(3)).await?;
         } else {
             bm.flush_all().await.map_err(|e| format!("flush: {e}"))?;
         }
@@ -763,6 +933,9 @@ fn sim_workload(sim: &mut Sim, capacity: usize) -> std::result::Result<(), Strin
             bm.flush_all().await.map_err(|e| e.to_string())?;
             if bm.dirty_pages() != 0 {
                 return Err(format!("{} pages dirty after flush_all", bm.dirty_pages()));
+            }
+            if capacity >= 64 && model.borrow().marks_seen == 0 {
+                return Err("no read ever found a checked mark".into());
             }
             let pages = model.borrow().pages.clone();
             for (id, v) in pages {

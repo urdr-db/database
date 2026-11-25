@@ -40,6 +40,16 @@ pub(crate) fn is_name_char(c: char) -> bool {
 
 /// `Name` (production 5).
 pub(crate) fn is_name(s: &str) -> bool {
+    // Most names are ASCII, which a byte test answers without decoding.
+    if let [first, rest @ ..] = s.as_bytes()
+        && s.is_ascii()
+    {
+        let start = |b: u8| matches!(b, b':' | b'A'..=b'Z' | b'_' | b'a'..=b'z');
+        return start(*first)
+            && rest
+                .iter()
+                .all(|&b| start(b) || matches!(b, b'-' | b'.' | b'0'..=b'9'));
+    }
     let mut chars = s.chars();
     chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
 }
@@ -120,4 +130,29 @@ pub(crate) fn normalize_newlines(s: &str) -> std::borrow::Cow<'_, str> {
         }
     }
     out.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_names_answer_as_the_character_classes_do() {
+        let by_class = |s: &str| {
+            let mut chars = s.chars();
+            chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
+        };
+        let ascii: Vec<char> = (0u8..0x80).map(char::from).collect();
+        assert!(!is_name(""));
+        for &a in &ascii {
+            for &b in &ascii {
+                for s in [a.to_string(), format!("{a}{b}"), format!("x{a}{b}")] {
+                    assert_eq!(is_name(&s), by_class(&s), "{s:?}");
+                }
+            }
+        }
+        for s in ["é", "aé", "a\u{B7}", "\u{300}a", "a\u{203F}b", "\u{2070}"] {
+            assert_eq!(is_name(s), by_class(s), "{s:?}");
+        }
+    }
 }

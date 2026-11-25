@@ -261,6 +261,26 @@ fn labels_of(first: &[u8], list: &[u8]) -> Result<Vec<OrdPath>> {
     Ok(out)
 }
 
+/// How many labels the list of one entry holds, after the one in its key:
+/// [`labels_of`] without the labels.
+fn list_len(list: &[u8]) -> Result<usize> {
+    let mut n = 0;
+    let mut at = 0;
+    while at < list.len() {
+        varint(list, &mut at)?;
+        let len = varint(list, &mut at)?;
+        at = at
+            .checked_add(len)
+            .filter(|end| *end <= list.len())
+            .ok_or_else(|| corrupt("path index list is cut short"))?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+/// How many entries [`PathIndex::count_each`] reads at a time.
+const COUNT_BATCH: usize = 1024;
+
 fn kind_byte(k: NodeTest) -> u8 {
     match k {
         NodeTest::Element => 1,
@@ -872,6 +892,61 @@ impl<F: Fs + Clone> PathIndex<F> {
             .filter(|(p, _)| ids.contains(p))
             .map(|(_, l)| l)
             .collect())
+    }
+
+    /// How many nodes match `steps` in each document, as `snapshot` sees
+    /// them, optionally only in document `doc`: hands `f` a document and a
+    /// number of its matching nodes, once or more per document, in no
+    /// order of documents. The numbers of one document add up to the
+    /// number of nodes [`find`](Self::find) gives for it. `f` returns
+    /// whether to go on, so a caller that only asks whether there is any
+    /// node can stop at the first.
+    ///
+    /// The labels are counted in the entries, not decoded, and the entries
+    /// are read a batch at a time, so this holds little in memory however
+    /// many nodes match.
+    ///
+    /// # Errors
+    /// Storage errors, or a damaged entry.
+    pub async fn count_each(
+        &self,
+        snapshot: &Snapshot,
+        steps: &[Step],
+        doc: Option<u64>,
+        mut f: impl FnMut(u64, usize) -> bool,
+    ) -> Result<()> {
+        for p in self.match_paths(steps) {
+            let mut from = p.to_be_bytes().to_vec();
+            if let Some(d) = doc {
+                from.extend_from_slice(&d.to_be_bytes());
+            }
+            let end = prefix_end(&from);
+            loop {
+                let batch = self
+                    .postings
+                    .range_limit(&self.db, snapshot, &from, end.as_deref(), COUNT_BATCH)
+                    .await?;
+                for (k, v) in &batch {
+                    let d: [u8; 8] = k
+                        .get(4..12)
+                        .and_then(|d| d.try_into().ok())
+                        .ok_or_else(|| corrupt("short path index key"))?;
+                    if !f(u64::from_be_bytes(d), 1 + list_len(v)?) {
+                        return Ok(());
+                    }
+                }
+                match batch.last() {
+                    // The next batch starts right after the last key read.
+                    Some((k, _)) if batch.len() == COUNT_BATCH => {
+                        from.clear();
+                        from.extend_from_slice(k);
+                        from.push(0);
+                    }
+                    _ => break,
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The nodes matching `steps`, as `snapshot` sees them.
