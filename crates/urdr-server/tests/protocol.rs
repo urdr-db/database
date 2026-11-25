@@ -1802,13 +1802,14 @@ async fn slice_1_query_over_the_wire() {
     }
 
     // A time limit stops a long query; the connection carries on. The
-    // query starts from the context item, so the path index cannot answer
-    // it and the evaluator walks.
+    // query runs until it is stopped, however fast the machine and the
+    // node store are: a count over a range too long to finish, which the
+    // evaluator walks (`! .`), as in the engine's limit tests.
     let answer = c
         .request(
             7,
             Message::Execute(v1::Execute {
-                query: ".//*//*//*//*//*//*".into(),
+                query: "count((1 to 1000000000000000000) ! .)".into(),
                 timeout_ms: 100,
                 context_database: "dict".into(),
                 context_path: "haller/haller1.xml".into(),
