@@ -36,7 +36,7 @@ use std::net::IpAddr;
 use std::time::Instant;
 
 use urdr_security::access::AccessControl;
-use urdr_security::sandbox::Sandbox;
+use urdr_security::sandbox::{FileError, Sandbox};
 use urdr_security::schema_sites::{DEFAULT_MAX_FILE_BYTES, DEFAULT_TIMEOUT, SchemaUrl};
 
 use crate::error::{EngineError, ErrorCode};
@@ -44,7 +44,7 @@ use crate::fetch::{Gate, SchemaTls};
 use urdr_security::access::AccessError;
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xq_exec::{DynamicError, FileEntry, Interrupt, Reservation};
+use urdr_xq_exec::{DynamicError, FileData, FileEntry, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
 /// What reading an XML file gave.
@@ -435,6 +435,90 @@ impl Outside {
             Err(bad())
         }
     }
+}
+
+/// The EXPath File functions that write: at once, as the query runs
+/// (decision: writes are not held back until the query ends), and only
+/// in folders opened for writing.
+impl Outside {
+    pub(crate) fn file_write(
+        &self,
+        path: &Path,
+        data: FileData<'_>,
+        append: bool,
+    ) -> Result<(), DynamicError> {
+        let encoded;
+        let bytes = match data {
+            FileData::Bytes(b) => b,
+            FileData::Text { text, encoding } => {
+                encoded = encode(text, encoding, path)?;
+                &encoded
+            }
+        };
+        self.sandbox
+            .write_file(&self.access, &self.user, path, bytes, append)
+            .map_err(|e| write_error(&e))
+    }
+
+    pub(crate) fn file_create_dir(&self, path: &Path) -> Result<(), DynamicError> {
+        self.sandbox
+            .create_dir(&self.access, &self.user, path)
+            .map_err(|e| write_error(&e))
+    }
+
+    pub(crate) fn file_delete(&self, path: &Path, recursive: bool) -> Result<(), DynamicError> {
+        self.sandbox
+            .delete(&self.access, &self.user, path, recursive)
+            .map_err(|e| write_error(&e))
+    }
+
+    pub(crate) fn file_move(&self, from: &Path, to: &Path) -> Result<(), DynamicError> {
+        self.sandbox
+            .rename(&self.access, &self.user, from, to)
+            .map_err(|e| write_error(&e))
+    }
+}
+
+/// `text` in the encoding `label`.
+fn encode(text: &str, label: &str, path: &Path) -> Result<Vec<u8>, DynamicError> {
+    let encoding = encoding_for(label).ok_or_else(|| {
+        DynamicError::file(
+            "unknown-encoding",
+            format!("the encoding '{label}' is not supported"),
+            Span::default(),
+        )
+    })?;
+    // encoding_rs writes UTF-16 as UTF-8, as the web does.
+    if encoding == encoding_rs::UTF_16BE {
+        return Ok(text.encode_utf16().flat_map(u16::to_be_bytes).collect());
+    }
+    if encoding == encoding_rs::UTF_16LE {
+        return Ok(text.encode_utf16().flat_map(u16::to_le_bytes).collect());
+    }
+    let (bytes, _, unmappable) = encoding.encode(text);
+    if unmappable {
+        return Err(DynamicError::file(
+            "io-error",
+            format!(
+                "the text for {} holds characters {} cannot hold",
+                path.display(),
+                encoding.name()
+            ),
+            Span::default(),
+        ));
+    }
+    Ok(bytes.into_owned())
+}
+
+fn write_error(e: &FileError) -> DynamicError {
+    let code = match e {
+        FileError::NotFound(_) => "not-found",
+        FileError::NoDir(_) => "no-dir",
+        FileError::IsDir(_) => "is-dir",
+        FileError::Exists(_) => "exists",
+        FileError::Denied(_) | FileError::Io(_) => "io-error",
+    };
+    DynamicError::file(code, e.to_string(), Span::default())
 }
 
 /// A character XML 1.0 can hold.

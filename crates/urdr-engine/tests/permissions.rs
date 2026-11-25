@@ -91,6 +91,7 @@ fn setup(grants: &[Grant]) -> (tempfile::TempDir, Engine) {
     let sandbox = Sandbox::new(
         &SandboxConfig {
             folders: vec![open.clone()],
+            write_folders: Vec::new(),
             hosts: vec!["example.org".into()],
             programs: vec![std::env::current_exe().unwrap()],
         },

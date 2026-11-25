@@ -81,7 +81,8 @@ privileged users may write. Details:
 By default a query can reach nothing outside the database: no files, no
 network, no programs. To open something, **both** must be true:
 
-1. The server opens it: `--allow-folder`, `--allow-host`,
+1. The server opens it: `--allow-folder` (read only),
+   `--allow-folder-write` (read and write), `--allow-host`,
    `--allow-program` (see [Configuration](configuration.md)).
 2. The user holds the matching grant: `files`, `network` or `processes`.
 
@@ -177,7 +178,43 @@ as `/srv/tei/a.xml`, which is what BaseX scripts use.
   cannot make a listing go round in circles.
 - Files read count toward the query's memory limit, as above.
 
-Writing files is not available yet.
+### Writing files with `file:`
+
+A folder opened with `--allow-folder` is read-only. To let queries write,
+open a folder with `--allow-folder-write` (or `write_folders` under
+`[sandbox]`); users still need the `files` grant. Think of a reading
+room and a workshop: the reading room lets you look at everything but
+take nothing home, the workshop is where you may build and throw away.
+Keep the workshop small, such as an `export` folder, and never open a
+folder for writing that holds anything the server or other programs
+rely on.
+
+Then `file:write`, `file:write-text`, `file:write-binary`, their
+`file:append` twins, `file:create-dir`, `file:copy`, `file:move` and
+`file:delete` work there:
+
+```xquery
+for $letter in collection("/edition/letters")
+let $name := tokenize(document-uri($letter), "/")[last()]
+return file:write("/srv/urdr/export/" || $name, $letter)
+```
+
+- **Writes happen at once**, as the query runs, the way BaseX and
+  eXist-db do it. A query that fails halfway leaves the files it already
+  wrote; there is no rollback for files.
+- A query that writes files runs exactly once. (A query that uses a
+  full-text search's best hits is otherwise sometimes run a second time
+  with every hit; one that writes files gets every hit the first time.)
+- The rules for reading hold too: the folder is resolved with its links,
+  and the file is opened from the writable folder down without following
+  any link, so a link cannot lead a write out of the folder. Deleting a
+  link deletes the link, not what it points to.
+- A folder opened for writing can be read as well, and a file may be
+  copied from a read-only folder into a writable one, but nothing in a
+  read-only folder can be changed, moved or deleted.
+- `file:write` serializes its items as `fn:serialize` does, with the
+  same parameters (`map { 'method': 'json' }`), in UTF-8 unless the map
+  names an `encoding`.
 
 ## Which web pages may connect
 

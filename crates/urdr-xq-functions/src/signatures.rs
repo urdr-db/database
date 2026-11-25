@@ -430,8 +430,15 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),
     sig(Namespace::Urdr, "unparsed-entity-uri", 0b100, None),
     sig(Namespace::Urdr, "validate", 0b100, None),
+    sig(Namespace::File, "append", 0b1100, None),
+    sig(Namespace::File, "append-binary", 0b100, None),
+    sig(Namespace::File, "append-text", 0b1100, None),
+    sig(Namespace::File, "append-text-lines", 0b1100, None),
     sig(Namespace::File, "base-dir", 0b1, None),
     sig(Namespace::File, "children", 0b10, None),
+    sig(Namespace::File, "copy", 0b100, None),
+    sig(Namespace::File, "create-dir", 0b10, None),
+    sig(Namespace::File, "delete", 0b110, None),
     sig(Namespace::File, "descendants", 0b10, None),
     sig(Namespace::File, "dir-separator", 0b1, None),
     sig(Namespace::File, "exists", 0b10, None),
@@ -441,6 +448,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::File, "last-modified", 0b10, None),
     sig(Namespace::File, "line-separator", 0b1, None),
     sig(Namespace::File, "list", 0b1110, None),
+    sig(Namespace::File, "move", 0b100, None),
     sig(Namespace::File, "name", 0b10, None),
     sig(Namespace::File, "parent", 0b10, None),
     sig(Namespace::File, "path-separator", 0b1, None),
@@ -451,6 +459,10 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::File, "read-text-lines", 0b1110, None),
     sig(Namespace::File, "resolve-path", 0b110, None),
     sig(Namespace::File, "size", 0b10, None),
+    sig(Namespace::File, "write", 0b1100, None),
+    sig(Namespace::File, "write-binary", 0b100, None),
+    sig(Namespace::File, "write-text", 0b1100, None),
+    sig(Namespace::File, "write-text-lines", 0b1100, None),
 ];
 
 #[cfg(test)]
@@ -501,8 +513,8 @@ mod tests {
         );
         assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`, 4 of `urdr`, 21 of `file`.
-        assert_eq!(FUNCTIONS.len(), 231);
+        // 1 of `xpath`, 4 of `urdr`, 33 of `file`.
+        assert_eq!(FUNCTIONS.len(), 243);
         assert!(
             lookup(FILE_NAMESPACE, "read-text", Version::V3_1)
                 .is_some_and(|f| f.accepts(1) && f.accepts(3) && !f.accepts(4))
