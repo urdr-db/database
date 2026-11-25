@@ -10,6 +10,7 @@
 //! `fn:idref('a1')` finds the attributes that refer to it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XML_NAMESPACE, XdmResult};
 
@@ -261,6 +262,26 @@ fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
     let root = document_of(node, &format!("fn:{f}"))?;
     if wanted.is_empty() {
         return Ok(Sequence::empty());
+    }
+    // A tree that keeps a table of its IDs answers without the walk.
+    let tree = root.tree();
+    if root.key() == tree.root()
+        && let Some(index) = tree.id_index()
+    {
+        let mut out: Vec<NodeHandle> = wanted
+            .iter()
+            .filter_map(|w| {
+                if f == "id" {
+                    index.id(w)
+                } else {
+                    index.element_with_id(w)
+                }
+            })
+            .map(|k| NodeHandle::new(Arc::clone(tree), k))
+            .collect();
+        out.sort();
+        out.dedup();
+        return Ok(out.into_iter().map(Item::Node).collect::<Vec<_>>().into());
     }
     let trim = |v: String| v.trim_matches([' ', '\t', '\n', '\r']).to_owned();
     // The first element, in document order, that each wanted ID identifies.

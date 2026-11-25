@@ -1,7 +1,9 @@
 //! The `map:` functions (Functions and Operators 3.1, section 17.1) that
 //! do not call functions; `map:for-each` lives in the evaluator.
 
-use urdr_xdm::{AtomicValue, Item, Sequence, XdmArray, XdmError, XdmMap, XdmResult};
+use std::collections::HashMap;
+
+use urdr_xdm::{AtomicValue, Item, MapKey, Sequence, XdmArray, XdmError, XdmMap, XdmResult};
 
 use super::{atomize, integer, required_atomic, required_string, type_error};
 
@@ -80,6 +82,9 @@ fn merge(args: &[Sequence]) -> XdmResult<Sequence> {
             };
         }
     }
+    if policy == Duplicates::Combine {
+        return Ok(Sequence::one(Item::Map(combine(&args[0])?)));
+    }
     let mut out = XdmMap::new();
     for item in args[0].iter() {
         let Item::Map(m) = item else {
@@ -103,6 +108,32 @@ fn merge(args: &[Sequence]) -> XdmResult<Sequence> {
         }
     }
     Ok(Sequence::one(Item::Map(out)))
+}
+
+/// `map:merge` with `duplicates: combine`: the values of each key are
+/// gathered first and joined once, so that a key that many maps share
+/// costs time in proportion to its values, not to their square. Keys keep
+/// the order in which they are first seen.
+fn combine(maps: &Sequence) -> XdmResult<XdmMap> {
+    let mut slots: HashMap<MapKey, usize> = HashMap::new();
+    let mut entries: Vec<(AtomicValue, Vec<Item>)> = Vec::new();
+    for item in maps.iter() {
+        let Item::Map(m) = item else {
+            return Err(type_error("map:merge takes maps"));
+        };
+        for (k, v) in m.iter() {
+            let slot = *slots.entry(MapKey::new(k.clone())).or_insert_with(|| {
+                entries.push((k.clone(), Vec::new()));
+                entries.len() - 1
+            });
+            entries[slot].1.extend(v.iter().cloned());
+        }
+    }
+    let mut out = XdmMap::new();
+    for (k, v) in entries {
+        out.insert(k, Sequence::from(v));
+    }
+    Ok(out)
 }
 
 /// Collects the values for `key` in maps anywhere inside `item`.
