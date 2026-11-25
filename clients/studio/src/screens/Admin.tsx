@@ -1,10 +1,11 @@
 // The Settings page (work package ST-06): the user's own account and
 // Studio's own preferences; users, roles and grants (spec/protocol §4b);
 // backups (§4c); schema sites and downloaded schemas (§4d, decision
-// `schema-sources`); indexes (§4a, in Indexes.tsx). Each section shows
+// `schema-sources`); the folders and hosts queries may reach (protocol
+// 1.15, work package P1-21); indexes (§4a, in Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
 import { Fragment, useCallback, useEffect, useState } from "react";
-import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
+import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SandboxState, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, Dialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
 import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
@@ -24,16 +25,17 @@ import type { ThemeChoice } from "../lib/theme";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
-export type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "indexes";
+export type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "sandbox" | "indexes";
 
 /** The sections, in two groups: what is the user's own, and the server's. */
-const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "index"; group?: string }[] = [
+const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "folder" | "index"; group?: string }[] = [
   { id: "account", label: "My account", icon: "user", group: "You" },
   { id: "studio", label: "Studio", icon: "monitor" },
   { id: "users", label: "Users", icon: "users", group: "Server" },
   { id: "roles", label: "Roles", icon: "shield" },
   { id: "backups", label: "Backups", icon: "backup" },
   { id: "schemas", label: "Schema sites", icon: "globe" },
+  { id: "sandbox", label: "Folders and hosts", icon: "folder" },
   { id: "indexes", label: "Indexes", icon: "index" },
 ];
 
@@ -69,6 +71,10 @@ type Modal =
   | { kind: "add-site" }
   | { kind: "remove-site"; site: string }
   | { kind: "forget-schema"; url: string }
+  | { kind: "open-folder" }
+  | { kind: "open-host" }
+  | { kind: "close-folder"; path: string }
+  | { kind: "close-host"; host: string }
   | undefined;
 
 export interface AdminProps {
@@ -111,6 +117,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
   const [roles, setRoles] = useState<RoleInfo[]>();
   const [backups, setBackups] = useState<BackupInfo[]>();
   const [schemas, setSchemas] = useState<SchemaState>();
+  const [sandbox, setSandbox] = useState<SandboxState>();
   const [databases, setDatabases] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
   const [filter, setFilter] = useState("");
@@ -142,6 +149,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
         setDatabases(d);
       }
       if (section === "schemas") setSchemas(await client.listSchemas());
+      if (section === "sandbox") setSandbox(await client.listSandbox());
     } catch (e) {
       setError(message(e));
     }
@@ -185,12 +193,12 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
   };
 
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("admin"), EXPLORER, "explorer");
-  // Schema sites are the administrators' to change, so only they see them.
-  // In Edit only the user's own sections show.
+  // Schema sites, folders and hosts are the administrators' to change, so
+  // only they see them. In Edit only the user's own sections show.
   const visible = SECTIONS.filter(
     (s) =>
       (manager || (s.id !== "users" && s.id !== "roles")) &&
-      (admin || s.id !== "schemas") &&
+      (admin || (s.id !== "schemas" && s.id !== "sandbox")) &&
       (mode === "manage" || s.id === "account" || s.id === "studio"),
   );
   // A section asked for, and back to My account when the one shown goes
@@ -298,6 +306,24 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                     <button type="button" className="btn primary" onClick={() => setModal({ kind: "add-site" })}>
                       <Icon name="globe" badge="plus" size={14} />
                       Add site
+                    </button>
+                  </>
+                )}
+                {section === "sandbox" && admin && (
+                  <>
+                    <button type="button" className="btn" onClick={() => setModal({ kind: "open-host" })}>
+                      <Icon name="globe" badge="plus" size={14} />
+                      Open host
+                    </button>
+                    <button
+                      type="button"
+                      className="btn primary"
+                      disabled={!sandbox || sandbox.folderRoots.length === 0}
+                      title={sandbox && sandbox.folderRoots.length === 0 ? "The server's configuration names no folder root" : undefined}
+                      onClick={() => setModal({ kind: "open-folder" })}
+                    >
+                      <Icon name="folder" badge="plus" size={14} />
+                      Open folder
                     </button>
                   </>
                 )}
@@ -474,6 +500,20 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                 onRemoveSite={(site) => setModal({ kind: "remove-site", site })}
                 onRefresh={(url) => change(() => client.refreshSchemas([url]), `Downloaded ${url} again.`)}
                 onForget={(url) => setModal({ kind: "forget-schema", url })}
+              />
+            )}
+            {section === "sandbox" && sandbox && (
+              <Openings
+                state={sandbox}
+                busy={busy}
+                onWritable={(path, writable) =>
+                  change(
+                    () => client.openFolder(path, writable),
+                    writable ? `Queries may now write in ${path}.` : `${path} is now read only.`,
+                  )
+                }
+                onCloseFolder={(path) => setModal({ kind: "close-folder", path })}
+                onCloseHost={(host) => setModal({ kind: "close-host", host })}
               />
             )}
           </section>
@@ -656,6 +696,54 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
         >
           Remove <b>{modal.site}</b>? Documents whose schemas are there can no longer be checked. Copies already
           downloaded from it are kept but not used.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "open-folder" && sandbox && (
+        <OpenFolderDialog
+          roots={sandbox.folderRoots}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (path, writable) => {
+            setSandbox(await client.openFolder(path, writable));
+            setNotice({ kind: "ok", text: writable ? `Queries may now read and write in ${path}.` : `Queries may now read ${path}.` });
+          }}
+        />
+      )}
+      {modal?.kind === "open-host" && (
+        <NameDialog
+          title="Open a host to queries"
+          lead="Queries of users with the network grant may then fetch from it, over HTTPS."
+          label="Host, such as api.example.org or *.example.org"
+          action="Open"
+          note={() => "Add :PORT for another port, or write http://name to allow plain http from a host inside your network."}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (host) => {
+            setSandbox(await client.openHost(host.trim()));
+            setNotice({ kind: "ok", text: `Queries may now fetch from ${host.trim()}.` });
+          }}
+        />
+      )}
+      {modal?.kind === "close-folder" && (
+        <ConfirmDialog
+          title="Close folder"
+          action="Close folder"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            setSandbox(await client.closeFolder(modal.path));
+          }}
+        >
+          Close <b>{modal.path}</b>? Queries can no longer read or write there. The files themselves stay as they are.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "close-host" && (
+        <ConfirmDialog
+          title="Close host"
+          action="Close host"
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            setSandbox(await client.closeHost(modal.host));
+          }}
+        >
+          Close <b>{modal.host}</b>? Queries can no longer fetch from it.
         </ConfirmDialog>
       )}
       {modal?.kind === "forget-schema" && (
@@ -1825,6 +1913,177 @@ function SchemaSites({
         </tbody>
       </table>
       {state.copies.length === 0 && <div className="placeholder">No schema downloaded yet.</div>}
+    </div>
+  );
+}
+
+/** Where the server's own path separator is, judged from a root. */
+const separator = (root: string) => (root.includes("\\") && !root.includes("/") ? "\\" : "/");
+
+/** Opens a folder under one of `roots`, read only unless asked. */
+function OpenFolderDialog({
+  roots,
+  onSubmit,
+  onClose,
+}: {
+  roots: string[];
+  onSubmit(path: string, writable: boolean): Promise<void>;
+  onClose(): void;
+}) {
+  const first = roots[0] ?? "";
+  const [path, setPath] = useState(first ? first.replace(/[\\/]*$/, "") + separator(first) : "");
+  const [writable, setWritable] = useState(false);
+  return (
+    <FormDialog
+      title="Open a folder to queries"
+      lead="Queries of users with the files grant may then read the files in it and its sub-folders."
+      action="Open"
+      valid={path.trim() !== ""}
+      onClose={onClose}
+      onSubmit={() => onSubmit(path.trim(), writable)}
+    >
+      <label className="field">
+        <span>Folder on the server</span>
+        <input className="input" value={path} onChange={(e) => setPath(e.target.value)} required spellCheck={false} autoCapitalize="off" autoFocus />
+      </label>
+      <p className="schema-note">
+        It must exist and lie under {roots.length === 1 ? "the folder root" : "one of the folder roots"} the server's configuration
+        names: {roots.join(", ")}.
+      </p>
+      <label className="check" title="Without it, queries may read but change nothing there.">
+        <input type="checkbox" checked={writable} onChange={(e) => setWritable(e.target.checked)} />
+        Let queries write here too
+      </label>
+      {writable && (
+        <p className="schema-note">
+          Queries may then create, change, move and delete files there, at once, with no undo. Choose a folder meant
+          for exports, not one the server or other programs rely on.
+        </p>
+      )}
+    </FormDialog>
+  );
+}
+
+/** The folders and hosts open to queries (protocol 1.15, work package P1-21). */
+function Openings({
+  state,
+  busy,
+  onWritable,
+  onCloseFolder,
+  onCloseHost,
+}: {
+  state: SandboxState;
+  busy: boolean;
+  onWritable(path: string, writable: boolean): void;
+  onCloseFolder(path: string): void;
+  onCloseHost(host: string): void;
+}) {
+  const folders = [
+    ...state.fixedFolders.map((f) => ({ ...f, fixed: true })),
+    ...state.addedFolders.map((f) => ({ ...f, fixed: false })),
+  ];
+  const hosts = [
+    ...state.fixedHosts.map((host) => ({ host, fixed: true })),
+    ...state.addedHosts.map((host) => ({ host, fixed: false })),
+  ];
+  const fixedTitle = (flag: string) => `Change it in urdr.toml or with ${flag}`;
+  return (
+    <div className="table-wrap">
+      <p className="schema-note">
+        A query can reach only the folders and hosts listed here, and only for users who hold the files or network grant
+        (Users, Server rights). Folders open read only unless writing is allowed. The server's own data and keys are never
+        reachable.
+      </p>
+      <h2 className="section-subtitle">Folders</h2>
+      <table className="table" aria-label="Open folders">
+        <thead>
+          <tr>
+            <th>Folder</th>
+            <th>Queries may</th>
+            <th>Set in</th>
+            <th aria-label="Actions" />
+          </tr>
+        </thead>
+        <tbody>
+          {folders.map((f) => (
+            <tr key={f.path}>
+              <td>
+                <span className="cell-name">
+                  <Icon name="folder" size={15} />
+                  <span>{f.path}</span>
+                </span>
+              </td>
+              <td>{f.writable ? "Read and write" : "Read"}</td>
+              <td title={f.fixed ? fixedTitle(f.writable ? "--allow-folder-write" : "--allow-folder") : undefined}>
+                {f.fixed ? "Server configuration" : "Studio"}
+              </td>
+              <td>
+                {!f.fixed && (
+                  <span className="row-actions">
+                    <button type="button" className="btn compact" disabled={busy} onClick={() => onWritable(f.path, !f.writable)}>
+                      {f.writable ? "Make read only" : "Allow writing"}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn ghost icon tiny"
+                      aria-label={`Close ${f.path}`}
+                      title="Close folder"
+                      onClick={() => onCloseFolder(f.path)}
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {folders.length === 0 && <div className="placeholder">No folder is open, so queries read no files.</div>}
+      <p className="schema-note">
+        {state.folderRoots.length > 0
+          ? `Folders may be opened under ${state.folderRoots.join(", ")}.`
+          : "The server's configuration names no folder root, so no folder can be opened here. Start the server with --allow-folder-root DIR (folder_roots under [sandbox] in urdr.toml) to choose where."}
+      </p>
+      <h2 className="section-subtitle">Hosts</h2>
+      <table className="table" aria-label="Open hosts">
+        <thead>
+          <tr>
+            <th>Host</th>
+            <th>Set in</th>
+            <th aria-label="Actions" />
+          </tr>
+        </thead>
+        <tbody>
+          {hosts.map(({ host, fixed }) => (
+            <tr key={host}>
+              <td>
+                <span className="cell-name">
+                  <Icon name="globe" size={15} />
+                  <span>{host}</span>
+                </span>
+              </td>
+              <td title={fixed ? fixedTitle("--allow-host") : undefined}>{fixed ? "Server configuration" : "Studio"}</td>
+              <td>
+                {!fixed && (
+                  <span className="row-actions">
+                    <button
+                      type="button"
+                      className="btn ghost icon tiny"
+                      aria-label={`Close ${host}`}
+                      title="Close host"
+                      onClick={() => onCloseHost(host)}
+                    >
+                      <Icon name="x" size={14} />
+                    </button>
+                  </span>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {hosts.length === 0 && <div className="placeholder">No host is open, so queries fetch nothing from the web.</div>}
     </div>
   );
 }

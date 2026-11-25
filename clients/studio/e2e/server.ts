@@ -1,7 +1,7 @@
 // Starts a real `urdr` server for the end-to-end tests. The binary comes
 // from URDR_BIN, or the workspace's debug build (`cargo build -p urdr-server`).
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,8 +20,12 @@ function binary(): string {
   return bin;
 }
 
-export async function startServer(): Promise<{ port: number; dataDir: string; stop: () => void }> {
+export async function startServer(): Promise<{ port: number; dataDir: string; folderRoot: string; stop: () => void }> {
   const dataDir = mkdtempSync(join(tmpdir(), "urdr-studio-"));
+  // A folder root, outside the data directory, under which administrators
+  // may open folders to queries; `letters` is there to open.
+  const folderRoot = realpathSync(mkdtempSync(join(tmpdir(), "urdr-studio-folders-")));
+  mkdirSync(join(folderRoot, "letters"));
   execFileSync(binary(), ["init", "--data-dir", dataDir, "--self-signed"], {
     env: { ...process.env, URDR_ADMIN_PASSWORD: PASSWORD },
     stdio: "pipe",
@@ -34,6 +38,7 @@ export async function startServer(): Promise<{ port: number; dataDir: string; st
   args.push("--allow-origin", `http://localhost:${APP_PORT}`);
   // A schema site from the configuration, which Studio shows as fixed.
   args.push("--allow-schema-host", "tei-c.org");
+  args.push("--allow-folder-root", folderRoot);
   const child = spawn(binary(), args, {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -46,5 +51,5 @@ export async function startServer(): Promise<{ port: number; dataDir: string; st
     });
     child.once("exit", (code) => reject(new Error(`urdr exited with ${code}`)));
   });
-  return { port, dataDir, stop: () => child.kill("SIGKILL") };
+  return { port, dataDir, folderRoot, stop: () => child.kill("SIGKILL") };
 }
