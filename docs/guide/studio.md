@@ -759,7 +759,13 @@ sections you may use, and the server's group only in Manage (see
   collections where you may do more, and the server-wide rights such as
   creating databases. If you may manage users, each line also says where it
   comes from: a role, or a grant of your own. Here you change your password
-  and log out. Administrators also see their latest sign-ins from the
+  and log out. **Create token…** makes a login token for a script, as the
+  shell's `\token` does: set it as `URDR_TOKEN` for `urdr shell`, give it
+  as `token` to a client, or send it as `Authorization: Bearer …` to the
+  HTTP API. It lasts an hour, until your password changes or the server
+  restarts; Studio shows it once, and **Revoke** ends it at once. A user
+  holds at most 20 tokens, so a new one ends the oldest, which may be the
+  one that keeps another tab signed in. Administrators also see their latest sign-ins from the
   server's log; the server keeps it in memory, so it starts empty after
   every restart.
 - **Studio** holds the choices kept in this browser only: the theme, the

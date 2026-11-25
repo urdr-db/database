@@ -5,7 +5,7 @@
 // only the actions the user may take; the server still checks each one.
 import { Fragment, useCallback, useEffect, useState } from "react";
 import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
-import { ConfirmDialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
+import { ConfirmDialog, Dialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
 import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
 import { FieldRow } from "../components/Form";
@@ -58,6 +58,7 @@ type Modal =
   | { kind: "new-user" }
   | { kind: "new-role" }
   | { kind: "password"; user: string; own: boolean }
+  | { kind: "token" }
   | { kind: "grant"; holder: GrantHolder }
   | { kind: "drop-user"; name: string }
   | { kind: "drop-role"; name: string }
@@ -250,6 +251,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                 signIns={signIns}
                 kept={hasKeptSession()}
                 onPassword={() => setModal({ kind: "password", user: me.user, own: true })}
+                onToken={() => setModal({ kind: "token" })}
                 onLogOut={onLogOut}
               />
             )}
@@ -548,6 +550,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
           }}
         />
       )}
+      {modal?.kind === "token" && <TokenDialog client={client} onClose={() => setModal(undefined)} />}
       {modal?.kind === "new-role" && (
         <NameDialog
           title="New role"
@@ -708,6 +711,7 @@ function Account({
   signIns,
   kept,
   onPassword,
+  onToken,
   onLogOut,
 }: {
   me: Privileges;
@@ -721,6 +725,7 @@ function Account({
   /** This tab logs in again after a reload. */
   kept: boolean;
   onPassword(): void;
+  onToken(): void;
   onLogOut(): void;
 }) {
   const admin = me.roles.includes("admin");
@@ -846,6 +851,16 @@ function Account({
             </button>
           </div>
           <div className="settings-row">
+            <Icon name="key" size={16} />
+            <span className="text">
+              <span className="title">Login token for a script</span>
+              <span className="detail">Lets a script, the shell or the HTTP API log in as you for an hour, without your password.</span>
+            </span>
+            <button type="button" className="btn small" onClick={onToken}>
+              Create token…
+            </button>
+          </div>
+          <div className="settings-row">
             <Icon name="monitor" size={16} />
             <span className="text">
               <span className="title">This tab</span>
@@ -899,6 +914,94 @@ function Account({
         </section>
       )}
     </div>
+  );
+}
+
+/** Makes a login token for scripts (decision `login-tokens`), as the
+ * shell's `\\token` does: shown once, to copy, and revocable at once. */
+function TokenDialog({ client, onClose }: { client: Client; onClose: () => void }) {
+  const [token, setToken] = useState<{ token: string; expiresInSeconds: number }>();
+  const [state, setState] = useState<"idle" | "busy" | "revoked">("idle");
+  const [error, setError] = useState<string>();
+  const [copied, setCopied] = useState(false);
+  const minutes = token ? Math.round(token.expiresInSeconds / 60) : 60;
+  return (
+    <Dialog title="Login token for a script" lead="A token logs in as you without your password, until it expires, your password changes, the server restarts or you revoke it." onClose={onClose}>
+      <div className="dialog-form">
+        {!token ? (
+          <p className="faint">
+            Use it as <span className="mono">URDR_TOKEN</span> for <span className="mono">urdr shell</span>, as <span className="mono">token</span> in a client&apos;s login, or as{" "}
+            <span className="mono">Authorization: Bearer …</span> for the HTTP API. Studio shows it only once.
+          </p>
+        ) : (
+          <label className="field">
+            <span>{state === "revoked" ? "Token (revoked)" : `Token · valid for ${minutes} minutes`}</span>
+            <input className="input mono" readOnly value={token.token} aria-label="Token" onFocus={(e) => e.currentTarget.select()} />
+          </label>
+        )}
+        {error && (
+          <div className="notice error" role="alert">
+            {error}
+          </div>
+        )}
+        <div className="buttons">
+          {token && state !== "revoked" && (
+            <button
+              type="button"
+              className="btn ghost"
+              disabled={state === "busy"}
+              onClick={async () => {
+                setState("busy");
+                try {
+                  await client.revokeToken(token.token);
+                  setState("revoked");
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : String(e));
+                  setState("idle");
+                }
+              }}
+            >
+              Revoke
+            </button>
+          )}
+          {token && state !== "revoked" && (
+            <button
+              type="button"
+              className="btn"
+              onClick={async () => {
+                await navigator.clipboard?.writeText(token.token);
+                setCopied(true);
+              }}
+            >
+              {copied ? "Copied" : "Copy"}
+            </button>
+          )}
+          {!token ? (
+            <button
+              type="button"
+              className="btn primary"
+              disabled={state === "busy"}
+              onClick={async () => {
+                setState("busy");
+                setError(undefined);
+                try {
+                  setToken(await client.createToken());
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : String(e));
+                }
+                setState("idle");
+              }}
+            >
+              Create token
+            </button>
+          ) : (
+            <button type="button" className="btn primary" onClick={onClose}>
+              Done
+            </button>
+          )}
+        </div>
+      </div>
+    </Dialog>
   );
 }
 

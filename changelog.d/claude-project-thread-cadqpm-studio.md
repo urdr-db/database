@@ -1,0 +1,2 @@
+- `studio`: a stylesheet tab can start in an initial mode (under Parameters, instead of an initial template), and its Source can be an open XML tab, whose text is sent as it is now, saved or not.
+- `studio`: My account › **Create token…** makes a login token for scripts, the shell and the HTTP API, as the shell's `\token` does, and can revoke it.
