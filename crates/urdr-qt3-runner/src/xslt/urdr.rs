@@ -6,7 +6,7 @@
 //! on that document, or comparisons of its serialization.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use urdr_xslt::compile::{CompileOptions, FileLoader};
@@ -184,20 +184,29 @@ impl XsltProcessor for UrdrXsltProcessor {
             .stylesheets
             .iter()
             .chain(request.environment.iter().flat_map(|e| &e.stylesheets));
-        let principal_file = match stylesheets.clone().find(|s| s.is_principal()) {
-            Some(s) => &s.file,
+        let embedded = request
+            .environment
+            .iter()
+            .flat_map(|e| &e.sources)
+            .filter(|s| s.defines_stylesheet)
+            .find_map(|s| s.file.as_deref());
+        let (principal_file, principal_uri) = match stylesheets.clone().find(|s| s.is_principal()) {
+            Some(s) => (s.file.clone(), file_uri(&s.file)),
             None => match packages
                 .clone()
                 .find(|p| p.role.as_deref() == Some("principal"))
             {
-                Some(p) => &p.file,
-                None => {
-                    return unsupported(
-                        "no principal stylesheet (embedded stylesheets are not supported yet)",
-                    );
-                }
+                Some(p) => (p.file.clone(), file_uri(&p.file)),
+                // A source names its stylesheet with an `xml-stylesheet`
+                // processing instruction.
+                None => match embedded.map(stylesheet_of) {
+                    Some(Ok(found)) => found,
+                    Some(Err(why)) => return unsupported(&why),
+                    None => return unsupported("no principal stylesheet"),
+                },
             },
         };
+        let principal_file = principal_file.as_path();
         let library = CatalogPackages(
             packages
                 .filter(|p| p.role.as_deref() != Some("principal"))
@@ -242,16 +251,15 @@ impl XsltProcessor for UrdrXsltProcessor {
             // A test that needs XML 1.1 runs with it (`switchable`).
             xml11: needs_feature(request, "XML_1.1"),
         };
-        let stylesheet =
-            match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {
-                Ok(s) => s,
-                Err(e) => {
-                    return XsltRun::of(Execution::Error {
-                        code: format!("err:{}", e.code()),
-                        message: e.to_string(),
-                    });
-                }
-            };
+        let stylesheet = match urdr_xslt::read_stylesheet(&text, &principal_uri, &options) {
+            Ok(s) => s,
+            Err(e) => {
+                return XsltRun::of(Execution::Error {
+                    code: format!("err:{}", e.code()),
+                    message: e.to_string(),
+                });
+            }
+        };
         let value = |v: Sequence, p: Result<Params, urdr_xslt::XsltError>| {
             let p = p.map_err(|e| format!("err:{}", e.code()));
             Execution::Value(Box::new(UrdrValue(v, p)))
@@ -652,9 +660,6 @@ impl UrdrXsltProcessor {
             return Ok(out);
         };
         for src in &env.sources {
-            if src.defines_stylesheet {
-                continue;
-            }
             let validation = match src.validation.as_deref() {
                 Some("strict") => Some(ValidationMode::Strict),
                 Some("lax") => Some(ValidationMode::Lax),
@@ -1020,6 +1025,85 @@ impl UrdrXsltProcessor {
 /// feature.
 fn needs_fallback(request: &XsltRequest<'_>) -> bool {
     needs_feature(request, "streaming-fallback")
+}
+
+/// The stylesheet a source document names in its `xml-stylesheet`
+/// processing instruction (the W3C recommendation "Associating Style
+/// Sheets with XML documents"): its file and its URI, with the fragment
+/// identifier that names a stylesheet embedded in a document.
+fn stylesheet_of(source: &Path) -> Result<(PathBuf, String), String> {
+    let text =
+        std::fs::read(source).map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    let options = ParseOptions {
+        base_uri: None,
+        ..ParseOptions::default()
+    };
+    let tree = urdr_xml_parse::parse_tree(&text[..], options)
+        .map_err(|e| format!("cannot read {}: {e}", source.display()))?;
+    let href = tree
+        .root_handle()
+        .children()
+        .filter(|n| n.kind() == urdr_xdm::NodeKind::ProcessingInstruction)
+        .filter(|n| n.name().is_some_and(|q| q.local_name() == "xml-stylesheet"))
+        .find_map(|n| {
+            let data = n.string_value();
+            let attrs = pseudo_attributes(&data);
+            let get = |name: &str| {
+                attrs
+                    .iter()
+                    .find(|(k, _)| k == name)
+                    .map(|(_, v)| v.clone())
+            };
+            let xslt = get("type").is_none_or(|t| {
+                matches!(
+                    t.as_str(),
+                    "text/xsl" | "application/xslt+xml" | "text/xml" | "application/xml"
+                )
+            });
+            (xslt && get("alternate").as_deref() != Some("yes"))
+                .then(|| get("href"))
+                .flatten()
+        })
+        .ok_or_else(|| format!("{} names no stylesheet", source.display()))?;
+    let (path, fragment) = match href.split_once('#') {
+        Some((p, f)) => (p, Some(f)),
+        None => (href.as_str(), None),
+    };
+    let file = if path.is_empty() {
+        source.to_path_buf()
+    } else {
+        source.parent().unwrap_or(Path::new(".")).join(path)
+    };
+    let uri = match fragment {
+        Some(f) => format!("{}#{f}", file_uri(&file)),
+        None => file_uri(&file),
+    };
+    Ok((file, uri))
+}
+
+/// The pseudo-attributes of an `xml-stylesheet` processing instruction,
+/// with the predefined entity references expanded.
+fn pseudo_attributes(data: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = data.trim_start();
+    while let Some((name, after)) = rest.split_once('=') {
+        let after = after.trim_start();
+        let Some(quote) = after.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+            break;
+        };
+        let Some((value, tail)) = after[1..].split_once(quote) else {
+            break;
+        };
+        let value = value
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&apos;", "'")
+            .replace("&amp;", "&");
+        out.push((name.trim().to_owned(), value));
+        rest = tail.trim_start();
+    }
+    out
 }
 
 /// Whether the test or its test set needs `feature` (a dependency on it

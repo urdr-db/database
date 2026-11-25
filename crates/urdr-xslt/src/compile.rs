@@ -355,10 +355,13 @@ impl Stylesheet {
     }
 }
 
-/// Compiles the stylesheet module at `uri`, whose text is `text`.
+/// Compiles the stylesheet module at `uri`, whose text is `text`. A
+/// fragment identifier in `uri` (`doc.xml#style1`) names a stylesheet
+/// embedded in the document by its `id` or `xml:id`.
 ///
 /// # Errors
-/// The first static error, with its place in the stylesheet.
+/// The first static error, with its place in the stylesheet; `XTSE0165`
+/// when the document has no embedded stylesheet with the fragment's id.
 pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> Result<Stylesheet> {
     let mut c = Compiler::new(options, Vec::new(), 0);
     c.principal(text, uri)?;
@@ -821,6 +824,12 @@ impl<'a, 'o> Compiler<'a, 'o> {
     }
 
     fn principal(&mut self, text: &[u8], uri: &str) -> Result<()> {
+        // A fragment identifier names a stylesheet embedded in the
+        // document by its `id` or `xml:id`.
+        let (uri, fragment) = match uri.split_once('#') {
+            Some((u, f)) => (u, Some(f)),
+            None => (uri, None),
+        };
         let file = self.out.sources.add(uri, Arc::from(text));
         let resolver = self.options.loader.map(|loader| EntityLoader { loader });
         let mut root = tree::read_module(
@@ -832,6 +841,18 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 .map(|r| r as &dyn urdr_xml_parse::EntityResolver),
             self.options.xml11,
         )?;
+        if let Some(id) = fragment {
+            let pos = root.pos;
+            root = tree::embedded(root, id).ok_or_else(|| {
+                self.at(
+                    err(
+                        "XTSE0165",
+                        format!("{uri} has no embedded stylesheet with the id '{id}'"),
+                    ),
+                    pos,
+                )
+            })?;
+        }
         let settings = self.root_settings(&mut root)?;
         self.out.settings = Arc::clone(&settings);
         self.out.is_package = root.is_xsl("package");
@@ -1374,7 +1395,17 @@ impl<'a, 'o> Compiler<'a, 'o> {
     /// Reads the top level of a module. `principal` is true for the
     /// principal module of the stylesheet; an included or imported
     /// module's declarations join those of the module that refers to it.
-    fn module(&mut self, root: Element, settings: &Arc<Settings>, principal: bool) -> Result<()> {
+    fn module(
+        &mut self,
+        mut root: Element,
+        settings: &Arc<Settings>,
+        principal: bool,
+    ) -> Result<()> {
+        // A module whose outermost element has a false `use-when` is
+        // excluded as a whole: it is read as a module without children.
+        if root.name.uri == XSLT_NS && !self.use_when(&root, settings, true)? {
+            root.children.clear();
+        }
         if root.name.uri == XSLT_NS
             && let Some(a) = root
                 .attrs

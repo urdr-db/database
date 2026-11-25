@@ -499,6 +499,8 @@ pub const TARGET_FEATURES: &[&str] = &[
     "streaming-fallback",
     "XPath_3.1",
     "XSD_1.1",
+    // A source names its stylesheet, possibly embedded in it.
+    "xsl-stylesheet-processing-instruction",
 ];
 
 /// A processor that runs nothing: every applicable test fails. It answers
