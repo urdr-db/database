@@ -17,7 +17,7 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
 | XSLT 3.0 | 11,840 | 11,584 | 256 | 2,761 |
-| XQuery Update (XQUTS) | 781 | 780 | 1 | 34 |
+| XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
 Most tests that do not apply are written for another version of the language. These include:
@@ -60,7 +60,6 @@ Their tests do not apply. Each feature could be added later to bring its tests i
   - the `CB` calendar and the `xib` language in date formatting;
   - the `FULLY-NORMALIZED` form;
   - XML 1.0 before its fifth edition.
-- **XQUTS:** the update static typing feature (27).
 
 ## Still failing, to fix
 
