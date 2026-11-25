@@ -50,26 +50,35 @@ It prints the time of each phase as JSON on standard error. `fn:doc` and `fn:unp
 
 ## Comparing outputs
 
-Two outputs match when they are byte for byte the same, or when they are the same after canonicalization: one line per tag, whitespace-only text (indentation) left out, and date-times replaced, since each run writes its own time. Serializers may indent differently, so that is not counted as a difference.
+Two outputs match when they are byte for byte the same, or when they are the same after canonicalization: one line per tag, whitespace-only text (indentation) left out, and date-times replaced, since each run writes its own time. Serializers may indent differently, and write an empty tag as `<br/>` or `<br />`, so neither is counted as a difference. The values of `generate-id()` (Saxon's `d123e45`, Urðr's `d1n45`) and the processor's name, which TEI to HTML writes into a comment, are each processor's own and are masked too.
 
 ## Findings, November 2026
 
-Measured on a 4-core cloud machine, after the `xsl:key` index (#597) and the fixes of the pull request that added this tool. Lower is better.
+Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597); "now" is after #601, #606 and #611.
 
-| Workload | Saxon cold | Saxon warm | Urðr before | Urðr after |
-| --- | --- | --- | --- | --- |
-| `odd2odd` | 2.4 s | 0.36 s | 744 s | 9.8 s |
-| `odd2relax` | 2.3 s | 0.27 s | 951 s | 6.1 s |
-| `group` | 3.4 s | 0.45 s | over 15 min | 3.6 s |
-| `number` | 1.8 s | 0.34 s | over 15 min | 49 s |
-| `stream` | 1.5 s | 0.19 s | 0.6 s | 0.6 s |
+| Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold |
+| --- | --- | --- | --- | --- | --- |
+| `odd2odd` | 2.1 s | 0.37 s | 744 s | 5.4 s | 2.6 |
+| `odd2relax` | 2.1 s | 0.28 s | 951 s | 3.5 s | 1.7 |
+| `tei2html` | 4.6 s | 1.9 s | 272 s | 22.7 s | 4.9 |
+| `identity` | 2.0 s | 0.41 s | 7.5 s | 7.4 s | 3.7 |
+| `group` | 1.8 s | 0.35 s | over 15 min | 4.0 s | 2.2 |
+| `sort` | 2.4 s | 0.93 s | 3.7 s | 3.5 s | 1.5 |
+| `keys` | 1.5 s | 0.21 s | 4.0 s | 1.4 s | 0.88 |
+| `number` | 1.5 s | 0.37 s | over 15 min | 7.6 s | 5.1 |
+| `templates` | 1.4 s | 0.18 s | 2.4 s | 2.1 s | 1.5 |
+| `stream` | 1.4 s | 0.19 s | 0.6 s | 0.54 s | 0.38 |
+
+Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
 
 What made Urðr slow, and what was fixed:
 
-- `key()` and `fn:id` read the whole document on every call. `xsl:key` tables (#597) and a per-tree ID table now answer from an index.
-- `$s[$i - 1]`, `$s[$t[$j]]`, `subsequence($s, ...)` and `count($s)` read a bound sequence from its start each time, so `xsl:for-each-group group-adjacent` took time in the square of its input. They now go to the position directly.
+- `key()` and `fn:id` read the whole document on every call. `xsl:key` tables (#597) and a per-tree ID table now answer from an index, and a key whose patterns name their elements builds its table from those elements only.
+- `$s[$i - 1]`, `$s[$t[$j]]`, `$s[last()]`, `subsequence($s, ...)` and `count($s)` read a bound sequence from its start each time, so `xsl:for-each-group group-adjacent` took time in the square of its input. They now go to the position directly, for global variables too, whose values are no longer copied on each reference.
 - `map:merge` with `combine` copied each key's values whenever it added one, which made `group-by` quadratic in the size of its largest group.
-- `xsl:number level="any"` read every node before the numbered one on each call. The nodes it counts are now listed once per tree and searched.
+- `xsl:number` read every node before the numbered one (`level="any"`) or every sibling before it (`"single"`, `"multiple"`) on each call. Each tree, and each parent, now indexes the nodes it counts once.
 - A pattern such as `(constraintSpec|constraintDecl)[p]//sqf:fixes` was tested by selecting every match in the document, for every node tested. It is now tested per alternative, through the node's ancestors.
+- Template rules were tried one by one for every node. A mode with many rules naming elements now picks them by the element's name.
+- `preceding` and `preceding-sibling` read the document from its start on every step. They now step backwards one node at a time.
 
-Still open: `level="multiple"` counts preceding siblings on each call; a positional predicate on a filtered union in a pattern still searches the whole document; TEI to HTML, plain copying, sorting and keys are 1.5 to 50 times slower than cold Saxon and need profiling.
+Still open: what remains is the cost of each step in the evaluator (a user function call, a FLWOR clause, a constructed node copied into its parent at each level), not a quadratic path. TEI to HTML, plain copying and numbering spend their time there, and are 4 to 5 times slower than cold Saxon. Urðr beats cold Saxon on keys and streaming, and warm Saxon nowhere yet.

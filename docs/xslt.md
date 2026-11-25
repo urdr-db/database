@@ -140,14 +140,23 @@ stylesheet text
      the tree walk, so it gives the walk's answer without reading the
      whole tree on every call. Numbers are filed as `xs:double`, strings,
      untyped values and URIs as strings, other types under one shared
-     entry. Other keys walk the tree on each call. `xsl:number
-     level="any"` without `from` lists the nodes it may count once per
-     tree in the same way (`nx{i}`, kept with `memo`): with the default
-     `count`, a map from each node's kind and name to its nodes; with a
-     `count` pattern that refers to no variable, the nodes it matches.
-     The number is then a binary search for the numbered node in that
-     list (`nbefore`). An attribute or namespace node, a `from` pattern
-     or a pattern with variables walks the nodes before it, as before;
+     entry. When every alternative of every pattern of a key names the
+     elements it matches (`a | n:b[@n]`), the map is built from those
+     elements only, each still tested against the patterns, instead of
+     from every node and attribute of the tree. Other keys walk the tree
+     on each call. `xsl:number
+     level="any"` without `from` indexes the nodes it may count once per
+     tree in the same way (`nx{i}`, kept with `memo`): a map from each
+     counted node's `generate-id` to its number, counting with the
+     default `count` only nodes of its kind and name, and with a `count`
+     pattern that refers to no variable, the nodes it matches. A node the
+     pattern does not match is found by a binary search (`nbefore`) in
+     the array of the counted nodes. `level="single"` and `"multiple"`
+     index each parent's counted children the same way (`ns{i}`), so the
+     place of a node among its siblings is a lookup instead of a count of
+     the siblings before it. An attribute or namespace node, a `from`
+     pattern with `level="any"`, or a pattern with variables counts the
+     nodes before it, as before;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another;

@@ -321,6 +321,7 @@ fn evaluate(
         let p = Arc::new(Prefetched {
             context,
             sources: available.scan_results(),
+            scan_counts: available.scan_counts(),
             fulltext: available.fulltext_results(),
             counts: available.fulltext_counts(),
             cut: available.cut_searches(),

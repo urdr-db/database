@@ -53,6 +53,7 @@ mod available;
 mod backup;
 mod bulk;
 mod compact;
+mod counted;
 mod error;
 mod fetch;
 mod format;
