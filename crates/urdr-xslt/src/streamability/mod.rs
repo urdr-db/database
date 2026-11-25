@@ -39,6 +39,22 @@ pub fn check(s: &Stylesheet) -> Result<()> {
     instr::Analyzer::new(s).check()
 }
 
+/// What the streaming executor needs to stream `s`: its streamable modes,
+/// and the template rules of those modes that it must give their node
+/// whole (see [`crate::generate::StreamGen`]).
+#[must_use]
+pub fn stream_gen(s: &Stylesheet) -> crate::generate::StreamGen {
+    instr::Analyzer::new(s).stream_gen()
+}
+
+/// Whether an expression in `e`, at any depth, calls `position()` or
+/// `last()`.
+pub(crate) fn calls_position(e: &crate::compile::XslElement) -> bool {
+    instr::content_any(&e.children, false, &|x| {
+        expr::calls(x, &[("position", 0), ("last", 0)], false)
+    })
+}
+
 /// The posture of a construct (section 19.1): how the nodes it returns
 /// relate to the streamed input document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

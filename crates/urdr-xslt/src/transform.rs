@@ -12,7 +12,7 @@ use urdr_xq_syntax::{Language, Version};
 
 use crate::compile::Stylesheet;
 use crate::error::{Result, XsltError};
-use crate::generate::{Entry, GEN_NS, QName, RESULT_DOCUMENT_KEY, generate};
+use crate::generate::{Entry, GEN_NS, QName, RESULT_DOCUMENT_KEY};
 use crate::output::output_settings;
 use urdr_xml_serialize::Params;
 
@@ -154,6 +154,10 @@ pub struct Prepared {
     result_document_names: Vec<crate::xpath::NameContext>,
     /// Where the transformation starts.
     entry: Entry,
+    /// The name of each mode, by its index in the generated module.
+    pub(crate) mode_names: Vec<Option<QName>>,
+    /// The `on-no-match` of each mode, by the same index.
+    pub(crate) mode_on_no_match: Vec<String>,
 }
 
 impl Prepared {
@@ -182,6 +186,16 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
 /// # Errors
 /// Static errors found while preparing the stylesheet to run.
 pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepared> {
+    prepare_with(stylesheet, entry, None)
+}
+
+/// [`prepare`], generating the module for the streaming executor when
+/// `stream` is given.
+pub(crate) fn prepare_with(
+    stylesheet: &Stylesheet,
+    entry: Option<&Entry>,
+    stream: Option<&crate::generate::StreamGen>,
+) -> Result<Prepared> {
     let initial = (XSLT_NS_INITIAL.0.to_owned(), XSLT_NS_INITIAL.1.to_owned());
     let entry = entry.cloned().unwrap_or_else(|| {
         let has_initial = stylesheet.declarations.iter().any(|d| {
@@ -197,7 +211,9 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             Entry::Mode(None)
         }
     });
-    let generated = generate(stylesheet, &entry)?;
+    let generated = crate::generate::generate_with(stylesheet, &entry, stream)?;
+    let mode_names = generated.mode_names.clone();
+    let mode_on_no_match = generated.mode_on_no_match.clone();
     let mut module = generated.module;
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
@@ -241,6 +257,8 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
         params: generated.params.into_iter().collect(),
         result_document_names: generated.result_document_names,
         entry,
+        mode_names,
+        mode_on_no_match,
     })
 }
 
@@ -252,7 +270,18 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
 pub fn run(
     stylesheet: &Stylesheet,
     prepared: &Prepared,
+    options: TransformOptions,
+) -> Result<TransformResult> {
+    run_with(stylesheet, prepared, options, Vec::new())
+}
+
+/// [`run`], with the values of more external variables of the generated
+/// module, by local name in its namespace (for the streaming executor).
+pub(crate) fn run_with(
+    stylesheet: &Stylesheet,
+    prepared: &Prepared,
     mut options: TransformOptions,
+    extra: Vec<(&str, Sequence)>,
 ) -> Result<TransformResult> {
     if stylesheet.strip_input_types {
         strip_inputs(&mut options);
@@ -297,6 +326,9 @@ pub fn run(
             .unwrap_or_default()
     });
     variables.insert(var_name(GEN_NS, "select"), select);
+    for (local, value) in extra {
+        variables.insert(var_name(GEN_NS, local), value);
+    }
     let param_map = |params: &HashMap<QName, Sequence>| {
         let mut map = urdr_xdm::XdmMap::new();
         for (k, v) in params {

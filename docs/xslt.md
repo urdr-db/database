@@ -405,8 +405,61 @@ seventeen other tests need it.
 A processor that does not stream must not raise these errors, so the
 analysis is off by default and `fn:transform` never runs it. With it off,
 streamable constructs run without streaming, as they do with it on: the
-analysis only decides which stylesheets are accepted. Bounded-memory
-streamed evaluation is the second part of X-05.
+analysis only decides which stylesheets are accepted.
+
+## Streaming executor
+
+`stream/` streams a document through a stylesheet in bounded memory
+(X-05, decision [`xslt-streaming-executor`](decisions/xslt-streaming-executor.md)).
+`Streamer::new(stylesheet, mode)` prepares a stylesheet to stream from a
+streamable mode, or answers `None` when it cannot, and the host then
+runs the stylesheet on the whole document as before.
+`Streamer::run` reads the input from any `std::io::Read` and writes the
+principal result to any `std::io::Write` as it is made.
+
+The executor reads parser events and keeps a stack of the open
+elements. For each node it must apply a rule to, it builds a *spine*: a
+small tree of the open ancestors with their attributes and the node
+itself without children. It runs the node's mode on the spine with the
+shared engine, from a module generated for streaming
+(`generate::StreamGen`, `generate_with`), and writes the result:
+
+- A template rule whose only `xsl:apply-templates` selects the children
+  (`select` absent, `node()` or `*`, without `xsl:sort` or
+  `xsl:with-param`), inside literal result elements, `xsl:element`,
+  `xsl:copy`, `xsl:if` and `xsl:choose`, and whose other instructions do
+  not look below the node, is *hole-shaped*. On the spine, its
+  `xsl:apply-templates` gives a `hole` marker
+  (`http://urdr.dev/ns/xslt-stream`). The executor writes the result up
+  to the hole, streams the children in the hole's mode, then writes the
+  rest when the node ends.
+- Any other rule gives a `burst` marker on the spine. The executor reads
+  the node whole into a tree, below its ancestors (so `..`, ancestors'
+  attributes and `base-uri()` still work), and runs the mode on it as
+  usual.
+- Built-in rules: when no rule's pattern can match a node (by kind and
+  local name of the pattern's last step), the executor applies the
+  mode's `on-no-match` itself, without the engine: text-only copies,
+  shallow and deep copies and skips stream the node's events straight to
+  the output.
+
+So memory is bounded by the depth of the document and the largest node
+a rule reads whole. A 1 GB document of five million small records,
+filtered by a rule that reads one record in seven whole, streams in
+224 seconds with a peak of under 10 MB; read whole, a tenth of it
+(100 MB) already takes about 600 MB. `tests/stream_memory.rs` checks the bound on Linux.
+
+The writer serializes as `urdr-xml-serialize` does (the same escaping,
+empty-element tags, namespace declarations), so the output is the
+output of the run on the whole document. The executor declines, and the
+host runs the whole document, when the stylesheet uses accumulators,
+`xsl:result-document`, `xsl:merge` or `xsl:fork`, `position()` or
+`last()` in a template rule, or schema awareness, or when its output
+method is not `xml` or `text` or it sets serialization parameters other
+than `omit-xml-declaration` and `standalone`. Whitespace stripping
+(`xsl:strip-space`, `xml:space`) applies to streamed and burst nodes.
+The executor streams files and other byte streams; documents stored in
+the database are read whole for now.
 
 ## `fn:transform` and the database
 

@@ -241,9 +241,12 @@ stays fast.
 ## Not yet
 
 - Running a stylesheet from Studio.
-- Streaming large documents in bounded memory. Stylesheets written for
-  streaming (`streamable="yes"` modes, `xsl:source-document`,
-  accumulators) run, but read each document whole.
+- Streaming documents stored in the database, `xsl:source-document`
+  and accumulators in bounded memory. Stylesheets written for streaming
+  run, but read each such document whole. A file streamed from a
+  `streamable="yes"` mode through the Rust API
+  (`urdr_xslt::stream::Streamer`) is already transformed in bounded
+  memory.
 - Some of schema-aware XSLT: schema location hints (`xsi:schemaLocation`)
   in the documents validated, and checking ENTITY values against a
   document's unparsed entities.
