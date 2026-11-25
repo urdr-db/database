@@ -123,3 +123,16 @@ deleted; reading text gives the same terms for one definition and one set
 of versions, and any version change rebuilds the index first. The
 `ft.stats` record says whether the document was indexed at all. Packed
 postings are taken out of their shared records as described above.
+
+## A document in parts
+
+A document over 16 MB is indexed, and its entries removed, a part at a
+time (`FullTextIndex::parts`): its units are read in batches with their
+subtrees and ancestors (`NodeStore::read_partial_at`), units keep their
+numbers across batches, and each piece of a postings record (term,
+document, unit number, piece number; its first position and body) goes
+to an external sorter. At the end the pieces come back in term and unit
+order and are packed into records by the same rules as above, so the
+keys and values are exactly those of the whole document. Units records
+are made as the units are read and `ft.stats` counts them all. See
+[the index storage notes](indexes.md#documents-over-16-mb).

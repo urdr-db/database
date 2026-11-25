@@ -12,8 +12,10 @@ use urdr_nodestore::StoredDocument;
 use urdr_xdm::{AtomicValue, Item, NodeHandle, NodeKey, NodeKind, TreeSource};
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{DynamicContext, evaluate_atomized};
+use urdr_xq_functions::Namespace;
 use urdr_xq_plan::{
-    IndexPath, IndexStep, KeyKind, Op, OpKind, RangeField, RangeIndexSpec, lower, use_path_index,
+    Axis, IndexPath, IndexStep, KeyKind, Op, OpKind, RangeField, RangeIndexSpec, any_operator,
+    lower, use_path_index,
 };
 use urdr_xq_syntax::{Language, Version};
 
@@ -27,6 +29,120 @@ pub(crate) fn compile(expr: &str) -> Result<Op, String> {
     let module = analyze_query(expr, &context, &NoModules)
         .map_err(|e| format!("err:{}: {}", e.code(), e.message()))?;
     lower(&module).map_err(|e| format!("{}: {}", e.prefixed_code(), e.message))
+}
+
+/// Functions of the `fn` namespace a key that reads only its node's
+/// subtree may call: they work on the values they are given and look at
+/// no other node.
+const SUBTREE_FUNCTIONS: &[&str] = &[
+    "abs",
+    "avg",
+    "boolean",
+    "ceiling",
+    "codepoints-to-string",
+    "compare",
+    "concat",
+    "contains",
+    "count",
+    "data",
+    "distinct-values",
+    "empty",
+    "ends-with",
+    "exactly-one",
+    "exists",
+    "false",
+    "floor",
+    "format-integer",
+    "format-number",
+    "head",
+    "local-name",
+    "lower-case",
+    "matches",
+    "max",
+    "min",
+    "name",
+    "namespace-uri",
+    "normalize-space",
+    "normalize-unicode",
+    "not",
+    "number",
+    "one-or-more",
+    "replace",
+    "reverse",
+    "round",
+    "round-half-to-even",
+    "starts-with",
+    "string",
+    "string-join",
+    "string-length",
+    "string-to-codepoints",
+    "subsequence",
+    "substring",
+    "substring-after",
+    "substring-before",
+    "sum",
+    "tail",
+    "tokenize",
+    "translate",
+    "true",
+    "upper-case",
+    "zero-or-one",
+];
+
+/// Whether plan operator `op`, on its own, keeps a key inside its
+/// node's subtree: a step down (child, descendant, attribute, self), a
+/// function from [`SUBTREE_FUNCTIONS`] or `math`, or an operator that
+/// only combines its operands' values. Anything else (`/`, other axes,
+/// `doc()`, `root()`, variables, user functions, constructors) is not.
+fn stays_in_subtree(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::AxisStep { axis, .. } => matches!(
+            axis,
+            Axis::Child
+                | Axis::Descendant
+                | Axis::Attribute
+                | Axis::SelfAxis
+                | Axis::DescendantOrSelf
+        ),
+        OpKind::Call { function, .. } => match function.namespace {
+            Namespace::Fn => SUBTREE_FUNCTIONS.contains(&function.local),
+            Namespace::Math => true,
+            _ => false,
+        },
+        OpKind::Empty
+        | OpKind::Literal(_)
+        | OpKind::Sequence(_)
+        | OpKind::ContextItem
+        | OpKind::Position
+        | OpKind::Last
+        | OpKind::Path { .. }
+        | OpKind::Filter { .. }
+        | OpKind::GeneralComparison { .. }
+        | OpKind::ValueComparison { .. }
+        | OpKind::And(..)
+        | OpKind::Or(..)
+        | OpKind::LocalVariable(_)
+        | OpKind::If { .. }
+        | OpKind::Flwor { .. }
+        | OpKind::Quantified { .. }
+        | OpKind::Arithmetic { .. }
+        | OpKind::Unary { .. }
+        | OpKind::Range(..)
+        | OpKind::Concat(_)
+        | OpKind::SetOperation { .. }
+        | OpKind::NodeComparison { .. }
+        | OpKind::SimpleMap { .. }
+        | OpKind::InstanceOf { .. }
+        | OpKind::TreatAs { .. }
+        | OpKind::Cast { .. }
+        | OpKind::CastNumeric { .. }
+        | OpKind::CastError { .. }
+        | OpKind::Switch { .. }
+        | OpKind::Program { .. }
+        | OpKind::Compat { .. }
+        | OpKind::Collation { .. } => true,
+        _ => false,
+    }
 }
 
 /// Evaluates key expressions with the XQuery evaluator: the target node is
@@ -51,6 +167,11 @@ impl XQueryKeys {
 impl KeyEvaluator for XQueryKeys {
     fn check(&self, expr: &str) -> Result<(), String> {
         self.plan(expr).map(|_| ())
+    }
+
+    fn reads_subtree_only(&self, expr: &str) -> bool {
+        self.plan(expr)
+            .is_ok_and(|p| !any_operator(&p, &|op| !stays_in_subtree(op)))
     }
 
     fn evaluate(
@@ -163,4 +284,46 @@ pub(crate) fn specs(indexes: &[IndexInfo]) -> Vec<RangeIndexSpec> {
                 .collect(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Keys that look only down from their node are read in parts; keys
+    /// that look up, sideways, at the root, or at anything else are not.
+    #[test]
+    fn keys_that_look_only_down_read_their_subtree_only() {
+        let keys = XQueryKeys::default();
+        for down in [
+            ".",
+            "@when",
+            "form/orth",
+            "xs:date(@when)",
+            "lower-case(normalize-space(form/orth[1]))",
+            ".//sense/@n",
+            "count(sense) + 1",
+            "if (@type = 'main') then string(@n) else ()",
+            "for $s in sense return $s/@n",
+            "string-join(*/text(), ' ')",
+        ] {
+            assert!(keys.reads_subtree_only(down), "{down}");
+        }
+        for out in [
+            "../@id",
+            "ancestor::entry/@n",
+            "preceding-sibling::*[1]",
+            "following::x",
+            "/root/@v",
+            "//x",
+            "root(.)/@v",
+            "doc('x.xml')//y",
+            "id(@ref)",
+            "$v",
+            "base-uri(.)",
+            "not a key (",
+        ] {
+            assert!(!keys.reads_subtree_only(out), "{out}");
+        }
+    }
 }

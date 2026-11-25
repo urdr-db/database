@@ -321,6 +321,56 @@ when it is not a wrapper. An element with direct text over a large part
 of the document (a root with text of its own) still has its whole value
 in memory once, when it closes.
 
+## Documents over 16 MB
+
+`Catalog::store_xml` stores a document of more than `STREAM_MIN_BYTES`
+(16 MiB; `Catalog::set_stream_min_bytes` changes it) a batch of records
+at a time, with its path and value entries collected as above, so its
+size does not set the memory the store takes. Its full-text and range
+entries are not made in the same transaction: the store writes a
+pending mark (`P`, collection, document) in the catalog's meta tree, and
+the collection reports `indexes_deferred` until they are there, so
+searches and range comparisons take the slower route meanwhile and stay
+correct. After each job, while no transaction is open, the database's
+thread calls `Catalog::index_pending`, which adds each waiting
+document's full-text and range entries in a transaction of its own and
+deletes its mark.
+
+Neither step reads the document whole:
+
+- **Full-text entries** (`FullTextIndex::parts`, `FullTextParts`). The
+  document's units come from the path index (`PathIndex::lookup` for the
+  paths the unit steps match), in document order. They are read
+  4,096 at a time with `NodeStore::read_partial_at`, which reads each
+  unit's subtree and its ancestors with their attributes, so a unit's
+  text and inherited `xml:lang` are the same as in the whole document.
+  The pieces of the postings records (term, unit, positions) go through
+  an external sorter (`~sort-fulltext-N`) and are packed into records in
+  term and unit order at the end, byte for byte the records
+  `FullTextIndex::add` writes for the whole document.
+- **Range entries** (`RangeIndex::add_parts`, `RangeParts`). For an index
+  whose key expressions read only the target's subtree, the target's
+  nodes are read 4,096 at a time in the same way, and the count and
+  checksum of `idx.range.docs` are summed over the parts. Whether a key
+  reads only its subtree is `KeyEvaluator::reads_subtree_only`: the
+  engine's evaluator says yes when every step of the compiled key goes
+  down (child, descendant, attribute, self) and every function it calls
+  only works on the values it is given (`string`, `lower-case`,
+  `normalize-space`, casts, arithmetic and the like); `/`, `//`, other
+  axes, `root()`, `doc()`, `id()` and variables say no. An index with
+  such a key reads the document whole, once for all of them.
+
+Replacing or deleting a big document removes its entries the same way:
+the full-text and range entries by the parts above, then the path and
+value entries from its records read 1,024 chunks at a time
+(`NodeStore::open_cursor`, `PathEntries::remove`,
+`ValueEntries::remove_from`), and its chunks are deleted by the keys
+its directory gives, without reading them. A range removal checks the
+summed count and checksum against the recorded one at the end and, if
+they differ, deletes the document's remaining entries by reading the
+whole index, as for a whole document. A document still waiting for its
+full-text and range entries has none to remove; its mark goes with it.
+
 ## Declared range indexes (P1-14c)
 
 A declared index is one a user sets up on a collection so that the
