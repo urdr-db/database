@@ -1072,6 +1072,12 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "accumulator-original",
+        &["node()"],
+        "node()",
+    ),
+    (
+        Namespace::Urdr,
         "analyze-string",
         &["xs:string?", "xs:string"],
         "element(fn:analyze-string-result)",
@@ -1081,6 +1087,12 @@ static TYPES: &[Entry] = &[
         "analyze-string",
         &["xs:string?", "xs:string", "xs:string"],
         "element(fn:analyze-string-result)",
+    ),
+    (
+        Namespace::Urdr,
+        "copy-accumulators",
+        &["item()*", "item()*"],
+        "item()*",
     ),
     (
         Namespace::Urdr,

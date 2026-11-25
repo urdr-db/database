@@ -588,7 +588,9 @@ fn coerce(value: Expr, ty: Option<&SequenceType>, code: &str) -> Expr {
 /// keep their types, and an attribute whose typed value holds a QName or
 /// NOTATION cannot be copied on its own (`XTTE0950`).
 fn copy_of(items: Expr) -> Result<Expr> {
-    let text = "$Q{urn:urdr:xslt}_items ! (typeswitch (.) \
+    // Each copy keeps the accumulator values of its original (XSLT 3.0,
+    // "Copying Accumulator Values").
+    let text = "$Q{urn:urdr:xslt}_items ! Q{urn:urdr}copy-accumulators((typeswitch (.) \
         case document-node() | element() return $Q{urn:urdr:xslt}_copy \
         case attribute() return \
           if (some $v in data(.) satisfies ($v instance of Q{http://www.w3.org/2001/XMLSchema}QName \
@@ -599,7 +601,7 @@ fn copy_of(items: Expr) -> Result<Expr> {
         case text() return text { . } \
         case comment() return comment { . } \
         case processing-instruction() return processing-instruction { name(.) } { string(.) } \
-        default return .)";
+        default return .), .)";
     let copied = parse_template(
         text,
         vec![
@@ -1388,7 +1390,7 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                     g("n"),
                 );
                 let text = format!(
-                    "{items} ! (let {o} := . let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
+                    "{items} ! (let {o} := . return Q{{urn:urdr}}copy-accumulators((let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
                      if (empty({anc})) then {copy} else \
                      let {build} := function({slf}, {i}) {{ \
                        if ({i} gt count({anc})) then \
@@ -1402,7 +1404,7 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                      return typeswitch ({o}) \
                        case attribute() return {parent}/@*[node-name(.) eq node-name({o})] \
                        case namespace-node() return {namespaces} \
-                       default return {parent}/node())",
+                       default return {parent}/node()), {o}))",
                     items = g("_items"),
                     copy = g("_copy"),
                     ns = g("_ns"),
@@ -6461,7 +6463,24 @@ impl Gen<'_> {
                 } else {
                     Validation::Strip
                 };
-                if validation != Validation::Strip {
+                if validation != Validation::Strip && yes(x, "copy-accumulators") {
+                    // The validated copies keep the accumulator values of
+                    // the originals.
+                    let o = self.fresh("originals");
+                    let copied = copy_nodes(
+                        validation.content(var(o.clone())),
+                        !no(x, "copy-namespaces"),
+                    )?;
+                    let_(
+                        o.clone(),
+                        items,
+                        call(
+                            urdr_xq_functions::URDR_NAMESPACE,
+                            "copy-accumulators",
+                            vec![validation.apply(copied)?, var(o)],
+                        ),
+                    )
+                } else if validation != Validation::Strip {
                     let copied = copy_nodes(validation.content(items), !no(x, "copy-namespaces"))?;
                     validation.apply(copied)?
                 } else if x.name != "copy-of" || yes(x, "copy-accumulators") {
@@ -7207,6 +7226,18 @@ impl Gen<'_> {
                 body,
             );
         }
+        // A node of a copy made by `fn:copy-of` or `fn:snapshot` has the
+        // values of the node it was copied from ("Copying Accumulator
+        // Values").
+        let body = let_(
+            gname("node"),
+            call(
+                urdr_xq_functions::URDR_NAMESPACE,
+                "accumulator-original",
+                vec![gvar("node")],
+            ),
+            body,
+        );
         let body = if_(
             instance_of(gvar("node"), KindTest::AnyKind),
             if_(
