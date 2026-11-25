@@ -18,9 +18,10 @@
 //! URI, `fn:unparsed-text` or an HTTP client, must ask [`Sandbox`] first
 //! and use only the path it returns. Paths are resolved (`..` and symbolic
 //! links) before they are compared, so a link inside an allowed folder
-//! cannot point out of it. A link that changes between the check and the
-//! use is the caller's to guard against, by opening the returned path
-//! without following links where the platform allows.
+//! cannot point out of it. A link put in place between the check and the
+//! use could still lead elsewhere, so a feature that reads a file opens it
+//! with [`Sandbox::open_file`], which walks down from the allowed folder
+//! without following any link.
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
@@ -205,6 +206,39 @@ impl Sandbox {
         }
     }
 
+    /// Opens the file `path` for reading, as [`Sandbox::file`] allows it,
+    /// and gives it with its resolved path. The file is opened from the
+    /// allowed folder down, one name at a time, following no symbolic
+    /// link on the way: the path [`Sandbox::file`] resolved has none, so a
+    /// link found now was put there since the check, and the open fails
+    /// rather than leave the folder. Only a plain file opens; a pipe is
+    /// opened without waiting for a writer (Unix), and refused.
+    ///
+    /// # Errors
+    /// As [`Sandbox::file`]; [`AccessError::Denied`] also if the file is
+    /// missing, not a plain file, or changed since the check.
+    pub fn open_file(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+    ) -> Result<(std::fs::File, PathBuf), AccessError> {
+        let resolved = self.file(access, user, path)?;
+        let denied =
+            |why: &dyn fmt::Display| AccessError::Denied(format!("{}: {why}", path.display()));
+        // The outermost allowed folder holding it (a folder can be allowed
+        // both on its own and inside another), so the walk without links
+        // covers as much of the path as it can.
+        let (root, inside) = self
+            .folders
+            .iter()
+            .filter_map(|f| resolved.strip_prefix(f).ok().map(|rest| (f, rest)))
+            .min_by_key(|(f, _)| f.as_os_str().len())
+            .ok_or_else(|| denied(&"it is not open to queries"))?;
+        let file = open_beneath(root, inside).map_err(|e| denied(&e))?;
+        Ok((file, resolved))
+    }
+
     /// Checks that `user` may connect to `host` on `port`: the user needs
     /// the `network` grant, and a host pattern must match.
     pub fn host(
@@ -249,6 +283,43 @@ impl Sandbox {
     }
 }
 
+/// Opens the plain file at `inside`, a relative path, in the folder
+/// `root`, one name at a time without following any symbolic link: a
+/// link anywhere on the way fails the open. A pipe is opened without
+/// waiting for a writer (Unix), then refused with the other files that
+/// are not plain.
+fn open_beneath(root: &Path, inside: &Path) -> std::io::Result<std::fs::File> {
+    use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
+    use std::io::{Error, ErrorKind};
+
+    let mut names = Vec::new();
+    for c in inside.components() {
+        match c {
+            Component::Normal(name) => names.push(name),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "not a plain path")),
+        }
+    }
+    let Some((file_name, folders)) = names.split_last() else {
+        return Err(Error::new(ErrorKind::InvalidInput, "a folder, not a file"));
+    };
+    let mut dir = cap_std::fs::Dir::open_ambient_dir(root, cap_std::ambient_authority())?;
+    for name in folders {
+        dir = dir.open_dir_nofollow(name)?;
+    }
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).follow(FollowSymlinks::No);
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+    }
+    let file = dir.open_with(file_name, &options)?.into_std();
+    if !file.metadata()?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, "not a plain file"));
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -269,6 +340,43 @@ mod tests {
         assert!(p("10.0.0.1").matches("10.0.0.1", 1));
         for bad in ["", "*", "*.", "a*b.org", "host:port", "host:99999", "a/b"] {
             assert!(HostPattern::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Files open below the folder; links anywhere on the way, which the
+    /// check resolved away and so were put there since, fail the open.
+    #[test]
+    fn opens_without_following_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("open");
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        std::fs::write(root.join("sub/a.txt"), "a").unwrap();
+        let read = |rel: &str| {
+            open_beneath(&root, Path::new(rel)).map(|mut f| {
+                let mut s = String::new();
+                std::io::Read::read_to_string(&mut f, &mut s).unwrap();
+                s
+            })
+        };
+        assert_eq!(read("sub/a.txt").unwrap(), "a");
+        assert!(read("sub").is_err(), "a folder");
+        assert!(read("sub/../sub/a.txt").is_err(), "not a plain path");
+        assert!(read("missing.txt").is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            std::fs::write(dir.path().join("secret.txt"), "s").unwrap();
+            symlink(dir.path().join("secret.txt"), root.join("link.txt")).unwrap();
+            symlink(root.join("sub/a.txt"), root.join("inner.txt")).unwrap();
+            symlink(dir.path(), root.join("door")).unwrap();
+            symlink(root.join("sub"), root.join("sublink")).unwrap();
+            for rel in ["link.txt", "inner.txt", "door/secret.txt", "sublink/a.txt"] {
+                assert!(read(rel).is_err(), "{rel}");
+            }
+            // A pipe is refused without waiting for a writer.
+            let fifo = root.join("fifo");
+            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR).unwrap();
+            assert!(read("fifo").is_err());
         }
     }
 }

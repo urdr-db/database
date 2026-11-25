@@ -18,17 +18,19 @@
 //! external entity or DTD of a file is read.
 
 use std::collections::HashMap;
-use std::fs::File;
 use std::io::Read;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use urdr_security::access::AccessControl;
 use urdr_security::sandbox::Sandbox;
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::{ParseOptions, parse_tree};
-use urdr_xq_exec::DynamicError;
+use urdr_xq_exec::{DynamicError, Interrupt, Reservation};
 use urdr_xq_plan::Span;
+
+/// What reading an XML file gave.
+type Parsed = Result<NodeHandle, DynamicError>;
 
 /// The files one query may read, and the XML documents it has read.
 #[derive(Debug)]
@@ -38,8 +40,12 @@ pub(crate) struct Outside {
     user: String,
     /// The query's memory limit: no file read may be larger.
     max_bytes: Option<usize>,
-    /// The XML documents read so far, by URI.
-    docs: Mutex<HashMap<String, Result<NodeHandle, DynamicError>>>,
+    /// The query's interrupt, which file bytes are counted against
+    /// ([`Outside::count_memory_in`]).
+    interrupt: OnceLock<Interrupt>,
+    /// The XML documents read so far, by URI, each with the memory it
+    /// holds for the rest of the query.
+    docs: Mutex<HashMap<String, (Parsed, Option<Reservation>)>>,
 }
 
 /// Why a file could not be read.
@@ -50,6 +56,9 @@ enum Failure {
     Unreadable(String),
     /// Larger than the query's memory limit.
     TooLarge(String),
+    /// Over the query's memory limit together with what it holds: the
+    /// query is stopped.
+    Total(DynamicError),
 }
 
 /// The error the text resource functions raise for a URI that names no
@@ -80,8 +89,16 @@ impl Outside {
             access,
             user: user.to_owned(),
             max_bytes,
+            interrupt: OnceLock::new(),
             docs: Mutex::default(),
         }
+    }
+
+    /// Counts the bytes of the files the query reads against `interrupt`'s
+    /// memory limit, together with everything else the query holds. The
+    /// first call wins.
+    pub(crate) fn count_memory_in(&self, interrupt: &Interrupt) {
+        let _ = self.interrupt.set(interrupt.clone());
     }
 
     /// `Some(outside)` if `uri` is a `file:` URI, for `outside` to read;
@@ -107,19 +124,25 @@ impl Outside {
     /// node every time within the query.
     pub(crate) fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(got) = docs.get(uri) {
+        if let Some((got, _)) = docs.get(uri) {
             return got.clone();
         }
-        let got = self.parse(uri);
-        docs.insert(uri.to_owned(), got.clone());
+        let (got, held) = match self.parse(uri) {
+            Ok((node, held)) => (Ok(node), held),
+            Err(e) => (Err(e), None),
+        };
+        docs.insert(uri.to_owned(), (got.clone(), held));
         got
     }
 
-    fn parse(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
-        let bytes = self.read(uri).map_err(|f| match f {
+    /// The document node of `uri`, with the memory it holds: counted as
+    /// the file's size, a rough measure of its tree.
+    fn parse(&self, uri: &str) -> Result<(NodeHandle, Option<Reservation>), DynamicError> {
+        let (bytes, held) = self.read(uri).map_err(|f| match f {
             Failure::BadUri(why) => error("FODC0005", why),
             Failure::Unreadable(why) => error("FODC0002", why),
             Failure::TooLarge(why) => limit(why),
+            Failure::Total(e) => e,
         })?;
         let options = ParseOptions {
             base_uri: Some(uri),
@@ -127,13 +150,13 @@ impl Outside {
         };
         let tree = parse_tree(&bytes, options)
             .map_err(|e| error("FODC0002", format!("cannot read '{uri}' as XML: {e}")))?;
-        Ok(tree.root_handle())
+        Ok((tree.root_handle(), held))
     }
 
     /// The bytes of the file `uri`, for `fn:json-doc` and the external
     /// entities of `fn:parse-xml`.
     pub(crate) fn bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
-        self.read(uri).map_err(text_error)
+        self.read(uri).map(|(bytes, _)| bytes).map_err(text_error)
     }
 
     /// The text of the file `uri`, for `fn:unparsed-text`: decoded by its
@@ -150,7 +173,7 @@ impl Outside {
             })?),
             None => None,
         };
-        let bytes = self.read(uri).map_err(text_error)?;
+        let (bytes, _held) = self.read(uri).map_err(text_error)?;
         decode(&bytes, named).ok_or_else(|| {
             error(
                 "FOUT1190",
@@ -159,40 +182,46 @@ impl Outside {
         })
     }
 
-    /// Reads the file `uri` if the sandbox allows it.
-    fn read(&self, uri: &str) -> Result<Vec<u8>, Failure> {
+    /// Reads the file `uri` if the sandbox allows it, and counts its
+    /// bytes against the query's memory until the reservation it gives is
+    /// dropped.
+    fn read(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let path = file_path(uri).ok_or_else(|| {
             Failure::BadUri(format!(
                 "'{uri}' is not a file URI this server can read: use file:///absolute/path"
             ))
         })?;
         let unreadable = |why: String| Failure::Unreadable(format!("cannot read '{uri}': {why}"));
-        let resolved = self
+        // Opened from the allowed folder down without following links, so
+        // nothing swapped in since the check can lead out of it.
+        let (file, _) = self
             .sandbox
-            .file(&self.access, &self.user, &path)
+            .open_file(&self.access, &self.user, &path)
             .map_err(|e| unreadable(e.to_string()))?;
-        // Only plain files: reading a device or a pipe might never end.
-        let meta = std::fs::metadata(&resolved).map_err(|e| unreadable(e.to_string()))?;
-        if !meta.is_file() {
-            return Err(unreadable("it is not a file".to_owned()));
-        }
+        let size = file
+            .metadata()
+            .map_err(|e| unreadable(e.to_string()))?
+            .len();
         let too_large = |size: u64, max: usize| {
             Failure::TooLarge(format!(
                 "'{uri}' is {size} bytes, over the query memory limit of {max} bytes"
             ))
         };
         if let Some(max) = self.max_bytes
-            && meta.len() > max as u64
+            && size > max as u64
         {
-            return Err(too_large(meta.len(), max));
+            return Err(too_large(size, max));
         }
-        let file = File::open(&resolved).map_err(|e| unreadable(e.to_string()))?;
-        // The path the sandbox gave has no links in it. If one was put in
-        // its place since, the file opened may lie elsewhere: check again.
-        let opened = file.metadata().map_err(|e| unreadable(e.to_string()))?;
-        if !opened.is_file() || resolved.canonicalize().ok().as_ref() != Some(&resolved) {
-            return Err(unreadable("it changed while it was read".to_owned()));
-        }
+        // Counted with what the query already holds: many files that each
+        // fit may not fit together.
+        let over = |e: DynamicError| Failure::Total(e);
+        let mut reservation = match self.interrupt.get() {
+            Some(i) => Some(
+                i.reserve(usize::try_from(size).unwrap_or(usize::MAX), Span::default())
+                    .map_err(over)?,
+            ),
+            None => None,
+        };
         let cap = self.max_bytes.map_or(u64::MAX, |m| m as u64 + 1);
         let mut bytes = Vec::new();
         file.take(cap)
@@ -203,7 +232,14 @@ impl Outside {
         {
             return Err(too_large(bytes.len() as u64, max));
         }
-        Ok(bytes)
+        // The file may have grown since its size was read.
+        if let Some(r) = &mut reservation
+            && let Some(more) = (bytes.len() as u64).checked_sub(size).filter(|m| *m > 0)
+        {
+            r.grow(usize::try_from(more).unwrap_or(usize::MAX), Span::default())
+                .map_err(over)?;
+        }
+        Ok((bytes, reservation))
     }
 }
 
@@ -219,6 +255,7 @@ fn text_error(f: Failure) -> DynamicError {
     match f {
         Failure::BadUri(why) | Failure::Unreadable(why) => error("FOUT1170", why),
         Failure::TooLarge(why) => limit(why),
+        Failure::Total(e) => e,
     }
 }
 

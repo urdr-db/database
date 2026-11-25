@@ -1674,6 +1674,14 @@ fn not_read(uri: &str) -> DynamicError {
 }
 
 impl Available {
+    /// Counts the bytes of the files the query reads against
+    /// `interrupt`'s memory limit, with all the query holds.
+    pub(crate) fn count_memory_in(&self, interrupt: &urdr_xq_exec::Interrupt) {
+        if let Some(outside) = &self.outside {
+            outside.count_memory_in(interrupt);
+        }
+    }
+
     fn handle(&self, db: &str, path: &str) -> Option<NodeHandle> {
         let doc = self.databases.get(db)?.docs.get(path)?;
         let root = doc.root();

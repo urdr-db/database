@@ -274,6 +274,11 @@ fn evaluate(
     let mut context_item = None;
     let mut prefetched = None;
     let mut read = None;
+    let interrupt = Interrupt::with_memory_limit(
+        settings.deadline,
+        Some(cancel.flag()),
+        settings.limits.memory,
+    );
     let uses_documents = request.context.is_some()
         || !document_calls(&plan).is_empty()
         || index_scans(&plan).iter().any(|s| s.source.is_some())
@@ -320,6 +325,7 @@ fn evaluate(
         });
         prefetched = Some(Arc::clone(&p));
         index = Some(p as Arc<dyn IndexResults>);
+        available.count_memory_in(&interrupt);
         let available = Arc::new(available);
         read = Some(Arc::clone(&available));
         documents = Some(available as Arc<dyn AvailableDocuments>);
@@ -329,11 +335,7 @@ fn evaluate(
         variables,
         index,
         documents,
-        interrupt: Interrupt::with_memory_limit(
-            settings.deadline,
-            Some(cancel.flag()),
-            settings.limits.memory,
-        ),
+        interrupt,
         implicit_timezone: settings.implicit_timezone,
         transformer: Some(Arc::new(crate::transform::QueryTransformer {
             resources: Arc::clone(resources),
