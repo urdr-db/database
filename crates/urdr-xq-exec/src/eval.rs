@@ -7,7 +7,7 @@
 //! quantifier's iteration or a closure can keep its bindings cheaply.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::iter;
 use std::rc::Rc;
@@ -92,6 +92,10 @@ pub(crate) struct Query<'a> {
     /// accumulators `urdr:use-accumulators` restricted; every
     /// accumulator applies to the others.
     pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
+    /// The keys of the `urdr:guard` calls being evaluated, to find a
+    /// circularity such as an accumulator rule that reads its own
+    /// accumulator.
+    pub(crate) guards: Rc<RefCell<HashSet<String>>>,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
@@ -188,6 +192,7 @@ impl<'a> Query<'a> {
             collations: program.collations,
             scores: Rc::clone(&self.scores),
             accumulators: Rc::clone(&self.accumulators),
+            guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
@@ -619,6 +624,7 @@ pub(crate) fn run_updating<'a>(
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
         accumulators: Rc::default(),
+        guards: Rc::default(),
         memo: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),

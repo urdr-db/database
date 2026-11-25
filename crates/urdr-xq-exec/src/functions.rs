@@ -929,6 +929,9 @@ pub(crate) fn builtin(
     if f.namespace == Namespace::Urdr && f.local == "accumulator-applicable" {
         return Ok(accumulator_applicable(&args, cx));
     }
+    if f.namespace == Namespace::Urdr && f.local == "guard" {
+        return guard(&args, cx, span);
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
@@ -2033,6 +2036,42 @@ fn use_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
         }
     }
     items
+}
+
+/// `urdr:guard($key as xs:string, $code as xs:string, $f as function()
+/// as item()*) as item()*`: the result of `$f()`, unless a call with the
+/// same `$key` is being evaluated already, which raises the error `$code`
+/// (in the `err` namespace). XSLT uses it for circularities that must be
+/// errors rather than endless recursion: `XTDE3400` for an accumulator
+/// rule that reads its own accumulator and `XTDE0640` for a key that uses
+/// itself.
+fn guard(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let text = |i: usize| match args.get(i).map(Vec::as_slice) {
+        Some([Item::Atomic(a)]) => a.as_str().map(str::to_owned),
+        _ => None,
+    };
+    let (Some(key), Some(code)) = (text(0), text(1)) else {
+        return Err(type_error(
+            "urdr:guard takes a key and an error code, each one string",
+            span,
+        ));
+    };
+    let f = one_function(args.get(2).map_or(&[][..], Vec::as_slice), span)?;
+    expect_arity(f, 0, span)?;
+    if !cx.q.guards.borrow_mut().insert(key.clone()) {
+        let code = urdr_xdm::QName::new(Some(crate::ERR_NAMESPACE), Some("err"), &code);
+        let message = format!("a circularity: {key} is needed in the course of its own evaluation");
+        return Err(raise(
+            vec![
+                vec![Item::Atomic(AtomicValue::qname(code))],
+                vec![Item::Atomic(AtomicValue::string(message))],
+            ],
+            span,
+        ));
+    }
+    let r = apply(f, Vec::new(), cx, span);
+    cx.q.guards.borrow_mut().remove(&key);
+    r
 }
 
 /// `urdr:accumulator-applicable($node as node(), $name as xs:string) as

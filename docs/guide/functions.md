@@ -158,6 +158,24 @@ Accumulators are named as EQNames, `Q{uri}local`.
 
 The marks last for one query or transformation.
 
+## Circularities (`urdr:guard`)
+
+`urdr:guard($key, $code, $f)` returns `$f()`, the result of a function
+of no arguments. If a call with the same `$key` is being evaluated
+already, it raises the error `$code` in the `err` namespace instead, so a
+circularity is an error rather than recursion that runs out of stack.
+XSLT uses it for `XTDE3400`, an accumulator rule that needs its own
+accumulator's value at the node it is computing (the key names the
+accumulator, the node and the phase), and `XTDE0640`, a key whose pattern
+or values need the key itself.
+
+```xquery
+declare function local:f($n) {
+  urdr:guard('f', 'XTDE0640', function() { if ($n gt 0) then local:f($n - 1) else 0 })
+};
+local:f(1)   (: raises err:XTDE0640 :)
+```
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
