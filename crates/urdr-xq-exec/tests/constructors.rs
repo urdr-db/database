@@ -277,6 +277,12 @@ fn namespace_nodes_and_element_names() {
         ),
         "u1"
     );
+    // Once a namespace node binds the prefix fixup chose for the name,
+    // another binding of that prefix conflicts.
+    assert_eq!(
+        error("element { QName('u1', 'p:e') } { namespace p { 'u1' }, namespace p { 'u2' } }"),
+        "err:XQDY0102"
+    );
     // A default namespace on an element in no namespace is an error.
     assert_eq!(
         error("element e { namespace { '' } { 'u' } }"),

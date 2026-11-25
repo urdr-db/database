@@ -32,6 +32,7 @@ The built-in `admin` user has the built-in `admin` role, which allows everything
 | List a database's collections | `manage` on the database, or `read` on at least one of its collections; only readable collections are listed |
 | List databases | nothing; only databases whose collections the user could list are shown |
 | Run a query with a context document | `read` on the document's collection or above |
+| Import a stored library module (`import module`, `fn:load-xquery-module`) | `read` on the module's collection or above, and every user who may write to that collection must hold all of the caller's privileges (decision `module-imports`) |
 | Create, change or drop users and roles; grant and revoke | `manage-users`, plus what is handed out (see below) |
 | Change your own password | nothing |
 | From a query: read or write a file | `files`, and a folder the server opens (see Sandbox) |
@@ -44,6 +45,7 @@ Things to know:
 
 - `manage-users` is not a way to more privileges (decision 76). A user who has it may only hand out what they hold themselves: a grant they have (or a larger one on the same thing or above it), and a role whose every grant they have. Only administrators give the `admin` role. They may also only change the password of, or drop, a user whose every privilege they hold, since taking over a stronger account would be a way up too. Administrators may do all of this without limits. Taking privileges away (`revoke`, `remove_role`, `drop_role`) needs only `manage-users`.
 - Whoever creates a database gets `manage` on it as a grant of their own (decision 49), unless they could manage it already. It is not added to any role, so other holders of the creator's roles get no access. An administrator can take it away with `revoke_user`.
+- A library module runs with the privileges of whoever imports it, so code is the same kind of way up as an account (decision `module-imports`). A module loads only if every user who may write to its collection holds all of the importer's privileges (`AccessControl::writers_lacking`); the administrators hold everything, and the importer is not counted. The refusal is `err:XQST0059`, naming those users only to someone with `manage-users`. It is checked against current grants on every run, kept plans included.
 - Changes apply at once, also to users who are logged in: their next request is checked against the new grants.
 - Dropping a database or collection also removes every grant on it, in roles and users' own grants alike, so a new one created later under the same name does not inherit them.
 

@@ -101,12 +101,35 @@ Two differences to watch for:
 
 ### Your own library modules
 
-Importing a library module **stored in the database** does not work
-yet: `import module namespace x = "..." at
-"/edition/modules/x.xqm"` answers `err:XQST0059` (module not found). An
-eXist-db or BaseX application spread over many stored `.xqm` files
-cannot run inside Urdr as it is today; keep the main logic in your
-application and send Urdr the queries.
+Library modules stored in the database work as in eXist-db: store the
+`.xqm` files in a collection and import them with `at` ([Library
+modules](modules.md)). Three things change.
+
+- **Locations.** Write `/database/path`, as for `doc()`: eXist-db's
+  `xmldb:exist:///db/apps/edition/modules/text.xqm` or
+  `/db/apps/edition/modules/text.xqm` becomes, say,
+  `/edition/modules/text.xqm`. `xmldb:` locations are refused with
+  `err:XQST0059`. Relative locations inside a module (`at "util.xqm"`)
+  keep working unchanged, so a module folder that keeps its layout needs
+  no edits.
+- **Loading the files.** `urdr import ./modules edition modules`
+  stores every `.xqm`, `.xql` and `.xq` file as
+  text, sub-folders as sub-collections. BaseX modules installed in its
+  repository (`REPO INSTALL`) are found by namespace alone; in Urdr they
+  need an `at` location pointing at where you stored them.
+- **Who may load them.** A module runs with the rights of whoever runs
+  the query, so Urdr loads it only if everyone who may write to its
+  collection already holds all of that person's privileges. eXist-db's
+  usual layout, an application under `/db/apps` that only an
+  administrator changes and users only read, fits this as it is. If a
+  developer account writes the modules, it needs every privilege of the
+  users who run them, and an administrator's own queries cannot import
+  them ([who may load a module](modules.md#who-may-load-a-module)).
+  eXist-db's execute bit and setuid modules have no counterpart: modules
+  always run as the caller.
+
+Modules that call eXist-db or BaseX extension functions (above) still
+fail where those functions are called.
 
 ## Updates: XQuery Update instead of `update insert`
 
@@ -174,15 +197,17 @@ Make a backup as you usually do (the dashboard's **Trigger Backup**, or
 `bin/backup.sh`; unzip it if it is a zip). The backup is a folder tree
 with your documents as files, which `urdr import` loads directly.
 
-Each folder of an eXist-db backup also holds a `__contents__.xml` file
-describing it. `urdr import` would store those as documents too, so
-delete them first, then import the folder of one project's collection
-(below, `backup/db/edition`; the folder names follow your collections):
+Import the folder of one project's collection (below,
+`backup/db/edition`; the folder names follow your collections). `--all`
+keeps the images, PDFs and other files beside your documents:
 
 ```sh
-find backup/db/edition -name __contents__.xml -delete
-urdr import --ca urdr-data/tls/server.crt backup/db/edition edition letters
+urdr import --all --ca urdr-data/tls/server.crt backup/db/edition edition letters
 ```
+
+Each folder of an eXist-db backup also holds a `__contents__.xml` file
+describing it for eXist-db's restore. `urdr import` recognises these and
+leaves them out, so there is nothing to delete first.
 
 That stores everything under `backup/db/edition` in the collection
 `letters` of the database `edition`. The database must exist (create it
@@ -201,17 +226,21 @@ folder, and `urdr import` loads that folder in the same way:
 ```
 
 ```sh
-urdr import --ca urdr-data/tls/server.crt /tmp/edition edition letters
+urdr import --all --ca urdr-data/tls/server.crt /tmp/edition edition letters
 ```
 
 ### What `urdr import` takes
 
 It stores `.xml` files and schemas and stylesheets (`.xsd`, `.rng`,
 `.sch`, `.xsl`, `.xslt`) as XML, and XQuery files (`.xq`, `.xqy`,
-`.xquery`, `.xql`, `.xqm`) byte for byte. **Everything else is skipped**,
-images and PDFs included; the summary line says how many
-(`skipped 1 file`). Store those with a client or an HTTP `PUT`
-([Storing and fetching documents over HTTP](http/documents.md#binary-files-and-query-files)).
+`.xquery`, `.xql`, `.xqm`) byte for byte. Without `--all`, **everything
+else is skipped**, images and PDFs included: the summary line says how
+many (`skipped 1 file`), and a note suggests `--all`. With `--all`, those
+files are stored too, exactly as they are, as binary resources; hidden
+files and folders (names starting with `.`, such as `.git`) are still
+left out. In Studio, **Upload folder** offers **Store the N skipped
+files too** after an upload that skipped some (decision
+`import-all-files`).
 A file that is not well-formed is listed and the rest go on. Running the
 import again replaces the documents, so you can fix a file and repeat.
 

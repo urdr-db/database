@@ -6,7 +6,7 @@
 // right-click on a database, collection or document lists what can be done
 // with it.
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
-import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS } from "@urdr/client";
+import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS, importKind } from "@urdr/client";
 import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
@@ -44,12 +44,22 @@ function editable(r: ResourceEntry): boolean {
 const UPLOAD_EXTENSIONS: readonly string[] = [...IMPORT_XML_EXTENSIONS, ...IMPORT_BINARY_EXTENSIONS];
 const UPLOADS = new RegExp(`\\.(${UPLOAD_EXTENSIONS.join("|")})$`, "i");
 
+/** Skipped files that `all` would store: images, PDFs and other files,
+ * not hidden ones, links or eXist-db's backup descriptors (decision
+ * `import-all-files`). */
+function keepable(r: ImportReport): Set<string> {
+  return new Set(r.skipped.filter((p) => importKind(p) === "skip" && importKind(p, { all: true }) !== "skip"));
+}
+
 /** What a folder import did, in a sentence or two. */
 function importSummary(folder: string, r: ImportReport): string {
   const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
   const parts = [`Imported ${folder}: stored ${n(r.stored, "document", "documents")} (${formatSize(r.bytes)})`];
   if (r.collections > 0) parts.push(`created ${n(r.collections, "collection", "collections")}`);
-  if (r.skipped.length > 0) parts.push(`skipped ${n(r.skipped.length, "file", "files")} that ${r.skipped.length === 1 ? "is" : "are"} not XML, a schema, a stylesheet or a query`);
+  const others = keepable(r).size;
+  if (others > 0) parts.push(`skipped ${n(others, "file", "files")} that ${others === 1 ? "is" : "are"} not XML, a schema, a stylesheet or a query`);
+  const left = r.skipped.length - others;
+  if (left > 0) parts.push(`left out ${n(left, "hidden file, link or eXist-db backup file", "hidden files, links or eXist-db backup files")}`);
   let text = `${parts.join(", ")}.`;
   if (r.buildLeftToServer) text += " The server builds the value index once the database is idle; queries give the same answers meanwhile, more slowly.";
   if (r.failed.length > 0) {
@@ -144,7 +154,9 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const [listingError, setListingError] = useState<string>();
   const [doc, setDoc] = useState<ResourceEntry>();
   const [modal, setModal] = useState<Modal>();
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string }>();
+  /** A message over the listing; `offer` is a button that acts on it, such
+   * as storing the files an import skipped. */
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string; offer?: { label: string; run: () => void } }>();
   const upload = useRef<HTMLInputElement>(null);
   const uploadTo = useRef<Place | undefined>(undefined);
   const folderUpload = useRef<HTMLInputElement | null>(null);
@@ -331,8 +343,13 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     await importEntries(place, root, entries);
   };
 
-  /** Imports a folder's files into a collection, as Upload folder does. */
-  const importEntries = async (place: Place, root: string, entries: ImportEntry[]) => {
+  /**
+   * Imports a folder's files into a collection, as Upload folder does.
+   * When it skipped files that `all` would store, such as images and PDFs,
+   * the summary offers to store just those too, byte for byte (decision
+   * `import-all-files`).
+   */
+  const importEntries = async (place: Place, root: string, entries: ImportEntry[], all = false) => {
     const stop = new AbortController();
     setImporting(stop);
     setNotice({ kind: "ok", text: `Importing ${root}…` });
@@ -340,6 +357,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     let error: string | undefined;
     try {
       report = await client.importFiles(place.database, place.path, entries, {
+        all,
         signal: stop.signal,
         onProgress: (p) => setNotice({ kind: "ok", text: `Importing ${root}: ${p.stored + p.failed} of ${p.total}…` }),
       });
@@ -349,7 +367,22 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       setImporting(undefined);
     }
     await refresh(place);
-    setNotice(error ? { kind: "error", text: error } : { kind: report!.failed.length ? "error" : "ok", text: importSummary(root, report!) });
+    if (error || !report) {
+      setNotice({ kind: "error", text: error ?? "The import did not finish." });
+      return;
+    }
+    const skipped = keepable(report);
+    const rest = all ? [] : entries.filter((e) => e.kind !== "folder" && e.kind !== "skip" && skipped.has(e.path));
+    setNotice({
+      kind: report.failed.length ? "error" : "ok",
+      text: importSummary(root, report),
+      offer: rest.length
+        ? {
+            label: `Store the ${rest.length.toLocaleString()} skipped ${rest.length === 1 ? "file" : "files"} too`,
+            run: () => void importEntries(place, root, rest, true),
+          }
+        : undefined,
+    });
   };
 
   /** Whether files are being dragged over the listing, which takes them. */
@@ -702,6 +735,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
               {notice && (
                 <div className={`notice ${notice.kind} inline`} role={notice.kind === "error" ? "alert" : "status"}>
                   {notice.text}
+                  {notice.offer && !importing && (
+                    <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={notice.offer.run}>
+                      {notice.offer.label}
+                    </button>
+                  )}
                   {importing && (
                     <button type="button" className="btn" style={{ marginLeft: 8 }} onClick={() => importing.abort()}>
                       Stop

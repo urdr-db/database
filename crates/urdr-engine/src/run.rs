@@ -25,9 +25,11 @@ use urdr_xq_update::PendingUpdates;
 
 use crate::available::{Available, Prefetched};
 use crate::error::{EngineError, ErrorCode};
+use crate::plans::Planned;
 use crate::query::{
     CancelToken, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest, SerializedItem,
 };
+use crate::query_modules::{QueryImports, QueryModules, StoredModules};
 use crate::query_schemas::QuerySchemas;
 use crate::resources::Resources;
 use crate::schemas::{Sources, Web};
@@ -337,6 +339,14 @@ fn evaluate(
         documents,
         interrupt,
         implicit_timezone: settings.implicit_timezone,
+        modules: Some(Arc::new(QueryModules {
+            resources: Arc::clone(resources),
+            user: user.to_owned(),
+            context: request
+                .context
+                .as_ref()
+                .map(|d| format!("/{}/{}", d.database, d.path)),
+        })),
         transformer: Some(Arc::new(crate::transform::QueryTransformer {
             resources: Arc::clone(resources),
             user: user.to_owned(),
@@ -398,8 +408,18 @@ fn plan(
             Vec::new()
         },
     );
-    if let Some(found) = key.as_ref().and_then(|k| resources.plans.get(k)) {
-        return Ok(found);
+    let base = request
+        .context
+        .as_ref()
+        .map(|d| format!("/{}/{}", d.database, d.path));
+    if let Some(found) = key.as_ref().and_then(|k| resources.plans.get(k))
+        && found
+            .context
+            .as_ref()
+            .is_none_or(|c| Some(c) == base.as_ref())
+        && found.modules.iter().all(|m| m.holds(resources, user))
+    {
+        return Ok(found.plan);
     }
     let mut static_context = StaticContext::new(language, Version::V3_1);
     // XQuery queries may update stored documents (U-04).
@@ -412,23 +432,17 @@ fn plan(
             .map(|n| ExpandedName::new(&*n.namespace, &*n.local))
             .collect();
     }
-    let base = request
-        .context
-        .as_ref()
-        .map(|d| format!("/{}/{}", d.database, d.path));
-    let schemas = QuerySchemas::new(Sources::new(resources, web, user), base);
-    let program = analyze_program(&request.query, &static_context, &schemas).map_err(|e| {
-        EngineError::query(
-            crate::W3C_ERRORS,
-            e.code(),
-            e.message(),
-            (e.span().start, e.span().end),
-        )
-    })?;
+    let imports = QueryImports {
+        schemas: QuerySchemas::new(Sources::new(resources, web, user), base.clone()),
+        modules: StoredModules::new(resources, user, base),
+    };
+    let program =
+        analyze_program(&request.query, &static_context, &imports).map_err(|e| static_error(&e))?;
     let module = &program.main;
     let outputs = output_declarations(module, &static_context);
     let options = LowerOptions {
         schemas: &program.schemas,
+        libraries: &program.libraries,
         ..LowerOptions::default()
     };
     let plan = lower_with(module, &options).map_err(|e| {
@@ -438,15 +452,35 @@ fn plan(
     // declared range indexes are added with the context document's
     // collection, where only exact answers use them (decision 56).
     let planned = (use_path_index(plan), outputs);
-    // Imported modules and schemas depend on what is stored and on the
-    // user, so only plans without them are kept.
+    // Imported schemas depend on what is stored and on the user, so plans
+    // with them are not kept; plans with modules are, with the stamps of
+    // the modules, checked before each use.
     if let Some(key) = key
-        && program.libraries.is_empty()
         && program.schemas.is_empty()
     {
-        resources.plans.put(key, planned.clone());
+        resources.plans.put(
+            key,
+            Planned {
+                plan: planned.clone(),
+                modules: imports.modules.read(),
+                context: imports.modules.used_context(),
+            },
+        );
     }
     Ok(planned)
+}
+
+/// A static error as the engine reports it. An error inside an imported
+/// library module points at the query's `import module` that led to it,
+/// and its message names the module's place, line and column.
+fn static_error(e: &urdr_xq_analyze::StaticError) -> EngineError {
+    let span = e.import_span().unwrap_or_else(|| e.span());
+    let message = match (e.location(), e.module()) {
+        (Some(place), _) => format!("in module {place}: {}", e.message()),
+        (None, Some(namespace)) => format!("in module {namespace}: {}", e.message()),
+        (None, None) => e.message().to_owned(),
+    };
+    EngineError::query(crate::W3C_ERRORS, e.code(), message, (span.start, span.end))
 }
 
 /// The plan the query would run with, as indented text, without running

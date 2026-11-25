@@ -65,6 +65,7 @@ mod outline;
 mod outside;
 mod plans;
 mod query;
+mod query_modules;
 mod query_schemas;
 mod resources;
 mod run;

@@ -724,11 +724,11 @@ fn error_codes_of_the_xslt_specification() {
         ),
         "XTDE1110"
     );
-    // A sort `lang` that is not a language code, and a `terminate` that
-    // is neither yes nor no.
+    // A sort `lang` that is not a language code, computed (fixed, it is
+    // XTSE0020), and a `terminate` that is neither yes nor no.
     assert_eq!(
         error(
-            r#"<xsl:template match="/"><xsl:for-each select="a"><xsl:sort select="." lang="'de'"/>{.}</xsl:for-each></xsl:template>"#,
+            r#"<xsl:template match="/"><xsl:for-each select="a"><xsl:sort select="." lang="{concat('x', '_y')}"/>{.}</xsl:for-each></xsl:template>"#,
             "<a/>"
         ),
         "XTDE0030"
@@ -1517,4 +1517,88 @@ fn merge_keys_with_computed_collations_and_static_variable_visibility() {
     // A static variable is never a component.
     let final_static = r#"<xsl:variable name="v" static="yes" select="2" visibility="final"/>"#;
     assert_eq!(error(final_static, "<a/>"), "XTSE0020");
+}
+
+#[test]
+fn function_available_finds_stylesheet_functions() {
+    let out = run(
+        r#"<xsl:param name="two" select="2"/>
+<xsl:template match="/" xmlns:my="http://ohmy/">
+  <out a="{function-available('my:f')}" b="{function-available('Q{http://ohmy/}f', $two)}"
+       c="{function-available('my:f', 1)}" d="{function-available('translate', $two)}"/>
+</xsl:template>
+<xsl:function name="my:f" xmlns:my="http://ohmy/">
+  <xsl:param name="i"/><xsl:param name="j"/><xsl:sequence select="$i + $j"/>
+</xsl:function>"#,
+        "<a/>",
+    );
+    assert_eq!(
+        out,
+        r#"<out xmlns:my="http://ohmy/" a="true" b="true" c="false" d="false"/>"#
+    );
+}
+
+#[test]
+fn built_in_rules_apply_templates_to_array_members() {
+    let body = r##"<xsl:variable name="data" as="element()*"><a/><b/></xsl:variable>
+<xsl:mode name="skip" on-no-match="shallow-skip"/>
+<xsl:template match="/"><out><xsl:apply-templates select="array { $data }"/>|<xsl:apply-templates select="[[$data]]" mode="skip"/></out></xsl:template>
+<xsl:template match="*" mode="#all"><e n="{name()}"/></xsl:template>"##;
+    assert_eq!(
+        run(body, "<doc/>"),
+        r#"<out><e n="a"/><e n="b"/>|<e n="a"/><e n="b"/></out>"#
+    );
+}
+
+#[test]
+fn group_ending_with_sees_local_variables() {
+    let body = r#"<xsl:template match="/">
+  <out><xsl:for-each select="*/..">
+    <xsl:variable name="p" select="'no'"/>
+    <xsl:for-each-group select="*/*" group-ending-with="*[@cont = $p]">
+      <g><xsl:value-of select="current-group()/name()"/></g>
+    </xsl:for-each-group>
+  </xsl:for-each></out>
+</xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<d><a cont="yes"/><b cont="no"/><c/></d>"#),
+        "<out><g>a b</g><g>c</g></out>"
+    );
+}
+
+#[test]
+fn strip_space_names_need_declared_prefixes() {
+    assert_eq!(
+        error(r#"<xsl:strip-space elements="xfa:*"/>"#, "<a/>"),
+        "XTSE0280"
+    );
+    assert_eq!(
+        run(
+            r#"<xsl:strip-space elements="* *:b Q{urn:x}*"/><xsl:template match="/"><out/></xsl:template>"#,
+            "<a/>"
+        ),
+        "<out/>"
+    );
+}
+
+#[test]
+fn a_namespace_node_cannot_rebind_the_prefix_of_a_literal_result_element() {
+    let body = r#"<xsl:template match="/">
+  <p:item xmlns:p="http://p.uri/"><xsl:namespace name="p">http://q.uri/</xsl:namespace></p:item>
+</xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XTDE0430");
+}
+
+#[test]
+fn a_fixed_sort_language_must_be_a_language_tag() {
+    let body = |lang: &str| {
+        format!(
+            r#"<xsl:template match="/"><out><xsl:for-each select="*/*"><xsl:sort select="." lang="{lang}"/><xsl:value-of select="."/></xsl:for-each></out></xsl:template>"#
+        )
+    };
+    assert_eq!(error(&body("'de'"), "<a><b>2</b><b>1</b></a>"), "XTSE0020");
+    assert_eq!(
+        run(&body("de-DE"), "<a><b>2</b><b>1</b></a>"),
+        "<out>12</out>"
+    );
 }

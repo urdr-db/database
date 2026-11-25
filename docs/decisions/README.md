@@ -64,6 +64,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
+| [`module-imports`](module-imports.md) | 2026-11-25 | A stored library module loads only if everyone who may change it holds all of the caller's privileges; relative locations in a query use its `declare base-uri`, then its context document; plans that import modules are kept, checked against module stamps |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
 | [`offline-validation`](offline-validation.md) | 2026-11-24 | Studio validates documents without a server by running Urdr's own validators compiled to WebAssembly (`urdr-validate-wasm`), sharing the server's checking rules from `urdr_xml_validate::check` |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
@@ -119,6 +120,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
+| [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); revisit when multi-GB documents are stored or replaced short of memory |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
 | [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |

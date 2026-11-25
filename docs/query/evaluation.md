@@ -1118,13 +1118,15 @@ A library module given as the query itself cannot run: lowering raises
 no other code for this.
 
 The host decides where libraries come from through the `ModuleResolver`
-it passes to the analyzer. The engine passes none yet, so `import module`
-works in the QT3 runner and in tests, not over the protocol.
+it passes to the analyzer. The engine loads modules stored in a database
+(`urdr-engine/src/query_modules.rs`, decision `module-imports`); the QT3
+runner loads the test suite's files.
 
 `fn:load-xquery-module` loads a library while the query runs, from the
 host's `DynamicContext::modules` (a `ModuleSource`). Without one, every
 call fails with `FOQM0002`, so a query cannot make the server read files;
-the engine passes none. The module is analyzed and planned like an
+the engine passes the same stored modules as for `import module`, with
+the same permission rules. The module is analyzed and planned like an
 import and then runs as a second program within the same query run: it
 keeps its own functions, global variables, context item (the
 `context-item` option) and external variable values (the `variables`

@@ -830,26 +830,22 @@ impl Renames {
             }
         }
     }
-
-    fn is_empty(&self) -> bool {
-        self.vars.is_empty()
-            && self.functions.is_empty()
-            && self.templates.is_empty()
-            && self.attribute_sets.is_empty()
-            && self.modes.is_empty()
-            && self.keys.is_empty()
-            && self.accumulators.is_empty()
-            && self.character_maps.is_empty()
-            && self.outputs.is_empty()
-    }
 }
 
 /// Applies [`Renames`] to declarations: their names and the references
 /// to them. Variable references are renamed only where no local variable
 /// of the same name is in scope.
+/// A function of a used package for `function-lookup`: its name and
+/// arity, and the name it is reached by when that is another.
+type Lookup = ((QName, usize), Option<QName>);
+
 struct Renamer<'r> {
     r: &'r Renames,
     settings: HashMap<*const Settings, Arc<Settings>>,
+    /// For `function-lookup` in a used package: the package's functions
+    /// by name and arity, with the hidden name of a private one. `None`
+    /// outside a used package.
+    lookups: Option<Vec<Lookup>>,
 }
 
 impl Renamer<'_> {
@@ -1091,6 +1087,10 @@ impl Renamer<'_> {
     }
 
     fn expr(&self, e: &mut Expr, scope: &mut Vec<QName>, names: &NameContext) {
+        if let Some(x) = self.function_lookup(e, scope, names) {
+            *e = x;
+            return;
+        }
         match &mut e.kind {
             ExprKind::VarRef(n) => {
                 let q = (n.uri.clone().unwrap_or_default(), n.local.clone());
@@ -1256,6 +1256,87 @@ impl Renamer<'_> {
             }
             _ => for_each_operand(e, &mut |x| self.expr(x, scope, names)),
         }
+    }
+}
+
+impl Renamer<'_> {
+    /// `function-lookup($name, $arity)` in a used package, as a lookup
+    /// among the package's own functions (section 5.4.3): a private one by
+    /// its hidden name, a built-in function as usual, and nothing for a
+    /// function of another package.
+    fn function_lookup(
+        &self,
+        e: &Expr,
+        scope: &mut Vec<QName>,
+        names: &NameContext,
+    ) -> Option<Expr> {
+        let lookups = self.lookups.as_ref()?;
+        let ExprKind::FunctionCall { name, args } = &e.kind else {
+            return None;
+        };
+        let is_fn = name.prefix.is_none() && name.uri.is_none()
+            || name.uri.as_deref() == Some(crate::names::FN_NS);
+        if !is_fn || name.local != "function-lookup" {
+            return None;
+        }
+        let [Argument::Expr(n), Argument::Expr(a)] = args.as_slice() else {
+            return None;
+        };
+        let (mut n, mut a) = (n.clone(), a.clone());
+        self.expr(&mut n, scope, names);
+        self.expr(&mut a, scope, names);
+        let gns = crate::generate::GEN_NS;
+        let g = |v: &str| format!("$Q{{{gns}}}{v}");
+        let fn_ns = crate::names::FN_NS;
+        let quote = |t: &str| format!("'{}'", t.replace('\'', "''"));
+        let key =
+            |uri: &str, local: &str, arity: usize| quote(&format!("Q{{{uri}}}{local}#{arity}"));
+        let cases: String = lookups
+            .iter()
+            .filter_map(|(((uri, local), arity), hidden)| {
+                let (hu, hl) = hidden.as_ref()?;
+                Some(format!(
+                    "case {} return Q{{{hu}}}{hl}#{arity} ",
+                    key(uri, local, *arity)
+                ))
+            })
+            .collect();
+        let kept = lookups
+            .iter()
+            .filter(|(_, hidden)| hidden.is_none())
+            .map(|(((uri, local), arity), _)| key(uri, local, *arity))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let builtin = [
+            fn_ns,
+            "http://www.w3.org/2005/xpath-functions/math",
+            "http://www.w3.org/2005/xpath-functions/map",
+            "http://www.w3.org/2005/xpath-functions/array",
+            crate::names::XS_NS,
+            XSLT_NS,
+            crate::generate::EXSLT_COMMON_NS,
+        ]
+        .iter()
+        .map(|u| quote(u))
+        .collect::<Vec<_>>()
+        .join(", ");
+        // One call of the engine's `function-lookup`, for a name of the
+        // package that keeps it, a built-in function, or an argument that
+        // is not a QName (which it rejects).
+        let text = format!(
+            "let {n} := $Q{{{gns}}}_name, {a} := $Q{{{gns}}}_arity, \
+                 {ns} := if ({n} instance of Q{{{xs}}}QName) then namespace-uri-from-QName({n}) else (), \
+                 {k} := if (exists({ns})) then 'Q{{' || {ns} || '}}' || local-name-from-QName({n}) || '#' || {a} else '' \
+             return switch ({k}) {cases}default return \
+               if ({k} eq '' or {k} = ({kept}) or {ns} = ({builtin})) \
+               then Q{{{fn_ns}}}function-lookup({n}, {a}) else ()",
+            n = g("n"),
+            a = g("a"),
+            ns = g("ns"),
+            k = g("k"),
+            xs = crate::names::XS_NS,
+        );
+        crate::generate::parse_template(&text, vec![("_name", n), ("_arity", a)]).ok()
     }
 }
 
@@ -1803,6 +1884,17 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             }
         }
     }
+    // The global context item of a library package is absent, so one
+    // that requires it cannot be used (section 5.3.3).
+    if q.declarations.iter().any(|d| {
+        d.element.name == "global-context-item"
+            && d.element.text("use").map(str::trim) == Some("required")
+    }) {
+        return Err(err(
+            "XTTE0590",
+            "a used package cannot require a global context item, which is absent in a library package",
+        ));
+    }
     // The unnamed output definition and the whitespace rules are the
     // top-level package's; named output definitions stay, under hidden
     // names, for the package's own `xsl:result-document`s.
@@ -1812,14 +1904,32 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             "strip-space" | "preserve-space" | "global-context-item" | "expose"
         ) || (d.element.name == "output" && d.element.attr("name").is_none()))
     });
-    if !renames.is_empty() {
-        let mut r = Renamer {
-            r: &renames,
-            settings: HashMap::new(),
-        };
-        for d in &mut q.declarations {
-            r.element(&mut d.element, &mut Vec::new(), true);
-        }
+    // `function-lookup` in the package finds the package's own functions
+    // as it declares them: private ones under their hidden names,
+    // overridden ones as they were before the override, but not abstract
+    // ones or those of the package that uses it.
+    let lookups: Vec<Lookup> = q
+        .declarations
+        .iter()
+        .filter(|d| d.element.name == "function")
+        .filter(|d| d.element.text("visibility").map(str::trim) != Some("abstract"))
+        .filter_map(|d| component_of(&d.element))
+        .map(|c| {
+            let hidden = if overridden.iter().any(|(o, _)| *o == c) {
+                Some(original_name(&c.name))
+            } else {
+                renames.functions.get(&(c.name.clone(), c.arity)).cloned()
+            };
+            ((c.name, c.arity), hidden)
+        })
+        .collect();
+    let mut r = Renamer {
+        r: &renames,
+        settings: HashMap::new(),
+        lookups: Some(lookups),
+    };
+    for d in &mut q.declarations {
+        r.element(&mut d.element, &mut Vec::new(), true);
     }
     // Overridden components keep their body under a name for
     // xsl:original.
@@ -1830,6 +1940,11 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
                 // Only the name: references to it now reach the
                 // overriding declaration.
                 set_text(&mut d.element, "name", to.clone());
+                // An overridden parameter is no longer one the host can
+                // or must supply.
+                if d.element.name == "param" {
+                    set_text(&mut d.element, "required", "no".to_owned());
+                }
             }
         }
     }
@@ -1859,6 +1974,7 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             let mut r = Renamer {
                 r: &only,
                 settings: HashMap::new(),
+                lookups: None,
             };
             let mut scope = Vec::new();
             let mut children = std::mem::take(&mut d.children);
@@ -1893,6 +2009,7 @@ fn uses_original(d: &XslElement, o: &ComponentId) -> bool {
     let mut r = Renamer {
         r: &only,
         settings: HashMap::new(),
+        lookups: None,
     };
     let mut scope = Vec::new();
     let mut children = std::mem::take(&mut probe.children);

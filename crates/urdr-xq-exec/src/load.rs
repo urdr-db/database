@@ -65,17 +65,38 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
         ));
     };
     let resolver = Resolver(&*source);
-    if resolver.resolve(&uri, &options.hints).is_empty() {
-        return Err(error(
-            "FOQM0002",
-            format!("no module with namespace '{uri}' was found"),
-            span,
-        ));
+    match resolver.library(&uri, &options.hints, None) {
+        Ok(found) if !found.is_empty() => {}
+        Ok(_) => {
+            return Err(error(
+                "FOQM0002",
+                format!("no module with namespace '{uri}' was found"),
+                span,
+            ));
+        }
+        Err(why) => {
+            return Err(error(
+                "FOQM0002",
+                format!("no module with namespace '{uri}' was found: {why}"),
+                span,
+            ));
+        }
     }
     // First the module's public names, then a main module that reads its
-    // variables: `[$m:a, $m:b, ...]`.
+    // variables: `[$m:a, $m:b, ...]`. The hints go in the import, so the
+    // host finds the module where the caller said.
     let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
-    let import = format!("import module namespace m = \"{}\";\n", escape(&uri));
+    let at = if options.hints.is_empty() {
+        String::new()
+    } else {
+        let hints: Vec<String> = options
+            .hints
+            .iter()
+            .map(|h| format!("\"{}\"", escape(h)))
+            .collect();
+        format!(" at {}", hints.join(", "))
+    };
+    let import = format!("import module namespace m = \"{}\"{at};\n", escape(&uri));
     let program = analyze_program(&format!("{import}()"), &ctx, &resolver).map_err(|e| {
         error(
             "FOQM0003",
@@ -310,6 +331,15 @@ struct Resolver<'s>(&'s dyn ModuleSource);
 impl ModuleResolver for Resolver<'_> {
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String> {
         self.0.resolve(namespace, locations)
+    }
+
+    fn library(
+        &self,
+        namespace: &str,
+        locations: &[String],
+        base: Option<&str>,
+    ) -> Result<Vec<urdr_xq_analyze::LibrarySource>, String> {
+        self.0.library(namespace, locations, base)
     }
 
     fn schema(
