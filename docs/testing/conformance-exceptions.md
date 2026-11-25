@@ -71,8 +71,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 ## Still failing, to fix
 
-- **QT3:**
-  - `itunes` takes about 100 seconds against the 10-second limit. It needs faster child steps, predicates and general comparisons in the engine.
+- **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XSLT:** 232 visible and 24 holdout tests. The largest groups:
   - accumulators on copied nodes (`accumulator-064` to `-070`);
   - streamability errors the analysis does not raise yet (`XTSE3430`);
