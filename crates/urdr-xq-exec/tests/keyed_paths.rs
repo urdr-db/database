@@ -60,6 +60,14 @@ fn path_joins_stay_linear() {
         "for $p in $d/p, $q in $d/p where $p/@n = $q/@n return $q",
         "for $p in $d/p return (for $q in $d/p where $q/@n = $p/@n and $q/@n return $q)",
         "for $p in $d/p return $d/p/@n[. = $p/@n]",
+        // Lookups that stop at the first match.
+        "for $p in $d/p where exists($d/p[@n = $p/@n]) return $p",
+        "for $p in $d/p where $d/p[@n = $p/@n] return $p",
+        "for $p in $d/p return ($d/p[@n = $p/@n])[1]",
+        "for $p in $d/p return ($d/p)[@n = $p/@n][1]",
+        "$d ! (for $p in ./p return (./p[@n = $p/@n])[1])",
+        "$d ! (for $p in ./p where exists(./p[@n = $p/@n]) return $p)",
+        "for $p in $d/p return (for $q in $d/p return $q)[@n = $p/@n][1]",
     ] {
         assert_eq!(
             run(&format!("{d} return count({join})")).unwrap(),
@@ -461,4 +469,108 @@ fn an_index_that_would_pass_the_memory_limit_is_not_built() {
     // The limit the query needs is that of building the document, well
     // under what the document and an index of 3 000 nodes take.
     assert!(least.is_some());
+}
+
+#[test]
+fn endless_inputs_still_stream() {
+    // The inputs are far too long to keep, and the queries read only
+    // their start. Running them again must not read them to the end to
+    // build an index: the first key is a number, which no index holds.
+    let q = "string-join(for $k in (5, 6, 7, 8) return string((1 to 1000000000)[. = $k][1]), ',')";
+    assert_eq!(run(q).unwrap(), "5,6,7,8");
+    let q = "string-join(for $k in (5, 6, 7, 8) return
+               string((for $i in 1 to 1000000000 where $i = $k return $i)[1]), ',')";
+    assert_eq!(run(q).unwrap(), "5,6,7,8");
+    let q = "string-join(for $k in (5, 6, 7, 8) return
+               string(((1 to 1000000000) ! (. * 2))[. = $k * 2][1]), ',')";
+    assert_eq!(run(q).unwrap(), "10,12,14,16");
+}
+
+#[test]
+fn lookups_that_stop_at_the_first_match_give_the_same() {
+    // Each lookup reads its input only as far as its first match, so the
+    // index comes late, after tries that find the input longer than
+    // what has been read so far. Before, between and after them, the
+    // results are those of testing node by node.
+    let d = format!("let $d := {} return", sections(10, 40));
+    let keys = "(3, 2, 7, 1, 30, 4, 90, 250, 400, 9, 399, 401, 1, 250, 0, 400, 5)";
+    let expected = "3,2,7,1,30,4,10,10,40,9,39,,1,10,,40,5";
+    for lookup in [
+        "$d ! (./descendant::p[{EQ}])[1]",
+        "$d ! (./descendant::p[@m][{EQ}][@n])[1]",
+        "(for $x in $d/descendant::p return $x)[{EQ}][1]",
+        "($d/descendant::p)[{EQ}][1]",
+        "($d/descendant::p[{EQ}])[1]",
+        "$d/r ! (./s/p[{EQ}])[1]",
+    ] {
+        let q = format!("{d} string-join(for $k in {keys} return string(({lookup})/@m), ',')");
+        assert_eq!(both(&q).unwrap(), expected, "{lookup}");
+    }
+    let expected = "1,1,1,1,1,1,1,1,1,1,1,0,1,1,0,1,1";
+    for lookup in [
+        "$d ! exists(./descendant::p[{EQ}])",
+        "exists((for $x in $d/descendant::p return $x)[{EQ}])",
+        "exists($d/descendant::p[{EQ}])",
+    ] {
+        let q =
+            format!("{d} string-join(for $k in {keys} return string(count(({lookup})[.])), ',')");
+        assert_eq!(both(&q).unwrap(), expected, "{lookup}");
+    }
+    // A reverse axis is read from its far end.
+    let q = format!(
+        "{d} $d//p[@n = 400] ! string-join(
+           for $k in {keys} return string((./preceding::p[{{EQ}}])[1]/@m), ',')"
+    );
+    assert_eq!(both(&q).unwrap(), "3,2,7,1,30,4,10,10,,9,39,,1,10,,,5");
+    // The strings of a long input, of which each lookup reads a few.
+    let q = "string-join(for $k in ('5', '6', '7', '8', '5', '90', '6') return
+               (for $i in 1 to 1000000000 return string($i))[. = $k][1], ',')";
+    assert_eq!(run(q).unwrap(), "5,6,7,8,5,90,6");
+}
+
+#[test]
+fn a_site_that_settles_after_changing_inputs_gives_the_same() {
+    // The path in the function starts from another section on every
+    // call, then from one section thousands of times, then changes
+    // again. While the input keeps changing the evaluator stops looking
+    // at it on every run; when it settles, the index comes back. The
+    // results are those of testing node by node throughout.
+    let q = format!(
+        "declare function local:find($s, $k) {{ $s/p[{{EQ}}] }};
+         let $d := {}
+         let $all := $d/r/s
+         return string-join((
+           for $r in 1 to 6, $s in $all return string(local:find($s, $r * 37)/@m),
+           string(count(for $k in 1 to 3000 return local:find($all[2], $k))),
+           for $k in (31, 45, 60, 61) return string(local:find($all[2], $k)/@m),
+           for $r in 1 to 3, $s in $all return string(count(local:find($s, $r * 211))),
+           string(count(for $k in 1 to 3000 return local:find($all[40], $k))),
+           for $k in (1171, 1200, 1201) return string(local:find($all[40], $k)/@m)
+         ), ',')",
+        sections(40, 30)
+    );
+    let expected = [
+        // 37, 74, 111, 148, 185 and 222 each lie in one section.
+        (1..=6)
+            .flat_map(|r| {
+                (1..=40).map(move |s| {
+                    let n = r * 37;
+                    if (n - 1) / 30 + 1 == s {
+                        ((n - 1) % 30 + 1).to_string()
+                    } else {
+                        String::new()
+                    }
+                })
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        "30,1,15,30,".to_owned(),
+        (1..=3)
+            .flat_map(|r| (1..=40).map(move |s| u8::from((r * 211 - 1) / 30 + 1 == s).to_string()))
+            .collect::<Vec<_>>()
+            .join(","),
+        "30,1,30,".to_owned(),
+    ]
+    .join(",");
+    assert_eq!(both(&q).unwrap(), expected);
 }

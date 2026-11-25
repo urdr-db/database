@@ -1335,13 +1335,44 @@ the same nodes each time.
 The first time such a filter runs, the evaluator only notes the values
 of what its input reads: for the context item and for a variable
 holding one node, that node; for a longer sequence, its storage. A
-single atomic value is never taken to be the same again. When the
-filter runs again and every value is the same, the evaluator evaluates
-the input once more, in full, builds the table and keeps the items that
+single atomic value is never taken to be the same again. While the
+filter runs again with every value the same, the evaluator may evaluate
+the input once more, in full, build the table and keep the items that
 have a key (the others can never be found). Later runs with the same
-values look the probe up and never touch the input. A run with other values (another `$d`) drops the kept items and
-starts noting again, so a path inside a function is indexed for each
-document the function is called with in turn. This covers
+values look the probe up and never touch the input. A run with other
+values (another `$d`) drops the kept items and starts noting again, so
+a path inside a function is indexed for each document the function is
+called with in turn.
+
+Building the table reads the whole input, and not every query does
+that. `exists($d//order[@buyer = $id])` and `(...)[1]` stop at the
+first match, and `(1 to 1000000000)[. = $n][1]` reads only the start of
+an input nobody could keep. So the table has to be earned: the plain
+runs count how many items of the input they read (for a step, how many
+nodes passed its node test), and the table is built only once reading
+that many again reaches the end of the input. A join that reads all of
+its input each time earns it on the first run and has its table on the
+second. Lookups that stop early earn it later, once they have read, all
+together, as much as the input holds; until then each try stops at the
+count reached so far, and the next waits until the count has doubled,
+so the tries never read more than twice what the query read anyway. A
+query that only ever reads the start of a long input never builds a
+table. The evaluator also gives up, for good, when the first item's key
+is not a string, and when the input has more than about four million
+items.
+
+Many filtered paths are never asked twice about the same input. In
+`$d/order[item/part[@id = $x]]` the inner path starts from another
+`order` each time. Noting and comparing its values on every run would
+cost such queries a few percent for nothing, so after eight runs in a
+row that each found other values, the evaluator stops looking: it lets
+8 runs pass, checks two runs against each other, then lets 16 pass, and
+so on up to 1,024. As soon as two runs in a row agree it is back to
+normal. A path that settles on one input after a long stretch of
+changing ones therefore gets its table up to about a thousand runs
+late.
+
+The table covers
 
 - a filter over any such input: `($d/order)[@buyer = $id]`,
   `local:orders()[@buyer = $id]`;
@@ -1375,9 +1406,10 @@ step, a predicate, a `!` or a function item); and neither side reads
 the context item of the surrounding expression, which the predicate
 would hide. The rest of an `and` stays in the `where`.
 
-With these, the join above over 4,000 by 4,000 nodes takes about 30
-milliseconds instead of 19 seconds, and XMark's join of people with
-closed auctions on a 10 MB document about 30 milliseconds.
+With these, the join above over 4,000 by 4,000 nodes takes about 20
+milliseconds instead of 22 seconds (28 seconds written with `where`),
+and XMark's join of people with closed auctions on a 10 MB document
+about 20 milliseconds instead of 8.7 seconds.
 
 The table gives exactly what testing each item gives. It is used only
 where `=` compares strings by their characters: every key and probe
