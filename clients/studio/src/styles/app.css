@@ -2567,6 +2567,38 @@ textarea.input.mono {
   }
 }
 
+/* Projects on Home get two rows (decision `studio-modes`): twelve tiles on
+   a wide page, six, then four, the New tile last. More projects are on the
+   Projects page. */
+.home-tiles.two-rows > .card:nth-child(n + 7),
+.home-tiles.two-rows.with-new > .card:nth-child(n + 6) {
+  display: flex;
+}
+
+.home-tiles.two-rows > .card:nth-child(n + 13),
+.home-tiles.two-rows.with-new > .card:nth-child(n + 12) {
+  display: none;
+}
+
+@container (max-width: 1180px) {
+  .home-tiles.two-rows > .card:nth-child(n + 3),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 2) {
+    display: flex;
+  }
+
+  .home-tiles.two-rows > .card:nth-child(n + 7),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 6) {
+    display: none;
+  }
+}
+
+@container (max-width: 640px) {
+  .home-tiles.two-rows > .card:nth-child(n + 5),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 4) {
+    display: none;
+  }
+}
+
 /* One to a row: the first tile, then New below it. */
 @container (max-width: 420px) {
   .home-tiles {
@@ -5167,4 +5199,48 @@ body[data-resizing="y"] {
 /* With the left chevron in front, no tab meets the sheet's left edge. */
 .tabstrip:has(> .tab-scroll.left):has(> .tabs > .tab[aria-selected="true"]:first-child)::before {
   content: "";
+}
+
+/* ---------- Edit and Manage (lib/mode.ts, decision `studio-modes`) ---------- */
+/* The switch in the title bar, left of the user. */
+.titlebar .mode {
+  height: 28px;
+}
+
+.titlebar .mode-rule {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+
+/* A short note at the bottom of the window, such as "Switched to Manage",
+   with an action that undoes it. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: var(--float);
+}
+
+.toast button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  opacity: 0.85;
+}
+
+.toast button:hover {
+  opacity: 1;
 }
