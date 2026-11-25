@@ -54,8 +54,8 @@ names get their dictionary IDs there (`NodeStore::store_parsed_doc`). The
 records of the whole document stay in memory until it is stored, because
 the indexes are filled from them. In memory a record is kept small: a
 text node holds one segment of 32 bytes, the rare XML and document type
-declarations are boxed, and the decoded document's links between nodes
-take 24 bytes per node. Storing a 94 MB XMark document peaks at about
+declarations are boxed, and the stored document's entry for each node,
+with its links to the nodes around it, takes 32 bytes. Storing a 94 MB XMark document peaks at about
 1.4 GB with a 1 GiB page cache, down from 3.3 GB when all of the events
 were kept (`urdr-storebench`).
 
@@ -102,7 +102,31 @@ previous label in the chunk (shared prefix length plus the rest).
 
 `NodeStore::open_tree(snapshot, doc)` loads every chunk of the document and
 returns a `StoredDocument`, which implements `urdr_xdm::TreeSource` with
-plain in-memory navigation. Martin chose to keep `TreeSource` navigation
+plain in-memory navigation.
+
+A document read from the store is not turned into a record per node
+(decision `lazy-records`). It keeps the bytes of its chunks,
+decompressed, and one pass over them checks every record and notes, for
+each node, 32 bytes: where the record's body starts, its kind, which of
+the document's names it has, and its parent, first child, next sibling,
+first attribute and next attribute. The node's label is kept beside it.
+A name is looked up in a short list of the names the document uses; a
+text, an attribute value or a namespace declaration is read from the
+bytes when it is asked for. `StoredDocument::records()` builds the list
+of records the first time it is called and keeps it, for the callers
+that want records: index maintenance, updates and `events()`. A document
+that was just stored already has its records and keeps them.
+
+The pass refuses what building the records refused: a record cut off, an
+unknown kind of record or segment, a string that is not UTF-8, a label
+that is not a list of ordinal codes or does not come after the one
+before it, a node whose parent is not an open element, a name that is
+not in the dictionary. A chunk writes each label as the bytes it shares
+with the label before and the rest, so the pass mostly knows a label's
+order and its parent from those two numbers, without comparing labels.
+Nothing in the crate is `unsafe`, so a string read from the bytes is
+checked to be UTF-8 again each time it is read; that check is what
+reading a text costs. Martin chose to keep `TreeSource` navigation
 synchronous with this async open step; queries run on the storage thread,
 so the `Send + Sync` bounds may be dropped later if chunks are loaded
 lazily during navigation.
@@ -195,8 +219,9 @@ open elements, so a document of any size is turned into events in the
 memory of its deepest path. `StoredDocument::events` is built on it.
 
 `StoredDocument::to_xml` writes a document held whole as XML text. It
-walks the records the same way but hands each name and string to
-`urdr_xml_serialize::EventWriter` as it is, without building the events:
+walks the stored bytes the same way but hands each name and string to
+`urdr_xml_serialize::EventWriter` as it is, without building the records
+or the events:
 the text is byte for byte what `write_events` makes of `events()`, and
 the engine uses it wherever a stored document is returned as text.
 
