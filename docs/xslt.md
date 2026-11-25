@@ -140,7 +140,11 @@ stylesheet text
      the tree walk, so it gives the walk's answer without reading the
      whole tree on every call. Numbers are filed as `xs:double`, strings,
      untyped values and URIs as strings, other types under one shared
-     entry. Other keys walk the tree on each call. `xsl:number
+     entry. When every alternative of every pattern of a key names the
+     elements it matches (`a | n:b[@n]`), the map is built from those
+     elements only, each still tested against the patterns, instead of
+     from every node and attribute of the tree. Other keys walk the tree
+     on each call. `xsl:number
      level="any"` without `from` indexes the nodes it may count once per
      tree in the same way (`nx{i}`, kept with `memo`): a map from each
      counted node's `generate-id` to its number, counting with the

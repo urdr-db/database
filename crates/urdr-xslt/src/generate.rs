@@ -2823,6 +2823,12 @@ const NAME_DISPATCH_MIN: usize = 8;
 /// `"uri|local"` when pattern `p` can only match elements of that name:
 /// its last step is `child::` with a name test (with any predicates).
 fn element_key(p: &Expr) -> Option<String> {
+    element_name(p).map(|(uri, local)| format!("{uri}|{local}"))
+}
+
+/// The namespace URI and local name of the elements pattern `p` can
+/// only match, as for [`element_key`].
+fn element_name(p: &Expr) -> Option<(String, String)> {
     let ExprKind::Path { steps, .. } = &p.kind else {
         return None;
     };
@@ -2831,7 +2837,7 @@ fn element_key(p: &Expr) -> Option<String> {
             axis: urdr_xq_syntax::ast::Axis::Child,
             test: NodeTest::Name(NameTest::Name(n)),
             ..
-        } => n.uri.as_ref().map(|u| format!("{u}|{}", n.local)),
+        } => n.uri.as_ref().map(|u| (u.to_string(), n.local.to_string())),
         _ => None,
     }
 }
@@ -2849,6 +2855,7 @@ fn peel_filters(e: &Expr) -> (&Expr, Vec<Expr>) {
     }
 }
 
+/// The alternatives of a pattern: the operands of top-level unions.
 fn alternatives(p: &Expr) -> Vec<Expr> {
     match &p.kind {
         ExprKind::Binary {
@@ -5927,6 +5934,9 @@ impl Gen<'_> {
         let mut indexable = true;
         let mut string_keys = None;
         let mut namespaces = false;
+        // The element names every pattern of the key is limited to, if
+        // each alternative of each pattern names one.
+        let mut element_names: Option<Vec<(String, String)>> = Some(Vec::new());
         for d in decls {
             self.names = d.settings.names.clone();
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
@@ -5937,6 +5947,16 @@ impl Gen<'_> {
             };
             namespaces |= may_match_namespaces(pattern);
             let pattern = self.prepare_pattern(pattern.clone());
+            for alt in alternatives(&pattern) {
+                match (&mut element_names, element_name(&alt)) {
+                    (Some(names), Some(n)) => {
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                    (names, _) => *names = None,
+                }
+            }
             let matches = self.matches(&pattern, var(node.clone()));
             let use_ = match self.x(d, "use")? {
                 Some(u) => u,
@@ -6008,9 +6028,30 @@ impl Gen<'_> {
         } else {
             String::new()
         };
-        let nodes = format!(
-            "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
-        );
+        // When every pattern names the elements it matches, only those
+        // elements are read; each is still tested against the patterns.
+        // (A URI with braces cannot be written in `Q{}`: such keys read
+        // every node.)
+        let q = |(uri, local): &(String, String)| format!("Q{{{uri}}}{local}");
+        let names = element_names.filter(|names| {
+            !namespaces
+                && !names.is_empty()
+                && names.iter().all(|(uri, _)| !uri.contains(['{', '}']))
+        });
+        let nodes = match names.as_deref() {
+            Some([one]) => format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(one)),
+            Some(names) => format!(
+                "$Q{{{GEN_NS}}}top/descendant-or-self::element()[{}]",
+                names
+                    .iter()
+                    .map(|n| format!("self::{}", q(n)))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
+            _ => format!(
+                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
+            ),
+        };
         let param = |n: Name| Param { name: n, ty: None };
         if indexable && !entries.is_empty() {
             let each = entries

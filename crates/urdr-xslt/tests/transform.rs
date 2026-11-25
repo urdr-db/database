@@ -1841,3 +1841,17 @@ fn number_single_and_multiple_place_among_counted_siblings() {
         "<out>[1|1|1][2|2|3][3|3|4][1|3.1|1][2|3.2|3](1|3)</out>"
     );
 }
+
+#[test]
+fn keys_on_named_elements_read_only_those_elements() {
+    // Keys whose patterns each name their elements index only those
+    // elements; the patterns still decide (`n:b[@n]`), and a subtree
+    // given as the third argument includes its own top.
+    let body = r#"<xsl:key name="k" match="a | n:b[@n]" use="@n" xmlns:n="urn:n"/>
+<xsl:key name="g" match="*[@n]" use="@n"/>
+<xsl:template match="/">
+  <out>{key('k', ('1', '2', '3'))/name()} | {key('g', '2')/name()} | {key('k', '1', (//a)[1])/@x}</out>
+</xsl:template>"#;
+    let source = r#"<d xmlns:n="urn:n"><a n="1" x="top"><a n="1" x="in"/></a><n:b n="2"/><n:b/><c n="3"/><b n="2"/></d>"#;
+    assert_eq!(run(body, source), "<out>a a n:b | n:b b | top in</out>");
+}
