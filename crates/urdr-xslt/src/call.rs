@@ -173,6 +173,8 @@ pub fn call_transform(
         static_params: static_params.clone(),
         loader: Some(host),
         packages: packages.as_deref(),
+        // fn:transform runs streamable constructs without streaming.
+        streamability: false,
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),

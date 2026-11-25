@@ -350,6 +350,59 @@ as`, `castable as` or the constructor function) runs inside the pragma
 values cast to such types as they are, and a NOTATION casts to `xs:QName`.
 `system-property('xsl:is-schema-aware')` is `yes`.
 
+## Streamability
+
+`streamability/` implements the streamability analysis of section 19
+(X-05). It runs when `CompileOptions::streamability` is set, after the
+static checks, and raises `XTSE3430` for a construct declared
+streamable that is not guaranteed streamable:
+
+- template rules of a mode declared with `streamable="yes"` (the last
+  `xsl:mode` declaration of a name wins), their match patterns
+  (which must be motionless) and their bodies (grounded, with at most
+  one consuming operand);
+- `xsl:source-document streamable="yes"` and streamed `xsl:merge-source`;
+- `xsl:accumulator streamable="yes"`: the `initial-value` and each rule's
+  `select` or content, type-adjusted to the accumulator's `as`;
+- stylesheet functions with a `streamability` category (`absorbing`,
+  `inspection`, `filter`, `shallow-descent`, `deep-descent`, `ascent`);
+  a category on a function without parameters is `XTSE3155`;
+- streamable attribute sets used from such constructs.
+
+The analysis follows the spec's rules: each construct gets a posture
+(grounded, climbing, striding, crawling, roaming) and a sweep
+(motionless, consuming, free-ranging), combined by the general
+streamability rules over the operand usages (absorption, inspection,
+transmission, navigation) of every built-in function and instruction.
+`streamability/builtins.rs` lists the usages of the F&O 3.1 and XSLT 3.0
+functions. Where the spec leaves room, Urdr chooses:
+
+- type-adjusted posture uses the transmission usage for node and item
+  types, so `filter` and descent functions can return their argument;
+- `//x[p]` with a non-positional `p` is read as `descendant::x[p]`;
+- `except` and `intersect` with a motionless right operand keep the
+  posture of the left operand;
+- an extension function absorbs its arguments;
+- the union of two striding paths of child steps of the same length from
+  the same start is striding, since none of its nodes contains another
+  (the spec's note on `(author | editor)` allows this);
+- `xsl:copy select` with a streamed selection is assessed as
+  `xsl:for-each` is, since its content runs at most once, where the spec
+  makes the content a higher-order operand;
+- one branch of `xsl:fork` may return streamed nodes when the other
+  branches are grounded and motionless.
+
+The last three go beyond the spec's rules, as section 19.10 allows a
+processor to; the test suite's streaming tests rely on them. The union
+rule fails `sx-union-202`, which expects the spec's `XTSE3430`, while
+seventeen other tests need it.
+
+A processor that does not stream must not raise these errors, so the
+analysis is off by default and `fn:transform` never runs it. With it off,
+streamable constructs run without streaming, as they do with it on: the
+analysis only decides which stylesheets are accepted. Bounded-memory
+streamed evaluation is the second part of X-05.
+
 ## `fn:transform` and the database
 
 `call.rs` implements `fn:transform` for queries. It reads the options
