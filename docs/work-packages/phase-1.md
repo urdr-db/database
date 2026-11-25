@@ -189,4 +189,5 @@ Every package here is **review** (`urdr-txn`, `urdr-nodestore`).
 
 - **Full-text search** (`docs/work-packages/full-text.md`): FT-01 to FT-03 belong to Phase 1, because the dictionary gate includes a full-text row. The later packages run in Phases 2 and 3.
 - **XSLT 3.0** (`docs/work-packages/xslt.md`) starts in Phase 2, once the query engine passes this phase's conformance gate.
+- **Library modules stored in the database** (`docs/work-packages/modules.md`): `import module` of modules stored in a database, who may load them, and Studio publishing a project's modules (decision `module-imports`). Started on 25 Nov 2026; not part of this phase's gate.
 - **XML Schema awareness** (`docs/work-packages/schema.md`): XSD validation, typed data and schema import in queries. Decision 20 placed it in Phase 2; the maintainer started it early, alongside this phase's conformance work. It is not part of this phase's gate.

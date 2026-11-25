@@ -61,7 +61,8 @@ filled as the tools catch up. The shell reference
   `xquery version "1.0"` or `"3.0"` runs as 3.1 on the server; running
   it under the older versions' own rules is Rust API only
   (`urdr_xq_syntax::Version`). That
-  includes FLWOR expressions, user-defined functions, library modules,
+  includes FLWOR expressions, user-defined functions, library modules
+  (stored in a database: [Library modules](modules.md)),
   maps and arrays, JSON functions (`parse-json`, `json-to-xml`,
   `xml-to-json`), regular expressions, dates and times, and collations.
   A construct that is not there yet answers `urdr:NIMP0001` with its

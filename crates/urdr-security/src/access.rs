@@ -553,6 +553,38 @@ impl AccessControl {
         }
     }
 
+    /// The users who may write to collection `collection` of `database`
+    /// but lack some privilege `user` has, by name. Code stored there runs
+    /// with the privileges of whoever runs it, so each of them could act
+    /// as `user` with more than their own privileges by changing it: a
+    /// library module is loaded for `user` only if this is empty (decision
+    /// `module-imports`, the rule of decision 76 applied to code). The
+    /// administrators hold everything and are never listed; nor is `user`.
+    pub fn writers_lacking(&self, user: &str, database: &str, collection: &str) -> Vec<String> {
+        let state = self.read();
+        let caller = Held::of(&state, user);
+        let write = Action::Write {
+            database,
+            collection,
+        };
+        state
+            .users
+            .keys()
+            .filter(|w| w.as_str() != user)
+            .filter(|w| match Held::of(&state, w) {
+                Held::Everything => false,
+                Held::Grants(theirs) => {
+                    theirs.iter().any(|g| allows(g, &write))
+                        && match &caller {
+                            Held::Everything => true,
+                            Held::Grants(mine) => !covers_all(&theirs, mine.iter().copied()),
+                        }
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Whether `actor` holds every grant of `role`; only administrators
     /// hold the `admin` role's. An unknown role has no grants.
     pub fn holds_all_of_role(&self, actor: &str, role: &str) -> bool {
@@ -1106,5 +1138,49 @@ mod tests {
         ac.forget("dict", None).unwrap();
         assert!(!ac.allowed("ed", &read));
         assert!(ac.grant_user(ADMIN_USER, db(Privilege::Read)).is_err());
+    }
+
+    #[test]
+    fn code_is_safe_to_run_only_if_its_writers_hold_the_runners_privileges() {
+        let ac = AccessControl::in_memory(cred("adminpass"));
+        for u in ["dev", "alice", "boss", "everyone"] {
+            ac.create_user(u, &cred("password1")).unwrap();
+        }
+        // dev writes the modules and reads all data; alice reads data
+        // and the modules; boss is an administrator.
+        ac.grant_user("dev", coll("modules", Privilege::Write))
+            .unwrap();
+        ac.grant_user("dev", coll("data", Privilege::Read)).unwrap();
+        ac.grant_user("alice", coll("data", Privilege::Read))
+            .unwrap();
+        ac.grant_user("alice", coll("modules", Privilege::Read))
+            .unwrap();
+        ac.add_role("boss", ADMIN_ROLE).unwrap();
+        let lacking = |u: &str, c: &str| ac.writers_lacking(u, "dict", c);
+
+        // A developer's modules are fine for those with fewer privileges,
+        // and for the developer.
+        assert!(lacking("alice", "modules").is_empty());
+        assert!(lacking("dev", "modules").is_empty());
+        // Not for administrators, who hold what dev lacks.
+        assert_eq!(lacking(ADMIN_USER, "modules"), ["dev"]);
+        assert_eq!(lacking("boss", "modules"), ["dev"]);
+        // A collection only administrators write is fine for everyone.
+        assert!(lacking(ADMIN_USER, "apps").is_empty());
+        assert!(lacking("alice", "apps").is_empty());
+        // Privileges are compared one by one: alice reading what dev may
+        // not read is enough.
+        ac.grant_user("alice", coll("private", Privilege::Read))
+            .unwrap();
+        assert_eq!(lacking("alice", "modules"), ["dev"]);
+        // A collection everyone may write holds code only for those with
+        // no more than everyone's privileges; sub-collections count.
+        ac.grant_user("everyone", coll("modules", Privilege::Write))
+            .unwrap();
+        assert_eq!(lacking("alice", "modules/sub"), ["dev", "everyone"]);
+        assert!(lacking("everyone", "modules").is_empty());
+        ac.grant_user("dev", coll("private", Privilege::Read))
+            .unwrap();
+        assert_eq!(lacking("alice", "modules"), ["everyone"]);
     }
 }
