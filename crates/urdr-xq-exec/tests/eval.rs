@@ -373,6 +373,31 @@ proptest! {
     }
 
     #[test]
+    fn reverse_axes_without_backward_links_match_reference(xml in xml_strategy()) {
+        // `Counting` does not link backward, so `preceding` and
+        // `preceding-sibling` read forwards and give the nodes backwards.
+        let tree = Arc::new(Counting {
+            inner: parse_tree(format!("<r>{xml}</r>").as_bytes(), ParseOptions::default()).unwrap(),
+            calls: AtomicUsize::new(0),
+        });
+        prop_assert!(!tree.links_backward());
+        let root = NodeHandle::new(tree, NodeKey(0));
+        let all = all_nodes(&root);
+        for a in ["preceding", "preceding-sibling"] {
+            let p = plan(&format!("{a}::node()"));
+            for n in &all {
+                let ctx = DynamicContext { context_item: Some(Item::Node(n.clone())), ..DynamicContext::default() };
+                let got: Vec<NodeHandle> = evaluate_to_sequence(&p, &ctx)
+                    .unwrap()
+                    .iter()
+                    .map(|i| i.as_node().unwrap().clone())
+                    .collect();
+                prop_assert_eq!(got, reference(a, n, &all), "axis {} from {:?}", a, n);
+            }
+        }
+    }
+
+    #[test]
     fn reverse_axis_positions(xml in xml_strategy()) {
         let root = doc(&format!("<r>{xml}</r>"));
         let all = all_nodes(&root);

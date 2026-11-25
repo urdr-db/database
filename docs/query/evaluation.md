@@ -674,7 +674,8 @@ Some calls are rewritten while planning:
 - `position()` and `last()` read the focus and become the `Position` and
   `Last` operators. The context size is only known after the whole input
   is read, so a predicate or path step that uses `last()` collects its
-  input first; every other one keeps streaming.
+  input first; every other one keeps streaming. Whether one uses `last()`
+  is found once per run and operator, not each time it is given a focus.
 - A function whose argument defaults to the context item, such as
   `string()` or `name()`, gets `.` as an explicit argument.
 
@@ -1333,6 +1334,16 @@ before its attributes and children. The default namespace's node has no
 name: `namespace::*` matches it, `namespace::Q{}*` does not. The
 `ancestor`, `following` and `preceding` axes from a namespace node go
 through its element.
+
+The reverse axes give their nodes nearest first, one at a time where the
+tree allows it. A parsed or constructed tree keeps its nodes in document
+order, so it can step back to the node before
+(`TreeSource::previous_in_order`, with `links_backward` true):
+`preceding::pb[1]` then reads back only to the nearest `pb`, and
+`preceding-sibling::*[1]` only to the sibling before, however long the
+document. A tree without backward links reads a parent's children from
+the first to find the siblings before a node, and `preceding` reads each
+earlier sibling's subtree only when the axis reaches it.
 
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the
