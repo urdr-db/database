@@ -1990,3 +1990,56 @@ fn named_templates_see_the_callers_mode_through_other_named_templates() {
         <xsl:template name="plain"><xsl:param name="t" tunnel="yes"/>(<xsl:value-of select="$t"/>)</xsl:template>"##;
     assert_eq!(run(body, "<r><a><b/></a></r>"), "<out>[m:b,next](T)</out>");
 }
+
+#[test]
+fn fixed_names_of_computed_elements_and_attributes() {
+    // A name without a value template is worked out when the stylesheet
+    // is compiled; it gives what the same name computed at run time does.
+    let body = r##"<xsl:template match="/"><out xmlns:p="urn:p">
+          <xsl:element name="a"><xsl:attribute name="b">1</xsl:attribute><xsl:attribute name=" p:c " select="2"/></xsl:element>
+          <xsl:element name="p:d"/>
+          <xsl:element name="e" namespace="urn:e"><xsl:attribute name="q:f" namespace="urn:f">3</xsl:attribute></xsl:element>
+          <xsl:element name="{'a'}"><xsl:attribute name="{'p:c'}" select="2"/></xsl:element>
+        </out></xsl:template>"##;
+    assert_eq!(
+        run(body, "<r/>"),
+        r#"<out xmlns:p="urn:p"><a b="1" p:c="2"/><p:d/><e xmlns="urn:e" xmlns:q="urn:f" q:f="3"/><a p:c="2"/></out>"#
+    );
+    // A wrong fixed name is an error only when its instruction runs.
+    let wrong = |test: &str| {
+        format!(
+            r##"<xsl:template match="/"><out><xsl:if test="{test}"><xsl:attribute name="u:x">1</xsl:attribute><xsl:element name="1a"/></xsl:if></out></xsl:template>"##
+        )
+    };
+    assert_eq!(run(&wrong("false()"), "<r/>"), "<out/>");
+    assert_eq!(error(&wrong("true()"), "<r/>"), "XTDE0860");
+    assert_eq!(
+        error(
+            r##"<xsl:template match="/"><out><xsl:element name="1a"/></out></xsl:template>"##,
+            "<r/>"
+        ),
+        "XTDE0820"
+    );
+    assert_eq!(
+        error(
+            r##"<xsl:template match="/"><out><xsl:attribute name="xmlns">1</xsl:attribute></out></xsl:template>"##,
+            "<r/>"
+        ),
+        "XTDE0855"
+    );
+}
+
+#[test]
+fn attributes_in_element_content_follow_the_xslt_rules() {
+    // A later attribute of the same name wins; one after other content is
+    // an error.
+    let body = r##"<xsl:template match="/"><out a="0"><xsl:attribute name="a">1</xsl:attribute><xsl:attribute name="b">2</xsl:attribute><xsl:if test="true()"><xsl:attribute name="a">3</xsl:attribute></xsl:if><c/></out></xsl:template>"##;
+    assert_eq!(run(body, "<r/>"), r#"<out b="2" a="3"><c/></out>"#);
+    assert_eq!(
+        error(
+            r##"<xsl:template match="/"><out><c/><xsl:attribute name="a">1</xsl:attribute></out></xsl:template>"##,
+            "<r/>"
+        ),
+        "XTDE0410"
+    );
+}
