@@ -12,7 +12,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-mimalloc = { version = "0.1", default-features = false }
 quick-xml = "0.42.0"
 serde_json = "1.0.154"
 urdr-bufmgr = { path = "../urdr-bufmgr" }
@@ -25,6 +24,11 @@ urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
 urdr-wal = { path = "../urdr-wal" }
 urdr-xdm = { path = "../urdr-xdm" }
+
+# The dictionary benchmark runs on Linux (`bench.yml`). mimalloc is built
+# from C, which the cross-target clippy jobs cannot compile.
+[target.'cfg(target_os = "linux")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 urdr-storage-mem = { path = "../urdr-storage-mem" }
