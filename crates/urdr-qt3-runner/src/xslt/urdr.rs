@@ -525,6 +525,7 @@ fn xpath_text(
             collations: &[],
             no_builtin_schemas: false,
             strip_keeps_ids: false,
+            typed_copy_clauses: false,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;

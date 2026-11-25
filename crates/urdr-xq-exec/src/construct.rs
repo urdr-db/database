@@ -1431,8 +1431,17 @@ pub(crate) fn update_content(
             b.item(item, &mut previous_atomic, mode, span)?;
         }
         b.end(span)?;
+        // Under `construction preserve` the copies keep their types.
+        let types = std::mem::take(&mut b.types);
         let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
-        nodes = tree.root_handle().children().collect();
+        let root = if types.constructed.is_empty() && types.copied.is_empty() {
+            tree.root_handle()
+        } else {
+            let root = tree.root();
+            let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+            NodeHandle::new(preserved, root)
+        };
+        nodes = root.children().collect();
     }
     Ok(UpdateContent {
         attributes,
@@ -1486,7 +1495,14 @@ pub(crate) fn new_name(
             }
         }
         _ => {
-            let q = resolve_computed(expr, namespaces, cx, span)?;
+            // A processing instruction's target is an NCName: the default
+            // element namespace does not apply to it.
+            let named: Vec<Binding> = namespaces
+                .iter()
+                .filter(|(p, _)| !p.is_empty())
+                .cloned()
+                .collect();
+            let q = resolve_computed(expr, &named, cx, span)?;
             if q.prefix().is_some_and(|p| !p.is_empty()) || q.namespace().is_some() {
                 return Err(DynamicError::w3c(
                     "XUDY0025",

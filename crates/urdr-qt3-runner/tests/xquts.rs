@@ -49,6 +49,9 @@ fn reads_the_mini_catalog() {
     assert_eq!(insert.states[1].outputs[0].compare, Compare::Fragment);
     assert_eq!(insert.states[1].inputs[0].variable, "input-context");
     assert_eq!(catalog.groups[0].cases[1].states[0].errors, ["XUDY0027"]);
+    assert_eq!(catalog.source_schemas["typed"], "b");
+    assert_eq!(catalog.schemas["b"].uri, "urn:b");
+    assert!(catalog.schemas["b"].file.ends_with("TestSources/b.xsd"));
 }
 
 #[test]
@@ -64,7 +67,8 @@ fn runs_states_on_the_same_documents() {
     assert_eq!(o["toy-error"], Outcome::Pass, "{:?}", o["toy-error"]);
     // Each case starts from the documents on disk.
     assert!(matches!(o["toy-wrong"], Outcome::Fail(_)));
-    assert!(matches!(o["toy-schema"], Outcome::NotApplicable(_)));
+    // The processor is schema-aware: the source is read validated.
+    assert_eq!(o["toy-schema"], Outcome::Pass, "{:?}", o["toy-schema"]);
     assert!(matches!(o["toy-strict"], Outcome::NotApplicable(_)));
 }
 

@@ -298,6 +298,7 @@ pub(crate) fn prepare_with(
             collations: &[],
             no_builtin_schemas: false,
             strip_keeps_ids: true,
+            typed_copy_clauses: true,
         },
     )
     .map_err(|e| {
@@ -666,6 +667,7 @@ pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequenc
             collations: &[],
             no_builtin_schemas: true,
             strip_keeps_ids: false,
+            typed_copy_clauses: false,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;

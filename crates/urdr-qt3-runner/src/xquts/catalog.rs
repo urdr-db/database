@@ -19,8 +19,22 @@ pub struct XqutsCatalog {
     pub root: PathBuf,
     /// Source documents by ID.
     pub sources: HashMap<String, PathBuf>,
+    /// The schema ID of each source document that names one: a
+    /// schema-aware processor reads the document validated against it.
+    pub source_schemas: HashMap<String, String>,
+    /// Schemas by ID.
+    pub schemas: HashMap<String, XqutsSchema>,
     /// Groups that hold test cases, in catalog order.
     pub groups: Vec<XqutsGroup>,
+}
+
+/// A schema of the suite.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct XqutsSchema {
+    /// Its target namespace.
+    pub uri: String,
+    /// The schema document.
+    pub file: PathBuf,
 }
 
 /// A test group with test cases of its own.
@@ -158,15 +172,32 @@ impl XqutsCatalog {
         let mut catalog = XqutsCatalog {
             root: root.to_path_buf(),
             sources: HashMap::new(),
+            source_schemas: HashMap::new(),
+            schemas: HashMap::new(),
             groups: Vec::new(),
         };
         for child in doc.elements() {
             match child.local_name() {
                 "sources" => {
-                    for s in child.elements().filter(|s| s.local_name() == "source") {
+                    for s in child.elements() {
+                        if !matches!(s.local_name(), "source" | "schema") {
+                            continue;
+                        }
                         let id = cx.req(s, "ID")?.to_owned();
                         let path = root.join(cx.req(s, "FileName")?);
-                        catalog.sources.insert(id, path);
+                        match s.local_name() {
+                            "source" => {
+                                if let Some(schema) = s.attr("schema") {
+                                    catalog.source_schemas.insert(id.clone(), schema.to_owned());
+                                }
+                                catalog.sources.insert(id, path);
+                            }
+                            "schema" => {
+                                let uri = cx.req(s, "uri")?.to_owned();
+                                catalog.schemas.insert(id, XqutsSchema { uri, file: path });
+                            }
+                            _ => {}
+                        }
                     }
                 }
                 "test-group" => group(&cx, child, &[], &[], &mut catalog.groups)?,

@@ -36,10 +36,12 @@ Options as for the XSLT 3.0 runner: `--out`, `--suite`, `--set PREFIX` (test gro
 
 ### Which tests apply
 
-A group may depend on an optional feature. Urdr offers `revalidation:skip` and `full-axis`; not `revalidation:strict` or `revalidation:lax` (Urdr is not schema-aware), not the update static typing feature, and `fn:put` only of documents and elements, so the `put:comment`, `put:text`, `put:attribute` and `put:processing-instruction` groups do not apply and their `-fail` counterparts do. A test whose query imports a schema or uses `validate` needs schema awareness and does not apply either, as QT3's `schemaImport` tests do not.
+A group may depend on an optional feature. Urdr offers `revalidation:skip` and `full-axis`; not yet `revalidation:strict` or `revalidation:lax`, not the update static typing feature, and `fn:put` only of documents and elements, so the `put:comment`, `put:text`, `put:attribute` and `put:processing-instruction` groups do not apply and their `-fail` counterparts do.
+
+The runner is schema-aware. A source document that names a schema of the catalog (`books.xml` names `books.xsd`) is read validated against it, and `import schema` finds the catalog's schemas by target namespace, so the tests that check which types an update keeps (`Revalidation Declaration Skip`) apply.
 
 ### Where Urdr stands
 
-On the pinned suite, with the in-memory update engine of U-02: all 712 applicable tests pass, 103 do not apply.
+On the pinned suite, with the in-memory update engine of U-02: 741 of the 742 applicable tests pass, 73 do not apply. The one failure validates an element whose `xs:IDREF` attribute names an ID outside it and expects no error; Urdr raises `XQDY0027`, as XML Schema's ID/IDREF rule at the validation root asks. Before the runner was schema-aware, 712 of 712 passed and 103 did not apply.
 
 A document stored with `fn:put` is written out and read back, as a file would be, so a stored element becomes the document element of a new document.
