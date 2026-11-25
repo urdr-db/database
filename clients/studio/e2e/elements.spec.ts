@@ -1,0 +1,191 @@
+// Element actions as in Oxygen XML Editor, and the keymap presets that
+// put them on keys (issue #666): Surround with Tags with the schema's
+// list split in two, Surround with the Last Tag, Delete Element Tags,
+// Split, Join and Rename; the Keys setting; the Oxygen and XMLSpy keys.
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { connect } from "@urdr/client";
+import { PASSWORD } from "./server";
+
+async function login(page: Page) {
+  await page.goto("./");
+  await page.evaluate(() => {
+    localStorage.removeItem("urdr-studio.tabs");
+    localStorage.removeItem("urdr-studio.history");
+    localStorage.removeItem("urdr-studio.keymap");
+  });
+  await page.reload();
+  await page.getByLabel("Address").fill(`localhost:${process.env.URDR_PORT}`);
+  await page.getByLabel("User").fill("admin");
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
+  await expect(page.getByText("Connected", { exact: true })).toBeVisible();
+}
+
+/** The editor's text, without any ghost text drawn in it. */
+const text = (page: Page) =>
+  page.getByRole("textbox", { name: "Document" }).evaluate((el) => {
+    const copy = el.cloneNode(true) as HTMLElement;
+    copy.querySelectorAll(".cm-ghost").forEach((g) => g.remove());
+    return [...copy.querySelectorAll(".cm-line")].map((l) => l.textContent).join("\n");
+  });
+
+/** Replaces the document's text, with the cursor right after `at`, or
+ * `at` selected when `select` is set. */
+async function setDoc(page: Page, doc: string, at: string, select = false) {
+  const editor = page.getByRole("textbox", { name: "Document" });
+  await editor.click();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.press("Delete");
+  const i = doc.indexOf(at) + at.length;
+  // The text after the cursor first, then what goes before it, which
+  // leaves the cursor in place.
+  await page.keyboard.insertText(doc.slice(i));
+  await page.keyboard.press("ControlOrMeta+Home");
+  await page.keyboard.insertText(doc.slice(0, i));
+  if (select) for (let k = 0; k < at.length; k++) await page.keyboard.press("Shift+ArrowLeft");
+}
+
+const SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="p"><xs:complexType mixed="true"><xs:choice minOccurs="0" maxOccurs="unbounded">
+    <xs:element ref="hi"/><xs:element ref="name"/><xs:element ref="date"/>
+  </xs:choice></xs:complexType></xs:element>
+  <xs:element name="hi"><xs:complexType mixed="true"><xs:choice minOccurs="0" maxOccurs="unbounded">
+    <xs:element ref="name"/>
+  </xs:choice><xs:attribute name="rend" use="required"/></xs:complexType></xs:element>
+  <xs:element name="name" type="xs:string"/>
+  <xs:element name="date" type="xs:string"/>
+</xs:schema>`;
+
+const DOC = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd">Dear <name>Ann</name> and all</p>`;
+
+async function openDoc(page: Page) {
+  const c = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  if (!(await c.listDatabases()).includes("elements")) {
+    await c.createDatabase("elements");
+    await c.createCollection("elements", "box");
+    await c.storeDocument("elements", "box/p.xsd", SCHEMA);
+    await c.storeDocument("elements", "box/one.xml", DOC);
+  }
+  await c.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Browse", exact: true }).click();
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "elements" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+  await page.getByRole("row", { name: /one\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText("Dear");
+}
+
+async function chooseKeys(page: Page, preset: "Studio" | "Oxygen" | "XMLSpy") {
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.keyboard.type(`Keys: ${preset}`);
+  await page.keyboard.press("Enter");
+}
+
+test("Oxygen keys: surround with a schema-aware list, delete tags, split, join, rename", async ({ page }) => {
+  await openDoc(page);
+  await chooseKeys(page, "Oxygen");
+
+  // Ctrl/⌘+E lists what may wrap the selection: hi may also hold the
+  // selected <name>, so it comes first; date and name only fit the place.
+  await setDoc(page, DOC, "<name>Ann</name>", true);
+  const list = page.getByRole("listbox", { name: "Elements allowed here" });
+  await expect
+    .poll(async () => {
+      // The outline arrives after the first check of the text.
+      await page.keyboard.press("ControlOrMeta+e");
+      const shown = await list.getByRole("option", { name: /^hi/ }).isVisible();
+      await page.keyboard.press("Escape");
+      return shown;
+    })
+    .toBe(true);
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect(list.getByText("Fits the selection")).toBeVisible();
+  await expect(list.getByText("Also allowed here")).toBeVisible();
+  await expect(list.getByRole("option")).toHaveText([/^hi/, /^date/, /^name/]);
+  await expect(list.getByRole("option", { name: /^hi/ })).toContainText("needs rend");
+  await page.keyboard.press("Enter");
+  // Its required attribute is left to fill, with the cursor in it.
+  await page.keyboard.type("i");
+  await expect.poll(() => text(page)).toContain('Dear <hi rend="i"><name>Ann</name></hi> and all');
+
+  // Ctrl/⌘+/ wraps with the last tag again.
+  await setDoc(page, DOC, "all", true);
+  await page.keyboard.press("ControlOrMeta+/");
+  await expect.poll(() => text(page)).toContain('and <hi rend="">all</hi></p>');
+
+  // A name typed with attributes is used as typed.
+  await setDoc(page, DOC, "Dear", true);
+  await page.keyboard.press("ControlOrMeta+e");
+  await page.getByRole("combobox", { name: "Element name" }).fill('date when="1750"');
+  await page.keyboard.press("Enter");
+  await expect.poll(() => text(page)).toContain('<date when="1750">Dear</date> <name>');
+
+  // Delete Element Tags keeps the content.
+  await setDoc(page, DOC, "An");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Alt+x" : "Alt+Shift+x");
+  await expect.poll(() => text(page)).toContain("Dear Ann and all</p>");
+
+  // Split and join.
+  const two = DOC.replace("<name>Ann</name>", "<name>Ann Smith</name>");
+  await setDoc(page, two, "Ann");
+  await page.keyboard.press(process.platform === "darwin" ? "Control+Alt+d" : "Alt+Shift+d");
+  await expect.poll(() => text(page)).toContain("<name>Ann</name><name> Smith</name>");
+  await page.keyboard.press(process.platform === "darwin" ? "Meta+Alt+j" : "Alt+Shift+j");
+  await expect.poll(() => text(page)).toContain("<name>Ann Smith</name>");
+
+  // F2 selects both tag names, so typing renames the element.
+  await setDoc(page, DOC, "An");
+  await page.keyboard.press("F2");
+  await page.keyboard.type("persName");
+  await expect.poll(() => text(page)).toContain("<persName>Ann</persName>");
+
+  // Ctrl/⌘+Shift+P formats; Ctrl/⌘+L goes to a line.
+  await page.keyboard.press("ControlOrMeta+l");
+  await expect(page.locator(".cm-panel input[name=line]").first()).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // The right-click menu names Oxygen's keys.
+  await page.getByRole("textbox", { name: "Document" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /Surround with tags/ })).toContainText(process.platform === "darwin" ? "⌘E" : "Ctrl+E");
+  await page.keyboard.press("Escape");
+});
+
+test("Studio keys keep Emmet on Ctrl+E; the actions stay in the menu; XMLSpy keys", async ({ page }) => {
+  await openDoc(page);
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Settings", exact: true }).click();
+  await page.getByRole("button", { name: "Studio", exact: true }).click();
+  const keys = page.getByRole("radiogroup", { name: "Keys" });
+  await expect(keys.getByRole("radio", { name: "Studio" })).toHaveAttribute("aria-checked", "true");
+  await keys.getByRole("radio", { name: "XMLSpy" }).click();
+  await expect(keys.getByRole("radio", { name: "XMLSpy" })).toHaveAttribute("aria-checked", "true");
+  await keys.getByRole("radio", { name: "Studio" }).click();
+
+  await page.getByRole("navigation", { name: "Main" }).getByRole("button", { name: "Query", exact: true }).click();
+  // Ctrl/⌘+E still expands an Emmet abbreviation.
+  await setDoc(page, `${DOC}\nnote`, "note");
+  await page.keyboard.press("ControlOrMeta+e");
+  await expect.poll(() => text(page)).toContain("<note></note>");
+
+  // Surround from the menu.
+  await setDoc(page, DOC, "and all", true);
+  await page.getByRole("textbox", { name: "Document" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /Surround with tags/ }).click();
+  await page.getByRole("combobox", { name: "Element name" }).fill("date");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => text(page)).toContain("<date>and all</date>");
+
+  // XMLSpy: F8 checks the text now and shows its problems.
+  await chooseKeys(page, "XMLSpy");
+  await setDoc(page, DOC.replace("</name>", "</nam>"), "Dear");
+  await page.keyboard.press("F8");
+  await expect(page.getByRole("tab", { name: /Problems/ })).toHaveAttribute("aria-selected", "true");
+});

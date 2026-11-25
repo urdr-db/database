@@ -104,6 +104,12 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Done when:** end-to-end tests wrap a selection, add and remove a pair, toggle a comment, move, copy and delete lines, change two matches at once, open find and go to line in a query tab, and in a document tab rename a tag pair, expand an abbreviation and comment out XML.
 - **Status:** done (`e2e/keys.spec.ts`).
 
+### ST-12b Element actions and keymap presets
+- **Location:** `clients/studio` only. **Depends on:** ST-12, ST-11. **Issue:** #666.
+- **Do:** in document and stylesheet tabs, the element actions of Oxygen XML Editor: Surround with Tags with a list of the elements allowed at the selection, those that may also hold the selected content first; Surround with the Last Tag; Delete Element Tags; Split Element; Join Elements; Rename Element. A Keys setting (Studio, Oxygen, XMLSpy) under Settings > Studio and in Ctrl+K, kept in the browser, that puts the actions and the common editing keys on each editor's keys; menus show the chosen preset's keys.
+- **Done when:** end-to-end tests surround with the schema's list split in two and with a required attribute to fill, surround with the last tag and with a typed name, delete tags, split, join and rename with Oxygen's keys, keep Emmet on Ctrl/⌘E with Studio's keys, surround from the menu, and check the text with XMLSpy's F8.
+- **Status:** done (`e2e/elements.spec.ts`).
+
 ### ST-13 Projects
 - **Location:** `clients/studio` only (ST-D20). **Depends on:** ST-08, ST-10. **Decisions:** ST-D15 to ST-D25.
 - **Do, part 1:** a project store in IndexedDB; a Projects page on the rail listing projects with a curated icon and colour, to create, edit and delete them; Query showing one open project, with its own tabs (ST-D23), whose explorer creates, renames and deletes folders and files; XQuery, XPath, XML and XSLT files that open in workbench tabs, are kept as the user types and run as their kind (XPath with the XPath language).

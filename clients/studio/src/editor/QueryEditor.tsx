@@ -17,7 +17,8 @@ import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
 import { highlighter, xqueryLanguage } from "./highlight";
 import { completion } from "./complete";
-import { editingKeys } from "./keys";
+import { commonActions, editingKeys } from "./keys";
+import { presetKeys } from "./keymaps";
 import { xqueryCompletions, type Lister } from "./xqueryComplete";
 import { liveCheck, spanRange, type QueryChecker } from "./queryCheck";
 
@@ -147,6 +148,7 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     tooltips({ parent: document.body }),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
     ...editingKeys(),
+    presetKeys({ ...commonActions, run: () => (handlers.current.onRun(), true) }),
     keymap.of([
       { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
       { key: "Shift-Mod-Enter", run: () => (handlers.current.onExplain(), true) },

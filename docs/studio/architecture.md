@@ -83,6 +83,28 @@ for wherever the cursor is. While the editor has focus it takes keys the
 browser also uses (Ctrl/⌘ D, E, F, G, H, L). Elsewhere the browser keeps
 them.
 
+**Keymap presets** (`keymaps.ts`, issue #666): Studio (the keys above),
+Oxygen and XMLSpy, chosen under Settings > Studio > Keys or with Ctrl+K
+("Keys: …") and kept in the browser. Each editor carries every preset's
+bindings, each active only while its preset is chosen and above the
+editor's own keys, so changing the preset rebuilds no editor; where a
+preset leaves a key alone, Studio's own binding still works. Menus name
+an action's key with `actionKey`, so they follow the preset.
+
+**Element actions** (`elements.ts`, `elementActions.ts`, issue #666), in
+document and stylesheet tabs: Surround with Tags, Surround with the Last
+Tag, Delete Element Tags, Split Element, Join Elements and Rename
+Element, as in Oxygen XML Editor. They work on a tolerant scan of the
+text's tags (`elements.ts`, ported from the Urðr-XML VS Code extension
+and kept in step with it), which skips comments, CDATA, processing
+instructions and the DOCTYPE and matches tags in a half-edited text.
+Surround with Tags lists the elements allowed where the selection is,
+from the same names completion uses (`elementChoices` in
+`xmlComplete.ts`: the schema outline merged with the document's own
+names), split into those that may also hold the selected content and
+the rest. Rename selects both tag names, so typing renames both. The
+right-click menu lists them all, with the preset's keys.
+
 **Attribute cards** (`xmlHover.ts`). Pointing at an attribute in a
 document tab shows the values the schema outline allows, the document's
 ids for a reference, or the values the document already uses, from the

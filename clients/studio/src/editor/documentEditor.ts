@@ -14,7 +14,9 @@ import { editorTheme } from "./QueryEditor";
 import { checkWellFormed, type Problem } from "./xmlcheck";
 import { checkReferences, mergeProblems } from "./xmlrefs";
 import { completion } from "./complete";
-import { editingKeys } from "./keys";
+import { commonActions, editingKeys } from "./keys";
+import { presetKeys } from "./keymaps";
+import { deleteElementTags, elementActions, joinElements, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
 import { documentCompletions } from "./xmlComplete";
 import { attributeHover } from "./xmlHover";
 import type { SchemaOutline } from "@urdr/client";
@@ -38,6 +40,21 @@ export interface DocumentHandlers {
   /** The outline of the tab's schema, for suggestions, once the server
    * has described it. */
   outline?(tab: number): SchemaOutline | undefined;
+  /** Shows the tab's problems, when a key asks to check the text now. */
+  onShowProblems?(): void;
+}
+
+/** The element actions of a document or stylesheet tab (issue #666),
+ * by the name the keymap presets and menus use. */
+export function elementCommands(outline: () => SchemaOutline | undefined) {
+  return {
+    surroundWithTags: surroundWithTags(outline),
+    surroundWithLastTag: surroundWithLastTag(outline),
+    deleteElementTags,
+    splitElement,
+    joinElements,
+    renameElement,
+  };
 }
 
 /** Character offsets of a problem in `state`. */
@@ -110,6 +127,14 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     editable.of(EditorState.readOnly.of(false)),
     EditorView.contentAttributes.of({ "aria-label": "Document" }),
     ...editingKeys(),
+    ...elementActions(),
+    presetKeys({
+      ...commonActions,
+      ...elementCommands(() => handlers.current.outline?.(tab)),
+      format: () => (handlers.current.onFormat(), true),
+      run: () => (handlers.current.onRun ? (handlers.current.onRun(), true) : false),
+      check: (view) => (forceLinting(view), handlers.current.onShowProblems?.(), true),
+    }),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },
       { key: "Shift-Alt-f", run: () => (handlers.current.onFormat(), true) },
