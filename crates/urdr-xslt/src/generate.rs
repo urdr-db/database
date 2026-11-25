@@ -2029,6 +2029,10 @@ struct Gen<'s> {
     nbefore_declared: bool,
     /// Named templates by name: index into `templates`.
     named: HashMap<QName, usize>,
+    /// For each template, whether its body, or a template it calls by
+    /// name, reads the caller's current mode or template rule; computed
+    /// on first use by [`Gen::reads_caller_state`].
+    reads_state: Option<Vec<bool>>,
     /// All templates.
     templates: Vec<&'s XslElement>,
     /// Modes by name (`None`: the unnamed mode).
@@ -2141,6 +2145,7 @@ pub fn generate_with(
         result_document_names: Vec::new(),
         number_indexes: Vec::new(),
         nbefore_declared: false,
+        reads_state: None,
         names: crate::xpath::NameContext::default(),
         collation: None,
         base_uri: s.settings.base_uri.clone(),
@@ -5334,6 +5339,7 @@ impl Gen<'_> {
             let v = self.variable_value(w)?;
             entries.push((param_key(&n), coerce(v, type_attr(w).as_ref(), "XTTE0590")));
         }
+        let own_empty = entries.is_empty();
         let own = map_of(entries);
         Ok(if tunnel {
             // Templates called in temporary output state (from the
@@ -5353,6 +5359,9 @@ impl Gen<'_> {
             } else {
                 temporary
             };
+            if own_empty {
+                return Ok(inherited);
+            }
             call(
                 MAP_NS,
                 "merge",
@@ -6309,6 +6318,63 @@ impl Gen<'_> {
     /// `tunnel` with the hidden entries a named template needs: the
     /// current mode and the continuations of `xsl:next-match` and
     /// `xsl:apply-imports`. A named template passes on what it got.
+    /// Whether named template `t` needs its caller's current mode and
+    /// template rule: it, or a template it calls by name, has
+    /// `xsl:apply-templates mode="#current"`, `xsl:next-match` or
+    /// `xsl:apply-imports`. Only those read them, so a call of any other
+    /// template passes the tunnel map as it is.
+    fn reads_caller_state(&mut self, t: usize) -> bool {
+        fn scan(instrs: &[Instr], g: &Gen<'_>, own: &mut bool, calls: &mut Vec<usize>) {
+            for i in instrs {
+                match i {
+                    Instr::Xsl(x) => {
+                        match x.name {
+                            "next-match" | "apply-imports" => *own = true,
+                            "apply-templates"
+                                if x.text("mode").map(str::trim) == Some("#current") =>
+                            {
+                                *own = true;
+                            }
+                            "call-template" => {
+                                match qname_of(x, "name").and_then(|n| g.named.get(&n)) {
+                                    Some(&c) => calls.push(c),
+                                    None => *own = true,
+                                }
+                            }
+                            _ => {}
+                        }
+                        scan(&x.children, g, own, calls);
+                    }
+                    Instr::Literal(l) => scan(&l.children, g, own, calls),
+                    Instr::Unknown(u) => scan(&u.fallbacks, g, own, calls),
+                    Instr::Text(..) | Instr::TextTemplate(..) => {}
+                }
+            }
+        }
+        if self.reads_state.is_none() {
+            let n = self.templates.len();
+            let mut reads = vec![false; n];
+            let mut calls = vec![Vec::new(); n];
+            for (i, e) in self.templates.iter().enumerate() {
+                scan(&e.children, self, &mut reads[i], &mut calls[i]);
+            }
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for i in 0..n {
+                    if !reads[i] && calls[i].iter().any(|&c| reads[c]) {
+                        reads[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            self.reads_state = Some(reads);
+        }
+        self.reads_state
+            .as_ref()
+            .is_none_or(|r| r.get(t).copied().unwrap_or(true))
+    }
+
     fn with_caller_state(&mut self, tunnel: Expr) -> Expr {
         if self.in_named_template() {
             return tunnel;
@@ -6688,7 +6754,11 @@ impl Gen<'_> {
                 };
                 let params = self.params_map(x, false)?;
                 let tunnel = self.params_map(x, true)?;
-                let tunnel = self.with_caller_state(tunnel);
+                let tunnel = if self.reads_caller_state(t) {
+                    self.with_caller_state(tunnel)
+                } else {
+                    tunnel
+                };
                 call(
                     GEN_NS,
                     &template_fn(t, None),

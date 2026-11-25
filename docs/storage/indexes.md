@@ -199,23 +199,59 @@ entries for the collection either, removing a document removes none, and
 `CollectionInfo::indexes_deferred` is true, so the engine neither rewrites
 the collection's `ft:search` calls into index scans nor uses its range
 indexes: searches read the units' text (`FullTextHandle::search_units`)
-and comparisons walk the nodes, with the same answers. After the value
-index rebuild, `build_value_indexes` clears each such index and builds it
-from the collection's documents in one transaction: the full-text index
-with `FullTextIndex::build`, whose postings go straight into packed shared
-records, committing every 16 documents (nothing reads it until the mark
-is cleared, and one transaction holds a lock, a copy of the key, for each
-entry it writes), and each range index with `RangeIndex::build`: helper
-threads decode the documents and compute their keys with evaluators from
-`KeyEvaluator::for_threads` (decision `parallel-builds`), the entries are
-sorted (in memory, then in run files like the value index rebuild), and
-`RangeWriter::rebuild` writes them in place, page by page and unlogged,
-copying the other range indexes' entries and swapping the new tree in
-under the old root, as the value index rebuild does. Only then are those
-marks cleared, so a crash in between leaves them, and the next open
-builds again. A database thread runs one job at a time and the rebuilds
-start only when no transaction runs, so no document is stored in
-between.
+and comparisons walk the nodes, with the same answers.
+
+`build_value_indexes` builds all of it in one pass over the documents
+(`crates/urdr-catalog/src/build.rs`). Each document of a marked
+collection is read back once, as stored, and decoded once on a helper
+thread (decision `parallel-builds`), which finds in that one decoded
+document its value entries (`DocValues::of`), its words in each full-text
+index (`FullTextReader::read`) and its keys in each range index
+(`RangeKeys::entries`, with an evaluator from
+`KeyEvaluator::for_threads`). The calling thread takes the results back
+in document order, 16 documents later, and hands them to three kinds of
+builders:
+
+- the value entries go to the value index's sort (`ValueRebuild::push`);
+- each full-text index was cleared first and gets its words through
+  `FullTextBuild::add_words`, whose postings go straight into packed
+  shared records, in transactions of 16 documents (nothing reads the
+  index until the mark is cleared, and one transaction holds a lock, a
+  copy of the key, for each entry it writes);
+- the range entries of all the indexes being built go to one sort
+  (`RangeRebuild::push`, from `RangeIndex::rebuild`), and each document's
+  summary of them to the same transactions.
+
+The builders share 64 MiB for what they keep in memory before they write
+(`BUILD_MEMORY`, in equal shares, at least 8 MiB each); a sort that
+outgrows its share writes run files (`~sort-build-N`, `~sort-ranges-N`,
+not those of other sorts, which may run in transactions meanwhile). One
+such build runs at a time; a second one fails as busy.
+After the last document, the full-text builds write their last records
+and commit, a checkpoint writes the pages those transactions changed,
+`RangeRebuild::finish` writes the sorted range entries in place, page by
+page and unlogged, copying the other range indexes' entries and swapping
+the new tree in under the old root, and the value index is swapped in the
+same way last. Only then are the marks cleared, so a crash anywhere in
+between leaves them, and the next open does the whole pass again.
+
+The value index swap holds transactions off, but the pass before it
+commits transactions of its own, so it cannot hold them off from its
+start. Instead a build that fills full-text or range indexes starts only
+when nothing else uses the database (`Database::check_idle`: no
+transaction, no rebuild or backup, no snapshot in use), and once
+transactions are held off for the value index swap, it reads the list of
+collections, documents and indexes again and compares it with what it
+built from. If a document was stored, replaced or deleted in a collection
+it built, or one of that collection's indexes was created or dropped, the
+build fails with `TxnError::Busy`, the marks stay, and the next build
+starts over; nothing was read from the indexes meanwhile. Documents
+stored in other collections during the pass keep their value entries: the
+swap keeps the entries of every document those collections hold when
+transactions are held off. A build that fills only the value index
+commits nothing and holds transactions off from its start, as before. A
+database thread runs one job at a time, so on a server nothing is stored
+in between.
 
 The engine and the client use this for imports of 16 MB of XML or more
 (`Bulk::Auto`, `BULK_IMPORT_BYTES`): the import defers each collection it
@@ -234,7 +270,9 @@ compaction does, and `DeferValueIndex` only `write` on the collection.
 starts building the whole index again and returns a `ValueRebuild`; no
 transaction can start until it ends. The caller reads each document from
 `ValueRebuild::snapshot()` and hands it to `add`, which computes the
-document's entries and sorts them: entries collect in memory until they
+document's entries and sorts them (the catalog's build computes them in
+its own pass and hands them to `push`; with `rebuild_later` transactions
+are held off only from `hold` on, see above): entries collect in memory until they
 hold `memory` bytes (`REBUILD_MEMORY`, 64 MiB, for the catalog), then are
 sorted and written to a run file `~sort-run-N` in the database directory.
 The rebuild uses several threads (decision `parallel-builds`): the
@@ -309,6 +347,23 @@ path table finds the paths the index finds, on another thread, and
 reports a path it does not know. The pipeline's unit tests check that
 results come back in order a window later and that a job that panics
 fails without stopping the others.
+
+`crates/urdr-catalog/tests/build.rs` checks the one pass that builds
+what a bulk import deferred. With three collections, one left alone, one
+filled as by a bulk import and one with only its value index deferred,
+one build gives full-text hits, range entries and value hits equal to
+those of a database that kept every index in each transaction, and on 1,
+2 and 4 threads it makes the same disk operations and stores the same
+bytes in every index tree. A crash suite crashes at a random moment of
+the build at open, twice per seed with injected faults, and requires
+that the next open leaves nothing deferred and every index complete. A
+document stored in the built collection while the build runs makes it
+fail as busy with the marks left, and the next build equals the database
+that kept its indexes; a document stored meanwhile in another collection
+keeps its entries and the build finishes. A build that would commit
+refuses to start while a snapshot or a transaction is open, before it
+clears anything, and a build of the value index alone still runs beside
+a reader of the newest commit.
 
 **A document in batches.** For a document stored a batch of records at
 a time, `ValueIndex::entries` collects the same entries as `add`: each

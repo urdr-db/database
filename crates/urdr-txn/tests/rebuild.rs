@@ -189,6 +189,53 @@ fn rebuild_replaces_one_tree_and_keeps_the_others() {
     .unwrap();
 }
 
+/// `check_idle` passes only when nothing else uses the database, and
+/// changes nothing: a build that commits before it rebuilds asks first.
+#[test]
+fn check_idle_refuses_transactions_snapshots_and_rebuilds() {
+    let sim = Sim::new(14);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        fill(&db, &h, 10).await;
+        let a = VTree::named(&db, "a").await.unwrap();
+        let before = a_records(&db).await;
+        db.check_idle().await.unwrap();
+
+        let w = db.begin().await.unwrap();
+        assert!(matches!(db.check_idle().await, Err(TxnError::Busy(_))));
+        w.abort().await.unwrap();
+        db.check_idle().await.unwrap();
+
+        // Also a snapshot of the newest commit: the build's own commits
+        // would make it an old one.
+        let reader = db.snapshot();
+        assert!(matches!(db.check_idle().await, Err(TxnError::Busy(_))));
+        drop(reader);
+        db.check_idle().await.unwrap();
+
+        let r = a.rebuild(&db).await.unwrap();
+        assert!(matches!(db.check_idle().await, Err(TxnError::Busy(_))));
+        drop(r);
+        db.check_idle().await.unwrap();
+
+        // A transaction dropped unfinished is rolled back, not counted.
+        let w = db.begin().await.unwrap();
+        a.put(&w, b"dropped", b"v").await.unwrap();
+        drop(w);
+        db.check_idle().await.unwrap();
+
+        // Nothing is held off and nothing changed.
+        let w = db.begin().await.unwrap();
+        w.commit().await.unwrap();
+        assert_eq!(a_records(&db).await, before);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_rebuild_waits_for_transactions_and_old_snapshots() {
     let sim = Sim::new(12);

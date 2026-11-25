@@ -244,6 +244,17 @@ transaction can see the new records without that record. The caller reads the da
 computes the records from through `Rebuild::snapshot`, which therefore
 stays the newest.
 
+A build that commits transactions of its own before it rebuilds a tree,
+as the catalog's build of the indexes a bulk import deferred does, cannot
+hold transactions off from its start. `Database::check_idle()` tells it
+beforehand whether a rebuild could start now and still at its end: it
+fails with `TxnError::Busy` while a transaction runs, a rebuild or a
+backup is under way, or any snapshot is in use, also one of the newest
+commit, which the build's own commits would make an old one. It changes
+nothing and holds nothing off, so such a build must check for itself,
+once its rebuild holds transactions off, that what it read is still what
+is there.
+
 A crash before the swap's record is durable leaves the tree as it was,
 and the fresh pages allocated but unused until the next compaction; a
 crash after it leaves the new records, and possibly some old pages not
@@ -351,7 +362,10 @@ keep theirs; transactions fail with `Busy` meanwhile, also after
 back rebuilt records like any others. Rebuilds reuse the
 pages the previous one freed and survive a reopen. A rebuild waits for
 running transactions and for snapshots older than the newest commit;
-dropped unfinished, it changes nothing. A crash suite crashes at a random
+dropped unfinished, it changes nothing. `check_idle` refuses while a
+transaction runs, a snapshot is in use or a rebuild is under way, passes
+after each ends, also after a transaction dropped unfinished, and holds
+nothing off. A crash suite crashes at a random
 moment of a rebuild, three times per seed, and requires the old or the
 new records (the new ones once `finish` returned), the other trees
 unchanged and a working database after each.

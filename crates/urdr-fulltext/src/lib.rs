@@ -26,5 +26,5 @@ pub use urdr_fulltext_core::{
     UnitText, medieval_latin_rules, read_unit, snippet,
 };
 
-pub use build::FullTextBuild;
+pub use build::{DocWords, FullTextBuild, FullTextReader, ReadBuffers};
 pub use index::{BUILD_MEMORY, FtHit, FullTextHandle, FullTextIndex, FullTextParts};
