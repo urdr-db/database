@@ -66,12 +66,14 @@ function call(request: unknown): Promise<string> {
   });
 }
 
-/** Where a missing schema was looked for, for the report's note. */
-type Found = { text: string } | { missing: string };
+/** Where a missing file was looked for, for the report's note. */
+export type Found = { text: string } | { missing: string };
 
-/** The schema at `uri`: a project file, or a download kept in the cache. */
-async function find(project: string, uri: string): Promise<Found> {
+/** The file at `uri`, a schema or a stylesheet's module or document: a
+ * project file, or a download kept in the cache. */
+export async function find(project: string | undefined, uri: string): Promise<Found> {
   if (uri.startsWith(PROJECT_SCHEME)) {
+    if (project === undefined) return { missing: `${uri.slice(PROJECT_SCHEME.length)} is not found: no project is open` };
     const file = await readFile({ project, path: decodeURI(uri.slice(PROJECT_SCHEME.length)) });
     return file ? { text: file.text } : { missing: `${uri.slice(PROJECT_SCHEME.length)} is not in the project` };
   }

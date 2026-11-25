@@ -155,6 +155,17 @@ validator lists the schema addresses it needed and was not given, and
 else a download over https kept in the `urdr-schemas` cache) and asks
 again. Documents stored in Urðr are still checked by the server.
 
+**Running stylesheets without a server** (`offlineTransform.ts`, decision
+`offline-transform`). Not logged in, a stylesheet tab's **Run** calls the
+same module's `transform`, the engine's own XSLT processor, instead of
+the client's `transform`. A run is the same conversation:
+`transformOffline` reads the modules and `fn:doc` documents the run
+needed with `find` from `offlineCheck.ts`, and runs again. The run has a
+worker of its own, apart from the checks', so Cancel and the tab's
+timeout end it by terminating that worker; the next run starts a new
+one. Studio passes the current time, which WebAssembly cannot read.
+Outputs and messages fill the tab as a server run's do.
+
 ## Where the user is
 
 `lib/route.ts` turns Studio's place (the page, Browse's database,
