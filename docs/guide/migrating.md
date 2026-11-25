@@ -65,7 +65,7 @@ What to use instead:
 | `xmldb:store`, `db:add`, `db:put` | `fn:put($node, "edition/letters/b.xml")`, or store the file from a client or over HTTP |
 | `xmldb:remove`, `db:delete` | `urdr:delete-document("/edition/letters/b.xml")`, or delete it from a client or over HTTP |
 | `xmldb:create-collection`, `db:create` | the shell, a client or the HTTP API; see [Your first database](first-database.md) |
-| `util:eval`, `xquery:eval` | nothing; build the query in your program and pass values as external variables |
+| `util:eval`, `xquery:eval` | `xpath:evaluate($string)` for an XPath expression ([Functions](functions.md)); for XQuery, build the query in your program and pass values as external variables |
 | `transform:transform`, `xslt:transform` | the standard `fn:transform` ([Running XSLT stylesheets](xslt.md)) |
 | `validation:validate`, BaseX's `validate:xsd`, `validate:rng` | XML Schema with the standard `import schema` and `validate { }`; RELAX NG and Schematron with Urdr's `validate:rng` and `validate:schematron` ([Checking documents against a schema](validation.md)) |
 | `exist:serialize`, `output:` options | standard serialization: `declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";` and `declare option output:method "json";` |
