@@ -178,7 +178,15 @@ stylesheet text
      instead of on every call;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
-     constructor picks another;
+     constructor picks another. A name written without a value template
+     (`<xsl:attribute name="class">`), with a fixed `namespace` or none,
+     is resolved when the stylesheet is compiled; a wrong one is still
+     checked, and reported, when its instruction runs;
+   - the content of an element that may hold attributes made by
+     instructions goes through `urdr:attributes-first`, which applies
+     XSLT's rules for them (section 11.1.3): a later attribute replaces
+     an earlier one of the same name, and an attribute after other
+     content is `XTDE0410`;
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested

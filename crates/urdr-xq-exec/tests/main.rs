@@ -8,6 +8,7 @@
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 mod analyze_string_zero_length;
+mod attributes_first;
 mod collations;
 mod constructors;
 mod conversions_and_ranges;

@@ -3,8 +3,9 @@
 //! `fn:unparsed-entity-public-id` run on (decision
 //! `unparsed-entity-functions`), `urdr:analyze-string`, which
 //! `xsl:analyze-string` runs on (decision `analyze-string-zero-length`),
-//! and `urdr:unescaped-text`, which `disable-output-escaping` runs on
-//! (decision `disable-output-escaping`).
+//! `urdr:unescaped-text`, which `disable-output-escaping` runs on
+//! (decision `disable-output-escaping`), and `urdr:attributes-first`,
+//! XSLT's rules for the attributes in the content of an element.
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
@@ -17,6 +18,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "unescaped-text" {
         return Some(unescaped_text(&args[0]));
+    }
+    if local == "attributes-first" {
+        return Some(attributes_first(&args[0]));
     }
     let uri = match local {
         "unparsed-entity-uri" => true,
@@ -63,4 +67,50 @@ fn unescaped_text(arg: &Sequence) -> XdmResult<Sequence> {
     tree.text_root_unescaped(&text).map_err(|e| error(&e))?;
     let tree = tree.finish().map_err(|e| error(&e))?;
     Ok(Sequence::one(Item::Node(tree.root_handle())))
+}
+
+/// `urdr:attributes-first($content as item()*) as item()*`: the content
+/// of an element under XSLT's rules for attributes (XSLT 3.0, section
+/// 11.1.3). Of the attributes among the leading attribute and namespace
+/// nodes, one replaces an earlier one of the same name; an attribute
+/// after any other item is `XTDE0410`. Everything else is returned as it
+/// is, in its order.
+fn attributes_first(content: &Sequence) -> XdmResult<Sequence> {
+    let kind = |i: &Item| match i {
+        Item::Node(n) => Some(n.kind()),
+        _ => None,
+    };
+    let attribute = |i: &Item| kind(i) == Some(NodeKind::Attribute);
+    let items = content.as_slice();
+    let lead = items
+        .iter()
+        .position(|i| !matches!(kind(i), Some(NodeKind::Attribute | NodeKind::Namespace)))
+        .unwrap_or(items.len());
+    if items[lead..].iter().any(attribute) {
+        return Err(XdmError::new(
+            "XTDE0410",
+            "an attribute is added to an element after its other content",
+        ));
+    }
+    // Whether a later attribute of the leading ones has the name of the
+    // one at `p`.
+    let replaced = |p: usize| {
+        let Item::Node(a) = &items[p] else {
+            return false;
+        };
+        attribute(&items[p])
+            && items[p + 1..lead]
+                .iter()
+                .any(|i| matches!(i, Item::Node(b) if attribute(i) && b.name() == a.name()))
+    };
+    if !(0..lead).any(replaced) {
+        return Ok(content.clone());
+    }
+    Ok(items
+        .iter()
+        .enumerate()
+        .filter(|(p, _)| *p >= lead || !replaced(*p))
+        .map(|(_, i)| i.clone())
+        .collect::<Vec<_>>()
+        .into())
 }
