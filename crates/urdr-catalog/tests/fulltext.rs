@@ -1280,3 +1280,144 @@ fn a_document_stored_in_batches_waits_for_its_full_text_and_range_entries() {
     })
     .unwrap();
 }
+
+/// Every record of the full-text, path and value index trees, as stored.
+async fn index_records(db: &Database<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let s = db.snapshot();
+    let mut out = Vec::new();
+    for name in [
+        "ft.post",
+        "ft.shared",
+        "ft.units",
+        "ft.stats",
+        "idx.path",
+        "idx.value",
+        "idx.range",
+        "idx.range.docs",
+    ] {
+        let tree = VTree::named(db, name).await.unwrap();
+        out.extend(tree.range_limit(db, &s, &[], None, 1 << 24).await.unwrap());
+    }
+    out
+}
+
+/// A document with more units than one part holds: units in groups, some
+/// Latin by an ancestor's `xml:lang`, some nested, one with more
+/// positions of a word than one piece holds.
+fn many_units(seed: usize) -> String {
+    let mut out = String::from("<r>");
+    for g in 0..50 {
+        if g % 7 == 3 {
+            out.push_str("<g xml:lang='la'>");
+        } else {
+            out.push_str("<g>");
+        }
+        for u in 0..100 {
+            let n = seed + g * 100 + u;
+            out.push_str("<e>");
+            for w in 0..(n % 5 + 1) {
+                out.push_str(WORDS[(n + w * 3) % WORDS.len()]);
+                out.push(' ');
+            }
+            if n % 97 == 0 {
+                out.push_str("<e>dom us</e>");
+            }
+            if n == seed + 1234 {
+                out.push_str(&"pes ".repeat(150));
+            }
+            out.push_str("</e>");
+        }
+        out.push_str("</g>");
+    }
+    out.push_str("</r>");
+    out
+}
+
+/// The simple evaluator, claiming its keys may read the whole document,
+/// so a big document's range entries are made from it read whole.
+struct ReadsWhole;
+
+impl urdr_index::KeyEvaluator for ReadsWhole {
+    fn check(&self, expr: &str) -> Result<(), String> {
+        urdr_index::SimpleKeyEvaluator.check(expr)
+    }
+
+    fn evaluate(
+        &self,
+        expr: &str,
+        doc: &std::sync::Arc<urdr_nodestore::StoredDocument>,
+        node: urdr_xdm::NodeKey,
+    ) -> Result<Vec<urdr_xdm::AtomicValue>, String> {
+        urdr_index::SimpleKeyEvaluator.evaluate(expr, doc, node)
+    }
+}
+
+/// A big document's full-text and range entries, added in parts by
+/// `index_pending`, and all its entries removed in parts when it is
+/// replaced or deleted, are byte for byte those of the document stored,
+/// replaced and deleted whole; range keys that may read the whole
+/// document have it read whole and give the same entries too.
+#[test]
+fn a_big_document_is_indexed_and_removed_in_parts_like_a_whole_one() {
+    use urdr_index::{KeyField, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
+    let mut runs = Vec::new();
+    for (parts, whole_keys) in [(false, false), (true, false), (true, true)] {
+        let sim = Sim::new(29);
+        let fs = sim.fs();
+        let h = sim.handle();
+        let run = h
+            .block_on(async {
+                let (db, cat) = open(&fs, true).await;
+                let t = db.begin().await.unwrap();
+                cat.create_collection(&t, "c", CollectionSettings::default())
+                    .await
+                    .unwrap();
+                cat.create_fulltext_index(&t, "c", "ft", FullTextDef::elements("e"))
+                    .await
+                    .unwrap();
+                let def = RangeIndexDef {
+                    target: vec![Step {
+                        axis: StepAxis::Descendant,
+                        kind: NodeTest::Element,
+                        name: NameTest::local("e"),
+                    }],
+                    fields: vec![KeyField {
+                        expr: ".".into(),
+                        ty: KeyType::String { collation: None },
+                    }],
+                };
+                cat.create_index(&t, "c", "r", def).await.unwrap();
+                t.commit().await.unwrap();
+                if parts {
+                    cat.set_stream_min_bytes(1000);
+                }
+                if whole_keys {
+                    cat.set_key_evaluator(Rc::new(ReadsWhole));
+                }
+                let mut seen = Vec::new();
+                for (seed, doc) in [(0, many_units(0)), (1, many_units(7))] {
+                    let t = db.begin().await.unwrap();
+                    cat.store_xml(&t, "c", "a", doc.as_bytes()).await.unwrap();
+                    t.commit().await.unwrap();
+                    assert_eq!(cat.index_pending().await.unwrap(), usize::from(parts));
+                    let s = db.snapshot();
+                    assert!(found(&cat, &s, "dom").await > 0, "store {seed}");
+                    drop(s);
+                    seen.push(index_records(&db).await);
+                }
+                let t = db.begin().await.unwrap();
+                cat.delete_document(&t, "c", "a").await.unwrap();
+                t.commit().await.unwrap();
+                let s = db.snapshot();
+                assert_eq!(found(&cat, &s, "dom").await, 0);
+                drop(s);
+                seen.push(index_records(&db).await);
+                seen
+            })
+            .unwrap();
+        runs.push(run);
+    }
+    assert!(runs[0][0].len() > 100, "the document makes many records");
+    assert_eq!(runs[0], runs[1]);
+    assert_eq!(runs[0], runs[2]);
+}
