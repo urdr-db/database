@@ -461,6 +461,31 @@ fn assertions_are_checked_when_asked() {
     );
 }
 
+#[test]
+fn mode_warnings_come_back_as_messages_in_order() {
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/warnings.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+          <xsl:mode name="m" warning-on-no-match="yes"/>
+          <xsl:template name="xsl:initial-template">
+            <xsl:message>before</xsl:message>
+            <xsl:variable name="e"><e/></xsl:variable>
+            <xsl:apply-templates select="$e" mode="m"/>
+            <xsl:message>after</xsl:message>
+          </xsl:template>
+        </xsl:stylesheet>"#,
+    );
+    let r = request("xsl/warnings.xsl", None);
+    let (result, messages) = run_messages(&engine, &r);
+    result.unwrap();
+    assert_eq!(messages.len(), 4, "{messages:?}");
+    assert_eq!(messages[0], "before");
+    assert!(messages[1].starts_with("warning: no template rule matches"));
+    assert_eq!(messages[3], "after");
+}
+
 fn labels_package(version: &str, label: &str) -> String {
     format!(
         r#"<xsl:package name="http://example.org/labels" package-version="{version}" version="3.0"
