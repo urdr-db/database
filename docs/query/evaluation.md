@@ -641,7 +641,9 @@ length.
 
 `fn:id` and `fn:element-with-id` look IDs up in a table the tree builds
 the first time one of them is asked about it (`TreeSource::id_index`):
-parsed trees never change, so the table stays right. Trees that keep no
+parsed trees never change, so the table stays right. A constructed tree
+under `construction preserve` (as XSLT result trees are) keeps its own
+table, built over its own `is-id` properties. Trees that keep no
 table, such as stored documents, are read whole on each call.
 `map:merge` with `duplicates: combine` gathers the values of each key
 before joining them, so a key that many maps share costs time in
