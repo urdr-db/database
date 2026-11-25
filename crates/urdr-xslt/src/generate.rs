@@ -700,6 +700,26 @@ fn rooted_pattern(p: &Expr) -> bool {
     }
 }
 
+/// Whether pattern `p` may match a namespace node: its last step is on
+/// the namespace axis or tests `namespace-node()`, or it is `.`, a
+/// variable or a function call, which can select any node.
+fn may_match_namespaces(p: &Expr) -> bool {
+    match &p.kind {
+        ExprKind::Binary { lhs, rhs, .. } => may_match_namespaces(lhs) || may_match_namespaces(rhs),
+        ExprKind::Filter { base, .. } => may_match_namespaces(base),
+        ExprKind::Path { steps, .. } => match steps.last().map(|s| &s.kind) {
+            Some(StepKind::Axis { axis, test, .. }) => {
+                *axis == urdr_xq_syntax::ast::Axis::Namespace
+                    || matches!(test, NodeTest::Kind(KindTest::NamespaceNode))
+            }
+            Some(StepKind::Expr(e)) => may_match_namespaces(e),
+            None => false,
+        },
+        ExprKind::ContextItem | ExprKind::FunctionCall { .. } | ExprKind::VarRef(_) => true,
+        _ => false,
+    }
+}
+
 /// The pattern in attribute `attr` of `e`.
 fn pattern_attr<'e>(e: &'e XslElement, attr: &str) -> Option<&'e Expr> {
     match e.attr(attr).map(|a| &a.value) {
@@ -3146,7 +3166,7 @@ impl<'s> Gen<'s> {
             let names = std::mem::replace(&mut self.names, e.settings.names.clone());
             let prepared = self.prepare(x);
             self.names = names;
-            return Ok(prepared);
+            return Ok(self.compat(&e.settings, prepared));
         }
         let content = body(e);
         if content.is_empty() {
@@ -4633,6 +4653,9 @@ impl Gen<'_> {
         };
         for (n, parts, _) in &l.attrs {
             let v = self.avt(parts);
+            // `xsl:version` on the element itself sets the mode its
+            // attribute value templates run in.
+            let v = self.compat(&l.settings, v);
             content.push(ex(ExprKind::CompAttribute(
                 CompName::Name(aliased(n, true)),
                 Some(Box::new(v)),
@@ -4707,7 +4730,9 @@ impl Gen<'_> {
     /// the namespaces in scope of `e` (`namespace` given: in it). For an
     /// element (`use_default`) an invalid name is `XTDE0820` and an
     /// undeclared prefix `XTDE0830`; for an attribute `XTDE0850`,
-    /// `XTDE0860`, and `xmlns` without a namespace is `XTDE0855`.
+    /// `XTDE0860`, and `xmlns` without a namespace is `XTDE0855`. The
+    /// prefix `xmlns` is never kept: with a `namespace` the name is made
+    /// without it, and the result gets a prefix of its own.
     fn computed_name(
         &mut self,
         e: &XslElement,
@@ -4767,7 +4792,7 @@ impl Gen<'_> {
                     else let {u} := {uri} return \
                       if (empty({u}) and {p} ne '') then {undeclared} \
                       else if ({u} eq 'http://www.w3.org/2000/xmlns/') then {reserved_err} \
-                      else QName({u}, if (string({u}) eq '') then {n} else {l})",
+                      else QName({u}, if (string({u}) eq '' or {p} eq 'xmlns') then {n} else {l})",
             lex = g("_lex"),
             reserved_err = err(reserved, "'the xmlns namespace cannot hold names'"),
         );
@@ -4880,15 +4905,19 @@ impl Gen<'_> {
                 None => ex(ExprKind::ContextItem),
             };
             // A sort key of more than one item is XTTE1020 (section
-            // 13.1.2).
-            let key = parse_template(
-                &format!(
-                    "let $Q{{{GEN_NS}}}k := data($Q{{{GEN_NS}}}_key) return \
-                     if (count($Q{{{GEN_NS}}}k) gt 1) then error(QName('{ERR_NS}', 'err:XTTE1020'), \
-                       'a sort key has more than one item') else $Q{{{GEN_NS}}}k"
-                ),
-                vec![("_key", key)],
-            )?;
+            // 13.1.2); with XSLT 1.0 behaviour, the first item is the key.
+            let key = if s.settings.backwards_compatible() {
+                parse_template(&format!("data($Q{{{GEN_NS}}}_key)[1]"), vec![("_key", key)])?
+            } else {
+                parse_template(
+                    &format!(
+                        "let $Q{{{GEN_NS}}}k := data($Q{{{GEN_NS}}}_key) return \
+                         if (count($Q{{{GEN_NS}}}k) gt 1) then error(QName('{ERR_NS}', 'err:XTTE1020'), \
+                           'a sort key has more than one item') else $Q{{{GEN_NS}}}k"
+                    ),
+                    vec![("_key", key)],
+                )?
+            };
             let mut key = key;
             if let Some((pos, last)) = &self.sort_focus {
                 bind_focus(&mut key, pos, last);
@@ -4965,28 +4994,7 @@ impl Gen<'_> {
                     Some(c) => Some(c),
                     // `lang` and `case-order` choose a collation of the
                     // Unicode Collation Algorithm (section 13.1.3).
-                    None => {
-                        let lang = avt_text(s, "lang").map(|l| l.trim().to_owned());
-                        let case = avt_text(s, "case-order").map(|c| c.trim().to_owned());
-                        let mut params = Vec::new();
-                        if let Some(l) = lang.filter(|l| is_language(l)) {
-                            params.push(format!("lang={l}"));
-                        }
-                        match case.as_deref() {
-                            Some("upper-first") => params.push("caseFirst=upper".to_owned()),
-                            Some("lower-first") => params.push("caseFirst=lower".to_owned()),
-                            _ => {}
-                        }
-                        if params.is_empty() {
-                            s.settings.default_collation.clone()
-                        } else {
-                            params.push("fallback=yes".to_owned());
-                            Some(format!(
-                                "http://www.w3.org/2013/collation/UCA?{}",
-                                params.join(";")
-                            ))
-                        }
-                    }
+                    None => lang_collation(s),
                 },
             };
             let check = format!(
@@ -5491,6 +5499,7 @@ impl Gen<'_> {
         let decls = self.keys[i].1.clone();
         let (values, top, node) = (gname("values"), gname("top"), gname("n"));
         let mut tests = Vec::new();
+        let mut namespaces = false;
         for d in decls {
             self.names = d.settings.names.clone();
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
@@ -5499,6 +5508,7 @@ impl Gen<'_> {
             let Some(Value::Pattern(pattern)) = d.attr("match").map(|a| &a.value) else {
                 continue;
             };
+            namespaces |= may_match_namespaces(pattern);
             let pattern = self.prepare_pattern(pattern.clone());
             let matches = self.matches(&pattern, var(node.clone()));
             let use_ = match self.x(d, "use")? {
@@ -5536,11 +5546,39 @@ impl Gen<'_> {
             .into_iter()
             .reduce(|a, b| binary(BinaryOp::Or, a, b))
             .unwrap_or_else(false_);
+        // Namespace nodes are indexed only when a pattern can match one
+        // (section 20.2.1 allows it in XSLT 3.0).
+        // XQuery has no namespace axis, so that path is built as a tree.
+        let mut holes = vec![("_test", any)];
+        let namespace_nodes = if namespaces {
+            use urdr_xq_syntax::ast::Axis;
+            holes.push((
+                "_ns",
+                ex(ExprKind::Path {
+                    root: PathRoot::Relative,
+                    steps: vec![
+                        expr_step(var(top.clone())),
+                        axis_step(
+                            Axis::DescendantOrSelf,
+                            kind(KindTest::Element {
+                                name: None,
+                                ty: None,
+                            }),
+                            Vec::new(),
+                        ),
+                        axis_step(Axis::Namespace, kind(KindTest::AnyKind), Vec::new()),
+                    ],
+                }),
+            ));
+            format!(" | $Q{{{GEN_NS}}}_ns")
+        } else {
+            String::new()
+        };
         let body = parse_template(
             &format!(
-                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node())[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
+                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){namespace_nodes})[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
             ),
-            vec![("_test", any)],
+            holes,
         )?;
         let param = |n: Name| Param { name: n, ty: None };
         Ok(PrologDecl::Function {
@@ -6011,6 +6049,13 @@ impl Gen<'_> {
                 // The output definition: `format`, then the serialization
                 // attributes, evaluated here; `names` points to the
                 // namespaces that resolve the names in them.
+                // A fixed format no `xsl:output` declares is reported
+                // statically, as section 25.1 allows (`XTDE1460`).
+                if let Some(f) = avt_text(x, "format") {
+                    let q = crate::xpath::resolve_qname(f.trim(), &x.settings.names, None)
+                        .map_err(|e| XsltError::new("XTDE1460", e.to_string()))?;
+                    crate::output::output_settings(self.s, Some(&(q.uri, q.local)))?;
+                }
                 let format = self.avt_attr(x, "format")?.unwrap_or_else(|| string(""));
                 let mut settings = Vec::new();
                 for a in ["method", "output-version", "use-character-maps"]
@@ -6735,7 +6780,7 @@ impl Gen<'_> {
                     Some(_) => {
                         Some(avt_text(k, "collation").ok_or_else(|| nimp("a computed collation"))?)
                     }
-                    None => k.settings.default_collation.clone(),
+                    None => lang_collation(k),
                 });
             }
         }
@@ -7842,5 +7887,32 @@ fn template_fn(i: usize, rule: Option<(usize, usize)>) -> String {
     match rule {
         Some((m, k)) => format!("t{i}-{m}-{k}"),
         None => format!("t{i}"),
+    }
+}
+
+/// The collation of an `xsl:sort` or `xsl:merge-key` without a
+/// `collation` attribute: a collation of the Unicode Collation Algorithm
+/// when `lang` or `case-order` chooses one (section 13.1.3), else the
+/// default collation.
+fn lang_collation(s: &XslElement) -> Option<String> {
+    let lang = avt_text(s, "lang").map(|l| l.trim().to_owned());
+    let case = avt_text(s, "case-order").map(|c| c.trim().to_owned());
+    let mut params = Vec::new();
+    if let Some(l) = lang.filter(|l| is_language(l)) {
+        params.push(format!("lang={l}"));
+    }
+    match case.as_deref() {
+        Some("upper-first") => params.push("caseFirst=upper".to_owned()),
+        Some("lower-first") => params.push("caseFirst=lower".to_owned()),
+        _ => {}
+    }
+    if params.is_empty() {
+        s.settings.default_collation.clone()
+    } else {
+        params.push("fallback=yes".to_owned());
+        Some(format!(
+            "http://www.w3.org/2013/collation/UCA?{}",
+            params.join(";")
+        ))
     }
 }

@@ -138,3 +138,14 @@ fn the_pragma_sets_the_mode_for_its_expression() {
     // Another pragma leaves the body as written.
     assert_eq!(normal("(# urdr:other #) { () + 1 }"), "");
 }
+
+#[test]
+fn ranges_and_subsequences_convert_their_arguments() {
+    // A range operand is its first item.
+    assert_eq!(compat("(1 to 5) to (3, 4)"), "1 2 3");
+    assert_eq!(normal("(1 to 5) to (3, 4)"), "XPTY0004");
+    // Positions given as strings become numbers.
+    assert_eq!(compat("subsequence(('a', 'b', 'c'), '2')"), "b c");
+    assert_eq!(compat("subsequence(1 to 9, '2.00001', '4')"), "2 3 4 5");
+    assert_eq!(normal("subsequence(('a', 'b', 'c'), '2')"), "XPTY0004");
+}

@@ -11,6 +11,9 @@
 //!   inside the used package is renamed with it. It can then neither clash
 //!   with the using package's components nor be reached from them, and two
 //!   uses of one package stay apart. The unnamed mode is always hidden.
+//!   Character maps and named output definitions are local to their
+//!   package, so they are hidden too; a fixed `format` on the package's
+//!   `xsl:result-document` is renamed with its output definition.
 //! - An overridden component is renamed to a name only `xsl:original`
 //!   reaches; references inside the used package keep the old name, so
 //!   they now reach the overriding declaration.
@@ -365,6 +368,15 @@ fn component_of(e: &XslElement) -> Option<ComponentId> {
 
 /// The mode names an element refers to in its `mode` attribute, and
 /// `None` for the unnamed mode.
+/// Whether `instrs` contain an `xsl:apply-imports`.
+fn has_apply_imports(instrs: &[Instr]) -> bool {
+    instrs.iter().any(|i| match i {
+        Instr::Xsl(x) => x.name == "apply-imports" || has_apply_imports(&x.children),
+        Instr::Literal(l) => has_apply_imports(&l.children),
+        _ => false,
+    })
+}
+
 fn mode_tokens(e: &XslElement) -> Vec<Option<QName>> {
     let mut out = Vec::new();
     let default = || {
@@ -774,6 +786,8 @@ struct Renames {
     accumulators: HashMap<QName, QName>,
     /// Character maps, which are local to their package too.
     character_maps: HashMap<QName, QName>,
+    /// Named output definitions, local to their package as well.
+    outputs: HashMap<QName, QName>,
 }
 
 impl Renames {
@@ -813,6 +827,7 @@ impl Renames {
             && self.keys.is_empty()
             && self.accumulators.is_empty()
             && self.character_maps.is_empty()
+            && self.outputs.is_empty()
     }
 }
 
@@ -852,6 +867,31 @@ impl Renamer<'_> {
         };
         self.settings.insert(key, Arc::clone(&new));
         *s = new;
+    }
+
+    /// A fixed `format` of `xsl:result-document` that names an output
+    /// definition of the used package. A computed one is left as it is.
+    fn rename_format(&self, e: &mut XslElement) {
+        let fixed = match e.attr("format").map(|a| &a.value) {
+            Some(Value::Text(t)) => t.clone(),
+            Some(Value::Avt(parts)) => {
+                let mut t = String::new();
+                for p in parts {
+                    match p {
+                        AvtPart::Text(s) => t.push_str(s),
+                        AvtPart::Expr(_) => return,
+                    }
+                }
+                t
+            }
+            _ => return,
+        };
+        let Ok(n) = resolve_qname(fixed.trim(), &e.settings.names, None) else {
+            return;
+        };
+        if let Some(to) = self.r.outputs.get(&(n.uri, n.local)) {
+            set_text(e, "format", eqname(to));
+        }
     }
 
     fn rename_attr(e: &mut XslElement, attr: &str, map: &HashMap<QName, QName>) {
@@ -924,6 +964,7 @@ impl Renamer<'_> {
                 "key" => Self::rename_attr(e, "name", &self.r.keys),
                 "accumulator" => Self::rename_attr(e, "name", &self.r.accumulators),
                 "character-map" => Self::rename_attr(e, "name", &self.r.character_maps),
+                "output" => Self::rename_attr(e, "name", &self.r.outputs),
                 "function" => {
                     let arity = xsl_children(e, "param").count();
                     if let Some(n) = qname(e, "name") {
@@ -950,6 +991,7 @@ impl Renamer<'_> {
         match e.name {
             "template" | "apply-templates" => self.modes_attr(e),
             "call-template" => Self::rename_attr(e, "name", &self.r.templates),
+            "result-document" => self.rename_format(e),
             _ => {}
         }
         for (attr, map) in [
@@ -1607,7 +1649,23 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
                 overridden.push((id, c.visibility));
             }
             if d.name == "template" && d.attr("match").is_some() {
-                // A template rule joins a public mode of the used package.
+                // A template rule joins a public mode of the used package:
+                // not `#all` (section 3.5.3.3), and it reaches the rule it
+                // overrides with `xsl:next-match`, not `xsl:apply-imports`.
+                if d.text("mode")
+                    .is_some_and(|l| l.split_whitespace().any(|t| t == "#all"))
+                {
+                    return Err(err(
+                        "XTSE3440",
+                        "an overriding template rule cannot be in mode #all",
+                    ));
+                }
+                if has_apply_imports(&d.children) {
+                    return Err(err(
+                        "XTSE3460",
+                        "an overriding template rule cannot use xsl:apply-imports",
+                    ));
+                }
                 for m in mode_tokens(d) {
                     let Some(m) = m else {
                         return Err(err(
@@ -1705,6 +1763,11 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
                 renames.character_maps.insert(m.clone(), hidden_name(&m));
             }
         }
+        if d.element.name == "output" {
+            if let Some(m) = qname(&d.element, "name") {
+                renames.outputs.insert(m.clone(), hidden_name(&m));
+            }
+        }
     }
     // Modes the used package uses without exposing them, and its unnamed
     // mode.
@@ -1727,11 +1790,14 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             }
         }
     }
+    // The unnamed output definition and the whitespace rules are the
+    // top-level package's; named output definitions stay, under hidden
+    // names, for the package's own `xsl:result-document`s.
     q.declarations.retain(|d| {
-        !matches!(
+        !(matches!(
             d.element.name,
-            "output" | "strip-space" | "preserve-space" | "global-context-item" | "expose"
-        )
+            "strip-space" | "preserve-space" | "global-context-item" | "expose"
+        ) || (d.element.name == "output" && d.element.attr("name").is_none()))
     });
     if !renames.is_empty() {
         let mut r = Renamer {

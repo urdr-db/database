@@ -2022,7 +2022,22 @@ fn unary_operand(operand: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
 
 /// An operand of `to`: an integer, or the empty sequence.
 fn range_bound(op: &Op, cx: &Cx<'_>) -> R<Option<urdr_xdm::Integer>> {
-    let Some(v) = single_atom(eval(op, cx.clone()), op.span)? else {
+    // In XPath 1.0 compatibility mode an operand is its first item, as
+    // for a function argument of type `xs:integer?` (XPath 3.1, section
+    // 3.1.5.2).
+    let first = if cx.xpath1() {
+        let mut v = Vec::new();
+        for item in eval(op, cx.clone()) {
+            atomize(item?, &mut v, op.span)?;
+            if !v.is_empty() {
+                break;
+            }
+        }
+        v.into_iter().next()
+    } else {
+        single_atom(eval(op, cx.clone()), op.span)?
+    };
+    let Some(v) = first else {
         return Ok(None);
     };
     let v = if is_untyped(&v) {
@@ -2129,6 +2144,10 @@ fn known_subsequence(
     cx: &Cx<'_>,
     span: Span,
 ) -> Option<R<Option<(urdr_xdm::Integer, urdr_xdm::Integer)>>> {
+    // XPath 1.0 compatibility mode converts the arguments first.
+    if cx.xpath1() {
+        return None;
+    }
     let inner = known_range(&args[0], cx)?;
     Some(inner.and_then(|inner| {
         let bound = |op: &Op| values(op, cx).map(Sequence::from);
@@ -2706,7 +2725,9 @@ fn streamed_call<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Option<Items<'a>> {
-    if function.namespace != urdr_xq_functions::Namespace::Fn {
+    // XPath 1.0 compatibility mode converts the arguments first, which
+    // the general call does.
+    if function.namespace != urdr_xq_functions::Namespace::Fn || cx.xpath1() {
         return None;
     }
     let input = args.first()?;

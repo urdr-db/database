@@ -504,7 +504,7 @@ fn split_result_documents(
                     }
                 }
             }
-            Ok(settings)
+            Ok::<_, XsltError>(settings)
         })();
         let (value, output) = match output {
             Ok(settings) => {
@@ -517,6 +517,9 @@ fn split_result_documents(
                 let output = settings.params(&value);
                 (value, output)
             }
+            // A format no output definition declares is a dynamic error
+            // whether or not the result is serialized.
+            Err(e) if e.code() == "XTDE1460" => return Err(e),
             Err(e) => (value, Err(e)),
         };
         let doc = ResultDocument {

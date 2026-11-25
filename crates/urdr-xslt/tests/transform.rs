@@ -1358,3 +1358,60 @@ fn pattern_errors_and_namespace_patterns() {
     "#;
     assert_eq!(run(body, "<a/>"), "<out>urn:p</out>");
 }
+
+#[test]
+fn keys_on_namespace_nodes_and_xmlns_attribute_names() {
+    // A key whose pattern matches namespace nodes indexes them.
+    let body = r#"
+        <xsl:key name="ns" match="namespace-node()" use="name()"/>
+        <xsl:template match="/"><out>{key('ns', 'p') ! name(..)}</out></xsl:template>
+    "#;
+    assert_eq!(
+        run(body, r#"<a><b xmlns:p="urn:p"><c/></b></a>"#),
+        "<out>b c</out>"
+    );
+    // The prefix xmlns is not kept: the attribute gets another one.
+    let body = r#"
+        <xsl:template match="/">
+          <xsl:variable name="e" as="element()"><e><xsl:attribute name="xmlns:x" namespace="urn:x">v</xsl:attribute></e></xsl:variable>
+          <out>{$e/@*/local-name()} {$e/@*/namespace-uri()} {$e/@*/prefix-from-QName(node-name()) != 'xmlns'}</out>
+        </xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), "<out>x urn:x true</out>");
+}
+
+#[test]
+fn static_parameters_have_their_type() {
+    let xs = r#"xmlns:xs="http://www.w3.org/2001/XMLSchema""#;
+    let main = r#"<xsl:template match="/"><out>{$p}</out></xsl:template>"#;
+    // No value and a type the empty sequence does not match.
+    let missing = format!(r#"<xsl:param name="p" static="yes" as="xs:integer" {xs}/>{main}"#);
+    assert_eq!(error(&missing, "<a/>"), "XTDE0700");
+    // A default value that does not match the type.
+    let wrong = format!(
+        r#"<xsl:param name="p" static="yes" as="xs:integer" select="xs:date('2014-03-03')" {xs}/>{main}"#
+    );
+    assert_eq!(error(&wrong, "<a/>"), "XTDE0050");
+    // A default value is converted to the type as an argument is.
+    let converted =
+        format!(r#"<xsl:param name="p" static="yes" as="xs:double" select="2" {xs}/>{main}"#);
+    assert_eq!(run(&converted, "<a/>"), "<out>2</out>");
+    let optional = format!(r#"<xsl:param name="p" static="yes" as="xs:integer?" {xs}/>{main}"#);
+    assert_eq!(run(&optional, "<a/>"), "<out/>");
+}
+
+#[test]
+fn merge_keys_sort_by_language_and_case_order() {
+    // ('a', 'B') is in order only with the UCA collation, upper case
+    // first; codepoints put 'B' before 'a'.
+    let body = r#"
+        <xsl:template name="xsl:initial-template">
+          <out><xsl:merge>
+            <xsl:merge-source select="'A', 'b'"><xsl:merge-key select="." lang="en" case-order="upper-first"/></xsl:merge-source>
+            <xsl:merge-source select="'a', 'B'"><xsl:merge-key select="." lang="en" case-order="upper-first"/></xsl:merge-source>
+            <xsl:merge-action>{current-merge-group()}</xsl:merge-action>
+          </xsl:merge></out>
+        </xsl:template>
+    "#;
+    assert_eq!(run(body, ""), "<out>AaBb</out>");
+}

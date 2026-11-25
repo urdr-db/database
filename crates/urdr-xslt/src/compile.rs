@@ -448,6 +448,12 @@ fn used_package(
 
 /// Whether two values of static variables are the same: atomic values of
 /// the same type and lexical form, or the same nodes.
+/// Whether the sequence type `as` matches the empty sequence.
+fn allows_empty(as_: &str) -> bool {
+    let t = as_.trim();
+    t.ends_with('?') || t.ends_with('*') || t.starts_with("empty-sequence")
+}
+
 fn same_static_value(a: &Sequence, b: &Sequence) -> bool {
     a.len() == b.len()
         && a.iter().zip(b.iter()).all(|(x, y)| match (x, y) {
@@ -1167,9 +1173,35 @@ impl<'a, 'o> Compiler<'a, 'o> {
         }
         let value = match e.attr("select") {
             Some(sel) => {
+                // A value with an `as` type is converted to it as a
+                // function argument is; one that does not match it is
+                // `XTDE0050` for a parameter (no value is supplied for
+                // it), `XTTE0570` for a variable.
+                let text = match e.attr("as") {
+                    Some(a) => format!(
+                        "function($Q{{{XSLT_NS}}}v as {}) {{ $Q{{{XSLT_NS}}}v }}(({}))",
+                        a.value, sel.value
+                    ),
+                    None => sel.value.clone(),
+                };
+                let mismatch = if e.is_xsl("param") {
+                    "XTDE0050"
+                } else {
+                    "XTTE0570"
+                };
+                let typed = |x: XsltError| {
+                    if e.attr("as").is_some() && matches!(x.code(), "XPTY0004" | "FORG0001") {
+                        err(
+                            mismatch,
+                            format!("the value of ${} does not match its type", name.local),
+                        )
+                    } else {
+                        x
+                    }
+                };
                 let mut xpath = XPathText::default();
                 let mut expr = xpath
-                    .expr(&sel.value, sel.pos)
+                    .expr(&text, sel.pos)
                     .map_err(|x| self.at(x.0, sel.pos))?;
                 resolve_names(&mut expr, &settings.names).map_err(|x| self.at(x.0, sel.pos))?;
                 static_eval::evaluate(
@@ -1178,7 +1210,21 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     &self.out.statics,
                     Some(&settings.base_uri),
                 )
-                .map_err(|x| self.at(x.0, sel.pos))?
+                .map_err(|x| self.at(typed(x.0), sel.pos))?
+            }
+            // A parameter whose type the empty sequence does not match
+            // is implicitly mandatory (section 9.3).
+            None if e.is_xsl("param") && e.attr("as").is_some_and(|a| !allows_empty(&a.value)) => {
+                return Err(self.at(
+                    err(
+                        "XTDE0700",
+                        format!(
+                            "no value is supplied for the implicitly mandatory static parameter ${}",
+                            name.local
+                        ),
+                    ),
+                    e.pos,
+                ));
             }
             None if e.attr("as").is_some() => Sequence::empty(),
             None => Sequence::from(vec![urdr_xdm::Item::Atomic(urdr_xdm::AtomicValue::string(
