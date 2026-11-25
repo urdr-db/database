@@ -285,6 +285,12 @@ fn pure_builtin(f: &urdr_xq_functions::BuiltinFunction, arity: usize) -> bool {
             "sort" => arity < 3,
             _ => true,
         },
-        Namespace::Ft | Namespace::Validate | Namespace::Xpath | Namespace::Urdr => false,
+        // Full-text scores, validation reports, dynamic XPath and file
+        // access: kept out rather than judged one by one.
+        Namespace::Ft
+        | Namespace::Validate
+        | Namespace::Xpath
+        | Namespace::Urdr
+        | Namespace::File => false,
     }
 }
