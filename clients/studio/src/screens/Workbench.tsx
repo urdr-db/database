@@ -537,13 +537,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, xpath }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, assertions, variables, file, kindPicked, xpath, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath, text: keep ? text : "" };
         }),
         scope,
       );
@@ -600,7 +600,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   };
 
   /** Opens a new stylesheet tab, over `source` if given. */
-  const addStylesheet = (text = NEW_STYLESHEET, source: StoredTab["context"] = null, parameters?: string, initialTemplate?: string) => {
+  const addStylesheet = (text = NEW_STYLESHEET, source: StoredTab["context"] = null, parameters?: string, initialTemplate?: string, initialMode?: string) => {
     leaveActive();
     const id = Math.max(0, ...tabs.map((t) => t.id)) + 1;
     states.current.set(id, docState(id, text));
@@ -616,6 +616,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         kindPicked: true,
         parameters,
         initialTemplate,
+        initialMode,
         context: source,
         output: "auto",
         timeoutMs: active.timeoutMs,
@@ -1311,8 +1312,19 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             : { kind: "info", code: "xsl:message", text, fromStylesheet: true },
         ),
     };
-    if (tab.context) options.source = { database: tab.context.database, path: tab.context.path };
+    const sourceTab = tab.sourceTab !== undefined ? tabs.find((t) => t.id === tab.sourceTab) : undefined;
+    if (tab.sourceTab !== undefined && !sourceTab) {
+      note(id, { kind: "error", text: "The tab picked as Source is closed. Pick another Source." }, true);
+      onStatus("Not run");
+      return;
+    }
+    if (sourceTab) {
+      // The tab's text as it is now, read as if stored where its document
+      // is, so its relative URIs resolve as they would once saved.
+      options.source = { text: tabText(sourceTab.id), ...(sourceTab.document ? { database: sourceTab.document.database, path: sourceTab.document.path } : {}) };
+    } else if (tab.context) options.source = { database: tab.context.database, path: tab.context.path };
     if (tab.initialTemplate?.trim()) options.initialTemplate = tab.initialTemplate.trim();
+    else if (tab.initialMode?.trim()) options.initialMode = tab.initialMode.trim();
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     const sheet = tab.document ? { database: tab.document.database, path: tab.document.path, text } : { text };
     patch(id, (t) => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results", messages: t.messages.filter((m) => !m.fromStylesheet) }));
@@ -1683,7 +1695,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
       "-",
       query && !ref && !file && { label: "Duplicate tab", onSelect: () => addTab(tabText(t.id), t.context) },
-      !!t.stylesheet && !ref && !file && { label: "Duplicate tab", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate) },
+      !!t.stylesheet && !ref && !file && { label: "Duplicate tab", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate, t.initialMode) },
       { label: query ? "Copy query" : t.stylesheet ? "Copy stylesheet" : "Copy document", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Download", hint: fileName(t), onSelect: () => saveAs(tabText(t.id), fileName(t)) },
       !!where && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where) },
@@ -1931,7 +1943,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   <>
                     <span style={{ position: "relative" }}>
                       <button ref={contextButton} type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
-                        Source <span className="value">{active.context ? `${active.context.database} / ${active.context.path}` : "none"}</span>
+                        Source <span className="value">{sourceSummary(active, tabs)}</span>
                         <Icon name="chevd" size={12} />
                       </button>
                       {contextOpen && (
@@ -1941,8 +1953,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                           lister={lister}
                           title="Source document"
                           hint="The document the stylesheet transforms. Without one, name an initial template under Parameters."
+                          openTabs={tabs
+                            .filter((t) => t.id !== active.id && !t.stylesheet && (!!t.document || (!!t.file && /\.xml$/i.test(t.file.path))))
+                            .map((t) => ({ id: t.id, title: t.title, picked: t.id === active.sourceTab }))}
+                          onTab={(sourceTab) => {
+                            patch(active.id, () => ({ sourceTab, context: null }));
+                            setContextOpen(false);
+                          }}
                           onDone={(context) => {
-                            if (context !== undefined) patch(active.id, () => ({ context }));
+                            if (context !== undefined) patch(active.id, () => ({ context, sourceTab: undefined }));
                             setContextOpen(false);
                           }}
                         />
@@ -1958,6 +1977,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                           trigger={parametersButton}
                           parameters={active.parameters ?? ""}
                           initialTemplate={active.initialTemplate ?? ""}
+                          initialMode={active.initialMode ?? ""}
                           assertions={!!active.assertions}
                           onDone={(v) => {
                             if (v) patch(active.id, () => v);
@@ -2199,7 +2219,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 ))
               ))}
             {active.view === "results" && active.stylesheet && (
-              <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || !!active.initialTemplate?.trim()} />
+              <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || active.sourceTab !== undefined || !!active.initialTemplate?.trim()} />
             )}
             {active.view === "results" &&
               !active.stylesheet &&
@@ -2421,7 +2441,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   function stylesheetTabMenu(t: Tab) {
     return [
       { label: "Rename", onSelect: () => setRenaming(t.id) },
-      { label: "Duplicate", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate) },
+      { label: "Duplicate", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate, t.initialMode) },
       { label: "Copy stylesheet", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       !!project && { label: "Save to project…", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => setSavingTo(t.id) },
       "-" as const,
@@ -2669,6 +2689,8 @@ function ContextForm({
   title = "Context document",
   hint = "Run queries against a stored document, so that // searches it.",
   lister,
+  openTabs,
+  onTab,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
@@ -2677,6 +2699,10 @@ function ContextForm({
   hint?: string;
   /** Names on the server, suggested as the user types. */
   lister?: Lister;
+  /** Open tabs whose text may be picked instead of a stored document,
+   * with `onTab`: a stylesheet's source, sent as it is, saved or not. */
+  openTabs?: { id: number; title: string; picked: boolean }[];
+  onTab?: (id: number) => void;
   onDone: (v: StoredTab["context"] | undefined) => void;
 }) {
   const [database, setDatabase] = useState(value?.database ?? "");
@@ -2718,6 +2744,18 @@ function ContextForm({
           placeholder="collection/document.xml"
         />
       </label>
+      {onTab && !!openTabs?.length && (
+        <div className="field" role="group" aria-label="Open tabs">
+          <span>Or an open tab, as it is now</span>
+          <div className="chips">
+            {openTabs.map((t) => (
+              <button key={t.id} type="button" className={`btn ghost small${t.picked ? " active" : ""}`} aria-pressed={t.picked} onClick={() => onTab(t.id)}>
+                {t.title}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <div className="buttons">
         <button type="button" className="btn ghost" onClick={() => onDone(null)}>
           Clear
@@ -2821,35 +2859,50 @@ function VariablesForm({
   );
 }
 
-/** "2 set", "template main", "assertions on", or "none": what the
- * Parameters picker shows. */
+/** "2 set", "template main", "mode index", "assertions on", or "none":
+ * what the Parameters picker shows. */
 function parameterSummary(tab: Tab): string {
   const n = Object.keys(parseParameters(tab.parameters).parameters).length;
   const template = tab.initialTemplate?.trim();
-  const parts = [n ? `${n} set` : "", template ? `template ${template}` : "", tab.assertions ? "assertions on" : ""].filter(Boolean);
+  const mode = tab.initialMode?.trim();
+  const parts = [n ? `${n} set` : "", template ? `template ${template}` : mode ? `mode ${mode}` : "", tab.assertions ? "assertions on" : ""].filter(Boolean);
   return parts.length ? parts.join(", ") : "none";
 }
 
+/** What the Source picker shows: a stored document, an open tab, or "none". */
+function sourceSummary(tab: Tab, tabs: Tab[]): string {
+  if (tab.sourceTab !== undefined) {
+    const from = tabs.find((t) => t.id === tab.sourceTab);
+    return from ? `tab ${from.title}` : "closed tab";
+  }
+  return tab.context ? `${tab.context.database} / ${tab.context.path}` : "none";
+}
+
 /** The Parameters popover of a stylesheet tab: its `xsl:param` values,
- * one `name = value` per line, the initial template, and whether
+ * one `name = value` per line, the initial template or mode, and whether
  * `xsl:assert` is checked. */
 function ParametersForm({
   trigger,
   parameters,
   initialTemplate,
+  initialMode,
   assertions,
   onDone,
 }: {
   trigger: RefObject<HTMLButtonElement | null>;
   parameters: string;
   initialTemplate: string;
+  initialMode: string;
   assertions: boolean;
-  onDone: (v: { parameters: string; initialTemplate: string; assertions: boolean } | undefined) => void;
+  onDone: (v: { parameters: string; initialTemplate: string; initialMode: string; assertions: boolean } | undefined) => void;
 }) {
   const [text, setText] = useState(parameters);
   const [template, setTemplate] = useState(initialTemplate);
+  const [mode, setMode] = useState(initialMode);
   const [checks, setChecks] = useState(assertions);
-  const error = parseParameters(text).error;
+  const error =
+    parseParameters(text).error ??
+    (template.trim() && mode.trim() ? "Name an initial template or an initial mode, not both: a run starts in one of them." : undefined);
   const form = useRef<HTMLFormElement>(null);
   useDismiss([form, trigger], () => onDone(undefined));
   const [at] = useState(() => (trigger.current ? below(trigger.current, 6, POPOVER_WIDTH + 60) : undefined));
@@ -2861,7 +2914,7 @@ function ParametersForm({
       style={at && { left: at.left, top: at.top, width: at.width }}
       onSubmit={(e) => {
         e.preventDefault();
-        if (!error) onDone({ parameters: text, initialTemplate: template.trim(), assertions: checks });
+        if (!error) onDone({ parameters: text, initialTemplate: template.trim(), initialMode: mode.trim(), assertions: checks });
       }}
     >
       <span style={{ color: "var(--muted)" }}>
@@ -2880,6 +2933,10 @@ function ParametersForm({
         <span>Initial template</span>
         <input className="input small mono" value={template} onChange={(e) => setTemplate(e.target.value)} placeholder="none: apply templates to the source" spellCheck={false} />
       </label>
+      <label className="field">
+        <span>Initial mode</span>
+        <input className="input small mono" value={mode} onChange={(e) => setMode(e.target.value)} placeholder="none: the default mode" spellCheck={false} />
+      </label>
       <label className="check">
         <input type="checkbox" checked={checks} onChange={(e) => setChecks(e.target.checked)} />
         <span>
@@ -2887,7 +2944,7 @@ function ParametersForm({
         </span>
       </label>
       <div className="buttons">
-        <button type="button" className="btn ghost" onClick={() => onDone({ parameters: "", initialTemplate: "", assertions: false })}>
+        <button type="button" className="btn ghost" onClick={() => onDone({ parameters: "", initialTemplate: "", initialMode: "", assertions: false })}>
           Clear
         </button>
         <button type="submit" className="btn primary" disabled={!!error}>

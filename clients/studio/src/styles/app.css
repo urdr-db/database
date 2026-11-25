@@ -2404,6 +2404,10 @@ textarea.input.mono {
   gap: 6px;
 }
 
+.chips .btn[aria-pressed="true"] {
+  background: var(--selected);
+}
+
 .chip-x {
   display: inline-flex;
   margin: 0 -4px 0 4px;

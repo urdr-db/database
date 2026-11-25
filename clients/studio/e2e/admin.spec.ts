@@ -483,3 +483,26 @@ test("shows each user's access, sign-ins and Studio's own preferences", async ({
   await expect(studio).toContainText("Empty.");
   expect(await page.evaluate(() => localStorage.getItem("urdr-studio.history"))).toBeNull();
 });
+
+test("makes a login token for scripts, which logs in until revoked", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await sections(page).getByRole("button", { name: "My account" }).click();
+  await page.getByRole("button", { name: "Create token…" }).click();
+  await dialog(page).getByRole("button", { name: "Create token" }).click();
+  const field = dialog(page).getByLabel("Token");
+  await expect(field).not.toHaveValue("");
+  const token = await field.inputValue();
+
+  // It is an HTTP API bearer token.
+  const databases = `https://localhost:${process.env.URDR_PORT}/v1/databases`;
+  const bearer = { Authorization: `Bearer ${token}` };
+  expect((await page.request.get(databases, { headers: bearer })).status()).toBe(200);
+
+  // Revoked, it no longer logs in.
+  await dialog(page).getByRole("button", { name: "Revoke" }).click();
+  await expect(dialog(page).getByText("Token (revoked)")).toBeVisible();
+  expect((await page.request.get(databases, { headers: bearer })).status()).toBe(401);
+  await dialog(page).getByRole("button", { name: "Done" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+});

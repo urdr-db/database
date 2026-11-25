@@ -648,10 +648,14 @@ next to the data, in stylesheet tabs of the query workbench.
   stored stylesheet does the same.
 - **Transform with XSLT**, in an XML document's right-click menu, opens a
   new stylesheet tab with that document as its source.
-- Above the editor, **Source** picks the stored document to transform.
+- Above the editor, **Source** picks the stored document to transform,
+  or an open XML tab: then its text is sent as it is now, saved or not,
+  read as if stored where its document is.
   **Parameters** sets the stylesheet's top-level `xsl:param` values, one
   `name = value` per line (each value is a string), an initial
-  template for stylesheets that start from one instead of a source, and
+  template for stylesheets that start from one instead of a source, or
+  an initial mode to apply templates in instead of the default mode (one
+  or the other, not both), and
   **Check xsl:assert**: assertions are skipped unless you tick it, as the
   XSLT specification asks; ticked, a false one stops the run with
   `XTMM9001`. **Timeout** limits the run as for queries.
@@ -755,7 +759,13 @@ sections you may use, and the server's group only in Manage (see
   collections where you may do more, and the server-wide rights such as
   creating databases. If you may manage users, each line also says where it
   comes from: a role, or a grant of your own. Here you change your password
-  and log out. Administrators also see their latest sign-ins from the
+  and log out. **Create token…** makes a login token for a script, as the
+  shell's `\token` does: set it as `URDR_TOKEN` for `urdr shell`, give it
+  as `token` to a client, or send it as `Authorization: Bearer …` to the
+  HTTP API. It lasts an hour, until your password changes or the server
+  restarts; Studio shows it once, and **Revoke** ends it at once. A user
+  holds at most 20 tokens, so a new one ends the oldest, which may be the
+  one that keeps another tab signed in. Administrators also see their latest sign-ins from the
   server's log; the server keeps it in memory, so it starts empty after
   every restart.
 - **Studio** holds the choices kept in this browser only: the theme, the
