@@ -19,7 +19,9 @@ use urdr_xq_functions::builtins::compare_with;
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
 use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType, Window, WindowCondition};
 
-use crate::eval::{Cx, Env, R, atomize_all, collect, ebv, eval, matches_type, same_key};
+use crate::eval::{
+    Cx, Env, R, atomize_all, collect, ebv, eval, matches_type, may_be_single, same_key, single,
+};
 use crate::{DynamicError, Items};
 
 /// A stream of tuples.
@@ -30,12 +32,58 @@ pub(crate) fn flwor<'a>(clauses: &'a [Clause], ret: &'a Op, cx: Cx<'a>) -> Items
     for c in clauses {
         tuples = clause(c, tuples, &cx);
     }
-    Box::new(tuples.flat_map(move |t| -> Items<'a> {
-        match t {
-            Ok(env) => eval(ret, with_env(&cx, env)),
-            Err(e) => Box::new(iter::once(Err(e))),
+    if !may_be_single(ret) {
+        return Box::new(tuples.flat_map(move |t| -> Items<'a> {
+            match t {
+                Ok(env) => eval(ret, with_env(&cx, env)),
+                Err(e) => Box::new(iter::once(Err(e))),
+            }
+        }));
+    }
+    Box::new(Returned {
+        tuples: tuples.fuse(),
+        ret,
+        cx,
+        rest: None,
+    })
+}
+
+/// The items of a `return` expression that [`single`] may answer, tuple
+/// by tuple.
+struct Returned<'a> {
+    tuples: iter::Fuse<Tuples<'a>>,
+    ret: &'a Op,
+    cx: Cx<'a>,
+    /// What is left of the current tuple's items, when the expression
+    /// gave them as a stream.
+    rest: Option<Items<'a>>,
+}
+
+impl Iterator for Returned<'_> {
+    type Item = R<Item>;
+
+    fn next(&mut self) -> Option<R<Item>> {
+        loop {
+            if let Some(rest) = &mut self.rest {
+                match rest.next() {
+                    Some(item) => return Some(item),
+                    None => self.rest = None,
+                }
+            }
+            let cx = match self.tuples.next()? {
+                Ok(env) => with_env(&self.cx, env),
+                Err(e) => return Some(Err(e)),
+            };
+            // An expression of at most one item, such as `$i + 1`, gives
+            // it without making a stream for every tuple.
+            match single(self.ret, &cx) {
+                Some(Ok(Some(item))) => return Some(Ok(item)),
+                Some(Ok(None)) => {}
+                Some(Err(e)) => return Some(Err(e)),
+                None => self.rest = Some(eval(self.ret, cx)),
+            }
         }
-    }))
+    }
 }
 
 fn with_env<'a>(cx: &Cx<'a>, env: Env) -> Cx<'a> {
@@ -259,14 +307,23 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
         })),
         Clause::Let { var, ty, value } => Box::new(tuples.map(move |t| {
             let env = t?;
-            // Counted against the memory limit while it is collected.
-            let (v, _) = collect(
-                eval(value, with_env(&cx, env.clone())),
-                cx.q.ctx,
-                value.span,
-            )?;
-            check(&v, ty.as_ref(), var, value)?;
-            Ok(env.bind(var.id, Sequence::from(v)))
+            let inner = with_env(&cx, env.clone());
+            // Counted against the memory limit while it is collected. A
+            // value of at most one item is counted as `collect` counts.
+            let mut held = cx.q.ctx.interrupt.reserve(0, value.span)?;
+            let bound = if let Some(v) = single(value, &inner) {
+                let v = v?;
+                if let Some(item) = &v {
+                    held.grow(crate::item_size(item), value.span)?;
+                }
+                check(v.as_slice(), ty.as_ref(), var, value)?;
+                v.map_or_else(Sequence::empty, Sequence::one)
+            } else {
+                let (v, _) = collect(eval(value, inner), cx.q.ctx, value.span)?;
+                check(&v, ty.as_ref(), var, value)?;
+                Sequence::from(v)
+            };
+            Ok(env.bind(var.id, bound))
         })),
         Clause::Where(cond) => Box::new(tuples.filter_map(move |t| {
             let env = match t {

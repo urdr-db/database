@@ -860,6 +860,79 @@ pub(crate) fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
     collect(eval(op, cx.clone()), cx.ctx(), op.span).map(|(v, _)| v)
 }
 
+/// The value of an operator that gives at most one item, computed
+/// directly: [`eval`] answers every operator with a boxed iterator, which
+/// costs an allocation each time, and a loop body such as `$i + 1` asks
+/// for three values.
+///
+/// `None` for every other operator, and for a variable bound to more than
+/// one item; nothing was evaluated then, and the caller asks [`eval`].
+/// What is computed, in which order, and the errors raised are those of
+/// [`eval`], which shares the code of each operator listed here.
+pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
+    let span = op.span;
+    Some(match &op.kind {
+        OpKind::Empty => Ok(None),
+        OpKind::Literal(v) => Ok(Some(Item::Atomic(v.clone()))),
+        // An unbound variable is reported by `eval`.
+        OpKind::LocalVariable(v) => match cx.env.get(v.id)?.as_slice() {
+            [] => Ok(None),
+            [item] => Ok(Some(item.clone())),
+            _ => return None,
+        },
+        OpKind::ContextItem => match &cx.focus {
+            Some(f) => Ok(Some(f.item.clone())),
+            None => Err(absent(span)),
+        },
+        OpKind::Arithmetic { op: o, lhs, rhs } => {
+            arithmetic(*o, lhs, rhs, cx, span).map(|v| v.map(Item::Atomic))
+        }
+        OpKind::Unary { negate, operand } => {
+            unary(*negate, operand, cx, span).map(|v| v.map(Item::Atomic))
+        }
+        _ => return None,
+    })
+}
+
+/// Whether [`single`] may answer for `op`: it never does for an operator
+/// of another kind. A loop asks this once instead of asking `single` on
+/// every turn.
+pub(crate) fn may_be_single(op: &Op) -> bool {
+    matches!(
+        op.kind,
+        OpKind::Empty
+            | OpKind::Literal(_)
+            | OpKind::LocalVariable(_)
+            | OpKind::ContextItem
+            | OpKind::Arithmetic { .. }
+            | OpKind::Unary { .. }
+    )
+}
+
+/// The single atomic value of the operand `op`, if any; more than one is
+/// an error.
+fn operand_atom(op: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
+    // The two commonest operands, without an item in between.
+    match &op.kind {
+        OpKind::Literal(v) => return Ok(Some(v.clone())),
+        OpKind::LocalVariable(v) => {
+            if let Some([Item::Atomic(a)]) = cx.env.get(v.id).map(Sequence::as_slice) {
+                return Ok(Some(a.clone()));
+            }
+        }
+        _ => {}
+    }
+    match single(op, cx) {
+        Some(value) => match value? {
+            None => Ok(None),
+            Some(Item::Atomic(a)) => Ok(Some(a)),
+            // A node or an array may hold any number of values.
+            Some(item) => single_atom(one(item), op.span),
+        },
+        None => single_atom(eval(op, cx.clone()), op.span),
+    }
+}
+
 #[allow(clippy::too_many_lines)] // One arm per operator.
 pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
     let span = op.span;
@@ -1209,13 +1282,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Ok(None) => empty(),
             Err(e) => fail(e),
         },
-        OpKind::Unary { negate, operand } => match unary_operand(operand, &cx) {
-            Ok(None) if cx.xpath1() => one(Item::Atomic(AtomicValue::double(f64::NAN))),
+        OpKind::Unary { negate, operand } => match unary(*negate, operand, &cx, span) {
+            Ok(Some(v)) => one(Item::Atomic(v)),
             Ok(None) => empty(),
-            Ok(Some(v)) => match ops::unary(*negate, &v) {
-                Ok(v) => one(Item::Atomic(v)),
-                Err(e) => fail(xdm_error(&e, span)),
-            },
             Err(e) => fail(e),
         },
         OpKind::Range(lhs, rhs) => range(lhs, rhs, &cx, span),
@@ -2173,10 +2242,10 @@ fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
 }
 
 fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<Option<bool>> {
-    let Some(l) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
+    let Some(l) = operand_atom(lhs, cx)? else {
         return Ok(None);
     };
-    let Some(r) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
+    let Some(r) = operand_atom(rhs, cx)? else {
         return Ok(None);
     };
     // Untyped operands of value comparisons are compared as strings.
@@ -2237,10 +2306,10 @@ fn arithmetic(
         };
         (a, b)
     } else {
-        let Some(a) = single_atom(eval(lhs, cx.clone()), lhs.span)? else {
+        let Some(a) = operand_atom(lhs, cx)? else {
             return Ok(None);
         };
-        let Some(b) = single_atom(eval(rhs, cx.clone()), rhs.span)? else {
+        let Some(b) = operand_atom(rhs, cx)? else {
             return Ok(None);
         };
         (a, b)
@@ -2250,15 +2319,24 @@ fn arithmetic(
         .map_err(|e| xdm_error(&e, span))
 }
 
-/// The operand of a unary `+` or `-`: one atomic value, or none. In XPath
-/// 1.0 compatibility mode, the first value, converted to a number.
-fn unary_operand(operand: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
-    let items = eval(operand, cx.clone());
-    if cx.xpath1() {
-        crate::compat::arithmetic_operand(items, operand.span)
+/// A unary `+` or `-`. Its operand is one atomic value, or none, which
+/// gives none; in XPath 1.0 compatibility mode the operand is the first
+/// value, converted to a number, and none gives NaN.
+fn unary(negate: bool, operand: &Op, cx: &Cx<'_>, span: Span) -> R<Option<AtomicValue>> {
+    let value = if cx.xpath1() {
+        match crate::compat::arithmetic_operand(eval(operand, cx.clone()), operand.span)? {
+            Some(v) => v,
+            None => return Ok(Some(AtomicValue::double(f64::NAN))),
+        }
     } else {
-        single_atom(items, operand.span)
-    }
+        match operand_atom(operand, cx)? {
+            Some(v) => v,
+            None => return Ok(None),
+        }
+    };
+    ops::unary(negate, &value)
+        .map(Some)
+        .map_err(|e| xdm_error(&e, span))
 }
 
 /// An operand of `to`: an integer, or the empty sequence.
@@ -2276,7 +2354,7 @@ fn range_bound(op: &Op, cx: &Cx<'_>) -> R<Option<urdr_xdm::Integer>> {
         }
         v.into_iter().next()
     } else {
-        single_atom(eval(op, cx.clone()), op.span)?
+        operand_atom(op, cx)?
     };
     let Some(v) = first else {
         return Ok(None);
@@ -2566,7 +2644,7 @@ fn range_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>) -> Option<R<
 fn concat(parts: &[Op], cx: &Cx<'_>) -> R<String> {
     let mut out = String::new();
     for p in parts {
-        if let Some(v) = single_atom(eval(p, cx.clone()), p.span)? {
+        if let Some(v) = operand_atom(p, cx)? {
             out.push_str(&urdr_xsd_types::to_string(&v));
         }
     }
@@ -2905,13 +2983,13 @@ fn switch<'a>(
     _span: Span,
 ) -> Items<'a> {
     let tz = cx.ctx().implicit_timezone;
-    let value = match single_atom(eval(operand, cx.clone()), operand.span) {
+    let value = match operand_atom(operand, &cx) {
         Ok(v) => v,
         Err(e) => return fail(e),
     };
     for (operands, ret) in cases {
         for o in operands {
-            let case = match single_atom(eval(o, cx.clone()), o.span) {
+            let case = match operand_atom(o, &cx) {
                 Ok(v) => v,
                 Err(e) => return fail(e),
             };
