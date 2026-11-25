@@ -278,6 +278,13 @@ pub struct DynamicContext {
     /// Receives what `fn:trace` writes: its label and value. `None`
     /// drops it. The XSLT processor uses it for `xsl:message`.
     pub trace: Option<Arc<dyn TraceSink>>,
+    /// Schemas the host has loaded, such as a database's, that `validate`
+    /// also looks in when no in-scope schema definition declares the node
+    /// it validates (decision of 25 Nov 2026). They give the node its
+    /// declaration and resolve its `xsi:type` attributes. They are not
+    /// in scope: a name in the query, such as `validate type` or
+    /// `element(*, T)`, still needs `import schema`.
+    pub validation_schemas: Vec<Arc<urdr_xml_validate::xsd::Schema>>,
 }
 
 /// Where `fn:trace` output goes ([`DynamicContext::trace`]).

@@ -373,3 +373,70 @@ fn construction_pragma_chooses_the_mode() {
     );
     assert!(run("(# urdr:construction never #) { 1 }").starts_with("err:XQST0013"));
 }
+
+/// Runs `q` with no schema in scope, the test schema among the host's
+/// schemas for validation when `host` is true, giving its result as text
+/// or its error code.
+fn run_with_host_schema(q: &str, host: bool) -> String {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let program = match analyze_program(q, &ctx, &NoModules) {
+        Ok(p) => p,
+        Err(e) => return e.code().to_owned(),
+    };
+    let plan = match lower_with(
+        &program.main,
+        &LowerOptions {
+            schemas: &program.schemas,
+            ..LowerOptions::default()
+        },
+    ) {
+        Ok(p) => p,
+        Err(e) => return e.to_string(),
+    };
+    let dc = DynamicContext {
+        validation_schemas: if host { vec![schema()] } else { Vec::new() },
+        ..DynamicContext::default()
+    };
+    match evaluate_to_sequence(&plan, &dc) {
+        Ok(seq) => seq
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                _ => "?".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        Err(e) => e.prefixed_code().trim_start_matches("err:").to_owned(),
+    }
+}
+
+#[test]
+fn validate_falls_back_to_the_hosts_schemas() {
+    let head = "<t:head xmlns:t='urn:t'><t:a>4</t:a></t:head>";
+    let typed = format!("data((validate {{ {head} }})/*:a) + 1");
+    assert_eq!(run_with_host_schema(&typed, true), "5");
+    assert_eq!(run_with_host_schema(&typed, false), "XQDY0084");
+    assert_eq!(
+        run_with_host_schema("validate { <t:head xmlns:t='urn:t'><t:a>12</t:a></t:head> }", true),
+        "XQDY0027"
+    );
+    assert_eq!(run_with_host_schema("validate strict { <x/> }", true), "XQDY0084");
+    // `xsi:type` names a type of the host's schemas.
+    assert_eq!(
+        run_with_host_schema(
+            "data((validate lax { <x xmlns:t='urn:t' \
+             xmlns:xsi='http://www.w3.org/2001/XMLSchema-instance' \
+             xsi:type='t:pair'><t:a>3</t:a></x> })/*:a) + 1",
+            true
+        ),
+        "4"
+    );
+    // Names in the query still need `import schema`.
+    assert_eq!(
+        run_with_host_schema(
+            &format!("validate type Q{{urn:t}}pair {{ {head} }}"),
+            true
+        ),
+        "XQST0104"
+    );
+}

@@ -112,6 +112,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`unparsed-entity-functions`](unparsed-entity-functions.md) | 2026-11-24 | XSLT's unparsed-entity functions run on the public engine functions `urdr:unparsed-entity-uri` and `urdr:unparsed-entity-public-id`, which read the entities the in-memory tree keeps |
 | [`user-guide`](user-guide.md) | 2026-11-20 | User docs live in `docs/guide/` as plain Markdown, refreshed daily |
 | [`user-type-values`](user-type-values.md) | 2026-11-21 | An atomic value links to its schema-defined type by a small number into a process-wide list, beside its built-in type |
+| [`validate-host-schemas`](validate-host-schemas.md) | 2026-11-25 | XQuery `validate` falls back to the schemas the host has loaded for a node no in-scope schema declares; names in the query still need `import schema` |
 | [`validate-request`](validate-request.md) | 2026-11-21 | Clients check a text against its schema without storing it with `Validate` (protocol 1.1); issues name their node by path |
 | [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
