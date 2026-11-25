@@ -20,6 +20,7 @@ mod evaluate_once;
 mod format_places;
 mod fulltext;
 mod functions;
+mod host_counts;
 mod index;
 mod indexed_filter;
 mod json;

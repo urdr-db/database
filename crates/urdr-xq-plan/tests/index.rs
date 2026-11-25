@@ -135,3 +135,56 @@ fn document_calls_outside_scans_are_listed() {
         ["uri-collection", "doc-available", "collection", "doc"]
     );
 }
+
+/// A call of `fn:collection` that is the whole argument of `fn:count`,
+/// `fn:exists` or `fn:empty` is marked: a host need only know how many
+/// documents the collection holds.
+#[test]
+fn collections_that_are_only_counted_are_marked() {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let counted = |q: &str| -> Vec<(&'static str, bool)> {
+        let module = analyze_query(q, &ctx, &NoModules).unwrap();
+        let plan = use_path_index(lower(&module).unwrap());
+        document_calls(&plan)
+            .iter()
+            .map(|c| (c.function, c.counted))
+            .collect()
+    };
+    for q in [
+        "count(collection('d/c'))",
+        "exists(collection('d/c'))",
+        "empty(collection('d/c'))",
+        "count(collection())",
+        "if (empty(collection('d/c'))) then 1 else 2",
+        "let $c := collection('d/c') return count($c)",
+        "declare function local:n() { count(collection('d/c')) }; local:n()",
+    ] {
+        assert_eq!(counted(q), [("collection", true)], "{q}");
+    }
+    for q in [
+        "collection('d/c')",
+        "count(collection('d/c')/self::node())",
+        "count((collection('d/c'), collection('d/c')))",
+        "count(collection('d/c')[1])",
+        "count#1(collection('d/c'))",
+        "head(collection('d/c'))",
+        "collection('d/c') ! count(.)",
+        // Two arguments: not `fn:count`'s.
+        "sum(collection('d/c') ! 1, 0)",
+    ] {
+        assert!(counted(q).iter().all(|(_, c)| !c), "{q}");
+    }
+    // Only `fn:collection` is counted this way, and each call by itself.
+    assert_eq!(
+        counted(
+            "(count(collection('d/c')), collection('d/c'), count(uri-collection('d')), \
+             exists(doc('d/c/x')))"
+        ),
+        [
+            ("collection", true),
+            ("collection", false),
+            ("uri-collection", false),
+            ("doc", false)
+        ]
+    );
+}

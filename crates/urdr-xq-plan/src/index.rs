@@ -162,6 +162,26 @@ pub struct DocumentCall<'a> {
     pub function: &'static str,
     /// Its argument, if it has one.
     pub uri: Option<&'a Op>,
+    /// Whether this call of `fn:collection` is the whole argument of
+    /// `fn:count`, `fn:exists` or `fn:empty` ([`counts_its_argument`]):
+    /// the query then needs to know how many documents the collection
+    /// holds, and none of them.
+    pub counted: bool,
+}
+
+/// Whether a call of `function` with `arity` arguments is `fn:count`,
+/// `fn:exists` or `fn:empty`, which need no item of their argument, only
+/// how many there are. When the argument is something a host can count
+/// without reading it (an index scan, a collection), the evaluator asks
+/// the host for the number and never evaluates the argument, so a host
+/// that sees this shape in a plan need not make the argument's nodes
+/// available. The host and the evaluator both decide with this function,
+/// so they cannot disagree about which calls those are.
+#[must_use]
+pub fn counts_its_argument(function: &urdr_xq_functions::BuiltinFunction, arity: usize) -> bool {
+    function.namespace == Namespace::Fn
+        && arity == 1
+        && matches!(function.local, "count" | "exists" | "empty")
 }
 
 /// Replaces every path that starts at the document node (`/` or `//`), or
@@ -254,25 +274,31 @@ fn collect<'a>(op: &'a Op, out: &mut Vec<ScanRef<'a>>) {
 #[must_use]
 pub fn document_calls(op: &Op) -> Vec<DocumentCall<'_>> {
     let mut out = Vec::new();
-    collect_calls(op, &mut out);
+    collect_calls(op, false, &mut out);
     out
 }
 
-fn collect_calls<'a>(op: &'a Op, out: &mut Vec<DocumentCall<'a>>) {
-    if let OpKind::Call { function, args } = &op.kind
-        && function.namespace == Namespace::Fn
-        && matches!(
-            function.local,
-            "doc" | "doc-available" | "collection" | "uri-collection"
-        )
-    {
-        out.push(DocumentCall {
-            function: function.local,
-            uri: args.first(),
-        });
+/// `counted` says whether `op` is the whole argument of a call that
+/// [`counts_its_argument`].
+fn collect_calls<'a>(op: &'a Op, counted: bool, out: &mut Vec<DocumentCall<'a>>) {
+    let mut counts = false;
+    if let OpKind::Call { function, args } = &op.kind {
+        if function.namespace == Namespace::Fn
+            && matches!(
+                function.local,
+                "doc" | "doc-available" | "collection" | "uri-collection"
+            )
+        {
+            out.push(DocumentCall {
+                function: function.local,
+                uri: args.first(),
+                counted: counted && function.local == "collection",
+            });
+        }
+        counts = counts_its_argument(function, args.len());
     }
     for child in children(op) {
-        collect_calls(child, out);
+        collect_calls(child, counts, out);
     }
 }
 
