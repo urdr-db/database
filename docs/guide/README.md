@@ -23,6 +23,9 @@ you want the full detail, but you should not need to.
   data, right-click menus, and opening the guide's examples as queries.
 - [What works today](what-works.md): which features you can use, and from
   which tool (shell, HTTP, TypeScript or Rust client).
+- [Coming from eXist-db or BaseX](migrating.md): what changes in your
+  queries (paths, modules, update syntax, full text), and moving your
+  data over with `urdr import`.
 - Tutorials
   - [Load a TEI corpus](tutorials/tei-corpus.md): import a small corpus
     of letters, get past the namespace trap, and ask first questions:

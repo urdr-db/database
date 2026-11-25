@@ -142,3 +142,57 @@ test("the offline app checks a project file against its schema with no server", 
   await expect(checks).toContainText("valid against letters.rng");
   await context.setOffline(false);
 });
+
+test("the offline app's start screen folds the login away while no saved server answers", async ({ page }) => {
+  await page.goto("./");
+  // A project to list, kept in the browser.
+  await start(page).getByRole("button", { name: "New project" }).click();
+  await dialog(page).getByLabel("Name").fill("Gazetteer");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+
+  // Only a server that does not answer is saved: the projects take the
+  // half, and the login waits behind its toggle.
+  await page.evaluate(() =>
+    localStorage.setItem("urdr-studio.servers", JSON.stringify([{ name: "Gone", address: "127.0.0.1:1", user: "admin", color: "#a4521f" }])),
+  );
+  await page.reload();
+  await expect(start(page).getByRole("button", { name: "Open Gazetteer" })).toBeVisible();
+  const fold = page.getByRole("button", { name: /^Connect to a server/ });
+  await expect(fold).toContainText("No saved server answered · 1 saved");
+  await expect(page.getByRole("form", { name: "Connect to a server" })).toHaveCount(0);
+  await fold.click();
+  await expect(page.getByRole("form", { name: "Connect to a server" })).toBeVisible();
+
+  // A saved server that answers: the login shows beside the projects,
+  // its saved servers as tabs.
+  await page.evaluate((port) => {
+    const list = JSON.parse(localStorage.getItem("urdr-studio.servers") ?? "[]") as unknown[];
+    list.unshift({ name: "Here", address: `localhost:${port}`, user: "admin", color: "#0f6b55" });
+    localStorage.setItem("urdr-studio.servers", JSON.stringify(list));
+  }, process.env.URDR_PORT);
+  await page.reload();
+  const form = page.getByRole("form", { name: "Connect to a server" });
+  await expect(form).toBeVisible();
+  const tabs = form.getByRole("group", { name: "Saved servers" });
+  await expect(tabs.getByRole("button", { name: "Here", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await tabs.getByRole("button", { name: "Gone", exact: true }).click();
+  await expect(page.getByLabel("Address")).toHaveValue("127.0.0.1:1");
+
+  // Hiding the projects lists the servers in detail, and is kept.
+  await start(page).getByRole("button", { name: "Hide", exact: true }).click();
+  const servers = page.getByRole("region", { name: "Your servers" });
+  await expect(servers.getByText("answering", { exact: true })).toHaveCount(1);
+  await expect(servers.getByText("not answering", { exact: true })).toHaveCount(1);
+  await page.reload();
+  await expect(page.getByRole("region", { name: "Your servers" })).toBeVisible();
+  await page.getByRole("region", { name: "Your servers" }).getByRole("button", { name: "Forget Gone" }).click();
+  await expect(page.getByRole("region", { name: "Your servers" })).not.toContainText("Gone");
+  await page.getByRole("button", { name: /^Your projects/ }).click();
+
+  // New query opens Query with no login.
+  await start(page).getByRole("button", { name: "New query" }).click();
+  await expect(page.getByText("Not logged in", { exact: true })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Query" })).toBeVisible();
+});
