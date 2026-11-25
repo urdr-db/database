@@ -17,7 +17,8 @@ import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import type { SourceSpan } from "@urdr/client";
 import { highlighter, xqueryLanguage } from "./highlight";
 import { completion } from "./complete";
-import { editingKeys } from "./keys";
+import { commonActions, editingKeys } from "./keys";
+import { presetKeys } from "./keymaps";
 import { xqueryCompletions, type Lister } from "./xqueryComplete";
 import { liveCheck, spanRange, type QueryChecker } from "./queryCheck";
 
@@ -73,12 +74,14 @@ export const editorTheme = EditorView.theme({
   },
   // Tooltips float, so they are glass (docs/studio/design.md); the
   // document editor draws them on the page's body so that the blur works.
+  // Low and soft, with no line (docs/studio/design.md: what floats has a
+  // shadow, no border), so a pop-up stays close to the text it is about.
   ".cm-tooltip": {
-    border: "1px solid var(--border)",
+    border: "0",
     borderRadius: "8px",
     backgroundColor: "var(--glass)",
     backdropFilter: "blur(24px) saturate(150%)",
-    boxShadow: "var(--float)",
+    boxShadow: "var(--float-low)",
     color: "var(--text)",
   },
   ".cm-lintRange-warning": {
@@ -147,6 +150,7 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     tooltips({ parent: document.body }),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
     ...editingKeys(),
+    presetKeys({ ...commonActions, run: () => (handlers.current.onRun(), true) }),
     keymap.of([
       { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
       { key: "Shift-Mod-Enter", run: () => (handlers.current.onExplain(), true) },

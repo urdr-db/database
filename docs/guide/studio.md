@@ -1004,6 +1004,59 @@ While the cursor is in the editor, the editor takes the keys the
 browser also uses, such as Ctrl+D and Ctrl+F; elsewhere the browser
 keeps them. Ctrl+W, Ctrl+T and Ctrl+Tab always stay the browser's.
 
+### Keys like Oxygen or XMLSpy
+
+If your fingers know another XML editor, pick its keys under
+**Settings > Studio > Keys**, or type "Keys" in Ctrl+K. Studio keeps the
+choice in this browser. The editor's right-click menu always shows the
+key each action has now.
+
+| Action | Studio | Oxygen | XMLSpy |
+|--------|--------|--------|--------|
+| Surround with tags… | menu | Ctrl+E | menu |
+| Surround with the last tag | menu | Ctrl+/ | menu |
+| Delete element tags | menu | Alt+Shift+X (⌘⌥X) | menu |
+| Split element | menu | Alt+Shift+D (⌃⌥D) | menu |
+| Join elements | menu | Alt+Shift+J (⌘⌥J) | menu |
+| Rename element | F2 | F2 | F2 |
+| Comment the line | Ctrl+/ | Ctrl+Shift+, | Ctrl+/ |
+| Format | Shift+Alt+F | Ctrl+Shift+P | Shift+Alt+F |
+| Go to a line | Ctrl+G | Ctrl+L | Ctrl+G |
+| Check the document now, show problems | | | F7, F8 |
+| Run the query or stylesheet | Ctrl+Enter | Ctrl+Enter | F10 |
+| Move the line up or down | Alt+↑ / ↓ | Ctrl+Alt+↑ / ↓ | Alt+↑ / ↓ |
+| Copy the line up or down | Shift+Alt+↑ / ↓ | Ctrl+Shift+↑ / ↓ | Shift+Alt+↑ / ↓ |
+
+On a Mac, ⌘ stands for Ctrl, except where the table says otherwise.
+Keys a preset does not use keep Studio's meaning, so Ctrl+Enter runs
+and Ctrl+S saves with every preset. With Oxygen's keys, Ctrl+E surrounds
+with tags instead of expanding Emmet. The browser keeps a few keys for
+itself whatever the preset (Ctrl+W, Ctrl+T, Ctrl+N and, in some browsers,
+Ctrl+Shift+P); the actions stay in the right-click menu.
+
+### Working with elements
+
+In a document or stylesheet tab, the right-click menu has these
+actions:
+
+- **Surround with tags…** wraps the selection in an element. The list
+  shows the elements the schema allows there: first those that may also
+  hold what you selected (its elements and any text), then the others
+  allowed there. Without a schema, it lists the names the document
+  already uses. Type to narrow the list, or type a name that is not
+  listed, with attributes if you like, such as `hi rend="italic"`. An
+  element's required attributes are added with empty values, and the
+  cursor goes into the first. The selected text is wrapped as it is.
+- **Surround with the last tag** wraps with the element used last.
+- **Rename element** selects the start and end tag names, so what you
+  type renames both.
+- **Delete element tags** removes the tags around the cursor and keeps
+  what was inside; an empty element goes entirely.
+- **Split element** splits the element at the cursor in two. The second
+  gets the first's attributes, except `xml:id` and `id`.
+- **Join elements** joins the two elements on either side of the
+  cursor, when they have the same name and attributes.
+
 In the editor, typing a quote or a bracket adds its closing partner,
 and with text selected it wraps the selection instead; Backspace
 between an empty pair removes both. Renaming an opening tag renames its

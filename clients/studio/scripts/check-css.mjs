@@ -28,9 +28,9 @@ const errors = [];
 /** Properties that draw a line around or along a box. */
 const LINES = /^(border(-(top|right|bottom|left|block|inline)(-(start|end))?)?(-color)?|outline(-color)?|box-shadow)$/;
 /** The colours such a line may have: neutral hairlines, the surface (which
- * fills a tab's outward corners), the float shadow and the focus colour
+ * fills a tab's outward corners), the float shadows and the focus colour
  * (a field's border, or the 1 px ring). */
-const NEUTRAL = new Set(["--border", "--strong", "--line", "--surface", "--bg", "--float", "--focus-line", "--focus-border", "--accent-ring"]);
+const NEUTRAL = new Set(["--border", "--strong", "--line", "--surface", "--bg", "--float", "--float-low", "--focus-line", "--focus-border", "--accent-ring"]);
 
 /** Why `value` of line property `property` breaks the rule, or undefined. */
 function colouredLine(property, value) {
