@@ -1066,6 +1066,12 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "accumulator-applicable",
+        &["node()", "xs:string"],
+        "xs:boolean",
+    ),
+    (
+        Namespace::Urdr,
         "analyze-string",
         &["xs:string?", "xs:string"],
         "element(fn:analyze-string-result)",
@@ -1093,6 +1099,12 @@ static TYPES: &[Entry] = &[
         "unparsed-entity-uri",
         &["xs:string", "node()"],
         "xs:anyURI",
+    ),
+    (
+        Namespace::Urdr,
+        "use-accumulators",
+        &["item()*", "xs:string*"],
+        "item()*",
     ),
     (
         Namespace::Urdr,
