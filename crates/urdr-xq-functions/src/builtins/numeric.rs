@@ -3,7 +3,7 @@
 
 use num_bigint::BigInt;
 use urdr_xdm::{AtomicType, AtomicValue, Decimal, Integer, Payload, Sequence, XdmResult};
-use urdr_xsd_types::{NoPrefixes, cast, parse_decimal};
+use urdr_xsd_types::{NoPrefixes, cast};
 
 use super::{opt, opt_atomic, opt_numeric, required_double, required_integer, to_double};
 
@@ -98,8 +98,9 @@ fn round_double(x: f64, precision: i64, mode: Mode) -> f64 {
             Mode::HalfEven => x.round_ties_even(),
         }
     } else {
-        // Round the shortest decimal form, so 0.15 rounds as written.
-        match parse_decimal(&x.to_string()) {
+        // Round the exact value of the binary number, so 0.15e0, which
+        // is a little less than 0.15, rounds down.
+        match Decimal::from_f64_exact(x) {
             Some(d) => round_decimal(&d, precision, mode)
                 .to_string()
                 .parse()

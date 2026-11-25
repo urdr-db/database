@@ -51,7 +51,10 @@ stylesheet text
    order as the specification orders it. Shadow attributes (`_select`
    and so on) are evaluated. Elements whose `use-when` is false are
    dropped. Static parameters and variables are evaluated, on the shared
-   XPath engine. `xsl:include` and `xsl:import` bring in their modules,
+   XPath engine, and converted to their `as` type as a function argument
+   is. A static parameter with no value and a type the empty sequence
+   does not match is `XTDE0700`; one whose default does not match its
+   type is `XTDE0050` (a variable's is `XTTE0570`). `xsl:include` and `xsl:import` bring in their modules,
    imports with lower precedence.
 3. **Syntax checks** (`names.rs`). Every XSLT element is checked against
    appendix D of the specification: where it may appear, its attributes
@@ -109,7 +112,12 @@ stylesheet text
      string, as XSLT 3.0 does (decision `analyze-string-zero-length`).
      Templates called in `xsl:matching-substring` read the captured
      substrings for `regex-group()` from a hidden `#regex` tunnel entry,
-     which `xsl:non-matching-substring` removes;
+     which `xsl:non-matching-substring` removes. A key indexes namespace
+     nodes only when one of its patterns can match one (its last step is
+     on the namespace axis or tests `namespace-node()`);
+   - a computed attribute or element name with the prefix `xmlns` and a
+     `namespace` attribute is made without that prefix, so the
+     constructor picks another;
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested
@@ -232,7 +240,8 @@ stylesheet text
    - sort keys are evaluated with the sorted item as the context item,
      its position as `position()` and the population size as `last()`.
      `lang` and `case-order` without a `collation` choose the UCA
-     collation with that language and `caseFirst`;
+     collation with that language and `caseFirst`, for `xsl:sort` and
+     `xsl:merge-key` alike;
    - engine errors whose XQuery code differs from the one XSLT names
      are mapped in `transform.rs`: a namespace node for the default
      namespace on an element in no namespace is `XTDE0440`, bad
@@ -247,7 +256,10 @@ stylesheet text
      reference are escaped;
    - with XSLT 1.0 behaviour, `xsl:value-of` with a `separator` keeps
      every item, and a key declared in that mode compares its values as
-     strings.
+     strings. Attribute value templates, variable values and sort keys
+     take the first item of a sequence; in the engine, `to` takes the
+     first item of each operand and `subsequence` converts its
+     arguments to numbers.
 7. **Running** (`transform.rs`). The generated module is analyzed,
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing
@@ -268,7 +280,11 @@ stylesheet text
    attributes of the same element. `use-character-maps` on
    `xsl:result-document` adds to the maps of the output definition. A
    zero-length `doctype-system` or `doctype-public` is the same as none,
-   so it can override an imported value (erratum E31).
+   so it can override an imported value (erratum E31). A `format` that no
+   `xsl:output` declares is `XTDE1460` when the instruction runs, whether
+   or not its result is serialized, and when the stylesheet is compiled
+   if the format is fixed. Named output definitions are local to their
+   package: a used package keeps its own under hidden names.
 
 ## Schema awareness
 

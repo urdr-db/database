@@ -543,6 +543,67 @@ struct Sources {
     available: Available,
 }
 
+/// A document of a collection, read with the stylesheet's whitespace
+/// rules; a file name with a fragment (`doc.xml#f`) gives the element
+/// whose `xml:id` is the fragment.
+fn collection_member(
+    src: &super::catalog::XsltSource,
+    space: &Arc<urdr_xslt::SpaceRules>,
+    available: &Available,
+) -> Result<urdr_xdm::NodeHandle, Failure> {
+    let Some(file) = &src.file else {
+        return Err(Failure::Unsupported(
+            "a collection member without a file".into(),
+        ));
+    };
+    let name = file.to_string_lossy();
+    let (path, fragment) = match name.split_once('#') {
+        Some((p, f)) => (std::path::PathBuf::from(p), Some(f.to_owned())),
+        None => (file.clone(), None),
+    };
+    let bytes = std::fs::read(&path)
+        .map_err(|e| Failure::Unsupported(format!("cannot read {}: {e}", path.display())))?;
+    let uri = file_uri(&path);
+    let options = ParseOptions {
+        base_uri: Some(&uri),
+        xml11: true,
+        ..ParseOptions::default()
+    };
+    let tree = urdr_xslt::parse_source(
+        &bytes,
+        ParseOptions {
+            resolver: Some(available),
+            ..options
+        },
+        space,
+    )
+    .or_else(|_| urdr_xslt::parse_source(&bytes, options, space))
+    .map_err(|e| Failure::Unsupported(format!("cannot parse a collection member: {e}")))?;
+    let root = tree.root_handle();
+    let Some(fragment) = fragment else {
+        return Ok(root);
+    };
+    let has_id = |n: &urdr_xdm::NodeHandle| {
+        n.attributes().any(|a| {
+            a.name().is_some_and(|q| {
+                q.local_name() == "id"
+                    && q.namespace() == Some("http://www.w3.org/XML/1998/namespace")
+            }) && a.string_value() == fragment
+        })
+    };
+    let mut stack = vec![root];
+    let mut found = None;
+    while let Some(n) = stack.pop() {
+        if n.kind() == urdr_xdm::NodeKind::Element && has_id(&n) {
+            found = Some(n);
+            break;
+        }
+        let children: Vec<_> = n.children().collect();
+        stack.extend(children.into_iter().rev());
+    }
+    found.ok_or_else(|| Failure::Unsupported(format!("no element with the ID '{fragment}'")))
+}
+
 impl UrdrXsltProcessor {
     /// Reads the environment's source documents with the stylesheet's
     /// whitespace rules: the global context item (role `.`), documents
@@ -674,6 +735,24 @@ impl UrdrXsltProcessor {
                 }
                 Some(r) if r.starts_with('$') => out.params.push((r[1..].to_owned(), node)),
                 _ => {}
+            }
+        }
+        // Collections: the documents of each, under its URI as written
+        // and resolved against the test set; `uri=""` is the default
+        // collection.
+        let set_dir = request.test_set.file.parent().unwrap_or(Path::new(""));
+        for c in &env.collections {
+            let mut items = Vec::new();
+            for src in &c.sources {
+                items.push(Item::Node(collection_member(src, space, &out.available)?));
+            }
+            if c.uri.is_empty() {
+                out.available.collections.insert(None, items);
+            } else {
+                out.available
+                    .collections
+                    .insert(Some(file_uri(&set_dir.join(&c.uri))), items.clone());
+                out.available.collections.insert(Some(c.uri.clone()), items);
             }
         }
         Ok(out)

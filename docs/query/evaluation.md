@@ -662,6 +662,11 @@ functions (`abs`, `floor`, `ceiling`, `round`, `round-half-to-even`,
 codepoint collation is accepted (`FOCH0002` otherwise). Any other
 function raises `urdr:NIMP0001`.
 
+`round` and `round-half-to-even` with a precision round the exact value
+of an `xs:double` or `xs:float`, not its shortest decimal form: `0.15e0`
+is a little less than 0.15, so `round(0.15e0, 1)` is `0.1`, and
+`round-half-to-even(250.025e0, 2)` is `250.03`.
+
 Functions on a node's place in its tree (`builtins::tree`): `innermost`
 and `outermost` keep the nodes that have no descendant, or no ancestor,
 in the input; `path` writes every name as `Q{uri}local`, and starts with

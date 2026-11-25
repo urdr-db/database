@@ -333,6 +333,13 @@ fn builtin_functions() {
         eval("round(2.5), round(-2.5), round-half-to-even(2.5)"),
         "3 -2 2"
     );
+    // Doubles round by their exact binary value.
+    assert_eq!(
+        eval(
+            "round(0.15e0, 1), round-half-to-even(150.015e0, 2), round-half-to-even(250.025e0, 2)"
+        ),
+        "0.1 150.01 250.03"
+    );
     assert_eq!(
         eval("round(3.14159, 2), floor(-1.5), abs(-3), ceiling(1.2)"),
         "3.14 -2 3 2"
