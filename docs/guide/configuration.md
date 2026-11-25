@@ -38,7 +38,8 @@ the file's folder.
 | `--transaction-idle-time TIME` | `[limits] transaction_idle_time` | `5m` | How long an open transaction may go unused before the server rolls it back, so a client that went away cannot hold up backups and compaction. At least `1s`; `0` is refused for that reason. |
 | `--cache-size SIZE` | `[storage] cache` | `1GiB` | Most memory each database keeps its pages in. Memory is taken only as pages are read, so small databases use little. Lower it on a small machine with several large databases; raise it if loads of very large databases are slow. |
 | `--index-build-threads N` | `[indexes] build_threads` | `0` (automatic) | Threads that building a full-text index, or rebuilding a value index after a bulk import, may use. `0` uses as many as the machine runs at once, up to 8; at most 64. Fewer leave more of the CPU to queries while an index is built; more finish the build sooner. The index comes out the same either way. |
-| `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read, by `file:` URI ([Sandbox](security.md#sandbox-what-queries-can-reach)). Repeatable. |
+| `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read, by `file:` URI or with the EXPath `file:` functions, but not change ([Sandbox](security.md#sandbox-what-queries-can-reach)). Repeatable. |
+| `--allow-folder-write DIR` | `[sandbox] write_folders` | none | A folder queries may also write in: create, change, move and delete files and folders with `file:write` and its relatives ([Writing files](security.md#writing-files-with-file)). Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may fetch from: `example.org`, `*.example.org`, optionally `:PORT`, over `https:`; `http://name[:PORT]` also allows plain `http:` ([Sandbox](security.md#fetching-from-hosts-in-queries)). Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
 | `--allow-schema-host PATTERN` | `[schemas] hosts` | none | A web site the server may download schemas from when someone checks a document against a schema on the web: `tei-c.org`, `*.example.org`, optionally `:PORT`. Repeatable. HTTPS only; each schema is downloaded once and kept. Administrators can add more sites while the server runs. See [Checking documents against a schema](validation.md#schemas-on-the-web). |
@@ -82,7 +83,8 @@ cache = "1GiB"
 build_threads = 0
 
 [sandbox]
-folders = ["/srv/urdr/import"]
+folders = ["/srv/urdr/import"]        # read only
+write_folders = ["/srv/urdr/export"]  # read and write
 hosts = ["*.example.org"]
 programs = []
 

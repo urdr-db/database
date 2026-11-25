@@ -28,6 +28,7 @@ mod permissions;
 mod range_index;
 mod resources;
 mod sandbox_expath_file;
+mod sandbox_expath_write;
 mod sandbox_files;
 mod sandbox_hosts;
 mod schema_import;
