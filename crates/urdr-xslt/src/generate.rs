@@ -8625,6 +8625,7 @@ impl Gen<'_> {
             lang = g("_lang"),
         )
         .replace("$parts_m", &format!("{parts}[. instance of element(fn:match)]"));
+        let text = self.hoist_number_format(text, &holes, &nums)?;
         let text = if compat_value {
             format!(
                 "let {d} := number(data({value})[1]) return \
@@ -8638,6 +8639,72 @@ impl Gen<'_> {
         let mut all = holes;
         all.push(("_unused", empty()));
         parse_template(&text, all)
+    }
+
+    /// When `format`, `lang`, `ordinal`, `grouping-separator` and
+    /// `grouping-size` of an `xsl:number` are all constant, the reading of
+    /// them (the `let` clauses of `text` before `$nums`) is done once, in a
+    /// global variable (`nfmt{i}`) holding the results in a map, instead
+    /// of parsing the format picture on every call.
+    fn hoist_number_format(
+        &mut self,
+        text: String,
+        holes: &[(&str, Expr)],
+        nums: &str,
+    ) -> Result<String> {
+        let names = ["_format", "_lang", "_ordinal", "_gsep", "_gsize"];
+        let constant = |e: &Expr| match &e.kind {
+            ExprKind::Literal(_) => true,
+            ExprKind::Sequence(items) => items.is_empty(),
+            _ => false,
+        };
+        let settings: Vec<(&str, Expr)> = holes
+            .iter()
+            .filter(|(k, _)| names.contains(k))
+            .cloned()
+            .collect();
+        if settings.len() != names.len() || !settings.iter().all(|(_, e)| constant(e)) {
+            return Ok(text);
+        }
+        let Some((head, tail)) = text.split_once(&format!("let {nums} := ")) else {
+            return Ok(text);
+        };
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let read = [
+            ("t", "ft"),
+            ("s", "fs"),
+            ("pre", "fpre"),
+            ("suf", "fsuf"),
+            ("o", "ford"),
+            ("sep", "fsep"),
+            ("size", "fsize"),
+            ("lg", "flang"),
+        ];
+        let entries = read
+            .iter()
+            .map(|(k, v)| format!("'{k}': {}", g(v)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let value = parse_template(&format!("{head} return map {{ {entries} }}"), settings)?;
+        let name = format!("nfmt{}", self.number_indexes.len());
+        self.number_indexes.push(PrologDecl::Variable {
+            annotations: Vec::new(),
+            name: gname(&name),
+            ty: None,
+            external: false,
+            value: Some(value),
+            span: sp(),
+        });
+        let f = g("fmap");
+        let lets = read
+            .iter()
+            .map(|(k, v)| format!("let {} := {f}('{k}')", g(v)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Ok(format!(
+            "let {f} := {} {lets} let {nums} := {tail}",
+            g(&name)
+        ))
     }
 
     /// The string value of an instruction's `select` or content as simple
