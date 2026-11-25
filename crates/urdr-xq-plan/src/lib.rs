@@ -71,7 +71,7 @@ pub use index::{
     document_calls, exact_scan, index_scans, use_path_index,
 };
 pub use inline::inline_document_sources;
-pub use keyed::{KeyedPredicate, keyed_predicate};
+pub use keyed::{FunctionFacts, KeyedPredicate, Reads, keyed_predicate, position_free, repeatable};
 pub use lower::{LowerOptions, lower, lower_in, lower_with, lower_with_base};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,

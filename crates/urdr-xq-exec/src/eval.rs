@@ -1113,10 +1113,19 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             if let Some(items) = indexed(input, predicate, &cx) {
                 return items;
             }
-            if let Some(items) = crate::keyed::filter(op, input, predicate, &cx) {
-                return items;
+            let work = match crate::keyed::filter(op, input, predicate, &cx) {
+                crate::keyed::Answer::Found(items) => return items,
+                crate::keyed::Answer::Plain => None,
+                crate::keyed::Answer::Watch(work) => Some(work),
+            };
+            let mut items = eval(input, cx.clone());
+            if let Some(work) = work {
+                if computed_whole(input) {
+                    work.set(usize::MAX);
+                } else {
+                    items = crate::keyed::counted(items, work);
+                }
             }
-            let items = eval(input, cx.clone());
             filter(items, predicate, cx)
         }
         OpKind::GeneralComparison { op: c, lhs, rhs } => {
@@ -1583,7 +1592,7 @@ fn has_type(node: &NodeHandle, namespace: &str, local: &str) -> bool {
     false
 }
 
-fn axis_step<'a>(
+pub(crate) fn axis_step<'a>(
     node: &NodeHandle,
     ax: Axis,
     test: &'a NodeTest,
@@ -1591,15 +1600,34 @@ fn axis_step<'a>(
     cx: &Cx<'a>,
     span: Span,
 ) -> Items<'a> {
+    axis_step_counted(node, ax, test, predicates, cx, span, None)
+}
+
+/// [`axis_step`], counting in `tested` the nodes that pass the node test,
+/// before any predicate, and stopping at its limit.
+pub(crate) fn axis_step_counted<'a>(
+    node: &NodeHandle,
+    ax: Axis,
+    test: &'a NodeTest,
+    predicates: &'a [Op],
+    cx: &Cx<'a>,
+    span: Span,
+    tested: Option<crate::keyed::Tested>,
+) -> Items<'a> {
     let ctx = cx.ctx();
     // Every node visited is a chance to stop: a cancelled or timed-out
     // query ends here, whatever operator is pulling.
-    let mut items: Items<'a> = Box::new(
-        axis::axis(node, ax)
-            .map(move |n| ctx.interrupt.check(span).map(|()| n))
-            .filter(move |r| r.as_ref().is_ok_and(|n| matches(n, test)) || r.is_err())
-            .map(|r| r.map(Item::Node)),
-    );
+    let nodes = axis::axis(node, ax)
+        .map(move |n| ctx.interrupt.check(span).map(|()| n))
+        .filter(move |r| r.as_ref().is_ok_and(|n| matches(n, test)) || r.is_err());
+    let mut items: Items<'a> = match tested {
+        None => Box::new(nodes.map(|r| r.map(Item::Node))),
+        Some(tested) => Box::new(
+            nodes
+                .map_while(move |r| (r.is_err() || tested.one()).then_some(r))
+                .map(|r| r.map(Item::Node)),
+        ),
+    };
     for p in predicates {
         items = filter(items, p, cx.clone());
     }
@@ -1625,6 +1653,12 @@ fn streams(input: &Op, step: &Op) -> bool {
     single && forward
 }
 
+/// Whether evaluating `op` computes all of its items before the first is
+/// read, as a path does that has to sort its nodes.
+fn computed_whole(op: &Op) -> bool {
+    matches!(&op.kind, OpKind::Path { input, step } if !streams(input, step))
+}
+
 fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
     path_of(input, step, cx, span, false)
 }
@@ -1634,6 +1668,13 @@ fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
 /// `XPTY0019` rather than `XPTY0018`: the outer `/` would raise it for
 /// those items anyway, and it is the error of the expression as a whole.
 fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) -> Items<'a> {
+    // `work` counts the nodes the step tests
+    // ([`crate::keyed::Answer::Watch`]).
+    let work = match crate::keyed::step(input, step, &cx, span) {
+        crate::keyed::Answer::Found(items) => return items,
+        crate::keyed::Answer::Plain => None,
+        crate::keyed::Answer::Watch(work) => Some(work),
+    };
     let ctx = cx.ctx();
     let inner = cx.clone();
     let source = match &input.kind {
@@ -1647,6 +1688,9 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
         Ok(fs) => fs,
         Err(e) => return fail(e),
     };
+    let streams = streams(input, step);
+    // A streamed step is read as far as the caller reads: count as it goes.
+    let counting = work.clone().filter(|_| streams);
     let results = fs.flat_map(move |r| -> Items<'a> {
         match r {
             Ok(
@@ -1654,7 +1698,10 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
                     item: Item::Node(_),
                     ..
                 },
-            ) => eval(step, inner.with_focus(focus)),
+            ) => match &counting {
+                None => eval(step, inner.with_focus(focus)),
+                Some(count) => counted_step(step, inner.with_focus(focus), count),
+            },
             Ok(_) => fail(DynamicError::w3c(
                 "XPTY0019",
                 "the left side of '/' contains an item that is not a node",
@@ -1663,7 +1710,7 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
             Err(e) => fail(e),
         }
     });
-    if streams(input, step) {
+    if streams {
         return Box::new(results);
     }
     // Node results must come out in document order without duplicates.
@@ -1671,6 +1718,10 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
         Ok(v) => v,
         Err(e) => return fail(e),
     };
+    // Every node is here, however many the caller goes on to read.
+    if let Some(work) = work {
+        work.set(usize::MAX);
+    }
     let nodes = items.iter().filter(|i| matches!(i, Item::Node(_))).count();
     if nodes == 0 {
         return held(items.into_iter(), reservation);
@@ -1693,8 +1744,37 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
     held(sorted_nodes(items).into_iter().map(Item::Node), reservation)
 }
 
+/// `eval(step, cx)` for an axis step, counting in `count` the nodes that
+/// pass its node test.
+fn counted_step<'a>(step: &'a Op, cx: Cx<'a>, count: &crate::keyed::Work) -> Items<'a> {
+    let (
+        OpKind::AxisStep {
+            axis,
+            test,
+            predicates,
+        },
+        Some(Item::Node(node)),
+    ) = (&step.kind, cx.focus.as_ref().map(|f| &f.item))
+    else {
+        return eval(step, cx);
+    };
+    let tested = crate::keyed::Tested {
+        count: Rc::clone(count),
+        limit: None,
+    };
+    axis_step_counted(
+        &node.clone(),
+        *axis,
+        test,
+        predicates,
+        &cx,
+        step.span,
+        Some(tested),
+    )
+}
+
 /// Nodes in document order without duplicates.
-fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
+pub(crate) fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
     let mut nodes: Vec<NodeHandle> = items
         .into_iter()
         .filter_map(|i| match i {
@@ -1799,7 +1879,7 @@ fn focus_free_number(op: &Op, size: bool) -> bool {
     }
 }
 
-fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
+pub(crate) fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
     if let Some(k) = literal_position(predicate) {
         // Stop pulling input once position k has been seen.
         if k == 0 {
