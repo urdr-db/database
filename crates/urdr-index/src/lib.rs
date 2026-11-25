@@ -31,5 +31,6 @@ pub use range::{
     RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeWriter, SimpleKeyEvaluator,
 };
 pub use value::{
-    HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueHit, ValueIndex, ValueRebuild,
+    HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit, ValueIndex,
+    ValueRebuild,
 };

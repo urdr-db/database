@@ -310,6 +310,17 @@ reports a path it does not know. The pipeline's unit tests check that
 results come back in order a window later and that a job that panics
 fails without stopping the others.
 
+**A document in batches.** For a document stored a batch of records at
+a time, `ValueIndex::entries` collects the same entries as `add`: each
+node's entry goes to the external sorter (`~sort-values-N` run files),
+keyed by its head and label, and the sorted entries are grouped into
+lists as for a whole document. Element values are cut from the
+document's text, which stays in memory up to 32 MB and moves to the file
+`~text-values` beyond that; an element's whole value is read back only
+when it is not a wrapper. An element with direct text over a large part
+of the document (a root with text of its own) still has its whole value
+in memory once, when it closes.
+
 ## Declared range indexes (P1-14c)
 
 A declared index is one a user sets up on a collection so that the

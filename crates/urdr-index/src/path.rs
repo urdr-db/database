@@ -356,7 +356,8 @@ impl<F: Fs + Clone> fmt::Debug for PathEntries<F> {
 impl<F: Fs + Clone> PathEntries<F> {
     /// Adds the next records of the document, in document order;
     /// `names` names them by dictionary ID. New paths go into the
-    /// summary.
+    /// summary. Returns the path of each of their elements and
+    /// attributes, in document order, for [`ValueEntries::push`](crate::ValueEntries::push).
     ///
     /// # Errors
     /// Storage errors, or records that do not form a document.
@@ -365,7 +366,7 @@ impl<F: Fs + Clone> PathEntries<F> {
         paths: &PathIndex<F>,
         records: &[Record],
         names: &HashMap<u32, Arc<Name>>,
-    ) -> Result<()> {
+    ) -> Result<Vec<(PathId, OrdPath)>> {
         self.walk.at = 0;
         let name_of = |id: u32| names.get(&id).map(|n| &**n);
         loop {
@@ -380,14 +381,15 @@ impl<F: Fs + Clone> PathEntries<F> {
                 None => break,
             }
         }
+        let postings = std::mem::take(&mut self.walk.out);
         let mut key = Vec::new();
-        for (path, label) in std::mem::take(&mut self.walk.out) {
+        for (path, label) in &postings {
             key.clear();
             key.extend_from_slice(&path.to_be_bytes());
             key.extend_from_slice(label.as_bytes());
             self.sorter.push(&key, &[]).await?;
         }
-        Ok(())
+        Ok(postings)
     }
 
     /// Writes the entries in `txn`, in key order.
