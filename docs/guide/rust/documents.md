@@ -289,7 +289,12 @@ for (path, e) in &report.failed { println!("failed {}: {e}", path.display()); }
   stored as XML; query files (`.xq`, `.xqy`, `.xquery`, `.xql`, `.xqm`,
   `.xpath`, `.xp`) byte for byte; other files, and symbolic links, are
   skipped and listed in `skipped`. `urdr_client::import_kind(path)`
-  tells you in advance what happens to a file.
+  tells you in advance what happens to a file. With
+  `files: ImportFiles::All` (below), every other file is stored byte for
+  byte too, such as images and PDFs; hidden files and folders (names
+  starting with `.`) are still skipped.
+- The `__contents__.xml` files an eXist-db backup has in every folder
+  are skipped, since they describe the backup rather than hold content.
 - A file that fails (such as malformed XML) does not stop the import; it
   is listed in `failed` with its error. Only a lost connection, or a
   source that cannot be read at all, ends it with an `Err`.
@@ -305,14 +310,18 @@ for (path, e) in &report.failed { println!("failed {}: {e}", path.display()); }
 To choose those steps yourself, use `import_with`:
 
 ```rust
-use urdr_client::{Bulk, Compaction, ImportOptions};
+use urdr_client::{Bulk, Compaction, ImportFiles, ImportOptions};
 
 let report = db
     .import_with(
         Path::new("./letters"),
         "archive",
         "letters",
-        ImportOptions { compaction: Compaction::Never, bulk: Bulk::Always },
+        ImportOptions {
+            compaction: Compaction::Never,
+            bulk: Bulk::Always,
+            files: ImportFiles::All,
+        },
     )
     .await?;
 ```

@@ -258,7 +258,11 @@ const report = await importPath(db, "./letters", "archive", "letters", {
 - Files ending in `.xml`, `.xsd`, `.rng`, `.sch`, `.xsl` or `.xslt` are
   stored as XML; query files (`.xq`, `.xqy`, `.xquery`, `.xql`, `.xqm`,
   `.xpath`, `.xp`) byte for byte; other files are skipped and listed in
-  `skipped`. Pass `kind(path)` to decide yourself.
+  `skipped`. Pass `all: true` to store every other file byte for byte
+  too, such as images and PDFs (hidden files and folders, whose names
+  start with `.`, are still skipped), or `kind(path)` to decide yourself.
+- The `__contents__.xml` files an eXist-db backup has in every folder
+  are skipped, since they describe the backup rather than hold content.
 - A file that fails (such as malformed XML) does not stop the import; it
   is listed in `failed` with its error.
 - Importing the same folder again replaces documents that exist, so it

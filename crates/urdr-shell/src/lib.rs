@@ -22,7 +22,8 @@ use std::io::{IsTerminal as _, Read as _};
 use std::path::PathBuf;
 
 use urdr_client::{
-    Bulk, Client, ClientError, Compaction, ConnectOptions, ImportOptions, ImportReport, Query, v1,
+    Bulk, Client, ClientError, Compaction, ConnectOptions, ImportFiles, ImportOptions,
+    ImportReport, Query, v1,
 };
 
 /// How to reach and log in to the server, for `urdr shell` and
@@ -474,7 +475,8 @@ pub struct ImportArgs {
     #[command(flatten)]
     pub connect: ConnectArgs,
     /// A file, or a folder whose XML documents, schemas, stylesheets and
-    /// query files are imported, with each sub-folder as a sub-collection.
+    /// query files (with `--all`, every file) are imported, with each
+    /// sub-folder as a sub-collection.
     pub source: PathBuf,
     /// The database.
     pub database: String,
@@ -493,6 +495,12 @@ pub struct ImportArgs {
     /// and builds it in one step at the end.
     #[arg(long)]
     pub no_bulk: bool,
+    /// Store every other file too (images, PDFs, CSS, ...), byte for byte
+    /// as a binary resource. Hidden files and folders are still skipped.
+    /// Without this, only XML documents, schemas, stylesheets and query
+    /// files are stored.
+    #[arg(long)]
+    pub all: bool,
 }
 
 impl ImportArgs {
@@ -509,7 +517,16 @@ impl ImportArgs {
         } else {
             Bulk::Auto
         };
-        ImportOptions { compaction, bulk }
+        let files = if self.all {
+            ImportFiles::All
+        } else {
+            ImportFiles::Known
+        };
+        ImportOptions {
+            compaction,
+            bulk,
+            files,
+        }
     }
 }
 
@@ -580,6 +597,20 @@ pub fn import_main(args: &ImportArgs) -> i32 {
         }
         for (path, e) in &report.failed {
             eprintln!("urdr import: {}: {e}", path.display());
+        }
+        // Point at --all when it would have stored some of the skipped
+        // files, not for symbolic links or eXist-db descriptors alone.
+        let would_store = |p: &std::path::Path| {
+            std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+                && urdr_client::import_kind_with(p, ImportFiles::All)
+                    != urdr_client::ImportKind::Skip
+                && !urdr_client::is_exist_contents(p)
+        };
+        if !args.all && report.skipped.iter().any(|p| would_store(p)) {
+            eprintln!(
+                "urdr import: other files, such as images and PDFs, were skipped; \
+                 --all stores them as binary resources"
+            );
         }
         let _ = runtime.block_on(client.close());
         Ok(i32::from(!report.failed.is_empty()))

@@ -66,9 +66,19 @@ export interface ImportOptions {
    * How a file is stored, by its path inside the folder: `"xml"` as an XML
    * document, `"binary"` byte for byte (decision `binary-store`), or
    * `"skip"` to leave it out and list it in {@link ImportReport.skipped}.
-   * By default {@link importKind}, as `urdr import` does.
+   * By default {@link importKind}, as `urdr import` does, with
+   * {@link ImportOptions.all}.
    */
   kind?(path: string): "xml" | "binary" | "skip";
+  /**
+   * Store every other file too (images, PDFs, CSS, ...), byte for byte as
+   * a binary resource, as `urdr import --all` does (decision
+   * `import-all-files`). Hidden files and folders (names starting with
+   * `.`), `Thumbs.db` and `desktop.ini` are still skipped. Without it, only
+   * XML documents, schemas, stylesheets and query files are stored. Not
+   * used when {@link ImportOptions.kind} is given.
+   */
+  all?: boolean;
   /** Told after each file is stored or fails. */
   onProgress?(progress: ImportProgress): void;
   /** Stops the import before the next file; the promise rejects with the
@@ -98,7 +108,9 @@ export interface ImportReport {
   collections: number;
   /** Files left out because {@link ImportOptions.kind} said so (by default,
    * files of other types than XML, schemas, stylesheets and query files),
-   * and entries of kind `"skip"`, such as symbolic links. */
+   * hidden folders with {@link ImportOptions.all}, the `__contents__.xml`
+   * descriptors of an eXist-db backup ({@link isExistContents}), and
+   * entries of kind `"skip"`, such as symbolic links. */
   skipped: string[];
   /** Files and folders that could not be imported, and why. The import
    * goes on after each of these. Paths are inside the folder; the
@@ -151,14 +163,36 @@ export const IMPORT_BINARY_EXTENSIONS = ["xq", "xqy", "xquery", "xql", "xqm", "x
 /**
  * How an import stores a file by default, by its name's extension, case
  * ignored: see {@link IMPORT_XML_EXTENSIONS} and
- * {@link IMPORT_BINARY_EXTENSIONS}. Other files are skipped.
+ * {@link IMPORT_BINARY_EXTENSIONS}. Other files are skipped, unless
+ * `options.all` is set: then they are stored as binary, except hidden ones
+ * (a name starting with `.`) and `Thumbs.db` and `desktop.ini`. The Rust
+ * client's `import_kind_with` gives the same answers.
  */
-export function importKind(path: string): "xml" | "binary" | "skip" {
-  const dot = path.lastIndexOf(".");
-  const ext = dot > path.lastIndexOf("/") ? path.slice(dot + 1).toLowerCase() : "";
+export function importKind(path: string, options: { all?: boolean } = {}): "xml" | "binary" | "skip" {
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const dot = name.lastIndexOf(".");
+  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : "";
   if ((IMPORT_XML_EXTENSIONS as readonly string[]).includes(ext)) return "xml";
   if ((IMPORT_BINARY_EXTENSIONS as readonly string[]).includes(ext)) return "binary";
-  return "skip";
+  if (!options.all || name.startsWith(".") || OS_LITTER.includes(name.toLowerCase())) return "skip";
+  return "binary";
+}
+
+/** Files Windows leaves in folders, never part of the content. */
+const OS_LITTER = ["thumbs.db", "desktop.ini"];
+
+/** The namespace of eXist-db's backup descriptors. */
+const EXIST_NAMESPACE = "http://exist.sourceforge.net/NS/exist";
+
+/**
+ * Whether a file is the descriptor eXist-db writes into each folder of a
+ * backup: named `__contents__.xml`, with eXist-db's namespace in its first
+ * kilobyte. It lists the collection's resources for eXist-db's restore and
+ * is not content, so an import skips it (decision `import-all-files`).
+ */
+export function isExistContents(path: string, data: Uint8Array): boolean {
+  if (path.slice(path.lastIndexOf("/") + 1) !== "__contents__.xml") return false;
+  return new TextDecoder().decode(data.subarray(0, 1024)).includes(EXIST_NAMESPACE);
 }
 const code = (e: unknown) => (e instanceof UrdrError ? e.code : undefined);
 const asError = (e: unknown) => (e instanceof Error ? e : new Error(String(e)));
@@ -182,7 +216,8 @@ export async function importEntries(
   entries: Iterable<ImportEntry>,
   options: ImportOptions = {},
 ): Promise<ImportReport> {
-  const { compaction = "auto", bulk = "auto", kind = importKind, onProgress, signal } = options;
+  const { compaction = "auto", bulk = "auto", all = false, onProgress, signal } = options;
+  const kind = options.kind ?? ((path: string) => importKind(path, { all }));
   collection = collection.replace(/^\/+|\/+$/g, "");
   const report: ImportReport = {
     stored: 0,
@@ -198,11 +233,22 @@ export async function importEntries(
   const root = folder();
   let xmlBytes = 0;
   let total = 0;
+  // With `all`, hidden folders are skipped, each listed once, as the Rust
+  // client lists them.
+  const hiddenFolders = new Set<string>();
   for (const entry of entries) {
     const parts = entry.path.split("/").filter((p) => p !== "");
     if (parts.length === 0 || parts.some((p) => p === "." || p === "..")) {
       report.failed.push({ path: entry.path, error: new Error("not a path inside the folder") });
       continue;
+    }
+    if (all && !options.kind) {
+      const folderParts = entry.kind === "folder" ? parts.length : parts.length - 1;
+      const hidden = parts.slice(0, folderParts).findIndex((p) => p.startsWith("."));
+      if (hidden >= 0) {
+        hiddenFolders.add(parts.slice(0, hidden + 1).join("/"));
+        continue;
+      }
     }
     if (entry.kind === "skip") {
       report.skipped.push(parts.join("/"));
@@ -226,6 +272,7 @@ export async function importEntries(
     if (as === "xml") xmlBytes += entry.size;
     total++;
   }
+  report.skipped.push(...hiddenFolders);
   report.bulk = bulk === "always" || (bulk === "auto" && xmlBytes >= BULK_IMPORT_BYTES);
 
   const progress = (path: string) =>
@@ -277,6 +324,11 @@ export async function importEntries(
         data = await file.read();
       } catch (e) {
         report.failed.push({ path: file.path, error: asError(e) });
+        progress(file.path);
+        continue;
+      }
+      if (!file.binary && isExistContents(file.path, data)) {
+        report.skipped.push(file.path);
         progress(file.path);
         continue;
       }

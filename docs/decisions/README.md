@@ -55,6 +55,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-word-breaks`](fulltext-word-breaks.md) | 2026-11-24 | TEI milestones with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
+| [`import-all-files`](import-all-files.md) | 2026-11-25 | A folder import keeps other files, byte for byte, only when asked (`--all`), never hidden ones; eXist-db's `__contents__.xml` backup descriptors are always skipped |
 | [`index-admin`](index-admin.md) | 2026-11-23 | Range indexes and the value index switch are managed from every tool with `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (protocol 1.10), needing `manage` on the collection |
 | [`lemma-lists`](lemma-lists.md) | 2026-11-24 | Czech and Latin lemma lists come from UD Czech-CAC and Latin-LLCT (CC BY-SA) with ending rules; lemmas are indexed only where an index turns them on |
 | [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |

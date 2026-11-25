@@ -143,8 +143,8 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "import",
-        "SOURCE DB COLLECTION",
-        "store a file, or a folder's .xml files with sub-folders as sub-collections",
+        "SOURCE DB COLLECTION [--all]",
+        "store a file, or a folder's XML and query files with sub-folders as sub-collections; --all keeps every file, others as binary",
     ),
     (
         "compact",
@@ -593,8 +593,18 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                 out,
             )?;
         }
-        ("import", [source, d, c]) => {
-            let report = rt.block_on(client.import(std::path::Path::new(source), d, c))?;
+        ("import", [source, d, c, flags @ ..]) if flags.len() <= 1 => {
+            let files = match flags {
+                [] => urdr_client::ImportFiles::Known,
+                ["--all"] => urdr_client::ImportFiles::All,
+                _ => return Err(usage("import")),
+            };
+            let options = urdr_client::ImportOptions {
+                files,
+                ..urdr_client::ImportOptions::default()
+            };
+            let report =
+                rt.block_on(client.import_with(std::path::Path::new(source), d, c, options))?;
             crate::print_report(&report, out)?;
             if let Some(r) = &report.compacted {
                 crate::print_compacted(d, r, out)?;

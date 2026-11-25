@@ -240,6 +240,7 @@ fn imports_defer_the_value_index_when_bulk_mode_applies() {
     let options = ImportOptions {
         compaction: Compaction::Never,
         bulk: Bulk::Always,
+        ..ImportOptions::default()
     };
     let report = a.import_with(src.path(), "d", "c", options).unwrap();
     assert!(report.bulk && report.stored == 2 && report.compacted.is_none());
