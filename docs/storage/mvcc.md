@@ -59,7 +59,10 @@ A write claims the record in an in-memory table: if another unfinished
 transaction holds it, or the record's newest version was committed after
 the writer's snapshot, the write fails with `WriteConflict` (first writer
 wins; no waiting). Otherwise the older version is appended to an undo
-page and the new version replaces it in place.
+page and the new version replaces it in place. The claim keeps a copy of
+the key in the table and in the transaction until it ends, so a
+transaction that writes millions of keys, such as replacing a 1 GB
+document, holds them all in memory (decision `write-lock-copies`).
 
 **Commit** takes a timestamp, writes it into the status slot and makes the
 log durable. That status record is logged after every change of the

@@ -286,3 +286,57 @@ fn package_errors() {
     );
     assert_eq!(s.unwrap_err().code(), "XTSE3000");
 }
+
+#[test]
+fn function_lookup_in_a_used_package_sees_that_package() {
+    let library = Library(vec![lib(
+        "1.0",
+        r#"<xsl:function name="l:twice"><xsl:param name="x"/><xsl:sequence select="$x * 2"/></xsl:function>
+           <xsl:template name="l:t" visibility="public">
+             <t private="{function-lookup(QName('urn:l', 'twice'), 1)(4)}"
+                other="{exists(function-lookup(QName('urn:l', 'own'), 1))}"
+                builtin="{function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'abs'), 1)(-2)}"/>
+           </xsl:template>"#,
+    )]);
+    let body = format!(
+        r#"<xsl:use-package name="urn:lib"/>
+           <xsl:function name="l:own" visibility="public"><xsl:param name="x"/><xsl:sequence select="$x"/></xsl:function>
+           {MAIN}<xsl:call-template name="l:t"/></xsl:template>"#
+    );
+    assert_eq!(
+        run(&library, &body).unwrap(),
+        r#"<t xmlns:l="urn:l" private="8" other="false" builtin="2"/>"#
+    );
+}
+
+#[test]
+fn a_library_package_has_no_global_context_item() {
+    let library = Library(vec![lib(
+        "1.0",
+        r#"<xsl:global-context-item use="required"/>
+           <xsl:variable name="l:v" select="1" visibility="public"/>"#,
+    )]);
+    let body = format!(
+        r#"<xsl:use-package name="urn:lib"/>
+           {MAIN}<out><xsl:value-of select="$l:v"/></out></xsl:template>"#
+    );
+    assert_eq!(run(&library, &body).unwrap_err(), "XTTE0590");
+}
+
+#[test]
+fn an_overridden_required_parameter_is_not_required() {
+    let library = Library(vec![lib(
+        "1.0",
+        r#"<xsl:param name="l:p" required="yes"/>"#,
+    )]);
+    let body = format!(
+        r#"<xsl:use-package name="urn:lib">
+             <xsl:override><xsl:param name="l:p" select="'given'"/></xsl:override>
+           </xsl:use-package>
+           {MAIN}<out><xsl:value-of select="$l:p"/></out></xsl:template>"#
+    );
+    assert_eq!(
+        run(&library, &body).unwrap(),
+        r#"<out xmlns:l="urn:l">given</out>"#
+    );
+}

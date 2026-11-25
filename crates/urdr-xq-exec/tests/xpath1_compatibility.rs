@@ -76,6 +76,10 @@ fn number_parameters_take_the_number() {
     assert_eq!(compat("floor('2.5')"), "2");
     // Numbers keep their type.
     assert_eq!(compat("floor(5) instance of xs:integer"), "true");
+    // `fn:number(())` is `NaN`, also for an optional parameter.
+    assert_eq!(compat("round(())"), "NaN");
+    assert_eq!(compat("floor(())"), "NaN");
+    assert_eq!(normal("round(())"), "");
 }
 
 #[test]

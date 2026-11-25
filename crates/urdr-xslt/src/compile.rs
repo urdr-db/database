@@ -594,6 +594,9 @@ enum TextSyntax {
     Char,
     /// Names and wildcards of `xsl:expose` and `xsl:accept`.
     Tokens,
+    /// Element name tests of `xsl:strip-space` and `xsl:preserve-space`:
+    /// `*`, `prefix:*`, `Q{uri}*`, `*:local` or an EQName.
+    NameTests,
 }
 
 fn text_syntax(element: &str, attr: &str) -> TextSyntax {
@@ -608,6 +611,7 @@ fn text_syntax(element: &str, attr: &str) -> TextSyntax {
         ("template", "mode") => TextSyntax::Mode { list: true },
         ("apply-templates", "mode") => TextSyntax::Mode { list: false },
         ("expose" | "accept", "names") => TextSyntax::Tokens,
+        ("strip-space" | "preserve-space", "elements") => TextSyntax::NameTests,
         (
             "decimal-format",
             "decimal-separator" | "grouping-separator" | "percent" | "per-mille" | "zero-digit"
@@ -636,6 +640,16 @@ fn fixed_value_problem(element: &str, attr: &str, v: &str) -> Option<String> {
         ) => parse_yes_no(v).is_some(),
         ("sort" | "merge-key", "order") => matches!(v, "ascending" | "descending"),
         ("sort" | "merge-key", "case-order") => matches!(v, "upper-first" | "lower-first"),
+        // A language tag (`xs:language`), or none.
+        ("sort" | "merge-key", "lang") => {
+            v.is_empty()
+                || v.split('-').enumerate().all(|(i, part)| {
+                    (1..=8).contains(&part.len())
+                        && part
+                            .bytes()
+                            .all(|b| b.is_ascii_alphabetic() || (i > 0 && b.is_ascii_digit()))
+                })
+        }
         ("number", "start-at") => {
             !v.is_empty()
                 && v.split_whitespace().all(|n| {
@@ -1896,6 +1910,18 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 crate::package::check_token(t, &settings.names).map_err(|e| self.at(e, a.pos))
             }),
             TextSyntax::Name => qname(value),
+            TextSyntax::NameTests => value.split_whitespace().try_for_each(|t| {
+                if t == "*"
+                    || t.strip_prefix("*:").is_some_and(|l| !l.contains(':'))
+                    || t.starts_with("Q{") && t.ends_with("}*")
+                {
+                    return Ok(());
+                }
+                let t = t
+                    .strip_suffix(":*")
+                    .map_or_else(|| t.to_owned(), |p| format!("{p}:x"));
+                qname(&t)
+            }),
             TextSyntax::Names => value.split_whitespace().try_for_each(|n| {
                 resolve_qname(n, &settings.names, None)
                     .map(|_| ())

@@ -586,7 +586,12 @@ impl<'c> Builder<'c> {
                 .map_err(|e| xml_error(&e, span))?;
         }
         match frame.own.iter().find(|(p, _)| &**p == prefix) {
-            Some((_, u)) if &**u == uri => return Ok(()),
+            // A namespace node for the binding fixup made: the binding is
+            // now the element's own, so another for the prefix conflicts.
+            Some((_, u)) if &**u == uri => {
+                frame.fixup.retain(|p| &**p != prefix);
+                return Ok(());
+            }
             // A prefix this element undeclares may be bound again; the
             // default namespace only when the undeclaration came from the
             // parent's fixup.
