@@ -54,7 +54,7 @@ test("edits, checks, formats and saves a stored document", async ({ page }) => {
   const tab = page.getByRole("tab", { name: /one\.xml/ });
   await expect(tab).toHaveAttribute("aria-selected", "true");
   await expect(editor(page)).toHaveText(SOURCE);
-  await expect(page.getByRole("button", { name: /^Document editing \/ box\/one\.xml/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^editing \/ box\/one\.xml/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Problems", exact: true })).toHaveText(/Well-formed/);
   const save = page.getByRole("button", { name: /^Save/ });
   await expect(save).toBeDisabled();
@@ -345,6 +345,11 @@ test("every file tab has a More menu with its kind's actions", async ({ page, co
 
   // A document: what it is for, the editing helpers, then where it lives.
   await open(/one\.xml/);
+  // The toolbar: where it lives first, then text-only buttons; the
+  // More button is the only icon (docs/studio/design.md, Editor toolbar).
+  await expect(page.locator(".document-bar .located")).toHaveText("more-menu / box/one.xml");
+  await expect(page.locator(".document-bar .tools .btn")).toHaveText(["", "Format", "Save"]);
+  await expect(page.locator(".document-bar .tools .btn svg")).toHaveCount(1);
   await more.click();
   await expect(items()).toHaveText([
     "Query this document",

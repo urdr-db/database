@@ -41,6 +41,13 @@ const cards = (page: Page) => page.getByRole("list", { name: "Projects" });
 const dialog = (page: Page) => page.getByRole("dialog");
 const queryTabs = (page: Page) => page.locator(".page:not([hidden])").getByRole("tablist", { name: "Queries" }).getByRole("tab");
 
+/** A project file's Copy to database… (or, once linked, Update the
+ * database copy), in the toolbar's More menu. */
+async function toDatabase(page: Page, linked: boolean) {
+  await page.locator(".page:not([hidden])").getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: linked ? /^Update the database copy/ : "Copy to database…" }).click();
+}
+
 async function newProject(page: Page, name: string, icon: string, colour: string) {
   await page.getByRole("button", { name: "New project" }).first().click();
   await dialog(page).getByLabel("Name").fill(name);
@@ -279,7 +286,7 @@ test("saves editor tabs into the open project, and a rename changes the kind", a
 
   // A query tab: Save to project names it, and the tab becomes the file's.
   await replaceText(page, "Query", "1 + 2");
-  await page.locator(".page:not([hidden])").getByRole("button", { name: "Save to project" }).click();
+  await page.locator(".page:not([hidden])").getByRole("button", { name: "Save…", exact: true }).click();
   await dialog(page).getByLabel("Name").fill("sum");
   await expect(dialog(page)).toContainText("sum.xq");
   await dialog(page).getByRole("button", { name: "Save" }).click();
@@ -303,7 +310,7 @@ test("saves editor tabs into the open project, and a rename changes the kind", a
   await dialog(page).getByRole("button", { name: "Save" }).click();
   await expect(tree(page).getByRole("button", { name: "copy.xsl" })).toBeVisible();
   await expect(queryTabs(page).filter({ hasText: "copy.xsl" })).toHaveAttribute("aria-selected", "true");
-  await expect(page.getByRole("button", { name: "Save to project" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Save…", exact: true })).toHaveCount(0);
 
   // A schema renamed from .xsd to .xq opens as XQuery, says its text looks
   // like a schema, and is XML again once it is named so.
@@ -369,14 +376,14 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
 
   // Saving goes to the link, checked against the version read.
   await replaceText(page, "Document", "<letter n='1'><to>Ada Lovelace</to></letter>");
-  await page.getByRole("button", { name: "Save to database" }).click();
+  await toDatabase(page, true);
   await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
   expect(await c.retrieveDocumentText("papers", "letters/l1.xml")).toContain("Ada Lovelace");
 
   // Someone else changes it: the next save asks before replacing.
   await c.storeDocument("papers", "letters/l1.xml", "<letter n='1'><to>Charles</to></letter>");
   await replaceText(page, "Document", "<letter n='1'><to>Ada, Countess</to></letter>");
-  await page.getByRole("button", { name: "Save to database" }).click();
+  await toDatabase(page, true);
   await expect(dialog(page).getByRole("heading", { name: "The stored document has changed" })).toBeVisible();
   await dialog(page).getByRole("button", { name: "Replace it" }).click();
   await expect(page.locator(".statusline")).toContainText("Saved to papers / letters/l1.xml");
@@ -385,7 +392,7 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   // A new file's first save asks where, and creates the document.
   await newFile(page, "l2", "XML");
   await replaceText(page, "Document", "<letter n='2'/>");
-  await page.getByRole("button", { name: "Save to database" }).click();
+  await toDatabase(page, false);
   await choose(dialog(page).getByLabel("Database", { exact: true }), "papers");
   await dialog(page).getByLabel("Path in the database").fill("letters/l2.xml");
   await dialog(page).getByRole("button", { name: "Save" }).click();
@@ -397,7 +404,7 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   await expect(page.getByRole("row", { name: /l2\.xml/ })).toBeVisible();
   await rail(page, "Query").click();
   await bookmarks.getByRole("listitem").filter({ hasText: "l1.xml" }).click();
-  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l1\.xml/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^papers \/ letters\/l1\.xml/ })).toBeVisible();
 
   // A collection bookmark's chevron lists what is in it, read live: its
   // collections open the same way, and its documents open in tabs.
@@ -409,9 +416,9 @@ test("bookmarks places in the database, and saves linked files to it", async ({ 
   await expect(inLetters.getByRole("button", { name: /^(?!Show|Hide)/ })).toHaveText(["drafts", "l1.xml", "l2.xml"]);
   await inLetters.getByRole("button", { name: "Show what is in drafts" }).click();
   await inLetters.getByRole("group", { name: "In papers / letters/drafts" }).getByRole("button", { name: "d1.xml" }).click();
-  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/drafts\/d1\.xml/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^papers \/ letters\/drafts\/d1\.xml/ })).toBeVisible();
   await inLetters.getByRole("button", { name: "l2.xml" }).click();
-  await expect(page.getByRole("button", { name: /^Document papers \/ letters\/l2\.xml/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^papers \/ letters\/l2\.xml/ })).toBeVisible();
   await bookmarks.getByRole("button", { name: "Hide what is in letters" }).click();
   await expect(inLetters).toHaveCount(0);
   c.close();
@@ -437,7 +444,7 @@ test("saves XQuery and XPath files to the database as they are, and copies them 
   await newFile(page, "lemmas", "XQuery");
   const query = "for $l in //lemma return <l>{string($l)}</l>";
   await replaceText(page, "Query", query);
-  await page.getByRole("button", { name: "Save to database" }).click();
+  await toDatabase(page, false);
   await choose(dialog(page).getByLabel("Database", { exact: true }), "queries");
   await dialog(page).getByLabel("Path in the database").fill("lib/lemmas.xq");
   await dialog(page).getByRole("button", { name: "Save" }).click();
@@ -449,7 +456,7 @@ test("saves XQuery and XPath files to the database as they are, and copies them 
   // Later saves go to the link, checked against the version saved.
   await c.storeBinary("queries", "lib/lemmas.xq", "1");
   await replaceText(page, "Query", `${query} (: v2 :)`);
-  await page.getByRole("button", { name: "Save to database" }).click();
+  await toDatabase(page, true);
   await expect(dialog(page).getByRole("heading", { name: "The stored document has changed" })).toBeVisible();
   await dialog(page).getByRole("button", { name: "Replace it" }).click();
   await expect(page.locator(".statusline")).toContainText("Saved to queries / lib/lemmas.xq");

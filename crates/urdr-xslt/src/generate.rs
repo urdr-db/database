@@ -57,8 +57,9 @@ pub type QName = (String, String);
 /// Where a transformation starts.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Entry {
-    /// Apply templates in a mode (`None`: the default mode) to the value
-    /// of the external variable `Q{urn:urdr:xslt}select`.
+    /// Apply templates in a mode (`None`: the default mode;
+    /// `Q{http://www.w3.org/1999/XSL/Transform}unnamed`: the unnamed mode)
+    /// to the value of the external variable `Q{urn:urdr:xslt}select`.
     Mode(Option<QName>),
     /// Call a named template with the global context item as its context.
     Template(QName),
@@ -1906,6 +1907,9 @@ struct Mode {
     on_no_match: String,
     /// `on-multiple-match="fail"`: two best rules are `XTDE0540`.
     fail_on_multiple: bool,
+    /// `warning-on-multiple-match` and `warning-on-no-match`.
+    warn_on_multiple: bool,
+    warn_on_no_match: bool,
     /// `typed`: `Some(true)` for `yes`, `strict` and `lax`, which accept
     /// only typed elements and attributes (`XTTE3100`); `Some(false)` for
     /// `no`, which accepts only untyped ones (`XTTE3110`).
@@ -2381,22 +2385,31 @@ pub fn generate_with(
             (1..=*arity).map(|i| gvar(&format!("arg{i}"))).collect(),
         ),
         Entry::Mode(m) => {
-            if let Some(name) = m {
-                if s.visibility(ComponentKind::Mode, name, 0)
-                    .is_some_and(|v| !v.is_exposed())
-                {
+            let default = s
+                .settings
+                .default_mode
+                .as_ref()
+                .map(|n| (n.uri.clone(), n.local.clone()));
+            // `None` is the default mode; `xsl:unnamed` the unnamed mode.
+            let m = match m {
+                None => default.clone(),
+                Some((uri, local)) if uri == crate::names::XSLT_NS && local == "unnamed" => None,
+                Some(n) => Some(n.clone()),
+            };
+            // The default mode can always start a transformation;
+            // another must be public (section 2.3.3).
+            if let Some(name) = m.as_ref().filter(|_| m != default) {
+                let private = match s.visibility(ComponentKind::Mode, name, 0) {
+                    Some(v) => !v.is_exposed(),
+                    None => s.is_package,
+                };
+                if private {
                     return Err(err(
                         "XTDE0045",
                         format!("the mode Q{{{}}}{} is not public", name.0, name.1),
                     ));
                 }
             }
-            let m = m.clone().or_else(|| {
-                s.settings
-                    .default_mode
-                    .as_ref()
-                    .map(|n| (n.uri.clone(), n.local.clone()))
-            });
             let i = g
                 .modes
                 .iter()
@@ -2815,6 +2828,16 @@ impl<'s> Gen<'s> {
                     }
                     if let Some(v) = e.text("on-multiple-match") {
                         self.modes[i].1.fail_on_multiple = v.trim() == "fail";
+                    }
+                    let yes = |a: &str| {
+                        e.text(a)
+                            .is_some_and(|v| matches!(v.trim(), "yes" | "true" | "1"))
+                    };
+                    if e.attr("warning-on-multiple-match").is_some() {
+                        self.modes[i].1.warn_on_multiple = yes("warning-on-multiple-match");
+                    }
+                    if e.attr("warning-on-no-match").is_some() {
+                        self.modes[i].1.warn_on_no_match = yes("warning-on-no-match");
                     }
                     if let Some(v) = e.text("typed") {
                         self.modes[i].1.typed = match v.trim() {
@@ -3569,12 +3592,13 @@ impl<'s> Gen<'s> {
         let from = k.min(self.modes[i].1.rules.len());
         let all = &self.modes[i].1.rules;
         let fail = self.modes[i].1.fail_on_multiple;
+        let warn = self.modes[i].1.warn_on_multiple;
         let rules: Vec<(Expr, usize, usize, Vec<Expr>)> = all[from..]
             .iter()
             .enumerate()
             .map(|(j, r)| {
                 // Later rules of other templates as good as this one.
-                let ties = if fail {
+                let ties = if fail || warn {
                     all[from + j + 1..]
                         .iter()
                         .filter(|o| {
@@ -3591,6 +3615,12 @@ impl<'s> Gen<'s> {
             })
             .collect();
         let mut dispatch = self.builtin_rule(i);
+        if self.modes[i].1.warn_on_no_match && from == 0 {
+            dispatch = seq(vec![
+                warning("no template rule matches; the built-in rule is used"),
+                dispatch,
+            ]);
+        }
         for (pattern, t, j, ties) in rules.into_iter().rev() {
             let test = self.matches(&pattern, gvar("node"));
             let mut chosen = call(GEN_NS, &template_fn(t, Some((i, j))), args());
@@ -3600,11 +3630,15 @@ impl<'s> Gen<'s> {
                     .into_iter()
                     .reduce(|a, b| binary(BinaryOp::Or, a, b))
                     .unwrap_or_else(false_);
-                chosen = if_(
-                    any,
-                    error_call("XTDE0540", "several template rules match equally well"),
-                    chosen,
-                );
+                let tied = if fail {
+                    error_call("XTDE0540", "several template rules match equally well")
+                } else {
+                    seq(vec![
+                        warning("several template rules match equally well; the last is used"),
+                        chosen.clone(),
+                    ])
+                };
+                chosen = if_(any, tied, chosen);
             }
             dispatch = if_(test, chosen, dispatch);
         }
@@ -5289,6 +5323,19 @@ impl Gen<'_> {
 pub const RESULT_DOCUMENT_KEY: &str = "#result-document";
 /// The `fn:trace` label of `xsl:message` output.
 pub const MESSAGE_LABEL: &str = "urn:urdr:xslt:message";
+
+/// The `fn:trace` label of a warning the transformation reports, a
+/// string ([`crate::Messages::take_warnings`]).
+pub const WARNING_LABEL: &str = "urn:urdr:xslt:warning";
+
+/// Reports the warning `text` through `fn:trace` and returns nothing.
+fn warning(text: &str) -> Expr {
+    parse_template(
+        "for $x in fn:trace($Q{urn:urdr:xslt}_t, $Q{urn:urdr:xslt}_l) return ()",
+        vec![("_t", string(text)), ("_l", string(WARNING_LABEL))],
+    )
+    .unwrap_or_else(|_| empty())
+}
 /// The external variable that enables `xsl:assert`.
 pub const ASSERTIONS_VAR: &str = "assertions";
 
@@ -6754,6 +6801,10 @@ impl Gen<'_> {
         }
         let mut orders = Vec::new();
         let mut collations = Vec::new();
+        // A computed collation is evaluated once; keys are then sorted
+        // and compared by their collation keys, `c1`, `c2`... in each
+        // record, beside the keys themselves.
+        let mut computed_collations: Vec<Option<Name>> = Vec::new();
         if let Some(first) = sources.first() {
             for k in children(first, "merge-key") {
                 orders.push(match k.attr("order") {
@@ -6776,12 +6827,25 @@ impl Gen<'_> {
                         }
                     },
                 });
+                let mut computed_collation = None;
                 collations.push(match k.attr("collation") {
-                    Some(_) => {
-                        Some(avt_text(k, "collation").ok_or_else(|| nimp("a computed collation"))?)
-                    }
+                    Some(_) => match avt_text(k, "collation") {
+                        Some(c) => Some(c),
+                        None => {
+                            let v = self.fresh("collation");
+                            let c = self.avt_attr(k, "collation")?.unwrap_or_else(|| string(""));
+                            lets.push(LetBinding {
+                                var: v.clone(),
+                                ty: None,
+                                expr: fn_("string", vec![c]),
+                            });
+                            computed_collation = Some(v);
+                            None
+                        }
+                    },
                     None => lang_collation(k),
                 });
+                computed_collations.push(computed_collation);
             }
         }
         let computed: Vec<Name> = orders
@@ -6795,6 +6859,13 @@ impl Gen<'_> {
             return Err(nimp("more than three computed merge key orders"));
         }
         // `input` sorted by key, for each choice of the computed orders.
+        let key_field = |j: usize| {
+            if computed_collations.get(j).is_some_and(Option::is_some) {
+                format!("c{}", j + 1)
+            } else {
+                format!("k{}", j + 1)
+            }
+        };
         let sort = |input: &Expr, r: &Name, ret: Expr| -> Expr {
             let one = |choice: &[bool]| {
                 let mut c = choice.iter();
@@ -6803,11 +6874,7 @@ impl Gen<'_> {
                     .zip(&collations)
                     .enumerate()
                     .map(|(j, (o, collation))| OrderSpec {
-                        expr: call(
-                            MAP_NS,
-                            "get",
-                            vec![var(r.clone()), string(&format!("k{}", j + 1))],
-                        ),
+                        expr: call(MAP_NS, "get", vec![var(r.clone()), string(&key_field(j))]),
                         descending: Some(match o {
                             Order::Fixed(d) => *d,
                             Order::Computed(_) => c.next().copied().unwrap_or(false),
@@ -6919,6 +6986,15 @@ impl Gen<'_> {
                        else if ($t eq 'text') then string($k) else $k",
                     vec![("_k", key), ("_t", data_type)],
                 )?;
+                if let Some(c) = computed_collations.get(j).cloned().flatten() {
+                    let collated = parse_template(
+                        "let $k := $Q{urn:urdr:xslt}_k return \
+                         if ($k instance of xs:string or $k instance of xs:anyURI) \
+                         then collation-key(string($k), $Q{urn:urdr:xslt}_c) else $k",
+                        vec![("_k", key.clone()), ("_c", var(c))],
+                    )?;
+                    entries.push((format!("c{}", j + 1), collated));
+                }
                 entries.push((format!("k{}", j + 1), key));
             }
             let (input, keyed, r) = (self.fresh("input"), self.fresh("keyed"), self.fresh("r"));
@@ -6985,13 +7061,7 @@ impl Gen<'_> {
         let (start, next) = (self.fresh("start"), self.fresh("next"));
         let mut same = Vec::new();
         for (j, collation) in collations.iter().enumerate() {
-            let k = |v: &Name| {
-                call(
-                    MAP_NS,
-                    "get",
-                    vec![var(v.clone()), string(&format!("k{}", j + 1))],
-                )
-            };
+            let k = |v: &Name| call(MAP_NS, "get", vec![var(v.clone()), string(&key_field(j))]);
             let mut args = vec![k(&start), k(&next)];
             if let Some(c) = collation {
                 args.push(string(c));

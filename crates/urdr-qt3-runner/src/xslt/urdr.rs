@@ -269,6 +269,7 @@ impl XsltProcessor for UrdrXsltProcessor {
             .into_iter()
             .map(|m| value(m, Ok(Params::default())))
             .collect();
+        run.warnings = messages.take_warnings();
         run
     }
 
@@ -845,7 +846,11 @@ impl UrdrXsltProcessor {
                     );
                 }
                 Some(match name.as_str() {
-                    "#default" | "#unnamed" | "" => Entry::Mode(None),
+                    "#default" | "" => Entry::Mode(None),
+                    "#unnamed" => Entry::Mode(Some((
+                        "http://www.w3.org/1999/XSL/Transform".to_owned(),
+                        "unnamed".to_owned(),
+                    ))),
                     n => Entry::Mode(Some(resolve(n)?)),
                 })
             }

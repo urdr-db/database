@@ -1122,6 +1122,20 @@ impl<'a, 'o> Compiler<'a, 'o> {
         let name = resolve_qname(&name_attr.value, &settings.names, None)
             .map_err(|err| self.at(err, name_attr.pos))?;
         let key = (name.uri.clone(), name.local.clone());
+        // A static variable is not a component, so it is private.
+        // (On xsl:param the attribute is not allowed at all, XTSE0090.)
+        if let Some(v) = e
+            .attr("visibility")
+            .filter(|v| e.is_xsl("variable") && v.value.trim() != "private")
+        {
+            return Err(self.at(
+                err(
+                    "XTSE0020",
+                    format!("a static variable cannot have visibility '{}'", v.value),
+                ),
+                v.pos,
+            ));
+        }
         for n in &e.children {
             let content = match n {
                 Node::Text(t, _) => !t.trim().is_empty(),
