@@ -161,6 +161,9 @@ impl XsltProcessor for UrdrXsltProcessor {
             "unicode-version" => value == urdr_collation::UNICODE_VERSION,
             // `xsl:use-package` picks the highest matching version.
             "package_version_resolution" => value != "lowest_version",
+            // The `html` method writes HTML5 unless `html-version` says
+            // otherwise.
+            "default_html_version" => value == "5",
             _ => true,
         }
     }

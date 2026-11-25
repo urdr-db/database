@@ -467,13 +467,17 @@ pub fn select_xslt(
 /// (`docs/work-packages/xslt.md`): a basic XSLT 3.0 processor with the
 /// backwards compatibility, dynamic evaluation (`xsl:evaluate`),
 /// higher-order functions and serialization features, XPath 3.1, DTD
-/// processing, the namespace axis, schema awareness and streaming.
+/// processing, the namespace axis, schema awareness, streaming and HTML
+/// output.
 pub const TARGET_FEATURES: &[&str] = &[
     "backwards_compatibility",
     "built_in_derived_types",
     "dtd",
     "dynamic_evaluation",
     "higher_order_functions",
+    // The `html` and `xhtml` output methods, for HTML 4.01 and HTML5.
+    "HTML4",
+    "HTML5",
     "namespace_axis",
     "schema_aware",
     "serialization",
