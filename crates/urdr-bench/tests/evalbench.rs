@@ -59,7 +59,12 @@ fn every_case_runs_at_a_small_scale() {
 }
 
 #[test]
-fn once_prints_the_items_of_one_case() {
-    let line = run(&["--scale", "0.01", "--case", "loop", "--once"]);
-    assert_eq!(line.trim(), "loop 10000");
+fn untimed_runs_print_the_items_of_each_case() {
+    for n in ["0", "1", "2"] {
+        let line = run(&["--scale", "0.01", "--case", "loop", "--untimed", n]);
+        assert_eq!(line.trim(), "loop 10000");
+    }
+    let lines = run(&["--scale", "0.01", "--untimed", "1"]);
+    let names: Vec<&str> = lines.lines().filter_map(|l| l.split(' ').next()).collect();
+    assert_eq!(names, CASES);
 }

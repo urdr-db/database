@@ -131,21 +131,21 @@ scripts/evalbench-instructions.sh target/evalbench            # needs valgrind
 scripts/evalbench-instructions.sh target/evalbench loop call  # only these cases
 ```
 
-The first prints the time per item, as the median and the fastest of the runs. Times wobble by a few percent from run to run and more from machine to machine. `scripts/evalbench-instructions.sh` counts CPU instructions per item instead: it runs each case once under valgrind's callgrind, which counts only inside the measured part (the function `evalbench_measured`). The count is the same on every run and does not depend on the machine's load, so it shows a change of one percent. It is about 50 times slower than a plain run, so the script uses a fifth of the size (`SCALE=0.2`); the count per item is the same at any size (`walk` gives 771 at a fifth and 770 at full size). Like `urdr-readbench`, the program uses mimalloc on Linux, as the server does; with the system allocator a quarter of the instructions of `loop` were allocation.
+The first prints the time per item, as the median and the fastest of the runs. Times wobble by a few percent from run to run and more from machine to machine. `scripts/evalbench-instructions.sh` counts CPU instructions per item instead. It runs each case twice under valgrind's callgrind, once with only the warm-up run (`--untimed 0`) and once with one more run (`--untimed 1`), and divides the difference by the number of items. The count is the same on every run and does not depend on the machine's load, so it shows a change of one percent. It does not depend on the profiler finding a function by name either: valgrind cannot read the function names of some builds of the program (a first version of the script counted inside one named function and printed 0 for such a build). It is about 50 times slower than a plain run, so the script uses a fifth of the size (`SCALE=0.2`). The count per item hardly depends on the size (`walk` gives 769 at a fifth and at full size), but compare two runs at the same size. Like `urdr-readbench`, the program uses mimalloc on Linux, as the server does; with the system allocator a quarter of the instructions of `loop` were allocation.
 
 Where the evaluator stood on 25 Nov 2026 (commit 4fb92ce, before the work on finding Q4), on an Intel Xeon at 2.1 GHz with 4 cores:
 
 | Case | Instructions per item | ns per item |
 | --- | ---: | ---: |
 | `loop` | 3,026 | 392 |
-| `builtin` | 4,118 | 616 |
+| `builtin` | 4,112 | 616 |
 | `call` | 4,592 | 651 |
-| `construct` | 9,482 | 1,631 |
-| `walk` | 771 | 155 |
+| `construct` | 9,484 | 1,631 |
+| `walk` | 769 | 155 |
 | `predicate` | 6,092 | 947 |
 | `compare` | 3,779 | 583 |
-| `xslt-copy` | 21,719 | 4,283 |
-| `xslt-templates` | 60,594 | 12,512 |
+| `xslt-copy` | 21,720 | 4,283 |
+| `xslt-templates` | 60,600 | 12,512 |
 
 A pull request that changes the evaluator's cost per item gives this table before and after.
 

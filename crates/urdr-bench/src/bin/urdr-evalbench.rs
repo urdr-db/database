@@ -2,8 +2,8 @@
 //! 25 Nov 2026, finding Q4).
 //!
 //! ```text
-//! urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--once]
-//!                [--out FILE] [--list]
+//! urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F]
+//!                [--untimed N] [--out FILE] [--list]
 //! ```
 //!
 //! Each case is one small query or stylesheet that does the same thing for
@@ -15,16 +15,17 @@
 //! involved. Parsing, analysis and planning are not measured.
 //!
 //! It is run by hand, before and after a change to the evaluator; nothing
-//! runs it automatically. `scripts/evalbench-instructions.sh` runs each
-//! case once under valgrind (`--once`) and counts the CPU instructions per
-//! item, which, unlike the time, are the same on every run.
+//! runs it automatically. `scripts/evalbench-instructions.sh` counts the
+//! CPU instructions per item instead, which, unlike the time, are the same
+//! on every run: it runs each case under valgrind with `--untimed 0` and
+//! with `--untimed 1` and takes the difference.
 //!
 //! - `--scale` multiplies the number of items (1 by default: a million
 //!   loop turns and a 10 MB document).
 //! - `--runs` is how often each case is measured after one warm-up run (5
 //!   by default); the table shows the median and the fastest run.
-//! - `--once` measures each case once after the warm-up run and prints
-//!   `case items` lines only.
+//! - `--untimed N` runs each case N times after the warm-up run, takes no
+//!   times and prints `case items` lines only. N may be 0.
 //! - `--out` also writes the results as JSON.
 //!
 //! It uses mimalloc, as the server does (decision `memory-allocator`), on
@@ -46,7 +47,7 @@ use urdr_xslt::{CompileOptions, Entry, TransformOptions};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--once] [--out FILE] [--list]";
+const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--untimed N] [--out FILE] [--list]";
 
 /// The stack of the server's query threads (`urdr_server::QUERY_THREAD_STACK`).
 const STACK: usize = 16 << 20;
@@ -175,7 +176,7 @@ struct Args {
     case: Option<String>,
     runs: usize,
     scale: f64,
-    once: bool,
+    untimed: Option<usize>,
     out: Option<PathBuf>,
     list: bool,
 }
@@ -186,7 +187,7 @@ fn parse_args() -> Result<Args, String> {
         case: None,
         runs: 5,
         scale: 1.0,
-        once: false,
+        untimed: None,
         out: None,
         list: false,
     };
@@ -203,7 +204,9 @@ fn parse_args() -> Result<Args, String> {
                 args.scale = value()?.parse().map_err(|_| "bad --scale".to_owned())?;
             }
             "--out" => args.out = Some(value()?.into()),
-            "--once" => args.once = true,
+            "--untimed" => {
+                args.untimed = Some(value()?.parse().map_err(|_| "bad --untimed".to_owned())?);
+            }
             "--list" => args.list = true,
             _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
             _ if work.is_none() => work = Some(PathBuf::from(a)),
@@ -228,12 +231,13 @@ fn parse_args() -> Result<Args, String> {
 
 /// The measured part of a case.
 ///
-/// Never inlined, so that a profiler can be told to count only inside it:
-/// `scripts/evalbench-instructions.sh` gives its name to callgrind's
-/// `--toggle-collect`.
+/// Never inlined, and the call of `run` stays a call because its result
+/// passes through `black_box`, so a profile shows the measured work under
+/// this function's name.
 #[inline(never)]
 fn evalbench_measured(run: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
-    run()
+    let result = run();
+    std::hint::black_box(result)
 }
 
 fn plan(query: &str) -> Result<Op, String> {
@@ -357,8 +361,10 @@ fn measure(args: &Args) -> Result<Vec<Measured>, String> {
         // The first run fills caches (of the document, of the plan) and is
         // not measured.
         (ready.run)().map_err(|e| format!("{}: {e}", case.name))?;
-        if args.once {
-            evalbench_measured(&mut ready.run).map_err(|e| format!("{}: {e}", case.name))?;
+        if let Some(n) = args.untimed {
+            for _ in 0..n {
+                evalbench_measured(&mut ready.run).map_err(|e| format!("{}: {e}", case.name))?;
+            }
             println!("{} {}", case.name, ready.items);
             continue;
         }
@@ -429,7 +435,7 @@ fn run() -> Result<(), String> {
         .stack_size(STACK)
         .spawn(move || {
             let results = measure(&args)?;
-            if args.once {
+            if args.untimed.is_some() {
                 Ok(())
             } else {
                 report(&args, &results)
