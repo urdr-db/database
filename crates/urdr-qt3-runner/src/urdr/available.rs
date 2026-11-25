@@ -198,10 +198,24 @@ impl AvailableDocuments for Available {
     }
 
     fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
-        self.collections
-            .get(&uri.map(str::to_owned))
-            .cloned()
-            .ok_or_else(|| {
+        if let Some(items) = self.collections.get(&uri.map(str::to_owned)) {
+            return Ok(items.clone());
+        }
+        // A folder of the suite is the collection of the XML documents in
+        // it, in name order (feature `directory-as-collection-uri`).
+        if let Some(dir) = uri.and_then(|u| self.suite_file(u)).filter(|p| p.is_dir()) {
+            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+                .map_err(|e| error("FODC0002", format!("cannot read '{}': {e}", dir.display())))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|x| x == "xml"))
+                .collect();
+            files.sort();
+            return files
+                .iter()
+                .map(|f| self.doc(&file_uri(f)).map(Item::Node))
+                .collect();
+        }
+        None.ok_or_else(|| {
                 error(
                     "FODC0002",
                     match uri {

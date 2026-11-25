@@ -96,6 +96,16 @@ fn casting() {
     assert_eq!(c(&s(" 12 "), T::Integer).unwrap(), "12");
     assert_eq!(c(&AtomicValue::double(2.5), T::Integer).unwrap(), "2");
     assert_eq!(c(&AtomicValue::integer(1), T::Boolean).unwrap(), "true");
+    // A double or float becomes its exact decimal value.
+    assert_eq!(c(&AtomicValue::double(2.5), T::Decimal).unwrap(), "2.5");
+    assert_eq!(
+        c(&AtomicValue::double(0.1), T::Decimal).unwrap(),
+        "0.1000000000000000055511151231257827021181583404541015625"
+    );
+    assert_eq!(
+        c(&AtomicValue::float(0.1), T::Decimal).unwrap(),
+        "0.100000001490116119384765625"
+    );
     assert_eq!(
         c(&AtomicValue::double(f64::NAN), T::Integer)
             .unwrap_err()
