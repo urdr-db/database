@@ -125,12 +125,12 @@ The answer depends on `Accept`:
 
   Elements, documents (without their XML declaration), text, comments and processing instructions are written as they are. Attributes give their value. Atomic values, maps and arrays become escaped text.
 
-- **Raw** (`?output=raw`) is the whole result serialized as the query itself says, as one document, with the media type that goes with it (decision `http-scope`). It is for queries that make a page, a text or a CSV file: `declare option output:method "html"` answers `text/html; charset=UTF-8`, `"text"` answers `text/plain`, `"xml"` (also when the query declares no method) `application/xml`, `"json"` `application/json`; `declare option output:media-type` gives another type, and `output:encoding` another character set. `Accept`, `json` and `arrays` do not apply. Adjacent atomic values are joined by a space, or by `output:item-separator`; JSON output must be one item (`err:SERE0023` otherwise). Without `?output=raw` nothing changes. The answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so that a browser that opens it does not run its scripts as the server's own page.
+- **Raw** (`?output=raw`) is the whole result serialized as the query itself says, as one document, with the media type that goes with it (decision `http-scope`). It is for queries that make a page, a text or a CSV file, declared in the query's prolog after binding the `output` prefix, which XQuery does not predeclare (`declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";`): `declare option output:method "html"` answers `text/html; charset=UTF-8`, `"text"` answers `text/plain`, `"xml"` (also when the query declares no method) `application/xml`, `"json"` `application/json`; `declare option output:media-type` gives another type, and `output:encoding` another character set. `Accept`, `json` and `arrays` do not apply. Adjacent atomic values are joined by a space, or by `output:item-separator`; JSON output must be one item (`err:SERE0023` otherwise). Without `?output=raw` nothing changes. The answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so that a browser that opens it does not run its scripts as the server's own page.
 
   ```sh
   curl --cacert $CA -u admin -H 'Content-Type: application/json' \
     'https://localhost:7878/v1/query?output=raw' \
-    -d '{"query": "declare option output:method \"html\"; <html><body><h1>{count(collection(\"dict\")//entry)}</h1></body></html>"}'
+    -d '{"query": "declare namespace output = \"http://www.w3.org/2010/xslt-xquery-serialization\"; declare option output:method \"html\"; <html><body><h1>{count(collection(\"dict\")//entry)}</h1></body></html>"}'
   ```
 
 The whole result is computed before the answer starts, under the server's memory and result-size limits (`docs/server.md`, "Limits").

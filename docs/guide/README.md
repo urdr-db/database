@@ -109,6 +109,18 @@ you want the full detail, but you should not need to.
   - [Example: a catalog tool](rust/example-app.md): a small
     command-line program that puts it all together.
   - [Client reference](rust/reference.md): every method in one table.
+- Scripts over HTTP: Python, R, curl
+  - [Using Urdr over HTTP](http/connecting.md): certificates, logging
+    in with a password or a token, and a small Python helper.
+  - [Running queries](http/queries.md): XQuery and XPath, user input as
+    variables, JSON, XML and raw answers, XSLT and validation.
+  - [Storing and fetching documents](http/documents.md): databases,
+    collections, safe saving with `ETag` and `If-Match`, and
+    transactions.
+  - [Errors](http/errors.md): status codes, error codes, and which are
+    worth retrying.
+  - [Example: a catalog tool in Python](http/example-app.md): a
+    complete script that puts it all together.
 - Reference
   - [Urdr's own functions](functions.md): `ft:` for full-text search,
     `validate:` for RELAX NG and Schematron, `urdr:` for deleting and

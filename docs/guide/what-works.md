@@ -45,7 +45,8 @@ Urdr as a Rust library can use it.
 
 To build an application on the TypeScript client, see
 [Building an app in TypeScript](typescript/connecting.md); on the Rust
-client, [Building an app in Rust](rust/connecting.md).
+client, [Building an app in Rust](rust/connecting.md); from Python, R or
+a shell script over HTTP, [Scripts over HTTP](http/connecting.md).
 
 Missing entries are gaps in the tools, not in the server; they will be
 filled as the tools catch up. The shell reference
