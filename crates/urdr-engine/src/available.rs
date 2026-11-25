@@ -30,9 +30,12 @@
 //!    scan it uses only the first nodes of (`(...)[1]`,
 //!    `[position() le 10]`, `head(...)`) gets only those hits
 //!    ([`crate::counted`]): no document is read for the first, and only
-//!    the first documents with hits for the second. A collection that is
-//!    only counted (`count(collection("db/c"))`) is listed in the catalog,
-//!    not read.
+//!    the first documents with hits for the second. Such a scan may
+//!    stand under a value condition
+//!    (`count(collection("db/c")//entry[@type = "x"])`): the value index
+//!    answers when it decides every hit. A collection that is only
+//!    counted (`count(collection("db/c"))`) is listed in the catalog, not
+//!    read.
 //!
 //! Documents are read in path order, so nodes of different documents come
 //! out in path order too. Each document is read once per query: the same
@@ -51,7 +54,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use urdr_catalog::{CollectionInfo, DocumentKind};
 use urdr_index::{KeyForm, Step};
 use urdr_nodestore::{OrdPath, StoredDocument};
-use urdr_xdm::{AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
+use urdr_xdm::{AtomicType, AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
@@ -221,8 +224,15 @@ pub(crate) struct Scan {
     /// uses them only through a top-N `order by` ([`crate::topn`]).
     pub(crate) top: Option<crate::topn::TopN>,
     /// How the query uses the scan's nodes, when it only counts them or
-    /// uses only the first few ([`crate::counted::scan_uses`]).
+    /// uses only the first few ([`crate::counted::scan_uses`]). For a
+    /// scan with a value key in the plan (`keyed`), the nodes its
+    /// predicate keeps, which only a value lookup that decides every hit
+    /// can answer.
     pub(crate) uses: Option<Use>,
+    /// Whether the scan has a value key in the plan, also when no lookup
+    /// came of it (`value` is `None`): its nodes are then filtered by the
+    /// query, and the path index alone cannot stand for them.
+    pub(crate) keyed: bool,
 }
 
 /// One `ft:search` a full-text index answers (FT-03).
@@ -271,6 +281,11 @@ pub(crate) struct ValueLookup {
     /// Compare folded values (the fold collation), not exact ones.
     pub(crate) folded: bool,
     pub(crate) value: String,
+    /// Whether the value is an `xs:string` or `xs:untypedAtomic`, which a
+    /// node's string value is compared with as it stands. An `xs:anyURI`
+    /// makes the node's value a URI first, without the white space around
+    /// it, so the index finds candidates for it but does not decide them.
+    pub(crate) plain: bool,
 }
 
 /// The value of a host operand (a literal or an external variable), as a
@@ -278,26 +293,32 @@ pub(crate) struct ValueLookup {
 /// variable the request leaves out has the value of its default, when
 /// that is a literal, as the evaluator gives it.
 fn string_value(op: &Op, values: &HashMap<VarName, AtomicValue>) -> Option<String> {
-    let v = match &op.kind {
-        OpKind::Literal(v) => v,
+    let v = host_value(op, values)?;
+    operand_fits(KeyKind::String, v.type_annotation())
+        .then(|| v.as_str().map(str::to_owned))
+        .flatten()
+}
+
+/// The value of a host operand ([`string_value`]), whatever its type.
+fn host_value<'a>(
+    op: &'a Op,
+    values: &'a HashMap<VarName, AtomicValue>,
+) -> Option<&'a AtomicValue> {
+    match &op.kind {
+        OpKind::Literal(v) => Some(v),
         OpKind::Variable { name, source } => match (values.get(name), source) {
-            (Some(v), _) => v,
+            (Some(v), _) => Some(v),
             (
                 None,
                 VarSource::External {
                     default: Some(default),
                     ..
                 },
-            ) if matches!(default.kind, OpKind::Literal(_)) => {
-                return string_value(default, values);
-            }
-            _ => return None,
+            ) if matches!(default.kind, OpKind::Literal(_)) => host_value(default, values),
+            _ => None,
         },
-        _ => return None,
-    };
-    operand_fits(KeyKind::String, v.type_annotation())
-        .then(|| v.as_str().map(str::to_owned))
-        .flatten()
+        _ => None,
+    }
 }
 
 /// The URI a document function is called with: `Ok(None)` for no
@@ -471,9 +492,9 @@ impl Plan {
         uses: Option<Use>,
     ) {
         let steps = keys::index_steps(scan.path);
-        // Only the path index counts: a scan with a value key is filtered
-        // again by the query ([`crate::counted::scan_uses`] finds none).
-        let uses = uses.filter(|_| scan.value.is_none());
+        // A top-N scan's hits are chosen by its order, not its use.
+        let uses = uses.filter(|_| top.is_none());
+        let keyed = scan.value.is_some();
         let value = scan.value.and_then(|v| {
             let value = string_value(&v.value, values)?;
             // Every string starts with "": the index cannot narrow that.
@@ -488,6 +509,11 @@ impl Plan {
                 test: v.test,
                 folded: v.folded,
                 value,
+                plain: host_value(&v.value, values).is_some_and(|v| {
+                    let ty = v.type_annotation();
+                    ty.is_subtype_of(AtomicType::String)
+                        || ty.is_subtype_of(AtomicType::UntypedAtomic)
+                }),
             })
         });
         let (db, over) = match scan.source {
@@ -512,7 +538,7 @@ impl Plan {
             .steps
             .last()
             .is_some_and(|s| s.descendant && s.local.is_none() && s.namespace.is_none());
-        let counted = matches!(uses, Some(Use::Any | Use::Count));
+        let counted = !keyed && matches!(uses, Some(Use::Any | Use::Count));
         if everything && value.is_none() && !counted {
             let w = self.wanted(&db);
             match over {
@@ -533,6 +559,7 @@ impl Plan {
             value,
             top,
             uses,
+            keyed,
         });
     }
 }
@@ -557,8 +584,9 @@ pub(crate) struct Got {
     /// document path and node labels.
     pub(crate) scans: Vec<(usize, Hits)>,
     /// How many nodes each scan the query only counts finds
-    /// ([`Use::Count`]), or 1 for any number of them when it only asks
-    /// whether there is any ([`Use::Any`]). Their documents are not read
+    /// ([`Use::Count`]; under a value condition, how many it keeps), or
+    /// any number above zero for some when it only asks whether there
+    /// is any ([`Use::Any`]). Their documents are not read
     /// for them, and they are not among `scans`.
     pub(crate) scan_counts: Vec<(usize, usize)>,
     /// The hits of each path and range scan of the context document.
@@ -1285,6 +1313,9 @@ pub(crate) async fn read(
                         .collect()
                     }
                 };
+                // Whether the index decided every hit: they are then
+                // exactly the nodes the scan's predicate keeps.
+                let decided = v.plain && found.iter().all(|h| h.certain);
                 for h in found {
                     let label = if v.up {
                         match h.posting.label.parent() {
@@ -1296,6 +1327,41 @@ pub(crate) async fn read(
                     };
                     hits.entry(h.posting.doc).or_default().insert(label);
                 }
+                // A scan the query never needs every node of
+                // ([`crate::counted`]). A hit the index did not decide (a
+                // long value, a wrapper element) needs its document, so
+                // then every hit is read as before and the query filters
+                // them.
+                let total: usize = hits.values().map(BTreeSet::len).sum();
+                match scan.uses.filter(|_| decided) {
+                    Some(Use::Any | Use::Count) => {
+                        got.scan_counts.push((scan.id, total));
+                        continue;
+                    }
+                    Some(Use::First(n)) if total > n => {
+                        let mut docs: Vec<(&str, u64)> = hits
+                            .keys()
+                            .filter_map(|doc| Some((known.path(*doc)?, *doc)))
+                            .collect();
+                        docs.sort_unstable();
+                        let mut first = BTreeMap::new();
+                        let mut left = n;
+                        for (_, doc) in docs {
+                            if left == 0 {
+                                break;
+                            }
+                            let Some(labels) = hits.remove(&doc) else {
+                                continue;
+                            };
+                            // In document order.
+                            let labels: BTreeSet<OrdPath> = labels.into_iter().take(left).collect();
+                            left -= labels.len();
+                            first.insert(doc, labels);
+                        }
+                        hits = first;
+                    }
+                    Some(Use::First(_)) | None => {}
+                }
             }
             None => {
                 let path_error = |e| storage_error(format!("path index: {e}"));
@@ -1304,7 +1370,10 @@ pub(crate) async fn read(
                 // entries, without their labels.
                 let mut counts: HashMap<u64, usize> = HashMap::new();
                 let mut total = 0usize;
-                if let Some(uses) = scan.uses {
+                // Not a scan the query filters by a value the index
+                // could not look up: its predicate keeps fewer nodes.
+                let uses = scan.uses.filter(|_| !scan.keyed);
+                if let Some(uses) = uses {
                     catalog
                         .paths()
                         .count_each(&snapshot, &scan.steps, only, |doc, n| {
@@ -1320,7 +1389,7 @@ pub(crate) async fn read(
                         .await
                         .map_err(path_error)?;
                 }
-                match scan.uses {
+                match uses {
                     // Only counted: the number is the answer, and no
                     // document is read for it.
                     Some(Use::Any | Use::Count) => {

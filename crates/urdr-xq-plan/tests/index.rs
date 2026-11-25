@@ -3,7 +3,10 @@
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
-use urdr_xq_plan::{document_calls, explain, index_scans, lower, use_path_index};
+use urdr_xq_plan::{
+    Op, OpKind, any_operator, document_calls, exact_scan, explain, index_scans, lower,
+    use_path_index,
+};
 use urdr_xq_syntax::{Language, Version};
 
 fn indexed(q: &str) -> String {
@@ -187,4 +190,69 @@ fn collections_that_are_only_counted_are_marked() {
             ("doc", false)
         ]
     );
+}
+
+/// `exact_scan` names the scan an expression's items are exactly the
+/// nodes of: asked here of the argument of `count`.
+#[test]
+fn expressions_an_index_answers_exactly() {
+    let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    let exact = |q: &str| -> Option<usize> {
+        let module = analyze_query(q, &ctx, &NoModules).unwrap();
+        let plan = use_path_index(lower(&module).unwrap());
+        let found = std::cell::Cell::new(None);
+        any_operator(&plan, &|op: &Op| {
+            if let OpKind::Call { function, args } = &op.kind
+                && function.local == "count"
+            {
+                found.set(exact_scan(&args[0]));
+            }
+            false
+        });
+        found.get()
+    };
+    for q in [
+        "count(collection('d/c')//lemma)",
+        "count(doc('d/c/a.xml')/dict/entry)",
+        // Under the one comparison the value index answers.
+        "count(collection('d/c')//lemma[. = 'a'])",
+        "count(collection('d/c')//lemma['a' = .])",
+        "count(collection('d/c')//lemma[. eq 'a'])",
+        "count(collection('d/c')//lemma[starts-with(., 'a')])",
+        "count(collection('d/c')//lemma[starts-with(., 'a', 'urn:urdr:collation:fold')])",
+        "count(collection('d/c')//entry[@type = 'a'])",
+        "count(collection('d/c')//entry[@type eq 'a'])",
+        "count(collection('d/c')//entry[starts-with(@type, 'a')])",
+        "count(collection('d/c')//entry[Q{urn:x}lemma = 'a'])",
+        // Any of several nodes may match `=`.
+        "count(collection('d/c')//entry[lemma = 'a'])",
+        "count(collection('d/c')//entry[@* = 'a'])",
+        "declare variable $w external; count(collection('d/c')//lemma[. = $w])",
+    ] {
+        assert_eq!(exact(q), Some(0), "{q}");
+    }
+    for q in [
+        // The context document's scans are the evaluator's.
+        "count(//lemma)",
+        "count(//lemma[. = 'a'])",
+        // More than the comparison.
+        "count(collection('d/c')//lemma[. = 'a' and @n])",
+        "count(collection('d/c')//lemma[. = 'a'][@n])",
+        "count(collection('d/c')//lemma[@n][. = 'a'])",
+        "count(collection('d/c')//lemma[. = 'a']/..)",
+        "count((collection('d/c')//lemma)[. = 'a'])",
+        // `eq` and `starts-with` fail for two nodes.
+        "count(collection('d/c')//entry[lemma eq 'a'])",
+        "count(collection('d/c')//entry[starts-with(lemma, 'a')])",
+        "count(collection('d/c')//entry[@* eq 'a'])",
+        "count(collection('d/c')//entry[@*:type eq 'a'])",
+        "count(collection('d/c')//entry[starts-with(@*, 'a')])",
+        // No value key.
+        "count(collection('d/c')//lemma[. != 'a'])",
+        "count(collection('d/c')//lemma[. = 1])",
+        "count(collection('d/c')//lemma[contains(., 'a')])",
+        "count(collection('d/c')//lemma[@n])",
+    ] {
+        assert_eq!(exact(q), None, "{q}");
+    }
 }

@@ -80,8 +80,10 @@ a database is created, opened or dropped, never while a job runs.
    the tree it read, so it reads its documents whole. Everything else is read
    whole, within the query's memory limit (`urdr:LIMT0001` before reading
    otherwise).
-   A scan the query only counts (`count`, `exists`, `empty`) is counted
-   in the path index and reads no document, a scan it uses only through
+   A scan the query only counts (`count`, `exists`, `empty`), alone or
+   under a value condition the value index decides
+   (`count(…//entry[@type = "x"])`), is counted in the index and reads
+   no document, a scan it uses only through
    its first `n` nodes (`[1]`, `[position() le n]`, `head`,
    `subsequence`) reads only the first documents with hits, and a
    collection it only counts is listed, not read (`counted.rs`; see
