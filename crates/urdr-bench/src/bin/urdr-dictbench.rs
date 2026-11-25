@@ -15,6 +15,15 @@
 //! not use indexes yet (P1-02). Each lookup also reads the found nodes
 //! (a partial read of their documents), as a query returning them would.
 
+/// The server's memory allocator (decision `memory-allocator`), so that
+/// these numbers match what the server does: with the system allocator,
+/// allocating and freeing took about 18% of this benchmark's profile.
+/// Only on Linux, where the benchmark runs: mimalloc is built from C, and
+/// the cross-target clippy jobs have no C compiler for their targets.
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::future::Future;
