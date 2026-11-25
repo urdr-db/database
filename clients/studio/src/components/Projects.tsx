@@ -22,6 +22,7 @@ import { EDIT_LIMIT } from "../editor/documentEditor";
 import { FolderAccessError, foldersSupported } from "../lib/folderStore";
 import {
   badName,
+  type FileLink,
   createFile,
   createFolder,
   EXTENSION,
@@ -267,6 +268,8 @@ export interface ProjectParts {
   /** Asks for a new file of the open project, of `kind` to start with, in
    * the folder selected in the tree. */
   newFile?(kind: NewKind): void;
+  /** The stored document a file of the open project is linked to. */
+  linkOf?(path: string): FileLink | undefined;
 }
 
 export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps): ProjectParts {
@@ -367,7 +370,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
     const link = links.get(path);
     return [
       { label: "Open", onSelect: () => onOpen(ref) },
-      { label: link ? "Save to database" : "Save to database…", hint: link ? `${link.database}/${link.path}` : undefined, onSelect: () => onSaveToDatabase(ref) },
+      { label: link ? "Update the database copy" : "Copy to database…", hint: link ? `${link.database}/${link.path}` : undefined, onSelect: () => onSaveToDatabase(ref) },
       link && { label: "Unlink from the database", onSelect: () => void setLink(ref, undefined) },
     ];
   };
@@ -427,6 +430,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
   const where = project.folder ? `the folder ${project.folder.name} on disk` : "this browser";
 
   return {
+    linkOf: (path) => links.get(path),
     newFile: (start) => setModal({ kind: "new-file", at, start }),
     title: (
         <span style={{ position: "relative", minWidth: 0, display: "flex" }}>

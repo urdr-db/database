@@ -247,8 +247,8 @@ sees it; it only sees what you later choose to save into it.
   Ctrl+S (⌘S) keeps it at once. Renaming a file renames its tab, and
   deleting it closes the tab.
 - **Save to project.** A query or stylesheet tab that is not a project
-  file yet has **Save to project** while a project is open, as the save
-  icon in its toolbar and on its tab's right-click menu; Ctrl+S (⌘S) does the same.
+  file yet has **Save…** in its toolbar while a project is open, and
+  **Save to project…** on its tab's right-click menu; Ctrl+S (⌘S) does the same.
   Give it a name (a query gets `.xq` and a stylesheet `.xsl` if the name
   has none) and, if the project has folders, a folder. The tab then edits
   that file. A project kept in a folder on your computer saves it there, as
@@ -293,14 +293,14 @@ sees it; it only sees what you later choose to save into it.
   XQuery or XPath file, in Browse and choose **Copy into** the open
   project. The copy is a project file
   linked to the stored document.
-- **Save to database.** Any project file can be saved into a database
-  you may write to: **Save to database** on its tab bar, its tab menu or
-  its right-click menu. XML and XSLT files are stored as XML documents;
+- **Copy to database.** Any project file can be copied into a database
+  you may write to: **Copy to database…** in its toolbar's **⋯** menu,
+  its tab's right-click menu or its right-click menu in the project. XML and XSLT files are stored as XML documents;
   XQuery and XPath files are stored exactly as written, as binary
   resources, which queries do not see. The first save asks for the database and path,
   and does not replace a document already there without asking. After
-  that the file is linked (a small database mark shows it), and later
-  saves go to the same place. If someone saved or deleted the stored
+  that the file is linked (a small database mark shows it), the item reads
+  **Update the database copy**, and later saves go to the same place. If someone saved or deleted the stored
   document since you last read or saved it, Studio asks before replacing
   it. **Unlink from the database** forgets the link; the stored document
   stays.
@@ -361,7 +361,7 @@ a copy of itself, so it opens with no network at all.
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
   need no server. **Run**, **Explain**, transactions, database
-  suggestions and **Save to database** wait until
+  suggestions and **Copy to database** wait until
   you log in. **Log in** at the top right opens the login; once you are
   in, Studio stays on the page you were on, and anything that waited for
   the server works.
@@ -781,6 +781,25 @@ browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.
 
+## The tab's toolbar
+
+Every tab's toolbar follows the same order. On the left: where the text
+lives (`database / path` for a stored file, which shows it in Browse;
+**Project** and the path for a project file; *Unsaved query* or
+*Unsaved stylesheet* for a tab kept only in Studio), then its state (the
+check result, Read only, a schema's language), then the settings for
+running it (Context, Variables, Source, Parameters, Output, Timeout). On
+the right: the **⋯** menu, at most two other buttons (Explain, Format,
+Save or Save…), and last the one filled button for what the tab is for:
+**Run** on a query or stylesheet, **Save** on a document or schema. A
+project file is kept as you type, so it has no filled button. Buttons
+are words; **⋯** is the only icon. **Save** always writes the file back
+where it lives; **Save…** asks where, for a tab that lives nowhere yet;
+putting a copy somewhere else is in **⋯**. A button that does not apply
+to the kind of file is not shown; one that applies but cannot act now
+(nothing to save, read only, no login) is greyed out, and its tooltip
+says why.
+
 ## The tab's More menu
 
 Every tab, whatever it edits, has a **⋯** (More) button at the start of
@@ -789,6 +808,8 @@ Format and Run stay on the toolbar. The menu starts with what the tab's
 kind is for:
 
 - a query: **Begin transaction…**;
+- a project file: **Copy to database…**, or **Update the database
+  copy** once it is linked;
 - a stored XML document: **Query this document** (a new query with the
   document as its context) and **Transform with a new stylesheet** (a new
   stylesheet tab with the document as its source), and **Revert to the

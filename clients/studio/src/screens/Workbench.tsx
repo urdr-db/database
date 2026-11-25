@@ -1679,6 +1679,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       !!where && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where) },
       !!ref && { label: "Show in Browse", onSelect: () => onReveal(ref) },
       !!project && !!ref && { label: "Save a copy to project…", onSelect: () => setSavingTo(t.id) },
+      !!file && (projectParts.linkOf?.(file.path)
+        ? { label: "Update the database copy", hint: `${projectParts.linkOf(file.path)!.database}/${projectParts.linkOf(file.path)!.path}`, onSelect: () => void saveFileToDatabase(file) }
+        : { label: "Copy to database…", onSelect: () => void saveFileToDatabase(file) }),
       !!project && !ref && !file && !query && { label: "Save to project…", hint: `${mod}S`, onSelect: () => setSavingTo(t.id) },
       "-",
       query && run.items.length > 0 && { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
@@ -1690,6 +1693,22 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     while (out[out.length - 1] === "-") out.pop();
     return out;
   };
+
+  // The explorer's sections: the open project's files and bookmarks, and
+  // the history (ST-13 part 5).
+  const projectParts = useProjectTree({
+    project,
+    active: active.file,
+    onOpen: openFile,
+    onMoved: fileMoved,
+    onDeleted: fileDeleted,
+    onSwitch: onSwitchProject,
+    onProjects,
+    onOpenDocument: (database, path, binary) => openDocument(binary ? { database, path, binary } : { database, path }),
+    client,
+    onBrowse,
+    onSaveToDatabase: (ref) => void saveFileToDatabase(ref),
+  });
 
   /** The toolbar's "⋯" button with its menu, and the transaction form it
    * opens, the same on every kind of tab. */
@@ -1725,22 +1744,6 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       )}
     </span>
   );
-
-  // The explorer's sections: the open project's files and bookmarks, and
-  // the history (ST-13 part 5).
-  const projectParts = useProjectTree({
-    project,
-    active: active.file,
-    onOpen: openFile,
-    onMoved: fileMoved,
-    onDeleted: fileDeleted,
-    onSwitch: onSwitchProject,
-    onProjects,
-    onOpenDocument: (database, path, binary) => openDocument(binary ? { database, path, binary } : { database, path }),
-    client,
-    onBrowse,
-    onSaveToDatabase: (ref) => void saveFileToDatabase(ref),
-  });
 
   return (
     <>
@@ -1906,7 +1909,6 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               tab={active}
               document={active.document}
               file={active.file}
-              onSaveToDatabase={active.file ? () => void saveFileToDatabase(active.file!) : undefined}
               onSaveToProject={project && active.stylesheet && !active.file && !active.document ? () => setSavingTo(active.id) : undefined}
               readOnly={readOnly}
               onReveal={() => onReveal(active.document!)}
@@ -1969,12 +1971,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 active.stylesheet &&
                 (running ? (
                   <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
-                    <Icon name="stop" size={14} />
                     Cancel
                   </button>
                 ) : (
                   <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
-                    <Icon name="play" size={14} />
                     Run
                   </button>
                 ))
@@ -1982,6 +1982,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             />
           ) : (
           <div className="pickers">
+            <Place tab={active} onReveal={() => onReveal(active.document!)} />
             <span style={{ position: "relative" }}>
               <button ref={contextButton} type="button" className="quiet" aria-expanded={contextOpen} onClick={() => setContextOpen((o) => !o)}>
                 Context <span className="value">{active.context ? `${active.context.database} / ${active.context.path}` : "none"}</span>
@@ -2034,25 +2035,17 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   disabled={readOnly || !!active.saving || !client}
                   onClick={() => void saveDocument()}
                 >
-                  <Icon name="save" size={14} />
                   Save
                 </button>
               )}
               {project && !active.file && !active.document && (
                 <button
                   type="button"
-                  className="btn icon"
-                  aria-label="Save to project"
-                  title={`Save to project: keep this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`}
+                  className="btn"
+                  title={`Keep this query as a file of ${project.name} (${navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S"})`}
                   onClick={() => setSavingTo(active.id)}
                 >
-                  <Icon name="save" size={14} />
-                </button>
-              )}
-              {active.file && (
-                <button type="button" className="btn" title="Save this file to the database" onClick={() => void saveFileToDatabase(active.file!)}>
-                  <Icon name="db" badge="down" size={14} />
-                  Save to database
+                  Save…
                 </button>
               )}
               <button type="button" className="btn" title={client ? "Explain (Shift+Ctrl+Enter)" : "Log in to a server to explain"} disabled={running || !client} onClick={() => void execute("explain")}>
@@ -2060,12 +2053,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               </button>
               {running ? (
                 <button type="button" className="btn" title="Cancel (Esc)" onClick={cancel}>
-                  <Icon name="stop" size={14} />
                   Cancel
                 </button>
               ) : (
                 <button type="button" className="btn primary" title={client ? `Run (${navigator.platform.startsWith("Mac") ? "⌘Enter" : "Ctrl+Enter"})` : "Log in to a server to run"} disabled={!client} onClick={() => void execute("run")}>
-                  <Icon name="play" size={14} />
                   Run
                 </button>
               )}
@@ -2434,7 +2425,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     return [
       t.id === activeId && { label: "Keep in the project now", hint: navigator.platform.startsWith("Mac") ? "⌘S" : "Ctrl+S", onSelect: () => void keepFile() },
       t.id === activeId && xml && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
-      { label: "Save to database", onSelect: () => void saveFileToDatabase(t.file!) },
+      projectParts.linkOf?.(t.file!.path)
+        ? { label: "Update the database copy", hint: `${projectParts.linkOf(t.file!.path)!.database}/${projectParts.linkOf(t.file!.path)!.path}`, onSelect: () => void saveFileToDatabase(t.file!) }
+        : { label: "Copy to database…", onSelect: () => void saveFileToDatabase(t.file!) },
       { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
       { label: "Copy path", hint: t.file!.path, onSelect: () => void navigator.clipboard?.writeText(t.file!.path) },
       "-" as const,
@@ -2461,6 +2454,31 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   }
 }
 
+/** Where a tab's text lives, first on every tab's toolbar: a stored
+ * file as database / path (a click shows it in Browse), a project file by
+ * its path, or "Unsaved" for a tab kept only in Studio. */
+function Place({ tab, onReveal }: { tab: Tab; onReveal(): void }) {
+  if (tab.document)
+    return (
+      <button type="button" className="quiet located" title="Show in Browse" onClick={onReveal}>
+        <span className="value mono">
+          {tab.document.database} / {tab.document.path}
+        </span>
+      </button>
+    );
+  if (tab.file)
+    return (
+      <span className="quiet located" title="A file of the open project, kept in this browser as you type">
+        Project <span className="value mono">{tab.file.path}</span>
+      </span>
+    );
+  return (
+    <span className="quiet located" title="Kept only in Studio until you save it">
+      <span className="unsaved">Unsaved {tab.stylesheet ? "stylesheet" : "query"}</span>
+    </span>
+  );
+}
+
 /** A document or stylesheet tab's toolbar: where the document is, how its
  * checks went, a stylesheet's pickers, then Format, Save and a
  * stylesheet's Run on the right, all 30 px high like the query toolbar. A
@@ -2469,7 +2487,6 @@ function DocumentBar({
   tab,
   document: ref,
   file,
-  onSaveToDatabase,
   onSaveToProject,
   readOnly,
   onReveal,
@@ -2488,8 +2505,6 @@ function DocumentBar({
   onReveal(): void;
   onFormat(): void;
   onSave(): void;
-  /** A project file's Save to database, where its kind can be stored. */
-  onSaveToDatabase?(): void;
   /** A stylesheet kept only in Studio: Save to project, when one is open. */
   onSaveToProject?(): void;
   onProblems(): void;
@@ -2503,18 +2518,11 @@ function DocumentBar({
   const problems = tab.problems;
   const valid = tab.schema?.status === "valid";
   const mac = navigator.platform.startsWith("Mac");
+  const schema = schemaOf(ref?.path ?? file?.path);
   return (
     <div className="pickers document-bar">
-      {ref && (
-        <button type="button" className="quiet" title={`Show ${ref.database} / ${ref.path} in Browse`} onClick={onReveal}>
-          {tab.stylesheet ? "Stylesheet" : "Document"} <span className="value mono">{tab.stylesheet ? basename(ref.path) : `${ref.database} / ${ref.path}`}</span>
-        </button>
-      )}
-      {file && (
-        <span className="quiet" title="Kept in this browser as you type">
-          {tab.stylesheet ? "Stylesheet" : "File"} <span className="value mono">{file.path}</span>
-        </span>
-      )}
+      <Place tab={tab} onReveal={onReveal} />
+      {schema && <span className="chip">{kindInfo(schema).long}</span>}
       {tab.loading === undefined && (
         <button
           type="button"
@@ -2539,31 +2547,23 @@ function DocumentBar({
       {transform}
       <span className="tools">
         {more}
-        <button type="button" className="btn" title="Format (Shift+Alt+F)" disabled={readOnly} onClick={onFormat}>
-          <Icon name="format" size={14} />
+        <button type="button" className="btn" title={readOnly ? "You may not change this file" : "Format (Shift+Alt+F)"} disabled={readOnly} onClick={onFormat}>
           Format
         </button>
         {ref && (
-          <button type="button" className={run ? "btn" : "btn primary"} title={`Save (${mac ? "⌘S" : "Ctrl+S"})`} disabled={readOnly || tab.saving || !ref.dirty} onClick={onSave}>
-            <Icon name="save" size={14} />
+          <button
+            type="button"
+            className={run ? "btn" : "btn primary"}
+            title={readOnly ? "You may not change this file" : ref.dirty ? `Save to ${ref.database} / ${ref.path} (${mac ? "⌘S" : "Ctrl+S"})` : "Nothing to save"}
+            disabled={readOnly || tab.saving || !ref.dirty}
+            onClick={onSave}
+          >
             {tab.saving ? "Saving…" : "Save"}
           </button>
         )}
         {onSaveToProject && (
-          <button
-            type="button"
-            className="btn icon"
-            aria-label="Save to project"
-            title={`Save to project: keep this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`}
-            onClick={onSaveToProject}
-          >
-            <Icon name="save" size={14} />
-          </button>
-        )}
-        {file && onSaveToDatabase && (
-          <button type="button" className="btn" title="Save this file to the database" disabled={!!tab.loading} onClick={onSaveToDatabase}>
-            <Icon name="db" badge="down" size={14} />
-            Save to database
+          <button type="button" className="btn" title={`Keep this stylesheet as a file of the project (${mac ? "⌘S" : "Ctrl+S"})`} onClick={onSaveToProject}>
+            Save…
           </button>
         )}
         {run}
