@@ -220,6 +220,118 @@ fn every_node_alone() {
     });
 }
 
+/// The chunks a partial read needs, fetched as stored and decoded on
+/// another thread, give the document the partial read gives.
+#[test]
+fn decoded_elsewhere_it_is_the_same() {
+    with_docs(async |db, store, full| {
+        let snap = db.snapshot();
+        let names = store.name_table().await.unwrap();
+        for (i, d) in full.iter().enumerate() {
+            let doc = i as u64 + 1;
+            let all = labels(d);
+            let step = if i == 2 { 1 } else { 13 };
+            for (n, t) in all.iter().enumerate().step_by(step) {
+                // One target, and a few spread over the document.
+                let mut targets = vec![t.clone()];
+                if n % 3 == 0 {
+                    targets.push(all[(n * 7 + 5) % all.len()].clone());
+                    targets.push(all[(n * 11 + 3) % all.len()].clone());
+                }
+                let part = store
+                    .read_partial(&snap, doc, &targets)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let encoded = store
+                    .read_partial_encoded(&snap, doc, &targets)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(encoded.doc_id(), doc);
+                assert!(encoded.stored_bytes() > 0);
+                let table = names.clone();
+                let decoded = std::thread::spawn(move || encoded.decode(&table).unwrap())
+                    .join()
+                    .unwrap()
+                    .unwrap();
+                assert!(decoded.is_partial());
+                assert_eq!(decoded.doc_id(), doc);
+                assert_eq!(
+                    decoded.records(),
+                    part.records(),
+                    "document {doc}, node {n}"
+                );
+            }
+        }
+        // No document, no target, and a target that is not there.
+        let t = labels(&full[0])[5].clone();
+        let none = store.read_partial_encoded(&snap, 99, &[t]).await.unwrap();
+        assert!(none.is_none());
+        let empty = store.read_partial_encoded(&snap, 1, &[]).await.unwrap();
+        assert!(empty.unwrap().decode(&names).unwrap().is_none());
+        let past = OrdPath::from_ordinals(&[901, 3]);
+        let part = store
+            .read_partial_encoded(&snap, 1, &[past])
+            .await
+            .unwrap()
+            .unwrap()
+            .decode(&names)
+            .unwrap()
+            .unwrap();
+        assert_eq!(part.node_count(), 1);
+    });
+}
+
+/// An element's attributes may run on into the next chunks, so a partial
+/// read looks at the chunk after an ancestor's when that one ends in a
+/// child of the ancestor. Children that are not attributes must not pull
+/// the next chunk in: in a flat document every chunk ends in a child of
+/// the root, and reading one node would read them all.
+#[test]
+fn a_flat_document_is_not_read_whole_for_one_node() {
+    let mut xml = String::from("<list>");
+    for i in 0..4000 {
+        xml.push_str(&format!("<!--{i:04} {}-->", "c".repeat(i % 23)));
+    }
+    xml.push_str("</list>");
+    let sim = Sim::new(7);
+    let fs = sim.fs();
+    sim.handle()
+        .block_on(async {
+            let db = Database::create(&fs, Path::new("/db"), *b"nodestore-flat!!", config())
+                .await
+                .unwrap();
+            let store = NodeStore::open(&db).await.unwrap();
+            let txn = db.begin().await.unwrap();
+            let stats = store.store_xml(&txn, 1, xml.as_bytes()).await.unwrap();
+            assert!(stats.chunks > 8, "{stats:?}");
+            txn.commit().await.unwrap();
+            let snap = db.snapshot();
+            let names = store.name_table().await.unwrap();
+            let full = store.read(&snap, 1).await.unwrap().unwrap();
+            let all = labels(&full);
+            for t in [&all[2], &all[all.len() / 2], &all[all.len() - 1]] {
+                let encoded = store
+                    .read_partial_encoded(&snap, 1, std::slice::from_ref(t))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                // The root's chunk, the node's, and the one after each.
+                assert!(
+                    encoded.stored_bytes() * stats.chunks <= stats.stored * 4,
+                    "{} of {} bytes in {} chunks",
+                    encoded.stored_bytes(),
+                    stats.stored,
+                    stats.chunks
+                );
+                let part = encoded.decode(&names).unwrap().unwrap();
+                check(&full, &part, std::slice::from_ref(t));
+            }
+        })
+        .unwrap();
+}
+
 #[test]
 fn missing_documents_and_labels() {
     with_docs(async |db, store, full| {
