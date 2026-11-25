@@ -14,9 +14,9 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
-| QT3, XQuery 3.1 | 31,628 | 31,626 | 2 | 193 |
-| QT3, XPath 3.1 | 22,460 | 22,460 | 0 | 9,361 |
-| XSLT 3.0 | 11,720 | 11,464 | 256 | 2,881 |
+| QT3, XQuery 3.1 | 31,631 | 31,629 | 2 | 190 |
+| QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
+| XSLT 3.0 | 11,724 | 11,468 | 256 | 2,877 |
 | XQuery Update (XQUTS) | 712 | 712 | 0 | 103 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -56,23 +56,19 @@ Urdr does what the specification says here. Each test is reported, not special-c
 Their tests do not apply. Each feature could be added later to bring its tests in.
 
 - **QT3:**
-  - `arbitraryPrecisionDecimal` (2);
   - `fn-format-integer-CLDR` (2);
-  - `directory-as-collection-uri` (1);
   - the `CB` calendar and the `xib` language in date formatting;
   - the `FULLY-NORMALIZED` form;
   - XML 1.0 before its fifth edition.
 - **XSLT:**
   - `XML_1.1` (65 tests), although the QT3 runner already runs XML 1.1 tests;
   - `disabling_output_escaping` (33);
-  - `xsl-stylesheet-processing-instruction` (18), for stylesheets embedded in the source;
-  - `HTML4` and `HTML5` (6).
+  - `xsl-stylesheet-processing-instruction` (18), for stylesheets embedded in the source.
 - **XQUTS:** `revalidation:strict` and `revalidation:lax`, and the tests that import a schema. The engine is schema-aware now, so these are candidates.
 
 ## Still failing, to fix
 
-- **QT3:**
-  - `itunes` takes about 100 seconds against the 10-second limit. It needs faster child steps, predicates and general comparisons in the engine.
+- **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XSLT:** 232 visible and 24 holdout tests. The largest groups:
   - accumulators on copied nodes (`accumulator-064` to `-070`);
   - streamability errors the analysis does not raise yet (`XTSE3430`);

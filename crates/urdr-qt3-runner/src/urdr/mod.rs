@@ -76,6 +76,10 @@ pub const FEATURES: &[&str] = &[
     // IANA time zone names in the `$place` of `fn:format-dateTime`, from
     // the IANA database Urdr carries.
     "olson-timezone",
+    // `xs:decimal` keeps every digit (`urdr_xdm::Decimal`).
+    "arbitraryPrecisionDecimal",
+    // A collection URI that names a folder holds its documents.
+    "directory-as-collection-uri",
 ];
 
 /// The namespace of the functions, and of the XML form of JSON.

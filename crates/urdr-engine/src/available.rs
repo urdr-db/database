@@ -1875,6 +1875,27 @@ impl AvailableDocuments for Available {
     ) -> Result<String, DynamicError> {
         self.files(path)?.file_text(path, encoding, fallback)
     }
+
+    fn file_write(
+        &self,
+        path: &Path,
+        data: urdr_xq_exec::FileData<'_>,
+        append: bool,
+    ) -> Result<(), DynamicError> {
+        self.files(path)?.file_write(path, data, append)
+    }
+
+    fn file_create_dir(&self, path: &Path) -> Result<(), DynamicError> {
+        self.files(path)?.file_create_dir(path)
+    }
+
+    fn file_delete(&self, path: &Path, recursive: bool) -> Result<(), DynamicError> {
+        self.files(path)?.file_delete(path, recursive)
+    }
+
+    fn file_move(&self, from: &Path, to: &Path) -> Result<(), DynamicError> {
+        self.files(from)?.file_move(from, to)
+    }
 }
 
 impl Available {

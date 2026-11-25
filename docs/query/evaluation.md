@@ -1244,6 +1244,51 @@ comparison of integers with a range, such as `$n = (1 to 1000000000)` or
 Values other than integers are still compared with each integer of the
 range.
 
+A filter that runs again and again over the same sequence is answered
+from a lookup table. Think of a phone book that is not sorted: finding
+one name means reading every line, and finding a hundred names means
+reading the book a hundred times. Sorting it once makes each later
+search a single look. A query such as
+
+```xquery
+declare variable $tracks := //track;
+for $a in distinct-values($tracks/artist)
+return count($tracks[artist = $a])
+```
+
+would compare every track with every artist. The predicate
+`artist = $a` has a side that depends only on the track (the key) and a
+side that is the same for every track of one filtering (the probe). The
+second time the filter runs over the same sequence, the evaluator
+computes every item's key once and keeps the items' positions in a hash
+table by key; that run and every later one look the probe's values up
+in the table. The work then grows with tracks plus artists instead of
+tracks times artists: QT3's `itunes` demo, which asks about 280 artists
+of 6,600 tracks three times each, went from about 100 seconds to 3.
+
+`urdr_xq_plan::keyed_predicate` decides which predicates qualify: a
+general comparison `=` whose key reads the focus but no local variable,
+whose probe does not read the focus, and where neither side calls
+something with side effects or code the plan cannot see (`fn:trace`,
+`fn:random-number-generator`, function items, higher-order functions,
+full-text and index scans, updates). Declared functions count by their
+bodies. The filter's input must be a variable, global or local, holding
+at least 16 items: that is how the evaluator knows the sequence is the
+same one (`Sequence::identity`). A filter whose input is a fresh
+sequence each time (a function parameter, a path) is tested item by
+item.
+
+The table gives exactly what testing each item gives. It is used only
+where `=` compares strings by their characters: every key and probe
+value is an `xs:string`, `xs:untypedAtomic` or `xs:anyURI`, the default
+collation is the Unicode code point collation, and XPath 1.0
+compatibility mode is off. Anything else falls back to testing each
+item, which keeps the comparison's own result and errors: a number
+among the keys, a probe value that is not a string, a key that raises an
+error (it would only have been raised for a non-empty probe), or a
+table that would take the query over its memory limit. A program keeps
+at most 32 tables at a time, each counted against that limit.
+
 The namespace axis (XPath only; XQuery has none) gives an element's
 namespace nodes: one for each in-scope namespace, plus `xml`, ordered by
 prefix. Trees do not store namespace nodes, so

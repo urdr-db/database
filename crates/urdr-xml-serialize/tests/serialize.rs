@@ -289,6 +289,12 @@ fn html_and_xhtml() {
         with(&link, &[("method", "html")]).unwrap(),
         "<a href=\"b c/%C3%A9.html\">x</a>"
     );
+    // HTML5 takes the C1 controls only as character references.
+    let control = Sequence::one(doc("<p title='&#x85;'>&#x9f;</p>"));
+    assert_eq!(
+        with(&control, &[("method", "html")]).unwrap(),
+        "<p title=\"&#x85;\">&#x9F;</p>"
+    );
     // The value is escaped in NFC: a decomposed é gives the same URI.
     let decomposed = Sequence::one(doc("<a href='b c/e\u{301}.html'>x</a>"));
     assert_eq!(

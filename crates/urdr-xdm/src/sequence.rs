@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::item::Item;
 
@@ -106,6 +106,22 @@ impl Sequence {
         }
     }
 
+    /// Identifies this sequence's storage, for caches that remember
+    /// something about a long sequence: `None` for the empty sequence and
+    /// single items, which are not shared.
+    ///
+    /// The identity does not keep the items alive, and it never matches
+    /// a sequence made later that happens to reuse the same memory.
+    pub fn identity(&self) -> Option<SequenceIdentity> {
+        match &self.0 {
+            Repr::Many { items, range } => Some(SequenceIdentity {
+                items: Arc::downgrade(items),
+                range: range.clone(),
+            }),
+            _ => None,
+        }
+    }
+
     /// The concatenation of two sequences.
     pub fn concat(&self, other: &Sequence) -> Sequence {
         if self.is_empty() {
@@ -175,6 +191,37 @@ impl Eq for Sequence {}
 impl fmt::Debug for Sequence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.iter()).finish()
+    }
+}
+
+/// The identity of a sequence's storage ([`Sequence::identity`]).
+#[derive(Clone)]
+pub struct SequenceIdentity {
+    items: Weak<[Item]>,
+    range: Range<usize>,
+}
+
+impl SequenceIdentity {
+    /// Whether `sequence` is the sequence this identity was taken from,
+    /// or one that shares its storage and has the same items: a clone of
+    /// it, or a subsequence covering the same positions.
+    pub fn is(&self, sequence: &Sequence) -> bool {
+        match &sequence.0 {
+            Repr::Many { items, range } => {
+                // A weak pointer keeps the allocation it points to, so no
+                // other sequence can be given the same address meanwhile.
+                std::ptr::addr_eq(self.items.as_ptr(), Arc::as_ptr(items)) && self.range == *range
+            }
+            _ => false,
+        }
+    }
+}
+
+impl fmt::Debug for SequenceIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SequenceIdentity")
+            .field("range", &self.range)
+            .finish_non_exhaustive()
     }
 }
 

@@ -66,6 +66,9 @@ pub(crate) struct Query<'a> {
     /// Values of global variables computed so far: each is evaluated once,
     /// so a constructed node keeps its identity.
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    /// Filters this program answers from indexes of their input
+    /// ([`crate::keyed`]).
+    pub(crate) keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
     /// The functions the program declares.
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
     /// The main module's namespaces and decimal formats.
@@ -125,6 +128,7 @@ pub(crate) struct Query<'a> {
 #[derive(Clone)]
 pub(crate) struct Program {
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
     functions: Arc<[urdr_xq_plan::UserFunction]>,
     scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
@@ -144,6 +148,7 @@ impl Program {
     ) -> Self {
         Program {
             globals: Rc::default(),
+            keyed: Rc::default(),
             functions: Arc::clone(&parts.functions),
             scope: Arc::clone(&parts.scope),
             base_uri: parts.base_uri.clone(),
@@ -163,6 +168,7 @@ impl<'a> Query<'a> {
         Query {
             ctx: self.ctx,
             globals: program.globals,
+            keyed: program.keyed,
             functions: program.functions,
             scope: program.scope,
             base_uri: program.base_uri,
@@ -584,6 +590,7 @@ pub(crate) fn run_updating<'a>(
     let q = Query {
         ctx,
         globals: Rc::default(),
+        keyed: Rc::default(),
         functions: Arc::from(Vec::new()),
         scope: Arc::new(StaticScope::predeclared()),
         base_uri: None,
@@ -1073,6 +1080,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             if let Some(items) = indexed(input, predicate, &cx) {
                 return items;
             }
+            if let Some(items) = crate::keyed::filter(op, input, predicate, &cx) {
+                return items;
+            }
             let items = eval(input, cx.clone());
             filter(items, predicate, cx)
         }
@@ -1281,6 +1291,27 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
         .borrow_mut()
         .insert(name.clone(), Sequence::from(value.clone()));
     Ok(value)
+}
+
+/// The value of a global variable as one shared sequence, computed if
+/// it was not yet.
+pub(crate) fn global_sequence(
+    name: &VarName,
+    source: &VarSource,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Sequence> {
+    if let Some(v) = cx.q.globals.borrow().get(name) {
+        return Ok(v.clone());
+    }
+    let value = variable(name, source, cx, span)?;
+    Ok(cx
+        .q
+        .globals
+        .borrow()
+        .get(name)
+        .cloned()
+        .unwrap_or_else(|| Sequence::from(value)))
 }
 
 /// Computes a global variable's value and checks its type.

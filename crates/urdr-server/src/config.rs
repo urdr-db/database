@@ -32,7 +32,8 @@
 //! build_threads = 0    # 0: as many as the machine runs at once, up to 8
 //!
 //! [sandbox]
-//! folders = ["/srv/urdr/import"]
+//! folders = ["/srv/urdr/import"]           # read only
+//! write_folders = ["/srv/urdr/export"]     # read and write
 //! hosts = ["*.example.org"]
 //! programs = []
 //!
@@ -234,6 +235,7 @@ struct FileLimits {
 #[serde(deny_unknown_fields)]
 struct FileSandbox {
     folders: Option<Vec<PathBuf>>,
+    write_folders: Option<Vec<PathBuf>>,
     hosts: Option<Vec<String>>,
     programs: Option<Vec<PathBuf>>,
 }
@@ -321,6 +323,8 @@ pub struct Overrides {
     pub log_keep: Option<usize>,
     /// `--allow-folder`.
     pub folders: Vec<PathBuf>,
+    /// `--allow-folder-write`.
+    pub write_folders: Vec<PathBuf>,
     /// `--allow-host`.
     pub hosts: Vec<String>,
     /// `--allow-program`.
@@ -386,8 +390,10 @@ pub struct Config {
     /// Threads an index build uses; 0 for as many as the machine runs at
     /// once, up to 8.
     pub build_threads: usize,
-    /// Folders open to queries.
+    /// Folders open to queries, for reading.
     pub folders: Vec<PathBuf>,
+    /// Folders open to queries for writing too.
+    pub write_folders: Vec<PathBuf>,
     /// Hosts open to queries.
     pub hosts: Vec<String>,
     /// Programs open to queries.
@@ -602,6 +608,7 @@ pub fn load(
         }
     };
     let folders = list(overrides.folders, file.sandbox.folders);
+    let write_folders = list(overrides.write_folders, file.sandbox.write_folders);
     let programs = list(overrides.programs, file.sandbox.programs);
     let hosts = if overrides.hosts.is_empty() {
         file.sandbox.hosts.unwrap_or_default()
@@ -668,6 +675,7 @@ pub fn load(
         transaction_idle_time,
         build_threads,
         folders,
+        write_folders,
         hosts,
         programs,
         schema_hosts,
@@ -847,6 +855,7 @@ build_threads = 2
 
 [sandbox]
 folders = ["import"]
+write_folders = ["export"]
 hosts = ["*.example.org"]
 
 [studio]
@@ -888,6 +897,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.upload_timeout, Duration::from_secs(30));
         assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
+        assert_eq!(c.write_folders, [dir.path().join("export")]);
         assert_eq!(c.hosts, ["*.example.org"]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
         assert_eq!(c.origins, ["https://studio.example.org"]);
