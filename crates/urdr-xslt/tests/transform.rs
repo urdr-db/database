@@ -1810,3 +1810,34 @@ fn many_rules_by_element_name_keep_their_order() {
     let source = r#"<r xmlns:n="urn:n"><n:a k="1"/><n:a/><n:a mid="1"/><n:a k="1" mid="1"/><n:b/><n:c hi="1"/><n:h/><x/><x mid="1"/><y/><m:a xmlns:m="urn:m"/>txt</r>"#;
     assert_eq!(run(body, source), "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>");
 }
+
+#[test]
+fn numbers_in_a_mode_picked_by_element_name() {
+    // `xsl:number` indexes sit beside the name dispatch of many rules.
+    let mut body = String::from(
+        r#"<xsl:template match="/"><out><xsl:apply-templates select="//*"/></out></xsl:template>
+        <xsl:template match="p">[<xsl:number level="any"/>:<xsl:number level="multiple" count="d|p"/>]</xsl:template>"#,
+    );
+    for n in ["a", "b", "c", "e", "f", "g", "h", "i"] {
+        body.push_str(&format!(r#"<xsl:template match="{n}">{n}</xsl:template>"#));
+    }
+    body.push_str(r#"<xsl:template match="*"/>"#);
+    let source = "<r><d><p/><a/><p/></d><d><b/><p/><p/><p/></d></r>";
+    assert_eq!(
+        run(&body, source),
+        "<out>[1:1.1]a[2:1.2]b[3:2.1][4:2.2][5:2.3]</out>"
+    );
+}
+
+#[test]
+fn number_single_and_multiple_place_among_counted_siblings() {
+    // The place among siblings comes from one index per parent.
+    let body = r#"<xsl:template match="/"><out><xsl:apply-templates select="//a"/><xsl:apply-templates select="//@x"/></out></xsl:template>
+        <xsl:template match="a">[<xsl:number/>|<xsl:number level="multiple" count="a"/>|<xsl:number count="a|b"/>]</xsl:template>
+        <xsl:template match="@x">(<xsl:number/>|<xsl:number count="a"/>)</xsl:template>"#;
+    let source = "<r><a/><b/><a/>t<a x='1'><a/><b/><a/></a></r>";
+    assert_eq!(
+        run(body, source),
+        "<out>[1|1|1][2|2|3][3|3|4][1|3.1|1][2|3.2|3](1|3)</out>"
+    );
+}
