@@ -151,6 +151,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
+      # The test build, the test data and the files the tests write no
+      # longer fit in the runner's free disk: the job failed with "No space
+      # left on device" and with the linker dying of a bus error (it writes
+      # its output through memory-mapped files, which crash instead of
+      # reporting an error when the disk is full). Removing preinstalled
+      # SDKs this job never uses frees about 25 GB. Before the cache restore,
+      # so the restored target directory has room too.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.100.0
       - uses: Swatinem/rust-cache@v2
@@ -206,6 +217,13 @@ jobs:
           CHARTBOOK_URL: https://workspaces.rocek.dev/api/data/6afe07a3daab77a0829f9d83
           CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
         run: bash scripts/chartbook.sh xsd target/xsdtests
+      # How full the disk got, so the next disk shortage shows in the log
+      # before it breaks a build.
+      - name: Disk usage
+        if: always()
+        run: |
+          df -h /
+          du -sh target testdata 2>/dev/null || true
 
   qt3-report:
     name: QT3 report

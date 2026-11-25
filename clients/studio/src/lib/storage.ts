@@ -25,6 +25,12 @@ export interface StoredTab {
   parameters?: string;
   /** A stylesheet tab's initial template, such as `main`. */
   initialTemplate?: string;
+  /** A stylesheet tab's initial mode, such as `index`; not with an
+   * initial template. */
+  initialMode?: string;
+  /** A stylesheet tab whose source is the text of another open tab, by
+   * its id, sent as it is now, saved or not; instead of `context`. */
+  sourceTab?: number;
   /** Whether a stylesheet tab checks `xsl:assert` when it runs; off by
    * default, as the XSLT specification asks. */
   assertions?: boolean;

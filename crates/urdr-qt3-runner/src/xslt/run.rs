@@ -480,6 +480,7 @@ pub const TARGET_FEATURES: &[&str] = &[
     "streaming",
     "streaming-fallback",
     "XPath_3.1",
+    "XSD_1.1",
 ];
 
 /// A processor that runs nothing: every applicable test fails. It answers

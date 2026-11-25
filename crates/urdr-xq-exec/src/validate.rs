@@ -1,6 +1,9 @@
 //! The `validate` expression (XQuery 3.1, section 3.21; SA-06): a copy
 //! of a document or element node, validated against the in-scope schema
-//! definitions, whose nodes carry the types validation gives them.
+//! definitions, whose nodes carry the types validation gives them. A node
+//! whose name no in-scope schema declares is looked up in the schemas the
+//! host supplies for validation as well
+//! ([`crate::DynamicContext::validation_schemas`]).
 
 use std::sync::Arc;
 
@@ -43,12 +46,13 @@ pub(crate) fn validate(
         .as_ref()
         .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
         .unwrap_or_default();
-    let declaring = schemas.0.iter().find(|s| s.element(ns, local).is_some());
+    let host = &cx.q.ctx.validation_schemas;
+    let declaring = candidates(schemas, host).find(|s| s.element(ns, local).is_some());
     let (schema, mode) = match mode {
         ValidateMode::Type(t) => (Arc::clone(&t.schema), ValidationMode::Type(t.ty)),
         ValidateMode::Lax => (
             declaring
-                .or(schemas.0.first())
+                .or_else(|| candidates(schemas, host).next())
                 .cloned()
                 .unwrap_or_else(xsd::builtin_schema),
             ValidationMode::Lax,
@@ -78,6 +82,16 @@ pub(crate) fn validate(
         span,
     )?;
     validated(&copy, mode, span, |n, m| xsd::validate_with(&schema, n, m))
+}
+
+/// The schemas `validate` looks in for a declaration of the node it
+/// validates: the in-scope schema definitions first, then those the host
+/// supplies for validation ([`crate::DynamicContext::validation_schemas`]).
+fn candidates<'s>(
+    schemas: &'s Schemas,
+    host: &'s [Arc<xsd::Schema>],
+) -> impl Iterator<Item = &'s Arc<xsd::Schema>> {
+    schemas.0.iter().chain(host)
 }
 
 /// `node` validated by `validate` as `mode` says: `XQDY0027` when it is
@@ -182,7 +196,8 @@ pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<
         .as_ref()
         .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
         .unwrap_or_default();
-    let declaring = schemas.0.iter().find(|s| {
+    let host = &cx.q.ctx.validation_schemas;
+    let declaring = candidates(schemas, host).find(|s| {
         if attribute {
             s.attribute(ns, local).is_some()
         } else {
@@ -191,7 +206,7 @@ pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<
     });
     let any = || {
         declaring
-            .or(schemas.0.first())
+            .or_else(|| candidates(schemas, host).next())
             .cloned()
             .unwrap_or_else(xsd::builtin_schema)
     };

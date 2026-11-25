@@ -227,11 +227,13 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await dialog(page).getByLabel(/^Units/).fill("//entry, //lemma");
   await choose(dialog(page).getByLabel("Language of text without xml:lang"), "Czech");
   await dialog(page).getByLabel(/^Skipped elements/).fill("note");
+  await dialog(page).getByLabel(/under their lemmas/).check();
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.getByText("Created full-text index lemmas on entries.")).toBeVisible();
   const card = detail.getByRole("group", { name: "Full-text index lemmas" });
   await expect(card).toContainText("//entry, //lemma");
   await expect(card).toContainText("Czech");
+  await expect(card).toContainText("with lemmas");
   await expect(card).toContainText("note");
   await expect(table.getByRole("row", { name: /entries/ })).toContainText("lemmas");
   // A bad definition is refused with the server's message.
@@ -480,4 +482,27 @@ test("shows each user's access, sign-ins and Studio's own preferences", async ({
   await studio.getByRole("button", { name: "Clear history" }).click();
   await expect(studio).toContainText("Empty.");
   expect(await page.evaluate(() => localStorage.getItem("urdr-studio.history"))).toBeNull();
+});
+
+test("makes a login token for scripts, which logs in until revoked", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await sections(page).getByRole("button", { name: "My account" }).click();
+  await page.getByRole("button", { name: "Create token…" }).click();
+  await dialog(page).getByRole("button", { name: "Create token" }).click();
+  const field = dialog(page).getByLabel("Token");
+  await expect(field).not.toHaveValue("");
+  const token = await field.inputValue();
+
+  // It is an HTTP API bearer token.
+  const databases = `https://localhost:${process.env.URDR_PORT}/v1/databases`;
+  const bearer = { Authorization: `Bearer ${token}` };
+  expect((await page.request.get(databases, { headers: bearer })).status()).toBe(200);
+
+  // Revoked, it no longer logs in.
+  await dialog(page).getByRole("button", { name: "Revoke" }).click();
+  await expect(dialog(page).getByText("Token (revoked)")).toBeVisible();
+  expect((await page.request.get(databases, { headers: bearer })).status()).toBe(401);
+  await dialog(page).getByRole("button", { name: "Done" }).click();
+  await expect(dialog(page)).toHaveCount(0);
 });

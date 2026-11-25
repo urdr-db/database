@@ -737,9 +737,12 @@ impl UrdrProcessor {
         };
         // An XPath expression has the environment's schema in scope; an
         // XQuery module imports it (`import schema` finds it).
+        // `validate` finds it either way, as a host's loaded schemas.
         if sc.language == Language::XPath {
             sc.schema = schema.as_ref().map(|(_, s)| Arc::clone(s));
         }
+        dc.validation_schemas
+            .extend(schema.as_ref().map(|(_, s)| Arc::clone(s)));
         match env.static_base_uri.as_deref() {
             Some("#UNDEFINED") => sc.base_uri = None,
             Some(u) => sc.base_uri = Some(u.to_owned()),

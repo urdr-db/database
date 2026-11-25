@@ -1032,7 +1032,12 @@ element is `xs:untyped` and matches none of these tests.
 `validate type T { e }` copy the document or element `e` (without its
 parent, so the result is a new node) and validate the copy with
 `urdr_xml_validate::xsd::validate_with` against the in-scope schema that
-declares its (document) element. Like a customs desk that stamps a copy
+declares its (document) element. When none does, the schemas the host
+has loaded (`DynamicContext::validation_schemas`) are searched next, so
+a query can validate against them without `import schema`; their types
+also resolve `xsi:type` attributes, but a type the query names, as in
+`validate type T`, must still be in scope (decision
+`validate-host-schemas`). Like a customs desk that stamps a copy
 of your papers and hands the copy back, the original stays as it was.
 The validated nodes carry their types, typed values, `nilled` and ID
 properties, so atomizing them gives typed values. Errors:
@@ -1047,7 +1052,7 @@ properties, so atomizing them gives typed values. Errors:
 - `XQST0104` (static): `validate type T` with a type that is not in scope.
 
 `lax` validates an element without a declaration as `xs:anyType` and its
-content laxly. With no schema in scope it validates against the built-in
+content laxly. With no schema in scope or loaded by the host it validates against the built-in
 components alone (`xsd::builtin_schema`), so `xsi:type="xs:ID"` on an
 element makes it an ID for `fn:id`. Something the validator cannot check yet (schema location
 hints, for one) makes the expression fail with `urdr:NIMP0001`.
