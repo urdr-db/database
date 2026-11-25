@@ -375,7 +375,12 @@ mod tests {
             }
             // A pipe is refused without waiting for a writer.
             let fifo = root.join("fifo");
-            rustix::fs::mkfifoat(rustix::fs::CWD, &fifo, rustix::fs::Mode::RUSR).unwrap();
+            // `mkfifo` the program: rustix has no `mkfifoat` on macOS.
+            let made = std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap();
+            assert!(made.success());
             assert!(read("fifo").is_err());
         }
     }
