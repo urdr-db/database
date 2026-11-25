@@ -308,7 +308,8 @@ fn write(
     if let Some(k) = &key {
         out.push('"');
         out.push_str(k);
-        out.push_str("\":");
+        // Indented output puts a space after the colon too.
+        out.push_str(if indent { "\": " } else { "\":" });
     }
     match local {
         "null" => {
