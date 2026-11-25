@@ -118,6 +118,72 @@ fn a_document_read_chunk_by_chunk_gives_its_events() {
     .unwrap();
 }
 
+/// Pieces read up to a number of stored bytes at a time, put together
+/// again, decode as the document read whole.
+#[test]
+fn pieces_read_by_size_make_the_document() {
+    let sim = Sim::new(9);
+    let fs: SimFs = sim.fs();
+    let h = sim.handle();
+    let docs = [haller(), records(3_000), b"<e/>".to_vec()];
+    h.block_on(async {
+        let db = Database::create(&fs, Path::new(DIR), ID, config())
+            .await
+            .unwrap();
+        let store = NodeStore::open(&db).await.unwrap();
+        let txn = db.begin().await.unwrap();
+        for (i, xml) in docs.iter().enumerate() {
+            store.store_xml(&txn, i as u64 + 1, xml).await.unwrap();
+        }
+        txn.commit().await.unwrap();
+
+        let snap = db.snapshot();
+        let names = store.name_table().await.unwrap();
+        for doc in 1..=docs.len() as u64 {
+            let whole = store.read(&snap, doc).await.unwrap().unwrap();
+            let stored = store.read_encoded(&snap, doc).await.unwrap().unwrap();
+            for bytes in [0, 1, 5_000, 20_000, usize::MAX] {
+                let mut cursor = store.open_cursor(&snap, doc).await.unwrap().unwrap();
+                let mut all = store
+                    .read_next_bytes(&snap, &mut cursor, bytes)
+                    .await
+                    .unwrap();
+                let mut reads = 1;
+                while !cursor.is_done() {
+                    let next = store
+                        .read_next_bytes(&snap, &mut cursor, bytes)
+                        .await
+                        .unwrap();
+                    // Each piece holds a chunk, and stops at the first
+                    // chunk that takes it to the size asked for.
+                    assert!(next.stored_bytes() > 0);
+                    all.append(next).unwrap();
+                    reads += 1;
+                }
+                assert_eq!(all.stored_bytes(), stored.stored_bytes());
+                if bytes == usize::MAX {
+                    assert_eq!(reads, 1);
+                } else if bytes >= 5_000 {
+                    assert!(reads <= stored.stored_bytes() / bytes + 1, "{reads} reads");
+                }
+                // Nothing is left once the cursor is done.
+                let rest = store
+                    .read_next_bytes(&snap, &mut cursor, bytes)
+                    .await
+                    .unwrap();
+                assert_eq!(rest.stored_bytes(), 0);
+                let decoded = all.decode(&names).unwrap();
+                assert_eq!(decoded.records(), whole.records(), "document {doc}");
+            }
+        }
+        // Pieces of two documents do not go together.
+        let mut one = store.read_encoded(&snap, 1).await.unwrap().unwrap();
+        let other = store.read_encoded(&snap, 2).await.unwrap().unwrap();
+        assert!(one.append(other).is_err());
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_cursor_reads_the_document_its_snapshot_sees() {
     let sim = Sim::new(8);
