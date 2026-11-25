@@ -2286,7 +2286,7 @@ textarea.input.mono {
    cards below the greeting sits on the same twelve-column grid
    (`--home-cols`, `--home-gutter`), so card edges line up from row to row:
    the wide and narrow cards of a split row span 8 and 4 columns, and
-   database or project tiles 4 each, so tile edges fall on the same
+   database or project tiles 2 or 4 each, so tile edges fall on the same
    lines. */
 .home-inner {
   --home-cols: repeat(12, minmax(0, 1fr));
@@ -2500,14 +2500,21 @@ textarea.input.mono {
   gap: 10px;
 }
 
+.home-tiles-section .card-actions {
+  align-items: center;
+  gap: 10px;
+}
+
 .home-tiles-section .count {
   color: var(--faint);
   font-size: var(--sm);
 }
 
-/* Tiles on the page grid: three to a row (4 columns each), so a tile
-   edge falls on the 8-column line of the rows above and below; two to a
-   row, then one, on a narrow page. */
+/* Tiles on the page grid, in one row: six to a row (2 columns each) on a
+   wide page, three (4 columns) on a narrower one, then two and one, so a
+   tile edge always falls on the 8-column line of the rows above and below.
+   The New tile ends the row; tiles that would not fit beside it are not
+   shown (Browse lists them all). */
 .home-tiles {
   display: grid;
   grid-template-columns: var(--home-cols);
@@ -2515,15 +2522,37 @@ textarea.input.mono {
 }
 
 .home-tiles > * {
-  grid-column: span var(--tile-span, 4);
+  grid-column: span var(--tile-span, 2);
+}
+
+.home-tiles > .card:nth-child(n + 7),
+.home-tiles.with-new > .card:nth-child(n + 6) {
+  display: none;
+}
+
+@container (max-width: 1180px) {
+  .home-tiles {
+    --tile-span: 4;
+  }
+
+  .home-tiles > .card:nth-child(n + 4),
+  .home-tiles.with-new > .card:nth-child(n + 3) {
+    display: none;
+  }
 }
 
 @container (max-width: 640px) {
   .home-tiles {
     --tile-span: 6;
   }
+
+  .home-tiles > .card:nth-child(n + 3),
+  .home-tiles.with-new > .card:nth-child(n + 2) {
+    display: none;
+  }
 }
 
+/* One to a row: the first tile, then New below it. */
 @container (max-width: 420px) {
   .home-tiles {
     --tile-span: 12;
@@ -2553,6 +2582,17 @@ textarea.input.mono {
 .tile-note {
   color: var(--faint);
   font-size: var(--sm);
+}
+
+/* What is in a tile, in parts that wrap whole on a narrow tile. */
+.db-tile .info {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.3em;
+}
+
+.db-tile .info > span {
+  white-space: nowrap;
 }
 
 .db-tile .actions {

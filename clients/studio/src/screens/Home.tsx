@@ -53,7 +53,7 @@ const RECENT = 5;
 /** Requests shown under Activity; Logs lists all of them. */
 const ACTIVITY = 4;
 /** Projects and saved servers shown without a server. */
-const PROJECTS = 3;
+const PROJECTS = 5;
 const SERVERS = 3;
 
 /** Guide pages Home suggests, where they exist. */
@@ -350,15 +350,23 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
           <section className="home-tiles-section" aria-label="Databases">
             <div className="card-head">
               <span className="label">Databases</span>
-              {databases && <span className="count">{databases.length} you can read</span>}
+              {databases && databases.length > 0 && (
+                <span className="card-actions">
+                  <span className="count">{databases.length} you can read</span>
+                  <button type="button" className="btn ghost link" onClick={() => onBrowse()}>
+                    Browse all
+                  </button>
+                </span>
+              )}
             </div>
             {error && <div className="notice error">{error}</div>}
             {databases?.length === 0 && <div className="empty">No databases yet.</div>}
-            <div className="home-tiles">
+            <div className={server.perms.canCreateDatabase() && databases ? "home-tiles with-new" : "home-tiles"}>
               {databases?.map((d) => {
                 const size = sizes.get(d);
                 const backup = lastBackup.get(d);
                 const manages = admin || server.perms.canManage(d);
+                const about = [info.get(d), size !== undefined && bytes(size)].filter((x): x is string => !!x);
                 return (
                   <div
                     key={d}
@@ -379,7 +387,11 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
                       </span>
                       <span className="tile-text">
                         <span className="name">{d}</span>
-                        <span className="info">{[info.get(d), size !== undefined && bytes(size)].filter(Boolean).join(" · ")}</span>
+                        <span className="info">
+                          {about.map((a, i) => (
+                            <span key={i}>{i < about.length - 1 ? `${a} ·` : a}</span>
+                          ))}
+                        </span>
                       </span>
                     </div>
                     {backups && manages ? (
@@ -414,7 +426,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
                 All projects
               </button>
             </div>
-            <div className="home-tiles">
+            <div className="home-tiles with-new">
               {recentProjects.map((p) => (
                 <div key={p.id} className="card db-tile">
                   <div className="tile-top">
