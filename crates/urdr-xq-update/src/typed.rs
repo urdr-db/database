@@ -149,6 +149,10 @@ impl TreeSource for TypedTree {
         self.inner.compare(a, b)
     }
 
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
+    }
+
     fn type_annotation(&self, node: NodeKey) -> Option<TypeAnnotation> {
         match self.kept.get(&node) {
             Some(k) => k.annotation.clone(),
