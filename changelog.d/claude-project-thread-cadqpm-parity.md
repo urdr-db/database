@@ -1,0 +1,1 @@
+- `xtask`: `cargo xtask check-parity` checks that every field of the wire protocol is listed in `docs/parity/protocol-fields.txt` with, for the shell, Rust client, TypeScript client, Studio and HTTP API, `yes`, `n/a` or `gap`; CI runs it on every pull request, and CLAUDE.md's "Every tool gets the feature" rule gains a checklist (decision `tool-parity-check`).
