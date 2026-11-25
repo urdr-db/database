@@ -282,6 +282,10 @@ impl<'p> Out<'p> {
                     && (n < 0x20 && c != '\t' && c != '\n'
                         || (0x7F..=0x9F).contains(&n)
                         || n == 0x2028))
+                // HTML5 allows the C1 controls only as character
+                // references (Serialization 3.1, section 7.4).
+                || (matches!(escape, Escape::HtmlText | Escape::HtmlAttribute)
+                    && (0x7F..=0x9F).contains(&n))
             {
                 self.buf.push_str(&format!("&#x{n:X};"));
             } else {

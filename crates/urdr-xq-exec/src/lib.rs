@@ -40,6 +40,7 @@ mod file;
 mod flwor;
 mod fulltext;
 mod functions;
+mod keyed;
 mod load;
 mod random;
 mod resources;
@@ -637,6 +638,26 @@ impl Reservation {
             self.interrupt.stop(StopReason::OutOfMemory);
         }
         self.interrupt.check_stopped(span)
+    }
+}
+
+impl Reservation {
+    /// Counts `bytes` more if the query stays within its memory limit;
+    /// otherwise counts nothing, leaves the query running and returns
+    /// `false`. For memory a query can do without, such as an index
+    /// that only saves time.
+    pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
+        let state = &self.interrupt.0;
+        let Some(limit) = state.memory_limit else {
+            return true;
+        };
+        let used = state.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        if used > limit {
+            state.memory_used.fetch_sub(bytes, Ordering::Relaxed);
+            return false;
+        }
+        self.bytes += bytes;
+        true
     }
 }
 
