@@ -20,6 +20,10 @@ Schema 1.1 where the two versions differ (decision D15).
 `prefixes` resolves namespace prefixes when a string becomes an
 `xs:QName`; `NoPrefixes` resolves none.
 
+`xs:decimal` keeps every digit, so a double or float cast to it gives
+the exact value of the binary number: `0.1e0 cast as xs:decimal` is
+`0.1000000000000000055511151231257827021181583404541015625`.
+
 ## Error codes
 
 | Code | When |

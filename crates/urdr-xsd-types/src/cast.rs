@@ -5,7 +5,7 @@ use num_bigint::BigInt;
 use urdr_xdm::{AtomicType, AtomicValue, DateTime, Decimal, Duration, Integer, Payload};
 
 use crate::canonical::to_string;
-use crate::lexical::{PrefixResolver, parse, parse_decimal, parse_integer};
+use crate::lexical::{PrefixResolver, parse, parse_integer};
 use crate::{XdmError, XdmResult, facets};
 
 fn not_allowed(from: AtomicType, to: AtomicType) -> XdmError {
@@ -149,14 +149,16 @@ fn nan_error(target: AtomicType) -> XdmError {
 }
 
 fn to_decimal(p: &Payload, source: AtomicType, target: AtomicType) -> XdmResult<Decimal> {
-    let from_text = |s: String| parse_decimal(&s).ok_or_else(|| nan_error(target));
     match p {
         Payload::Decimal(d) => Ok(d.clone()),
         Payload::Integer(i) => Ok(Decimal::from(i.clone())),
         Payload::Boolean(b) => Ok(Decimal::from(i64::from(*b))),
-        Payload::Double(d) if d.is_finite() => from_text(format!("{d}")),
-        Payload::Float(f) if f.is_finite() => from_text(format!("{f}")),
-        Payload::Double(_) | Payload::Float(_) => Err(nan_error(target)),
+        // The exact value of the binary number: decimals keep every
+        // digit, so nothing is lost (F&O 3.1, section 19.1.2.3).
+        Payload::Double(d) => Decimal::from_f64_exact(*d).ok_or_else(|| nan_error(target)),
+        Payload::Float(f) => {
+            Decimal::from_f64_exact(f64::from(*f)).ok_or_else(|| nan_error(target))
+        }
         _ => Err(not_allowed(source, target)),
     }
 }
