@@ -124,8 +124,42 @@ and in stylesheets. The URI may be computed by the query. The rules:
   `FOUT1170` for the text functions), and `doc-available` and
   `unparsed-text-available` answer `false`. The message says why.
 
-Reaching hosts from queries and writing files (EXPath `file:`) are not
-available yet.
+### Fetching from hosts in queries
+
+With a host opened (`--allow-host`) and the `network` grant, the same
+functions fetch `https:` addresses, and `http:` ones where the server
+allows it:
+
+```xquery
+doc("https://data.example.org/letters/1771.xml")//persName,
+json-doc("https://api.example.org/places?q=Bern")?results
+```
+
+Think of the host list as a guest list at a door. A name on it lets
+queries in, but the doorman still checks where each guest really goes:
+
+- **https: by default.** Plain `http:` can be read or changed by anyone on
+  the way, so the server fetches it only from a host listed with the
+  scheme, such as `--allow-host http://intranet:8080`. That entry opens
+  plain `http:` to that one host and port, and never with `*.`.
+- **Public addresses by default.** A host name resolves to one or more
+  addresses, checked every time. With a pattern such as `*.example.org`,
+  every address must be a public internet address, never `localhost`,
+  `10.x`, `192.168.x` or another address inside the server's own network.
+  So a name that someone points at an internal machine can't be used to
+  probe it. A host listed exactly, such as `localhost:8983`, `10.0.0.5` or
+  `solr.lan`, may resolve to an internal address: the administrator named
+  it on purpose.
+- **Every redirect is checked again**, as a new address against the same
+  list, with up to 5 redirects.
+- A fetch gives up after 30 seconds, or when the document grows past the
+  query's memory limit (32 MiB without one). What it fetched counts toward
+  that limit together with everything else the query holds.
+- `https:` certificates are checked against the system's trusted roots.
+- Failures give the same errors as for files (`FODC0002` for `doc`,
+  `FOUT1170` for the text functions), with the reason in the message.
+
+Writing files (EXPath `file:`) is not available yet.
 
 ## Which web pages may connect
 

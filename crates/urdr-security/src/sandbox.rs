@@ -36,7 +36,12 @@ pub struct SandboxConfig {
     pub folders: Vec<PathBuf>,
     /// Hosts queries may connect to: `example.org`, `*.example.org` (any
     /// subdomain, not the domain itself), or either with `:PORT`. Names are
-    /// compared without regard to case.
+    /// compared without regard to case. Queries fetch over `https:` only,
+    /// and only from public addresses, except from a host named exactly
+    /// (not with `*.`): it may also lie inside the server's own network,
+    /// such as `localhost`, `10.0.0.5` or an intranet name, and written as
+    /// `http://name` or `http://name:PORT` it may be fetched over plain
+    /// `http:` too ([`Sandbox::url`]).
     pub hosts: Vec<String>,
     /// Programs queries may run, by path. Each must exist.
     pub programs: Vec<PathBuf>,
@@ -90,11 +95,75 @@ impl HostPattern {
     }
 }
 
+/// One host the server opens to queries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct OpenHost {
+    pattern: HostPattern,
+    /// Written `http://…`: plain `http:` is allowed too.
+    plain_http: bool,
+}
+
+impl OpenHost {
+    fn parse(text: &str) -> Result<Self, AccessError> {
+        let lower = text.to_ascii_lowercase();
+        let (rest, plain_http) = if lower.starts_with("http://") {
+            (&text[7..], true)
+        } else if lower.starts_with("https://") {
+            (&text[8..], false)
+        } else {
+            (text, false)
+        };
+        let rest = rest.strip_suffix('/').unwrap_or(rest);
+        let pattern = HostPattern::parse(rest)?;
+        if plain_http && pattern.subdomains {
+            return Err(AccessError::Invalid(format!(
+                "invalid host pattern {text:?}: plain http: is allowed only for a host \
+                 named exactly, not for *.name"
+            )));
+        }
+        Ok(OpenHost {
+            pattern,
+            plain_http,
+        })
+    }
+}
+
+/// An address a query may fetch, as [`Sandbox::url`] checked it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QueryUrl {
+    /// The address split into its parts.
+    pub url: crate::schema_sites::SchemaUrl,
+    /// Whether the host may resolve to an address inside the server's own
+    /// network: it is named exactly in the server's list.
+    pub internal: bool,
+}
+
+impl QueryUrl {
+    /// Checks that a fetch of this address may connect to `address`, one
+    /// of the addresses its host resolved to: a public address, or any
+    /// address for a host the server names exactly.
+    ///
+    /// # Errors
+    /// [`AccessError::Denied`] for an internal address of a host opened
+    /// only through a `*.name` pattern.
+    pub fn check_address(&self, address: std::net::IpAddr) -> Result<(), AccessError> {
+        if self.internal || crate::schema_sites::is_public(address) {
+            Ok(())
+        } else {
+            Err(AccessError::Denied(format!(
+                "{} resolves to {address}, an address inside the server's own network; \
+                 queries reach such addresses only on a host the server names exactly",
+                self.url.host
+            )))
+        }
+    }
+}
+
 /// The allow-lists, resolved, and the folders that stay closed.
 #[derive(Clone, Debug, Default)]
 pub struct Sandbox {
     folders: Vec<PathBuf>,
-    hosts: Vec<HostPattern>,
+    hosts: Vec<OpenHost>,
     programs: Vec<PathBuf>,
     protected: Vec<PathBuf>,
 }
@@ -152,7 +221,7 @@ impl Sandbox {
         let hosts = config
             .hosts
             .iter()
-            .map(|h| HostPattern::parse(h))
+            .map(|h| OpenHost::parse(h))
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Sandbox {
             folders,
@@ -249,13 +318,66 @@ impl Sandbox {
         port: u16,
     ) -> Result<(), AccessError> {
         access.check(user, &Action::Capability(ServerPrivilege::Network))?;
-        if self.hosts.iter().any(|h| h.matches(host, port)) {
+        if self.hosts.iter().any(|h| h.pattern.matches(host, port)) {
             Ok(())
         } else {
             Err(AccessError::Denied(format!(
                 "host {host} port {port} is not open to queries"
             )))
         }
+    }
+
+    /// Checks that `user`'s queries may fetch `url`, an `https:` or `http:`
+    /// address: the user needs the `network` grant, and the host and port
+    /// must match a host the server opens. Plain `http:` needs a host
+    /// opened as `http://name`. Every redirect is a new address to check,
+    /// and every address a host name resolves to must pass
+    /// [`QueryUrl::check_address`].
+    ///
+    /// # Errors
+    /// [`AccessError::Denied`] naming what is wrong.
+    pub fn url(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        url: &str,
+    ) -> Result<QueryUrl, AccessError> {
+        access.check(user, &Action::Capability(ServerPrivilege::Network))?;
+        let parsed = crate::schema_sites::parse_url(url, true, "address")?;
+        // Patterns write IPv6 addresses in brackets.
+        let name = if parsed.host.contains(':') {
+            format!("[{}]", parsed.host)
+        } else {
+            parsed.host.clone()
+        };
+        let matching: Vec<&OpenHost> = self
+            .hosts
+            .iter()
+            .filter(|h| h.pattern.matches(&name, parsed.port))
+            .collect();
+        if matching.is_empty() {
+            return Err(AccessError::Denied(format!(
+                "host {name} port {} is not open to queries",
+                parsed.port
+            )));
+        }
+        if !parsed.secure && !matching.iter().any(|h| h.plain_http) {
+            let listed = if parsed.port == 80 {
+                name
+            } else {
+                format!("{name}:{}", parsed.port)
+            };
+            return Err(AccessError::Denied(format!(
+                "{} is fetched over https: only; the server opens plain http: to a host \
+                 listed as http://{listed}",
+                parsed.url
+            )));
+        }
+        let internal = matching.iter().any(|h| !h.pattern.subdomains);
+        Ok(QueryUrl {
+            url: parsed,
+            internal,
+        })
     }
 
     /// Checks that `user` may run `program` and returns its resolved path:
@@ -340,6 +462,73 @@ mod tests {
         assert!(p("10.0.0.1").matches("10.0.0.1", 1));
         for bad in ["", "*", "*.", "a*b.org", "host:port", "host:99999", "a/b"] {
             assert!(HostPattern::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn query_urls() {
+        use crate::access::{Grant, ServerPrivilege};
+        let admin = crate::scram::ScramCredential::new("a long enough password", 4096).unwrap();
+        let access = AccessControl::in_memory(admin);
+        let cred = || crate::scram::ScramCredential::new("another long password", 4096).unwrap();
+        access.create_user("u", &cred()).unwrap();
+        access.create_user("v", &cred()).unwrap();
+        access
+            .grant_user(
+                "u",
+                Grant::Server {
+                    privilege: ServerPrivilege::Network,
+                },
+            )
+            .unwrap();
+        let sandbox = Sandbox::new(
+            &SandboxConfig {
+                hosts: vec![
+                    "*.example.org".into(),
+                    "api.example.com".into(),
+                    "http://intranet:8080".into(),
+                    "HTTPS://docs.example.net/".into(),
+                ],
+                ..SandboxConfig::default()
+            },
+            &[],
+        )
+        .unwrap();
+        let url = |u: &str| sandbox.url(&access, "u", u);
+        let local: std::net::IpAddr = "127.0.0.1".parse().unwrap();
+        let public: std::net::IpAddr = "93.184.215.14".parse().unwrap();
+        // A wildcard host: https, public addresses only.
+        let w = url("https://www.example.org/a.xml").unwrap();
+        assert!(!w.internal);
+        assert!(w.check_address(public).is_ok());
+        assert!(w.check_address(local).is_err());
+        assert!(url("http://www.example.org/a.xml").is_err());
+        // An exact host: internal addresses too, still https only.
+        let e = url("https://api.example.com/x?q=1").unwrap();
+        assert!(e.internal && e.check_address(local).is_ok());
+        assert!(url("http://api.example.com/").is_err());
+        assert!(url("https://docs.example.net/").is_ok());
+        // http:// in the list opens plain http on that host and port.
+        assert!(!url("http://intranet:8080/a").unwrap().url.secure);
+        assert!(url("http://intranet/a").is_err());
+        assert!(url("https://intranet:8080/a").is_ok());
+        // Not listed, other schemes, user names, and no grant.
+        for bad in [
+            "https://evil.org/",
+            "ftp://api.example.com/",
+            "https://me@api.example.com/",
+            "file:///etc/passwd",
+        ] {
+            assert!(url(bad).is_err(), "{bad}");
+        }
+        assert!(
+            sandbox
+                .url(&access, "v", "https://api.example.com/")
+                .is_err()
+        );
+        // Plain http with a wildcard is refused when the server starts.
+        for bad in ["http://*.example.org", "http://*.example.org:80"] {
+            assert!(OpenHost::parse(bad).is_err(), "{bad}");
         }
     }
 

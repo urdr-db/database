@@ -25,7 +25,7 @@
 //! limit counts the bytes that are kept.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -124,178 +124,234 @@ impl Fetcher {
         // One list for the whole download, redirects included.
         let sites = self.sites();
         let limits = sites.limits();
-        let deadline = Instant::now() + limits.timeout;
-        let mut current = sites.check_with(url, plain_http).map_err(denied)?;
-        for _ in 0..=MAX_REDIRECTS {
-            match self.once(&sites, &current, deadline, limits.max_file_bytes)? {
-                Reply::Body(bytes) => {
-                    return Ok(Fetched {
-                        url: current.url,
-                        bytes,
-                    });
-                }
-                Reply::Redirect(location) => {
-                    let next = resolve_reference(&location, &current.url)
-                        .ok_or_else(|| failed(url, format!("bad redirect to {location:?}")))?;
-                    current = sites.check_with(&next, plain_http).map_err(denied)?;
-                }
-            }
-        }
-        Err(failed(url, format!("more than {MAX_REDIRECTS} redirects")))
+        let gate = SchemaGate {
+            sites: &sites,
+            plain_http,
+        };
+        get(
+            &gate,
+            self.tls.as_ref(),
+            url,
+            Instant::now() + limits.timeout,
+            limits.max_file_bytes,
+        )
+    }
+}
+
+/// What a download may reach, and how its failures read: the schema
+/// sites for schema downloads, the query sandbox for queries.
+pub(crate) trait Gate {
+    /// Checks an address, the first or one redirected to.
+    fn check(&self, url: &str) -> Result<SchemaUrl, EngineError>;
+    /// Checks one address `url`'s host resolved to.
+    fn address(&self, url: &SchemaUrl, address: IpAddr) -> Result<(), EngineError>;
+    /// The error for a download of `url` that failed for `why`.
+    fn failed(&self, url: &str, why: &dyn std::fmt::Display) -> EngineError;
+}
+
+struct SchemaGate<'a> {
+    sites: &'a SchemaSites,
+    plain_http: bool,
+}
+
+impl Gate for SchemaGate<'_> {
+    fn check(&self, url: &str) -> Result<SchemaUrl, EngineError> {
+        self.sites.check_with(url, self.plain_http).map_err(denied)
     }
 
-    fn once(
-        &self,
-        sites: &SchemaSites,
-        target: &SchemaUrl,
-        deadline: Instant,
-        max: u64,
-    ) -> Result<Reply, EngineError> {
-        let url = target.url.as_str();
-        let io = |e: std::io::Error| {
-            if matches!(
-                e.kind(),
-                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-            ) {
-                failed(url, "the site took too long to answer")
-            } else {
-                failed(url, e)
-            }
-        };
-        let addresses: Vec<SocketAddr> = (target.host.as_str(), target.port)
-            .to_socket_addrs()
-            .map_err(|e| failed(url, format!("cannot look up {}: {e}", target.host)))?
-            .collect();
-        if addresses.is_empty() {
-            return Err(failed(url, format!("{} has no address", target.host)));
-        }
-        // Every address must be allowed, not only the one used: a name
-        // that resolves inside the server's network is refused outright.
-        for a in &addresses {
-            sites.check_address(target, a.ip()).map_err(denied)?;
-        }
-        let mut last = None;
-        let mut tcp = None;
-        for (i, a) in addresses.iter().enumerate() {
-            let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
-            // Leave the later addresses their share of the time: an
-            // address that never answers (on Windows, even one that
-            // refuses, such as `::1` for `localhost` when only IPv4
-            // listens) must not use up the whole download's deadline.
-            let tries_left = u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
-            let wait = (left / tries_left).clamp(Duration::from_millis(1), CONNECT_TIMEOUT);
-            match TcpStream::connect_timeout(a, wait) {
-                Ok(s) => {
-                    tcp = Some(s);
-                    break;
-                }
-                Err(e) => last = Some(e),
-            }
-        }
-        let tcp = match tcp {
-            Some(t) => t,
-            None => return Err(io(last.unwrap_or_else(timed_out))),
-        };
-        // On the connection's own handle too: on Windows a timeout set on
-        // the clone below does not reach reads made through `tcp`, so
-        // without this a site that never answers holds the download past
-        // its limit. Each read then waits at most the time left now, and
-        // Deadline refuses to start one after the deadline.
-        let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
-        tcp.set_read_timeout(Some(left)).map_err(io)?;
-        tcp.set_write_timeout(Some(left)).map_err(io)?;
-        let sock = tcp.try_clone().map_err(io)?;
-        let inner: Box<dyn SchemaStream> = if target.secure {
-            let tls = self
-                .tls
-                .as_ref()
-                .ok_or_else(|| failed(url, "this program cannot make HTTPS connections"))?;
-            tls.wrap(tcp, &target.host).map_err(|e| failed(url, e))?
-        } else {
-            // Plain http:, which the user agreed to.
-            Box::new(tcp)
-        };
-        let mut stream = Deadline {
-            inner,
-            sock,
-            deadline,
-        };
-        let default_port = if target.secure { 443 } else { 80 };
-        let host_header = match (target.host.contains(':'), target.port) {
-            (true, p) if p == default_port => format!("[{}]", target.host),
-            (true, p) => format!("[{}]:{p}", target.host),
-            (false, p) if p == default_port => target.host.clone(),
-            (false, p) => format!("{}:{p}", target.host),
-        };
-        let request = format!(
-            "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: urdr/{}\r\n\
-             Accept: application/xml, text/xml, */*;q=0.5\r\nAccept-Encoding: identity\r\n\
-             Connection: close\r\n\r\n",
-            target.path,
-            env!("CARGO_PKG_VERSION"),
-        );
-        stream.write_all(request.as_bytes()).map_err(io)?;
-        stream.flush().map_err(io)?;
-        let mut reader = BufReader::new(stream);
-        let head = read_head(&mut reader).map_err(io)?;
-        let head = parse_head(&head).map_err(|e| failed(url, e))?;
-        if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
-            let location = head
-                .location
-                .ok_or_else(|| failed(url, "a redirect without a Location"))?;
-            return Ok(Reply::Redirect(location));
-        }
-        if head.status != 200 {
-            return Err(failed(
-                url,
-                format!("the site answered {} {}", head.status, head.reason),
-            ));
-        }
-        if head
-            .content_encoding
-            .as_deref()
-            .is_some_and(|e| !e.eq_ignore_ascii_case("identity"))
-        {
-            return Err(failed(url, "the site sent a compressed answer"));
-        }
-        let too_large = || {
-            failed(
-                url,
-                format!("the document is larger than the limit of {max} bytes"),
-            )
-        };
-        let body = match (head.chunked, head.content_length) {
-            (true, _) => read_chunked(&mut reader, max).map_err(|e| match e {
-                BodyError::TooLarge => too_large(),
-                BodyError::Bad(why) => failed(url, why),
-                BodyError::Io(e) => io(e),
-            })?,
-            (false, Some(n)) => {
-                if n > max {
-                    return Err(too_large());
-                }
-                let mut body = vec![0; usize::try_from(n).map_err(|_| too_large())?];
-                reader.read_exact(&mut body).map_err(io)?;
-                body
-            }
-            (false, None) => {
-                let mut body = Vec::new();
-                let read = (&mut reader).take(max + 1).read_to_end(&mut body);
-                match read {
-                    Ok(_) => {}
-                    // Many servers close without TLS's close_notify; a
-                    // cut-short document then fails as a schema.
-                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
-                    Err(e) => return Err(io(e)),
-                }
-                if body.len() as u64 > max {
-                    return Err(too_large());
-                }
-                body
-            }
-        };
-        Ok(Reply::Body(body))
+    fn address(&self, url: &SchemaUrl, address: IpAddr) -> Result<(), EngineError> {
+        self.sites.check_address(url, address).map_err(denied)
     }
+
+    fn failed(&self, url: &str, why: &dyn std::fmt::Display) -> EngineError {
+        failed(url, why)
+    }
+}
+
+/// Downloads `url` through `gate`, following up to [`MAX_REDIRECTS`]
+/// redirects, each checked by `gate`, until `deadline`, keeping at most
+/// `max` bytes. `tls` makes `https:` connections; without it only plain
+/// `http:` works.
+///
+/// # Errors
+/// What `gate` refuses, or `gate`'s failure for a download that fails, is
+/// too large or too slow.
+pub(crate) fn get(
+    gate: &dyn Gate,
+    tls: Option<&Arc<dyn SchemaTls>>,
+    url: &str,
+    deadline: Instant,
+    max: u64,
+) -> Result<Fetched, EngineError> {
+    let mut current = gate.check(url)?;
+    for _ in 0..=MAX_REDIRECTS {
+        match once(gate, tls, &current, deadline, max)? {
+            Reply::Body(bytes) => {
+                return Ok(Fetched {
+                    url: current.url,
+                    bytes,
+                });
+            }
+            Reply::Redirect(location) => {
+                let next = resolve_reference(&location, &current.url)
+                    .ok_or_else(|| gate.failed(url, &format!("bad redirect to {location:?}")))?;
+                current = gate.check(&next)?;
+            }
+        }
+    }
+    Err(gate.failed(url, &format!("more than {MAX_REDIRECTS} redirects")))
+}
+
+fn once(
+    gate: &dyn Gate,
+    tls: Option<&Arc<dyn SchemaTls>>,
+    target: &SchemaUrl,
+    deadline: Instant,
+    max: u64,
+) -> Result<Reply, EngineError> {
+    let url = target.url.as_str();
+    let io = |e: std::io::Error| {
+        if matches!(
+            e.kind(),
+            std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+        ) {
+            gate.failed(url, &"the site took too long to answer")
+        } else {
+            gate.failed(url, &e)
+        }
+    };
+    let addresses: Vec<SocketAddr> = (target.host.as_str(), target.port)
+        .to_socket_addrs()
+        .map_err(|e| gate.failed(url, &format!("cannot look up {}: {e}", target.host)))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(gate.failed(url, &format!("{} has no address", target.host)));
+    }
+    // Every address must be allowed, not only the one used: a name
+    // that resolves inside the server's network is refused outright.
+    for a in &addresses {
+        gate.address(target, a.ip())?;
+    }
+    let mut last = None;
+    let mut tcp = None;
+    for (i, a) in addresses.iter().enumerate() {
+        let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
+        // Leave the later addresses their share of the time: an
+        // address that never answers (on Windows, even one that
+        // refuses, such as `::1` for `localhost` when only IPv4
+        // listens) must not use up the whole download's deadline.
+        let tries_left = u32::try_from(addresses.len() - i).unwrap_or(u32::MAX);
+        let wait = (left / tries_left).clamp(Duration::from_millis(1), CONNECT_TIMEOUT);
+        match TcpStream::connect_timeout(a, wait) {
+            Ok(s) => {
+                tcp = Some(s);
+                break;
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    let tcp = match tcp {
+        Some(t) => t,
+        None => return Err(io(last.unwrap_or_else(timed_out))),
+    };
+    // On the connection's own handle too: on Windows a timeout set on
+    // the clone below does not reach reads made through `tcp`, so
+    // without this a site that never answers holds the download past
+    // its limit. Each read then waits at most the time left now, and
+    // Deadline refuses to start one after the deadline.
+    let left = remaining(deadline).ok_or_else(|| io(timed_out()))?;
+    tcp.set_read_timeout(Some(left)).map_err(io)?;
+    tcp.set_write_timeout(Some(left)).map_err(io)?;
+    let sock = tcp.try_clone().map_err(io)?;
+    let inner: Box<dyn SchemaStream> = if target.secure {
+        let tls =
+            tls.ok_or_else(|| gate.failed(url, &"this program cannot make HTTPS connections"))?;
+        tls.wrap(tcp, &target.host)
+            .map_err(|e| gate.failed(url, &e))?
+    } else {
+        // Plain http:, which the gate allowed.
+        Box::new(tcp)
+    };
+    let mut stream = Deadline {
+        inner,
+        sock,
+        deadline,
+    };
+    let default_port = if target.secure { 443 } else { 80 };
+    let host_header = match (target.host.contains(':'), target.port) {
+        (true, p) if p == default_port => format!("[{}]", target.host),
+        (true, p) => format!("[{}]:{p}", target.host),
+        (false, p) if p == default_port => target.host.clone(),
+        (false, p) => format!("{}:{p}", target.host),
+    };
+    let request = format!(
+        "GET {} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: urdr/{}\r\n\
+         Accept: application/xml, text/xml, */*;q=0.5\r\nAccept-Encoding: identity\r\n\
+         Connection: close\r\n\r\n",
+        target.path,
+        env!("CARGO_PKG_VERSION"),
+    );
+    stream.write_all(request.as_bytes()).map_err(io)?;
+    stream.flush().map_err(io)?;
+    let mut reader = BufReader::new(stream);
+    let head = read_head(&mut reader).map_err(io)?;
+    let head = parse_head(&head).map_err(|e| gate.failed(url, &e))?;
+    if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
+        let location = head
+            .location
+            .ok_or_else(|| gate.failed(url, &"a redirect without a Location"))?;
+        return Ok(Reply::Redirect(location));
+    }
+    if head.status != 200 {
+        return Err(gate.failed(
+            url,
+            &format!("the site answered {} {}", head.status, head.reason),
+        ));
+    }
+    if head
+        .content_encoding
+        .as_deref()
+        .is_some_and(|e| !e.eq_ignore_ascii_case("identity"))
+    {
+        return Err(gate.failed(url, &"the site sent a compressed answer"));
+    }
+    let too_large = || {
+        gate.failed(
+            url,
+            &format!("the document is larger than the limit of {max} bytes"),
+        )
+    };
+    let body = match (head.chunked, head.content_length) {
+        (true, _) => read_chunked(&mut reader, max).map_err(|e| match e {
+            BodyError::TooLarge => too_large(),
+            BodyError::Bad(why) => gate.failed(url, &why),
+            BodyError::Io(e) => io(e),
+        })?,
+        (false, Some(n)) => {
+            if n > max {
+                return Err(too_large());
+            }
+            let mut body = vec![0; usize::try_from(n).map_err(|_| too_large())?];
+            reader.read_exact(&mut body).map_err(io)?;
+            body
+        }
+        (false, None) => {
+            let mut body = Vec::new();
+            let read = (&mut reader).take(max + 1).read_to_end(&mut body);
+            match read {
+                Ok(_) => {}
+                // Many servers close without TLS's close_notify; a
+                // cut-short document then fails as a schema.
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {}
+                Err(e) => return Err(io(e)),
+            }
+            if body.len() as u64 > max {
+                return Err(too_large());
+            }
+            body
+        }
+    };
+    Ok(Reply::Body(body))
 }
 
 fn timed_out() -> std::io::Error {

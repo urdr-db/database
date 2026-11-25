@@ -315,8 +315,10 @@ impl Engine {
     /// Sets what queries may reach outside the database: the folders,
     /// hosts and programs the server opens (architecture invariant 15).
     /// Without this call nothing is open, whatever the grants. Queries
-    /// read files in the opened folders by `file:` URI (`fn:doc`,
-    /// `fn:unparsed-text`, `fn:json-doc`). Clones of this engine share the
+    /// read files in the opened folders by `file:` URI, and fetch from the
+    /// opened hosts by `https:` or `http:` URI (`fn:doc`,
+    /// `fn:unparsed-text`, `fn:json-doc`); `https:` needs the TLS of
+    /// [`Engine::with_schema_sites`]. Clones of this engine share the
     /// setting.
     #[must_use]
     pub fn with_sandbox(self, sandbox: Sandbox) -> Self {
@@ -331,8 +333,11 @@ impl Engine {
     /// schema is ever fetched. Downloaded copies are kept in the folder
     /// `#schemas` under the engine's root and reused until an
     /// administrator refreshes them ([`Session::refresh_schemas`]).
+    /// Queries fetch `https:` addresses from the hosts the sandbox opens
+    /// ([`Engine::with_sandbox`]) over the same TLS.
     #[must_use]
     pub fn with_schema_sites(mut self, sites: SchemaSites, tls: Arc<dyn SchemaTls>) -> Self {
+        self.resources.set_tls(Arc::clone(&tls));
         self.web = Arc::new(schemas::Web::new(self.resources.root(), sites, Some(tls)));
         self
     }
