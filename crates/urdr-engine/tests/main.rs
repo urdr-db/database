@@ -31,6 +31,7 @@ mod sandbox_expath_file;
 mod sandbox_expath_write;
 mod sandbox_files;
 mod sandbox_hosts;
+mod sandbox_openings;
 mod schema_import;
 mod slice1;
 mod stored_modules;

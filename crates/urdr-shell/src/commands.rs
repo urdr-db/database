@@ -213,6 +213,31 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "show what the server has counted: connections, requests, sizes",
     ),
     (
+        "sandbox",
+        "",
+        "list the folders and hosts queries may reach, and the folder roots",
+    ),
+    (
+        "open-folder",
+        "DIR [write]",
+        "let queries read DIR, a folder under a folder root (and write in it with write)",
+    ),
+    (
+        "close-folder",
+        "DIR",
+        "close a folder opened with open-folder",
+    ),
+    (
+        "open-host",
+        "PATTERN",
+        "let queries fetch from PATTERN (example.org, *.example.org[:PORT], http://name)",
+    ),
+    (
+        "close-host",
+        "PATTERN",
+        "close a host opened with open-host",
+    ),
+    (
         "schemas",
         "",
         "list the sites schemas are downloaded from and the copies kept",
@@ -703,6 +728,22 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
             crate::admin::print_log(&entries, out)?;
         }
         ("metrics", []) => crate::admin::print_metrics(&rt.block_on(client.read_metrics())?, out)?,
+        ("sandbox", []) => crate::admin::print_sandbox(&rt.block_on(client.list_sandbox())?, out)?,
+        ("open-folder", [dir]) => {
+            crate::admin::print_sandbox(&rt.block_on(client.open_folder(dir, false))?, out)?;
+        }
+        ("open-folder", [dir, "write"]) => {
+            crate::admin::print_sandbox(&rt.block_on(client.open_folder(dir, true))?, out)?;
+        }
+        ("close-folder", [dir]) => {
+            crate::admin::print_sandbox(&rt.block_on(client.close_folder(dir))?, out)?;
+        }
+        ("open-host", [host]) => {
+            crate::admin::print_sandbox(&rt.block_on(client.open_host(host))?, out)?;
+        }
+        ("close-host", [host]) => {
+            crate::admin::print_sandbox(&rt.block_on(client.close_host(host))?, out)?;
+        }
         ("schemas", []) => crate::admin::print_schemas(&rt.block_on(client.list_schemas())?, out)?,
         ("add-schema-site", [site]) => {
             crate::admin::print_schemas(&rt.block_on(client.add_schema_site(site))?, out)?;

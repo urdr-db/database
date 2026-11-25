@@ -147,6 +147,42 @@ pub(crate) fn print_metrics(m: &v1::Metrics, out: &mut dyn Write) -> std::io::Re
     Ok(())
 }
 
+/// What queries may reach: one line per folder, host and folder root.
+pub(crate) fn print_sandbox(s: &v1::SandboxState, out: &mut dyn Write) -> std::io::Result<()> {
+    let mut any = false;
+    for (folders, from) in [
+        (&s.fixed_folders, "configuration"),
+        (&s.added_folders, "added"),
+    ] {
+        for f in folders {
+            let mode = if f.writable {
+                "read and write"
+            } else {
+                "read only"
+            };
+            writeln!(out, "folder {}  {mode}, {from}", f.path)?;
+            any = true;
+        }
+    }
+    for (hosts, from) in [(&s.fixed_hosts, "configuration"), (&s.added_hosts, "added")] {
+        for h in hosts {
+            writeln!(out, "host {h}  {from}")?;
+            any = true;
+        }
+    }
+    for r in &s.folder_roots {
+        writeln!(
+            out,
+            "folder root {r}  administrators may open folders under it"
+        )?;
+        any = true;
+    }
+    if !any {
+        writeln!(out, "nothing is open to your queries")?;
+    }
+    Ok(())
+}
+
 pub(crate) fn print_schemas(s: &v1::SchemaState, out: &mut dyn Write) -> std::io::Result<()> {
     let sites = |list: &[String]| {
         if list.is_empty() {
@@ -330,6 +366,35 @@ mod tests {
         assert!(lines[3].ends_with("2.0 ms"), "{text}");
         assert_eq!(lines[4], "HTTP API: 200 x3, 401 x1; average 1.0 ms");
         assert_eq!(lines[5], "database dict: 2.5 MB");
+    }
+
+    #[test]
+    fn sandbox() {
+        let s = v1::SandboxState {
+            folder_roots: vec!["/srv/editions".into()],
+            fixed_folders: vec![v1::OpenFolder {
+                path: "/srv/import".into(),
+                writable: false,
+            }],
+            added_folders: vec![v1::OpenFolder {
+                path: "/srv/editions/out".into(),
+                writable: true,
+            }],
+            fixed_hosts: vec!["*.example.org".into()],
+            added_hosts: vec!["http://intranet:8080".into()],
+        };
+        assert_eq!(
+            printed(|o| print_sandbox(&s, o)),
+            "folder /srv/import  read only, configuration\n\
+             folder /srv/editions/out  read and write, added\n\
+             host *.example.org  configuration\n\
+             host http://intranet:8080  added\n\
+             folder root /srv/editions  administrators may open folders under it\n"
+        );
+        assert_eq!(
+            printed(|o| print_sandbox(&v1::SandboxState::default(), o)),
+            "nothing is open to your queries\n"
+        );
     }
 
     #[test]

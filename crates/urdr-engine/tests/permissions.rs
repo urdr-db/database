@@ -92,6 +92,7 @@ fn setup(grants: &[Grant]) -> (tempfile::TempDir, Engine) {
         &SandboxConfig {
             folders: vec![open.clone()],
             write_folders: Vec::new(),
+            folder_roots: Vec::new(),
             hosts: vec!["example.org".into()],
             programs: vec![std::env::current_exe().unwrap()],
         },

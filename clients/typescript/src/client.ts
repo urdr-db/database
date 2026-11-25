@@ -15,6 +15,7 @@ import {
   TRANSACTIONS_MINOR,
   METRICS_MINOR,
   SCHEMAS_MINOR,
+  SANDBOX_MINOR,
   TOKENS_MINOR,
   INDEX_ADMIN_MINOR,
   FULLTEXT_LEMMAS_MINOR,
@@ -771,6 +772,33 @@ export interface SchemaState {
   addedSites: string[];
   /** The kept copies, by address. */
   copies: SchemaCopy[];
+}
+
+/** A folder queries may read, and write when `writable` (protocol 1.15). */
+export interface OpenFolder {
+  /** The folder's full path on the server. */
+  path: string;
+  /** Whether queries may also write there. */
+  writable: boolean;
+}
+
+/**
+ * The folders and hosts queries may reach (protocol 1.15). What a user sees
+ * depends on their grants: administrators see everything, the `files`
+ * grant shows the folders and the `network` grant the hosts. Only
+ * administrators see `folderRoots`.
+ */
+export interface SandboxState {
+  /** Folders under which administrators may open more folders. */
+  folderRoots: string[];
+  /** Folders from the server's configuration; only it can change them. */
+  fixedFolders: OpenFolder[];
+  /** Folders administrators opened; the server keeps them. */
+  addedFolders: OpenFolder[];
+  /** Host patterns from the server's configuration. */
+  fixedHosts: string[];
+  /** Host patterns administrators opened; the server keeps them. */
+  addedHosts: string[];
 }
 
 export interface ServerMetrics {
@@ -2047,6 +2075,90 @@ export class Client {
           onError: reject,
         },
       );
+    });
+  }
+
+  /**
+   * The folders and hosts queries may reach (protocol 1.15). Users see the
+   * parts their grants cover; see {@link SandboxState}.
+   */
+  listSandbox(): Promise<SandboxState> {
+    return this.manageSandbox({ action: v1.SandboxAction.LIST });
+  }
+
+  /**
+   * Opens `folder` (a full path on the server) to queries, for reading, and
+   * for writing too when `writable`. The folder must exist and lie under one
+   * of the server's folder roots (`--allow-folder-root`). It applies at
+   * once and the server keeps it. Administrators only.
+   */
+  openFolder(folder: string, writable = false): Promise<SandboxState> {
+    return this.manageSandbox({ action: v1.SandboxAction.ADD_FOLDER, folder, writable });
+  }
+
+  /**
+   * Closes a folder an administrator opened. Folders from the server's
+   * configuration fail with `urdr:PERM0001`. Administrators only.
+   */
+  closeFolder(folder: string): Promise<SandboxState> {
+    return this.manageSandbox({ action: v1.SandboxAction.REMOVE_FOLDER, folder });
+  }
+
+  /**
+   * Opens a host to queries: `api.example.org`, `*.example.org`
+   * (subdomains only), optionally with `:PORT`. Addresses inside the
+   * server's own network stay refused. Administrators only.
+   */
+  openHost(host: string): Promise<SandboxState> {
+    return this.manageSandbox({ action: v1.SandboxAction.ADD_HOST, host });
+  }
+
+  /**
+   * Closes a host an administrator opened. Hosts from the server's
+   * configuration fail with `urdr:PERM0001`. Administrators only.
+   */
+  closeHost(host: string): Promise<SandboxState> {
+    return this.manageSandbox({ action: v1.SandboxAction.REMOVE_HOST, host });
+  }
+
+  private manageSandbox(request: {
+    action: v1.SandboxAction;
+    folder?: string;
+    writable?: boolean;
+    host?: string;
+  }): Promise<SandboxState> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < SANDBOX_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot list or change the folders and hosts queries may reach; that needs 1.${SANDBOX_MINOR}`,
+        ),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      let state: SandboxState | undefined;
+      this.request(v1.FrameType.MANAGE_SANDBOX, request, {
+        onFrame: (f) => {
+          if (f.type === v1.FrameType.SANDBOX_STATE) {
+            const folder = (o: v1.OpenFolder): OpenFolder => ({ path: o.path, writable: o.writable });
+            state = {
+              folderRoots: [...f.message.folderRoots],
+              fixedFolders: f.message.fixedFolders.map(folder),
+              addedFolders: f.message.addedFolders.map(folder),
+              fixedHosts: [...f.message.fixedHosts],
+              addedHosts: [...f.message.addedHosts],
+            };
+            return false;
+          }
+          if (f.type === v1.FrameType.RESOURCE_DONE) {
+            if (state) resolve(state);
+            else reject(new Error("the server sent no sandbox state"));
+            return true;
+          }
+          return false;
+        },
+        onError: reject,
+      });
     });
   }
 

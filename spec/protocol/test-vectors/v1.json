@@ -1558,6 +1558,55 @@
         "collection": "haller/archive"
       },
       "frame": "000000247800000000300a0c64696374696f6e6172696573120e68616c6c65722f61726368697665"
+    },
+    {
+      "name": "manage-sandbox-add-folder",
+      "requestId": 31,
+      "type": "FRAME_TYPE_MANAGE_SANDBOX",
+      "message": {
+        "action": "SANDBOX_ACTION_ADD_FOLDER",
+        "folder": "/srv/editions/letters",
+        "writable": true
+      },
+      "frame": "0000002179000000001f080212152f7372762f65646974696f6e732f6c6574746572731801"
+    },
+    {
+      "name": "manage-sandbox-add-host",
+      "requestId": 32,
+      "type": "FRAME_TYPE_MANAGE_SANDBOX",
+      "message": {
+        "action": "SANDBOX_ACTION_ADD_HOST",
+        "host": "*.tei-c.org"
+      },
+      "frame": "000000157900000000200804220b2a2e7465692d632e6f7267"
+    },
+    {
+      "name": "sandbox-state",
+      "requestId": 31,
+      "type": "FRAME_TYPE_SANDBOX_STATE",
+      "message": {
+        "folderRoots": [
+          "/srv/editions"
+        ],
+        "fixedFolders": [
+          {
+            "path": "/srv/shared"
+          }
+        ],
+        "addedFolders": [
+          {
+            "path": "/srv/editions/letters",
+            "writable": true
+          }
+        ],
+        "fixedHosts": [
+          "www.tei-c.org"
+        ],
+        "addedHosts": [
+          "*.tei-c.org"
+        ]
+      },
+      "frame": "0000005b7a000000001f0a0d2f7372762f65646974696f6e73120d0a0b2f7372762f7368617265641a190a152f7372762f65646974696f6e732f6c6574746572731001220d7777772e7465692d632e6f72672a0b2a2e7465692d632e6f7267"
     }
   ]
 }

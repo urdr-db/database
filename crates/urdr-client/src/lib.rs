@@ -48,7 +48,7 @@ use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
     FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, METRICS_MINOR,
-    Message, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
+    Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -1238,6 +1238,83 @@ impl Client {
         })
         .await?;
         state.ok_or_else(|| ClientError::Protocol("the server sent no schema state".into()))
+    }
+
+    /// What is open to queries outside the database: the folder roots,
+    /// the folders and hosts of the server's configuration and those
+    /// administrators added (protocol 1.15). Administrators see
+    /// everything; a user with the `files` grant sees the folders, one
+    /// with `network` the hosts.
+    pub async fn list_sandbox(&mut self) -> Result<v1::SandboxState, ClientError> {
+        self.manage_sandbox(v1::SandboxAction::List, "", false, "")
+            .await
+    }
+
+    /// Opens `folder`, an existing folder under one of the server's folder
+    /// roots, to queries: for reading, or for writing too with `writable`.
+    /// For a folder already opened, sets `writable`. It applies at once
+    /// and the server keeps it. Administrators only; a folder under no
+    /// root fails with `urdr:RES0003`.
+    pub async fn open_folder(
+        &mut self,
+        folder: &str,
+        writable: bool,
+    ) -> Result<v1::SandboxState, ClientError> {
+        self.manage_sandbox(v1::SandboxAction::AddFolder, folder, writable, "")
+            .await
+    }
+
+    /// Closes a folder an administrator opened. One of the server's
+    /// configuration fails with `urdr:PERM0001`. Administrators only.
+    pub async fn close_folder(&mut self, folder: &str) -> Result<v1::SandboxState, ClientError> {
+        self.manage_sandbox(v1::SandboxAction::RemoveFolder, folder, false, "")
+            .await
+    }
+
+    /// Opens a host to queries: `example.org`, `*.example.org`, optionally
+    /// with `:PORT`, or `http://name[:PORT]` for plain `http:` too. It
+    /// applies at once and the server keeps it. Administrators only.
+    pub async fn open_host(&mut self, host: &str) -> Result<v1::SandboxState, ClientError> {
+        self.manage_sandbox(v1::SandboxAction::AddHost, "", false, host)
+            .await
+    }
+
+    /// Closes a host an administrator opened. One of the server's
+    /// configuration fails with `urdr:PERM0001`. Administrators only.
+    pub async fn close_host(&mut self, host: &str) -> Result<v1::SandboxState, ClientError> {
+        self.manage_sandbox(v1::SandboxAction::RemoveHost, "", false, host)
+            .await
+    }
+
+    async fn manage_sandbox(
+        &mut self,
+        action: v1::SandboxAction,
+        folder: &str,
+        writable: bool,
+        host: &str,
+    ) -> Result<v1::SandboxState, ClientError> {
+        if self.minor() < SANDBOX_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot list or change what queries may reach \
+                 (it needs protocol 1.{SANDBOX_MINOR})"
+            )));
+        }
+        let mut state = None;
+        let msg = Message::ManageSandbox(v1::ManageSandbox {
+            action: action as i32,
+            folder: folder.into(),
+            writable,
+            host: host.into(),
+        });
+        self.request(msg, |m| match m {
+            Message::SandboxState(s) => {
+                state = Some(s);
+                Ok(())
+            }
+            m => Err(unexpected("SandboxState", &m)),
+        })
+        .await?;
+        state.ok_or_else(|| ClientError::Protocol("the server sent no sandbox state".into()))
     }
 
     /// Stores a document, in pieces if it is larger than a frame. Returns

@@ -39,6 +39,21 @@ pub enum SchemaCommand {
     Forget(Vec<String>),
 }
 
+/// What a `ManageSandbox` asks (spec/protocol §4d, P1-21).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SandboxCommand {
+    /// Only list what is open.
+    List,
+    /// Open a folder under a folder root, writable or not.
+    AddFolder(std::path::PathBuf, bool),
+    /// Close a folder an administrator opened.
+    RemoveFolder(std::path::PathBuf),
+    /// Open a host pattern.
+    AddHost(String),
+    /// Close a host pattern an administrator opened.
+    RemoveHost(String),
+}
+
 /// A change to users, roles or grants (spec/protocol §4b).
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
@@ -358,6 +373,19 @@ pub trait Backend: Send + Sync + 'static {
         Err(EngineError::new(
             ErrorCode::NIMP0001,
             "this server does not download schemas",
+        ))
+    }
+    /// Does `command` and returns what is open to queries after it, as
+    /// `user` may see it.
+    fn manage_sandbox(
+        &self,
+        user: &str,
+        command: SandboxCommand,
+    ) -> Result<urdr_engine::SandboxList, EngineError> {
+        let _ = (user, command);
+        Err(EngineError::new(
+            ErrorCode::NIMP0001,
+            "this server opens nothing to queries",
         ))
     }
 }
@@ -694,6 +722,30 @@ impl Backend for Engine {
             }
         }
         Ok((session.schema_sites(), session.schema_copies()?))
+    }
+
+    fn manage_sandbox(
+        &self,
+        user: &str,
+        command: SandboxCommand,
+    ) -> Result<urdr_engine::SandboxList, EngineError> {
+        let session = self.session(user);
+        match command {
+            SandboxCommand::List => {}
+            SandboxCommand::AddFolder(path, writable) => {
+                session.open_folder(&path, writable)?;
+            }
+            SandboxCommand::RemoveFolder(path) => {
+                session.close_folder(&path)?;
+            }
+            SandboxCommand::AddHost(host) => {
+                session.open_host(&host)?;
+            }
+            SandboxCommand::RemoveHost(host) => {
+                session.close_host(&host)?;
+            }
+        }
+        Ok(session.sandbox())
     }
 }
 

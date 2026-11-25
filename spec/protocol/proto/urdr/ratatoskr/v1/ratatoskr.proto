@@ -134,6 +134,10 @@ enum FrameType {
   FRAME_TYPE_CREATE_RANGE_INDEX = 118;        // client -> server
   FRAME_TYPE_DROP_RANGE_INDEX = 119;          // client -> server
   FRAME_TYPE_SET_COLLECTION_SETTINGS = 120;   // client -> server
+  // The folders and hosts open to queries, from 1.15 (request id chosen by
+  // the client).
+  FRAME_TYPE_MANAGE_SANDBOX = 121;  // client -> server
+  FRAME_TYPE_SANDBOX_STATE = 122;   // server -> client
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -1506,6 +1510,70 @@ message SchemaState {
   repeated string added_sites = 2;
   // By address.
   repeated SchemaCopy copies = 3;
+}
+
+// ---------------------------------------------------------------------------
+// The sandbox: what queries may reach outside the database (protocol 1.15)
+// ---------------------------------------------------------------------------
+//
+// A query reads files only in folders the server opens, writes only in
+// folders it opens for writing, and fetches only from hosts it opens, and
+// only for users with the `files` or `network` grant. The server's
+// configuration opens some, which only it can change; administrators open
+// more while the server runs: hosts freely, folders only under the
+// configuration's folder roots. The server keeps those and applies them at
+// once.
+
+enum SandboxAction {
+  SANDBOX_ACTION_UNSPECIFIED = 0;
+  // What is open. Administrators see everything; a user with the `files`
+  // grant sees the folders, one with `network` the hosts; anyone else
+  // gets empty lists.
+  SANDBOX_ACTION_LIST = 1;
+  // Opens `folder`, an existing folder under a folder root, for reading,
+  // or for writing too when `writable` is set; for a folder already
+  // added, sets `writable`. Administrators only.
+  SANDBOX_ACTION_ADD_FOLDER = 2;
+  // Closes `folder`, one an administrator opened. Administrators only.
+  SANDBOX_ACTION_REMOVE_FOLDER = 3;
+  // Opens `host`, a pattern such as "example.org", "*.example.org" or
+  // "http://intranet:8080". Administrators only.
+  SANDBOX_ACTION_ADD_HOST = 4;
+  // Closes `host`, one an administrator opened. Administrators only.
+  SANDBOX_ACTION_REMOVE_HOST = 5;
+}
+
+// Does `action`. Answered with one SandboxState, the state after it, then
+// ResourceDone; or Error: urdr:PERM0001 for a user who is not an
+// administrator (except for LIST), or for closing a folder or host of the
+// server's configuration; urdr:RES0003 for a folder that does not exist or
+// lies under no folder root, or a malformed host; urdr:RES0001 for closing
+// one that is not open.
+message ManageSandbox {
+  SandboxAction action = 1;
+  string folder = 2;
+  bool writable = 3;
+  string host = 4;
+}
+
+// A folder open to queries.
+message OpenFolder {
+  // Its path on the server.
+  string path = 1;
+  // Queries may write in it too.
+  bool writable = 2;
+}
+
+message SandboxState {
+  // Folders under which administrators may open more; shown to
+  // administrators only.
+  repeated string folder_roots = 1;
+  // From the server's configuration; only it can change them.
+  repeated OpenFolder fixed_folders = 2;
+  // Opened by administrators; the server keeps them.
+  repeated OpenFolder added_folders = 3;
+  repeated string fixed_hosts = 4;
+  repeated string added_hosts = 5;
 }
 
 // ---------------------------------------------------------------------------

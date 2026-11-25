@@ -228,6 +228,8 @@ pub(crate) struct Resources {
     /// What queries may reach outside the database (architecture
     /// invariant 15); set by `Engine::with_sandbox`.
     sandbox: RwLock<Arc<Sandbox>>,
+    /// The folders and hosts administrators open while the server runs.
+    pub(crate) openings: crate::openings::Openings,
     /// TLS for queries' `https:` fetches; set by `Engine::with_schema_sites`.
     tls: RwLock<Option<Arc<dyn crate::fetch::SchemaTls>>>,
 }
@@ -496,6 +498,7 @@ impl Resources {
             plans: crate::plans::PlanCache::default(),
             build_threads,
             sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
+            openings: crate::openings::Openings::default(),
             tls: RwLock::new(None),
         })
     }

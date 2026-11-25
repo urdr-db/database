@@ -1106,6 +1106,33 @@ async fn dispatch<B: Backend>(
                 }
             }
         }
+        Message::ManageSandbox(m) => {
+            use crate::backend::SandboxCommand;
+            use v1::SandboxAction;
+            let command = match SandboxAction::try_from(m.action) {
+                Ok(SandboxAction::List) => Some(SandboxCommand::List),
+                Ok(SandboxAction::AddFolder) => {
+                    Some(SandboxCommand::AddFolder(m.folder.into(), m.writable))
+                }
+                Ok(SandboxAction::RemoveFolder) => {
+                    Some(SandboxCommand::RemoveFolder(m.folder.into()))
+                }
+                Ok(SandboxAction::AddHost) => Some(SandboxCommand::AddHost(m.host)),
+                Ok(SandboxAction::RemoveHost) => Some(SandboxCommand::RemoveHost(m.host)),
+                Ok(SandboxAction::Unspecified) | Err(_) => None,
+            };
+            match command {
+                Some(command) => spawn_list(rid, started, ctx, move |b, u, _| {
+                    b.manage_sandbox(u, command)
+                        .map(|list| vec![admin::sandbox_state(list)])
+                }),
+                None => {
+                    let error =
+                        EngineError::new(ErrorCode::RES0003, "ManageSandbox needs an action");
+                    finish(rid, ctx, Err(error)).await;
+                }
+            }
+        }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
                 .map(|(c, r)| admin::collection_lists(c, &r, budget))
@@ -1168,6 +1195,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ReadServerLog
             | FrameType::ReadMetrics
             | FrameType::ManageSchemas
+            | FrameType::ManageSandbox
             | FrameType::CreateToken
             | FrameType::RevokeToken
     )

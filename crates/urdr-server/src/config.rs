@@ -34,6 +34,7 @@
 //! [sandbox]
 //! folders = ["/srv/urdr/import"]           # read only
 //! write_folders = ["/srv/urdr/export"]     # read and write
+//! folder_roots = ["/srv/editions"]         # administrators open more here
 //! hosts = ["*.example.org"]
 //! programs = []
 //!
@@ -236,6 +237,7 @@ struct FileLimits {
 struct FileSandbox {
     folders: Option<Vec<PathBuf>>,
     write_folders: Option<Vec<PathBuf>>,
+    folder_roots: Option<Vec<PathBuf>>,
     hosts: Option<Vec<String>>,
     programs: Option<Vec<PathBuf>>,
 }
@@ -325,6 +327,8 @@ pub struct Overrides {
     pub folders: Vec<PathBuf>,
     /// `--allow-folder-write`.
     pub write_folders: Vec<PathBuf>,
+    /// `--allow-folder-root`.
+    pub folder_roots: Vec<PathBuf>,
     /// `--allow-host`.
     pub hosts: Vec<String>,
     /// `--allow-program`.
@@ -394,6 +398,9 @@ pub struct Config {
     pub folders: Vec<PathBuf>,
     /// Folders open to queries for writing too.
     pub write_folders: Vec<PathBuf>,
+    /// Folders under which administrators may open more while the server
+    /// runs.
+    pub folder_roots: Vec<PathBuf>,
     /// Hosts open to queries.
     pub hosts: Vec<String>,
     /// Programs open to queries.
@@ -609,6 +616,7 @@ pub fn load(
     };
     let folders = list(overrides.folders, file.sandbox.folders);
     let write_folders = list(overrides.write_folders, file.sandbox.write_folders);
+    let folder_roots = list(overrides.folder_roots, file.sandbox.folder_roots);
     let programs = list(overrides.programs, file.sandbox.programs);
     let hosts = if overrides.hosts.is_empty() {
         file.sandbox.hosts.unwrap_or_default()
@@ -676,6 +684,7 @@ pub fn load(
         build_threads,
         folders,
         write_folders,
+        folder_roots,
         hosts,
         programs,
         schema_hosts,
@@ -856,6 +865,7 @@ build_threads = 2
 [sandbox]
 folders = ["import"]
 write_folders = ["export"]
+folder_roots = ["editions"]
 hosts = ["*.example.org"]
 
 [studio]
@@ -898,6 +908,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.cache, 256 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.write_folders, [dir.path().join("export")]);
+        assert_eq!(c.folder_roots, [dir.path().join("editions")]);
         assert_eq!(c.hosts, ["*.example.org"]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
         assert_eq!(c.origins, ["https://studio.example.org"]);

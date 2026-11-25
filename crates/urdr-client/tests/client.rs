@@ -1411,6 +1411,62 @@ async fn administrators_edit_the_schema_sites() {
 }
 
 #[tokio::test]
+async fn administrators_open_folders_and_hosts() {
+    let roots = tempfile::tempdir().unwrap();
+    let root = roots.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join("editions/letters")).unwrap();
+    let sandbox = urdr_engine::Sandbox::new(
+        &urdr_engine::SandboxConfig {
+            folder_roots: vec![root.join("editions")],
+            hosts: vec!["www.tei-c.org".into()],
+            ..urdr_engine::SandboxConfig::default()
+        },
+        &[],
+    )
+    .unwrap();
+    let server = start_with(|e| e.with_sandbox(sandbox)).await;
+    let mut db = admin(&server).await;
+    let letters = root.join("editions/letters");
+    let letters = letters.to_str().unwrap();
+
+    let state = db.list_sandbox().await.unwrap();
+    assert_eq!(state.fixed_hosts, ["www.tei-c.org"]);
+    assert_eq!(state.folder_roots.len(), 1);
+    let state = db.open_folder(letters, true).await.unwrap();
+    assert_eq!(
+        state.added_folders,
+        [v1::OpenFolder {
+            path: letters.into(),
+            writable: true,
+        }]
+    );
+    let state = db.open_host("*.example.org").await.unwrap();
+    assert_eq!(state.added_hosts, ["*.example.org"]);
+    let outside = root.to_str().unwrap();
+    let e = db.open_folder(outside, false).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0003"), "{e}");
+    let e = db.close_host("www.tei-c.org").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+
+    // A user without grants sees nothing and changes nothing.
+    db.create_user("ada", "ada's long password").await.unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    assert_eq!(
+        ada.list_sandbox().await.unwrap(),
+        v1::SandboxState::default()
+    );
+    let e = ada.close_folder(letters).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+
+    let state = db.close_folder(letters).await.unwrap();
+    assert!(state.added_folders.is_empty());
+    let state = db.close_host("*.example.org").await.unwrap();
+    assert!(state.added_hosts.is_empty());
+}
+
+#[tokio::test]
 async fn queries_choose_their_language_and_serialization() {
     let server = start().await;
     let mut db = admin(&server).await;
