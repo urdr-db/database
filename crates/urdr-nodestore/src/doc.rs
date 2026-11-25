@@ -57,6 +57,10 @@ pub struct StoredDocument {
     doc: u64,
     records: Vec<Record>,
     names: HashMap<u32, Arc<Name>>,
+    /// Each name of `names` as the query engine sees it, built once:
+    /// [`TreeSource::name`] is asked for every node a path step tests,
+    /// and building the name each time made up to four allocations.
+    qnames: HashMap<u32, XQName>,
     nodes: Vec<Links>,
     document_uri: Option<Arc<str>>,
     partial: bool,
@@ -118,11 +122,19 @@ impl StoredDocument {
         if nodes.is_empty() {
             return Err(corrupt("document has no document node"));
         }
+        let qnames = names
+            .iter()
+            .map(|(&id, n)| {
+                let q = XQName::new(n.uri.as_deref(), n.prefix.as_deref(), &n.local);
+                (id, q)
+            })
+            .collect();
         Ok(Self {
             tree_id: TreeId::fresh(),
             doc,
             records,
             names,
+            qnames,
             nodes,
             document_uri: None,
             partial: false,
@@ -401,8 +413,7 @@ impl TreeSource for StoredDocument {
     fn name(&self, node: NodeKey) -> Option<XQName> {
         match self.body(node)? {
             Body::Element { name, .. } | Body::Attribute { name, .. } => {
-                let n = self.name_parts(*name)?;
-                Some(XQName::new(n.uri.as_deref(), n.prefix.as_deref(), &n.local))
+                self.qnames.get(name).cloned()
             }
             Body::Pi { target, .. } => Some(XQName::local(target)),
             _ => None,
