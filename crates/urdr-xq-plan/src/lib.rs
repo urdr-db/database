@@ -50,6 +50,7 @@ mod explain;
 mod fulltext;
 mod index;
 mod inline;
+mod keyed;
 mod lower;
 mod range;
 mod schema;
@@ -70,6 +71,7 @@ pub use index::{
     use_path_index,
 };
 pub use inline::inline_document_sources;
+pub use keyed::{KeyedPredicate, keyed_predicate};
 pub use lower::{LowerOptions, lower, lower_in, lower_with, lower_with_base};
 pub use range::{
     KeyKind, RangeBound, RangeField, RangeIndexSpec, RangeScanRef, operand_fits, range_scans,
