@@ -143,6 +143,68 @@ test("the offline app checks a project file against its schema with no server", 
   await context.setOffline(false);
 });
 
+const MAIN = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:include href="names.xsl"/>
+  <xsl:output method="text"/>
+  <xsl:template match="/letters">
+    <xsl:message>letters: <xsl:value-of select="count(letter)"/></xsl:message>
+    <xsl:apply-templates select="letter"/>
+    <xsl:value-of select="doc('places.xml')/places/place[1]"/>
+  </xsl:template>
+</xsl:stylesheet>`;
+
+const NAMES = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="letter">Dear <xsl:value-of select="upper-case(@to)"/>, </xsl:template>
+</xsl:stylesheet>`;
+
+test("the offline app runs a project stylesheet with no server", async ({ page, context }) => {
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Edition");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  // No network at all: the processor comes from the app's own copy.
+  await context.setOffline(true);
+
+  const keep = async (name: string, text: string) => {
+    await newFile(page, name);
+    await replaceDocument(page, text);
+    await page.keyboard.press("ControlOrMeta+s");
+    await expect(page.locator(".statusline")).toContainText("Kept in the project");
+  };
+  await keep("places.xml", "<places><place>Bern</place></places>");
+  await keep("letters.xml", '<letters><letter to="Haller"/><letter to="Gessner"/></letters>');
+  await keep("main.xsl", MAIN);
+
+  // The include is not in the project yet: the run says which file.
+  await page.getByRole("button", { name: /^Source none/ }).click();
+  await page.getByRole("form", { name: "Source document" }).getByRole("group", { name: "Open tabs" }).getByRole("button", { name: /letters\.xml/ }).click();
+  const run = page.locator(".page:not([hidden])").getByRole("button", { name: /^Run/ });
+  await expect(run).toBeEnabled();
+  await run.click();
+  const results = page.getByRole("region", { name: "Results" });
+  await expect(results.getByRole("alert").first()).toContainText("names.xsl is not in the project");
+  await expect(results.getByRole("alert").first().locator(".code-name")).toHaveText(/XTSE0165/);
+
+  // With it, the stylesheet runs: its include and fn:doc read from the
+  // project, its message counted.
+  await keep("names.xsl", NAMES);
+  await page.getByRole("tab", { name: /main\.xsl/ }).click();
+  await run.click();
+  await expect(page.locator(".statusline")).toContainText("in this browser");
+  const principal = results.getByRole("listitem", { name: "Principal result" });
+  await expect(principal.locator("pre")).toHaveText("Dear HALLER, Dear GESSNER, Bern");
+  await page.getByRole("tab", { name: /Messages/ }).click();
+  await expect(results.locator(".code-name", { hasText: "xsl:message" })).toHaveCount(1);
+  await expect(results).toContainText("letters: 2");
+  await context.setOffline(false);
+});
+
 test("the offline app's start screen folds the login away while no saved server answers", async ({ page }) => {
   await page.goto("./");
   // A project to list, kept in the browser.
