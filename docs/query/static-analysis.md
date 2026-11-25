@@ -46,8 +46,8 @@ chooses, and each kind is analyzed by a function of its own: a level
 holds what its own kind needs and not room for every kind. In a debug
 build that brought a level from 27 to 40 KB of stack down to 2 to 4 KB,
 and the deepest nesting the parser accepts (395 nested `for` expressions)
-from 15.3 MB, close to the 16 MiB of the server's query threads, to
-1.0 MB. A release build needed 0.4 MB before and after.
+from 14.9 MiB, close to the 16 MiB of the server's query threads, to
+1.0 MiB. A release build needed 0.4 MiB before and after.
 `crates/urdr-xq-analyze/tests/nesting_stack.rs` analyzes each kind of
 nesting at that depth with 4 MiB of stack in a debug build and 1 MiB in
 a release build. The XQuery an XSLT stylesheet compiles to nests deeply,
