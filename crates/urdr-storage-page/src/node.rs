@@ -31,6 +31,24 @@
 //! In an inner page, each value is the 8-byte page ID of the child holding
 //! keys up to and including that slot's key; the link is the child for keys
 //! above the last slot.
+//!
+//! # Checking a page
+//!
+//! [`NodeRef::from_bytes`] and [`Node::open_bytes`] check the whole page
+//! before they hand out a view: the header, both fences and every slot. A
+//! damaged page is reported as [`NodeError::Corrupt`] instead of being
+//! trusted. The check reads every slot, so it costs as much as the page has
+//! entries, and a page's bytes need it only once: whoever keeps a page in
+//! memory may remember that its current bytes passed and view them again
+//! with [`NodeRef::from_checked_bytes`] or [`Node::open_checked_bytes`],
+//! which check nothing (decision `page-check-once`). The buffer manager
+//! keeps that mark per page version.
+//!
+//! A read-only view never reads outside the page and never panics, whatever
+//! the bytes are: an offset or length that points outside the page gives an
+//! empty key, fence or value. On a page that passed the check this never
+//! happens. It is a second net under the mark, so a view of bytes that
+//! were not checked after all gives a wrong answer and not a crash.
 
 use std::cmp::Ordering;
 
@@ -114,11 +132,31 @@ impl<'a> NodeRef<'a> {
     }
 
     /// Views the raw bytes of a whole page (as the buffer manager holds
-    /// them), checking that its header is consistent.
+    /// them), checking that its header, fences and slots are consistent.
+    ///
+    /// The check reads every slot. A caller that views the same bytes again
+    /// and again remembers that they passed and uses
+    /// [`from_checked_bytes`](Self::from_checked_bytes) from then on.
     pub fn from_bytes(page: &'a [u8; PAGE_SIZE]) -> Result<Self, NodeError> {
         let r = Self { p: payload(page) };
         r.check()?;
         Ok(r)
+    }
+
+    /// Views the raw bytes of a whole page that passed
+    /// [`from_bytes`](Self::from_bytes) and did not change since, without
+    /// checking them again.
+    ///
+    /// On bytes that would not pass, the view still never panics or reads
+    /// outside the page, but what it returns is meaningless.
+    pub fn from_checked_bytes(page: &'a [u8; PAGE_SIZE]) -> Self {
+        Self { p: payload(page) }
+    }
+
+    /// The `len` payload bytes from `at` on, or none if they would not lie
+    /// inside the page. On a page that passed the check they always do.
+    fn span(&self, at: usize, len: usize) -> &[u8] {
+        self.p.get(at..at + len).unwrap_or(&[])
     }
 
     fn check(&self) -> Result<(), NodeError> {
@@ -178,14 +216,12 @@ impl<'a> NodeRef<'a> {
 
     /// The lower fence (exclusive); empty means unbounded.
     pub fn lower(&self) -> &[u8] {
-        let (o, l) = (u16_at(self.p, 24), u16_at(self.p, 26));
-        &self.p[o..o + l]
+        self.span(u16_at(self.p, 24), u16_at(self.p, 26))
     }
 
     /// The upper fence (inclusive); empty means unbounded.
     pub fn upper(&self) -> &[u8] {
-        let (o, l) = (u16_at(self.p, 28), u16_at(self.p, 30));
-        &self.p[o..o + l]
+        self.span(u16_at(self.p, 28), u16_at(self.p, 30))
     }
 
     /// The prefix every key on the page shares.
@@ -197,21 +233,22 @@ impl<'a> NodeRef<'a> {
         u16_at(self.p, 6)
     }
 
+    /// Slot `i`: heap offset, suffix length, value length and head. A slot
+    /// outside the page (which a checked page has none of) reads as an
+    /// empty entry.
     fn slot(&self, i: usize) -> (usize, usize, usize, u32) {
         let s = HEADER + i * SLOT;
-        let head = u32::from_le_bytes(self.p[s + 8..s + 12].try_into().unwrap_or([0; 4]));
-        (
-            u16_at(self.p, s),
-            u16_at(self.p, s + 2),
-            u16_at(self.p, s + 4),
-            head,
-        )
+        let Some(b) = self.p.get(s..s + SLOT) else {
+            return (0, 0, 0, 0);
+        };
+        let head = u32::from_le_bytes(b[8..12].try_into().unwrap_or([0; 4]));
+        (u16_at(b, 0), u16_at(b, 2), u16_at(b, 4), head)
     }
 
     /// The stored suffix of entry `i`.
     pub fn suffix(&self, i: usize) -> &[u8] {
         let (o, kl, _, _) = self.slot(i);
-        &self.p[o..o + kl]
+        self.span(o, kl)
     }
 
     /// The full key of entry `i`.
@@ -226,7 +263,7 @@ impl<'a> NodeRef<'a> {
     /// The value of entry `i`.
     pub fn value(&self, i: usize) -> &[u8] {
         let (o, kl, vl, _) = self.slot(i);
-        &self.p[o + kl..o + kl + vl]
+        self.span(o + kl, vl)
     }
 
     /// Whether `key` lies within the fences.
@@ -303,12 +340,12 @@ impl<'a> NodeRef<'a> {
 
     /// Free bytes, counting dead space a compaction would reclaim.
     pub fn free_space(&self) -> usize {
-        u16_at(self.p, 2) - HEADER - self.len() * SLOT + u16_at(self.p, 4)
+        (u16_at(self.p, 2) + u16_at(self.p, 4)).saturating_sub(HEADER + self.len() * SLOT)
     }
 
     /// Bytes the entries, fences and slots take.
     pub fn used_space(&self) -> usize {
-        PAYLOAD - HEADER - self.free_space()
+        (PAYLOAD - HEADER).saturating_sub(self.free_space())
     }
 }
 
@@ -395,6 +432,18 @@ impl<'a> Node<'a> {
     pub fn open_bytes(page: &'a mut [u8; PAGE_SIZE]) -> Result<Self, NodeError> {
         NodeRef::from_bytes(page)?;
         Ok(Self { page })
+    }
+
+    /// Like [`open_bytes`](Self::open_bytes), for a page whose bytes passed
+    /// the check ([`NodeRef::from_bytes`]) and did not change since: it
+    /// checks nothing.
+    ///
+    /// Unlike a read-only view, changing a page relies on the check: on
+    /// bytes that would not pass, an insert or a removal may panic. Use it
+    /// only where the check and this call are under the same exclusive hold
+    /// of the page.
+    pub fn open_checked_bytes(page: &'a mut [u8; PAGE_SIZE]) -> Self {
+        Self { page }
     }
 
     /// A read-only view.
@@ -683,7 +732,82 @@ mod tests {
         assert!(matches!(NodeRef::new(&page), Err(NodeError::Corrupt(_))));
     }
 
+    /// Calls everything a read-only view offers.
+    fn read_everything(n: &NodeRef<'_>, key: &[u8]) {
+        let len = n.len();
+        let _ = (n.is_empty(), n.level(), n.link(), n.lower(), n.upper());
+        let _ = (n.prefix(), n.free_space(), n.used_space(), n.covers(key));
+        let _ = (n.search(key), n.get(key), n.child_for(key));
+        let _ = n.fits(key, b"value");
+        for i in [
+            0,
+            1,
+            len / 2,
+            len.saturating_sub(1),
+            len,
+            len + 1,
+            usize::from(u16::MAX),
+        ] {
+            let _ = (n.suffix(i), n.key(i), n.value(i));
+        }
+    }
+
+    #[test]
+    fn checked_view_skips_the_check() {
+        let mut page = PageBuf::zeroed();
+        let mut n = Node::init(&mut page, 0, b"a", b"z", Some(PageId(9))).unwrap();
+        n.insert(b"key", b"value").unwrap();
+        let checked = NodeRef::from_checked_bytes(page.as_bytes());
+        assert_eq!(checked.get(b"key"), Some(&b"value"[..]));
+        assert_eq!((checked.lower(), checked.upper()), (&b"a"[..], &b"z"[..]));
+        assert_eq!(checked.link(), Some(PageId(9)));
+        let mut m = Node::open_checked_bytes(page.as_bytes_mut());
+        m.insert(b"other", b"2").unwrap();
+        assert_eq!(NodeRef::new(&page).unwrap().len(), 2);
+        // A damaged page: the full check reports it; the unchecked view
+        // gives nonsense, but gives it without reading outside the page.
+        page.payload_mut()[0] = 0xff;
+        page.payload_mut()[1] = 0xff;
+        assert!(matches!(NodeRef::new(&page), Err(NodeError::Corrupt(_))));
+        let wrong = NodeRef::from_checked_bytes(page.as_bytes());
+        assert_eq!(wrong.len(), usize::from(u16::MAX));
+        assert_eq!(wrong.suffix(40_000), b"");
+        assert_eq!(wrong.value(40_000), b"");
+        read_everything(&wrong, b"key");
+    }
+
     proptest! {
+        /// A read-only view of bytes that never passed the check (random
+        /// ones, and a real page with bytes overwritten) answers every
+        /// question without a panic.
+        #[test]
+        fn unchecked_view_never_panics(
+            random in proptest::collection::vec(any::<u8>(), HEADER + 40 * SLOT),
+            damage in proptest::collection::vec((0usize..PAYLOAD, any::<u8>()), 0..12),
+            in_header in proptest::collection::vec((0usize..HEADER + 4 * SLOT, any::<u8>()), 0..6),
+            key in proptest::collection::vec(any::<u8>(), 0..24),
+            real in any::<bool>(),
+        ) {
+            let mut page = PageBuf::zeroed();
+            if real {
+                let mut n = Node::init(&mut page, 0, b"a", b"zzzz", None).unwrap();
+                for i in 0..60u32 {
+                    n.insert(format!("k{i:03}").as_bytes(), &[i as u8; 30]).unwrap();
+                }
+            } else {
+                page.payload_mut()[..random.len()].copy_from_slice(&random);
+            }
+            for (at, byte) in damage.into_iter().chain(in_header) {
+                page.payload_mut()[at] = byte;
+            }
+            read_everything(&NodeRef::from_checked_bytes(page.as_bytes()), &key);
+            // The full check never panics either, and a view it lets
+            // through reads the same bytes.
+            if let Ok(n) = NodeRef::new(&page) {
+                read_everything(&n, &key);
+            }
+        }
+
         /// Random inserts and removes match a BTreeMap, survive compaction,
         /// and a split keeps every entry on the right side of the separator.
         #[test]

@@ -143,6 +143,17 @@ is the right sibling, for range scans. An inner page's value is the 8-byte
 ID of the child that holds keys up to the slot's key; the link is the child
 for keys above the last slot.
 
+**Checking.** `NodeRef::from_bytes` and `Node::open_bytes` check a page
+before they hand out a view of it: the slots must not run into the heap,
+and both fences and every entry must lie inside the heap. The check reads
+every slot. Whoever keeps pages in memory needs it once per version of a
+page's bytes and then views the page with `NodeRef::from_checked_bytes` or
+`Node::open_checked_bytes`, which check nothing (decision
+`page-check-once`; the buffer manager keeps the mark, see
+`buffer-manager.md`). A read-only view never reads outside the page and
+never panics on any bytes: an offset that points outside gives an empty
+key or value. Changing a page relies on the check.
+
 **Limits.** A key plus value may take at most `MAX_ENTRY` bytes (1,004), so
 any page holds at least four entries next to two long fences; larger
 values go to overflow pages.
