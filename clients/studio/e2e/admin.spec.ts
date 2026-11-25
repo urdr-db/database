@@ -120,8 +120,9 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   await expect(account.getByRole("list", { name: "On the server" }).getByRole("listitem").filter({ hasText: /Allowed$/ })).toHaveCount(0);
   await as.getByRole("button", { name: "Browse", exact: true }).click();
   await as.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "drafts" }).click();
-  await expect(as.getByRole("button", { name: "Compact" })).toHaveCount(0);
-  await expect(as.getByRole("button", { name: "Drop database" })).toHaveCount(0);
+  await as.getByRole("region", { name: "Collection" }).getByRole("button", { name: "More" }).click();
+  await expect(as.getByRole("menuitem").filter({ hasText: /^(Compact|Back up|Drop database)/ })).toHaveCount(0);
+  await as.keyboard.press("Escape");
   await as.getByRole("row", { name: /1750 Collection/ }).click();
   await expect(as.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
 
@@ -161,9 +162,13 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await login(page);
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "archive" }).click();
-  await page.getByRole("button", { name: "Back up" }).click();
+  // Both are in the head bar's ⋯ menu.
+  const more = page.getByRole("region", { name: "Collection" }).getByRole("button", { name: "More" });
+  await more.click();
+  await page.getByRole("menuitem", { name: "Back up" }).click();
   await expect(page.getByText(/^Backed up archive:/)).toBeVisible();
-  await page.getByRole("button", { name: "Compact" }).click();
+  await more.click();
+  await page.getByRole("menuitem", { name: "Compact…" }).click();
   await dialog(page).getByRole("button", { name: "Compact" }).click();
   await expect(page.getByText(/^Compacted archive: .* → /)).toBeVisible();
 

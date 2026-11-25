@@ -1740,6 +1740,61 @@ textarea.input.mono {
   background: var(--surface);
 }
 
+/* Browse's panels wear the editor's toolbar: where the collection is, as
+   clickable steps in the location's mono, its counts after it, and the
+   previewed document's name. */
+.pickers .located.crumbs {
+  flex-wrap: nowrap;
+  gap: 6px;
+  font-family: var(--font-code);
+  color: var(--muted);
+}
+
+.pickers .located .crumb {
+  margin: 0 -2px;
+  padding: 1px 2px;
+}
+
+/* One row however narrow: the counts give way first, then the path. */
+.listing-bar {
+  flex-wrap: nowrap;
+}
+
+.listing-bar .located.crumbs {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.listing-bar .meta {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--sm);
+  color: var(--muted);
+  padding: 0 4px;
+}
+
+.listing-bar .tools {
+  flex: none;
+}
+
+.preview-bar + .facts {
+  padding-top: 12px;
+}
+
+.preview-bar .located {
+  min-width: 0;
+}
+
+.preview-bar .located .value {
+  max-width: none;
+}
+
+.preview-bar .tools {
+  flex: none;
+}
+
 .document-bar .check-state {
   gap: 6px;
   color: var(--muted);
@@ -5355,10 +5410,6 @@ body[data-resizing="y"] {
   margin-top: -8px;
 }
 
-/* A destructive action kept apart from the others in a head's actions. */
-.listing-head .actions .apart {
-  margin-right: 12px;
-}
 
 /* The schema languages, under Schema in a new file's kinds. */
 .segmented.wide.sub {
