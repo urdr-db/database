@@ -2523,8 +2523,10 @@ fn join(input: Option<Op>, step: Op) -> Op {
 
 /// Whether `op` calls `fn:position` or `fn:last` anywhere. A predicate
 /// that does depends on which children its step selected, so
-/// `//T[last() = 1]` cannot become `descendant::T[last() = 1]`.
-fn mentions_focus_position(op: &Op) -> bool {
+/// `//T[last() = 1]` cannot become `descendant::T[last() = 1]`, nor a
+/// filter over an index scan of every `T`
+/// ([`use_path_index`](crate::use_path_index)).
+pub(crate) fn mentions_focus_position(op: &Op) -> bool {
     matches!(op.kind, OpKind::Position | OpKind::Last)
         || crate::visit::children(op)
             .into_iter()

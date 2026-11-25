@@ -713,6 +713,23 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         None
     }
 
+    /// How many nodes [`scan_source`](Self::scan_source) would give for
+    /// scan `id`, when the query only counts them or asks whether there
+    /// are any: when every place the scan occurs is the whole argument of
+    /// `fn:count`, `fn:exists` or `fn:empty`
+    /// (`urdr_xq_plan::counts_its_argument`). A host can then count the
+    /// nodes in its index without reading their documents; the evaluator
+    /// asks for the number first and, given one, never asks for the
+    /// nodes. For a scan the query never counts, only asks about with
+    /// `fn:exists` or `fn:empty`, any number above zero stands for "some":
+    /// a host may stop at the first node. `None` if the host has no count,
+    /// in which case the evaluator asks [`scan_source`](Self::scan_source).
+    /// The default has none.
+    fn scan_count(&self, id: usize) -> Option<usize> {
+        let _ = id;
+        None
+    }
+
     /// The hits of full-text scan `id` (an `ft:search` the host's index
     /// answers, listed by `urdr_xq_plan::fulltext_scans`): the matching
     /// units with their scores, best first, ties in document order,
@@ -789,6 +806,25 @@ pub trait AvailableDocuments: fmt::Debug + Send + Sync {
     /// As for [`AvailableDocuments::collection`].
     fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
         Ok(self.collection(uri)?.into_iter().map(Item::Node).collect())
+    }
+
+    /// How many items [`collection_items`](Self::collection_items) would
+    /// give for collection `uri` (the default one for `None`), for a
+    /// call of `fn:collection` that is the whole argument of `fn:count`,
+    /// `fn:exists` or `fn:empty` (`urdr_xq_plan::counts_its_argument`):
+    /// the evaluator asks for the number first and, given one, never asks
+    /// for the items, so a host need not have read the documents. `None`
+    /// if the host cannot say without them (the default), in which case
+    /// the evaluator counts the items. A host that answers here may have
+    /// left the documents unread, so a wrapper around it has to pass this
+    /// method on: with the default, the evaluator would ask for items the
+    /// host never read.
+    ///
+    /// # Errors
+    /// As for [`AvailableDocuments::collection`].
+    fn collection_count(&self, uri: Option<&str>) -> Option<Result<usize, DynamicError>> {
+        let _ = uri;
+        None
     }
 
     /// The URIs of the documents of collection `uri` (the default one for

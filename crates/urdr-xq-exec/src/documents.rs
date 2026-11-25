@@ -24,7 +24,43 @@ pub(crate) fn call(
     Some(run(local, args, cx, span))
 }
 
-fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+/// How many items `fn:collection(args)` gives, for a call that is only
+/// counted: asks the host for the number
+/// ([`AvailableDocuments::collection_count`](crate::AvailableDocuments::collection_count)),
+/// which may know it without the documents, and counts the items when it
+/// has none. Fails as the call itself would.
+pub(crate) fn collection_size(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<usize> {
+    let uri = match resolved_uri("collection", args, cx, span)? {
+        Ok(uri) => uri,
+        Err(items) => return Ok(items.len()),
+    };
+    let with_span = |mut e: DynamicError| {
+        e.span = span;
+        e
+    };
+    let d =
+        cx.q.ctx
+            .documents
+            .as_deref()
+            .ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
+    match d.collection_count(uri.as_deref()) {
+        Some(n) => n.map_err(with_span),
+        None => d
+            .collection_items(uri.as_deref())
+            .map(|items| items.len())
+            .map_err(with_span),
+    }
+}
+
+/// The URI function `local` is called with, resolved; `None` for no
+/// argument or the empty sequence. `Err` holds the function's result
+/// when the URI already decides it.
+fn resolved_uri(
+    local: &str,
+    args: &[Vec<Item>],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Result<Option<String>, Vec<Item>>> {
     let uri = match args.first() {
         Some(arg) => uri_argument(arg, span)?,
         None => None,
@@ -32,11 +68,11 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
     // A relative URI resolves against the static base URI, if any, for
     // documents and collections alike (F&O 3.1, sections 14.6.1 and
     // 14.6.6).
-    let uri = match uri {
+    Ok(Ok(match uri {
         Some(u) => match crate::resources::resolve(&u, cx) {
             Ok(r) => Some(r),
             Err(_) if local == "doc-available" => {
-                return Ok(vec![Item::Atomic(AtomicValue::boolean(false))]);
+                return Ok(Err(vec![Item::Atomic(AtomicValue::boolean(false))]));
             }
             Err(why) => {
                 let (code, what) = if matches!(local, "doc" | "doc-available") {
@@ -52,6 +88,13 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
             }
         },
         None => None,
+    }))
+}
+
+fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let uri = match resolved_uri(local, args, cx, span)? {
+        Ok(uri) => uri,
+        Err(result) => return Ok(result),
     };
     let with_span = |mut e: DynamicError| {
         e.span = span;
