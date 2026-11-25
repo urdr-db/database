@@ -33,18 +33,19 @@ Urdr as a Rust library can use it.
 | List a collection's indexes | `\indexes` | no | yes | yes |
 | Show your own roles and grants | `\whoami` | no | yes | yes |
 | Read the server's request log (administrators) | no | no | yes | yes |
-| Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | no |
+| Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | yes |
 | Upgrade databases to a new data format ([guide](upgrading.md)) | `urdr upgrade` | no | no | no |
 | Import a folder tree | `urdr import`, `\import` | no | yes | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
-| Back up, list, restore and delete backups | no | no | yes | no |
+| Back up, list, restore and delete backups | no | no | yes | yes |
 | Declare a full-text index ([guide](full-text.md)) | `\create-fulltext-index` | no | yes | yes |
 | Declare a range index ([guide](indexes.md#range-indexes-declared)) | `\create-range-index` | no | yes | yes |
 | Turn a collection's value index off or on ([guide](indexes.md)) | `\value-index` | no | yes | yes |
 
 To build an application on the TypeScript client, see
-[Building an app in TypeScript](typescript/connecting.md).
+[Building an app in TypeScript](typescript/connecting.md); on the Rust
+client, [Building an app in Rust](rust/connecting.md).
 
 Missing entries are gaps in the tools, not in the server; they will be
 filled as the tools catch up. The shell reference

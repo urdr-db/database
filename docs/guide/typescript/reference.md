@@ -124,8 +124,8 @@ Explained in [Users, security and limits](../security.md). All need
 | `db.compactDatabase(name)` | Shrinks a database's files. [Compaction](../compaction.md) | `manage` |
 | `db.backupDatabase(name)` | Backs a database up into the server's backups folder. [Backups](../backups.md) | `manage` |
 | `db.listBackups(database?)` | The backups you may see. | |
-| `db.restoreDatabase(database, id, name)` | Makes a new database `name` from a backup. | `manage-users` |
-| `db.deleteBackup(database, id)` | Deletes a backup. | `manage-users` |
+| `db.restoreDatabase(database, id, name)` | Makes a new database `name` from a backup. | `admin` role |
+| `db.deleteBackup(database, id)` | Deletes a backup. | `admin` role |
 | `db.readServerLog(after, limit)` | The server's request log from an entry on. [Monitoring](../monitoring.md) | administrator |
 | `db.readMetrics()` | What the server has counted since it started. [Monitoring](../monitoring.md) | administrator |
 | `db.listSchemas()`, `db.addSchemaSite(site)`, `db.removeSchemaSite(site)`, `db.refreshSchemas(urls)`, `db.forgetSchemas(urls)` | Web sites schemas may be downloaded from, and the copies kept. [Schemas on the web](../validation.md#schemas-on-the-web) | administrator |

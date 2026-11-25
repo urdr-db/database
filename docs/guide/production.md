@@ -439,8 +439,8 @@ is right here. `NODE_EXTRA_CA_CERTS` is not needed for the client; it
 matters only if the application also calls Urdr's HTTP API with
 `fetch`. With the Rust client, `urdr_client::ConnectOptions` takes the
 same file as `ca_pem`, and the expected name as `server_name`. See [Connecting from
-TypeScript](typescript/connecting.md) for login tokens and the other
-settings.
+TypeScript](typescript/connecting.md) or [Connecting from
+Rust](rust/connecting.md) for login tokens and the other settings.
 
 ### Reaching Studio and the shell
 
