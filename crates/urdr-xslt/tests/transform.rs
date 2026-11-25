@@ -1743,6 +1743,7 @@ fn a_filtered_union_step_in_a_pattern_matches_each_alternative() {
     assert_eq!(run(body, source), "<out>2 3 4 | 1</out>");
 }
 
+#[test]
 fn disable_output_escaping_marks_result_text() {
     let body = r#"<xsl:template match="/">
           <out>
