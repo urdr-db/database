@@ -8,7 +8,8 @@ import { textActions } from "./lib/editmenu";
 import { nextTheme, useTheme } from "./lib/theme";
 import { hasKeptSession, logOut, renewToken, resumeSession, RENEW_EVERY_MS, type Session } from "./lib/session";
 import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
-import { Admin } from "./screens/Admin";
+import { canManage, keepMode, modeFor, type Mode } from "./lib/mode";
+import { Admin, type Section } from "./screens/Admin";
 import { Browse } from "./screens/Browse";
 import { Connect } from "./screens/Connect";
 import { Guides } from "./screens/Guides";
@@ -161,6 +162,70 @@ export function App() {
     if (session) void loadPermissions(session.client).then(setPerms);
   };
   const [perms, setPerms] = useState<Permissions>(UNKNOWN);
+  // Edit or Manage (decision `studio-modes`): picked from the login and its
+  // rights, and switched in the title bar by anyone who manages something.
+  const [modeChanged, setModeChanged] = useState(0);
+  const switchable = !!session && canManage(perms);
+  const mode: Mode = useMemo(
+    () => modeFor(session && { address: session.address, user: session.user }, perms),
+    // `modeChanged` reads the kept choice again after a switch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [session, perms, modeChanged],
+  );
+  const setMode = (m: Mode) => {
+    if (!session) return;
+    keepMode({ address: session.address, user: session.user }, m);
+    setModeChanged((n) => n + 1);
+  };
+  // A short note with an action that undoes what Studio just did.
+  const [toast, setToast] = useState<{ text: string; undo?: { label: string; run(): void }; n: number }>();
+  useEffect(() => {
+    if (!toast) return;
+    const timer = setTimeout(() => setToast(undefined), 8000);
+    return () => clearTimeout(timer);
+  }, [toast]);
+  // The Settings section a command asked for.
+  const [section, setSection] = useState<{ section: Section; n: number }>();
+  /**
+   * Opens a page that only Manage shows. From Edit it switches to Manage
+   * and says so, with a way back; a user who cannot switch (who manages
+   * nothing) just gets the page, where the server decides what shows.
+   */
+  const openManaged = (what: string, open: () => void) => {
+    if (switchable && mode === "edit") {
+      // Back to where the user was; Logs itself would switch again.
+      const from = page === "logs" ? "home" : page;
+      setMode("manage");
+      setToast((n) => ({
+        text: `Switched to Manage to open ${what}.`,
+        undo: {
+          label: "Back to Edit",
+          run: () => {
+            setMode("edit");
+            setPage(from);
+            setToast(undefined);
+          },
+        },
+        n: (n?.n ?? 0) + 1,
+      }));
+    }
+    open();
+  };
+  // An address or Back that lands on Logs from Edit switches the same way.
+  useEffect(() => {
+    if (page === "logs" && switchable && mode === "edit") openManaged("Logs", () => {});
+    // Runs when the page or the mode changes; the rest is read as it is.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [page, mode, switchable]);
+  // A section asked for is shown once; Settings opened later starts afresh.
+  useEffect(() => {
+    if (page !== "admin") setSection(undefined);
+  }, [page]);
+  const openSection = (s: Section, what: string) =>
+    openManaged(what, () => {
+      setSection((x) => ({ section: s, n: (x?.n ?? 0) + 1 }));
+      setPage("admin");
+    });
   // A request for the workbench of the project open when it was made.
   const [open, setOpen] = useState<OpenRequest & { to: string }>();
 
@@ -227,6 +292,16 @@ export function App() {
         { label: "Log in", words: "connect server sign in", icon: "server", run: () => setLoggingIn(true) },
       ];
     }
+    // Pages only Manage shows: found from Edit too, marked, and opening
+    // one switches to Manage (decision `studio-modes`).
+    const hint = switchable && mode === "edit" ? "Manage" : undefined;
+    const section = (label: string, s: Section, words: string): Command => ({ label, words, hint, icon: "settings", run: () => openSection(s, label.replace(/^Go to /, "")) });
+    const managed: Command[] = [
+      { label: "Go to Logs", words: "requests history metrics server log", hint, icon: "logs", run: () => openManaged("Logs", () => setPage("logs")) },
+      ...(perms.canManageUsers() ? [section("Go to Users", "users", "settings people accounts"), section("Go to Roles", "roles", "settings grants permissions")] : []),
+      ...(switchable ? [section("Go to Backups", "backups", "settings restore"), section("Go to Indexes", "indexes", "settings full-text range value")] : []),
+      ...(perms.isAdmin() ? [section("Go to Schema sites", "schemas", "settings schema download allow")] : []),
+    ];
     return [
       { label: "New query", words: "tab xquery", icon: "query", badge: "plus", run: () => openQuery("", null) },
       { label: "New stylesheet", words: "xslt transform tab", icon: "transform", badge: "plus", run: () => newStylesheet() },
@@ -235,9 +310,16 @@ export function App() {
       go("Go to Projects", "projects", "project", "files folders own"),
       { label: "New project", words: "files folders", icon: "project", badge: "plus", run: () => showProjects(true) },
       go("Go to Browse", "browse", "db", "databases collections documents"),
-      go("Go to Settings", "admin", "settings", "admin users roles backups indexes account password theme servers preferences"),
-      go("Go to Logs", "logs", "logs", "requests history"),
+      go("Go to Settings", "admin", "settings", "account password theme servers preferences"),
+      ...managed,
       go("Go to Guides", "guides", "book", "help documentation user guide"),
+      ...(switchable
+        ? [
+            mode === "edit"
+              ? { label: "Switch to Manage", words: "mode admin administer server", icon: "settings" as const, run: () => setMode("manage") }
+              : { label: "Switch to Edit", words: "mode editor writing hide admin", icon: "query" as const, run: () => setMode("edit") },
+          ]
+        : []),
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
       { label: "Theme: light", words: "appearance", icon: "sun", run: () => setTheme("light") },
       { label: "Theme: dark", words: "appearance", icon: "moon", run: () => setTheme("dark") },
@@ -251,8 +333,9 @@ export function App() {
         },
       },
     ];
-    // The other functions only call state setters, which never change.
-  }, [session, setTheme]);
+    // The other functions only call state setters and read what is listed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session, setTheme, perms, mode, switchable, page]);
 
   const themeButton = (
     <button
@@ -419,6 +502,19 @@ export function App() {
         <Search client={session?.client} commands={commands} onBrowse={browse} onGuide={openGuide} />
         {session ? (
           <span className="side">
+            {switchable && (
+              <>
+                <span className="segmented mode" role="radiogroup" aria-label="Studio mode">
+                  <button type="button" role="radio" aria-checked={mode === "edit"} title="Edit: projects, queries, stylesheets and documents" onClick={() => setMode("edit")}>
+                    Edit
+                  </button>
+                  <button type="button" role="radio" aria-checked={mode === "manage"} title="Manage: users, backups, indexes and server logs" onClick={() => setMode("manage")}>
+                    Manage
+                  </button>
+                </span>
+                <span className="mode-rule" aria-hidden="true" />
+              </>
+            )}
             <span className="user">{session.user}</span>
             <span className="avatar" aria-hidden="true">
               {session.user.slice(0, 2)}
@@ -454,9 +550,11 @@ export function App() {
               <button type="button" className="item" aria-label="Settings" title="Settings" aria-current={page === "admin" ? "page" : undefined} onClick={() => setPage("admin")}>
                 <Icon name="settings" size={18} />
               </button>
-              <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
-                <Icon name="logs" size={18} />
-              </button>
+              {mode === "manage" && (
+                <button type="button" className="item" aria-label="Logs" title="Logs" aria-current={page === "logs" ? "page" : undefined} onClick={() => setPage("logs")}>
+                  <Icon name="logs" size={18} />
+                </button>
+              )}
             </>
           )}
           <button type="button" className="item" aria-label="Guides" title="Guides" aria-current={shown === "guides" ? "page" : undefined} onClick={() => setPage("guides")}>
@@ -470,6 +568,7 @@ export function App() {
               server={session && { client: session.client, user: session.user, address: session.address, perms }}
               projects={projects}
               openProject={project}
+              mode={mode}
               onOpenProject={openProject}
               onProjects={showProjects}
               onLogIn={(server) => {
@@ -530,6 +629,7 @@ export function App() {
             <Browse
               client={session.client}
               perms={perms}
+              manage={mode === "manage"}
               onQuery={openQuery}
               onEdit={(edit) => {
                 setOpen((o) => ({ edit, context: null, n: (o?.n ?? 0) + 1, to: projectId ?? "" }));
@@ -573,6 +673,8 @@ export function App() {
               onTheme={setTheme}
               onChanged={reloadPermissions}
               onLogOut={leave}
+              mode={mode}
+              goto={section}
             />
           </div>
         )}
@@ -606,6 +708,16 @@ export function App() {
           </>
         )}
       </footer>
+      {toast && (
+        <div key={toast.n} className="toast" role="status">
+          <span>{toast.text}</span>
+          {toast.undo && (
+            <button type="button" onClick={toast.undo.run}>
+              {toast.undo.label}
+            </button>
+          )}
+        </div>
+      )}
     </div>
     </>
   );

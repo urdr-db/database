@@ -6,12 +6,18 @@
 // for an administrator the server's numbers, sizes, backups and log.
 // Everything comes from requests Studio already makes; the server's
 // numbers are read when Home opens and with Refresh, never polled.
+//
+// In Edit (decision `studio-modes`) the server's administration stays
+// away: no Server band, no activity, no sizes or backups on the database
+// tiles and no New database tile. The latest projects show in both modes,
+// up to two rows: above the databases in Edit, below them in Manage.
 import { Fragment, useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
 import type { BackupInfo, Client, ServerLogEntry, ServerMetrics } from "@urdr/client";
 import { Icon } from "../components/Icon";
 import { useContextMenu } from "../components/Menu";
 import { ProjectMark } from "../components/Projects";
 import { PAGES } from "../guides/content";
+import type { Mode } from "../lib/mode";
 import type { Permissions } from "../lib/perms";
 import { countFiles, type Project } from "../lib/projects";
 import { onRequests, requests } from "../lib/requests";
@@ -46,14 +52,18 @@ export interface HomeProps {
   onProjects(create?: boolean): void;
   /** The login screen, with a saved server picked if one is given. */
   onLogIn(server?: SavedServer): void;
+  /** Edit or Manage; Manage when not given. */
+  mode?: Mode;
 }
 
 /** Recent queries shown on Home; the workbench lists all of them. */
 const RECENT = 5;
 /** Requests shown under Activity; Logs lists all of them. */
 const ACTIVITY = 4;
-/** Projects and saved servers shown without a server. */
-const PROJECTS = 5;
+/** Projects shown: two rows of six with the New tile (the page's CSS
+ * shows fewer on a narrower page). */
+const PROJECTS = 11;
+/** Saved servers shown without a server. */
 const SERVERS = 3;
 
 /** Guide pages Home suggests, where they exist. */
@@ -107,9 +117,10 @@ function serverFigures(m: ServerMetrics): Figure[] {
   ];
 }
 
-export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQuery, onGuide, onLogs, onOpenProject, onProjects, onLogIn }: HomeProps) {
+export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQuery, onGuide, onLogs, onOpenProject, onProjects, onLogIn, mode = "manage" }: HomeProps) {
   const client = server?.client;
   const admin = !!server && server.perms.known && server.perms.isAdmin();
+  const manage = mode === "manage";
   const menu = useContextMenu();
   const [history, setHistory] = useState(loadHistory);
   useEffect(() => onHistory(setHistory), []);
@@ -154,7 +165,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
   const [backups, setBackups] = useState<BackupInfo[]>();
   const [reading, setReading] = useState(false);
   const readServer = useCallback(() => {
-    if (!client) return;
+    if (!client || !manage) return;
     setReading(true);
     const jobs: Promise<unknown>[] = [client.listBackups().then(setBackups, () => setBackups(undefined))];
     if (admin) {
@@ -162,7 +173,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
       jobs.push(client.readServerLog(0, 50).then((l) => setServerLog(l.entries.filter((e) => !quiet(e.request)).reverse().slice(0, ACTIVITY)), () => setServerLog(undefined)));
     }
     void Promise.allSettled(jobs).then(() => setReading(false));
-  }, [client, admin]);
+  }, [client, admin, manage]);
   useEffect(readServer, [readServer]);
 
   const sizes = useMemo(() => new Map(metrics?.databases.map((d) => [d.database, d.bytes])), [metrics]);
@@ -219,6 +230,41 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
     .slice(0, SERVERS);
   const guides = (server ? SUGGESTED : SUGGESTED_OFFLINE).filter((f) => PAGES.has(f)).slice(0, 3);
 
+  const projectTiles = (
+      <section className="home-tiles-section" aria-label="Projects">
+        <div className="card-head">
+          <span className="label">Latest projects</span>
+          <button type="button" className="btn ghost link" onClick={() => onProjects()}>
+            All projects
+          </button>
+        </div>
+        <div className="home-tiles two-rows with-new">
+          {recentProjects.map((p) => (
+            <div key={p.id} className="card db-tile">
+              <div className="tile-top">
+                <ProjectMark project={p} size={18} />
+                <span className="tile-text">
+                  <span className="name">{p.name}</span>
+                  <span className="info">
+                    {files?.has(p.id) ? `${plural(files.get(p.id)!, "file")} · ` : ""}changed {ago(p.updated)}
+                  </span>
+                </span>
+              </div>
+              <span className="actions">
+                <button type="button" className="btn small" aria-label={`Open ${p.name}`} onClick={() => onOpenProject(p.id)}>
+                  Open
+                </button>
+              </span>
+            </div>
+          ))}
+          <button type="button" className="new-tile" onClick={() => onProjects(true)}>
+            <Icon name="project" badge="plus" size={18} />
+            New project
+          </button>
+        </div>
+      </section>
+  );
+
   return (
     <main className="home panel">
       {menu.menu}
@@ -233,7 +279,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
               {server ? (
                 <>
                   Connected to Urdr{version ? ` ${version}` : ""} at <span className="mono">{server.address}</span>
-                  {roles.length > 0 && (
+                  {manage && roles.length > 0 && (
                     <>
                       {" · signed in with the "}
                       {roles.map((role, i) => (
@@ -314,7 +360,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
           </section>
         )}
 
-        {server && figures && (
+        {server && figures && manage && (
           <section className="card server-band" aria-label="Server">
             <div className="card-head">
               <span className="band-title">
@@ -346,6 +392,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
           </section>
         )}
 
+        {server && !manage && projectTiles}
         {server ? (
           <section className="home-tiles-section" aria-label="Databases">
             <div className="card-head">
@@ -361,12 +408,12 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
             </div>
             {error && <div className="notice error">{error}</div>}
             {databases?.length === 0 && <div className="empty">No databases yet.</div>}
-            <div className={server.perms.canCreateDatabase() && databases ? "home-tiles with-new" : "home-tiles"}>
+            <div className={manage && server.perms.canCreateDatabase() && databases ? "home-tiles with-new" : "home-tiles"}>
               {databases?.map((d) => {
                 const size = sizes.get(d);
                 const backup = lastBackup.get(d);
                 const manages = admin || server.perms.canManage(d);
-                const about = [info.get(d), size !== undefined && bytes(size)].filter((x): x is string => !!x);
+                const about = [info.get(d), manage && size !== undefined && bytes(size)].filter((x): x is string => !!x);
                 return (
                   <div
                     key={d}
@@ -394,7 +441,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
                         </span>
                       </span>
                     </div>
-                    {backups && manages ? (
+                    {manage && backups && manages ? (
                       <span className={backup ? "tile-note" : "tile-note glance"}>{backup ? `backed up ${ago(backup.getTime())}` : "never backed up"}</span>
                     ) : server.perms.known && !admin ? (
                       <span className="tile-note">{server.perms.canWrite(d, "") ? "read and write" : "read only"}</span>
@@ -410,7 +457,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
                   </div>
                 );
               })}
-              {server.perms.canCreateDatabase() && databases && (
+              {manage && server.perms.canCreateDatabase() && databases && (
                 <button type="button" className="new-tile" onClick={() => onBrowse()}>
                   <Icon name="db" badge="plus" size={18} />
                   New database
@@ -418,40 +465,8 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
               )}
             </div>
           </section>
-        ) : (
-          <section className="home-tiles-section" aria-label="Projects">
-            <div className="card-head">
-              <span className="label">Projects</span>
-              <button type="button" className="btn ghost link" onClick={() => onProjects()}>
-                All projects
-              </button>
-            </div>
-            <div className="home-tiles with-new">
-              {recentProjects.map((p) => (
-                <div key={p.id} className="card db-tile">
-                  <div className="tile-top">
-                    <ProjectMark project={p} size={18} />
-                    <span className="tile-text">
-                      <span className="name">{p.name}</span>
-                      <span className="info">
-                        {files?.has(p.id) ? `${plural(files.get(p.id)!, "file")} · ` : ""}changed {ago(p.updated)}
-                      </span>
-                    </span>
-                  </div>
-                  <span className="actions">
-                    <button type="button" className="btn small" aria-label={`Open ${p.name}`} onClick={() => onOpenProject(p.id)}>
-                      Open
-                    </button>
-                  </span>
-                </div>
-              ))}
-              <button type="button" className="new-tile" onClick={() => onProjects(true)}>
-                <Icon name="project" badge="plus" size={18} />
-                New project
-              </button>
-            </div>
-          </section>
-        )}
+        ) : null}
+        {(!server || manage) && projectTiles}
 
         <div className="home-grid">
           <section className="card" aria-label="Recent queries">
@@ -482,6 +497,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
           </section>
           <div className="home-col">
             {server ? (
+              manage && (
               <section className="card" aria-label="Activity">
                 <div className="card-head">
                   <span className="label">{admin && serverLog ? "Server activity" : "Activity"}</span>
@@ -504,6 +520,7 @@ export function Home({ server, projects, openProject, onQuery, onBrowse, onNewQu
                   </div>
                 ))}
               </section>
+              )
             ) : (
               <section className="card" aria-label="Your servers">
                 <div className="card-head">
