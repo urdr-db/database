@@ -1,0 +1,108 @@
+//! Runs one XSLT transformation on files with Urdr's XSLT engine and
+//! prints how long each phase took, as JSON on standard error.
+//!
+//! ```text
+//! urdr-xslt-run --xsl S.xsl [--source D.xml] [--it NAME] [--root DIR]
+//!               [--out FILE] [--repeat N] [--stack MB] [name=value ...]
+//! ```
+//!
+//! The transformation runs on a thread with the stack the server gives
+//! queries (`urdr_server::QUERY_THREAD_STACK`, 16 MB), unless `--stack`
+//! says otherwise.
+
+use std::path::PathBuf;
+
+use urdr_compare::xslt::{Job, run};
+
+/// The stack of the server's query threads.
+const SERVER_STACK_MB: usize = 16;
+
+fn main() {
+    let stack = std::env::args()
+        .skip_while(|a| a != "--stack")
+        .nth(1)
+        .map_or(SERVER_STACK_MB, |s| {
+            s.parse().unwrap_or_else(|_| fail("bad --stack"))
+        });
+    let worker = std::thread::Builder::new()
+        .stack_size(stack << 20)
+        .spawn(main_on_thread)
+        .unwrap_or_else(|e| fail(&e.to_string()));
+    if worker.join().is_err() {
+        fail("the transformation panicked");
+    }
+}
+
+fn main_on_thread() {
+    let mut job = Job {
+        stylesheet: PathBuf::new(),
+        source: None,
+        initial_template: None,
+        params: Vec::new(),
+        root: PathBuf::from("/"),
+    };
+    let mut out = None;
+    let mut repeat = 1usize;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        let mut value = || {
+            args.next()
+                .unwrap_or_else(|| fail(&format!("{a} needs a value")))
+        };
+        match a.as_str() {
+            "--xsl" => job.stylesheet = value().into(),
+            "--source" => job.source = Some(value().into()),
+            "--it" => job.initial_template = Some(value()),
+            "--root" => job.root = value().into(),
+            "--out" => out = Some(PathBuf::from(value())),
+            "--stack" => {
+                value();
+            }
+            "--repeat" => repeat = value().parse().unwrap_or_else(|_| fail("bad --repeat")),
+            p => match p.split_once('=') {
+                Some((k, v)) => job.params.push((k.to_owned(), v.to_owned())),
+                None => fail(&format!("unknown argument {p}")),
+            },
+        }
+    }
+    for i in 0..repeat {
+        match run(&job) {
+            Ok((output, phases)) => {
+                eprintln!(
+                    "{{\"run\":{i},\"compile_ms\":{:.1},\"prepare_ms\":{:.1},\"parse_ms\":{:.1},\"transform_ms\":{:.1},\"serialize_ms\":{:.1},\"total_ms\":{:.1},\"bytes\":{},\"documents\":{},\"messages\":{}}}",
+                    ms(phases.compile),
+                    ms(phases.prepare),
+                    ms(phases.parse),
+                    ms(phases.transform),
+                    ms(phases.serialize),
+                    ms(phases.total()),
+                    output.principal.len(),
+                    output.documents.len(),
+                    output.messages,
+                );
+                if i + 1 == repeat
+                    && let Some(out) = &out
+                {
+                    if let Err(e) = std::fs::write(out, &output.principal) {
+                        fail(&e.to_string());
+                    }
+                    let dir = out.parent().map(PathBuf::from).unwrap_or_default();
+                    for (href, data) in &output.documents {
+                        let name = href.rsplit('/').next().unwrap_or(href);
+                        let _ = std::fs::write(dir.join(name), data);
+                    }
+                }
+            }
+            Err(e) => fail(&e.0),
+        }
+    }
+}
+
+fn ms(d: std::time::Duration) -> f64 {
+    d.as_secs_f64() * 1000.0
+}
+
+fn fail(message: &str) -> ! {
+    eprintln!("urdr-xslt-run: {message}");
+    std::process::exit(1)
+}
