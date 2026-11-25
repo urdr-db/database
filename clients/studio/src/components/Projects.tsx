@@ -6,7 +6,8 @@
 // make, rename and delete folders and files. The head names the open
 // project with its icon and colour and switches to another; with none
 // open, the panel offers to create or open one. The Projects page lists
-// them all. Nothing here talks to the server.
+// them all. A folder, or the whole project, can be published to a
+// collection (MOD-03, components/Publish).
 import { useEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import type { Client, Listing } from "@urdr/client";
 import { createPortal } from "react-dom";
@@ -17,6 +18,7 @@ import { hoverItem, leaveMenu, menuKey, useContextMenu } from "./Menu";
 import { HeadButton } from "./PanelHead";
 import { iconFor, NameAndKind, useNewName } from "./NewKind";
 import { Select } from "./Select";
+import { PublishDialog, PublishTargetDialog, targetPlace } from "./Publish";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDIT_LIMIT } from "../editor/documentEditor";
 import { FolderAccessError, foldersSupported } from "../lib/folderStore";
@@ -41,6 +43,7 @@ import {
   remove,
   addBookmark,
   removeBookmark,
+  removeTarget,
   sameBookmark,
   setLink,
   updateProject,
@@ -54,6 +57,7 @@ import {
   type ProjectIcon,
   type TreeNode,
   type Bookmark,
+  type PublishTarget,
 } from "../lib/projects";
 
 
@@ -214,7 +218,9 @@ type Modal =
   | { kind: "rename"; path: string; folder: boolean }
   | { kind: "delete"; path: string; folder: boolean }
   | { kind: "edit-project" }
-  | { kind: "add-databases" };
+  | { kind: "add-databases" }
+  | { kind: "publish-target"; folder: string; then: boolean }
+  | { kind: "publish"; folder: string };
 
 export interface ProjectTreeProps {
   /** The open project, or none. */
@@ -240,6 +246,8 @@ export interface ProjectTreeProps {
   onBrowse(database: string, path: string): void;
   /** Saves an XML or XSLT file to the database, to its link or a new place. */
   onSaveToDatabase(ref: FileRef): void;
+  /** Shows what was done on the status line. */
+  onStatus?(text: string): void;
 }
 
 function readOpen(): Set<string> {
@@ -272,9 +280,11 @@ export interface ProjectParts {
   linkOf?(path: string): FileLink | undefined;
 }
 
-export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, client }: ProjectTreeProps): ProjectParts {
+export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, onSwitch, onProjects: onManage, onOpenDocument, onBrowse, onSaveToDatabase, onStatus, client }: ProjectTreeProps): ProjectParts {
   const [files, setFiles] = useState<FileInfo[]>([]);
   const [folders, setFolders] = useState<string[]>([]);
+  /** Where its folders are published (MOD-03). */
+  const [targets, setTargets] = useState<PublishTarget[]>([]);
   /** Why the files cannot be listed: the folder needs allowing, or failed. */
   const [blocked, setBlocked] = useState<{ access: boolean; text: string }>();
   const [open, setOpen] = useState(readOpen);
@@ -302,6 +312,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
     if (!id) {
       setFiles([]);
       setFolders([]);
+      setTargets([]);
       return;
     }
     let live = true;
@@ -313,12 +324,14 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
           if (!live) return;
           setFiles(e.files);
           setFolders(e.folders);
+          setTargets(e.targets);
           setBlocked(undefined);
         },
         (e: unknown) => {
           if (!live) return;
           setFiles([]);
           setFolders([]);
+          setTargets([]);
           setBlocked({ access: e instanceof FolderAccessError, text: e instanceof Error ? e.message : String(e) });
         },
       );
@@ -375,9 +388,25 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
     ];
   };
 
+  const targetOf = (folder: string) => targets.find((t) => t.folder === folder);
+  /** Publishing a folder, or the whole project (""), to a collection;
+   * offered while logged in. */
+  const publishMenu = (folder: string) => {
+    if (!client) return [];
+    const t = targetOf(folder);
+    if (!t) return ["-" as const, { label: "Publish to a collection…", onSelect: () => setModal({ kind: "publish-target", folder, then: true }) }];
+    return [
+      "-" as const,
+      { label: "Publish", hint: targetPlace(t), onSelect: () => setModal({ kind: "publish", folder }) },
+      { label: "Change where it is published…", onSelect: () => setModal({ kind: "publish-target", folder, then: false }) },
+      { label: "Stop publishing", onSelect: () => void removeTarget(project.id, folder) },
+    ];
+  };
+
   const placeMenu = (path: string) => [
     { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: path }) },
     { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: path }) },
+    ...publishMenu(path),
   ];
 
   const node = (n: TreeNode, depth: number) => {
@@ -415,6 +444,11 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
           </span>
           <Icon name={n.folder ? "folder" : iconFor(fileKind(n.path))} size={15} />
           <span className="name">{n.name}</span>
+          {n.folder && targetOf(n.path) && (
+            <span className="link-mark" title={`Published to ${targetPlace(targetOf(n.path)!)}`} aria-label="Published to a collection">
+              <Icon name="upload" size={13} />
+            </span>
+          )}
           {!n.folder && links.get(n.path) && (
             <span className="link-mark" title={`Linked to ${links.get(n.path)!.database} / ${links.get(n.path)!.path}`} aria-label="Linked to the database">
               <Icon name="db" badge="link" size={13} />
@@ -446,6 +480,7 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
               menu.open(e, project.name, [
                 { label: "New file…", onSelect: () => setModal({ kind: "new-file", at: "" }) },
                 { label: "New folder…", onSelect: () => setModal({ kind: "new-folder", at: "" }) },
+                ...publishMenu(""),
                 "-",
                 { label: "Edit project…", hint: "Name, icon, colour", onSelect: () => setModal({ kind: "edit-project" }) },
                 { label: "Close project", onSelect: () => onSwitch(undefined) },
@@ -577,6 +612,27 @@ export function useProjectTree({ project, active, onOpen, onMoved, onDeleted, on
         <ProjectDialog title="Edit project" action="Save" initial={project} onClose={() => setModal(undefined)} onSubmit={(v) => updateProject(project.id, v)} />
       )}
       {modal?.kind === "add-databases" && client && <DatabasesDialog client={client} project={project} onClose={() => setModal(undefined)} />}
+      {modal?.kind === "publish-target" && client && (
+        <PublishTargetDialog
+          client={client}
+          project={project}
+          folder={modal.folder}
+          current={targetOf(modal.folder)}
+          onClose={() => setModal(undefined)}
+          // A new target publishes next; the dialog closes after this.
+          onSaved={() => modal.then && setTimeout(() => setModal({ kind: "publish", folder: modal.folder }))}
+        />
+      )}
+      {modal?.kind === "publish" && client && targetOf(modal.folder) && (
+        <PublishDialog
+          key={modal.folder}
+          client={client}
+          project={project}
+          target={targetOf(modal.folder)!}
+          onClose={() => setModal(undefined)}
+          onPublished={(text) => onStatus?.(text)}
+        />
+      )}
       {modal?.kind === "new-file" && (
         <NewFileDialog
           project={project}

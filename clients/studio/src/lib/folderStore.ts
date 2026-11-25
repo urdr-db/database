@@ -9,7 +9,7 @@
 // are not shown and never changed: Studio refuses to move or delete a
 // folder that holds any, rather than lose them. A file changed on disk
 // since Studio read it is not overwritten without asking.
-import { MANIFEST, type Bookmark, type FileLink } from "./projects";
+import { MANIFEST, type Bookmark, type FileLink, type PublishTarget } from "./projects";
 import { DESKTOP } from "./app";
 import { pickNativeFolder } from "./desktop";
 
@@ -288,6 +288,8 @@ export interface FolderManifest {
   color?: string;
   bookmarks?: Bookmark[];
   links?: Record<string, FileLink>;
+  /** Where its folders are published (MOD-03). */
+  publish?: PublishTarget[];
 }
 
 export async function readManifest(handle: FileSystemDirectoryHandle): Promise<FolderManifest | undefined> {
