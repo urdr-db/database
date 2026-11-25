@@ -150,6 +150,22 @@ The main difference: in BaseX one query that grows too big fills the
 shared heap and can make every query fail with `OutOfMemoryError`, while
 in Urdr that query fails on its own.
 
+## Stopping and restarting
+
+A server that is stopped cleanly writes everything it holds in memory
+to the database files and closes them. One that is killed leaves the
+next start to replay its log first: that is safe, nothing acknowledged
+is lost, but after a big import it can take a minute or more (30 to 80 s
+after a 1 GB import). Urdr stops cleanly on Ctrl-C and on `SIGTERM`, the
+signal `docker stop`, `systemctl stop` and a plain `kill` send. What
+matters is that the service manager waits long enough before it gives
+up and kills the process:
+
+- **Docker Compose:** `stop_grace_period: 2m` on the Urdr service, as in
+  the examples on this page and the repository's `docker-compose.yml`.
+  Docker's own default is 10 s.
+- **systemd:** `TimeoutStopSec=2min` in the unit (the default is 90 s).
+
 ## A certificate browsers trust
 
 ### What a certificate is for

@@ -4,6 +4,10 @@ XQuery comes with a large standard library of functions: `count`,
 `string-join`, `format-date`, `parse-json` and some two hundred more.
 They behave in Urdr as the W3C describes them in
 [XPath and XQuery Functions and Operators 3.1](https://www.w3.org/TR/xpath-functions-31/).
+`format-dateTime` and its date and time variants know every time zone by
+its IANA name in their `$place` argument, such as `'Europe/Prague'` or
+`'America/New_York'`, with its daylight-saving history; the time zone
+list is built into Urdr, so the answer does not depend on the machine.
 
 Urdr adds a few functions of its own, for things the standard does not
 cover: searching text, checking documents against RELAX NG and
@@ -32,6 +36,20 @@ How searching works, and how to set up an index for it:
 | `ft:score($node)` | How well the node matched the last search that found it, as a number; `0` if none did. |
 | `ft:snippet($node, $query)` | A `<snippet>` element with about 160 bytes of the node's text around the first match, each matching word in `<mark>`. |
 | `ft:snippet($node, $query, map { 'width': 300 })` | The same, about 300 bytes. |
+| `ft:locate($node, $query)` | A `<location>` element for each matching word of the node, in text order, with its `page`, `column`, `line` and `word` number ([where a hit is](full-text.md#where-a-hit-is-folio-column-and-line)). |
+
+The options map of `ft:search` takes:
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `limit` | all hits | Keep only the best so many. |
+| `boost` | none | A map from element names to factors (0 or more) that multiply their units' scores, such as `map { 'term': 3 }`. |
+| `lemma` | `false()` | Search each word by its dictionary form in Czech and Latin text ([lemmas](full-text.md#lemmas)). |
+| `language` | the index's default language, else none | Language of text without `xml:lang`, such as `'cs'` or `'la'`. |
+
+`ft:snippet` and `ft:locate` take `lemma` and `language` too, so they mark
+the same words the search found. A `<snippet>` also carries `page`,
+`column` and `line` attributes when the text marks them.
 
 ```xquery
 for $hit in ft:search(collection('library')//blurb, 'whale OR love', map { 'limit': 10 })
