@@ -49,8 +49,8 @@ fn opts() -> OpenOptions {
     }
 }
 
-fn run_path(dir: &Path, n: usize) -> PathBuf {
-    dir.join(format!("~sort-run-{n}"))
+fn run_path(dir: &Path, name: &str, n: usize) -> PathBuf {
+    dir.join(format!("~sort-{name}-{n}"))
 }
 
 /// The record at `at` of `buf`: key and value.
@@ -65,6 +65,8 @@ fn record(buf: &[u8], at: usize) -> (&[u8], &[u8]) {
 pub(crate) struct Sorter<F: Fs> {
     fs: F,
     dir: PathBuf,
+    /// Run files are `~sort-<name>-N`.
+    name: &'static str,
     budget: usize,
     buf: Vec<u8>,
     starts: Vec<usize>,
@@ -78,8 +80,19 @@ impl<F: Fs> Sorter<F> {
     /// A sorter spilling to run files in `dir` once `budget` bytes of
     /// records are in memory. Removes the runs an earlier sort left.
     pub(crate) async fn new(fs: F, dir: &Path, budget: usize) -> Result<Self> {
+        Self::named(fs, dir, "run", budget).await
+    }
+
+    /// Like [`new`](Self::new), with run files `~sort-<name>-N`, so sorts
+    /// with different names can run side by side.
+    pub(crate) async fn named(
+        fs: F,
+        dir: &Path,
+        name: &'static str,
+        budget: usize,
+    ) -> Result<Self> {
         for n in 0.. {
-            match fs.remove(&run_path(dir, n)).await {
+            match fs.remove(&run_path(dir, name, n)).await {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => break,
                 Err(e) => return Err(io_error(e)),
@@ -88,6 +101,7 @@ impl<F: Fs> Sorter<F> {
         Ok(Self {
             fs,
             dir: dir.to_path_buf(),
+            name,
             budget,
             buf: Vec::new(),
             starts: Vec::new(),
@@ -159,7 +173,7 @@ impl<F: Fs> Sorter<F> {
     /// Sorts what is in memory and writes it to the next run file.
     async fn spill(&mut self) -> Result<()> {
         self.sort();
-        let path = run_path(&self.dir, self.runs.len());
+        let path = run_path(&self.dir, self.name, self.runs.len());
         let file = self.fs.open(&path, opts()).await.map_err(io_error)?;
         // A crash that lost the entry of an earlier run may have left this
         // one behind; its old bytes must not follow the new ones.
@@ -347,7 +361,7 @@ mod tests {
             create: false,
             direct: DirectIo::Off,
         };
-        h.block_on(fs.open(&run_path(Path::new(DIR), n), opts))
+        h.block_on(fs.open(&run_path(Path::new(DIR), "run", n), opts))
             .unwrap()
             .is_ok()
     }

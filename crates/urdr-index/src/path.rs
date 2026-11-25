@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
 use urdr_io::Fs;
-use urdr_nodestore::record::Body;
-use urdr_nodestore::{OrdPath, StoredDocument};
+use urdr_nodestore::record::{Body, Record};
+use urdr_nodestore::{Name, OrdPath, StoredDocument};
+
+use crate::sort::Sorter;
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, prefix_end};
 
 pub use urdr_fulltext_core::path::{NameTest, NodeTest, Step, StepAxis};
@@ -170,28 +172,68 @@ pub(crate) fn put_label(prev: &[u8], label: &[u8], out: &mut Vec<u8>) {
 /// The entries one document's nodes on one path take: each key holds the
 /// first label of a list, its value the labels after it, in order.
 fn lists(path: PathId, doc: u64, labels: &[OrdPath]) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut w = ListWriter::new(doc);
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut prev: &[u8] = &[];
-    let mut more = Vec::new();
     for label in labels {
-        let l = label.as_bytes();
-        more.clear();
-        put_label(prev, l, &mut more);
-        match out.last_mut() {
-            Some((k, list)) if list.len() < LIST_BYTES && fits(k, list, &more) => {
-                list.extend_from_slice(&more);
+        out.extend(w.push(path, label.as_bytes()));
+    }
+    out.extend(w.finish());
+    out
+}
+
+/// Makes [`lists`] one label at a time, from labels in path order and,
+/// within a path, in document order: hands back each entry once it is
+/// closed.
+struct ListWriter {
+    doc: u64,
+    path: Option<PathId>,
+    open: Option<(Vec<u8>, Vec<u8>)>,
+    prev: Vec<u8>,
+    more: Vec<u8>,
+}
+
+impl ListWriter {
+    fn new(doc: u64) -> Self {
+        Self {
+            doc,
+            path: None,
+            open: None,
+            prev: Vec::new(),
+            more: Vec::new(),
+        }
+    }
+
+    /// Adds `label` on `path`; returns the entry it closed, if any.
+    fn push(&mut self, path: PathId, label: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+        let mut closed = None;
+        if self.path != Some(path) {
+            closed = self.open.take();
+            self.path = Some(path);
+            self.prev.clear();
+        }
+        self.more.clear();
+        put_label(&self.prev, label, &mut self.more);
+        match &mut self.open {
+            Some((k, list)) if list.len() < LIST_BYTES && fits(k, list, &self.more) => {
+                list.extend_from_slice(&self.more);
             }
-            _ => {
-                let mut k = Vec::with_capacity(12 + l.len());
+            open => {
+                let mut k = Vec::with_capacity(12 + label.len());
                 k.extend_from_slice(&path.to_be_bytes());
-                k.extend_from_slice(&doc.to_be_bytes());
-                k.extend_from_slice(l);
-                out.push((k, Vec::new()));
+                k.extend_from_slice(&self.doc.to_be_bytes());
+                k.extend_from_slice(label);
+                closed = closed.or(open.replace((k, Vec::new())));
             }
         }
-        prev = l;
+        self.prev.clear();
+        self.prev.extend_from_slice(label);
+        closed
     }
-    out
+
+    /// The last entry.
+    fn finish(self) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.open
+    }
 }
 
 /// The labels of one entry: the one in its key, then those of its list.
@@ -293,6 +335,96 @@ impl<F: Fs + Clone> fmt::Debug for PathIndex<F> {
     }
 }
 
+/// The path index entries of one document, collected while it is
+/// stored a batch of records at a time ([`PathIndex::entries`]), so its
+/// records never need to be in memory together. The entries are the
+/// ones [`PathIndex::add`] writes for the whole document.
+pub struct PathEntries<F: Fs + Clone> {
+    doc: u64,
+    walk: Walk,
+    sorter: Sorter<F>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for PathEntries<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PathEntries")
+            .field("doc", &self.doc)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> PathEntries<F> {
+    /// Adds the next records of the document, in document order;
+    /// `names` names them by dictionary ID. New paths go into the
+    /// summary. Returns the path of each of their elements and
+    /// attributes, in document order, for [`ValueEntries::push`](crate::ValueEntries::push).
+    ///
+    /// # Errors
+    /// Storage errors, or records that do not form a document.
+    pub async fn push(
+        &mut self,
+        paths: &PathIndex<F>,
+        records: &[Record],
+        names: &HashMap<u32, Arc<Name>>,
+    ) -> Result<Vec<(PathId, OrdPath)>> {
+        self.walk.at = 0;
+        let name_of = |id: u32| names.get(&id).map(|n| &**n);
+        loop {
+            let known = |parent: PathId, step: &PathStep| {
+                let id = paths.ids.borrow().get(&(parent, step.clone())).copied()?;
+                (!paths.pending.borrow().contains(&id)).then_some(id)
+            };
+            match self.walk.run_over(records, name_of, known)? {
+                Some((parent, step)) => {
+                    paths.intern(parent, &step).await?;
+                }
+                None => break,
+            }
+        }
+        let postings = std::mem::take(&mut self.walk.out);
+        let mut key = Vec::new();
+        for (path, label) in &postings {
+            key.clear();
+            key.extend_from_slice(&path.to_be_bytes());
+            key.extend_from_slice(label.as_bytes());
+            self.sorter.push(&key, &[]).await?;
+        }
+        Ok(postings)
+    }
+
+    /// Writes the entries in `txn`, in key order.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn add(self, paths: &PathIndex<F>, txn: &Txn<F>) -> Result<()> {
+        self.each(async |k, v| paths.postings.put(txn, k, v).await.map_err(Into::into))
+            .await
+    }
+
+    /// Hands each entry to `f`, in key order, then removes the run files.
+    async fn each(self, mut f: impl AsyncFnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
+        let mut merged = self.sorter.finish().await?;
+        let mut w = ListWriter::new(self.doc);
+        const ID: usize = std::mem::size_of::<PathId>();
+        while let Some((k, _)) = merged.next().await? {
+            let (Some(path), Some(label)) = (k.get(..ID), k.get(ID..)) else {
+                return Err(corrupt("short sorted path entry"));
+            };
+            let path = PathId::from_be_bytes(
+                path.try_into()
+                    .map_err(|_| corrupt("short sorted path entry"))?,
+            );
+            if let Some((k, v)) = w.push(path, label) {
+                f(&k, &v).await?;
+            }
+        }
+        if let Some((k, v)) = w.finish() {
+            f(&k, &v).await?;
+        }
+        merged.close().await
+    }
+}
+
 /// A walk over a stored document's elements and attributes finding each
 /// one's path, which can stop at a path it does not know and go on once
 /// that path is added.
@@ -318,7 +450,18 @@ impl Walk {
         doc: &StoredDocument,
         known: impl Fn(PathId, &PathStep) -> Option<PathId>,
     ) -> Result<Option<(PathId, PathStep)>> {
-        let records = doc.records();
+        self.run_over(doc.records(), |id| doc.name_by_id(id), known)
+    }
+
+    /// [`run`](Self::run) over `records`, the next part of a document,
+    /// naming them with `name_of`. The open elements carry over from one
+    /// part to the next; `at` counts in `records`.
+    fn run_over<'n>(
+        &mut self,
+        records: &[Record],
+        name_of: impl Fn(u32) -> Option<&'n Name>,
+        known: impl Fn(PathId, &PathStep) -> Option<PathId>,
+    ) -> Result<Option<(PathId, PathStep)>> {
         while let Some(r) = records.get(self.at) {
             let Some(label) = &r.label else {
                 self.at += 1;
@@ -355,7 +498,7 @@ impl Walk {
             let id = match self.seen.get(&(parent, kind, name)) {
                 Some(&id) => id,
                 None => {
-                    let n = doc.name_by_id(name).ok_or_else(|| {
+                    let n = name_of(name).ok_or_else(|| {
                         corrupt(format!("name {name} is missing from the document"))
                     })?;
                     let step = PathStep {
@@ -519,6 +662,20 @@ impl<F: Fs + Clone> PathIndex<F> {
             self.intern(parent, &step).await?;
         }
         Ok(walk.out)
+    }
+
+    /// Starts collecting the entries of document `doc` as its records
+    /// arrive a batch at a time ([`PathEntries`]), sorting what does not
+    /// fit in `memory` bytes in run files in the database directory.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn entries(&self, doc: u64, memory: usize) -> Result<PathEntries<F>> {
+        Ok(PathEntries {
+            doc,
+            walk: Walk::default(),
+            sorter: Sorter::named(self.db.fs().clone(), self.db.dir(), "paths", memory).await?,
+        })
     }
 
     /// The summary as it is now, for [`PathTable::postings_of`] on any
@@ -734,6 +891,91 @@ fn matches(steps: &[Step], path: &[PathStep]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fixture(name: &str) -> Vec<u8> {
+        std::fs::read(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../testdata/fixtures")
+                .join(name),
+        )
+        .unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    /// A document stored a batch at a time ([`NodeStore::write_doc`],
+    /// [`PathEntries`]) gets the same records and the same path entries
+    /// as one stored whole, whatever the batch size, also when the
+    /// entries spill to run files.
+    #[test]
+    #[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    fn a_document_stored_in_batches_gets_the_same_entries() {
+        use urdr_nodestore::{NodeStore, StreamParser};
+        let docs = [
+            fixture("haller1_0001-0017.xml"),
+            fixture("Sermo_de_die_iudicii.xml"),
+            br#"<?xml version="1.0"?><!--a--><r xmlns="urn:a" xmlns:b="urn:b" b:x="1"><b:s y="2">t<!--c--><?p q?><u/></b:s><s/>tail</r><!--z-->"#
+                .to_vec(),
+            b"<e/>".to_vec(),
+        ];
+        let sim = urdr_sim::Sim::new(11);
+        let fs = sim.fs();
+        let config = urdr_txn::DbConfig {
+            buffer: urdr_bufmgr::BufferConfig {
+                capacity: 256,
+                max_pages: 1 << 16,
+            },
+            wal: urdr_wal::WalConfig {
+                segment_size: 4 * 1024 * 1024,
+            },
+        };
+        sim.handle()
+            .block_on(async {
+                let db = Database::create(
+                    &fs,
+                    std::path::Path::new("/db"),
+                    *b"path-in-batches!",
+                    config,
+                )
+                .await
+                .unwrap();
+                let store = NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let mut next = 1u64;
+                for xml in &docs {
+                    let txn = db.begin().await.unwrap();
+                    let whole = next;
+                    next += 1;
+                    let (want_stats, doc) = store.store_xml_doc(&txn, whole, xml).await.unwrap();
+                    let want = paths.entries_of(&doc).await.unwrap();
+                    for batch in [1, 7, 500, 1 << 20] {
+                        let id = next;
+                        next += 1;
+                        let mut parser = StreamParser::new(xml).unwrap();
+                        let mut w = store.write_doc(&txn, id).await.unwrap();
+                        // A small budget, so most documents spill.
+                        let mut entries = paths.entries(whole, 4096).await.unwrap();
+                        while let Some(b) = parser.next_batch(batch).unwrap() {
+                            let records = w.write(b).await.unwrap();
+                            entries.push(&paths, &records, w.names()).await.unwrap();
+                        }
+                        let stats = w.finish().await.unwrap();
+                        assert_eq!(stats, want_stats, "batches of {batch}");
+                        let mut got = Vec::new();
+                        entries
+                            .each(async |k, v| {
+                                got.push((k.to_vec(), v.to_vec()));
+                                Ok(())
+                            })
+                            .await
+                            .unwrap();
+                        assert_eq!(got, want, "batches of {batch}");
+                        let read = store.read(txn.snapshot(), id).await.unwrap().unwrap();
+                        assert_eq!(read.records(), doc.records(), "batches of {batch}");
+                    }
+                    txn.commit().await.unwrap();
+                }
+            })
+            .unwrap();
+    }
 
     #[test]
     #[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).

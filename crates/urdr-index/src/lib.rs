@@ -23,13 +23,14 @@ mod sort;
 mod value;
 
 pub use path::{
-    IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, PathTable, Posting, Result, Step,
-    StepAxis,
+    IndexError, NameTest, NodeTest, PathEntries, PathId, PathIndex, PathStep, PathTable, Posting,
+    Result, Step, StepAxis,
 };
 pub use range::{
     EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
     RangeBuild, RangeIndex, RangeIndexDef, RangeIndexHandle, RangeWriter, SimpleKeyEvaluator,
 };
 pub use value::{
-    HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueHit, ValueIndex, ValueRebuild,
+    HitValue, KeyForm, MAX_KEY_VALUE, REBUILD_MEMORY, ValueEntries, ValueHit, ValueIndex,
+    ValueRebuild,
 };

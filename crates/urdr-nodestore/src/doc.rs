@@ -16,14 +16,34 @@ use crate::record::{Body, Record, Segment};
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
+/// A node's place in `records` and its neighbours. Kept to 24 bytes, as a
+/// large document has millions of nodes.
 #[derive(Debug, Clone, Default)]
 struct Links {
-    rec: usize,
-    parent: Option<u32>,
-    first_child: Option<u32>,
-    next_sibling: Option<u32>,
-    first_attr: Option<u32>,
-    next_attr: Option<u32>,
+    rec: u32,
+    parent: Link,
+    first_child: Link,
+    next_sibling: Link,
+    first_attr: Link,
+    next_attr: Link,
+}
+
+/// A node index, or no node: half the size of an `Option<u32>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Link(u32);
+
+impl Link {
+    const NONE: Self = Self(u32::MAX);
+
+    fn get(self) -> Option<NodeKey> {
+        (self != Self::NONE).then_some(NodeKey(u64::from(self.0)))
+    }
+}
+
+impl Default for Link {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 /// An element (or the document node) whose children are being linked:
@@ -54,7 +74,10 @@ impl StoredDocument {
         let mut prev: Option<&OrdPath> = None;
         for (i, r) in records.iter().enumerate() {
             let Some(label) = &r.label else { continue };
-            let idx = u32::try_from(nodes.len()).map_err(|_| corrupt("too many nodes"))?;
+            let idx = u32::try_from(nodes.len())
+                .ok()
+                .filter(|&i| Link(i) != Link::NONE)
+                .ok_or_else(|| corrupt("too many nodes"))?;
             if prev.is_some_and(|p| p >= label) {
                 return Err(corrupt("labels out of document order"));
             }
@@ -64,24 +87,24 @@ impl StoredDocument {
                 stack.pop();
             }
             let mut links = Links {
-                rec: i,
+                rec: u32::try_from(i).map_err(|_| corrupt("too many records"))?,
                 ..Links::default()
             };
             match stack.last_mut() {
                 None if nodes.is_empty() && matches!(r.body, Body::Document) => {}
                 None => return Err(corrupt(format!("node {label} has no parent"))),
                 Some((_, p, last_child, last_attr)) => {
-                    links.parent = Some(*p);
+                    links.parent = Link(*p);
                     if matches!(r.body, Body::Attribute { .. }) {
                         match *last_attr {
-                            Some(a) => nodes[a as usize].next_attr = Some(idx),
-                            None => nodes[*p as usize].first_attr = Some(idx),
+                            Some(a) => nodes[a as usize].next_attr = Link(idx),
+                            None => nodes[*p as usize].first_attr = Link(idx),
                         }
                         *last_attr = Some(idx);
                     } else {
                         match *last_child {
-                            Some(c) => nodes[c as usize].next_sibling = Some(idx),
-                            None => nodes[*p as usize].first_child = Some(idx),
+                            Some(c) => nodes[c as usize].next_sibling = Link(idx),
+                            None => nodes[*p as usize].first_child = Link(idx),
                         }
                         *last_child = Some(idx);
                     }
@@ -143,14 +166,14 @@ impl StoredDocument {
     /// The ORDPATH label of a node.
     pub fn label(&self, node: NodeKey) -> Option<&OrdPath> {
         let l = self.nodes.get(usize::try_from(node.0).ok()?)?;
-        self.records[l.rec].label.as_ref()
+        self.records[l.rec as usize].label.as_ref()
     }
 
     /// The node with label `label`.
     pub fn find(&self, label: &OrdPath) -> Option<NodeKey> {
         self.nodes
             .binary_search_by(|n| {
-                self.records[n.rec]
+                self.records[n.rec as usize]
                     .label
                     .as_ref()
                     .map_or(Ordering::Less, |l| l.cmp(label))
@@ -163,7 +186,7 @@ impl StoredDocument {
     pub(crate) fn record(&self, label: &OrdPath) -> Option<&Record> {
         let NodeKey(n) = self.find(label)?;
         let links = self.nodes.get(usize::try_from(n).ok()?)?;
-        self.records.get(links.rec)
+        self.records.get(links.rec as usize)
     }
 
     fn links(&self, node: NodeKey) -> Option<&Links> {
@@ -171,7 +194,7 @@ impl StoredDocument {
     }
 
     fn body(&self, node: NodeKey) -> Option<&Body> {
-        self.links(node).map(|l| &self.records[l.rec].body)
+        self.links(node).map(|l| &self.records[l.rec as usize].body)
     }
 
     /// The name with dictionary ID `id`, if the document uses it.
@@ -340,25 +363,16 @@ fn push_segments(segments: &[Segment], out: &mut Vec<Event>) {
             Segment::StartEntity(n) => Event::StartEntity(n.clone()),
             Segment::EndEntity(n) => Event::EndEntity(n.clone()),
             Segment::SkippedEntity(n) => Event::SkippedEntity(n.clone()),
-            Segment::XmlDeclaration {
-                version,
-                encoding,
-                standalone,
-            } => Event::XmlDeclaration {
-                version: version.clone(),
-                encoding: encoding.clone(),
-                standalone: *standalone,
+            Segment::XmlDeclaration(d) => Event::XmlDeclaration {
+                version: d.version.clone(),
+                encoding: d.encoding.clone(),
+                standalone: d.standalone,
             },
-            Segment::Doctype {
-                name,
-                public_id,
-                system_id,
-                internal_subset,
-            } => Event::Doctype {
-                name: name.clone(),
-                public_id: public_id.clone(),
-                system_id: system_id.clone(),
-                internal_subset: internal_subset.clone(),
+            Segment::Doctype(d) => Event::Doctype {
+                name: d.name.clone(),
+                public_id: d.public_id.clone(),
+                system_id: d.system_id.clone(),
+                internal_subset: d.internal_subset.clone(),
             },
         });
     }
@@ -396,25 +410,23 @@ impl TreeSource for StoredDocument {
     }
 
     fn parent(&self, node: NodeKey) -> Option<NodeKey> {
-        self.links(node)?.parent.map(|p| NodeKey(u64::from(p)))
+        self.links(node)?.parent.get()
     }
 
     fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
-        self.links(node)?.first_child.map(|p| NodeKey(u64::from(p)))
+        self.links(node)?.first_child.get()
     }
 
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
-        self.links(node)?
-            .next_sibling
-            .map(|p| NodeKey(u64::from(p)))
+        self.links(node)?.next_sibling.get()
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.links(node)?.first_attr.map(|p| NodeKey(u64::from(p)))
+        self.links(node)?.first_attr.get()
     }
 
     fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.links(node)?.next_attr.map(|p| NodeKey(u64::from(p)))
+        self.links(node)?.next_attr.get()
     }
 
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
@@ -457,7 +469,7 @@ impl TreeSource for StoredDocument {
                 };
                 let mut out = String::new();
                 for l in &self.nodes[node.0 as usize + 1..] {
-                    let r = &self.records[l.rec];
+                    let r = &self.records[l.rec as usize];
                     if !r.label.as_ref().is_some_and(|x| label.is_ancestor_of(x)) {
                         break;
                     }

@@ -19,6 +19,7 @@ urdr-catalog = { path = "../urdr-catalog" }
 urdr-fulltext = { path = "../urdr-fulltext" }
 urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }
+urdr-nodestore = { path = "../urdr-nodestore" }
 urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
 urdr-wal = { path = "../urdr-wal" }

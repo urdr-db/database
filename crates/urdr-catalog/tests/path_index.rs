@@ -360,6 +360,11 @@ async fn check(cat: &Catalog<SimFs>, s: &Snapshot) -> Result<(), String> {
 }
 
 fn run(ops: Vec<Op>) -> Result<(), String> {
+    run_with(ops, None)
+}
+
+/// [`run`], storing documents over `stream_min` bytes in batches.
+fn run_with(ops: Vec<Op>, stream_min: Option<usize>) -> Result<(), String> {
     let sim = Sim::new(1);
     let fs = sim.fs();
     sim.handle()
@@ -377,6 +382,9 @@ fn run(ops: Vec<Op>) -> Result<(), String> {
                 .await
                 .unwrap();
             let cat = Catalog::open(&db, Rc::new(SystemClock)).await.unwrap();
+            if let Some(n) = stream_min {
+                cat.set_stream_min_bytes(n);
+            }
             let t = db.begin().await.unwrap();
             cat.create_collection(&t, "c", CollectionSettings::default())
                 .await
@@ -445,5 +453,13 @@ proptest! {
     #[test]
     fn path_index_equals_a_full_scan(ops in proptest::collection::vec(op(), 1..12)) {
         run(ops).map_err(TestCaseError::fail)?;
+    }
+
+    /// The same with documents over 100 bytes stored in batches.
+    #[test]
+    fn path_index_of_documents_stored_in_batches_equals_a_full_scan(
+        ops in proptest::collection::vec(op(), 1..12)
+    ) {
+        run_with(ops, Some(100)).map_err(TestCaseError::fail)?;
     }
 }

@@ -162,6 +162,12 @@ impl Worker {
                     match received {
                         Ok(Msg::Job(job)) => {
                             block_on(job(&ctx));
+                            // Large documents stored in batches get their
+                            // full-text and range entries now; a failure
+                            // leaves them waiting for the next job.
+                            if ctx.txns.is_empty() {
+                                let _ = block_on(ctx.catalog.index_pending());
+                            }
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
                             last_job = Instant::now();
                         }

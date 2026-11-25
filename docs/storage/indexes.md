@@ -47,6 +47,16 @@ Entries are versioned (`urdr-txn`), and the catalog adds and removes them
 in the same transaction as the document (invariant 9), so every snapshot
 sees an index that matches its data.
 
+**A document in batches.** A large document is stored a batch of
+records at a time (`NodeStore::write_doc`), so its records are never in
+memory together. `PathIndex::entries` collects its entries meanwhile:
+each batch's nodes get their paths as above, the open elements carrying
+over between batches, and each (path, label) pair goes to an external
+sorter that keeps 64 MB at most in memory and writes sorted runs to
+`~sort-paths-N` files in the database directory beyond that. At the end
+the runs are merged and cut into the same lists, under the same keys, as
+`PathIndex::add` writes for the whole document.
+
 **API.** `PathIndex::find(snapshot, steps, doc)` takes a path of `/` and
 `//` steps with name tests (wildcards allowed) and returns postings
 (document ID and label) in document order; `match_paths` and `lookup`
@@ -299,6 +309,17 @@ path table finds the paths the index finds, on another thread, and
 reports a path it does not know. The pipeline's unit tests check that
 results come back in order a window later and that a job that panics
 fails without stopping the others.
+
+**A document in batches.** For a document stored a batch of records at
+a time, `ValueIndex::entries` collects the same entries as `add`: each
+node's entry goes to the external sorter (`~sort-values-N` run files),
+keyed by its head and label, and the sorted entries are grouped into
+lists as for a whole document. Element values are cut from the
+document's text, which stays in memory up to 32 MB and moves to the file
+`~text-values` beyond that; an element's whole value is read back only
+when it is not a wrapper. An element with direct text over a large part
+of the document (a root with text of its own) still has its whole value
+in memory once, when it closes.
 
 ## Declared range indexes (P1-14c)
 

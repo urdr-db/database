@@ -26,10 +26,11 @@
 
 use std::borrow::Cow;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use urdr_collation::{FOLD_VERSION, FoldedBound, fold, fold_prefix};
-use urdr_io::Fs;
-use urdr_nodestore::record::Body;
+use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
+use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{OrdPath, StoredDocument};
 use urdr_txn::{Database, Rebuild, Snapshot, Txn, VTree, prefix_end};
 
@@ -543,32 +544,339 @@ fn entries_with(
     // escaping never writes inside; document IDs carry their length),
     // so this is key order, and labels within a head in document order.
     nodes.sort();
+    // Each node's buffers are freed or moved into `out` as it is
+    // consumed, so the nodes and the entries are not both in memory whole.
+    let mut g = Grouper::default();
     let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    let mut head_len = 0;
-    let mut prev: &[u8] = &[];
-    let mut more = Vec::new();
-    for (head, label, entry) in &nodes {
-        let l = label.as_bytes();
-        more.clear();
-        put_label(prev, l, &mut more);
-        more.extend_from_slice(entry);
-        match out.last_mut() {
-            Some((k, list))
-                if k[..head_len] == head[..] && list.len() < LIST_BYTES && fits(k, list, &more) =>
-            {
-                list.extend_from_slice(&more);
-            }
-            _ => {
-                let mut k = head.clone();
-                k.extend_from_slice(l);
-                head_len = head.len();
-                out.push((k, entry.clone()));
-            }
-        }
-        prev = l;
+    for (head, label, entry) in nodes {
+        out.extend(g.push(head, label, entry));
     }
+    out.extend(g.finish());
     Ok(out)
 }
+
+/// Groups a document's nodes, sorted by head and label, into entries:
+/// a node joins the open entry while their heads match and the list has
+/// room, else it opens the next. Hands back each entry once it is closed.
+#[derive(Default)]
+struct Grouper {
+    open: Option<(Vec<u8>, Vec<u8>)>,
+    head_len: usize,
+    prev: OrdPath,
+    more: Vec<u8>,
+}
+
+impl Grouper {
+    fn push(
+        &mut self,
+        head: Vec<u8>,
+        label: OrdPath,
+        entry: Vec<u8>,
+    ) -> Option<(Vec<u8>, Vec<u8>)> {
+        let l = label.as_bytes();
+        self.more.clear();
+        put_label(self.prev.as_bytes(), l, &mut self.more);
+        self.more.extend_from_slice(&entry);
+        let head_len = self.head_len;
+        let closed = match &mut self.open {
+            Some((k, list))
+                if k[..head_len] == head[..]
+                    && list.len() < LIST_BYTES
+                    && fits(k, list, &self.more) =>
+            {
+                list.extend_from_slice(&self.more);
+                None
+            }
+            open => {
+                let mut k = head;
+                self.head_len = k.len();
+                k.extend_from_slice(l);
+                open.replace((k, entry))
+            }
+        };
+        self.prev = label;
+        closed
+    }
+
+    fn finish(self) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.open
+    }
+}
+
+/// Bytes of text [`ValueEntries`] keeps in memory before it moves the
+/// oldest to a file.
+const TEXT_MEMORY: usize = 32 << 20;
+
+/// The text of a document read so far, from which the string values of
+/// its open elements are cut. Past [`TEXT_MEMORY`] bytes the oldest text
+/// moves to the file `~text-<name>` in the database directory, in blocks
+/// the file's alignment allows, and comes back from there only for an
+/// element whose value starts in it.
+struct TextSpill<F: Fs> {
+    fs: F,
+    path: PathBuf,
+    file: Option<F::File>,
+    /// Bytes in the file; `mem` holds the text after them.
+    spilled: u64,
+    mem: Vec<u8>,
+    budget: usize,
+}
+
+impl<F: Fs> TextSpill<F> {
+    async fn new(fs: F, dir: &Path, name: &str, budget: usize) -> Result<Self> {
+        let path = dir.join(format!("~text-{name}"));
+        match fs.remove(&path).await {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(e)),
+        }
+        Ok(Self {
+            fs,
+            path,
+            file: None,
+            spilled: 0,
+            mem: Vec::new(),
+            budget: budget.max(2 * IO_ALIGN),
+        })
+    }
+
+    /// Bytes of text so far.
+    fn len(&self) -> usize {
+        self.spilled as usize + self.mem.len()
+    }
+
+    async fn push_str(&mut self, t: &str) -> Result<()> {
+        self.mem.extend_from_slice(t.as_bytes());
+        if self.mem.len() > self.budget {
+            let n = (self.mem.len() - self.budget / 2) / IO_ALIGN * IO_ALIGN;
+            if self.file.is_none() {
+                let opts = OpenOptions {
+                    create: true,
+                    direct: DirectIo::Off,
+                };
+                let file = self.fs.open(&self.path, opts).await.map_err(io_error)?;
+                file.set_len(0).await.map_err(io_error)?;
+                self.file = Some(file);
+            }
+            if let Some(file) = &self.file {
+                let mut io = IoBuf::with_len(n);
+                io.as_mut_slice().copy_from_slice(&self.mem[..n]);
+                let (_, r) = file.write_at(io, self.spilled).await;
+                r.map_err(io_error)?;
+            }
+            self.mem.drain(..n);
+            self.spilled += n as u64;
+        }
+        Ok(())
+    }
+
+    /// The text from byte `start` on.
+    async fn from(&self, start: usize) -> Result<Cow<'_, str>> {
+        let start = start as u64;
+        let bytes: Cow<'_, [u8]> = if start >= self.spilled {
+            Cow::Borrowed(&self.mem[(start - self.spilled) as usize..])
+        } else {
+            let file = self
+                .file
+                .as_ref()
+                .ok_or_else(|| corrupt("spilled text has no file"))?;
+            let from = start / IO_ALIGN as u64 * IO_ALIGN as u64;
+            let len = usize::try_from(self.spilled - from)
+                .map_err(|_| corrupt("spilled text too long"))?;
+            let (io, r) = file.read_at(IoBuf::with_len(len), from).await;
+            r.map_err(io_error)?;
+            let mut v = io.as_slice()[(start - from) as usize..].to_vec();
+            v.extend_from_slice(&self.mem);
+            Cow::Owned(v)
+        };
+        match bytes {
+            Cow::Borrowed(b) => std::str::from_utf8(b)
+                .map(Cow::Borrowed)
+                .map_err(|_| corrupt("text cut inside a character")),
+            Cow::Owned(v) => String::from_utf8(v)
+                .map(Cow::Owned)
+                .map_err(|_| corrupt("text cut inside a character")),
+        }
+    }
+
+    /// Removes the file, if any.
+    async fn close(self) -> Result<()> {
+        if let Some(file) = self.file {
+            drop(file);
+            self.fs.remove(&self.path).await.map_err(io_error)?;
+        }
+        Ok(())
+    }
+}
+
+fn io_error(e: std::io::Error) -> IndexError {
+    IndexError::Txn(urdr_txn::TxnError::Storage(e.into()))
+}
+
+/// The value index entries of one document, collected while it is
+/// stored a batch of records at a time ([`ValueIndex::entries`]), so its
+/// records never need to be in memory together. The entries are the
+/// ones [`ValueIndex::add`] writes for the whole document. Each node's
+/// entry goes to an external sorter; the document's text is kept for the
+/// string values of the open elements, in memory up to 32 MB and in a
+/// file beyond that, and an element's value is read whole only when the
+/// element is not a wrapper.
+pub struct ValueEntries<F: Fs + Clone> {
+    doc: u64,
+    sorter: Sorter<F>,
+    text: TextSpill<F>,
+    open: Vec<OpenElement>,
+}
+
+impl<F: Fs + Clone> fmt::Debug for ValueEntries<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ValueEntries")
+            .field("doc", &self.doc)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> ValueEntries<F> {
+    /// Adds the next records of the document, in document order, with
+    /// the path of each of their elements and attributes as
+    /// [`PathEntries::push`](crate::PathEntries::push) returns them.
+    ///
+    /// # Errors
+    /// Storage errors, or records that do not match their paths.
+    pub async fn push(
+        &mut self,
+        records: &[Record],
+        postings: Vec<(PathId, OrdPath)>,
+    ) -> Result<()> {
+        let id = self.doc;
+        let mut postings = postings.into_iter();
+        for r in records {
+            let Some(label) = &r.label else { continue };
+            while self
+                .open
+                .last()
+                .is_some_and(|e| !e.label.is_ancestor_of(label))
+            {
+                if let Some(e) = self.open.pop() {
+                    self.close(e).await?;
+                }
+            }
+            match &r.body {
+                Body::Element { .. } | Body::Attribute { .. } => {
+                    let (path, l) = postings
+                        .next()
+                        .filter(|(_, l)| l == label)
+                        .ok_or_else(|| corrupt(format!("node {label} has no path")))?;
+                    if let Body::Attribute { value, .. } = &r.body {
+                        self.add(value_entry(path, id, l, value)).await?;
+                    } else {
+                        if let Some(parent) = self.open.last_mut() {
+                            parent.has_element = true;
+                        }
+                        self.open.push(OpenElement {
+                            label: l,
+                            path,
+                            start: self.text.len(),
+                            has_element: false,
+                            has_text: false,
+                        });
+                    }
+                }
+                Body::Text(segments) => {
+                    let mut blank = true;
+                    for s in segments {
+                        let t = s.chars();
+                        blank &= t.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'));
+                        self.text.push_str(t).await?;
+                    }
+                    if let Some(parent) = self.open.last_mut() {
+                        parent.has_text |= !blank;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    async fn close(&mut self, e: OpenElement) -> Result<()> {
+        let node = if e.is_marker() {
+            (marker_head(e.path, self.doc), e.label, Vec::new())
+        } else {
+            let value = self.text.from(e.start).await?;
+            value_entry(e.path, self.doc, e.label, &value)
+        };
+        self.add(node).await
+    }
+
+    async fn add(&mut self, (head, label, entry): (Vec<u8>, OrdPath, Vec<u8>)) -> Result<()> {
+        // No head is a prefix of another, so head and label run together
+        // sort as the pair does.
+        let mut key = head;
+        let head_len = key.len();
+        key.extend_from_slice(label.as_bytes());
+        let mut value = Vec::with_capacity(entry.len() + 2);
+        put_varint(head_len, &mut value);
+        value.extend_from_slice(&entry);
+        self.sorter.push(&key, &value).await
+    }
+
+    /// Writes the entries in `txn`, in key order.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn add_to(self, values: &ValueIndex<F>, txn: &Txn<F>) -> Result<()> {
+        let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let write = async |batch: &mut Vec<(Vec<u8>, Vec<u8>)>| -> Result<()> {
+            let keys: Vec<&[u8]> = batch.iter().map(|(k, _)| k.as_slice()).collect();
+            values.entries.prefetch(txn.database(), &keys).await?;
+            for (k, v) in batch.drain(..) {
+                values.entries.put(txn, &k, &v).await?;
+            }
+            Ok(())
+        };
+        self.each(async |k, v| {
+            batch.push((k, v));
+            if batch.len() >= WRITE_BATCH {
+                write(&mut batch).await?;
+            }
+            Ok(())
+        })
+        .await?;
+        write(&mut batch).await
+    }
+
+    /// Hands each entry to `f`, in key order, then removes the files.
+    async fn each(mut self, mut f: impl AsyncFnMut(Vec<u8>, Vec<u8>) -> Result<()>) -> Result<()> {
+        while let Some(e) = self.open.pop() {
+            self.close(e).await?;
+        }
+        self.text.close().await?;
+        let mut merged = self.sorter.finish().await?;
+        let mut g = Grouper::default();
+        while let Some((mut key, value)) = merged.next().await? {
+            let mut at = 0;
+            let head_len = varint(&value, &mut at)?;
+            let entry = value[at..].to_vec();
+            let label = key
+                .get(head_len..)
+                .ok_or_else(|| corrupt("short sorted value entry"))?;
+            let label = OrdPath::from_bytes(label)
+                .map_err(|e| corrupt(format!("bad label in sorted value entry: {e}")))?;
+            key.truncate(head_len);
+            if let Some((k, v)) = g.push(key, label, entry) {
+                f(k, v).await?;
+            }
+        }
+        if let Some((k, v)) = g.finish() {
+            f(k, v).await?;
+        }
+        merged.close().await
+    }
+}
+
+/// Entries [`ValueEntries::add_to`] prefetches and writes at a time.
+const WRITE_BATCH: usize = 4096;
 
 /// An element [`entries_of`] has seen the start of but not the end.
 struct OpenElement {
@@ -587,10 +895,15 @@ impl OpenElement {
     /// whitespace, else its string value, the document's text from its
     /// start on.
     fn close(self, doc: u64, text: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
-        if self.has_element && !self.has_text {
+        if self.is_marker() {
             return (marker_head(self.path, doc), self.label, Vec::new());
         }
         value_entry(self.path, doc, self.label, &text[self.start..])
+    }
+
+    /// Whether it gets a wrapper marker rather than its value.
+    fn is_marker(&self) -> bool {
+        self.has_element && !self.has_text
     }
 }
 
@@ -683,6 +996,32 @@ impl<F: Fs + Clone> ValueIndex<F> {
             self.entries.put(txn, k, v).await?;
         }
         Ok(())
+    }
+
+    /// Starts collecting the entries of document `doc` as its records
+    /// arrive a batch at a time ([`ValueEntries`]), sorting what does not
+    /// fit in `memory` bytes in run files in the database directory.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn entries(&self, doc: u64, memory: usize) -> Result<ValueEntries<F>> {
+        self.entries_with_text(doc, memory, TEXT_MEMORY).await
+    }
+
+    /// [`entries`](Self::entries) keeping `text` bytes of text in memory.
+    async fn entries_with_text(
+        &self,
+        doc: u64,
+        memory: usize,
+        text: usize,
+    ) -> Result<ValueEntries<F>> {
+        let fs = self.db.fs().clone();
+        Ok(ValueEntries {
+            doc,
+            sorter: Sorter::named(fs.clone(), self.db.dir(), "values", memory).await?,
+            text: TextSpill::new(fs, self.db.dir(), "values", text).await?,
+            open: Vec::new(),
+        })
     }
 
     /// Removes the entries of `doc` in `txn`. Entries that are not there
@@ -1491,6 +1830,83 @@ mod tests {
         }
         nodes.sort();
         nodes
+    }
+
+    /// A document stored a batch at a time ([`ValueEntries`]) gets the
+    /// entries [`entries_of`] gives the whole document, whatever the
+    /// batch size, also when entries and text spill to files.
+    #[test]
+    fn a_document_stored_in_batches_gets_the_same_value_entries() {
+        use urdr_nodestore::{NodeStore, StreamParser};
+        let mut long = String::from("<r><a>");
+        for i in 0..3000 {
+            long.push_str(&format!("Všemír {i} ČH ch čh <b>x</b> "));
+        }
+        long.push_str("</a><w>\n  <v>1</v>\n  <v>ﬁ İ</v>\n</w></r>");
+        let docs = [
+            fixture("haller1_0001-0017.xml"),
+            fixture("Sermo_de_die_iudicii.xml"),
+            long.into_bytes(),
+            b"<e a='&#xC1;b'/>".to_vec(),
+        ];
+        let sim = urdr_sim::Sim::new(13);
+        let fs = sim.fs();
+        let config = urdr_txn::DbConfig {
+            buffer: urdr_bufmgr::BufferConfig {
+                capacity: 256,
+                max_pages: 1 << 16,
+            },
+            wal: urdr_wal::WalConfig {
+                segment_size: 4 * 1024 * 1024,
+            },
+        };
+        sim.handle()
+            .block_on(async {
+                let db = Database::create(
+                    &fs,
+                    std::path::Path::new("/db"),
+                    *b"value-batches!!!",
+                    config,
+                )
+                .await
+                .unwrap();
+                let store = NodeStore::open(&db).await.unwrap();
+                let paths = PathIndex::open(&db).await.unwrap();
+                let values = ValueIndex::open(&db).await.unwrap();
+                let mut next = 1u64;
+                for (n, xml) in docs.iter().enumerate() {
+                    let txn = db.begin().await.unwrap();
+                    let whole = next;
+                    next += 1;
+                    let (_, doc) = store.store_xml_doc(&txn, whole, xml).await.unwrap();
+                    let want = entries_of(&paths, &doc).await.unwrap();
+                    for (batch, text) in [(1, 8192), (7, 1 << 20), (500, 8192), (1 << 20, 1 << 20)]
+                    {
+                        let id = next;
+                        next += 1;
+                        let mut parser = StreamParser::new(xml).unwrap();
+                        let mut w = store.write_doc(&txn, id).await.unwrap();
+                        let mut p = paths.entries(whole, 4096).await.unwrap();
+                        let mut v = values.entries_with_text(whole, 4096, text).await.unwrap();
+                        while let Some(b) = parser.next_batch(batch).unwrap() {
+                            let records = w.write(b).await.unwrap();
+                            let postings = p.push(&paths, &records, w.names()).await.unwrap();
+                            v.push(&records, postings).await.unwrap();
+                        }
+                        w.finish().await.unwrap();
+                        let mut got = Vec::new();
+                        v.each(async |k, val| {
+                            got.push((k, val));
+                            Ok(())
+                        })
+                        .await
+                        .unwrap();
+                        assert_eq!(got, want, "document {n}, batches of {batch}, text {text}");
+                    }
+                    txn.commit().await.unwrap();
+                }
+            })
+            .unwrap();
     }
 
     fn fixture(name: &str) -> Vec<u8> {
