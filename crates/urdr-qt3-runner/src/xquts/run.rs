@@ -58,14 +58,19 @@ pub struct XqutsRunOptions {
 
 /// The optional features Urdr offers (`docs/testing/xquts.md`): every
 /// revalidation mode, the full axis feature (every axis is part of
-/// XQuery 3.1), and `fn:put` of documents and elements only (no
-/// `put:comment` and the like). Static typing of updates is not offered.
+/// XQuery 3.1), static typing (applied to the tests that need it, as in
+/// QT3), and `fn:put` of documents and elements only (no `put:comment`
+/// and the like).
 pub const XQUTS_FEATURES: &[&str] = &[
     "revalidation:skip",
     "revalidation:strict",
     "revalidation:lax",
     "full-axis",
+    STATIC_TYPING,
 ];
+
+/// The static typing feature, which the tests that need it run with.
+pub const STATIC_TYPING: &str = "static-typing";
 
 /// Why a test does not apply, or `None` if it does. A query that imports
 /// a schema or validates needs schema awareness, which a processor may

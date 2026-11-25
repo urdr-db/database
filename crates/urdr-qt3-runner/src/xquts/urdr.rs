@@ -38,7 +38,7 @@ use crate::urdr::{
 };
 
 use super::catalog::{Compare, XqutsCatalog, XqutsOutput, XqutsState};
-use super::run::{XQUTS_FEATURES, XqutsProcessor, XqutsRequest};
+use super::run::{STATIC_TYPING, XQUTS_FEATURES, XqutsProcessor, XqutsRequest};
 
 /// The engine's XQUTS processor.
 #[derive(Debug, Default)]
@@ -190,6 +190,7 @@ fn run_state(
     processor: &mut UrdrXqutsProcessor,
     catalog: &XqutsCatalog,
     state: &XqutsState,
+    static_typing: bool,
     docs: &mut Documents,
 ) -> Execution {
     let query = match std::fs::read_to_string(&state.query) {
@@ -245,6 +246,12 @@ fn run_state(
         Ok((plan, _)) => plan,
         Err(f) => return failure(f),
     };
+    if static_typing && let Err(e) = urdr_xq_plan::check_static_types(&plan) {
+        return Execution::Error {
+            code: e.prefixed_code(),
+            message: e.message,
+        };
+    }
     let (result, pul) = match evaluate_updating(&plan, &dc) {
         Ok(r) => r,
         Err(e) => return failure(e.into()),
@@ -311,11 +318,17 @@ impl XqutsProcessor for UrdrXqutsProcessor {
 
     fn run(&mut self, request: &XqutsRequest<'_>) -> Vec<Execution> {
         let mut docs = Documents::default();
+        // A test that needs the static typing feature runs with it.
+        let static_typing = request
+            .group
+            .features
+            .iter()
+            .any(|f| f.supported && f.name == STATIC_TYPING);
         request
             .case
             .states
             .iter()
-            .map(|s| run_state(self, request.catalog, s, &mut docs))
+            .map(|s| run_state(self, request.catalog, s, static_typing, &mut docs))
             .collect()
     }
 
