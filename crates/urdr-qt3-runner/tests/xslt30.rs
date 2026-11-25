@@ -271,6 +271,7 @@ fn stub_covers_the_whole_suite() {
     assert_eq!(totals.total(), PINNED_TEST_CASES);
     assert_eq!(totals.pass, 0, "the stub must not pass anything");
     assert_eq!(totals.error, 0, "the harness must not break");
-    // The XSLT 2.0-only, streaming and schema-aware tests do not apply.
-    assert!(totals.not_applicable > 4_000, "{totals:?}");
+    // The XSLT 2.0-only tests (1,098) and those needing features not
+    // offered (XML 1.1, disabling output escaping...) do not apply.
+    assert!(totals.not_applicable > 1_000, "{totals:?}");
 }
