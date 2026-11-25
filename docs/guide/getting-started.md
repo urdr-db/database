@@ -61,7 +61,8 @@ urdr serve --data-dir ./urdr-data --listen 127.0.0.1:7878
 `init` answers with three lines, ending `wrote a self-signed certificate
 to ./urdr-data/tls/server.crt`. `serve` says
 `urdr 0.0.0 listening on 127.0.0.1:7878` and keeps running; stop it with
-Ctrl-C. Leave it running and open a second terminal for the next steps.
+Ctrl-C (or the `SIGTERM` that `kill`, `docker stop` and `systemctl stop`
+send), which closes the databases cleanly. Leave it running and open a second terminal for the next steps.
 
 `--self-signed` makes a TLS certificate for testing. TLS is the encryption
 web browsers use for `https`; Urdr always requires it. A self-signed
