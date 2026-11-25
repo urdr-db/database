@@ -3776,85 +3776,23 @@ impl Gen<'_> {
             return false_();
         };
         let own = if predicates.is_empty() {
-            match (axis, test) {
-                (Axis::Attribute, NodeTest::Name(nt)) => instance_of(
-                    x.clone(),
-                    KindTest::Attribute {
-                        name: Some(nt.clone()),
-                        ty: None,
-                    },
+            step_test(*axis, test, &x)
+        } else if predicates.iter().all(non_positional) {
+            // No predicate depends on where x is among its siblings, so x
+            // is tested on its own, not against all of them.
+            and(
+                step_test(*axis, test, &x),
+                fn_(
+                    "exists",
+                    vec![ex(ExprKind::Path {
+                        root: PathRoot::Relative,
+                        steps: vec![
+                            expr_step(x.clone()),
+                            axis_step(Axis::SelfAxis, kind(KindTest::AnyKind), predicates.clone()),
+                        ],
+                    })],
                 ),
-                (Axis::Attribute, NodeTest::Kind(KindTest::AnyKind)) => instance_of(
-                    x.clone(),
-                    KindTest::Attribute {
-                        name: None,
-                        ty: None,
-                    },
-                ),
-                (
-                    Axis::Attribute,
-                    NodeTest::Kind(k @ (KindTest::Attribute { .. } | KindTest::SchemaAttribute(_))),
-                ) => instance_of(x.clone(), k.clone()),
-                (Axis::Attribute, _) => false_(),
-                // A namespace node's name is its prefix, in no namespace.
-                (Axis::Namespace, test) => {
-                    let is_ns = instance_of(x.clone(), KindTest::NamespaceNode);
-                    let named = |local: &str| {
-                        and(
-                            is_ns.clone(),
-                            binary(
-                                BinaryOp::ValEq,
-                                fn_("local-name", vec![x.clone()]),
-                                string(local),
-                            ),
-                        )
-                    };
-                    match test {
-                        NodeTest::Name(NameTest::Any)
-                        | NodeTest::Kind(KindTest::AnyKind | KindTest::NamespaceNode) => {
-                            is_ns.clone()
-                        }
-                        NodeTest::Name(NameTest::Uri(u)) if u.is_empty() => is_ns.clone(),
-                        NodeTest::Name(NameTest::Name(n))
-                            if n.uri.as_deref().unwrap_or("").is_empty() =>
-                        {
-                            named(&n.local)
-                        }
-                        NodeTest::Name(NameTest::Local(l)) => named(l),
-                        _ => false_(),
-                    }
-                }
-                (Axis::Child, NodeTest::Kind(KindTest::AnyKind)) => fn_(
-                    "not",
-                    vec![binary(
-                        BinaryOp::Or,
-                        instance_of(
-                            x.clone(),
-                            KindTest::Attribute {
-                                name: None,
-                                ty: None,
-                            },
-                        ),
-                        instance_of(x.clone(), KindTest::Document(None)),
-                    )],
-                ),
-                (
-                    Axis::Child,
-                    NodeTest::Kind(
-                        KindTest::Document(_)
-                        | KindTest::Attribute { .. }
-                        | KindTest::SchemaAttribute(_),
-                    ),
-                ) => false_(),
-                (_, NodeTest::Name(nt)) => instance_of(
-                    x.clone(),
-                    KindTest::Element {
-                        name: Some(nt.clone()),
-                        ty: None,
-                    },
-                ),
-                (_, NodeTest::Kind(k)) => instance_of(x.clone(), k.clone()),
-            }
+            )
         } else {
             // x is among its parent's children (or attributes) that pass
             // the step with its predicates.
@@ -3940,6 +3878,161 @@ impl Gen<'_> {
             Some(c) => and(own, c),
             None => own,
         }
+    }
+}
+
+/// Whether `x` passes a pattern step `axis::test` without predicates.
+fn step_test(axis: urdr_xq_syntax::ast::Axis, test: &NodeTest, x: &Expr) -> Expr {
+    use urdr_xq_syntax::ast::Axis;
+    match (axis, test) {
+        (Axis::Attribute, NodeTest::Name(nt)) => instance_of(
+            x.clone(),
+            KindTest::Attribute {
+                name: Some(nt.clone()),
+                ty: None,
+            },
+        ),
+        (Axis::Attribute, NodeTest::Kind(KindTest::AnyKind)) => instance_of(
+            x.clone(),
+            KindTest::Attribute {
+                name: None,
+                ty: None,
+            },
+        ),
+        (
+            Axis::Attribute,
+            NodeTest::Kind(k @ (KindTest::Attribute { .. } | KindTest::SchemaAttribute(_))),
+        ) => instance_of(x.clone(), k.clone()),
+        (Axis::Attribute, _) => false_(),
+        // A namespace node's name is its prefix, in no namespace.
+        (Axis::Namespace, test) => {
+            let is_ns = instance_of(x.clone(), KindTest::NamespaceNode);
+            let named = |local: &str| {
+                and(
+                    is_ns.clone(),
+                    binary(
+                        BinaryOp::ValEq,
+                        fn_("local-name", vec![x.clone()]),
+                        string(local),
+                    ),
+                )
+            };
+            match test {
+                NodeTest::Name(NameTest::Any)
+                | NodeTest::Kind(KindTest::AnyKind | KindTest::NamespaceNode) => is_ns.clone(),
+                NodeTest::Name(NameTest::Uri(u)) if u.is_empty() => is_ns.clone(),
+                NodeTest::Name(NameTest::Name(n)) if n.uri.as_deref().unwrap_or("").is_empty() => {
+                    named(&n.local)
+                }
+                NodeTest::Name(NameTest::Local(l)) => named(l),
+                _ => false_(),
+            }
+        }
+        (Axis::Child, NodeTest::Kind(KindTest::AnyKind)) => fn_(
+            "not",
+            vec![binary(
+                BinaryOp::Or,
+                instance_of(
+                    x.clone(),
+                    KindTest::Attribute {
+                        name: None,
+                        ty: None,
+                    },
+                ),
+                instance_of(x.clone(), KindTest::Document(None)),
+            )],
+        ),
+        (
+            Axis::Child,
+            NodeTest::Kind(
+                KindTest::Document(_) | KindTest::Attribute { .. } | KindTest::SchemaAttribute(_),
+            ),
+        ) => false_(),
+        (_, NodeTest::Name(nt)) => instance_of(
+            x.clone(),
+            KindTest::Element {
+                name: Some(nt.clone()),
+                ty: None,
+            },
+        ),
+        (_, NodeTest::Kind(k)) => instance_of(x.clone(), k.clone()),
+    }
+}
+
+/// Whether a pattern predicate cannot depend on the position of the node
+/// it filters: it calls neither `position()` nor `last()`, at any depth,
+/// and its value is never a number.
+fn non_positional(p: &Expr) -> bool {
+    let mut positional = false;
+    let mut q = p.clone();
+    let _ = walk_exprs(&mut q, &mut |e| {
+        if let ExprKind::FunctionCall { name, args } = &e.kind
+            && args.is_empty()
+            && matches!(name.local.as_str(), "position" | "last")
+            && (name.uri.as_deref() == Some(FN_NS) || name.uri.is_none())
+        {
+            positional = true;
+        }
+        Ok(())
+    });
+    !positional && never_numeric(p)
+}
+
+/// Whether the value of `e` is never a number: booleans, strings and
+/// nodes only.
+fn never_numeric(e: &Expr) -> bool {
+    use BinaryOp::*;
+    match &e.kind {
+        ExprKind::Literal(Literal::String(_))
+        | ExprKind::Quantified { .. }
+        | ExprKind::InstanceOf(..)
+        | ExprKind::CastableAs(..) => true,
+        ExprKind::Binary { op, .. } => matches!(
+            op,
+            Or | And
+                | GenEq
+                | GenNe
+                | GenLt
+                | GenLe
+                | GenGt
+                | GenGe
+                | ValEq
+                | ValNe
+                | ValLt
+                | ValLe
+                | ValGt
+                | ValGe
+                | Is
+                | Precedes
+                | Follows
+                | Union
+                | Intersect
+                | Except
+        ),
+        ExprKind::Path { steps, .. } => steps
+            .last()
+            .is_some_and(|s| matches!(s.kind, StepKind::Axis { .. })),
+        ExprKind::FunctionCall { name, .. } => {
+            (name.uri.as_deref() == Some(FN_NS) || (name.uri.is_none() && name.prefix.is_none()))
+                && matches!(
+                    name.local.as_str(),
+                    "not"
+                        | "exists"
+                        | "empty"
+                        | "boolean"
+                        | "true"
+                        | "false"
+                        | "contains"
+                        | "starts-with"
+                        | "ends-with"
+                        | "matches"
+                        | "lang"
+                        | "deep-equal"
+                        | "has-children"
+                )
+        }
+        ExprKind::Sequence(v) if v.len() == 1 => never_numeric(&v[0]),
+        _ => false,
     }
 }
 
