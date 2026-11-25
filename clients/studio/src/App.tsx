@@ -418,6 +418,7 @@ export function App() {
     <Connect
       server={loginServer}
       checking={resuming || holdCheck}
+      asked={offline || !!loginServer}
       onConnected={(s) => {
         setLoginServer(undefined);
         setSession(s);
@@ -432,10 +433,13 @@ export function App() {
       }}
       onOffline={
         OFFLINE_APP
-          ? (id) => {
+          ? (to) => {
               setOffline(true);
               setLoggingIn(false);
-              if (id) openProject(id);
+              if (typeof to === "object") openProject(to.project);
+              else if (to === "projects" || to === "new-project") showProjects(to === "new-project");
+              else if (to === "query") openQuery("", null);
+              else if (to === "stylesheet") newStylesheet();
               else setPage("home");
             }
           : undefined

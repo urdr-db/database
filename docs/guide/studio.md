@@ -10,10 +10,14 @@ The examples below use the made-up `library` database of
 
 ## Connecting
 
-Give the server's address (`localhost:7878`), a user and its password.
-The server label and the colour are for you: the colour marks the title
-bar, so you can tell your servers apart. Studio remembers the servers you
-used, but never a password; your browser's password manager can.
+The start screen keeps the marbled ink on its left half and the login on
+its right. Give the server's address (`localhost:7878`), a user and its
+password. The server label and the colour are for you: the colour marks
+the title bar, so you can tell your servers apart. Studio remembers the
+servers you used, but never a password; your browser's password manager
+can. The saved servers sit as tabs above the form: click one to fill the
+form, **N more** lists those that do not fit, **New server** empties the
+form, and a right-click on a tab forgets that server.
 
 Reloading the page keeps you logged in. After you log in, Studio asks the
 server for a login token, valid for an hour and swapped for a fresh one
@@ -375,10 +379,18 @@ server. You install it from your browser (in Chrome and Edge, the install
 button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
-- **The start screen shows the login and your projects together.** Click a
-  project, **All projects**, or **Start without a server** to work
-  without logging in; Studio then opens on Home. Query, Projects and Guides
-  are there; Browse, Settings and Logs come with a login.
+- **The start screen shows your projects above the login.** Click a
+  project, **New project**, **Open a folder**, **All projects**, **New
+  query**, **New stylesheet**, or, before there are projects, **Start
+  without a server** to work without logging in. Query, Projects and
+  Guides are there; Browse, Settings and Logs come with a login.
+- **The login folds away while no saved server answers.** The app asks
+  each saved server whether it answers. While none does and you have
+  projects, the projects take the whole half and **Connect to a server**
+  opens the login. Once a server answers, the login shows beside the
+  projects. **Hide** folds the projects instead and lists your servers in
+  detail: address, user, when you last used each and whether it answers.
+  The app remembers which you folded.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
