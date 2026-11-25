@@ -16,9 +16,10 @@ use urdr_wal::Wal;
 
 use crate::vm::Region;
 
-// Page states, in the top byte of a page's state word. The low 56 bits are
+// Page states, in the top byte of a page's state word. The low 55 bits are
 // the page's version, which grows every time an exclusive latch is
-// released, so an optimistic reader can tell whether a page changed.
+// released, so an optimistic reader can tell whether a page changed. The
+// bit between them is the page's checked mark (`CHECKED`).
 const EVICTED: u64 = 0;
 const UNLOCKED: u64 = 1;
 // 2..=250: shared, holding (state - 1) readers.
@@ -36,19 +37,45 @@ pub const FLUSH_DEPTH: usize = 8;
 /// any loads that run at the same time.
 pub const PREFETCH_DEPTH: usize = 16;
 
-const VERSION_BITS: u32 = 56;
+const VERSION_BITS: u32 = 55;
 const VERSION_MASK: u64 = (1 << VERSION_BITS) - 1;
+const STATE_SHIFT: u32 = VERSION_BITS + 1;
+
+/// The checked mark: the bytes of this version of the page passed the
+/// check of whoever reads the page (for a B+tree page, the full node
+/// check), so they need not be checked again.
+///
+/// The mark belongs to one version of the page's bytes. It sits in the
+/// state word next to the version, so it is read with the same load and
+/// set only by a compare-and-swap against the word the bytes were read
+/// under, or by the holder of the exclusive latch. It is cleared:
+///
+/// - by [`BufferManager::bytes_mut`], the only way to change a page's
+///   bytes, before the caller gets them;
+/// - by every new version ([`word`] builds a word without the mark): the
+///   release of an exclusive latch, an eviction, a load and an allocation.
+///
+/// A step that only changes the state and forgets to keep the mark
+/// ([`in_state`]) loses it, which costs one more check and nothing else.
+const CHECKED: u64 = 1 << VERSION_BITS;
 
 fn state_of(word: u64) -> u64 {
-    word >> VERSION_BITS
+    word >> STATE_SHIFT
 }
 
 fn version_of(word: u64) -> u64 {
     word & VERSION_MASK
 }
 
+/// A state word for `state` at `version`, without the checked mark.
 fn word(state: u64, version: u64) -> u64 {
-    (state << VERSION_BITS) | (version & VERSION_MASK)
+    (state << STATE_SHIFT) | (version & VERSION_MASK)
+}
+
+/// `word` moved to `state`: the same version of the same bytes, so the
+/// checked mark stays as it is.
+fn in_state(word: u64, state: u64) -> u64 {
+    (state << STATE_SHIFT) | (word & (CHECKED | VERSION_MASK))
 }
 
 thread_local! {
@@ -253,6 +280,12 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
 
     #[allow(clippy::mut_from_ref)]
     fn bytes_mut(&self, id: PageId) -> &mut [u8; PAGE_SIZE] {
+        // Whoever gets the bytes to change them may leave anything in them,
+        // so the page's checked mark goes first. This function is the only
+        // way to a page's bytes for changing: no change keeps the mark.
+        if let Ok(state) = self.state(id) {
+            state.fetch_and(!CHECKED, Ordering::AcqRel);
+        }
         let p = self.region.slot_ptr(id.0).cast::<[u8; PAGE_SIZE]>();
         // SAFETY: as for `bytes`; additionally the caller holds the page's
         // exclusive latch (or the page is LOADING and owned by the loader),
@@ -333,7 +366,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                 UNLOCKED => {
                     // First pass: mark it. A use before the hand returns
                     // clears the mark and saves the page.
-                    state.store(word(MARKED, version_of(w)), Ordering::Release);
+                    state.store(in_state(w, MARKED), Ordering::Release);
                 }
                 MARKED if self.inner.borrow().pins.contains_key(&id.0) => {}
                 MARKED => {
@@ -525,7 +558,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
         if state_of(w) == MARKED {
             let _ = state.compare_exchange(
                 w,
-                word(UNLOCKED, version_of(w)),
+                in_state(w, UNLOCKED),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             );
@@ -536,6 +569,32 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
     /// while `f` runs, `f` runs again on the new contents, so `f` must have
     /// no side effects besides its result.
     pub async fn read<T>(&self, id: PageId, mut f: impl FnMut(&[u8; PAGE_SIZE]) -> T) -> Result<T> {
+        self.read_checked(id, |bytes, _| f(bytes)).await
+    }
+
+    /// [`read`](Self::read) for a caller that checks the page's bytes
+    /// before it trusts them, and wants to check each version of them only
+    /// once.
+    ///
+    /// `f` also gets the page's *checked mark*: `true` when an earlier
+    /// reader of these same bytes marked them as checked. When it is
+    /// `false`, `f` checks the bytes and, if they pass, sets it to `true`;
+    /// the page then keeps the mark until its bytes change (see
+    /// [`PageWrite::bytes_mut`]) or it leaves memory. A page read from
+    /// disk starts without it.
+    ///
+    /// The manager does not know what the check is. Everyone who reads or
+    /// marks a page must mean the same check: for the pages of a B+tree,
+    /// the full node check of `urdr-storage-page`.
+    ///
+    /// The mark is set only if the page did not change while `f` ran, in
+    /// one step with that test, so a mark is never left on bytes other than
+    /// the ones that passed.
+    pub async fn read_checked<T>(
+        &self,
+        id: PageId,
+        mut f: impl FnMut(&[u8; PAGE_SIZE], &mut bool) -> T,
+    ) -> Result<T> {
         loop {
             self.ensure_resident(id).await?;
             let state = self.state(id)?;
@@ -545,9 +604,22 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                 yield_once().await;
                 continue;
             }
-            let out = f(self.bytes(id));
+            let was_checked = before & CHECKED != 0;
+            let mut checked = was_checked;
+            let out = f(self.bytes(id), &mut checked);
             let after = state.load(Ordering::Acquire);
             if version_of(after) == version_of(before) && state_of(after) != EVICTED {
+                if checked && !was_checked {
+                    // Only onto the very word the bytes were read under: if
+                    // anything happened to the page since, the mark is not
+                    // set, and the next reader checks again.
+                    let _ = state.compare_exchange(
+                        before,
+                        before | CHECKED,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
                 return Ok(out);
             }
         }
@@ -571,12 +643,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
                 }
             };
             if state
-                .compare_exchange(
-                    w,
-                    word(next, version_of(w)),
-                    Ordering::AcqRel,
-                    Ordering::Acquire,
-                )
+                .compare_exchange(w, in_state(w, next), Ordering::AcqRel, Ordering::Acquire)
                 .is_ok()
             {
                 hold(1);
@@ -594,12 +661,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
             let w = state.load(Ordering::Acquire);
             if state_of(w) == UNLOCKED
                 && state
-                    .compare_exchange(
-                        w,
-                        word(LOCKED, version_of(w)),
-                        Ordering::AcqRel,
-                        Ordering::Acquire,
-                    )
+                    .compare_exchange(w, in_state(w, LOCKED), Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
             {
                 hold(1);
@@ -620,12 +682,7 @@ impl<B: StorageBackend, L: LogFlush> BufferManager<B, L> {
             return None;
         }
         state
-            .compare_exchange(
-                w,
-                word(LOCKED, version_of(w)),
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            )
+            .compare_exchange(w, in_state(w, LOCKED), Ordering::AcqRel, Ordering::Acquire)
             .ok()?;
         hold(1);
         Some(PageWrite { bm: self, id })
@@ -896,7 +953,7 @@ impl<B: StorageBackend, L: LogFlush> Drop for PageRead<'_, B, L> {
                 let next = if s == 2 { UNLOCKED } else { s - 1 };
                 match state.compare_exchange_weak(
                     w,
-                    word(next, version_of(w)),
+                    in_state(w, next),
                     Ordering::AcqRel,
                     Ordering::Acquire,
                 ) {
@@ -910,7 +967,8 @@ impl<B: StorageBackend, L: LogFlush> Drop for PageRead<'_, B, L> {
 }
 
 /// An exclusive latch on a cached page. Never hold it across an `.await`.
-/// Releasing it bumps the page's version, so optimistic readers retry.
+/// Releasing it bumps the page's version, so optimistic readers retry, and
+/// the new version starts without the checked mark.
 pub struct PageWrite<'a, B: StorageBackend, L: LogFlush> {
     bm: &'a BufferManager<B, L>,
     id: PageId,
@@ -933,7 +991,8 @@ impl<B: StorageBackend, L: LogFlush> PageWrite<'_, B, L> {
         self.bm.bytes(self.id)
     }
 
-    /// The page's bytes, for changing. Marks the page dirty. The caller
+    /// The page's bytes, for changing. Marks the page dirty and clears its
+    /// checked mark ([`is_checked`](Self::is_checked)). The caller
     /// logs the change first and stores the record's LSN in the page header
     /// (bytes 16..24), so the page is not written back before its log
     /// record is durable.
@@ -943,8 +1002,31 @@ impl<B: StorageBackend, L: LogFlush> PageWrite<'_, B, L> {
     }
 
     /// Sets the page LSN (the LSN of the last log record applied to it).
+    /// Like every change to the page's bytes, it clears the checked mark.
     pub fn set_lsn(&mut self, lsn: Lsn) {
         self.bytes_mut()[16..24].copy_from_slice(&lsn.0.to_le_bytes());
+    }
+
+    /// Whether the page's bytes, as they are now, were marked as checked:
+    /// by [`mark_checked`](Self::mark_checked) under this latch, or by a
+    /// reader before it was taken ([`BufferManager::read_checked`]). Any
+    /// [`bytes_mut`](Self::bytes_mut) since clears the mark, and so does
+    /// releasing the latch.
+    pub fn is_checked(&self) -> bool {
+        self.bm
+            .state(self.id)
+            .is_ok_and(|s| s.load(Ordering::Acquire) & CHECKED != 0)
+    }
+
+    /// Marks the page's bytes, as they are now, as checked. Call it only
+    /// after they passed the check every reader of this page means (see
+    /// [`BufferManager::read_checked`]).
+    pub fn mark_checked(&self) {
+        if let Ok(state) = self.bm.state(self.id) {
+            // The latch holder owns the word: nobody else changes it while
+            // the page is locked.
+            state.fetch_or(CHECKED, Ordering::AcqRel);
+        }
     }
 }
 
