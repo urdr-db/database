@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 pub use catalog::{
     Compare, FeatureDependency, XqutsCase, XqutsCatalog, XqutsGroup, XqutsInput, XqutsOutput,
-    XqutsState,
+    XqutsSchema, XqutsState,
 };
 pub use run::{
     XQUTS_FEATURES, XqutsProcessor, XqutsRequest, XqutsRunOptions, XqutsStubProcessor,

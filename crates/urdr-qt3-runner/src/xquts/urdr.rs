@@ -7,6 +7,10 @@
 //! documents; a state that fails changes nothing. Documents stored with
 //! `fn:put` are available to `fn:doc` in later states.
 //!
+//! The engine is schema-aware: a source document that names a schema of
+//! the catalog is read validated against it, and `import schema` finds
+//! the catalog's schemas by target namespace.
+//!
 //! Results are compared as XML: the serialized result and the expected
 //! file are both parsed as content of a wrapper element and compared
 //! node by node ([`crate::urdr::compare::xml_equal`]).
@@ -20,6 +24,7 @@ use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::parse_tree;
 use urdr_xml_serialize::Params;
+use urdr_xml_validate::xsd;
 use urdr_xq_analyze::StaticContext;
 use urdr_xq_exec::{DynamicContext, Interrupt, VarName, evaluate_updating};
 use urdr_xq_syntax::{Language, Version};
@@ -29,7 +34,7 @@ use crate::urdr::available::{Available, file_uri};
 use crate::urdr::compare::xml_equal;
 use crate::urdr::{
     CALL_DEPTH, Failure, MEMORY_LIMIT, Modules, TIME_LIMIT, UrdrProcessor, UrdrValue,
-    parse_fragment,
+    parse_fragment, schema_of_files,
 };
 
 use super::catalog::{Compare, XqutsCatalog, XqutsOutput, XqutsState};
@@ -37,13 +42,42 @@ use super::run::{XQUTS_FEATURES, XqutsProcessor, XqutsRequest};
 
 /// The engine's XQUTS processor.
 #[derive(Debug, Default)]
-pub struct UrdrXqutsProcessor;
+pub struct UrdrXqutsProcessor {
+    /// The catalog's schemas, compiled on first use, by ID.
+    schemas: HashMap<String, Result<Arc<xsd::Schema>, String>>,
+}
 
 impl UrdrXqutsProcessor {
     /// A new processor.
     #[must_use]
     pub fn new() -> Self {
-        Self
+        Self::default()
+    }
+
+    /// The catalog's schema `id`, compiled.
+    fn schema(&mut self, catalog: &XqutsCatalog, id: &str) -> Result<Arc<xsd::Schema>, String> {
+        self.schemas
+            .entry(id.to_owned())
+            .or_insert_with(|| match catalog.schemas.get(id) {
+                Some(s) => schema_of_files(&catalog.root, std::slice::from_ref(&s.file)),
+                None => Err(format!("unknown schema {id}")),
+            })
+            .clone()
+    }
+
+    /// What `import schema` finds: every schema of the catalog that
+    /// compiles, by target namespace.
+    fn modules(&mut self, catalog: &XqutsCatalog) -> Modules {
+        let mut ids: Vec<&String> = catalog.schemas.keys().collect();
+        ids.sort();
+        let schemas = ids
+            .into_iter()
+            .filter_map(|id| {
+                let schema = self.schema(catalog, id).ok()?;
+                Some((vec![catalog.schemas[id].uri.clone()], schema))
+            })
+            .collect();
+        Modules(Vec::new(), schemas)
     }
 }
 
@@ -57,7 +91,13 @@ struct Documents {
 }
 
 impl Documents {
-    fn source(&mut self, file: &Path) -> Result<NodeHandle, String> {
+    /// The source document `file`, validated against `schema` when it
+    /// names one.
+    fn source(
+        &mut self,
+        file: &Path,
+        schema: Option<Arc<xsd::Schema>>,
+    ) -> Result<NodeHandle, String> {
         if let Some(d) = self.sources.get(file) {
             return Ok(d.clone());
         }
@@ -73,6 +113,13 @@ impl Documents {
         )
         .map_err(|e| format!("cannot parse {}: {e}", file.display()))?
         .root_handle();
+        let doc = match schema {
+            Some(schema) => xsd::validate(&schema, &doc).map_err(|errors| {
+                let first = errors.first().map(ToString::to_string).unwrap_or_default();
+                format!("{} is not valid: {first}", file.display())
+            })?,
+            None => doc,
+        };
         self.sources.insert(file.to_path_buf(), doc.clone());
         Ok(doc)
     }
@@ -101,7 +148,12 @@ fn failure(f: Failure) -> Execution {
     }
 }
 
-fn run_state(catalog: &XqutsCatalog, state: &XqutsState, docs: &mut Documents) -> Execution {
+fn run_state(
+    processor: &mut UrdrXqutsProcessor,
+    catalog: &XqutsCatalog,
+    state: &XqutsState,
+    docs: &mut Documents,
+) -> Execution {
     let query = match std::fs::read_to_string(&state.query) {
         Ok(q) => q,
         Err(e) => {
@@ -128,7 +180,14 @@ fn run_state(catalog: &XqutsCatalog, state: &XqutsState, docs: &mut Documents) -
         let value = if input.uri {
             Sequence::one(Item::Atomic(AtomicValue::string(file_uri(file).as_str())))
         } else {
-            match docs.source(file) {
+            let schema = match catalog.source_schemas.get(&input.source) {
+                Some(id) => match processor.schema(catalog, id) {
+                    Ok(s) => Some(s),
+                    Err(e) => return Execution::Unsupported(e),
+                },
+                None => None,
+            };
+            match docs.source(file, schema) {
                 Ok(d) => Sequence::one(Item::Node(d)),
                 Err(e) => return Execution::Unsupported(e),
             }
@@ -143,7 +202,7 @@ fn run_state(catalog: &XqutsCatalog, state: &XqutsState, docs: &mut Documents) -
         );
     }
     dc.documents = Some(Arc::new(docs.available(&catalog.root)));
-    let plan = match UrdrProcessor::compile(&query, &sc, &Modules::default()) {
+    let plan = match UrdrProcessor::compile(&query, &sc, &processor.modules(catalog)) {
         Ok((plan, _)) => plan,
         Err(f) => return failure(f),
     };
@@ -208,7 +267,7 @@ impl XqutsProcessor for UrdrXqutsProcessor {
     }
 
     fn supports(&self, feature: &str) -> bool {
-        XQUTS_FEATURES.contains(&feature)
+        feature == "schema-aware" || XQUTS_FEATURES.contains(&feature)
     }
 
     fn run(&mut self, request: &XqutsRequest<'_>) -> Vec<Execution> {
@@ -217,7 +276,7 @@ impl XqutsProcessor for UrdrXqutsProcessor {
             .case
             .states
             .iter()
-            .map(|s| run_state(request.catalog, s, &mut docs))
+            .map(|s| run_state(self, request.catalog, s, &mut docs))
             .collect()
     }
 

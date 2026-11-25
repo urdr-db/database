@@ -32,6 +32,7 @@ mod schema_types;
 mod schema_xpath;
 mod static_scope;
 mod typed;
+mod typed_update;
 mod unparsed_entities;
 mod update;
 mod validation;

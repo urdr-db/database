@@ -45,6 +45,18 @@ An updating query changes nothing while it runs. Each updating expression checks
 - Under `inherit` (the default), inserted and replacing nodes also get the namespaces of their new parent, and a binding an update adds to an element (by a new name or attribute) reaches its descendants (`upd:propagateNamespace`). Under `no-inherit`, every element keeps only the namespaces it had and those its own names need; the parent's others are undeclared. A list made partly under `no-inherit` applies wholly so (`PendingUpdates::set_no_inherit`). A new version of a stored document always inherits, because XML 1.0 cannot undeclare a prefix.
 - Updating functions (`declare %updating function`, `%updating function () { … }`) add to the list of whoever called them. Calling an updating function item needs `invoke updating $f(…)`; a plain dynamic call `$f(…)` raises `XUDY0038`.
 
+### Types after an update
+
+Updating a validated tree keeps what validation found wherever the updates leave the tree alone (XQuery Update 3.0, `upd:removeType` and `upd:setToUntyped`):
+
+- A node whose content, attributes, name or value an update changes loses its type, and so do its ancestors: an element becomes `xs:anyType`, with its string value as its untyped typed value, and is no longer nilled or an ID; an attribute becomes `xs:untypedAtomic`. That covers the parent of an element, attribute or text node that is inserted next to, deleted or replaced, and an element that gets attributes, new content, or elements or text inserted into it.
+- Inserting, deleting or replacing comments and processing instructions changes no type.
+- Every other node keeps its type, typed value, `nilled`, `is-id` and `is-idrefs`.
+- Inserted and replacing nodes keep the types their copies have (under `construction preserve`, the originals'; under `strip`, none), unless their new parent is `xs:untyped`, in which case they are untyped too.
+- The copies of `copy … modify` and `transform with` are untyped whatever the construction mode: elements `xs:untyped`, attributes `xs:untypedAtomic`, and only `xml:id` attributes are IDs.
+
+`urdr_xq_update::apply` gives the new version of a validated tree with these properties. Stored documents keep no types (SA-D2), so this matters for in-memory trees: documents a query validates, and those a host such as the XQUTS runner validates before the query reads them.
+
 Order of application, when one list changes the same node in several ways (XQuery Update 3.0, `upd:applyUpdates`): inserts, renames and value changes first; `replace node` wins over `delete` of the same node and over any change inside it; `replace value of node` on an element replaces all its children, including inserted ones; adjacent text nodes are merged afterwards. `into` appends, after `as first into` content and before `as last into` content.
 
 Dynamic errors raised while the query runs: `XUDY0027` (empty target), `XUTY0004`–`XUTY0008`, `XUTY0010`–`XUTY0013`, `XUTY0022`, `XUDY0009`, `XUDY0014` (`modify` changed something that is not its copy), `XUDY0025`, `XUDY0029`, `XUDY0030`, `XUDY0037`, `XUDY0038`, and the constructor errors `XQDY0026`, `XQDY0064`, `XQDY0072`, `XQDY0074`, `XQDY0096`. Raised when the list is checked or applied: `XUDY0015`, `XUDY0016`, `XUDY0017` (two renames, two replacements or two value changes of one node), `XUDY0021` (duplicate attributes), `XUDY0023`, `XUDY0024` (namespace conflicts; a binding an element inherits from its parent conflicts with a new name that gives its prefix another URI, while one it declares only for its own name may be replaced), `XUDY0031`.

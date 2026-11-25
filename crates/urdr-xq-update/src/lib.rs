@@ -23,6 +23,7 @@
 mod apply;
 mod error;
 mod pul;
+mod typed;
 
 pub use apply::{Applied, DocumentVersion, apply, document_version, rebuild};
 pub use error::UpdateError;

@@ -5,6 +5,8 @@
    XQueryFileExtension=".xq" XQueryXFileExtension=".xqx">
    <sources>
       <source ID="doc" FileName="TestSources/doc.xml" Creator="toy"/>
+      <source ID="typed" FileName="TestSources/typed.xml" Creator="toy" schema="b"/>
+      <schema ID="b" uri="urn:b" FileName="TestSources/b.xsd"/>
    </sources>
    <test-group name="Toy">
       <GroupInfo><title>Toy</title><description/></GroupInfo>
@@ -37,9 +39,11 @@
          </state>
       </test-case>
       <test-case name="toy-schema" FilePath="T/" scenario="standard" Creator="toy">
-         <description>Needs schema awareness.</description>
+         <description>Needs schema awareness: reads a validated document.</description>
          <state time="0">
             <query name="schema" date="2026-11-22"/>
+            <input-file role="principal-data" variable="input-context">typed</input-file>
+            <output-file role="principal" compare="Text">schema.txt</output-file>
          </state>
       </test-case>
       <test-group name="Strict">
