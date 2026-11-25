@@ -57,7 +57,7 @@ import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
 import { EDITOR, EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import { clearHistory, finishRun, historyRuns, KEEP_UNSAVED, loadHistory, loadTabs, onHistory, pushHistory, removeHistory, saveTabs, type Run as PastRun, type StoredDocument, type StoredTab } from "../lib/storage";
-import { createFile, fileKind, NEW_KINDS, type NewKind, kindMismatch, nameOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
+import { createFile, fileKind, NEW_KINDS, type NewKind, kindMismatch, nameOf, newKindOf, onProjects as onProjectChange, readFile, updateProject, within, writeFile, type FileRef, type Project } from "../lib/projects";
 import { tabName } from "../lib/tabname";
 import { textActions } from "../lib/editmenu";
 import { pathAt } from "../editor/pathAt";
@@ -224,6 +224,37 @@ function projectName(uri: string): string {
 
 function basename(path: string): string {
   return path.slice(path.lastIndexOf("/") + 1);
+}
+
+/** The schema kind a file's name says, or undefined for any other file. */
+function schemaOf(path: string | undefined): "rng" | "sch" | "xsd" | undefined {
+  const kind = path ? newKindOf(basename(path)) : undefined;
+  return kind === "rng" || kind === "sch" || kind === "xsd" ? kind : undefined;
+}
+
+const SCHEMA_NS = { rng: "http://relaxng.org/ns/structure/1.0", sch: "http://purl.oclc.org/dsdl/schematron", xsd: "http://www.w3.org/2001/XMLSchema" };
+
+/** The `xml-model` line that makes a document checked against the
+ * schema at `href`: a stored one as /database/path, which every document
+ * of the server can name, a project file by its path in the project. */
+export function schemaLink(kind: "rng" | "sch" | "xsd", href: string): string {
+  return `<?xml-model href="${href.replace(/&/g, "&amp;").replace(/"/g, "&quot;")}" type="application/xml" schematypens="${SCHEMA_NS[kind]}"?>`;
+}
+
+/** The name a tab's text downloads as: its file's, or the tab's title
+ * with its kind's extension. */
+function fileName(t: Pick<StoredTab, "document" | "file" | "stylesheet" | "title">): string {
+  const path = t.document?.path ?? t.file?.path;
+  if (path) return basename(path);
+  const ext = t.stylesheet ? "xsl" : "xq";
+  return /\.[A-Za-z0-9]+$/.test(t.title) ? t.title : `${t.title}.${ext}`;
+}
+
+/** Downloads `text` as a file called `name`, in the browser. */
+function saveAs(text: string, name: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+  Object.assign(document.createElement("a"), { href: url, download: name }).click();
+  URL.revokeObjectURL(url);
 }
 
 function sameDocument(a: DocumentRef, b: DocumentRef): boolean {
@@ -1610,8 +1641,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     ];
   };
 
-  /** The query toolbar's More menu: the transaction, then the tab's
-   * editing and result actions that also sit on right-click menus. */
+  /** Every tab's More menu (the toolbar's "⋯"): what the tab is for,
+   * then the editing helpers, then copying and where the file lives, and
+   * for a query its results. Save, Format and Run stay on the toolbar. */
   const moreMenu = (): MenuEntry[] => {
     const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
     const command = (run: (v: EditorView) => boolean) => () => {
@@ -1620,18 +1652,37 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       v.focus();
       run(v);
     };
+    const t = active;
+    const ref = t.document;
+    const file = t.file;
+    const xml = isXml(t);
+    const query = !editsXml(t);
+    const schema = schemaOf(ref?.path ?? file?.path);
+    const writable = !!ref && canWrite(ref.database, ref.path);
+    const where = ref ? `${ref.database}/${ref.path}` : file?.path;
     const entries: (MenuEntry | false)[] = [
-      !!client?.supportsUpdates && !active.tx && !running && { label: "Begin transaction…", onSelect: () => setBeginOpen(true) },
+      // What this kind of tab is for.
+      query && !!client?.supportsUpdates && !t.tx && !running && { label: "Begin transaction…", onSelect: () => setBeginOpen(true) },
+      xml && !!ref && { label: "Query this document", onSelect: () => addTab("/*\n", { database: ref.database, path: ref.path }) },
+      xml && !!ref && { label: "Transform with a new stylesheet", onSelect: () => addStylesheet(NEW_STYLESHEET, { database: ref.database, path: ref.path }) },
+      !!schema && { label: "Copy link for documents", hint: kindInfo(schema).label, onSelect: () => void navigator.clipboard?.writeText(schemaLink(schema, ref ? `/${ref.database}/${ref.path}` : file!.path)) },
+      !!ref?.dirty && writable && { label: ref.binary ? "Revert to the stored file" : "Revert to the stored document", onSelect: () => revert(t.id) },
       "-",
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
       { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
       { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
       "-",
-      { label: "Duplicate tab", onSelect: () => addTab(tabText(active.id), active.context) },
-      { label: "Copy query", onSelect: () => void navigator.clipboard?.writeText(tabText(active.id)) },
+      query && !ref && !file && { label: "Duplicate tab", onSelect: () => addTab(tabText(t.id), t.context) },
+      !!t.stylesheet && !ref && !file && { label: "Duplicate tab", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate) },
+      { label: query ? "Copy query" : t.stylesheet ? "Copy stylesheet" : "Copy document", onSelect: () => void navigator.clipboard?.writeText(tabText(t.id)) },
+      { label: "Download", hint: fileName(t), onSelect: () => saveAs(tabText(t.id), fileName(t)) },
+      !!where && { label: "Copy path", hint: where, onSelect: () => void navigator.clipboard?.writeText(where) },
+      !!ref && { label: "Show in Browse", onSelect: () => onReveal(ref) },
+      !!project && !!ref && { label: "Save a copy to project…", onSelect: () => setSavingTo(t.id) },
+      !!project && !ref && !file && !query && { label: "Save to project…", hint: `${mod}S`, onSelect: () => setSavingTo(t.id) },
       "-",
-      run.items.length > 0 && { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
-      run.items.length > 0 && { label: "Download results", onSelect: download },
+      query && run.items.length > 0 && { label: "Copy all results", onSelect: () => void navigator.clipboard?.writeText(resultText()) },
+      query && run.items.length > 0 && { label: "Download results", onSelect: download },
     ];
     // No separator first, last or twice in a row.
     const out: MenuEntry[] = [];
@@ -1639,6 +1690,41 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     while (out[out.length - 1] === "-") out.pop();
     return out;
   };
+
+  /** The toolbar's "⋯" button with its menu, and the transaction form it
+   * opens, the same on every kind of tab. */
+  const moreButton = (
+    <span style={{ position: "relative" }}>
+      {/* What the toolbar has no room for: the tab's less frequent
+          actions, and a query's transaction. */}
+      <button
+        ref={beginButton}
+        type="button"
+        className="btn icon"
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={!!moreAt || beginOpen}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMoreAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
+        }}
+      >
+        <Icon name="more" size={14} />
+      </button>
+      {moreAt && <Menu label="More" x={moreAt.x} y={moreAt.y} items={moreMenu()} onClose={() => setMoreAt(undefined)} />}
+      {beginOpen && (
+        <BeginForm
+          trigger={beginButton}
+          database={active.context?.database ?? ""}
+          onDone={(database) => {
+            setBeginOpen(false);
+            if (database) void begin(database);
+          }}
+        />
+      )}
+    </span>
+  );
 
   // The explorer's sections: the open project's files and bookmarks, and
   // the history (ST-13 part 5).
@@ -1827,6 +1913,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onFormat={formatDocument}
               onSave={() => void saveDocument()}
               onProblems={() => patch(active.id, () => ({ view: "problems" }))}
+              more={moreButton}
               transform={
                 active.stylesheet && (
                   <>
@@ -1938,44 +2025,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
             <span className="tools">
-              <span style={{ position: "relative" }}>
-                {/* What the toolbar has no room for: the tab's less frequent
-                    actions, and the transaction. */}
-                <button
-                  ref={beginButton}
-                  type="button"
-                  className="btn icon"
-                  aria-label="More"
-                  title="More"
-                  aria-haspopup="menu"
-                  aria-expanded={!!moreAt || beginOpen}
-                  onClick={(e) => {
-                    const r = e.currentTarget.getBoundingClientRect();
-                    setMoreAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
-                  }}
-                >
-                  <Icon name="more" size={14} />
-                </button>
-                {moreAt && (
-                  <Menu
-                    label="More"
-                    x={moreAt.x}
-                    y={moreAt.y}
-                    items={moreMenu()}
-                    onClose={() => setMoreAt(undefined)}
-                  />
-                )}
-                {beginOpen && (
-                  <BeginForm
-                    trigger={beginButton}
-                    database={active.context?.database ?? ""}
-                    onDone={(database) => {
-                      setBeginOpen(false);
-                      if (database) void begin(database);
-                    }}
-                  />
-                )}
-              </span>
+              {moreButton}
               {active.document && (
                 <button
                   type="button"
@@ -2416,6 +2466,7 @@ function DocumentBar({
   onSave,
   onProblems,
   transform,
+  more,
   run,
 }: {
   tab: Tab;
@@ -2435,6 +2486,8 @@ function DocumentBar({
   transform?: ReactNode;
   /** A stylesheet's Run or Cancel. */
   run?: ReactNode;
+  /** The "⋯" button and its menu. */
+  more?: ReactNode;
 }) {
   const problems = tab.problems;
   const valid = tab.schema?.status === "valid";
@@ -2474,6 +2527,7 @@ function DocumentBar({
       {readOnly && tab.loading === undefined && <span className="chip">Read only</span>}
       {transform}
       <span className="tools">
+        {more}
         <button type="button" className="btn" title="Format (Shift+Alt+F)" disabled={readOnly} onClick={onFormat}>
           <Icon name="format" size={14} />
           Format
