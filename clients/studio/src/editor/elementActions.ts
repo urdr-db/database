@@ -300,31 +300,31 @@ function pickerDom(view: EditorView, p: Picker) {
 }
 
 export const elementActionsTheme = EditorView.theme({
-  // The tooltip box is the picker itself.
-  ".cm-tooltip.cm-surround": { padding: "6px" },
-  ".cm-surround": { display: "flex", flexDirection: "column", gap: "6px", minWidth: "260px", fontFamily: "var(--font-ui)" },
-  // The field has no border of its own: the list's box is its frame.
+  // The tooltip box is the picker itself. The field sits flush in its top,
+  // over the box's own line, so its top corners follow the box's and its
+  // bottom edge divides it from the list.
+  ".cm-tooltip.cm-surround": { padding: "0 0 6px" },
+  ".cm-surround": { display: "flex", flexDirection: "column", minWidth: "260px", fontFamily: "var(--font-ui)" },
   ".cm-surround .cm-textfield": {
-    height: "28px",
-    padding: "0 8px",
-    margin: "0",
-    border: "0",
-    background: "transparent",
+    height: "32px",
+    padding: "0 10px",
+    margin: "-1px -1px 0",
+    border: "1px solid var(--border)",
+    borderRadius: "8px 8px 0 0",
+    background: "var(--surface)",
     color: "var(--text)",
     fontFamily: "var(--font-code)",
     fontSize: "12.5px",
     outline: "0",
   },
-  // Nor a focus ring: the cursor in it and the open list say it has the focus.
-  ".cm-surround .cm-textfield:focus, .cm-surround .cm-textfield:focus-visible": { outline: "none", boxShadow: "none" },
-  // A soft line between the field and the list, and between the groups.
+  // A field's own border turns green on focus (docs/studio/design.md).
+  ".cm-surround .cm-textfield:focus, .cm-surround .cm-textfield:focus-visible": { outline: "none", boxShadow: "none", borderColor: "var(--focus-border)" },
   ".cm-surround ul": {
     listStyle: "none",
     margin: "0",
-    padding: "4px 0 0",
+    padding: "4px 6px 0",
     maxHeight: "16em",
     overflowY: "auto",
-    borderTop: "1px solid var(--border)", // square
     fontFamily: "var(--font-code)",
     fontSize: "12.5px",
   },
