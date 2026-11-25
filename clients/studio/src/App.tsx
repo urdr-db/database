@@ -6,6 +6,7 @@ import { useContextMenu } from "./components/Menu";
 import { Search, SEARCH_KEY, type Command } from "./components/Search";
 import { textActions } from "./lib/editmenu";
 import { nextTheme, useTheme } from "./lib/theme";
+import { PRESETS, setKeymapPreset } from "./editor/keymaps";
 import { hasKeptSession, logOut, renewToken, resumeSession, RENEW_EVERY_MS, type Session } from "./lib/session";
 import { loadPermissions, UNKNOWN, type Permissions } from "./lib/perms";
 import { canManage, keepMode, modeFor, type Mode } from "./lib/mode";
@@ -24,6 +25,14 @@ import { openProjectId, setOpenProjectId } from "./lib/projects";
 import { forgetTabs } from "./lib/storage";
 import { DESIGN, OFFLINE_APP } from "./lib/app";
 import { fromHash, sameExceptDocument, toHash, type Route } from "./lib/route";
+
+/** Ctrl+K's commands that pick the editor's keys (issue #666). */
+const keymapCommands: Command[] = PRESETS.map((p) => ({
+  label: `Keys: ${p.label}`,
+  words: "keymap keyboard shortcuts bindings editor preset oxygen xmlspy vs code",
+  icon: "keyboard",
+  run: () => setKeymapPreset(p.value),
+}));
 
 /** The place the address named when Studio opened, shown after the
  * first login. */
@@ -289,6 +298,7 @@ export function App() {
         { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
         { label: "Theme: light", words: "appearance", icon: "sun", run: () => setTheme("light") },
         { label: "Theme: dark", words: "appearance", icon: "moon", run: () => setTheme("dark") },
+        ...keymapCommands,
         { label: "Log in", words: "connect server sign in", icon: "server", run: () => setLoggingIn(true) },
       ];
     }
@@ -328,6 +338,7 @@ export function App() {
       { label: "Theme: follow the system", words: "appearance", icon: "monitor", run: () => setTheme("system") },
       { label: "Theme: light", words: "appearance", icon: "sun", run: () => setTheme("light") },
       { label: "Theme: dark", words: "appearance", icon: "moon", run: () => setTheme("dark") },
+      ...keymapCommands,
       {
         label: "Disconnect",
         words: "log out sign out leave",

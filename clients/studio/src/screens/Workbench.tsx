@@ -51,7 +51,7 @@ import { Combobox, rank, type Suggestion } from "../components/Combobox";
 import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { documentExtensions, editableSwitch, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
@@ -63,6 +63,8 @@ import { textActions } from "../lib/editmenu";
 import { pathAt } from "../editor/pathAt";
 import { toggleComment } from "@codemirror/commands";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
+import { actionKey } from "../editor/keymaps";
+import { ELEMENT_ACTIONS } from "../editor/elementActions";
 import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { parseVariables } from "../lib/variables";
@@ -1508,6 +1510,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,
+    onShowProblems: () => patch(activeRef.current, () => ({ view: "problems" })),
   };
 
   /** Asks the server for the outline of a document tab's schema when there
@@ -1690,8 +1693,8 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       !!ref?.dirty && writable && { label: ref.binary ? "Revert to the stored file" : "Revert to the stored document", onSelect: () => revert(t.id) },
       "-",
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
-      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
-      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
+      { label: "Comment line", hint: actionKey("toggleComment"), onSelect: command(toggleComment) },
       "-",
       query && !ref && !file && { label: "Duplicate tab", onSelect: () => addTab(tabText(t.id), t.context) },
       !!t.stylesheet && !ref && !file && { label: "Duplicate tab", onSelect: () => addStylesheet(tabText(t.id), t.context, t.parameters, t.initialTemplate, t.initialMode) },
@@ -2395,13 +2398,23 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       !xml && { label: "Explain", hint: `Shift+${mod}Enter`, onSelect: () => void execute("explain") },
       !!active.stylesheet && { label: "Run stylesheet", hint: `${mod}Enter`, onSelect: () => void execute("run") },
       !!active.document && writable && { label: "Save", hint: `${mod}S`, onSelect: () => void saveDocument() },
-      xml && !readOnly && { label: "Format", hint: "Shift+Alt+F", onSelect: formatDocument },
+      xml && !readOnly && { label: "Format", hint: actionKey("format"), onSelect: formatDocument },
       { label: xml ? "Copy text" : "Copy query", onSelect: () => void navigator.clipboard?.writeText(text) },
       !xml && { label: "Open a copy in a new tab", onSelect: () => addTab(text, active.context) },
       "-",
-      { label: "Comment line", hint: `${mod}/`, onSelect: command(toggleComment) },
+      { label: "Comment line", hint: actionKey("toggleComment"), onSelect: command(toggleComment) },
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
-      { label: "Go to line", hint: `${mod}G`, onSelect: command(gotoLine) },
+      { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
+      ...(xml
+        ? [
+            "-" as const,
+            ...ELEMENT_ACTIONS.filter((a) => !readOnly || a.action === "renameElement").map((a) => ({
+              label: a.label,
+              hint: actionKey(a.action),
+              onSelect: command(elementCommands(() => outlines.current.get(active.id)?.outline)[a.action]),
+            })),
+          ]
+        : []),
       !!path && "-",
       !!path && { label: <>Show <span className="mono">{where}</span> in Browse</>, onSelect: () => (path.kind === "document" ? onReveal({ database: path.database, path: path.path }) : onBrowse(path.database, path.path)) },
       !!path && path.kind === "document" && !!path.path && { label: "Use as the query's context", onSelect: () => patch(active.id, () => ({ context: { database: path.database, path: path.path } })) },
