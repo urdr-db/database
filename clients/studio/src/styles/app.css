@@ -368,14 +368,16 @@ textarea.input.mono {
 }
 
 /* ---------- connect screen ---------- */
+/* The art takes the left half, always, and the work the right half
+   (decision `studio-start`); a narrow window stacks them. */
 .connect {
   display: flex;
-  flex-wrap: wrap;
   min-height: 100%;
 }
 
 .hero {
-  flex: 1 1 560px;
+  flex: 0 0 50%;
+  min-width: 0;
   min-height: 100vh;
   position: relative;
   overflow: hidden;
@@ -458,58 +460,77 @@ textarea.input.mono {
 }
 
 .connect main {
-  flex: 1 1 520px;
+  flex: 0 0 50%;
   min-width: 0;
   display: flex;
-  align-items: center;
+  align-items: safe center;
   justify-content: center;
-  padding: 48px 32px;
+  padding: 44px 48px;
+}
+
+@media (max-width: 900px) {
+  .connect {
+    flex-wrap: wrap;
+  }
+
+  .connect .hero,
+  .connect main {
+    flex: 1 1 100%;
+  }
+
+  .connect .hero {
+    min-height: 320px;
+  }
+}
+
+/* The login, and in the offline app the projects above it. */
+.connect .start {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+}
+
+.connect .start.with-projects {
+  max-width: 600px;
 }
 
 .connect form {
-  width: 100%;
-  max-width: 400px;
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
 }
 
-/* The form, and in the offline app the projects under it. */
-.connect .start {
-  width: 100%;
-  max-width: 400px;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.offline-projects {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.offline-projects .rule {
-  margin: 0 0 4px;
-}
-
-.offline-projects .servers-head {
-  margin-bottom: 0;
-}
-
-.offline-projects .saved {
-  margin-top: 0;
-}
-
-.connect h1 {
+.connect h1,
+.connect h2 {
   margin: 0;
   font-size: var(--xl);
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
-.connect .sub {
-  color: var(--muted);
+/* Two fields side by side: Address and Server label, User and Password. */
+.connect .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+/* The colours on the left, Test and Connect on the right at the size
+   they need, all as tall as the swatches. */
+.connect .colour-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.connect .swatches {
+  display: flex;
+  gap: 8px;
 }
 
 .connect .actions {
@@ -518,13 +539,234 @@ textarea.input.mono {
 }
 
 .connect .actions .btn {
-  flex: 1 1 0;
+  height: 36px;
+  padding: 0 16px;
 }
 
 .connect .rule {
   height: 1px;
   background: var(--border);
-  margin: 8px 0;
+}
+
+/* The saved servers as one line of tabs; a hidden copy measures how many
+   fit. */
+.server-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.server-tabs .grow {
+  flex: 1;
+}
+
+.server-tabs .ruler {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  gap: 4px;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.server-tab {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--sm);
+  white-space: nowrap;
+}
+
+.server-tab:hover {
+  background: var(--selected);
+}
+
+.server-tab[aria-pressed="true"] {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.server-tab .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 4px;
+}
+
+/* A section's title with its links on the right. */
+.start-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.start-head .links {
+  display: flex;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+/* Plain words, as links read, with no box around them. */
+.start-head .btn.link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: var(--md);
+}
+
+.start-head .btn.link:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+}
+
+/* More room between a section's title and what it lists. */
+.offline-projects .start-head,
+.server-list .start-head {
+  margin-bottom: 6px;
+}
+
+.server-list {
+  margin-bottom: 8px;
+}
+
+.offline-projects,
+.server-list {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.project-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.connect .start {
+  container-type: inline-size;
+}
+
+@container (max-width: 380px) {
+  .project-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.project-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 52px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--line);
+  color: var(--text);
+  text-align: left;
+}
+
+.project-card:hover {
+  background: var(--hover);
+}
+
+.offline-projects.full .project-card {
+  height: 58px;
+}
+
+.project-card .who {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+
+.project-card .who span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.project-card .who span:first-child {
+  font-weight: 600;
+}
+
+.project-card .who span:last-child {
+  font-size: var(--sm);
+  color: var(--faint);
+}
+
+.offline-projects .new-files {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.empty-projects {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* A folded part of the start screen: the login while no saved server
+   answers, or the projects while the servers are listed. */
+.connect .fold {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 0;
+  border: 0;
+  border-top: 1px solid var(--border);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.connect .fold .what {
+  font-size: var(--lg);
+  font-weight: 600;
+}
+
+.connect .fold .faint {
+  margin-left: auto;
+  font-size: var(--sm);
+}
+
+.server-list .saved {
+  margin: 0 -12px;
+}
+
+.saved-line {
+  display: flex;
+  align-items: center;
+}
+
+.saved-row[aria-pressed="true"] {
+  background: var(--selected);
+}
+
+.saved-row .answer {
+  margin-left: auto;
+  font-size: var(--sm);
+  color: var(--faint);
+  white-space: nowrap;
+}
+
+.saved-row .answer.yes {
+  color: var(--ok);
 }
 
 .notice {
@@ -610,23 +852,6 @@ textarea.input.mono {
   align-items: center;
   justify-content: center;
   color: #fff;
-}
-
-.servers-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: -6px;
-}
-
-.servers-head .btn {
-  color: var(--accent);
-}
-
-.connect .more {
-  align-self: flex-start;
-  margin: -8px 0 0 -4px;
-  color: var(--accent);
 }
 
 /* A grid of 36 px tiles to pick one of, such as a project's icon and
@@ -2580,6 +2805,38 @@ textarea.input.mono {
 
   .home-tiles > .card:nth-child(n + 3),
   .home-tiles.with-new > .card:nth-child(n + 2) {
+    display: none;
+  }
+}
+
+/* Projects on Home get two rows (decision `studio-modes`): twelve tiles on
+   a wide page, six, then four, the New tile last. More projects are on the
+   Projects page. */
+.home-tiles.two-rows > .card:nth-child(n + 7),
+.home-tiles.two-rows.with-new > .card:nth-child(n + 6) {
+  display: flex;
+}
+
+.home-tiles.two-rows > .card:nth-child(n + 13),
+.home-tiles.two-rows.with-new > .card:nth-child(n + 12) {
+  display: none;
+}
+
+@container (max-width: 1180px) {
+  .home-tiles.two-rows > .card:nth-child(n + 3),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 2) {
+    display: flex;
+  }
+
+  .home-tiles.two-rows > .card:nth-child(n + 7),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 6) {
+    display: none;
+  }
+}
+
+@container (max-width: 640px) {
+  .home-tiles.two-rows > .card:nth-child(n + 5),
+  .home-tiles.two-rows.with-new > .card:nth-child(n + 4) {
     display: none;
   }
 }
@@ -5184,4 +5441,48 @@ body[data-resizing="y"] {
 /* With the left chevron in front, no tab meets the sheet's left edge. */
 .tabstrip:has(> .tab-scroll.left):has(> .tabs > .tab[aria-selected="true"]:first-child)::before {
   content: "";
+}
+
+/* ---------- Edit and Manage (lib/mode.ts, decision `studio-modes`) ---------- */
+/* The switch in the title bar, left of the user. */
+.titlebar .mode {
+  height: 28px;
+}
+
+.titlebar .mode-rule {
+  width: 1px;
+  height: 18px;
+  background: var(--border);
+}
+
+/* A short note at the bottom of the window, such as "Switched to Manage",
+   with an action that undoes it. */
+.toast {
+  position: fixed;
+  left: 50%;
+  bottom: 44px;
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--bg);
+  box-shadow: var(--float);
+}
+
+.toast button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+  opacity: 0.85;
+}
+
+.toast button:hover {
+  opacity: 1;
 }

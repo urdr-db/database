@@ -77,6 +77,11 @@ network, no programs. To open something, **both** must be true:
 The data directory and the TLS key are never reachable, and the server
 refuses to start if an allowed folder lies inside them.
 
+No query function reads files, fetches from the network or runs
+programs yet, so today these settings change nothing a query can do:
+`doc("file:///...")` and `unparsed-text("file:///...")` fail even for an
+opened folder. They are in place for the functions that will use them.
+
 ## Which web pages may connect
 
 A web browser lets a page from any site open a WebSocket connection to

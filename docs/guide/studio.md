@@ -10,10 +10,14 @@ The examples below use the made-up `library` database of
 
 ## Connecting
 
-Give the server's address (`localhost:7878`), a user and its password.
-The server label and the colour are for you: the colour marks the title
-bar, so you can tell your servers apart. Studio remembers the servers you
-used, but never a password; your browser's password manager can.
+The start screen keeps the marbled ink on its left half and the login on
+its right. Give the server's address (`localhost:7878`), a user and its
+password. The server label and the colour are for you: the colour marks
+the title bar, so you can tell your servers apart. Studio remembers the
+servers you used, but never a password; your browser's password manager
+can. The saved servers sit as tabs above the form: click one to fill the
+form, **N more** lists those that do not fit, **New server** empties the
+form, and a right-click on a tab forgets that server.
 
 Reloading the page keeps you logged in. After you log in, Studio asks the
 server for a login token, valid for an hour and swapped for a fresh one
@@ -30,6 +34,25 @@ If the server uses a self-signed certificate, the browser refuses the
 connection without saying why. Studio then links to the server's own
 page: open it once, accept the certificate, and connect again.
 
+## Edit and Manage
+
+Studio has two views of the same app. **Edit** is for working with
+documents: projects, queries, stylesheets, XML and schemas. **Manage**
+adds the server's administration: **Logs**, the **Server** sections of
+Settings (Users, Roles, Backups, Schema sites, Indexes), the server's
+numbers on Home, and **New database**, **Back up** and **Compact** in
+Browse. A view never changes what you may do; the server decides that.
+
+If you may manage something (the `admin` role, managing users, creating
+databases, or `manage` on a database or collection), the title bar has an
+**Edit** / **Manage** switch. Studio remembers your choice for each server
+and user in this browser and starts in Manage the first time. Everyone
+else, and the offline app, works in Edit with no switch.
+
+From Edit, **Search Studio** still finds every page: a page only Manage
+shows is marked **Manage**, and opening it switches to Manage, with
+**Back to Edit** to return. An address that names **Logs** does the same.
+
 ## Home
 
 Studio opens on Home, and the logo at the top of the left rail always
@@ -38,22 +61,25 @@ and the project you have open, and your recent queries show how many
 items each returned, how long it took and when you ran it. **Learn**
 offers a query to try and pages of this guide.
 
-Logged in, Home says which server you are on and the roles you signed in
-with. The **Server** band shows the server's version, how many databases
-you can read and write, your roles and this session's requests. The
-databases you can read are tiles, with how many collections each has,
-whether you may write it, and **Browse** and **Query**.
+Your latest projects show as tiles, up to two rows, with **New project**
+and **All projects**: above the databases in Edit, below them in Manage.
 
-An administrator sees more: the band holds the server's own numbers
+Logged in, Home says which server you are on. The databases you can read
+are tiles, with how many collections each has, whether you may write it,
+and **Browse** and **Query**.
+
+In Manage, Home also names the roles you signed in with, and the
+**Server** band shows the server's version, how many databases you can
+read and write, your roles and this session's requests. An administrator
+sees more: the band holds the server's own numbers
 (uptime, open connections, requests, failures and disk), each database
 tile its size and when it was last backed up, and **Activity** the
 latest requests in the server's log with who sent them. The numbers are
 read when Home opens; **Refresh** reads them again, and **Logs** ›
 **Metrics** follows them live.
 
-Without a server (the offline app), Home lists your projects in place of
-the databases and the servers you have logged in to before, each with
-**Log in**.
+Without a server (the offline app), Home lists your projects and the
+servers you have logged in to before, each with **Log in**.
 
 ## Searching Studio
 
@@ -353,10 +379,18 @@ server. You install it from your browser (in Chrome and Edge, the install
 button in the address bar) and it then opens in its own window. It keeps
 a copy of itself, so it opens with no network at all.
 
-- **The start screen shows the login and your projects together.** Click a
-  project, **All projects**, or **Start without a server** to work
-  without logging in; Studio then opens on Home. Query, Projects and Guides
-  are there; Browse, Settings and Logs come with a login.
+- **The start screen shows your projects above the login.** Click a
+  project, **New project**, **Open a folder**, **All projects**, **New
+  query**, **New stylesheet**, or, before there are projects, **Start
+  without a server** to work without logging in. Query, Projects and
+  Guides are there; Browse, Settings and Logs come with a login.
+- **The login folds away while no saved server answers.** The app asks
+  each saved server whether it answers. While none does and you have
+  projects, the projects take the whole half and **Connect to a server**
+  opens the login. Once a server answers, the login shows beside the
+  projects. **Hide** folds the projects instead and lists your servers in
+  detail: address, user, when you last used each and whether it answers.
+  The app remembers which you folded.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
@@ -695,15 +729,19 @@ their definitions. With `manage` on the collection you can:
   database; otherwise the server builds it once the database has been
   idle for five minutes, and the list shows it as **Deferred** until then.
 
-**Defer for an import** and **Build now** are for big imports. See
-[Indexes](indexes.md) for what each kind of index does.
+**Defer for an import** and **Build now** are for big imports. Whoever
+may write a collection can also defer its value index from Browse:
+right-click the collection and pick **Defer value index for an
+import…**, which works in Edit too. See [Indexes](indexes.md) for what
+each kind of index does.
 
 ## Settings
 
 The cog in the rail opens **Settings**. Its sections come in two groups:
 what is yours (**My account**, **Studio**) and the server's (**Users**,
 **Roles**, **Backups**, **Schema sites**, **Indexes**). You see only the
-sections you may use.
+sections you may use, and the server's group only in Manage (see
+[Edit and Manage](#edit-and-manage)).
 
 - **My account** shows who you are and on which server, your roles, and
   what you may do: each database you can open with your level on it (Read,
@@ -738,7 +776,8 @@ sections you may use.
 
 ## Logs
 
-The **Logs** page lists every request Studio sent to the server since
+**Logs** is in the rail in Manage; in Edit, **Search Studio** › **Go to
+Logs** opens it. The page lists every request Studio sent to the server since
 you opened the page, except the checks made while you type: when, what it asked for, how long it took, and how
 it ended. A query shows how many items it returned; a failure shows its
 error code and message. **Failed** shows only the failures, **Download**

@@ -18,6 +18,10 @@ export interface Permissions {
   /** `manage` on the database, or with `path` on that collection. */
   canManage(database: string, path?: string): boolean;
   canWrite(database: string, path: string): boolean;
+  /** Has anything to administer: the `admin` role, `manage-users`,
+   * `create-database`, or `manage` on a database or collection. Studio's
+   * Manage mode is offered only then (decision `studio-modes`). */
+  managesAnything(): boolean;
 }
 
 const RANK = { read: 1, write: 2, manage: 3 } as const;
@@ -41,6 +45,8 @@ export function permissionsFrom(roles: string[], grants: Grant[]): Permissions {
     isAdmin: () => admin,
     canManage: (d, p = "") => has(3, d, p),
     canWrite: (d, p) => has(2, d, p),
+    managesAnything: () =>
+      admin || grants.some((g) => g.privilege === "manage" || g.privilege === "manage-users" || g.privilege === "create-database"),
   };
 }
 
@@ -52,6 +58,7 @@ export const UNKNOWN: Permissions = {
   isAdmin: () => true,
   canManage: () => true,
   canWrite: () => true,
+  managesAnything: () => true,
 };
 
 /**

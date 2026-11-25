@@ -85,6 +85,7 @@ type Modal =
   | { kind: "drop"; place: Place }
   | { kind: "delete"; ref: DocumentRef }
   | { kind: "compact"; database: string }
+  | { kind: "defer"; place: Place }
   | { kind: "add-to-project"; place: Bookmark }
   | undefined;
 
@@ -137,9 +138,12 @@ export interface BrowseProps {
   /** Told where the browser is whenever that changes: the database and
    * collection shown and the document previewed, or nothing. */
   onLocation?(at: { database: string; path: string; document?: string } | undefined): void;
+  /** Manage mode: shows New database, Back up and Compact to those who
+   * may (decision `studio-modes`). True when not given. */
+  manage?: boolean;
 }
 
-export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto, project, onOpenFile, onLocation }: BrowseProps) {
+export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform, goto, project, onOpenFile, onLocation, manage: manageMode = true }: BrowseProps) {
   const [checking, setChecking] = useState<CheckTarget>();
   const [databases, setDatabases] = useState<string[]>();
   const [treeError, setTreeError] = useState<string>();
@@ -487,6 +491,8 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
   const placeMenu = (e: MouseEvent, p: Place) => {
     const canWrite = p.path ? perms.canWrite(p.database, p.path) : perms.canManage(p.database);
     const manage = perms.canManage(p.database);
+    // Backing up and compacting are Manage's; dropping stays in both.
+    const administer = manageMode && manage;
     const items: (MenuEntry | false)[] = [
       { label: "Open", onSelect: () => void show(p) },
       { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
@@ -496,8 +502,11 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       !!p.path && perms.canWrite(p.database, p.path) && { label: "New document…", onSelect: () => setModal({ kind: "new-document", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "Upload…", onSelect: () => startUpload(p) },
       canUploadFolder(p) && { label: "Upload folder…", onSelect: () => startFolderUpload(p) },
-      !p.path && manage && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
-      !p.path && manage && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
+      // Before a big import: here, where documents go in, so Edit has it
+      // too (decision `studio-modes`); Settings › Indexes shows the state.
+      !!p.path && perms.canWrite(p.database, p.path) && { label: "Defer value index for an import…", onSelect: () => setModal({ kind: "defer", place: p }) },
+      !p.path && administer && { label: "Back up", onSelect: () => void show(p).then(() => backUp(p.database)) },
+      !p.path && administer && { label: "Compact…", onSelect: () => setModal({ kind: "compact", database: p.database }) },
       "-",
       !!project && { label: `Add to ${project.name}`, onSelect: () => void bookmark(placeBookmark(p)) },
       { label: project ? "Add to another project…" : "Add to project…", onSelect: () => setModal({ kind: "add-to-project", place: placeBookmark(p) }) },
@@ -595,7 +604,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       <aside className="panel explorer" aria-label="Databases" style={{ flexBasis: explorerWidth }}>
         <PanelHead label="Databases">
           <HeadButton label="Refresh databases" icon="refresh" title="Refresh" onClick={() => void loadDatabases()} />
-          {perms.canCreateDatabase() && <HeadButton label="New database" icon="db" badge="plus" onClick={() => setModal({ kind: "new-database" })} />}
+          {manageMode && perms.canCreateDatabase() && <HeadButton label="New database" icon="db" badge="plus" onClick={() => setModal({ kind: "new-database" })} />}
         </PanelHead>
         {treeError && <div className="empty error">{treeError}</div>}
         {databases && databases.length === 0 && <div className="empty">No databases you may read.</div>}
@@ -703,7 +712,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
                       Upload folder
                     </button>
                   )}
-                  {!at.path && perms.canManage(at.database) && (
+                  {!at.path && manageMode && perms.canManage(at.database) && (
                     <>
                       <button type="button" className="btn" onClick={() => void backUp(at.database)}>
                         <Icon name="backup" size={14} />
@@ -916,6 +925,22 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
           }}
         >
           Compact <b>{modal.database}</b>? It is copied, packed, into fresh files, which needs free disk space while it runs. Writes to it wait until it finishes.
+        </ConfirmDialog>
+      )}
+      {modal?.kind === "defer" && (
+        <ConfirmDialog
+          title="Defer the value index"
+          action="Defer"
+          danger={false}
+          onClose={() => setModal(undefined)}
+          onConfirm={async () => {
+            const { database, path } = modal.place;
+            await client.deferValueIndex(database, path);
+            setNotice({ kind: "ok", text: `Deferred the value index of ${path} until it is built again.` });
+          }}
+        >
+          Turn off the value index of <b>{modal.place.path}</b> for a big import? Documents stored next go in several times faster. Queries give the same
+          answers, more slowly, until the index is built: by a manager of the database, or by the server once the database has been idle for five minutes.
         </ConfirmDialog>
       )}
       {modal?.kind === "drop" && (
