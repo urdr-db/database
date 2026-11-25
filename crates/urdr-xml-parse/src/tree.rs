@@ -86,6 +86,9 @@ pub struct Tree {
     base_uri: Option<Arc<str>>,
     /// The unparsed entities of the document node, by name.
     unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
+    /// The ID values of the tree, built the first time `fn:id` or
+    /// `fn:element-with-id` asks: the tree never changes.
+    ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -293,6 +296,13 @@ impl TreeSource for Tree {
     fn is_id(&self, node: NodeKey) -> bool {
         self.get(node)
             .is_some_and(|n| n.kind == NodeKind::Attribute && n.declared == AttributeType::Id)
+    }
+
+    fn id_index(&self) -> Option<&urdr_xdm::IdIndex> {
+        Some(
+            self.ids
+                .get_or_init(|| urdr_xdm::IdIndex::build(self, NodeKey(0))),
+        )
     }
 
     fn is_idrefs(&self, node: NodeKey) -> bool {
@@ -827,6 +837,7 @@ impl TreeBuilder {
             document_uri: self.document_uri,
             base_uri: self.base_uri,
             unparsed: self.unparsed,
+            ids: std::sync::OnceLock::new(),
         }))
     }
 }

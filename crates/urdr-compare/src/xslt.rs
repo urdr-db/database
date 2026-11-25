@@ -1,0 +1,260 @@
+//! Runs one XSLT transformation on files with Urdr's XSLT engine, timing
+//! each phase, for the comparison with Saxon-HE
+//! (`docs/testing/xslt-comparison.md`).
+//!
+//! Stylesheets, `fn:doc` and `fn:unparsed-text` read files under one root
+//! folder; nothing outside it is read.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence};
+use urdr_xml_parse::ParseOptions;
+use urdr_xml_parse::tree::Tree;
+use urdr_xq_exec::{AvailableDocuments, DynamicError};
+use urdr_xslt::compile::{CompileOptions, FileLoader};
+use urdr_xslt::{SpaceRules, TransformOptions};
+
+use crate::Error;
+
+/// The time each phase of one run took.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Phases {
+    /// Reading and compiling the stylesheet modules.
+    pub compile: Duration,
+    /// Generating, analyzing and planning the query the stylesheet becomes.
+    pub prepare: Duration,
+    /// Parsing the source document.
+    pub parse: Duration,
+    /// Evaluating the transformation, `fn:doc` reads included.
+    pub transform: Duration,
+    /// Serializing the principal result and the result documents.
+    pub serialize: Duration,
+}
+
+impl Phases {
+    /// The whole run.
+    #[must_use]
+    pub fn total(&self) -> Duration {
+        self.compile + self.prepare + self.parse + self.transform + self.serialize
+    }
+}
+
+/// One transformation to run.
+#[derive(Debug, Clone)]
+pub struct Job {
+    /// The principal stylesheet module.
+    pub stylesheet: PathBuf,
+    /// The source document, if any.
+    pub source: Option<PathBuf>,
+    /// The initial template, when there is no source (a local name in no
+    /// namespace).
+    pub initial_template: Option<String>,
+    /// String parameters, by local name in no namespace.
+    pub params: Vec<(String, String)>,
+    /// The folder `fn:doc` and `fn:unparsed-text` may read.
+    pub root: PathBuf,
+}
+
+/// The serialized results of one run.
+#[derive(Debug, Clone, Default)]
+pub struct Output {
+    /// The principal result.
+    pub principal: Vec<u8>,
+    /// Result documents by their `href`.
+    pub documents: Vec<(String, Vec<u8>)>,
+    /// `xsl:message` texts.
+    pub messages: usize,
+}
+
+/// Runs `job` once.
+///
+/// # Errors
+/// Any static or dynamic error, as its W3C code and message.
+pub fn run(job: &Job) -> Result<(Output, Phases), Error> {
+    let mut phases = Phases::default();
+    let started = Instant::now();
+    let text = std::fs::read(&job.stylesheet)?;
+    let options = CompileOptions {
+        loader: Some(&FileLoader),
+        ..CompileOptions::default()
+    };
+    let stylesheet = urdr_xslt::read_stylesheet(&text, &file_uri(&job.stylesheet), &options)
+        .map_err(|e| Error(format!("{}: {e}", e.code())))?;
+    phases.compile = started.elapsed();
+
+    let started = Instant::now();
+    let entry = job
+        .initial_template
+        .as_ref()
+        .map(|t| urdr_xslt::Entry::Template((String::new(), t.clone())));
+    let entry = entry.or(job.source.as_ref().map(|_| urdr_xslt::Entry::Mode(None)));
+    let prepared = urdr_xslt::prepare(&stylesheet, entry.as_ref())
+        .map_err(|e| Error(format!("{}: {e}", e.code())))?;
+    phases.prepare = started.elapsed();
+
+    let started = Instant::now();
+    let space = Arc::new(SpaceRules::of(&stylesheet));
+    let files = Arc::new(Files {
+        root: std::path::absolute(&job.root)?,
+        space: Arc::clone(&space),
+        parsed: Mutex::default(),
+    });
+    let context_item = match &job.source {
+        Some(source) => {
+            Some(Item::Node(files.doc(&file_uri(source)).map_err(|e| {
+                Error(format!("cannot read {}: {e}", source.display()))
+            })?))
+        }
+        None => None,
+    };
+    phases.parse = started.elapsed();
+
+    let params: HashMap<_, _> = job
+        .params
+        .iter()
+        .map(|(k, v)| {
+            (
+                (String::new(), k.clone()),
+                Sequence::one(Item::Atomic(AtomicValue::string(v.clone()))),
+            )
+        })
+        .collect();
+    let messages = Arc::new(urdr_xslt::Messages::default());
+    let started = Instant::now();
+    let result = urdr_xslt::run(
+        &stylesheet,
+        &prepared,
+        TransformOptions {
+            context_item,
+            params,
+            documents: Some(Arc::clone(&files) as Arc<dyn AvailableDocuments>),
+            messages: Some(Arc::clone(&messages)),
+            base_output_uri: job.source.as_ref().map(|s| file_uri(s)),
+            ..TransformOptions::default()
+        },
+    )
+    .map_err(|e| Error(format!("{}: {e}", e.code())))?;
+    phases.transform = started.elapsed();
+
+    let started = Instant::now();
+    let write = |value: &Sequence, params: Result<_, urdr_xslt::XsltError>| {
+        let params = params.map_err(|e| Error(format!("{}: {e}", e.code())))?;
+        urdr_xml_serialize::serialize_to_bytes(value, &params)
+            .map_err(|e| Error(format!("{}: {}", e.code(), e.message())))
+    };
+    let principal = write(&result.principal, result.output)?;
+    let documents = result
+        .result_documents
+        .into_iter()
+        .map(|d| Ok((d.href, write(&d.value, d.output)?)))
+        .collect::<Result<_, Error>>()?;
+    phases.serialize = started.elapsed();
+    Ok((
+        Output {
+            principal,
+            documents,
+            messages: messages.take_all().len(),
+        },
+        phases,
+    ))
+}
+
+/// The `file:` URI of a path.
+#[must_use]
+pub fn file_uri(path: &Path) -> String {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let s = path.to_string_lossy().replace('\\', "/");
+    if s.starts_with('/') {
+        format!("file://{s}")
+    } else {
+        format!("file:///{s}")
+    }
+}
+
+/// Files under one folder, for `fn:doc` and `fn:unparsed-text`.
+#[derive(Debug)]
+struct Files {
+    root: PathBuf,
+    space: Arc<SpaceRules>,
+    parsed: Mutex<HashMap<PathBuf, Arc<Tree>>>,
+}
+
+fn error(code: &'static str, message: String) -> DynamicError {
+    DynamicError::w3c(code, message, urdr_xq_plan::Span::default())
+}
+
+impl Files {
+    fn file(&self, uri: &str) -> Option<PathBuf> {
+        let path = uri.strip_prefix("file://")?.replace("%20", " ");
+        let path = Path::new(&path).canonicalize().ok()?;
+        path.starts_with(&self.root).then_some(path)
+    }
+}
+
+impl urdr_xml_parse::EntityResolver for Files {
+    fn resolve(
+        &self,
+        _public_id: Option<&str>,
+        system_id: &str,
+        base: Option<&str>,
+    ) -> std::io::Result<(Box<dyn std::io::Read>, String)> {
+        let missing = || std::io::Error::new(std::io::ErrorKind::NotFound, system_id.to_owned());
+        let uri = if urdr_xml_parse::uri::has_scheme(system_id) {
+            system_id.to_owned()
+        } else {
+            base.and_then(|b| urdr_xml_parse::uri::resolve_reference(system_id, b))
+                .ok_or_else(missing)?
+        };
+        let file = self.file(&uri).ok_or_else(missing)?;
+        Ok((Box::new(std::fs::File::open(file)?), uri))
+    }
+}
+
+impl AvailableDocuments for Files {
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        let not_found = || error("FODC0002", format!("there is no document '{uri}'"));
+        let file = self.file(uri).ok_or_else(not_found)?;
+        let mut parsed = self
+            .parsed
+            .lock()
+            .map_err(|_| error("FODC0002", "the document cache is poisoned".into()))?;
+        if let Some(t) = parsed.get(&file) {
+            return Ok(t.root_handle());
+        }
+        let bytes = std::fs::read(&file).map_err(|_| not_found())?;
+        let options = ParseOptions {
+            base_uri: Some(uri),
+            xml11: true,
+            resolver: Some(self as &dyn urdr_xml_parse::EntityResolver),
+            ..ParseOptions::default()
+        };
+        let tree = urdr_xslt::parse_source(&bytes, options, &self.space)
+            .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
+        parsed.insert(file, Arc::clone(&tree));
+        Ok(tree.root_handle())
+    }
+
+    fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Err(error(
+            "FODC0002",
+            format!("there is no collection {}", uri.unwrap_or("(default)")),
+        ))
+    }
+
+    fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        Err(error(
+            "FODC0002",
+            format!("there is no collection {}", uri.unwrap_or("(default)")),
+        ))
+    }
+
+    fn unparsed_text(&self, uri: &str, _encoding: Option<&str>) -> Result<String, DynamicError> {
+        let missing = || error("FOUT1170", format!("there is no text resource '{uri}'"));
+        let file = self.file(uri).ok_or_else(missing)?;
+        let bytes = std::fs::read(file).map_err(|_| missing())?;
+        String::from_utf8(bytes).map_err(|_| error("FOUT1190", format!("'{uri}' is not UTF-8")))
+    }
+}

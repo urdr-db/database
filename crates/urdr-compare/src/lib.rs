@@ -18,6 +18,9 @@
 //! - [`stats`] turns timings into percentiles.
 //! - [`qt3`] runs the W3C QT3 suite on BaseX and eXist-db through Urdr's
 //!   QT3 runner, for reference lines next to Urdr's pass rates.
+//! - [`xslt`] runs one stylesheet on files with Urdr's XSLT engine and
+//!   times its phases, for the comparison with Saxon-HE
+//!   (`docs/testing/xslt-comparison.md`, binary `urdr-xslt-run`).
 #![forbid(unsafe_code)]
 
 pub mod basex;
@@ -27,6 +30,7 @@ pub mod qt3;
 pub mod stats;
 pub mod urdr;
 pub mod workload;
+pub mod xslt;
 
 use std::path::Path;
 use std::time::Duration;

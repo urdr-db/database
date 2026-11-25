@@ -2000,6 +2000,10 @@ struct Gen<'s> {
     iterations: Vec<String>,
     /// See [`Generated::result_document_names`].
     result_document_names: Vec<crate::xpath::NameContext>,
+    /// The functions that index the nodes `xsl:number level="any"`
+    /// counts, one per instruction that can use one (`nx{i}`), and the
+    /// search over them; see [`Gen::number`].
+    number_indexes: Vec<PrologDecl>,
     /// Named templates by name: index into `templates`.
     named: HashMap<QName, usize>,
     /// All templates.
@@ -2112,6 +2116,7 @@ pub fn generate_with(
         attribute_sets: Vec::new(),
         iterations: Vec::new(),
         result_document_names: Vec::new(),
+        number_indexes: Vec::new(),
         names: crate::xpath::NameContext::default(),
         collation: None,
         base_uri: s.settings.base_uri.clone(),
@@ -2508,6 +2513,7 @@ pub fn generate_with(
     if lift {
         lift_result_documents(&mut body);
     }
+    prolog.extend(std::mem::take(&mut g.number_indexes));
     for d in &mut prolog {
         match d {
             PrologDecl::Function {
@@ -2631,21 +2637,46 @@ fn distribute_unions(p: &Expr) -> Option<Vec<Expr>> {
     };
     let i = steps.iter().position(|s| match &s.kind {
         StepKind::Expr(e) => {
-            matches!(e.kind, ExprKind::Binary { op: BinaryOp::Union, .. })
-                && alternatives(e).iter().all(|a| {
-                    matches!(&a.kind, ExprKind::Path { root: PathRoot::Relative, steps } if !steps.is_empty())
-                })
+            let (e, _) = peel_filters(e);
+            matches!(
+                e.kind,
+                ExprKind::Binary {
+                    op: BinaryOp::Union,
+                    ..
+                }
+            ) && alternatives(e).iter().all(|a| {
+                matches!(&a.kind, ExprKind::Path { root: PathRoot::Relative, steps }
+                        if matches!(steps.last(), Some(Step { kind: StepKind::Axis { .. }, .. })))
+            })
         }
         StepKind::Axis { .. } => false,
     })?;
     let StepKind::Expr(e) = &steps[i].kind else {
         return None;
     };
+    // `(a|b)[p]`, with no predicate that depends on position, is
+    // `a[p] | b[p]`: the predicates move to each alternative's last step.
+    let (e, predicates) = peel_filters(e);
+    if !predicates.iter().all(non_positional) {
+        return None;
+    }
     let mut out = Vec::new();
     for a in alternatives(e) {
-        let ExprKind::Path { steps: inner, .. } = a.kind else {
+        let ExprKind::Path {
+            steps: mut inner, ..
+        } = a.kind
+        else {
             return None;
         };
+        if let Some(Step {
+            kind: StepKind::Axis {
+                predicates: own, ..
+            },
+            ..
+        }) = inner.last_mut()
+        {
+            own.extend(predicates.iter().cloned());
+        }
         let mut spliced = steps[..i].to_vec();
         for (k, mut st) in inner.into_iter().enumerate() {
             if k == 0 {
@@ -2758,6 +2789,19 @@ fn default_collation(e: &mut Expr, collation: &str) {
 }
 
 /// The alternatives of a pattern: the operands of top-level unions.
+/// `e[p1][p2]...`: the expression under the filters, and the predicates
+/// in order.
+fn peel_filters(e: &Expr) -> (&Expr, Vec<Expr>) {
+    match &e.kind {
+        ExprKind::Filter { base, predicate } => {
+            let (inner, mut predicates) = peel_filters(base);
+            predicates.push((**predicate).clone());
+            (inner, predicates)
+        }
+        _ => (e, Vec::new()),
+    }
+}
+
 fn alternatives(p: &Expr) -> Vec<Expr> {
     match &p.kind {
         ExprKind::Binary {
@@ -7838,6 +7882,140 @@ impl Gen<'_> {
 
     /// `xsl:number` (section 12): the place numbers of a node, or the
     /// numbers `value` gives, formatted by `format`.
+    /// For `xsl:number level="any"` without `from`: the nodes it may
+    /// count are listed once per tree, in document order, by a function
+    /// the evaluator keeps the result of (`%Q{urn:urdr:internal}memo`),
+    /// and the number is found by a binary search for the numbered node
+    /// in that list, instead of reading every node before it on each
+    /// call (quadratic over a document). With the default `count`, the
+    /// list is a map from each node's kind and name to the nodes of that
+    /// kind and name; with a `count` pattern, the nodes the pattern
+    /// matches. A pattern that refers to any variable keeps the walk, as
+    /// its matches could change from call to call.
+    ///
+    /// Gives the text that computes the count, reading the hole
+    /// `_nindex` (the list), and that hole; `None` to walk.
+    fn number_index(
+        &mut self,
+        explicit_count: bool,
+        holes: &[(&str, Expr)],
+    ) -> Result<Option<(String, Expr)>> {
+        let count = holes
+            .iter()
+            .find(|(k, _)| *k == "_count")
+            .map(|(_, e)| e.clone());
+        let Some(count) = count else {
+            return Ok(None);
+        };
+        if explicit_count {
+            let mut own = true;
+            var_refs(&count, &mut |n| {
+                own &= *n == gname("nc")
+                    || (n.uri.as_deref() == Some(GEN_NS) && n.local.starts_with("current"));
+            });
+            if !own {
+                return Ok(None);
+            }
+        }
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let key = |v: &str| {
+            format!(
+                "((if ({v} instance of element()) then 'e' else if ({v} instance of text()) then 't' \
+                   else if ({v} instance of comment()) then 'c' \
+                   else if ({v} instance of processing-instruction()) then 'p' else 'd') \
+                   || '|' || namespace-uri({v}) || '|' || local-name({v}))"
+            )
+        };
+        if self.number_indexes.is_empty() {
+            // How many nodes of `$s` (in document order) are `$n` or
+            // before it, between positions `$lo` and `$hi`.
+            let body = parse_template(
+                &format!(
+                    "if ({lo} gt {hi}) then {lo} - 1 \
+                     else let {m} := ({lo} + {hi}) idiv 2 \
+                     return if ({s}[{m}] is {n} or {s}[{m}] << {n}) \
+                       then Q{{{GEN_NS}}}nbefore({s}, {n}, {m} + 1, {hi}) \
+                       else Q{{{GEN_NS}}}nbefore({s}, {n}, {lo}, {m} - 1)",
+                    s = g("bs"),
+                    n = g("bn"),
+                    lo = g("blo"),
+                    hi = g("bhi"),
+                    m = g("bm"),
+                ),
+                Vec::new(),
+            )?;
+            self.number_indexes.push(PrologDecl::Function {
+                annotations: Vec::new(),
+                name: gname("nbefore"),
+                params: ["bs", "bn", "blo", "bhi"]
+                    .iter()
+                    .map(|p| Param {
+                        name: gname(p),
+                        ty: None,
+                    })
+                    .collect(),
+                ret: None,
+                external: false,
+                body: Some(body),
+                span: sp(),
+            });
+        }
+        let i = self.number_indexes.len() - 1;
+        let root = gname("nroot");
+        let (c, r) = (g("nc"), g("nroot"));
+        let body = if explicit_count {
+            parse_template(
+                &format!(
+                    "{r}/descendant-or-self::node()[let {c} := . return $Q{{{GEN_NS}}}_count]"
+                ),
+                vec![("_count", count)],
+            )?
+        } else {
+            parse_template(
+                &format!(
+                    "map:merge(for {c} in {r}/descendant-or-self::node() return map:entry({k}, {c}), \
+                     map {{ 'duplicates': 'combine' }})",
+                    k = key(&c)
+                ),
+                Vec::new(),
+            )?
+        };
+        self.number_indexes.push(PrologDecl::Function {
+            annotations: vec![urdr_xq_syntax::ast::Annotation {
+                name: name(
+                    urdr_xq_plan::MEMO_ANNOTATION.0,
+                    urdr_xq_plan::MEMO_ANNOTATION.1,
+                ),
+                values: Vec::new(),
+            }],
+            name: gname(&format!("nx{i}")),
+            params: vec![Param {
+                name: root,
+                ty: None,
+            }],
+            ret: None,
+            external: false,
+            body: Some(body),
+            span: sp(),
+        });
+        let n = g("nn");
+        let index = if explicit_count {
+            parse_template(&format!("Q{{{GEN_NS}}}nx{i}(root({n}))"), Vec::new())?
+        } else {
+            parse_template(
+                &format!("Q{{{GEN_NS}}}nx{i}(root({n}))({k})", k = key(&n)),
+                Vec::new(),
+            )?
+        };
+        let list = g("nlist");
+        Ok(Some((
+            format!(
+                "let {list} := $Q{{{GEN_NS}}}_nindex return Q{{{GEN_NS}}}nbefore({list}, {n}, 1, count({list}))"
+            ),
+            index,
+        )))
+    }
+
     fn number(&mut self, x: &XslElement) -> Result<Expr> {
         let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
         let mut holes: Vec<(&str, Expr)> = Vec::new();
@@ -7921,13 +8099,28 @@ impl Gen<'_> {
             let from_test = format!("[let {c} := . return {fr}]", fr = g("_from"));
             let within = format!("[empty({f}) or . is {f} or . >> {f}]");
             let level = x.text("level").unwrap_or("single");
-            let numbers = match level {
-                "any" => format!(
+            let indexed_any = if level == "any" && pattern_attr(x, "from").is_none() {
+                self.number_index(pattern_attr(x, "count").is_some(), &holes)?
+            } else {
+                None
+            };
+            let numbers = match (level, indexed_any) {
+                ("any", Some((lookup, index))) => {
+                    holes.push(("_nindex", index));
+                    format!(
+                        "if ({n} instance of attribute() or {n} instance of namespace-node()) then (\
+                         let {f} := ({n}/(preceding::node() | ancestor-or-self::node()){from_test})[last()] \
+                         let {a} := count({n}/(preceding::node() | ancestor-or-self::node()){counted}{within}) \
+                         return if ({a} eq 0) then () else {a}) \
+                         else let {a} := {lookup} return if ({a} eq 0) then () else {a}"
+                    )
+                }
+                ("any", None) => format!(
                     "let {f} := ({n}/(preceding::node() | ancestor-or-self::node()){from_test})[last()] \
                      let {a} := count({n}/(preceding::node() | ancestor-or-self::node()){counted}{within}) \
                      return if ({a} eq 0) then () else {a}"
                 ),
-                "multiple" => format!(
+                ("multiple", _) => format!(
                     "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
                      for {a} in {n}/ancestor-or-self::node(){counted}{within} \
                      return 1 + count({a}/preceding-sibling::node(){counted})"

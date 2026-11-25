@@ -162,6 +162,15 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
                 .is_some_and(|n| n.namespace() == Some(XML_NAMESPACE) && n.local_name() == "id")
     }
 
+    /// A table of the ID values below the tree's root, for `fn:id` and
+    /// `fn:element-with-id`, or `None` for callers to walk the tree. A tree
+    /// that never changes may build it once, with [`crate::IdIndex::build`]
+    /// over itself, and keep it; it must give what that walk gives. The
+    /// default is `None`.
+    fn id_index(&self) -> Option<&crate::IdIndex> {
+        None
+    }
+
     /// The `is-idrefs` property. The default is `false`: only validation
     /// makes a node an IDREF.
     fn is_idrefs(&self, _node: NodeKey) -> bool {
