@@ -331,10 +331,33 @@ sees it; it only sees what you later choose to save into it.
   document since you last read or saved it, Studio asks before replacing
   it. **Unlink from the database** forgets the link; the stored document
   stays.
+- **Publish a folder.** A project folder, or the whole project, can be
+  published to a collection with one click, such as a folder of library
+  modules that queries import (see [Library modules](modules.md)).
+  Right-click the folder (or the project's name, for the whole project)
+  and choose **Publish to a collection…**: pick the database and the
+  collection, and each file is stored at its path below the collection,
+  with any missing collections created. XQuery and XPath files are
+  stored as binary resources, XML, XSLT and schema files as XML
+  documents; other files are left out. From then on the folder shows an
+  upload mark, and its menu reads **Publish**, with the place beside it.
+  Publishing first lists what changes: **New** files, **Changed** ones,
+  and conflicts. A new file is stored only if nothing is at its path; a
+  changed file only if the stored copy is still the one your last
+  publish left. A document that someone else stored, changed or deleted
+  is a conflict: it is listed with why, and left alone unless you tick
+  **Replace** for it. If the database changes between the list and the
+  publish, the dialog stays open and lists what was left alone.
+  **Change where it is published…** picks another place, where every
+  file counts as new again, and **Stop publishing** forgets the mapping.
+  Nothing is ever deleted from the database: a file you delete from the
+  project stays there. A publish sends the files as kept in the project,
+  so keep your edits (Ctrl+S) first.
 - **Zip files.** On the Projects page, the arrow on a project's card (or
   **Export as zip** on its right-click menu) downloads the project as a
   zip: its files in their folders, and `.urdr-project.json` with its
-  icon, colour, bookmarks and links to stored documents. **Import…** makes
+  icon, colour, bookmarks, links to stored documents and the places its
+  folders are published to. **Import…** makes
   a new project from such a zip, or from any zip of text files, such as a
   folder you zipped yourself: a single folder around everything is
   dropped, and files that are not text are left out and listed. A zip may
@@ -345,8 +368,10 @@ sees it; it only sees what you later choose to save into it.
   editor, git, a backup) see the same files:
   - **Open folder…** on the Projects page opens a folder as a project. A
     folder that holds `.urdr-project.json` brings back its name, icon,
-    colour and bookmarks; any other folder becomes a project named after
-    it.
+    colour, bookmarks, links and publish places; any other folder becomes
+    a project named after it. A folder project keeps where it publishes,
+    and what it last published, in that file, so a copy of the folder,
+    such as a git clone, publishes to the same places.
   - **Keep in a folder on disk…** on a project's right-click menu moves a
     browser project into an empty folder you pick. Its files are then
     written there and no longer kept in the browser.
