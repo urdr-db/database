@@ -184,6 +184,80 @@ pub fn counts_its_argument(function: &urdr_xq_functions::BuiltinFunction, arity:
         && matches!(function.local, "count" | "exists" | "empty")
 }
 
+/// The scan whose nodes are the items of `op`, all of them and nothing
+/// else, when a host's indexes alone can say which they are:
+///
+/// - a scan from a document function (`collection("db/c")//lemma`)
+///   without a value key, which the path index lists; or
+/// - such a scan with a value key under the one predicate the key came
+///   from (`collection("db/c")//entry[@type = "x"]`,
+///   `…//lemma[starts-with(., "pro")]`), when that predicate is the
+///   comparison alone, not one side of an `and`. A host whose value
+///   index decides every hit then has exactly the predicate's nodes.
+///
+/// A general comparison (`=`) is true when any compared node matches,
+/// which is what an index finds. `eq` and `starts-with` fail for more
+/// than one node, which an index cannot see, so they count only when the
+/// compared node is the scanned node itself or one attribute named in
+/// full: there is never more than one.
+///
+/// The scan's number, or `None` for any other expression. A host and the
+/// evaluator both use this, as they use [`counts_its_argument`], so that
+/// they agree on what a host's count of a scan stands for
+/// (`IndexResults::scan_count` in `urdr-xq-exec`).
+#[must_use]
+pub fn exact_scan(op: &Op) -> Option<usize> {
+    match &op.kind {
+        OpKind::IndexScan {
+            id,
+            source: Some(_),
+            value: None,
+            ..
+        } => Some(*id),
+        OpKind::Filter { input, predicate } => match &input.kind {
+            OpKind::IndexScan {
+                id,
+                source: Some(_),
+                value: Some(key),
+                ..
+            } if is_the_key(key, predicate) => Some(*id),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Whether `predicate` is the comparison `key` was taken from and
+/// nothing more, in a shape an index hit decides ([`exact_scan`]).
+fn is_the_key(key: &ValueKey, predicate: &Op) -> bool {
+    // At most one node is compared: the scanned node, or an attribute
+    // with its whole name.
+    let one = key.step.as_ref().is_none_or(|s| {
+        s.kind == NodeKind::Attribute && s.local.is_some() && s.namespace.is_some()
+    });
+    let value = |op: &Op| *op == *key.value;
+    match &predicate.kind {
+        OpKind::GeneralComparison {
+            op: Comparison::Eq,
+            lhs,
+            rhs,
+        } => key.test == ValueTest::Equal && (value(lhs) || value(rhs)),
+        OpKind::ValueComparison {
+            op: Comparison::Eq,
+            lhs,
+            rhs,
+        } => one && key.test == ValueTest::Equal && (value(lhs) || value(rhs)),
+        OpKind::Call { function, args }
+            if function.namespace == Namespace::Fn
+                && function.local == "starts-with"
+                && (2..=3).contains(&args.len()) =>
+        {
+            one && key.test == ValueTest::StartsWith && value(&args[1])
+        }
+        _ => false,
+    }
+}
+
 /// Replaces every path that starts at the document node (`/` or `//`), or
 /// at a call of `fn:doc` or `fn:collection` whose argument is a literal or
 /// an external variable, and continues with child, attribute or `//` name

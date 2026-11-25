@@ -388,6 +388,30 @@ catalog lists the documents. The engine now answers from those
   documents are read, usually as partial reads (decision
   `partial-reads`). With `n` or fewer hits in all, the scan is read as
   before.
+- **Conditions the value index decides.** The scan may stand under the
+  one predicate its value key came from ("Value lookups" above):
+  `count(collection("db/dict")//entry[@type = "x"])`,
+  `exists(…//lemma[. = $w])`, `(…//lemma[starts-with(., "pro")])[1]`. The
+  value index finds the nodes with that value. When it decides every hit
+  (`ValueHit::certain`), the hits are exactly the nodes the predicate
+  keeps: their number is the count, and the first `n` of them in path
+  order are the first nodes. When one hit is undecided (a value longer
+  than the 200 bytes the index keeps, asked with a longer value, or a
+  wrapper element, which has a marker instead of a value), every hit is
+  read as before and the query filters them. The shape is decided by
+  `urdr_xq_plan::exact_scan`, for host and evaluator alike:
+  - the predicate is the comparison alone, not one side of an `and`, and
+    no other predicate follows it;
+  - `=` may compare the node itself, an attribute or a child element,
+    since it is true when any of several nodes matches, which is what
+    the index finds (an `entry` with two matching `lemma` children is
+    one hit);
+  - `eq` and `starts-with` fail for more than one compared node, which
+    the index cannot see, so they count only on the node itself or on an
+    attribute named in full (`@type`, not `@*`);
+  - the value is an `xs:string` or `xs:untypedAtomic`. An `xs:anyURI`
+    from an external variable makes the node's value a URI first, without
+    the white space around it, so it is left to the query.
 - **Counted collections.** A `collection()` call that is the whole
   argument of one of the three functions is listed, not read
   (`DocumentCall::counted`): the evaluator asks the host how many
@@ -407,19 +431,25 @@ The answer is the one reading would give, for these reasons:
 - A source that cannot be answered (a collection that does not exist, a
   document the user may not read) gets no number. The evaluator then
   does what it did before and raises the same error.
-- The host and the evaluator decide which calls only count with one
-  test (`urdr_xq_plan::counts_its_argument`), so a scan the host counted
-  is never asked for its nodes. The evaluator asks for the count before
+- The value index is written in the same transaction too. A collection
+  that keeps none, or a bulk import that deferred it, gets no value
+  lookup, and then no count either. Stored documents carry no type
+  annotations, so a node compares by its string value, which is what
+  the index files.
+- The host and the evaluator decide which calls only count with the same
+  tests (`urdr_xq_plan::counts_its_argument`, `exact_scan`), so a scan
+  the host counted is never asked for its nodes. The evaluator asks for the count before
   it leaves its streaming shortcuts in XPath 1.0 compatibility mode:
   the three functions take `item()*`, so that mode converts nothing.
 
 Only exact shapes count, and every place a scan occurs must have one. A
 step, a filter or a variable between the call and the scan
 (`count(collection("db/dict")//lemma[@n])`, `let $l := … return
-(count($l), $l[1])`), a scan with a value key
-(`count(collection("db/dict")//entry[@type = "x"])`), a function item (`count#1`), or a
-position that is not among the first (`[last()]`, `[position() ge 3]`)
-reads every hit as before. A scan both counted and used through its
+(count($l), $l[1])`), a condition that is more than one value
+comparison (`count(…//entry[@type = "x" and @n])`,
+`count(…//entry[contains(lemma, "x")])`), a function item (`count#1`),
+or a position that is not among the first (`[last()]`,
+`[position() ge 3]`) reads every hit as before. A scan both counted and used through its
 first nodes does too. `count(collection(…)//*)` is counted in the index;
 `(collection(…)//*)[1]` is not, since every document has a hit.
 
@@ -447,6 +477,21 @@ The first nodes cost as much as the count because the hits of every
 document are counted first, to know which documents hold the first `n`
 in path order (the index files its entries by document id, not by
 path).
+
+With a condition, same database, the engine before and after conditions
+were counted in the value index:
+
+| Query | Hits | Before | After |
+| --- | --- | --- | --- |
+| `count(collection("db/dict")//usg[. = "zř."])` | 81,044 | 2.13 s | 18 ms |
+| `count(collection("db/dict")//lemma[starts-with(., "pro")])` | 1,988 | 124 ms | 13 ms |
+| `(collection("db/dict")//lemma[starts-with(., "pro")])[1]` | 1,988 | 122 ms | 13 ms |
+| `count(collection("db/dict")//entry[starts-with(@search, "a")])` | 52 | 25 ms | 3.2 ms |
+| `count(collection("db/dict")//subEntry[@page = "1"])` | 6 | 0.77 ms | 0.08 ms |
+| `exists(collection("db/dict")//entry[@search = "aae"])` | 1 | 0.28 ms | 0.08 ms |
+
+The gain grows with the number of hits, since each hit used to bring
+its document in.
 
 ### Range indexes
 

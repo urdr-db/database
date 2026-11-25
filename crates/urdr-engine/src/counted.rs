@@ -8,6 +8,9 @@
 //! lists each `lemma` already. When the plan shows that the query needs
 //! no node of a scan, or only its first `n`, the read answers from the
 //! index and leaves the documents alone ([`crate::available::read`]).
+//! The same goes for a scan under a value condition
+//! (`count(collection("db/c")//entry[@type = "x"])`), when the value
+//! index decides every hit.
 //!
 //! Only exact shapes are recognised, and every place a scan occurs must
 //! have one: anything else reads every hit as before, with the same
@@ -16,13 +19,14 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use urdr_xq_plan::{Op, OpKind, any_operator, counts_its_argument, position_limit};
+use urdr_xq_plan::{Op, OpKind, any_operator, counts_its_argument, exact_scan, position_limit};
 
 /// How a query uses the nodes of a scan it never needs all of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Use {
-    /// It only asks whether there is any: the scan is the whole argument
-    /// of `fn:exists` or `fn:empty`.
+    /// It only asks whether there is any: the scan, alone or under the
+    /// predicate its value key came from ([`exact_scan`]), is the whole
+    /// argument of `fn:exists` or `fn:empty`.
     Any,
     /// It only counts them: the scan is the whole argument of `fn:count`
     /// (and perhaps, elsewhere, of `fn:exists` or `fn:empty`).
@@ -40,26 +44,36 @@ pub(crate) enum Use {
 /// of, by scan number, with how it uses them.
 ///
 /// Every place the scan occurs must be one of the shapes of [`Use`], with
-/// the scan itself as the argument or input: no step, filter or variable
-/// in between. A scan with a value key always sits under the filter the
-/// key came from, so it never qualifies, and the index answer is exactly
-/// the scan's nodes. The evaluator decides which calls only count with
-/// the same test ([`counts_its_argument`]) and asks the host for the
-/// number before it would ask for the nodes
-/// (`IndexResults::scan_count`), so a scan found here as [`Use::Any`] or
-/// [`Use::Count`] is never asked for its nodes.
+/// the scan itself as the argument or input, or the scan under the one
+/// predicate its value key came from
+/// (`collection("db/c")//entry[@type = "x"]`,
+/// [`urdr_xq_plan::exact_scan`]): no other step, filter or variable in
+/// between. For a scan without a value key the path index's answer is
+/// exactly the scan's nodes. For one with a key the value index's answer
+/// is exactly the predicate's nodes when it decides every hit; the read
+/// checks that, and reads the hits as before when it does not
+/// ([`crate::available::read`]). The evaluator decides which calls only
+/// count with the same tests ([`counts_its_argument`], `exact_scan`) and
+/// asks the host for the number before it would ask for the nodes
+/// (`IndexResults::scan_count`), so a scan counted here as [`Use::Any`]
+/// or [`Use::Count`] is never asked for its nodes.
 pub(crate) fn scan_uses(plan: &Op) -> HashMap<usize, Use> {
     // Per scan: how many times it occurs, and its use at each place that
     // has one of the shapes.
     let seen = RefCell::new(HashMap::<usize, (usize, Vec<Use>)>::new());
     let used = |op: &Op, u: Use| {
-        if let Some(id) = source_scan(op) {
+        if let Some(id) = exact_scan(op) {
             seen.borrow_mut().entry(id).or_default().1.push(u);
         }
     };
     any_operator(plan, &|op| {
-        if let Some(id) = source_scan(op) {
-            seen.borrow_mut().entry(id).or_default().0 += 1;
+        if let OpKind::IndexScan {
+            id,
+            source: Some(_),
+            ..
+        } = &op.kind
+        {
+            seen.borrow_mut().entry(*id).or_default().0 += 1;
         }
         match &op.kind {
             OpKind::Call { function, args } if counts_its_argument(function, args.len()) => {
@@ -104,20 +118,6 @@ pub(crate) fn scan_uses(plan: &Op) -> HashMap<usize, Use> {
         .filter(|(_, (places, uses))| *places == uses.len())
         .filter_map(|(id, (_, uses))| Some((id, combined(&uses)?)))
         .collect()
-}
-
-/// The scan's number, if `op` is a path scan from a document function
-/// without a value key.
-fn source_scan(op: &Op) -> Option<usize> {
-    match &op.kind {
-        OpKind::IndexScan {
-            id,
-            source: Some(_),
-            value: None,
-            ..
-        } => Some(*id),
-        _ => None,
-    }
 }
 
 /// How many of the first items of its input a predicate can select, and
@@ -197,6 +197,50 @@ mod tests {
         ] {
             assert_eq!(uses(&q), [(0, want)], "{q}");
         }
+        // A scan under the one predicate its value key came from.
+        for (q, want) in [
+            (format!("count({SCAN}[. = 'a'])"), Use::Count),
+            (format!("count({SCAN}['a' = .])"), Use::Count),
+            (format!("count({SCAN}[. eq 'a'])"), Use::Count),
+            (format!("exists({SCAN}[starts-with(., 'a')])"), Use::Any),
+            (
+                format!("empty({SCAN}[starts-with(., 'a', 'urn:urdr:collation:fold')])"),
+                Use::Any,
+            ),
+            (
+                "count(collection('d/c')//entry[@type = 'x'])".to_owned(),
+                Use::Count,
+            ),
+            (
+                "count(collection('d/c')//entry[@type eq 'x'])".to_owned(),
+                Use::Count,
+            ),
+            (
+                "count(collection('d/c')//entry[starts-with(@type, 'x')])".to_owned(),
+                Use::Count,
+            ),
+            // Any of several nodes may match a general comparison.
+            (
+                "count(collection('d/c')//entry[lemma = 'a'])".to_owned(),
+                Use::Count,
+            ),
+            (
+                "count(collection('d/c')//entry[@* = 'a'])".to_owned(),
+                Use::Count,
+            ),
+            (
+                "declare variable $w external; count(collection('d/c')//lemma[. = $w])".to_owned(),
+                Use::Count,
+            ),
+            (format!("({SCAN}[. = 'a'])[1]"), Use::First(1)),
+            (
+                format!("({SCAN}[starts-with(., 'a')])[position() le 5]"),
+                Use::First(5),
+            ),
+            (format!("head({SCAN}[. = 'a'])"), Use::First(1)),
+        ] {
+            assert_eq!(uses(&q), [(0, want)], "{q}");
+        }
         // Two scans, each with its own use.
         assert_eq!(
             uses(&format!(
@@ -235,8 +279,26 @@ mod tests {
             format!("count({SCAN}/text())"),
             format!("count({SCAN} ! string())"),
             format!("count(({SCAN}, 1))"),
-            format!("count({SCAN}[. = 'a'])"),
-            format!("exists({SCAN}[starts-with(., 'a')])"),
+            // A predicate that is more than the value key's comparison,
+            // or another filter after it.
+            format!("count({SCAN}[. = 'a' and @n])"),
+            format!("count({SCAN}[@n = '1' or . = 'a'])"),
+            format!("count({SCAN}[. = 'a'][@n])"),
+            format!("count({SCAN}[@n][. = 'a'])"),
+            format!("count(({SCAN})[. = 'a'])"),
+            format!("count({SCAN}[. = 'a']/..)"),
+            format!("({SCAN}[. = 'a'][@n])[1]"),
+            // `eq` and `starts-with` fail for more than one compared node,
+            // which the index cannot see.
+            "count(collection('d/c')//entry[lemma eq 'a'])".to_owned(),
+            "count(collection('d/c')//entry[starts-with(lemma, 'a')])".to_owned(),
+            "count(collection('d/c')//entry[@* eq 'a'])".to_owned(),
+            "count(collection('d/c')//entry[@*:n eq 'a'])".to_owned(),
+            // Comparisons the value index does not answer.
+            format!("count({SCAN}[. != 'a'])"),
+            format!("count({SCAN}[. = 1])"),
+            format!("count({SCAN}[contains(., 'a')])"),
+            format!("count({SCAN}[starts-with(., 'a', 'http://example.org/other')])"),
             // The nodes are used as well.
             format!("let $l := {SCAN} return (count($l), $l[last()])"),
             format!("for $l in {SCAN} return count($l)"),

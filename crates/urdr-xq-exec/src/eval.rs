@@ -2275,8 +2275,10 @@ fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
 }
 
 /// How many items `op` gives, when the host can say without them: a scan
-/// from a document function whose nodes the host counted in its index
-/// ([`IndexResults::scan_count`]), a full-text scan whose hits it counted
+/// from a document function, bare or under the predicate its value key
+/// came from ([`urdr_xq_plan::exact_scan`]), whose nodes the host counted
+/// in its index ([`IndexResults::scan_count`]), a full-text scan whose
+/// hits it counted
 /// ([`counted_search`]), or a call of `fn:collection`, whose documents
 /// the host may know the number of
 /// ([`AvailableDocuments::collection_count`]). `None` for every other
@@ -2289,12 +2291,10 @@ fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
 /// [`IndexResults::scan_count`]: crate::IndexResults::scan_count
 /// [`AvailableDocuments::collection_count`]: crate::AvailableDocuments::collection_count
 fn host_count(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
+    if let Some(id) = urdr_xq_plan::exact_scan(op) {
+        return cx.ctx().index.as_ref()?.scan_count(id).map(Ok);
+    }
     match &op.kind {
-        OpKind::IndexScan {
-            id,
-            source: Some(_),
-            ..
-        } => cx.ctx().index.as_ref()?.scan_count(*id).map(Ok),
         OpKind::FullTextScan { .. } => counted_search(op, cx),
         OpKind::Call { function, args }
             if function.namespace == urdr_xq_functions::Namespace::Fn
