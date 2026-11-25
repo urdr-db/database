@@ -554,3 +554,27 @@ fn doctype_and_standalone_need_one_element() {
             .ends_with("<!--c--><a/>")
     );
 }
+
+#[test]
+fn text_with_escaping_disabled_is_written_as_it_is() {
+    let mut b = urdr_xml_parse::TreeBuilder::new();
+    b.start_element(urdr_xdm::QName::new(None, None, "a"), Vec::new())
+        .unwrap();
+    b.text("<");
+    b.text_unescaped("<b/>&nbsp;").unwrap();
+    b.end().unwrap();
+    let tree = b.finish().unwrap();
+    let seq = Sequence::one(tree.root_handle());
+    assert_eq!(xml(&seq), "<a>&lt;<b/>&nbsp;</a>");
+    assert_eq!(
+        with(
+            &seq,
+            &[
+                ("cdata-section-elements", "a"),
+                ("omit-xml-declaration", "yes")
+            ]
+        )
+        .unwrap(),
+        "<a><![CDATA[<]]><b/>&nbsp;</a>"
+    );
+}

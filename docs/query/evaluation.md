@@ -1209,6 +1209,12 @@ keeps the property for documents the parser built (`fn:doc`,
 among them, have none. A missing entity, a missing public identifier or
 a root that is not a document node gives a zero-length value.
 
+`urdr:unescaped-text($text)` (decision `disable-output-escaping`) makes
+a text node marked to be serialized without escaping, as XSLT's
+`disable-output-escaping` asks; the empty sequence gives the empty
+sequence. Element and document constructors keep the mark on the copies
+they make, and the serializer writes such text as it is.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 

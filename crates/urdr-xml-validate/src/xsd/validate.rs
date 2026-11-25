@@ -363,6 +363,10 @@ impl TreeSource for Subtree {
     fn is_idrefs(&self, node: NodeKey) -> bool {
         self.childless.is_none() && node != self.root && self.inner.is_idrefs(node)
     }
+
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
+    }
 }
 
 /// What validation found about one node.
@@ -2277,6 +2281,10 @@ impl TreeSource for ValidatedTree {
         self.info
             .get(&node)
             .map_or_else(|| self.inner.is_idrefs(node), |i| i.is_idrefs)
+    }
+
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
     }
 }
 

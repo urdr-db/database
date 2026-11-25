@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeSource};
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeSource, TypeAnnotation};
 use urdr_xml_parse::{AttributeType, Event, NamespaceDecl, Tree, TreeBuilder, XmlError};
 
 use crate::error::UpdateError;
 use crate::pul::{NodeEdits, PendingUpdates, TreeEdits};
+use crate::typed::{Kept, TypedTree};
 
 /// A namespace binding, `(prefix, uri)`.
 type Binding = (Arc<str>, Arc<str>);
@@ -15,9 +16,13 @@ type Binding = (Arc<str>, Arc<str>);
 /// Old and new keys of elements followed through a rebuild.
 type Moved = Vec<(NodeKey, NodeKey)>;
 
+/// The types the nodes of a rebuilt tree keep, by new key.
+type Retyped = HashMap<NodeKey, Kept>;
+
 /// An attribute an element ends up with: name, value, whether it is an
-/// ID, and the attribute it was, if it is not new.
-type FinalAttribute = (QName, String, bool, Option<NodeKey>);
+/// ID, and the attribute it was, if it is not new, or else the attribute
+/// it copies.
+type FinalAttribute = (QName, String, bool, Result<NodeKey, NodeHandle>);
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
@@ -52,6 +57,11 @@ impl Applied {
 /// Checks `pul` ([`PendingUpdates::check`]) and builds the changed version
 /// of every tree it touches. `fn:put` primitives are left to the caller.
 ///
+/// A validated tree's new version keeps the types of the nodes the
+/// updates leave alone; the changed nodes and their ancestors lose theirs
+/// (`upd:removeType`), and nodes inserted under an `xs:untyped` parent
+/// are untyped (`upd:setToUntyped`).
+///
 /// # Errors
 /// The first conflict, or `XUDY0021` if a change would give an element two
 /// attributes of one name.
@@ -65,15 +75,21 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
             .filter(|n| n.root() == edits.root && **n != &edits.root)
             .map(|n| n.key())
             .collect();
-        let (tree, moved) = rebuild_keeping(&edits, &wanted, pul.inherits())?;
-        let new_tree: Arc<dyn TreeSource> = tree.clone();
+        let (tree, moved, kept) = rebuild_keeping(&edits, &wanted, pul.inherits())?;
+        let new_tree: Arc<dyn TreeSource> = if kept.is_empty() {
+            tree
+        } else {
+            Arc::new(TypedTree { inner: tree, kept })
+        };
         for (old, new) in moved {
             out.stored.push((
                 NodeHandle::new(Arc::clone(edits.root.tree()), old),
                 NodeHandle::new(Arc::clone(&new_tree), new),
             ));
         }
-        out.trees.push((edits.root, tree.root_handle()));
+        let root = new_tree.root();
+        out.trees
+            .push((edits.root, NodeHandle::new(new_tree, root)));
     }
     Ok(out)
 }
@@ -84,35 +100,107 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
 /// `XUDY0021` for two attributes of one name on an element, or `XUDY0021`
 /// if the tree grows past the in-memory limit.
 pub fn rebuild(edits: &TreeEdits) -> Result<Arc<Tree>, UpdateError> {
-    rebuild_keeping(edits, &HashSet::new(), true).map(|(t, _)| t)
+    rebuild_keeping(edits, &HashSet::new(), true).map(|(t, ..)| t)
 }
 
 /// [`rebuild`], also giving the new keys of the `wanted` elements that
-/// survive, as `(old key, new key)`.
+/// survive, as `(old key, new key)`, and the types the new tree's nodes
+/// keep ([`TypedTree`]), by new key.
 fn rebuild_keeping(
     edits: &TreeEdits,
     wanted: &HashSet<NodeKey>,
     inherit: bool,
-) -> Result<(Arc<Tree>, Moved), UpdateError> {
+) -> Result<(Arc<Tree>, Moved, Retyped), UpdateError> {
     let src: &dyn TreeSource = &**edits.root.tree();
     let root = edits.root.key();
     let builder = match src.document_uri(root) {
         Some(uri) => TreeBuilder::fragment().with_document_uri(Some(&uri)),
         None => TreeBuilder::fragment().with_base_uri(src.base_uri(root).as_deref()),
     };
+    let untyped = untyped_by(src, &edits.nodes);
     let mut r = Rebuild {
         src,
         edits: &edits.nodes,
-        b: builder,
+        b: TreeOut {
+            b: builder,
+            origins: Vec::new(),
+        },
         scopes: vec![Scope::default()],
         wanted,
         moved: Vec::new(),
         inherit,
+        untyped: &untyped,
+        keep_copy_types: true,
     };
     r.check_detached()?;
     r.root(root)?;
     let moved = std::mem::take(&mut r.moved);
-    Ok((r.b.finish().map_err(xml)?, moved))
+    let TreeOut { b, origins } = r.b;
+    let mut kept = HashMap::new();
+    for (new, origin) in origins {
+        let k = match origin {
+            Origin::Old(old) if untyped.contains(&old) => Kept::removed(src, old),
+            Origin::Old(old) => Kept::of(src, old),
+            Origin::Copy(n) => Kept::of(&**n.tree(), n.key()),
+        };
+        if let Some(k) = k {
+            kept.insert(new, k);
+        }
+    }
+    Ok((b.finish().map_err(xml)?, moved, kept))
+}
+
+/// The nodes whose type the updates remove (`upd:removeType`, XQUF 3.0,
+/// section 8.2.5), with their ancestors: the parent of an element,
+/// attribute or text node deleted or replaced, or of elements or text
+/// inserted next to a node; an element that gets attributes, new content,
+/// or elements or text inserted into it; a renamed element or attribute;
+/// an attribute with a new value, or the parent of a text node with one.
+/// Comments and processing instructions leave types alone.
+fn untyped_by(src: &dyn TreeSource, edits: &HashMap<NodeKey, NodeEdits>) -> HashSet<NodeKey> {
+    let typed = |kind: NodeKind| {
+        matches!(
+            kind,
+            NodeKind::Element | NodeKind::Attribute | NodeKind::Text | NodeKind::Document
+        )
+    };
+    let any_typed = |nodes: &[NodeHandle]| nodes.iter().any(|n| typed(n.kind()));
+    let mut marked: Vec<NodeKey> = Vec::new();
+    for (k, e) in edits {
+        let kind = src.kind(*k);
+        let replaced = e
+            .replace
+            .as_ref()
+            .is_some_and(|r| typed(kind) || any_typed(r));
+        if any_typed(&e.before) || any_typed(&e.after) || replaced || (e.delete && typed(kind)) {
+            marked.extend(src.parent(*k));
+        }
+        if any_typed(&e.first)
+            || any_typed(&e.into)
+            || any_typed(&e.last)
+            || !e.attributes.is_empty()
+            || e.content.is_some()
+        {
+            marked.push(*k);
+        }
+        if e.value.is_some() || e.rename.is_some() {
+            match kind {
+                NodeKind::Element | NodeKind::Attribute => marked.push(*k),
+                NodeKind::Text => marked.extend(src.parent(*k)),
+                _ => {}
+            }
+        }
+    }
+    let mut untyped = HashSet::new();
+    for mut k in marked {
+        while untyped.insert(k) {
+            match src.parent(k) {
+                Some(p) => k = p,
+                None => break,
+            }
+        }
+    }
+    untyped
 }
 
 /// The next version of a document the updates change, as the events a
@@ -154,6 +242,8 @@ pub fn document_version(edits: &TreeEdits) -> Result<DocumentVersion, UpdateErro
         scopes: vec![Scope::default()],
         wanted: &none,
         moved: Vec::new(),
+        untyped: &none,
+        keep_copy_types: false,
         // A stored document is XML 1.0, which cannot undeclare a prefix,
         // so its new version always inherits.
         inherit: true,
@@ -197,37 +287,62 @@ trait Out {
     fn end(&mut self) -> Result<(), UpdateError>;
     /// The new key of the element just started, where there is one.
     fn open_key(&self) -> Option<NodeKey>;
+    /// The element just started, or the attribute just added, is a copy
+    /// of `node`.
+    fn copy_of(&mut self, _node: &NodeHandle, _element: bool) {}
 }
 
-impl Out for TreeBuilder {
+/// Where an element or attribute of the new tree comes from.
+enum Origin {
+    /// A node of the old tree.
+    Old(NodeKey),
+    /// A copy of a node the updates insert.
+    Copy(NodeHandle),
+}
+
+/// A new tree, with the origin of each element and attribute.
+struct TreeOut {
+    b: TreeBuilder,
+    origins: Vec<(NodeKey, Origin)>,
+}
+
+impl Out for TreeOut {
     fn start_document(&mut self) -> Result<(), UpdateError> {
-        TreeBuilder::start_document(self).map_err(xml)
+        self.b.start_document().map_err(xml)
     }
     fn start_element(
         &mut self,
         name: QName,
         decls: Vec<Binding>,
-        _: Option<NodeKey>,
+        origin: Option<NodeKey>,
     ) -> Result<(), UpdateError> {
-        TreeBuilder::start_element(self, name, decls).map_err(xml)
+        self.b.start_element(name, decls).map_err(xml)?;
+        if let (Some(old), Some(new)) = (origin, self.b.open_key()) {
+            self.origins.push((new, Origin::Old(old)));
+        }
+        Ok(())
     }
     fn attribute(
         &mut self,
         name: QName,
         value: &str,
         declared: AttributeType,
-        _: Option<NodeKey>,
+        origin: Option<NodeKey>,
     ) -> Result<(), UpdateError> {
-        self.typed_attribute(name, value, declared).map_err(xml)
+        self.b.typed_attribute(name, value, declared).map_err(xml)?;
+        if let (Some(old), Some(new)) = (origin, self.b.last_key()) {
+            self.origins.push((new, Origin::Old(old)));
+        }
+        Ok(())
     }
     fn text(&mut self, text: &str, _: Option<NodeKey>) {
-        TreeBuilder::text(self, text);
+        self.b.text(text);
     }
     fn text_root(&mut self, text: &str) -> Result<(), UpdateError> {
-        TreeBuilder::text_root(self, text).map_err(xml)
+        self.b.text_root(text).map_err(xml)
     }
     fn comment(&mut self, text: &str, _: Option<NodeKey>) -> Result<(), UpdateError> {
-        TreeBuilder::comment(self, text).map_err(xml)
+        self.b.comment(text).map_err(xml)
     }
     fn processing_instruction(
         &mut self,
@@ -235,16 +350,26 @@ impl Out for TreeBuilder {
         data: &str,
         _: Option<NodeKey>,
     ) -> Result<(), UpdateError> {
-        TreeBuilder::processing_instruction(self, target, data).map_err(xml)
+        self.b.processing_instruction(target, data).map_err(xml)
     }
     fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), UpdateError> {
-        TreeBuilder::namespace(self, prefix, uri).map_err(xml)
+        self.b.namespace(prefix, uri).map_err(xml)
     }
     fn end(&mut self) -> Result<(), UpdateError> {
-        TreeBuilder::end(self).map_err(xml)
+        self.b.end().map_err(xml)
     }
     fn open_key(&self) -> Option<NodeKey> {
-        TreeBuilder::open_key(self)
+        self.b.open_key()
+    }
+    fn copy_of(&mut self, node: &NodeHandle, element: bool) {
+        let new = if element {
+            self.b.open_key()
+        } else {
+            self.b.last_key()
+        };
+        if let Some(new) = new {
+            self.origins.push((new, Origin::Copy(node.clone())));
+        }
     }
 }
 
@@ -472,6 +597,11 @@ struct Rebuild<'a, O> {
     /// its new parent. Otherwise it has only its own, and the parent's
     /// others are undeclared.
     inherit: bool,
+    /// The nodes whose type the updates remove ([`untyped_by`]).
+    untyped: &'a HashSet<NodeKey>,
+    /// Whether nodes inserted here keep their types: not when the old
+    /// version of their new parent is `xs:untyped` (`upd:setToUntyped`).
+    keep_copy_types: bool,
 }
 
 impl<O: Out> Rebuild<'_, O> {
@@ -613,9 +743,9 @@ impl<O: Out> Rebuild<'_, O> {
         let src = self.src;
         let e = self.edits(key).cloned().unwrap_or_default();
         let mut attributes: Vec<FinalAttribute> = Vec::new();
-        let copied = |n: &NodeHandle| {
-            let (n, v, id) = copied_attribute(n);
-            (n, v, id, None)
+        let copied = |node: &NodeHandle| {
+            let (n, v, id) = copied_attribute(node);
+            (n, v, id, Err(node.clone()))
         };
         let mut attr = src.first_attribute(key);
         while let Some(a) = attr {
@@ -625,7 +755,14 @@ impl<O: Out> Rebuild<'_, O> {
                 None if ae.delete => {}
                 None => {
                     let (n, v) = self.attribute_parts(a);
-                    attributes.push((n, v, src.is_id(a), Some(a)));
+                    // An attribute whose type is removed is an ID only
+                    // as `xml:id`.
+                    let id = if self.untyped.contains(&a) {
+                        n.local_name() == "id" && n.namespace() == Some(XML_NS)
+                    } else {
+                        src.is_id(a)
+                    };
+                    attributes.push((n, v, id, Ok(a)));
                 }
             }
             attr = src.next_attribute(a);
@@ -678,6 +815,7 @@ impl<O: Out> Rebuild<'_, O> {
         }
         let (decls, scope) = wanted.declarations_with(self.parent_scope(), !self.inherit);
         self.b.start_element(name, decls, Some(key))?;
+        let keep = !matches!(src.type_annotation(key), Some(TypeAnnotation::Untyped));
         if self.wanted.contains(&key)
             && let Some(new) = self.b.open_key()
         {
@@ -689,10 +827,20 @@ impl<O: Out> Rebuild<'_, O> {
             } else {
                 AttributeType::Cdata
             };
-            self.b.attribute(n, &v, declared, origin)?;
+            match origin {
+                Ok(old) => self.b.attribute(n, &v, declared, Some(old))?,
+                Err(copy) => {
+                    self.b.attribute(n, &v, declared, None)?;
+                    if keep {
+                        self.b.copy_of(&copy, false);
+                    }
+                }
+            }
         }
         self.scopes.push(scope);
+        let outer = std::mem::replace(&mut self.keep_copy_types, keep);
         let r = self.children(key);
+        self.keep_copy_types = outer;
         self.scopes.pop();
         r?;
         self.b.end()
@@ -735,6 +883,9 @@ impl<O: Out> Rebuild<'_, O> {
                 wanted.bind(&name);
                 let (decls, scope) = wanted.declarations_with(self.parent_scope(), !self.inherit);
                 self.b.start_element(name, decls, None)?;
+                if self.keep_copy_types {
+                    self.b.copy_of(node, true);
+                }
                 for a in node.attributes() {
                     let (n, v, id) = copied_attribute(&a);
                     let declared = if id {
@@ -743,6 +894,9 @@ impl<O: Out> Rebuild<'_, O> {
                         AttributeType::Cdata
                     };
                     self.b.attribute(n, &v, declared, None)?;
+                    if self.keep_copy_types {
+                        self.b.copy_of(&a, false);
+                    }
                 }
                 self.scopes.push(scope);
                 let r = node.children().try_for_each(|c| self.copy(&c));

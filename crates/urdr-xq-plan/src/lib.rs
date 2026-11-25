@@ -938,6 +938,10 @@ pub struct StaticScope {
     /// properties of the original, as XSLT requires
     /// ([`LowerOptions::strip_keeps_ids`]).
     pub strip_keeps_ids: bool,
+    /// The copies of `copy … modify` and `transform with` follow the
+    /// construction mode, as XSLT's deep copies need
+    /// ([`LowerOptions::typed_copy_clauses`]); otherwise they are untyped.
+    pub typed_copy_clauses: bool,
     /// Whether the evaluator may use the schemas Urdr builds in for the
     /// results of `fn:json-to-xml` and `fn:analyze-string`: false for a
     /// host that is not schema-aware ([`LowerOptions::no_builtin_schemas`]).
@@ -998,6 +1002,7 @@ impl StaticScope {
             schemas: Schemas::default(),
             construction_strip: false,
             strip_keeps_ids: false,
+            typed_copy_clauses: false,
             builtin_schemas: true,
             module: None,
         }

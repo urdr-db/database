@@ -55,6 +55,8 @@ struct Node {
     namespaces: Option<Box<[Binding]>>,
     /// For attributes: the declared type, for `fn:id` and `fn:idref`.
     declared: AttributeType,
+    /// For text: serialize without escaping (`disable-output-escaping`).
+    unescaped: bool,
 }
 
 impl Node {
@@ -70,6 +72,7 @@ impl Node {
             value: None,
             namespaces: None,
             declared: AttributeType::Cdata,
+            unescaped: false,
         }
     }
 }
@@ -308,6 +311,10 @@ impl TreeSource for Tree {
                 && matches!(n.declared, AttributeType::Idref | AttributeType::Idrefs)
         })
     }
+
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.get(node).is_some_and(|n| n.unescaped)
+    }
 }
 
 /// Builds a [`Tree`] from parser [`Event`]s.
@@ -323,6 +330,8 @@ pub struct TreeBuilder {
     /// Last child added to each open node.
     last_child: Vec<u32>,
     text: String,
+    /// The pending text is to be serialized without escaping.
+    text_unescaped: bool,
     names: HashMap<(Option<String>, Option<String>, String), QName>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
@@ -354,6 +363,7 @@ impl TreeBuilder {
             open: vec![0],
             last_child: vec![NONE],
             text: String::new(),
+            text_unescaped: false,
             names: HashMap::new(),
             document_uri: None,
             base_uri: None,
@@ -582,13 +592,44 @@ impl TreeBuilder {
         self.text.push_str(text);
     }
 
+    /// Adds character data to be serialized without escaping (XSLT's
+    /// `disable-output-escaping`), as a text node of its own: it is not
+    /// merged with the text around it.
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] for text at the top of a document,
+    /// or [`ErrorKind::Limit`] for too many nodes.
+    pub fn text_unescaped(&mut self, text: &str) -> Result<(), XmlError> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        self.flush_text()?;
+        self.text.push_str(text);
+        self.text_unescaped = true;
+        self.flush_text()
+    }
+
     /// Adds a text node even when `text` is empty: for a root text node.
     ///
     /// # Errors
     /// [`ErrorKind::WellFormedness`] if the tree already has a root.
     pub fn text_root(&mut self, text: &str) -> Result<(), XmlError> {
+        self.root_text(text, false)
+    }
+
+    /// Adds a root text node to be serialized without escaping; see
+    /// [`TreeBuilder::text_unescaped`].
+    ///
+    /// # Errors
+    /// [`ErrorKind::WellFormedness`] if the tree already has a root.
+    pub fn text_root_unescaped(&mut self, text: &str) -> Result<(), XmlError> {
+        self.root_text(text, true)
+    }
+
+    fn root_text(&mut self, text: &str, unescaped: bool) -> Result<(), XmlError> {
         let mut node = Node::new(NodeKind::Text, NONE);
         node.value = Some(Arc::from(text));
+        node.unescaped = unescaped;
         self.add_child(node).map(|_| ())
     }
 
@@ -678,6 +719,7 @@ impl TreeBuilder {
     }
 
     fn flush_text(&mut self) -> Result<(), XmlError> {
+        let unescaped = std::mem::take(&mut self.text_unescaped);
         if self.text.is_empty() {
             return Ok(());
         }
@@ -688,6 +730,7 @@ impl TreeBuilder {
         }
         let mut node = Node::new(NodeKind::Text, NONE);
         node.value = Some(Arc::from(std::mem::take(&mut self.text)));
+        node.unescaped = unescaped;
         self.add_child(node)?;
         Ok(())
     }
@@ -907,6 +950,31 @@ mod tests {
         let ns = t.in_scope_namespaces(a.key());
         assert!(ns.iter().any(|(p, u)| &**p == "p" && &**u == "u"));
         assert!(ns.iter().any(|(p, _)| &**p == "xml"));
+    }
+
+    #[test]
+    fn unescaped_text_is_a_node_of_its_own() {
+        let mut b = TreeBuilder::new();
+        b.start_element(QName::new(None, None, "a"), Vec::new())
+            .unwrap();
+        b.text("x");
+        b.text_unescaped("<b/>").unwrap();
+        b.text("y");
+        b.end().unwrap();
+        let tree = b.finish().unwrap();
+        let a = tree.root_handle().children().next().unwrap();
+        let texts: Vec<(String, bool)> = a
+            .children()
+            .map(|t| (t.string_value(), t.escaping_disabled()))
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                ("x".to_owned(), false),
+                ("<b/>".to_owned(), true),
+                ("y".to_owned(), false)
+            ]
+        );
     }
 
     #[test]

@@ -276,6 +276,10 @@ impl TreeSource for PreservedTree {
             None => self.inner.is_idrefs(node),
         }
     }
+
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
+    }
 }
 
 fn xml_error(e: &urdr_xml_parse::XmlError, span: Span) -> DynamicError {
@@ -392,6 +396,23 @@ impl<'c> Builder<'c> {
         self.started();
         self.tree.text(s);
         Ok(())
+    }
+
+    /// A copy of a text node: one marked to be serialized without
+    /// escaping keeps its mark.
+    fn copy_text(&mut self, tree: &dyn TreeSource, node: NodeKey, span: Span) -> R<()> {
+        let s = tree.string_value(node);
+        if !tree.escaping_disabled(node) {
+            return self.text(&s, span);
+        }
+        if s.is_empty() {
+            return Ok(());
+        }
+        self.count(s.len(), span)?;
+        self.started();
+        self.tree
+            .text_unescaped(&s)
+            .map_err(|e| xml_error(&e, span))
     }
 
     /// Opens an element named `name` with the declarations `own`, adding
@@ -834,7 +855,7 @@ impl<'c> Builder<'c> {
                     span,
                 )
             }
-            NodeKind::Text => self.text(&tree.string_value(node), span),
+            NodeKind::Text => self.copy_text(tree, node, span),
             NodeKind::Comment | NodeKind::ProcessingInstruction => self.leaf(tree, node, span),
             NodeKind::Document | NodeKind::Element => {
                 // The namespaces the copies below the copied node may
@@ -863,7 +884,7 @@ impl<'c> Builder<'c> {
                                 next = tree.first_child(k);
                             }
                             NodeKind::Text => {
-                                self.text(&tree.string_value(k), span)?;
+                                self.copy_text(tree, k, span)?;
                                 next = tree.next_sibling(k);
                             }
                             _ => {
@@ -1336,7 +1357,12 @@ fn copy_node(
         NodeKind::Text => {
             let value = node.string_value();
             b.count(value.len(), span)?;
-            b.tree.text_root(&value).map_err(|e| xml_error(&e, span))?;
+            let r = if node.escaping_disabled() {
+                b.tree.text_root_unescaped(&value)
+            } else {
+                b.tree.text_root(&value)
+            };
+            r.map_err(|e| xml_error(&e, span))?;
         }
         NodeKind::Namespace => {
             let prefix = node.name().map(|n| n.local_name().to_owned());
@@ -1405,8 +1431,17 @@ pub(crate) fn update_content(
             b.item(item, &mut previous_atomic, mode, span)?;
         }
         b.end(span)?;
+        // Under `construction preserve` the copies keep their types.
+        let types = std::mem::take(&mut b.types);
         let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
-        nodes = tree.root_handle().children().collect();
+        let root = if types.constructed.is_empty() && types.copied.is_empty() {
+            tree.root_handle()
+        } else {
+            let root = tree.root();
+            let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+            NodeHandle::new(preserved, root)
+        };
+        nodes = root.children().collect();
     }
     Ok(UpdateContent {
         attributes,
@@ -1460,7 +1495,14 @@ pub(crate) fn new_name(
             }
         }
         _ => {
-            let q = resolve_computed(expr, namespaces, cx, span)?;
+            // A processing instruction's target is an NCName: the default
+            // element namespace does not apply to it.
+            let named: Vec<Binding> = namespaces
+                .iter()
+                .filter(|(p, _)| !p.is_empty())
+                .cloned()
+                .collect();
+            let q = resolve_computed(expr, &named, cx, span)?;
             if q.prefix().is_some_and(|p| !p.is_empty()) || q.namespace().is_some() {
                 return Err(DynamicError::w3c(
                     "XUDY0025",

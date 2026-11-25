@@ -177,6 +177,9 @@ pub fn call_transform(
         streamability: false,
         // Stylesheets fn:transform reads are XML 1.0.
         xml11: false,
+        // Its results are values, and a serialized result is written
+        // with `disable-output-escaping` in effect.
+        ignore_disable_output_escaping: false,
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),

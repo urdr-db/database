@@ -177,6 +177,13 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
         false
     }
 
+    /// Whether a text node is marked to be serialized without escaping
+    /// (XSLT's `disable-output-escaping`, an extension of the data model
+    /// that only the serializer reads). The default is `false`.
+    fn escaping_disabled(&self, _node: NodeKey) -> bool {
+        false
+    }
+
     /// The unparsed entity `name` of a document node (the
     /// `unparsed-entities` property, XDM 3.1, section 6.1.2), as its
     /// absolute system identifier and its public identifier. `None` when
@@ -451,6 +458,12 @@ impl NodeHandle {
     /// Whether the node is an IDREF or IDREFS.
     pub fn is_idrefs(&self) -> bool {
         self.tree.is_idrefs(self.key)
+    }
+
+    /// Whether this text node is to be serialized without escaping; see
+    /// [`TreeSource::escaping_disabled`].
+    pub fn escaping_disabled(&self) -> bool {
+        self.tree.escaping_disabled(self.key)
     }
 
     /// The unparsed entity `name` of this document node; see

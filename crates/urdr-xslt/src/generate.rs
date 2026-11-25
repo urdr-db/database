@@ -4709,6 +4709,37 @@ impl Gen<'_> {
         }
     }
 
+    /// The text node `xsl:text` or `xsl:value-of` makes. With
+    /// `disable-output-escaping="yes"` it is marked to be serialized
+    /// without escaping (`urdr:unescaped-text`), unless the stylesheet
+    /// ignores the attribute or the instruction runs in temporary output
+    /// state, where the attribute has no effect (section 20.2): known here
+    /// inside variables and functions, and from the tunnel map in a
+    /// template, as for `xsl:result-document`.
+    fn text_node(&mut self, x: &XslElement, value: Expr) -> Expr {
+        let disabled = matches!(
+            x.text("disable-output-escaping").map(str::trim),
+            Some("yes" | "true" | "1")
+        );
+        let plain = |v: Expr| ex(ExprKind::CompText(Some(Box::new(v))));
+        if !disabled || self.s.ignore_disable_output_escaping || self.temporary || !self.in_template
+        {
+            return plain(value);
+        }
+        let v = self.fresh("text");
+        let unescaped = call(
+            urdr_xq_functions::URDR_NAMESPACE,
+            "unescaped-text",
+            vec![var(v.clone())],
+        );
+        let temporary = call(
+            MAP_NS,
+            "contains",
+            vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+        );
+        let_(v.clone(), value, if_(temporary, plain(var(v)), unescaped))
+    }
+
     fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
         self.names = l.settings.names.clone();
         self.compat = l.settings.backwards_compatible() || l.settings.forwards_compatible();
@@ -5965,7 +5996,7 @@ impl Gen<'_> {
                     1 => parts.pop().unwrap_or_else(|| string("")),
                     _ => fn_("string-join", vec![seq(parts), string("")]),
                 };
-                ex(ExprKind::CompText(Some(Box::new(value))))
+                self.text_node(x, value)
             }
             "source-document" => {
                 // The document `href` names is the context item of the
@@ -6020,7 +6051,7 @@ impl Gen<'_> {
                         string_join_sep(c, sep.unwrap_or_else(|| string("")))
                     }
                 };
-                ex(ExprKind::CompText(Some(Box::new(value))))
+                self.text_node(x, value)
             }
             "sequence" | "copy-of" => {
                 let items = match self.x(x, "select")? {

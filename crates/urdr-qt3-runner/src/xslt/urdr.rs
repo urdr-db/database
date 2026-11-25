@@ -169,8 +169,10 @@ impl XsltProcessor for UrdrXsltProcessor {
     }
 
     fn switchable(&self, kind: &str, value: &str) -> bool {
-        // A test that needs XML 1.1 runs with it, and the others without.
-        kind == "feature" && value == "XML_1.1"
+        // A test that needs XML 1.1 runs with it, and the others without;
+        // a test written for a processor that ignores
+        // `disable-output-escaping` runs with it ignored.
+        kind == "feature" && matches!(value, "XML_1.1" | "disabling_output_escaping")
     }
 
     fn transform(&mut self, request: &XsltRequest<'_>) -> XsltRun {
@@ -250,6 +252,7 @@ impl XsltProcessor for UrdrXsltProcessor {
             streamability: TARGET_FEATURES.contains(&"streaming") && !needs_fallback(request),
             // A test that needs XML 1.1 runs with it (`switchable`).
             xml11: needs_feature(request, "XML_1.1"),
+            ignore_disable_output_escaping: refuses_feature(request, "disabling_output_escaping"),
         };
         let stylesheet = match urdr_xslt::read_stylesheet(&text, &principal_uri, &options) {
             Ok(s) => s,
@@ -522,6 +525,7 @@ fn xpath_text(
             collations: &[],
             no_builtin_schemas: false,
             strip_keeps_ids: false,
+            typed_copy_clauses: false,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;
@@ -1104,6 +1108,19 @@ fn pseudo_attributes(data: &str) -> Vec<(String, String)> {
         rest = tail.trim_start();
     }
     out
+}
+
+/// Whether the test or its test set is written for a processor without
+/// `feature` (a dependency on it that is not `satisfied`).
+fn refuses_feature(request: &XsltRequest<'_>, feature: &str) -> bool {
+    request
+        .test_set
+        .dependencies
+        .iter()
+        .chain(&request.test_case.dependencies)
+        .any(|d| {
+            d.kind == "feature" && !d.satisfied && d.value.split_whitespace().any(|v| v == feature)
+        })
 }
 
 /// Whether the test or its test set needs `feature` (a dependency on it

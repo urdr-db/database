@@ -1078,6 +1078,12 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "unescaped-text",
+        &["xs:string?"],
+        "text()?",
+    ),
+    (
+        Namespace::Urdr,
         "unparsed-entity-public-id",
         &["xs:string", "node()"],
         "xs:string",

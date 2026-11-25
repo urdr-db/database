@@ -111,6 +111,12 @@ pub struct LowerOptions<'a> {
     /// of the original (XSLT 3.0, section 11.9.2), so that `fn:id` and
     /// `fn:idref` still find it. XQuery keeps only `xml:id`.
     pub strip_keeps_ids: bool,
+    /// The host is XSLT, which makes its deep copies (`xsl:copy-of`,
+    /// copies of `xsl:sequence` results) with `transform with {}`: those
+    /// copies follow the construction mode, as node constructors copy.
+    /// In XQuery the copies of `copy … modify` and `transform with` are
+    /// untyped (XQuery Update 3.0, section 5.6).
+    pub typed_copy_clauses: bool,
 }
 
 /// Lowers a main module with the host's static context.
@@ -237,6 +243,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             schemas: crate::Schemas(Arc::clone(&l.schemas)),
             builtin_schemas: !options.no_builtin_schemas,
             strip_keeps_ids: options.strip_keeps_ids,
+            typed_copy_clauses: options.typed_copy_clauses,
             module: places[m].clone(),
             construction_strip: module.prolog.iter().any(|d| {
                 matches!(

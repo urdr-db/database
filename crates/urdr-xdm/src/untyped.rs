@@ -137,6 +137,10 @@ impl TreeSource for Untyped {
         self.inner.is_idrefs(node)
     }
 
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
+    }
+
     fn unparsed_entity(&self, node: NodeKey, name: &str) -> Option<UnparsedEntity> {
         self.inner.unparsed_entity(node, name)
     }

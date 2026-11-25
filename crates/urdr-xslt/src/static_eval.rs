@@ -331,6 +331,7 @@ pub fn evaluate(
             collations: &[],
             no_builtin_schemas: true,
             strip_keeps_ids: true,
+            typed_copy_clauses: true,
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
