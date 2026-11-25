@@ -12,10 +12,12 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+mimalloc = { version = "0.1", default-features = false }
 quick-xml = "0.42.0"
 serde_json = "1.0.154"
 urdr-bufmgr = { path = "../urdr-bufmgr" }
 urdr-catalog = { path = "../urdr-catalog" }
+urdr-engine = { path = "../urdr-engine" }
 urdr-fulltext = { path = "../urdr-fulltext" }
 urdr-index = { path = "../urdr-index" }
 urdr-io = { path = "../urdr-io" }

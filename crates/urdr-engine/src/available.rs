@@ -512,8 +512,13 @@ pub(crate) type ContextScans = (TreeId, HashMap<usize, Vec<NodeKey>>, Arc<dyn Tr
 /// What was read from one database.
 #[derive(Debug, Default)]
 pub(crate) struct Got {
-    /// Every document read, by path.
+    /// Every document read, by path: decoded on the caller's thread by
+    /// [`Got::decode`].
     pub(crate) docs: BTreeMap<String, Arc<StoredDocument>>,
+    /// The paths of the documents to read and the first of their chunks,
+    /// as the database's thread fetched them, until [`Got::decode`] makes
+    /// `docs` of them.
+    pub(crate) fetched: Option<(Vec<String>, crate::doc_reads::Batch)>,
     /// The documents `fn:doc` asked for: their paths, or why not.
     pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
     /// The document paths of each collection asked for, or why not.
@@ -525,6 +530,31 @@ pub(crate) struct Got {
     pub(crate) context_scans: Vec<(usize, Vec<OrdPath>)>,
     /// The hits of each full-text search.
     pub(crate) searches: Vec<SearchHits>,
+}
+
+impl Got {
+    /// Decodes the documents the database's thread fetched for the query,
+    /// and fetches and decodes the rest a batch at a time (decision
+    /// `caller-thread-decode`). Runs on the caller's thread; `db` is the
+    /// database's name and `worker` its thread.
+    ///
+    /// # Errors
+    /// Storage errors, and a damaged document.
+    pub(crate) fn decode(
+        &mut self,
+        db: &str,
+        worker: &crate::worker::Worker,
+    ) -> Result<(), EngineError> {
+        let Some((paths, first)) = self.fetched.take() else {
+            return Ok(());
+        };
+        let docs = crate::doc_reads::finish(worker, first)?;
+        for (path, doc) in paths.into_iter().zip(docs) {
+            let uri = join(db, &path);
+            self.docs.insert(path, Arc::new(doc.with_document_uri(uri)));
+        }
+        Ok(())
+    }
 }
 
 /// The hits of one full-text search, best first: document path, label and
@@ -1431,25 +1461,26 @@ pub(crate) async fn read(
             ),
         ));
     }
+    // Only fetched here, as stored: the caller decodes them on its own
+    // thread, and asks for the rest in batches when they are many or big
+    // (decision `caller-thread-decode`).
+    let mut paths = Vec::new();
+    let mut wants = Vec::new();
     for path in needed {
         let Some(e) = known.entry(&path) else {
             continue;
         };
-        let read = match parts.get(&path) {
-            Some(labels) => {
-                let labels: Vec<OrdPath> = labels.iter().cloned().collect();
-                catalog.nodes().read_partial(&snapshot, e.id, &labels).await
-            }
-            None => catalog.nodes().read(&snapshot, e.id).await,
-        };
-        let doc = read
-            .map_err(|e| storage_error(e.to_string()))?
-            .ok_or_else(|| storage_error(format!("document {path:?} has no content")))?;
-        got.docs.insert(
-            path.clone(),
-            Arc::new(doc.with_document_uri(join(db, &path))),
-        );
+        wants.push(crate::doc_reads::Want {
+            id: e.id,
+            name: path.clone(),
+            part: parts
+                .remove(&path)
+                .map(|labels| labels.into_iter().collect()),
+        });
+        paths.push(path);
     }
+    let first = crate::doc_reads::start(ctx, snapshot, scope, wants).await?;
+    got.fetched = Some((paths, first));
     Ok((got, rewritten))
 }
 

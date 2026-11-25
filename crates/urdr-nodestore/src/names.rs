@@ -58,6 +58,9 @@ impl Name {
     }
 }
 
+/// Names by dictionary ID, shared.
+pub(crate) type ById = Arc<HashMap<u32, Arc<Name>>>;
+
 const BY_NAME: u8 = b'q';
 const BY_ID: u8 = b'i';
 
@@ -70,6 +73,10 @@ pub(crate) struct Names<F: Fs + Clone> {
     next: Cell<u32>,
     /// IDs whose entries are not logged yet.
     pending: RefCell<HashSet<u32>>,
+    /// Every name by ID, as [`Names::all`] last read them, with the next
+    /// free ID at that time: the dictionary only grows, so the copy is
+    /// whole for as long as no ID was handed out since.
+    table: RefCell<Option<(u32, ById)>>,
 }
 
 impl<F: Fs + Clone> Names<F> {
@@ -92,6 +99,7 @@ impl<F: Fs + Clone> Names<F> {
             names: RefCell::default(),
             next: Cell::new(next),
             pending: RefCell::default(),
+            table: RefCell::default(),
         })
     }
 
@@ -150,8 +158,20 @@ impl<F: Fs + Clone> Names<F> {
         }
     }
 
-    /// Every name in the dictionary, by ID.
-    pub(crate) async fn all(&self) -> Result<HashMap<u32, Arc<Name>>> {
+    /// Every name in the dictionary, by ID. The names are read from the
+    /// tree once and kept until a name is added, so asking again costs
+    /// nothing while the dictionary stays as it is, which a query asks
+    /// for every time it reads documents.
+    pub(crate) async fn all(&self) -> Result<ById> {
+        if let Some((next, table)) = &*self.table.borrow()
+            && *next == self.next.get()
+        {
+            return Ok(Arc::clone(table));
+        }
+        // An ID is handed out before its entry is written: a scan made
+        // meanwhile is not kept, as it may miss that entry.
+        let next = self.next.get();
+        let settled = self.pending.borrow().is_empty();
         let mut out = HashMap::new();
         let mut bad = None;
         self.tree
@@ -176,6 +196,10 @@ impl<F: Fs + Clone> Names<F> {
             .await?;
         if let Some(e) = bad {
             return Err(e);
+        }
+        let out = Arc::new(out);
+        if settled && self.pending.borrow().is_empty() && next == self.next.get() {
+            *self.table.borrow_mut() = Some((next, Arc::clone(&out)));
         }
         Ok(out)
     }
