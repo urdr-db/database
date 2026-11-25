@@ -794,6 +794,18 @@ fn parentless_nodes_match_single_step_patterns() {
 }
 
 #[test]
+fn pattern_predicates_by_position_and_not() {
+    // Predicates that do not depend on position test the node alone;
+    // positional ones still count its siblings.
+    let body = r#"<xsl:template match="/"><xsl:apply-templates select="a/*"/></xsl:template><xsl:template match="b[@x = '1']" priority="3">x</xsl:template><xsl:template match="b[2]" priority="2">2</xsl:template><xsl:template match="b[last()]" priority="2">L</xsl:template><xsl:template match="*[self::c or ../@k]">c</xsl:template><xsl:template match="b[c]">n</xsl:template><xsl:template match="*">.</xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<a k="1"><b/><b/><b x="1"/><b><c/></b><b/></a>"#),
+        "c2xnL"
+    );
+    assert_eq!(run(body, r#"<a><b/><b/><b><c/></b><c/></a>"#), ".2Lc");
+}
+
+#[test]
 fn parameter_and_instruction_error_codes() {
     let main = |decls: &str, body: &str| {
         format!(r#"{decls}<xsl:template match="/">{body}</xsl:template>"#)

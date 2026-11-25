@@ -82,9 +82,14 @@ stylesheet text
      patterns best first, then falls back to the mode's built-in rule.
      A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
      element and attribute, which are all untyped here;
-   - a pattern step with predicates is tested by selecting the
+   - a pattern step whose predicates do not depend on position (no
+     `position()` or `last()`, and a value that cannot be a number) is
+     tested on the node alone, as `self::node()[...]`; one with a
+     positional predicate is tested by selecting the
      candidates from the node's parent and checking that the node is
-     among them, so positional predicates count siblings; a node without
+     among them, so positional predicates count siblings. Testing every
+     node against all its siblings made applying templates to the many
+     children of one element quadratic; a node without
      a parent is tested on its own against a one-step pattern such as
      `b[@x]` (section 5.5.3), and a parentless namespace node against
      `namespace::*`; an error while testing a pattern means the item does
