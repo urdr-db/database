@@ -300,17 +300,17 @@ function pickerDom(view: EditorView, p: Picker) {
 }
 
 export const elementActionsTheme = EditorView.theme({
-  // The tooltip box is the picker itself. The field sits flush in its top,
-  // over the box's own line, so its top corners follow the box's and its
-  // bottom edge divides it from the list.
-  ".cm-tooltip.cm-surround": { padding: "0 0 6px" },
+  // The tooltip box is the picker itself. The field, rounded all round,
+  // sits just inside its top; its own line is the only one between it and
+  // the list.
+  ".cm-tooltip.cm-surround": { padding: "6px 0" },
   ".cm-surround": { display: "flex", flexDirection: "column", minWidth: "260px", fontFamily: "var(--font-ui)" },
   ".cm-surround .cm-textfield": {
-    height: "32px",
+    height: "30px",
     padding: "0 10px",
-    margin: "-1px -1px 0",
+    margin: "0 6px",
     border: "1px solid var(--border)",
-    borderRadius: "8px 8px 0 0",
+    borderRadius: "6px",
     background: "var(--surface)",
     color: "var(--text)",
     fontFamily: "var(--font-code)",
