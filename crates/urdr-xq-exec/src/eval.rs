@@ -883,9 +883,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         }
         OpKind::UserCall { function, args } => result(
             args.iter()
-                .map(|a| values(a, &cx))
+                .map(|a| argument(a, &cx))
                 .collect::<R<Vec<_>>>()
-                .and_then(|args| crate::functions::call_user(*function, args, &cx, span)),
+                .and_then(|args| crate::functions::call_user_with(*function, args, &cx, span)),
         ),
         OpKind::FunctionRef(r) => one(crate::functions::reference(r.clone(), &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
@@ -1281,6 +1281,20 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
         .borrow_mut()
         .insert(name.clone(), Sequence::from(value.clone()));
     Ok(value)
+}
+
+/// An argument of a call of a declared function. A variable passes its
+/// sequence itself, so the items are not copied and the function sees
+/// the same sequence on every call.
+fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
+    match &op.kind {
+        OpKind::LocalVariable(v) => match cx.env.get(v.id) {
+            Some(value) => Ok(value.clone()),
+            None => values(op, cx).map(Sequence::from),
+        },
+        OpKind::Variable { name, source } => global_sequence(name, source, cx, op.span),
+        _ => values(op, cx).map(Sequence::from),
+    }
 }
 
 /// The value of a global variable as one shared sequence, computed if
