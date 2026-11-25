@@ -125,7 +125,19 @@ stylesheet text
      no tunnel parameters of its own does not merge a new map;
    - `xsl:function`, global variables and parameters become prolog
      declarations; sequence constructors become sequences, `let`
-     clauses and constructors;
+     clauses and constructors. A function declared
+     `new-each-time="no"` is marked `memo`: a call whose arguments
+     hold only nodes and atomic values reuses the result of an earlier
+     call with identical arguments (the same nodes, atomic values of the
+     same type and equal by `op:same-key`) for the rest of the run, so
+     the same nodes come back (section 10.3.2). `cache="yes"` on a
+     function that is not declared deterministic (it is proactive by
+     default, so each call must behave as if it ran the body) is marked
+     `memo-unobserved`: a result is kept only when the call made no new
+     node and wrote no `xsl:message`, so that reusing it cannot be told
+     from a second run. New nodes are counted across all threads, so
+     work elsewhere can keep a result from being kept, never the other
+     way round;
    - `xsl:key`, `xsl:attribute-set`, `xsl:for-each-group`, `xsl:iterate`,
      `xsl:number` and `xsl:analyze-string` are generated from XQuery
      templates with holes for the stylesheet's own expressions;

@@ -3499,8 +3499,32 @@ impl<'s> Gen<'s> {
             self.raw_result = raw;
             b?
         };
+        // `new-each-time="no"`: calls with the same arguments give the
+        // same result, nodes included (section 10.3.2), so every result
+        // is kept for the run. `cache="yes"` asks for that too, but a
+        // function that is not declared deterministic must behave as if
+        // each call ran its body (it is proactive by default), so only
+        // the results of calls that cannot be told from a second run are
+        // kept; `new-each-time="maybe"` leaves the choice to the
+        // processor, which makes the same one.
+        let yes = |a: &str| matches!(e.text(a).map(str::trim), Some("yes" | "true" | "1"));
+        let no = |a: &str| matches!(e.text(a).map(str::trim), Some("no" | "false" | "0"));
+        let memo = if no("new-each-time") {
+            Some(urdr_xq_plan::MEMO_ANNOTATION)
+        } else if yes("cache") {
+            Some(urdr_xq_plan::MEMO_UNOBSERVED_ANNOTATION)
+        } else {
+            None
+        };
+        let annotations = memo
+            .map(|(uri, local)| urdr_xq_syntax::ast::Annotation {
+                name: name(uri, local),
+                values: Vec::new(),
+            })
+            .into_iter()
+            .collect();
         Ok(PrologDecl::Function {
-            annotations: Vec::new(),
+            annotations,
             name: name(&n.0, &n.1),
             params,
             ret: type_attr(e),

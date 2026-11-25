@@ -16,7 +16,7 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,650 | 190 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,653 | 187 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -50,6 +50,7 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`package-021err` and `package-022err`** (XSLT). The used package declares a function named `me:function1#0`. The arity was added to the declaration as well as to `xsl:accept` when erratum E36 was applied. That name is not a valid QName, so Urdr raises `XTSE0020`. The tests expect `XTSE3050`.
 - **`package-200`** (XSLT). It expects `XTSE3000` for an invalid package version range. `use-package-291` to `-294` expect `XTSE0020` for the same mistake, which Urdr raises.
 - **`sx-MapExpr-007` and `si-fork-814`** (XSLT). A map constructor `map{...}` with two equal keys raises `XQDY0137`, as XPath 3.1 says (section 3.11.1.1). The tests expect `XTDE3365`, which XSLT 3.0 gives for duplicate keys in `xsl:map` only.
+- **`key-070`** (XSLT). It expects `key('i', xs:double('NaN'))` to find nothing, the XSLT 2.0 rule (`eq`). XSLT 3.0 compares key values with `deep-equal` (section 20.2.2), under which `NaN` equals `NaN`, so Urdr finds the item.
 - **`iterate-024`** (XSLT). The stylesheet has two errors: an unknown attribute (`XTSE0090`) and `xsl:on-completion` in the wrong place (`XTSE0010`). The test accepts only the second, and Urdr reports the first.
 
 ## Optional features not offered
@@ -66,7 +67,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 173 visible and 17 holdout tests. `accumulator-073` is believed wrong: it expects accumulator values on the initial match selection, though its initial mode names no accumulators in `use-accumulators`, so none apply (section 18.2.2) and Urdr raises `XTDE3362`. The largest groups:
+- **XSLT:** 170 visible and 17 holdout tests. `accumulator-073` is believed wrong: it expects accumulator values on the initial match selection, though its initial mode names no accumulators in `use-accumulators`, so none apply (section 18.2.2) and Urdr raises `XTDE3362`. The largest groups:
   - streamability errors the analysis does not raise yet (`XTSE3430`);
   - schemas with features the validator does not read yet (`import-schema`, `validation`);
   - namespace aliases and decimal formats in used packages (`use-package-101`, `-103`, `-108`).
