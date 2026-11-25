@@ -26,6 +26,7 @@ urdr-wal = { path = "../urdr-wal" }
 urdr-xdm = { path = "../urdr-xdm" }
 
 [dev-dependencies]
+urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-storage-mem = { path = "../urdr-storage-mem" }
 criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 
