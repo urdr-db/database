@@ -10,7 +10,15 @@
 //!   values of a general comparison may not be comparable, where an
 //!   effective boolean value may not be defined, and where a variable's
 //!   value may not match its declared type;
-//! - `XPST0005` where an axis step can only return the empty sequence.
+//! - `XPST0005` where an axis step can only return the empty sequence;
+//! - the update typing errors (XQuery Update 1.0, section 4.5) where an
+//!   operand of an updating expression may not be what the update needs:
+//!   `XUTY0004` (an attribute after another node in the nodes `insert`
+//!   inserts), `XUTY0005` and `XUTY0006` (the target of `insert`),
+//!   `XUTY0007` (of `delete`), `XUTY0008` (of `replace`), `XUTY0010` and
+//!   `XUTY0011` (a replacement of the wrong kind), `XUTY0012` (the target
+//!   of `rename`), `XUTY0013` (a `copy` source), `XUTY0022` (attributes
+//!   inserted into what may be a document) and `XPTY0004` (a new name).
 //!
 //! Types are inferred as a set of item types and a range of item counts.
 //! Where this pass does not model an operator (dynamic calls, lookups,
@@ -27,14 +35,15 @@ use urdr_xq_functions::Namespace;
 use crate::types::{any_sequence, is_item_subtype, kind_of, parse_seq_type};
 use crate::visit::children;
 use crate::{
-    Axis, Clause, FunctionRef, ItemTest, NodeName, NodeTest, Occurrence, Op, OpKind, PlanError,
-    SeqType, UserFunction, VarSource,
+    Axis, Clause, FunctionRef, InsertPosition, ItemTest, NodeName, NodeTest, Occurrence, Op,
+    OpKind, PlanError, SeqType, UserFunction, VarSource,
 };
 
 /// Checks `plan` with the static typing feature in effect.
 ///
 /// # Errors
-/// The first type error found: `XPTY0004` or `XPST0005`.
+/// The first type error found: `XPTY0004`, `XPST0005` or, for an
+/// updating expression, one of the `XUTY` errors.
 pub fn check_static_types(plan: &Op) -> Result<(), PlanError> {
     let mut c = Checker {
         locals: HashMap::new(),
@@ -272,6 +281,110 @@ fn type_error(message: impl Into<String>, op: &Op) -> PlanError {
     PlanError::w3c("XPTY0004", message, op.span)
 }
 
+fn update_error(code: &'static str, message: impl Into<String>, op: &Op) -> PlanError {
+    PlanError::w3c(code, message, op.span)
+}
+
+/// The kinds of node `replace node` and `replace value of node` change.
+const REPLACEABLE: [NodeKind; 5] = [
+    NodeKind::Element,
+    NodeKind::Attribute,
+    NodeKind::Text,
+    NodeKind::Comment,
+    NodeKind::ProcessingInstruction,
+];
+
+/// Whether a value of type `t` is at most one node, of one of `kinds`
+/// (the empty sequence is a dynamic error, `XUDY0027`): why not if it is
+/// not.
+fn one_node_of(t: &SType, kinds: &[NodeKind]) -> Result<(), String> {
+    if !t.unknown && t.max > 1 {
+        return Err("may be more than one item".into());
+    }
+    if t.max == 0 {
+        return Ok(());
+    }
+    for i in &t.items {
+        let ok = match i {
+            ItemTest::Node(n) => kind_of(n).is_some_and(|k| kinds.contains(&k)),
+            _ => false,
+        };
+        if !ok {
+            return Err(format!("may be an item of type {}", show_kind(i)));
+        }
+    }
+    Ok(())
+}
+
+/// Whether an item of type `i` may be a node of kind `kind`.
+fn may_be(i: &ItemTest, kind: NodeKind) -> bool {
+    match i {
+        ItemTest::Node(n) => kind_of(n).is_none_or(|k| k == kind),
+        ItemTest::Any => true,
+        _ => false,
+    }
+}
+
+/// Whether content of type `t` (as an update inserts it: atomic values
+/// become text, a document its children) may hold attributes, and nodes
+/// that are not attributes.
+fn content_kinds(t: &SType) -> (bool, bool) {
+    let (mut attributes, mut others) = (false, false);
+    for i in &t.items {
+        match i {
+            ItemTest::Node(n) => match kind_of(n) {
+                None => (attributes, others) = (true, true),
+                Some(NodeKind::Attribute) => attributes = true,
+                Some(_) => others = true,
+            },
+            ItemTest::Any => (attributes, others) = (true, true),
+            // A map or function item is a type error at run time.
+            ItemTest::Error
+            | ItemTest::AnyMap
+            | ItemTest::Map(..)
+            | ItemTest::AnyFunction
+            | ItemTest::Function { .. } => {}
+            _ => others = true,
+        }
+    }
+    (attributes, others)
+}
+
+/// The members of a sequence expression, in order.
+fn members<'o>(op: &'o Op, out: &mut Vec<&'o Op>) {
+    match &op.kind {
+        OpKind::Sequence(ops) => {
+            for o in ops {
+                members(o, out);
+            }
+        }
+        _ => out.push(op),
+    }
+}
+
+/// An item type as an update's error message names it.
+fn show_kind(i: &ItemTest) -> String {
+    match i {
+        ItemTest::Node(n) => match kind_of(n) {
+            None => "node()".into(),
+            Some(k) => format!("{}()", kind_name(k)),
+        },
+        _ => show(i),
+    }
+}
+
+fn kind_name(k: NodeKind) -> &'static str {
+    match k {
+        NodeKind::Document => "document-node",
+        NodeKind::Element => "element",
+        NodeKind::Attribute => "attribute",
+        NodeKind::Text => "text",
+        NodeKind::Namespace => "namespace-node",
+        NodeKind::ProcessingInstruction => "processing-instruction",
+        NodeKind::Comment => "comment",
+    }
+}
+
 struct Checker {
     /// The types of the local variables in scope, by number.
     locals: HashMap<u32, SType>,
@@ -286,6 +399,7 @@ impl Checker {
     /// raising the errors the static typing feature requires.
     #[allow(clippy::too_many_lines)]
     fn infer(&mut self, op: &Op, focus: &SType) -> R {
+        use NodeKind as K;
         Ok(match &op.kind {
             OpKind::Empty => SType::empty(),
             OpKind::FtContains {
@@ -687,13 +801,126 @@ impl Checker {
                 }
                 SType::unknown()
             }
-            // XQuery Update: updating expressions return `()`.
-            OpKind::Insert { .. }
-            | OpKind::Delete(_)
-            | OpKind::ReplaceNode { .. }
-            | OpKind::ReplaceValue { .. }
-            | OpKind::Rename { .. }
-            | OpKind::Put { .. }
+            // XQuery Update: updating expressions return `()`, and their
+            // operands must have the types the update needs (XQuery
+            // Update 1.0, section 4.5).
+            OpKind::Insert {
+                source,
+                position,
+                target,
+                ..
+            } => {
+                let (attributes, _) = self.node_content(source, focus)?;
+                let t = self.infer(target, focus)?;
+                if matches!(position, InsertPosition::Before | InsertPosition::After) {
+                    one_node_of(
+                        &t,
+                        &[K::Element, K::Text, K::Comment, K::ProcessingInstruction],
+                    )
+                    .map_err(|why| {
+                        update_error(
+                            "XUTY0006",
+                            format!("the target of 'insert before' or 'after' {why}"),
+                            target,
+                        )
+                    })?;
+                } else {
+                    if attributes && t.items.iter().any(|i| may_be(i, K::Document)) {
+                        return Err(update_error(
+                            "XUTY0022",
+                            "attributes inserted into a node that may be a document",
+                            op,
+                        ));
+                    }
+                    one_node_of(&t, &[K::Element, K::Document]).map_err(|why| {
+                        update_error(
+                            "XUTY0005",
+                            format!("the target of 'insert into' {why}"),
+                            target,
+                        )
+                    })?;
+                }
+                SType::empty()
+            }
+            OpKind::Delete(target) => {
+                let t = self.infer(target, focus)?;
+                if let Some(i) = t.items.iter().find(|i| !matches!(i, ItemTest::Node(_))) {
+                    return Err(update_error(
+                        "XUTY0007",
+                        format!("'delete' may be given an item of type {}", show(i)),
+                        target,
+                    ));
+                }
+                SType::empty()
+            }
+            OpKind::ReplaceNode {
+                target,
+                replacement,
+                ..
+            } => {
+                let t = self.infer(target, focus)?;
+                one_node_of(&t, &REPLACEABLE).map_err(|why| {
+                    update_error("XUTY0008", format!("the target of 'replace' {why}"), target)
+                })?;
+                let r = self.infer(replacement, focus)?;
+                let (attributes, others) = content_kinds(&r);
+                let attribute_target = t.items.iter().any(|i| may_be(i, K::Attribute));
+                if attributes && t.items.iter().any(|i| !may_be(i, K::Attribute)) {
+                    return Err(update_error(
+                        "XUTY0010",
+                        "a node that is not an attribute may be replaced by an attribute",
+                        replacement,
+                    ));
+                }
+                if others && attribute_target {
+                    return Err(update_error(
+                        "XUTY0011",
+                        "an attribute may be replaced by a node that is not an attribute",
+                        replacement,
+                    ));
+                }
+                SType::empty()
+            }
+            OpKind::ReplaceValue { target, value } => {
+                let t = self.infer(target, focus)?;
+                one_node_of(&t, &REPLACEABLE).map_err(|why| {
+                    update_error(
+                        "XUTY0008",
+                        format!("the target of 'replace value of' {why}"),
+                        target,
+                    )
+                })?;
+                self.infer(value, focus)?;
+                SType::empty()
+            }
+            OpKind::Rename { target, name, .. } => {
+                let t = self.infer(target, focus)?;
+                one_node_of(&t, &[K::Element, K::Attribute, K::ProcessingInstruction]).map_err(
+                    |why| update_error("XUTY0012", format!("the target of 'rename' {why}"), target),
+                )?;
+                let n = self.infer(name, focus)?;
+                let names = [
+                    AtomicType::QName,
+                    AtomicType::String,
+                    AtomicType::UntypedAtomic,
+                ];
+                let ok = n.atomized().is_some_and(|a| {
+                    (a.unknown || (a.min == 1 && a.max == 1))
+                        && a.items.iter().all(|i| {
+                            names
+                                .iter()
+                                .any(|t| is_item_subtype(i, &ItemTest::Atomic(*t)))
+                        })
+                });
+                if !ok {
+                    return Err(type_error(
+                        "the new name may not be one xs:QName, xs:string or xs:untypedAtomic",
+                        name,
+                    ));
+                }
+                SType::empty()
+            }
+            OpKind::Put { .. }
             | OpKind::DeleteDocument { .. }
             | OpKind::RenameDocument { .. }
             | OpKind::InvokeUpdating { .. } => {
@@ -710,6 +937,14 @@ impl Checker {
             } => {
                 for (var, input) in copies {
                     let t = self.infer(input, focus)?;
+                    let one = t.unknown || (t.min == 1 && t.max == 1);
+                    if !one || t.items.iter().any(|i| !matches!(i, ItemTest::Node(_))) {
+                        return Err(update_error(
+                            "XUTY0013",
+                            "a 'copy' clause may not be given exactly one node",
+                            input,
+                        ));
+                    }
                     self.locals.insert(var.id, t);
                 }
                 self.infer(modify, focus)?;
@@ -721,6 +956,35 @@ impl Checker {
                 t
             }
         })
+    }
+
+    /// Checks the nodes `insert` inserts: no attribute may follow a node
+    /// that is not one (`XUTY0004`), counting atomic values (which become
+    /// text) and the children of document nodes. A sequence's members are
+    /// checked in order; within one member, whose type keeps no order, an
+    /// attribute and another node may not both occur more than once.
+    /// Returns whether the content may hold attributes and other nodes.
+    fn node_content(&mut self, op: &Op, focus: &SType) -> Result<(bool, bool), PlanError> {
+        let mut parts = Vec::new();
+        members(op, &mut parts);
+        let (mut attributes, mut others) = (false, false);
+        for p in parts {
+            let t = self.infer(p, focus)?;
+            if t.max == 0 {
+                continue;
+            }
+            let (a, o) = content_kinds(&t);
+            if a && (others || (o && t.max > 1)) {
+                return Err(update_error(
+                    "XUTY0004",
+                    "an attribute may follow a node that is not an attribute",
+                    p,
+                ));
+            }
+            attributes |= a;
+            others |= o;
+        }
+        Ok((attributes, others))
     }
 
     fn name(&mut self, name: &NodeName, focus: &SType) -> Result<(), PlanError> {
@@ -1212,12 +1476,22 @@ fn step(focus: &SType, axis: Axis, test: &NodeTest) -> SType {
         K::ProcessingInstruction,
         K::Comment,
     ];
+    let any_node = NodeTest::AnyKind;
     for item in &focus.items {
-        let ItemTest::Node(ctx) = item else {
+        let ctx = match item {
+            ItemTest::Node(ctx) => ctx,
+            // An item may be a node of any kind, or a value the step
+            // cannot start from.
+            ItemTest::Any => {
+                out.unknown = true;
+                &any_node
+            }
             // A step from an atomic value or function is XPTY0020 at run
             // time; it is not inferred here.
-            out.unknown = true;
-            continue;
+            _ => {
+                out.unknown = true;
+                continue;
+            }
         };
         let context_kinds: Vec<NodeKind> = match kind_of(ctx) {
             Some(k) => vec![k],
