@@ -398,6 +398,7 @@ A 1.1 server does not know these frame types and ends the connection over them (
 `Error` carries the error code as a namespace URI, a conventional prefix and a local name, plus a message, an optional source span and a `fatal` flag.
 
 - Query errors use the W3C codes in `http://www.w3.org/2005/xqt-errors` (prefix `err`), for example `err:XPST0003`, with the span of the offending source (architecture invariant 13).
+- Errors of the EXPath File functions use their own codes in `http://expath.org/ns/file` (prefix `file`), for example `file:not-found`, with the span of the call.
 - Urdr's own errors use `urn:urdr:errors` (prefix `urdr`):
 
 | Code | Meaning | Fatal |

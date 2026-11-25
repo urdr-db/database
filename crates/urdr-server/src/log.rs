@@ -131,10 +131,10 @@ impl ServerLog {
         let error = r.error.as_ref().filter(|_| failed).map(|(code, message)| {
             let (prefix, local_name) = code.split_once(':').unwrap_or(("urdr", code));
             v1::Error {
-                namespace_uri: if prefix == "err" {
-                    urdr_engine::W3C_ERRORS
-                } else {
-                    urdr_engine::URDR_ERRORS
+                namespace_uri: match prefix {
+                    "err" => urdr_engine::W3C_ERRORS,
+                    "file" => urdr_engine::FILE_ERRORS,
+                    _ => urdr_engine::URDR_ERRORS,
                 }
                 .to_owned(),
                 prefix: prefix.to_owned(),

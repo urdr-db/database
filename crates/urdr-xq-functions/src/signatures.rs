@@ -39,6 +39,10 @@ pub enum Namespace {
     /// `urdr:rename-document` (decision U-D4), are not in the table: the
     /// query layers handle them.
     Urdr,
+    /// `http://expath.org/ns/file`, the EXPath File Module 4.0, prefix
+    /// `file`: files and folders the server opens to queries (P1-21).
+    /// The evaluator runs these functions: they need the query's host.
+    File,
 }
 
 impl Namespace {
@@ -54,11 +58,12 @@ impl Namespace {
             Namespace::Validate => VALIDATE_NAMESPACE,
             Namespace::Xpath => XPATH_NAMESPACE,
             Namespace::Urdr => URDR_NAMESPACE,
+            Namespace::File => FILE_NAMESPACE,
         }
     }
 
     /// The prefix the namespace is usually bound to: `fn`, `math`, `map`,
-    /// `array`, `ft`, `validate`, `xpath` or `urdr`.
+    /// `array`, `ft`, `validate`, `xpath`, `urdr` or `file`.
     #[must_use]
     pub fn prefix(self) -> &'static str {
         match self {
@@ -70,6 +75,7 @@ impl Namespace {
             Namespace::Validate => "validate",
             Namespace::Xpath => "xpath",
             Namespace::Urdr => "urdr",
+            Namespace::File => "file",
         }
     }
 
@@ -85,6 +91,7 @@ impl Namespace {
             Namespace::Validate,
             Namespace::Xpath,
             Namespace::Urdr,
+            Namespace::File,
         ]
         .into_iter()
         .find(|ns| ns.uri() == uri)
@@ -105,6 +112,10 @@ pub const XPATH_NAMESPACE: &str = "urn:urdr:xpath";
 /// functions, and the document functions of XQuery Update (decision U-D4),
 /// which the query layers handle themselves.
 pub const URDR_NAMESPACE: &str = "urn:urdr";
+
+/// The namespace of the EXPath File Module, and of its error codes
+/// (`file:not-found` and so on).
+pub const FILE_NAMESPACE: &str = "http://expath.org/ns/file";
 
 /// One built-in function: a name and the arities it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -419,6 +430,27 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),
     sig(Namespace::Urdr, "unparsed-entity-uri", 0b100, None),
     sig(Namespace::Urdr, "validate", 0b100, None),
+    sig(Namespace::File, "base-dir", 0b1, None),
+    sig(Namespace::File, "children", 0b10, None),
+    sig(Namespace::File, "descendants", 0b10, None),
+    sig(Namespace::File, "dir-separator", 0b1, None),
+    sig(Namespace::File, "exists", 0b10, None),
+    sig(Namespace::File, "is-absolute", 0b10, None),
+    sig(Namespace::File, "is-dir", 0b10, None),
+    sig(Namespace::File, "is-file", 0b10, None),
+    sig(Namespace::File, "last-modified", 0b10, None),
+    sig(Namespace::File, "line-separator", 0b1, None),
+    sig(Namespace::File, "list", 0b1110, None),
+    sig(Namespace::File, "name", 0b10, None),
+    sig(Namespace::File, "parent", 0b10, None),
+    sig(Namespace::File, "path-separator", 0b1, None),
+    sig(Namespace::File, "path-to-native", 0b10, None),
+    sig(Namespace::File, "path-to-uri", 0b10, None),
+    sig(Namespace::File, "read-binary", 0b1110, None),
+    sig(Namespace::File, "read-text", 0b1110, None),
+    sig(Namespace::File, "read-text-lines", 0b1110, None),
+    sig(Namespace::File, "resolve-path", 0b110, None),
+    sig(Namespace::File, "size", 0b10, None),
 ];
 
 #[cfg(test)]
@@ -469,7 +501,11 @@ mod tests {
         );
         assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`, 4 of `urdr`.
-        assert_eq!(FUNCTIONS.len(), 210);
+        // 1 of `xpath`, 4 of `urdr`, 21 of `file`.
+        assert_eq!(FUNCTIONS.len(), 231);
+        assert!(
+            lookup(FILE_NAMESPACE, "read-text", Version::V3_1)
+                .is_some_and(|f| f.accepts(1) && f.accepts(3) && !f.accepts(4))
+        );
     }
 }

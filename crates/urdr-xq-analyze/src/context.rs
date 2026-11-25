@@ -77,6 +77,7 @@ impl StaticContext {
             ("validate", ns::VALIDATE),
             ("xpath", ns::XPATH),
             ("urdr", ns::URDR),
+            ("file", ns::FILE),
         ]
         .iter()
         .map(|(p, u)| ((*p).to_owned(), (*u).to_owned()))

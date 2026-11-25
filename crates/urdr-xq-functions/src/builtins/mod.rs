@@ -199,7 +199,7 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
         Namespace::Array => arrays::call(f.local, args),
         Namespace::Urdr => urdr::call(f.local, args),
         // The evaluator runs them: they need the query's state.
-        Namespace::Ft | Namespace::Validate | Namespace::Xpath => None,
+        Namespace::Ft | Namespace::Validate | Namespace::Xpath | Namespace::File => None,
     };
     result.unwrap_or_else(|| Err(not_implemented(f, args.len())))
 }
@@ -214,6 +214,7 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
         Namespace::Validate => "validate",
         Namespace::Xpath => "xpath",
         Namespace::Urdr => "urdr",
+        Namespace::File => "file",
     };
     XdmError::new(
         "NIMP0001",
