@@ -20,6 +20,21 @@ Rewrites applied today:
   child of each parent", not "the first `x` in the document".
 - Literals are parsed once, at planning time.
 
+Planning recurses once per nesting level of the query, as parsing does,
+and a stack overflow aborts the whole process. So `lower` keeps what one
+level puts on the stack small: the function that looks at the kind of an
+expression only chooses, and each kind (a conditional, a call, a `for`
+clause, a pragma) is lowered by a function of its own, so a level holds
+what its own kind needs and not room for every kind. The deepest nesting
+the parser accepts (395 nested `if`, `for` or `try` expressions) is
+lowered with 0.6 MB of stack in a release build and 2 MB in a debug
+build. It took 3.2 MB and 28.6 MB before, more than the 2 MiB of a
+default thread and, in a debug build, more than the 16 MiB of the
+server's query threads. `crates/urdr-xq-plan/tests/nesting_stack.rs`
+lowers each kind of nesting at that depth with 1 MiB of stack (4 MiB in
+a debug build). The XQuery an XSLT stylesheet compiles to nests deeply
+and is lowered the same way.
+
 The engine keeps the last 512 plans it made, by query text, language and
 (for XPath) the variables the host declares (`crates/urdr-engine/src/plans.rs`).
 A query sent again, with the same or other external variable values, is
