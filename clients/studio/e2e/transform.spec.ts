@@ -213,7 +213,7 @@ test("opens a stored stylesheet from Browse and runs it where it is stored", asy
   await openCollection(page, "sheets", "xsl");
   await page.getByRole("row", { name: /main\.xsl/ }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Open as stylesheet" }).click();
-  await expect(page.getByRole("button", { name: /^Stylesheet main\.xsl/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^sheets \/ xsl\/main\.xsl/ })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Save/ })).toBeDisabled();
 
   await page.getByRole("button", { name: /^Source none/ }).click();

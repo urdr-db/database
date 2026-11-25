@@ -1,5 +1,7 @@
-- Studio: every tab now has the toolbar's **⋯** menu, not only queries:
-  the editing helpers, copy, download and the file's place everywhere,
-  plus per kind **Query this document** and **Transform with a new
-  stylesheet** for documents and **Copy link for documents** (an
-  `xml-model` line) for schemas (`docs/guide/studio.md`).
+- Studio: every tab's toolbar follows one set of rules: where the text
+  lives first (also for queries, and "Unsaved" for tabs kept only in
+  Studio), text-only buttons with ⋯ as the only icon, one filled button
+  for the tab's main verb, and "Save" only for writing the file back where
+  it lives. A project file's Save to database moves into ⋯ as **Copy to
+  database…** (**Update the database copy** once linked)
+  (`docs/studio/design.md`, `docs/guide/studio.md`).
