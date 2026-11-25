@@ -1103,6 +1103,12 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "in-scope-namespaces",
+        &["element()"],
+        "namespace-node()*",
+    ),
+    (
+        Namespace::Urdr,
         "unescaped-text",
         &["xs:string?"],
         "text()?",

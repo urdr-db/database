@@ -22,6 +22,7 @@ mod format_places;
 mod fulltext;
 mod functions;
 mod host_counts;
+mod in_scope_namespaces;
 mod index;
 mod indexed_filter;
 mod json;
