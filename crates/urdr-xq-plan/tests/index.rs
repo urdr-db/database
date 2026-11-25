@@ -69,6 +69,15 @@ fn shapes_the_index_cannot_answer() {
     // A positional predicate needs each parent's children.
     assert!(scans("//a[1]").is_empty());
     assert_eq!(scans("/r/a[2]"), ["/r"]);
+    // So does a true/false test that asks for `position()` or `last()`:
+    // over the scan it would count among every `a`, not among one
+    // parent's.
+    assert!(scans("//a[position() = 1]").is_empty());
+    assert!(scans("//a[position() le 2]").is_empty());
+    assert!(scans("//a[last() = 1]").is_empty());
+    assert!(scans("collection('d/c')//a[position() = last()]").is_empty());
+    assert_eq!(scans("/r/a[position() lt 3]/b"), ["/r"]);
+    assert_eq!(scans("/r/a[@n = 'x' and position() gt 1]"), ["/r"]);
     // `/` alone, and kind tests the index does not hold.
     assert!(scans("/").is_empty());
     assert!(scans("//comment()").is_empty());

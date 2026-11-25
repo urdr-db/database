@@ -49,8 +49,11 @@ a path from the document node (`/` or `//`) made of child, attribute and
 `//` steps with name tests (`lemma`, `*`, `*:p`, `Q{uri}x`). It stops at:
 
 - a step with a predicate that might be positional, such as `[1]` or
-  `[@n]`. Only plain true/false tests such as `[@page = '3']` are kept, and
-  they run on the index's nodes afterwards;
+  `[@n]`, or that asks for `position()` or `last()`, such as
+  `[position() le 2]`: those count among the nodes the step selected
+  from one parent, not among all the index lists. Only plain true/false
+  tests such as `[@page = '3']` are kept, and they run on the index's
+  nodes afterwards;
 - an attribute step (attributes have no children);
 - a kind test (`text()`, `comment()`) or another axis (`ancestor::`).
 

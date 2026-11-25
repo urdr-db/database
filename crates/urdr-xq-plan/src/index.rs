@@ -320,7 +320,8 @@ fn is_dos_node(op: &Op) -> bool {
 }
 
 /// The index step for an axis step, if it has the right shape. Boolean
-/// predicates are returned to be applied after the scan.
+/// predicates that do not depend on position are returned to be applied
+/// after the scan.
 fn index_step(op: &Op, descendant: bool) -> Option<(IndexStep, &[Op])> {
     let OpKind::AxisStep {
         axis,
@@ -345,7 +346,13 @@ fn index_step(op: &Op, descendant: bool) -> Option<(IndexStep, &[Op])> {
         NodeTest::Kind(k) if *k == kind => (None, None),
         _ => return None,
     };
-    if !predicates.iter().all(|p| p.kind.is_boolean()) {
+    // A predicate that asks for `position()` or `last()` counts among
+    // the nodes its step selected from one parent: over the scan it would
+    // count among all of them.
+    if !predicates
+        .iter()
+        .all(|p| p.kind.is_boolean() && !crate::lower::mentions_focus_position(p))
+    {
         return None;
     }
     Some((
@@ -417,8 +424,9 @@ fn try_scan(op: &Op, state: &mut State) -> Option<Op> {
     let span = fallback.span;
     let id = state.next;
     state.next += 1;
-    // Boolean predicates do not depend on position, so filtering the
-    // scan's nodes gives what the step's predicates gave.
+    // These predicates are boolean and ask for no position
+    // ([`index_step`]), so filtering the scan's nodes gives what the
+    // step's predicates gave.
     let default = state.default;
     let value = predicates.iter().find_map(|p| value_key(p, default));
     let mut result = Op::new(
