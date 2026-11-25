@@ -98,9 +98,25 @@ stylesheet text
      a parent is tested on its own against a one-step pattern such as
      `b[@x]` (section 5.5.3), and a parentless namespace node against
      `namespace::*`; an error while testing a pattern means the item does
-     not match (section 5.5.4);
+     not match (section 5.5.4). A step that is a union, `x/(a|b)/y`, is
+     tested as one path per alternative, and so is a union filtered by
+     predicates that do not depend on position, `(a|b)[p]//y` as
+     `a[p]//y` and `b[p]//y`; other patterns are tested by selecting
+     every match in the document and checking that the node is one of
+     them;
    - a template in a **union pattern** becomes one rule per alternative,
      each with its own next rule, which is how `xsl:next-match` works;
+     a mode's rules are tested best first, and when eight or more of
+     them each match elements of one name (the last step of the pattern
+     is `child::` with a name test), a map built once per run (`mx{i}_{k}`)
+     takes the element's namespace and local name to a function that
+     tests only the rules naming it, together with the rules that name
+     no element, in the same order. Rules that name no element are also
+     written once as a chain of segments (`mg{i}_{k}_{s}`), and a name's
+     function calls the segment of those ranked below its last rule, so
+     the generated code grows with the rules and the names, not their
+     product. A mode with `on-multiple-match="fail"` or
+     `warning-on-multiple-match` keeps the chain of all rules;
      named templates receive the caller's current mode and rule through
      hidden entries in the tunnel map;
    - `xsl:function`, global variables and parameters become prolog
@@ -124,7 +140,14 @@ stylesheet text
      the tree walk, so it gives the walk's answer without reading the
      whole tree on every call. Numbers are filed as `xs:double`, strings,
      untyped values and URIs as strings, other types under one shared
-     entry. Other keys walk the tree on each call;
+     entry. Other keys walk the tree on each call. `xsl:number
+     level="any"` without `from` lists the nodes it may count once per
+     tree in the same way (`nx{i}`, kept with `memo`): with the default
+     `count`, a map from each node's kind and name to its nodes; with a
+     `count` pattern that refers to no variable, the nodes it matches.
+     The number is then a binary search for the numbered node in that
+     list (`nbefore`). An attribute or namespace node, a `from` pattern
+     or a pattern with variables walks the nodes before it, as before;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another;

@@ -23,8 +23,8 @@ pub use catalog::{
     XqutsSchema, XqutsState,
 };
 pub use run::{
-    XQUTS_FEATURES, XqutsProcessor, XqutsRequest, XqutsRunOptions, XqutsStubProcessor,
-    run_xquts_case, run_xquts_catalog, select_xquts,
+    STATIC_TYPING, XQUTS_FEATURES, XqutsProcessor, XqutsRequest, XqutsRunOptions,
+    XqutsStubProcessor, run_xquts_case, run_xquts_catalog, select_xquts,
 };
 pub use urdr::UrdrXqutsProcessor;
 

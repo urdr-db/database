@@ -92,6 +92,12 @@ pub(crate) struct Query<'a> {
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
     pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Vec<Item>>>>,
+    /// Whether each operator a focus is made for reads the context size,
+    /// by the operator's address: finding out walks the operator's whole
+    /// tree, and a predicate or a path step is given a focus each time it
+    /// runs. The operators are borrowed for `'a`, so no address is reused
+    /// by another operator while the run can read this table.
+    pub(crate) reads_size: Rc<RefCell<HashMap<usize, bool>>>,
     /// The initial context item: the caller's, or the one the program
     /// declares.
     pub(crate) context_item: Rc<RefCell<Option<Item>>>,
@@ -178,6 +184,7 @@ impl<'a> Query<'a> {
             collations: program.collations,
             scores: Rc::clone(&self.scores),
             memo: Rc::clone(&self.memo),
+            reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
             evaluating: program.evaluating,
             program: p,
@@ -384,8 +391,15 @@ fn reads_size(op: &Op) -> bool {
 
 /// Items paired with the focus each gives the expression `inner`: the
 /// input is collected first when `inner` reads the context size.
-fn focuses<'a>(items: Items<'a>, inner: &Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
-    if reads_size(inner) {
+fn focuses<'a>(items: Items<'a>, inner: &'a Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
+    let key = std::ptr::from_ref(inner) as usize;
+    let known = cx.q.reads_size.borrow().get(&key).copied();
+    let sized = known.unwrap_or_else(|| {
+        let r = reads_size(inner);
+        cx.q.reads_size.borrow_mut().insert(key, r);
+        r
+    });
+    if sized {
         let (v, reservation) = collect(items, cx.ctx(), span)?;
         let size = v.len();
         return Ok(Box::new(v.into_iter().enumerate().map(move |(i, item)| {
@@ -600,6 +614,7 @@ pub(crate) fn run_updating<'a>(
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
         memo: Rc::default(),
+        reads_size: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
         program: 0,
@@ -1682,16 +1697,17 @@ fn literal_position(p: &Op) -> Option<usize> {
     }
 }
 
-/// `$s[$i]`: a variable as the predicate does not depend on the focus,
-/// so it is evaluated once; when it is one number, the item at that
-/// position of a bound sequence is taken directly instead of testing
-/// every item (which makes a loop over positions quadratic). `None` when
-/// the filter is not of this kind.
+/// `$s[$i]`, `$s[$i - 1]`, `$s[$t[$j]]`: a predicate made only of variables, numeric
+/// literals and arithmetic does not depend on the focus, so it is
+/// evaluated once; when it is one number, the item at that position of a
+/// bound sequence is taken directly instead of testing every item (which
+/// makes a loop over positions quadratic). `None` when the filter is not
+/// of this kind.
 fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a>> {
     let OpKind::LocalVariable(seq) = &input.kind else {
         return None;
     };
-    if !matches!(predicate.kind, OpKind::LocalVariable(_)) {
+    if !focus_free_number(predicate) {
         return None;
     }
     let values = cx.env.get(seq.id)?;
@@ -1717,6 +1733,23 @@ fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a
         Some(item) => one(item),
         None => empty(),
     })
+}
+
+/// Whether `op` is built only from local variables, numeric literals,
+/// arithmetic and filters of a variable by such a predicate (`$s[$j]`):
+/// it reads no outer focus and calls nothing, so it has the same value
+/// for every item a predicate tests.
+fn focus_free_number(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::LocalVariable(_) => true,
+        OpKind::Filter { input, predicate } => {
+            matches!(input.kind, OpKind::LocalVariable(_)) && focus_free_number(predicate)
+        }
+        OpKind::Literal(v) => numeric_value(v).is_some(),
+        OpKind::Arithmetic { lhs, rhs, .. } => focus_free_number(lhs) && focus_free_number(rhs),
+        OpKind::Unary { operand, .. } => focus_free_number(operand),
+        _ => false,
+    }
 }
 
 fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
@@ -2830,6 +2863,14 @@ fn streamed_call<'a>(
             });
         }
     }
+    // `count($v)`: a bound sequence knows its length.
+    if let ("count", 1, OpKind::LocalVariable(v)) = (function.local, args.len(), &input.kind)
+        && let Some(value) = cx.env.get(v.id)
+    {
+        return Some(one(Item::Atomic(AtomicValue::integer(
+            i64::try_from(value.len()).unwrap_or(i64::MAX),
+        ))));
+    }
     // Only the calls handled below may evaluate the argument: building
     // the iterator can already run it (a function call or a conditional
     // is evaluated eagerly), so evaluating it here and then falling back
@@ -2906,6 +2947,14 @@ fn streamed_call<'a>(
                 Ok(b) => b,
                 Err(e) => return Some(fail(e)),
             };
+            // A bound sequence is sliced where it is, instead of reading
+            // it from the first item to `start` on every call (which makes
+            // a loop over groups of a long sequence quadratic).
+            if let OpKind::LocalVariable(v) = &input.kind
+                && let Some(value) = cx.env.get(v.id)
+            {
+                return Some(slice(value, start, end));
+            }
             let mut position = 0usize;
             #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
             Box::new(
@@ -2921,6 +2970,26 @@ fn streamed_call<'a>(
         }
         _ => return None,
     })
+}
+
+/// The items of `value` at positions `p` (from 1) with `start <= p < end`,
+/// as `fn:subsequence` takes them after rounding its arguments.
+fn slice<'a>(value: &Sequence, start: f64, end: f64) -> Items<'a> {
+    #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
+    let len = value.len() as f64;
+    // NaN bounds select nothing: every comparison with them is false.
+    if start.is_nan() || end.is_nan() {
+        return empty();
+    }
+    let first = start.max(1.0).ceil();
+    let last = end.min(len + 1.0).ceil();
+    if first.partial_cmp(&last) != Some(std::cmp::Ordering::Less) {
+        return empty();
+    }
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // In 1..=len + 1.
+    let (from, to) = (first as usize - 1, last as usize - 1);
+    let part = value.subsequence(from, to - from);
+    Box::new((0..part.len()).filter_map(move |i| part.get(i).cloned().map(Ok)))
 }
 
 /// A call of a built-in function: the arguments are evaluated first.
