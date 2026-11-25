@@ -14,8 +14,10 @@ export default async function setup(config: FullConfig) {
     process.env[`URDR_DATA_DIR_${i}`] = server.dataDir;
   });
   // The runner itself (outside any worker) uses the first one.
-  process.env.URDR_PORT = String(servers[0].port);
-  process.env.URDR_DATA_DIR = servers[0].dataDir;
+  const [first] = servers;
+  if (!first) throw new Error("Playwright asked for no workers");
+  process.env.URDR_PORT = String(first.port);
+  process.env.URDR_DATA_DIR = first.dataDir;
   return () => {
     for (const server of servers) {
       server.stop();
