@@ -58,8 +58,21 @@ pub(crate) fn held<'a>(
 /// State shared by every operator of one query run, as one program of
 /// the run sees it.
 /// A call of a `memo` function: its program, its index there, and the
-/// node each argument holds.
-pub(crate) type MemoKey = (usize, usize, Vec<urdr_xdm::NodeHandle>);
+/// items of each argument.
+pub(crate) type MemoKey = (usize, usize, Vec<Vec<MemoItem>>);
+
+/// An item of a `memo` function's argument: a node by identity, or an
+/// atomic value by its type and value (`op:same-key`), so that
+/// `1` and `1.0` stay apart.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) enum MemoItem {
+    Node(urdr_xdm::NodeHandle),
+    Atomic(
+        urdr_xdm::AtomicType,
+        Option<urdr_xdm::SchemaTypeId>,
+        urdr_xdm::MapKey,
+    ),
+}
 
 pub(crate) struct Query<'a> {
     pub(crate) ctx: &'a DynamicContext,
@@ -102,8 +115,11 @@ pub(crate) struct Query<'a> {
     pub(crate) guards: Rc<RefCell<HashSet<String>>>,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
-    /// argument nodes.
+    /// arguments.
     pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Vec<Item>>>>,
+    /// How many times `fn:trace` has written so far in this run, for
+    /// [`urdr_xq_plan::Memo::Unobserved`].
+    pub(crate) traces: Rc<std::cell::Cell<u64>>,
     /// Whether each operator a focus is made for reads the context size,
     /// by the operator's address: finding out walks the operator's whole
     /// tree, and a predicate or a path step is given a focus each time it
@@ -199,6 +215,7 @@ impl<'a> Query<'a> {
             copies: Rc::clone(&self.copies),
             guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
+            traces: Rc::clone(&self.traces),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
             evaluating: program.evaluating,
@@ -470,6 +487,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     }
 
     fn trace(&self, label: &str, value: &Sequence) {
+        self.0.traces.set(self.0.traces.get() + 1);
         if let Some(t) = &self.0.ctx.trace {
             t.trace(label, value);
         }
@@ -632,6 +650,7 @@ pub(crate) fn run_updating<'a>(
         copies: Rc::default(),
         guards: Rc::default(),
         memo: Rc::default(),
+        traces: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
