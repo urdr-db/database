@@ -118,7 +118,11 @@ stylesheet text
      product. A mode with `on-multiple-match="fail"` or
      `warning-on-multiple-match` keeps the chain of all rules;
      named templates receive the caller's current mode and rule through
-     hidden entries in the tunnel map;
+     hidden entries in the tunnel map, but only those that use them:
+     a named template with `apply-templates mode="#current"`,
+     `next-match` or `apply-imports`, or one that calls such a template
+     by name. Other calls pass the tunnel map as it is, and a call with
+     no tunnel parameters of its own does not merge a new map;
    - `xsl:function`, global variables and parameters become prolog
      declarations; sequence constructors become sequences, `let`
      clauses and constructors;
