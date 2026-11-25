@@ -1,6 +1,6 @@
 [package]
 name = "urdr-validate-wasm"
-description = "Urdr's validators for the browser: checks a document against the schemas it names, compiled to WebAssembly for Urðr Studio's offline check."
+description = "Urdr's validators and XSLT processor for the browser: checks a document against the schemas it names and runs stylesheets, compiled to WebAssembly for Urðr Studio's offline work."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -21,6 +21,12 @@ urdr-xml-parse = { path = "../urdr-xml-parse" }
 urdr-xml-validate = { path = "../urdr-xml-validate" }
 # Schematron rules and XSD 1.1 assertions are XPath: the engine's own.
 urdr-xq-exec = { path = "../urdr-xq-exec" }
+# Stylesheets run offline on the engine's own XSLT processor (decision
+# `offline-transform`).
+urdr-xslt = { path = "../urdr-xslt" }
+urdr-xq-plan = { path = "../urdr-xq-plan" }
+urdr-xq-functions = { path = "../urdr-xq-functions" }
+urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 serde_json = "1"
 # Writes the JavaScript side of the calls (decision `offline-validation`).
 # The build tool `wasm-bindgen-cli` must be this exact version.

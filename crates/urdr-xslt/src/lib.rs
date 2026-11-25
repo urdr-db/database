@@ -26,6 +26,7 @@ pub mod call;
 pub mod compile;
 pub mod error;
 pub mod generate;
+pub mod host;
 pub mod names;
 pub mod output;
 pub mod package;

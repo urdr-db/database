@@ -22,3 +22,23 @@ pub fn validate(request: &str) -> String {
         })),
     }
 }
+
+/// Runs an XSLT stylesheet. `request` and the result are JSON, as
+/// [`crate::transform::transform_request_from_json`] and
+/// [`crate::transform::transform_result_to_json`] describe.
+#[wasm_bindgen]
+#[must_use]
+pub fn transform(request: &str) -> String {
+    use crate::transform::{
+        TransformFailure, transform, transform_request_from_json, transform_result_to_json,
+    };
+    match transform_request_from_json(request) {
+        Ok(r) => transform_result_to_json(&transform(&r)),
+        Err(message) => transform_result_to_json(&Err(TransformFailure {
+            code: "REQUEST".to_owned(),
+            message: format!("the request is not usable: {message}"),
+            messages: Vec::new(),
+            needed: Vec::new(),
+        })),
+    }
+}
