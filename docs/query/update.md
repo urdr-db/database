@@ -15,7 +15,7 @@ The XQuery Update Facility 3.0 lets a query change documents instead of only rea
 | `E transform with { U }` | Short form: each item of `E` copied and changed by `U`, with the copy as context item. |
 | `invoke updating F(args)` | Calls an updating function item. |
 | `declare updating function`, `%updating`, `%simple` | Marks a function as updating (or, explicitly, not). `declare updating function` is the 1.0 spelling of `declare %updating function`. |
-| `declare revalidation skip` | The only revalidation mode Urdr offers; `strict` and `lax` raise `XUST0026`. |
+| `declare revalidation skip\|strict\|lax` | How changed trees are validated again once the updates are applied (see [Revalidation](#revalidation)). `skip` is the default. |
 
 `insert`, `delete`, `replace`, `rename`, `copy`, `transform` and `invoke` stay ordinary element names wherever the keyword is not followed by `node`, `nodes`, `value of`, `$`, `with` or `updating`, so `delete/node` is still a path.
 
@@ -56,6 +56,15 @@ Updating a validated tree keeps what validation found wherever the updates leave
 - The copies of `copy … modify` and `transform with` are untyped whatever the construction mode: elements `xs:untyped`, attributes `xs:untypedAtomic`, and only `xml:id` attributes are IDs.
 
 `urdr_xq_update::apply` gives the new version of a validated tree with these properties. Stored documents keep no types (SA-D2), so this matters for in-memory trees: documents a query validates, and those a host such as the XQUTS runner validates before the query reads them.
+
+### Revalidation
+
+`declare revalidation strict` and `declare revalidation lax` validate each tree the updates change once they are applied (`upd:revalidate`; decision [`update-revalidation`](../decisions/update-revalidation.md)):
+
+- An in-memory tree is validated as `validate strict { }` or `validate lax { }` would validate it, against the in-scope schema definitions and the schemas the host supplies for validation, and keeps the types validation gives it. That covers the copies of `copy … modify` too, which revalidation types afresh.
+- A stored document is validated the same way before anything is saved, but stored as it is: the store keeps no types.
+- A tree that is not valid raises `XQDY0027`, and nothing changes; under `strict`, a tree whose element no schema declares raises `XQDY0084`.
+- The mode is that of the module whose code makes the first update of the list.
 
 Order of application, when one list changes the same node in several ways (XQuery Update 3.0, `upd:applyUpdates`): inserts, renames and value changes first; `replace node` wins over `delete` of the same node and over any change inside it; `replace value of node` on an element replaces all its children, including inserted ones; adjacent text nodes are merged afterwards. `into` appends, after `as first into` content and before `as last into` content.
 

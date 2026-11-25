@@ -185,3 +185,90 @@ fn a_renamed_processing_instruction_takes_no_default_namespace() {
         "z"
     );
 }
+
+/// The error code an updating query raises, its updates applied.
+fn error(q: &str, doc: &NodeHandle) -> String {
+    let schema = schema();
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.update = true;
+    ctx.schema = Some(Arc::clone(&schema));
+    ctx.namespaces.push(("t".into(), "urn:t".into()));
+    let program = analyze_program(q, &ctx, &NoModules).unwrap();
+    let namespaces = [("t".to_owned(), "urn:t".to_owned())];
+    let plan = lower_with(
+        &program.main,
+        &LowerOptions {
+            namespaces: &namespaces,
+            schemas: &program.schemas,
+            ..LowerOptions::default()
+        },
+    )
+    .unwrap();
+    let dc = DynamicContext {
+        context_item: Some(Item::Node(doc.clone())),
+        ..DynamicContext::default()
+    };
+    match evaluate_updating(&plan, &dc) {
+        Err(e) => e.prefixed_code(),
+        Ok((_, pul)) => match urdr_xq_update::apply(&pul) {
+            Err(e) => format!("err:{}", e.code),
+            Ok(_) => "no error".into(),
+        },
+    }
+}
+
+#[test]
+fn revalidation_types_the_changed_tree_afresh() {
+    let doc = validated();
+    let (_, after) = run(
+        "declare revalidation strict; \
+         replace value of node /t:list/t:item[1] with 11",
+        &doc,
+    );
+    assert_eq!(run(TYPES, &after).0, "true true true true");
+    assert_eq!(run("data(/t:list/t:item[1]) + 1", &after).0, "12");
+    let (_, after) = run(
+        "declare revalidation lax; \
+         insert node <t:item n='3'>30</t:item> as last into /t:list",
+        &doc,
+    );
+    assert_eq!(
+        run(
+            "/t:list/t:item[3] instance of schema-element(t:item), data(/t:list/t:item[3]/@n) * 2",
+            &after
+        )
+        .0,
+        "true 6"
+    );
+}
+
+#[test]
+fn revalidation_rejects_an_invalid_tree() {
+    let doc = validated();
+    assert_eq!(
+        error(
+            "declare revalidation strict; \
+             replace value of node /t:list/t:item[1] with 'ten'",
+            &doc
+        ),
+        "err:XQDY0027"
+    );
+    assert_eq!(
+        error(
+            "declare revalidation skip; \
+             replace value of node /t:list/t:item[1] with 'ten'",
+            &doc
+        ),
+        "no error"
+    );
+    // A copy is revalidated too, and an element no schema declares fails
+    // strict revalidation.
+    assert_eq!(
+        error(
+            "declare revalidation strict; \
+             copy $c := <other/> modify insert node <x/> into $c return $c",
+            &doc
+        ),
+        "err:XQDY0084"
+    );
+}

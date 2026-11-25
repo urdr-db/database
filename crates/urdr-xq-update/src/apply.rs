@@ -60,11 +60,13 @@ impl Applied {
 /// A validated tree's new version keeps the types of the nodes the
 /// updates leave alone; the changed nodes and their ancestors lose theirs
 /// (`upd:removeType`), and nodes inserted under an `xs:untyped` parent
-/// are untyped (`upd:setToUntyped`).
+/// are untyped (`upd:setToUntyped`). Under `declare revalidation strict`
+/// or `lax` ([`PendingUpdates::revalidation`]), each new version is then
+/// validated afresh (`upd:revalidate`).
 ///
 /// # Errors
-/// The first conflict, or `XUDY0021` if a change would give an element two
-/// attributes of one name.
+/// The first conflict, `XUDY0021` if a change would give an element two
+/// attributes of one name, or the revalidation's error (`XQDY0027`).
 pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
     pul.check()?;
     let mut out = Applied::default();
@@ -76,11 +78,15 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
             .map(|n| n.key())
             .collect();
         let (tree, moved, kept) = rebuild_keeping(&edits, &wanted, pul.inherits())?;
-        let new_tree: Arc<dyn TreeSource> = if kept.is_empty() {
+        let mut new_tree: Arc<dyn TreeSource> = if kept.is_empty() {
             tree
         } else {
             Arc::new(TypedTree { inner: tree, kept })
         };
+        if let Some(r) = pul.revalidation() {
+            let root = NodeHandle::new(Arc::clone(&new_tree), new_tree.root());
+            new_tree = Arc::clone((r.validate)(&root)?.tree());
+        }
         for (old, new) in moved {
             out.stored.push((
                 NodeHandle::new(Arc::clone(edits.root.tree()), old),

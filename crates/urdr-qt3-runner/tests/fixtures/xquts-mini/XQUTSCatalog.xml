@@ -51,11 +51,11 @@
             <title>Strict</title>
             <description/>
             <depends-on>
-               <feature supported="true">revalidation:strict</feature>
+               <feature supported="false">revalidation:strict</feature>
             </depends-on>
          </GroupInfo>
          <test-case name="toy-strict" FilePath="T/" scenario="standard" Creator="toy">
-            <description>Needs revalidation strict.</description>
+            <description>Needs a processor without revalidation strict.</description>
             <state time="0">
                <query name="read" date="2026-11-22"/>
                <input-file role="principal-data" variable="input-context">doc</input-file>

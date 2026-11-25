@@ -21,8 +21,16 @@ use crate::DynamicError;
 use crate::construct::{deep_copy, new_name, untyped_copy, update_content, update_text};
 use crate::eval::{Cx, Env, Focus, R, values};
 
+/// Adds `primitive` to the pending updates, with the revalidation mode of
+/// the module that makes it.
 fn push(cx: &Cx<'_>, primitive: Primitive) {
-    cx.q.pending.borrow_mut().push(primitive);
+    let mut pending = cx.q.pending.borrow_mut();
+    if pending.revalidation().is_none()
+        && let Some(mode) = &cx.scope().revalidation
+    {
+        pending.set_revalidation(crate::validate::revalidation(mode, cx));
+    }
+    pending.push(primitive);
 }
 
 /// Records that the pending updates follow `copy-namespaces …,
