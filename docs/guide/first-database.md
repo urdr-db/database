@@ -314,7 +314,7 @@ itself declares, with the matching type (`text/html` for
 ```sh
 curl --cacert $CA -u "admin:$URDR_PASSWORD" \
   -H 'Content-Type: application/json' \
-  -d '{"query": "declare option output:method \"html\"; <html><body><h1>{count(collection(\"library/books\")//book)} books</h1></body></html>"}' \
+  -d '{"query": "declare namespace output = \"http://www.w3.org/2010/xslt-xquery-serialization\"; declare option output:method \"html\"; <html><body><h1>{count(collection(\"library/books\")//book)} books</h1></body></html>"}' \
   'https://localhost:7878/v1/query?output=raw'
 ```
 
