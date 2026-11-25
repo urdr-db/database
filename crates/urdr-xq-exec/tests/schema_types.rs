@@ -417,10 +417,16 @@ fn validate_falls_back_to_the_hosts_schemas() {
     assert_eq!(run_with_host_schema(&typed, true), "5");
     assert_eq!(run_with_host_schema(&typed, false), "XQDY0084");
     assert_eq!(
-        run_with_host_schema("validate { <t:head xmlns:t='urn:t'><t:a>12</t:a></t:head> }", true),
+        run_with_host_schema(
+            "validate { <t:head xmlns:t='urn:t'><t:a>12</t:a></t:head> }",
+            true
+        ),
         "XQDY0027"
     );
-    assert_eq!(run_with_host_schema("validate strict { <x/> }", true), "XQDY0084");
+    assert_eq!(
+        run_with_host_schema("validate strict { <x/> }", true),
+        "XQDY0084"
+    );
     // `xsi:type` names a type of the host's schemas.
     assert_eq!(
         run_with_host_schema(
@@ -433,10 +439,7 @@ fn validate_falls_back_to_the_hosts_schemas() {
     );
     // Names in the query still need `import schema`.
     assert_eq!(
-        run_with_host_schema(
-            &format!("validate type Q{{urn:t}}pair {{ {head} }}"),
-            true
-        ),
+        run_with_host_schema(&format!("validate type Q{{urn:t}}pair {{ {head} }}"), true),
         "XQST0104"
     );
 }
