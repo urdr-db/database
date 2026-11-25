@@ -49,6 +49,23 @@ pub struct SandboxConfig {
     pub hosts: Vec<String>,
     /// Programs queries may run, by path. Each must exist.
     pub programs: Vec<PathBuf>,
+    /// Folders under which administrators may open more folders while the
+    /// server runs ([`Sandbox::with_added`]); they open nothing themselves.
+    /// Each must exist.
+    pub folder_roots: Vec<PathBuf>,
+}
+
+/// What administrators opened to queries while the server runs, on top of
+/// the server's configuration. Hosts may be any pattern; folders must lie
+/// under one of the configuration's [`SandboxConfig::folder_roots`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddedOpenings {
+    /// Folders queries may read.
+    pub folders: Vec<PathBuf>,
+    /// Folders queries may read and write.
+    pub write_folders: Vec<PathBuf>,
+    /// Host patterns, as in [`SandboxConfig::hosts`].
+    pub hosts: Vec<String>,
 }
 
 /// One allowed host pattern.
@@ -166,6 +183,12 @@ impl QueryUrl {
 /// The allow-lists, resolved, and the folders that stay closed.
 #[derive(Clone, Debug, Default)]
 pub struct Sandbox {
+    /// The server's configuration, as given.
+    config: SandboxConfig,
+    /// What administrators added, resolved.
+    added: AddedOpenings,
+    /// [`SandboxConfig::folder_roots`], resolved.
+    roots: Vec<PathBuf>,
     folders: Vec<PathBuf>,
     /// The folders opened for writing; also in `folders`.
     writable: Vec<PathBuf>,
@@ -236,13 +259,133 @@ impl Sandbox {
             .iter()
             .map(|h| OpenHost::parse(h))
             .collect::<Result<Vec<_>, _>>()?;
+        let roots = config
+            .folder_roots
+            .iter()
+            .map(|p| resolve("folder root", p))
+            .collect::<Result<Vec<_>, _>>()?;
+        for root in &roots {
+            if protected.iter().any(|p| root.starts_with(p)) {
+                return Err(AccessError::Invalid(format!(
+                    "folder root {} is inside the server's own files",
+                    root.display()
+                )));
+            }
+        }
         Ok(Sandbox {
+            config: config.clone(),
+            added: AddedOpenings::default(),
+            roots,
             folders,
             writable,
             hosts,
             programs,
             protected,
         })
+    }
+
+    /// This sandbox with `added` opened on top of the server's
+    /// configuration, replacing what was added before.
+    ///
+    /// # Errors
+    /// [`AccessError::Invalid`] if a folder does not exist or lies outside
+    /// every folder root, or a host pattern is malformed.
+    pub fn with_added(&self, added: &AddedOpenings) -> Result<Sandbox, AccessError> {
+        let folders = added
+            .folders
+            .iter()
+            .map(|f| self.addable_folder(f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let write_folders = added
+            .write_folders
+            .iter()
+            .map(|f| self.addable_folder(f))
+            .collect::<Result<Vec<_>, _>>()?;
+        let hosts = added
+            .hosts
+            .iter()
+            .map(|h| Sandbox::host_pattern(h))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut merged = self.config.clone();
+        merged.folders.extend(folders.iter().cloned());
+        merged.write_folders.extend(write_folders.iter().cloned());
+        merged.hosts.extend(hosts.iter().cloned());
+        let protected: Vec<&Path> = self.protected.iter().map(PathBuf::as_path).collect();
+        let mut next = Sandbox::new(&merged, &protected)?;
+        next.config = self.config.clone();
+        next.added = AddedOpenings {
+            folders,
+            write_folders,
+            hosts,
+        };
+        Ok(next)
+    }
+
+    /// `path` resolved, if administrators may open it: an existing folder
+    /// under one of the folder roots, outside the server's own files.
+    ///
+    /// # Errors
+    /// [`AccessError::Invalid`] otherwise.
+    pub fn addable_folder(&self, path: &Path) -> Result<PathBuf, AccessError> {
+        let resolved = path
+            .canonicalize()
+            .map_err(|e| AccessError::Invalid(format!("folder {}: {e}", path.display())))?;
+        if !resolved.is_dir() {
+            return Err(AccessError::Invalid(format!(
+                "{} is not a folder",
+                path.display()
+            )));
+        }
+        if self.protected.iter().any(|p| resolved.starts_with(p)) {
+            return Err(AccessError::Invalid(format!(
+                "{} is inside the server's own files",
+                path.display()
+            )));
+        }
+        if !self.roots.iter().any(|r| resolved.starts_with(r)) {
+            return Err(AccessError::Invalid(if self.roots.is_empty() {
+                format!(
+                    "{} cannot be opened: the server sets no folder roots \
+                     (--allow-folder-root), so folders are opened only in its configuration",
+                    path.display()
+                )
+            } else {
+                format!(
+                    "{} is not under a folder root of the server (--allow-folder-root)",
+                    path.display()
+                )
+            }));
+        }
+        Ok(resolved)
+    }
+
+    /// `pattern` as a host entry is kept: checked, trimmed and in lower
+    /// case.
+    ///
+    /// # Errors
+    /// [`AccessError::Invalid`] for a malformed pattern.
+    pub fn host_pattern(pattern: &str) -> Result<String, AccessError> {
+        let text = pattern.trim().to_ascii_lowercase();
+        OpenHost::parse(&text)?;
+        Ok(text)
+    }
+
+    /// The server's configuration, as given.
+    #[must_use]
+    pub fn config(&self) -> &SandboxConfig {
+        &self.config
+    }
+
+    /// What administrators added, resolved.
+    #[must_use]
+    pub fn added(&self) -> &AddedOpenings {
+        &self.added
+    }
+
+    /// The folder roots, resolved.
+    #[must_use]
+    pub fn folder_roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     /// True if nothing at all is open to queries.

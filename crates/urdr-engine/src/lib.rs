@@ -61,6 +61,7 @@ mod import;
 mod index_list;
 mod keys;
 mod names;
+mod openings;
 mod outline;
 mod outside;
 mod plans;
@@ -102,6 +103,7 @@ pub use import::{
     is_exist_contents,
 };
 pub use index_list::{CollectionIndexes, RangeIndexInfo};
+pub use openings::{OpenFolder, SandboxList};
 pub use outline::SchemaDescription;
 pub use query::{
     CancelToken, DocumentRef, ItemKind, OutputMethod, QueryLanguage, QueryLimits, QueryRequest,
@@ -115,7 +117,7 @@ pub use txns::DEFAULT_IDLE_TIMEOUT;
 pub use urdr_fulltext::{FullTextDef, Language as FullTextLanguage};
 pub use urdr_index::{KeyField, KeyType};
 pub use urdr_security::access::{AccessControl, Grant, Privilege, ServerPrivilege, UserInfo};
-pub use urdr_security::sandbox::{Sandbox, SandboxConfig};
+pub use urdr_security::sandbox::{AddedOpenings, Sandbox, SandboxConfig};
 pub use urdr_security::schema_sites::{SchemaSites, SchemaSitesConfig};
 pub use urdr_security::scram::ScramCredential;
 /// The namespace of Urdr's own serialization parameters, which a request
@@ -319,9 +321,12 @@ impl Engine {
     /// opened hosts by `https:` or `http:` URI (`fn:doc`,
     /// `fn:unparsed-text`, `fn:json-doc`); `https:` needs the TLS of
     /// [`Engine::with_schema_sites`]. Clones of this engine share the
-    /// setting.
+    /// setting. The folders and hosts administrators opened before
+    /// ([`Session::open_folder`], [`Session::open_host`]), kept under the
+    /// engine's root, are opened again on top, those that still work.
     #[must_use]
     pub fn with_sandbox(self, sandbox: Sandbox) -> Self {
+        let sandbox = openings::Openings::load(self.resources.root(), sandbox);
         self.resources.set_sandbox(sandbox);
         self
     }
@@ -837,6 +842,89 @@ impl Session {
     pub fn remove_schema_site(&self, pattern: &str) -> Result<SchemaSiteList, EngineError> {
         self.admin_only("change the schema sites")?;
         self.engine.web.remove_site(pattern)
+    }
+
+    /// What is open to queries: the folders and hosts of the server's
+    /// configuration and those administrators added. An administrator
+    /// sees everything, with the folder roots; a user with the `files`
+    /// grant sees the folders, one with `network` the hosts, since those
+    /// are what they may use. Anyone else gets empty lists.
+    #[must_use]
+    pub fn sandbox(&self) -> SandboxList {
+        let mut list = openings::list(&self.engine.resources.sandbox());
+        let access = self.engine.resources.access();
+        if access.is_admin(&self.user) {
+            return list;
+        }
+        let holds = |p: ServerPrivilege| access.check(&self.user, &Action::Capability(p)).is_ok();
+        list.folder_roots.clear();
+        if !holds(ServerPrivilege::Files) {
+            list.fixed_folders.clear();
+            list.added_folders.clear();
+        }
+        if !holds(ServerPrivilege::Network) {
+            list.fixed_hosts.clear();
+            list.added_hosts.clear();
+        }
+        list
+    }
+
+    /// Opens the folder `path` to queries, for reading, or for writing too
+    /// with `writable`; opening one already added changes whether it is
+    /// writable. It must exist and lie under one of the server's folder
+    /// roots (`--allow-folder-root`). The server keeps it, and it applies
+    /// at once. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator;
+    /// `urdr:RES0003` for a folder that does not exist or lies outside
+    /// every folder root; `urdr:STOR0001` if the list cannot be saved,
+    /// and then nothing changes.
+    pub fn open_folder(&self, path: &Path, writable: bool) -> Result<SandboxList, EngineError> {
+        self.admin_only("open folders to queries")?;
+        self.change_openings(|s, a| openings::add_folder(s, a, path, writable))
+    }
+
+    /// Closes a folder an administrator opened. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or a folder
+    /// of the server's configuration; `urdr:RES0001` for a folder not open.
+    pub fn close_folder(&self, path: &Path) -> Result<SandboxList, EngineError> {
+        self.admin_only("close folders to queries")?;
+        self.change_openings(|s, a| openings::remove_folder(s, a, path))
+    }
+
+    /// Opens a host to queries: a pattern as for `--allow-host`, such as
+    /// `example.org`, `*.example.org` or `http://intranet:8080`. The
+    /// server keeps it, and it applies at once. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator;
+    /// `urdr:RES0003` for a malformed pattern; `urdr:STOR0001` if the
+    /// list cannot be saved.
+    pub fn open_host(&self, pattern: &str) -> Result<SandboxList, EngineError> {
+        self.admin_only("open hosts to queries")?;
+        self.change_openings(|s, a| openings::add_host(s, a, pattern))
+    }
+
+    /// Closes a host an administrator opened. Only an administrator may.
+    ///
+    /// # Errors
+    /// `urdr:PERM0001` for a user who is not an administrator, or a host
+    /// of the server's configuration; `urdr:RES0001` for a host not open.
+    pub fn close_host(&self, pattern: &str) -> Result<SandboxList, EngineError> {
+        self.admin_only("close hosts to queries")?;
+        self.change_openings(|s, a| openings::remove_host(s, a, pattern))
+    }
+
+    fn change_openings(
+        &self,
+        change: impl FnOnce(&Sandbox, &mut AddedOpenings) -> Result<(), EngineError>,
+    ) -> Result<SandboxList, EngineError> {
+        let resources = &self.engine.resources;
+        resources.openings.change(resources, change)?;
+        Ok(openings::list(&resources.sandbox()))
     }
 
     fn admin_only(&self, what: &str) -> Result<(), EngineError> {

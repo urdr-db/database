@@ -70,10 +70,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// log: `ServerLogEntry.transport`, `http_method`, `http_path` and
 /// `http_status` (decision `http-scope`). Minor 14 added full-text
 /// indexes with lemmas: `CreateFullTextIndex.lemmas` and
-/// `FullTextIndexInfo.lemmas` (work package FT-07).
+/// `FullTextIndexInfo.lemmas` (work package FT-07). Minor 15 added
+/// `ManageSandbox` and `SandboxState`, the folders and hosts open to
+/// queries (P1-21).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 14,
+    minor: 15,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -157,6 +159,11 @@ pub const FULLTEXT_LEMMAS_MINOR: u32 = 14;
 /// (decision `http-scope`). Their entries reach older clients too, which
 /// show them as the request they match.
 pub const HTTP_LOG_MINOR: u32 = 13;
+
+/// The first minor version of major 1 whose servers know `ManageSandbox`
+/// and `SandboxState` (P1-21). A client must not send it to an older
+/// server.
+pub const SANDBOX_MINOR: u32 = 15;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -295,6 +302,10 @@ pub enum Message {
     DropRangeIndex(v1::DropRangeIndex),
     /// `FRAME_TYPE_SET_COLLECTION_SETTINGS`
     SetCollectionSettings(v1::SetCollectionSettings),
+    /// `FRAME_TYPE_MANAGE_SANDBOX`
+    ManageSandbox(v1::ManageSandbox),
+    /// `FRAME_TYPE_SANDBOX_STATE`
+    SandboxState(v1::SandboxState),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -386,6 +397,8 @@ impl Message {
             Message::CreateRangeIndex(_) => FrameType::CreateRangeIndex,
             Message::DropRangeIndex(_) => FrameType::DropRangeIndex,
             Message::SetCollectionSettings(_) => FrameType::SetCollectionSettings,
+            Message::ManageSandbox(_) => FrameType::ManageSandbox,
+            Message::SandboxState(_) => FrameType::SandboxState,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -470,6 +483,8 @@ impl Message {
             Message::CreateRangeIndex(m) => m.encode_raw(buf),
             Message::DropRangeIndex(m) => m.encode_raw(buf),
             Message::SetCollectionSettings(m) => m.encode_raw(buf),
+            Message::ManageSandbox(m) => m.encode_raw(buf),
+            Message::SandboxState(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -552,6 +567,8 @@ impl Message {
             Message::CreateRangeIndex(m) => m.encoded_len(),
             Message::DropRangeIndex(m) => m.encoded_len(),
             Message::SetCollectionSettings(m) => m.encoded_len(),
+            Message::ManageSandbox(m) => m.encoded_len(),
+            Message::SandboxState(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -737,6 +754,12 @@ impl Message {
             FrameType::SetCollectionSettings => Message::SetCollectionSettings(
                 v1::SetCollectionSettings::decode(payload).map_err(bad)?,
             ),
+            FrameType::ManageSandbox => {
+                Message::ManageSandbox(v1::ManageSandbox::decode(payload).map_err(bad)?)
+            }
+            FrameType::SandboxState => {
+                Message::SandboxState(v1::SandboxState::decode(payload).map_err(bad)?)
+            }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)
             }

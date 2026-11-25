@@ -1,0 +1,1 @@
+- `studio`: **Settings › Folders and hosts** shows administrators the folders and hosts queries may reach, and lets them open a folder under the server's folder root (read only, or for writing too), open a host, switch a folder between read only and writing, and close what Studio opened; those of the server's configuration are listed as fixed (P1-21).

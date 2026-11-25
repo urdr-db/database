@@ -179,6 +179,8 @@ build_threads = 0                  # --index-build-threads; 0 for automatic
 
 [sandbox]
 folders = ["/srv/urdr/import"]     # --allow-folder
+write_folders = []                 # --allow-folder-write
+folder_roots = ["/srv/editions"]   # --allow-folder-root
 hosts = ["*.example.org"]          # --allow-host
 programs = []                      # --allow-program
 

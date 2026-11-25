@@ -70,6 +70,11 @@ pub struct TransformOptions {
     /// Runs `fn:transform` calls made by the stylesheet; `None` leaves the
     /// function without an XSLT processor (`urdr:NIMP0001`).
     pub transformer: Option<Arc<dyn urdr_xq_exec::Transformer>>,
+    /// Run with XML 1.1 (`urdr_xq_exec::DynamicContext::xml11`):
+    /// `fn:codepoints-to-string` accepts the C0 control characters, and
+    /// `fn:parse-xml` reads documents that declare XML 1.1 by its rules.
+    /// Pair it with [`crate::CompileOptions::xml11`].
+    pub xml11: bool,
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
@@ -437,6 +442,7 @@ pub(crate) fn run_with(
             .messages
             .clone()
             .map(|m| m as Arc<dyn urdr_xq_exec::TraceSink>),
+        xml11: options.xml11,
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {

@@ -39,7 +39,8 @@ page: open it once, accept the certificate, and connect again.
 Studio has two views of the same app. **Edit** is for working with
 documents: projects, queries, stylesheets, XML and schemas. **Manage**
 adds the server's administration: **Logs**, the **Server** sections of
-Settings (Users, Roles, Backups, Schema sites, Indexes), the server's
+Settings (Users, Roles, Backups, Schema sites, Folders and hosts,
+Indexes), the server's
 numbers on Home, and **New database**, **Back up** and **Compact** in
 Browse. A view never changes what you may do; the server decides that.
 
@@ -756,6 +757,31 @@ allow**. It asks once per project and keeps the answer in the project,
 which you can change in the project's **Edit** dialog; without a
 project open, it asks once per visit ([Plain http](validation.md#schemas-on-the-web)).
 
+### Folders and hosts
+
+A query can read files and fetch from the web only where the server
+allows it ([Sandbox](security.md#sandbox-what-queries-can-reach)).
+Administrators see and change that under **Settings › Folders and
+hosts**, on a server of protocol 1.15 or later:
+
+- **Open folder** takes a folder on the server. It must exist and lie
+  under a *folder root*, which only the server's configuration names
+  (`--allow-folder-root`, or `folder_roots` under `[sandbox]` in
+  `urdr.toml`); the dialog starts at the root and names it. Folders open
+  read only; tick **Let queries write here too** to let queries create,
+  change, move and delete files there. **Allow writing** and **Make read
+  only** change it later, and **×** closes the folder again.
+- **Open host** takes a host such as `api.example.org` or
+  `*.example.org` (every subdomain), optionally with `:PORT`; **×**
+  closes it.
+- Folders and hosts set in the server's configuration are listed as
+  **Server configuration** and can only be changed there. Without a
+  folder root, **Open folder** is off and the page says how to add one.
+
+Changes apply at once, for every user and client, and the server keeps
+them. Users still need the `files` grant to use a folder and the
+`network` grant to use a host (**Users**, server rights).
+
 ## Indexes
 
 **Settings › Indexes** lists each collection of a database with its value
@@ -786,7 +812,8 @@ each kind of index does.
 
 The cog in the rail opens **Settings**. Its sections come in two groups:
 what is yours (**My account**, **Studio**) and the server's (**Users**,
-**Roles**, **Backups**, **Schema sites**, **Indexes**). You see only the
+**Roles**, **Backups**, **Schema sites**, **Folders and hosts**,
+**Indexes**). You see only the
 sections you may use, and the server's group only in Manage (see
 [Edit and Manage](#edit-and-manage)).
 

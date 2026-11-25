@@ -40,6 +40,7 @@ the file's folder.
 | `--index-build-threads N` | `[indexes] build_threads` | `0` (automatic) | Threads that building a full-text index, or rebuilding a value index after a bulk import, may use. `0` uses as many as the machine runs at once, up to 8; at most 64. Fewer leave more of the CPU to queries while an index is built; more finish the build sooner. The index comes out the same either way. |
 | `--allow-folder DIR` | `[sandbox] folders` | none | A folder queries may read, by `file:` URI or with the EXPath `file:` functions, but not change ([Sandbox](security.md#sandbox-what-queries-can-reach)). Repeatable. |
 | `--allow-folder-write DIR` | `[sandbox] write_folders` | none | A folder queries may also write in: create, change, move and delete files and folders with `file:write` and its relatives ([Writing files](security.md#writing-files-with-file)). Repeatable. |
+| `--allow-folder-root DIR` | `[sandbox] folder_roots` | none | A folder under which administrators may open more folders to queries while the server runs, with `\open-folder` ([Opening folders and hosts](security.md#opening-folders-and-hosts-while-the-server-runs)). It opens nothing by itself. Repeatable. |
 | `--allow-host PATTERN` | `[sandbox] hosts` | none | A host queries may fetch from: `example.org`, `*.example.org`, optionally `:PORT`, over `https:`; `http://name[:PORT]` also allows plain `http:` ([Sandbox](security.md#fetching-from-hosts-in-queries)). Repeatable. |
 | `--allow-program PATH` | `[sandbox] programs` | none | A program queries may run. Repeatable. |
 | `--allow-schema-host PATTERN` | `[schemas] hosts` | none | A web site the server may download schemas from when someone checks a document against a schema on the web: `tei-c.org`, `*.example.org`, optionally `:PORT`. Repeatable. HTTPS only; each schema is downloaded once and kept. Administrators can add more sites while the server runs. See [Checking documents against a schema](validation.md#schemas-on-the-web). |
@@ -85,6 +86,7 @@ build_threads = 0
 [sandbox]
 folders = ["/srv/urdr/import"]        # read only
 write_folders = ["/srv/urdr/export"]  # read and write
+folder_roots = ["/srv/editions"]      # administrators may open folders here
 hosts = ["*.example.org"]
 programs = []
 

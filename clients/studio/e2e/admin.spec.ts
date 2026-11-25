@@ -403,6 +403,72 @@ test("administrators add and remove schema sites; the configuration's stay fixed
   await expect(sites.getByRole("row")).toHaveCount(2);
 });
 
+test("administrators open folders under the folder root and hosts to queries", async ({ page, browser }) => {
+  const root = process.env.URDR_FOLDER_ROOT!;
+  const letters = join(root, "letters");
+  const setup = await admin();
+  await setup.createUser("ines", "ines's password");
+  await setup.close();
+
+  await login(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await sections(page).getByRole("button", { name: "Folders and hosts" }).click();
+  await expect(page.getByText("No folder is open, so queries read no files.")).toBeVisible();
+  await expect(page.getByText(`Folders may be opened under ${root}.`)).toBeVisible();
+
+  // Read and write, then read only: the same folder, changed in place.
+  await page.getByRole("button", { name: "Open folder" }).click();
+  const field = dialog(page).getByLabel("Folder on the server");
+  await expect(field).toHaveValue(`${root}/`);
+  await field.fill(letters);
+  await dialog(page).getByLabel("Let queries write here too").check();
+  await dialog(page).getByRole("button", { name: "Open" }).click();
+  await expect(page.getByText(`Queries may now read and write in ${letters}.`)).toBeVisible();
+  const folders = page.getByRole("table", { name: "Open folders" });
+  const row = folders.getByRole("row", { name: letters });
+  await expect(row).toContainText("Read and write");
+  await expect(row).toContainText("Studio");
+  await row.getByRole("button", { name: "Make read only" }).click();
+  await expect(row).toContainText("Read");
+  await expect(row).not.toContainText("Read and write");
+
+  // Outside the folder root the server refuses, and the dialog says why.
+  await page.getByRole("button", { name: "Open folder" }).click();
+  await dialog(page).getByLabel("Folder on the server").fill(join(root, ".."));
+  await dialog(page).getByRole("button", { name: "Open" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("--allow-folder-root");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  await page.getByRole("button", { name: "Open host" }).click();
+  await dialog(page).getByLabel(/^Host/).fill("*.Example.org");
+  await dialog(page).getByRole("button", { name: "Open" }).click();
+  await expect(page.getByText("Queries may now fetch from *.Example.org.")).toBeVisible();
+  const hosts = page.getByRole("table", { name: "Open hosts" });
+  await expect(hosts.getByRole("row", { name: /\*\.example\.org/ })).toContainText("Studio");
+
+  // Others do not see the section, and the server shows them nothing.
+  const as = await loginAs(browser, "ines", "ines's password");
+  await as.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(sections(as).getByRole("button", { name: "Folders and hosts" })).toHaveCount(0);
+  await as.context().close();
+  const ines = await connect({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "ines",
+    password: "ines's password",
+  });
+  expect(await ines.listSandbox()).toEqual({ folderRoots: [], fixedFolders: [], addedFolders: [], fixedHosts: [], addedHosts: [] });
+  await expect(ines.openHost("evil.test")).rejects.toThrow(/administrator/);
+  await ines.close();
+
+  await hosts.getByRole("button", { name: "Close *.example.org" }).click();
+  await dialog(page).getByRole("button", { name: "Close host" }).click();
+  await expect(page.getByText("No host is open, so queries fetch nothing from the web.")).toBeVisible();
+  await row.getByRole("button", { name: `Close ${letters}` }).click();
+  await dialog(page).getByRole("button", { name: "Close folder" }).click();
+  await expect(page.getByText("No folder is open, so queries read no files.")).toBeVisible();
+});
+
 test("shows each user's access, sign-ins and Studio's own preferences", async ({ page, browser }) => {
   const setup = await admin();
   await setup.createDatabase("ledger");

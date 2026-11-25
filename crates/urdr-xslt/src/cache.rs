@@ -258,6 +258,7 @@ impl StylesheetCache {
                 loader: modules.as_ref().map(|r| r as &dyn ModuleLoader),
                 packages: packages.as_ref().map(|r| r as &dyn PackageLoader),
                 streamability: options.streamability,
+                xml11: options.xml11,
             },
         )?;
         let modules = modules.map_or_else(Vec::new, |r| {

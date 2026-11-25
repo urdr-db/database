@@ -67,6 +67,8 @@ export {
   type RoleInfo,
   type SchemaCopy,
   type SchemaState,
+  type OpenFolder,
+  type SandboxState,
   type Durations,
   type RequestMetrics,
   type ServerMetrics,

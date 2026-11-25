@@ -315,6 +315,17 @@ SchemaCopy.plain_http                   audited
 SchemaState.fixed_sites                 audited
 SchemaState.added_sites                 audited
 SchemaState.copies                      audited
+ManageSandbox.action                    shell=yes rust=yes ts=yes studio=yes http=n/a
+ManageSandbox.folder                    shell=yes rust=yes ts=yes studio=yes http=n/a
+ManageSandbox.writable                  shell=yes rust=yes ts=yes studio=yes http=n/a
+ManageSandbox.host                      shell=yes rust=yes ts=yes studio=yes http=n/a
+OpenFolder.path                         shell=yes rust=yes ts=yes studio=yes http=n/a
+OpenFolder.writable                     shell=yes rust=yes ts=yes studio=yes http=n/a
+SandboxState.folder_roots               shell=yes rust=yes ts=yes studio=yes http=n/a
+SandboxState.fixed_folders              shell=yes rust=yes ts=yes studio=yes http=n/a
+SandboxState.added_folders              shell=yes rust=yes ts=yes studio=yes http=n/a
+SandboxState.fixed_hosts                shell=yes rust=yes ts=yes studio=yes http=n/a
+SandboxState.added_hosts                shell=yes rust=yes ts=yes studio=yes http=n/a
 ReadServerLog.after                     audited
 ReadServerLog.limit                     audited
 ServerLogEntry.id                       audited

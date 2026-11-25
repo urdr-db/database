@@ -479,6 +479,21 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
             };
             format!("{action} {what}").trim_end().to_owned()
         }
+        Message::ManageSandbox(m) => {
+            let action =
+                v1::SandboxAction::try_from(m.action).map_or("unknown action", |a| a.as_str_name());
+            let what = if m.host.is_empty() {
+                let mode = if m.writable { " (writable)" } else { "" };
+                if m.folder.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}{mode}", m.folder)
+                }
+            } else {
+                m.host.clone()
+            };
+            format!("{action} {what}").trim_end().to_owned()
+        }
         Message::Grant(m) => grant(&mut at, m.grant.as_ref(), holder(m.holder.as_ref()), "to"),
         Message::Revoke(m) => grant(
             &mut at,
