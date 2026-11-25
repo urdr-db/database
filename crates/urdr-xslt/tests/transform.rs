@@ -1159,11 +1159,12 @@ fn simple_content_merges_adjacent_text() {
           <r a="{f:t()}"><xsl:value-of select="f:t()"/>|<xsl:sequence>{f:t()}</xsl:sequence><xsl:comment>{f:t()}<xsl:sequence select="1, 2"/></xsl:comment></r>
         </xsl:template>
     "#;
-    // Attribute value templates join with spaces; simple content first
-    // merges adjacent text nodes.
+    // Simple content first merges adjacent text nodes, then joins what
+    // is left with spaces: in attribute value templates too (section
+    // 5.6.1 converts their values by the rules of 5.7.2).
     assert_eq!(
         run(body, "<a/>"),
-        "<r xmlns:f=\"f\" a=\"a b\">ab|ab<!--ab 1 2--></r>"
+        "<r xmlns:f=\"f\" a=\"ab\">ab|ab<!--ab 1 2--></r>"
     );
 }
 
@@ -2129,6 +2130,152 @@ fn deterministic_and_cached_functions_keep_their_results() {
         r#"<out same="2 false true" new="2" loud="2" fib="23416728348467685"/>"#
     );
     assert_eq!(sink.take().len(), 2);
+}
+
+#[test]
+fn attribute_value_templates_are_simple_content() {
+    // Adjacent text nodes join without a space and empty ones drop out;
+    // other items take a space between them.
+    let body = r#"<xsl:function name="f:t" as="text()*" xmlns:f="urn:f">
+  <xsl:param name="p"/>
+  <xsl:text/>[<xsl:value-of select="$p"/>]<xsl:text/>
+</xsl:function>
+<xsl:template match="/" xmlns:f="urn:f">
+  <out xsl:exclude-result-prefixes="f" text="{f:t(0)}{f:t(1)}" nodes="{a/text()}" items="{1, 2}{a/b}" mixed="{a/node()}"/>
+</xsl:template>"#;
+    assert_eq!(
+        run(body, "<a>x<b>y</b><b>z</b>w<!--c-->v</a>"),
+        r#"<out text="[0][1]" nodes="xwv" items="1 2y z" mixed="x y z w c v"/>"#
+    );
+}
+
+#[test]
+fn attribute_value_templates_with_xslt_1_behaviour_take_the_first_item() {
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="1.0">
+  <xsl:template match="/"><out first="{{1, 2, 3}}" empty="{{()}}" node="{{a/b}}"><in xsl:version="3.0" all="{{1, 2, 3}}"/></out></xsl:template>
+</xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let tree = parse_source(
+        b"<a><b>y</b><b>z</b></a>",
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap().principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result, &params).unwrap(),
+        r#"<out first="1" empty="" node="y"><in all="1 2 3"/></out>"#
+    );
+}
+
+/// Serves imported modules from memory, by URI.
+struct Modules(HashMap<&'static str, String>);
+
+impl urdr_xslt::ModuleLoader for Modules {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        self.0
+            .get(uri)
+            .map(|t| t.as_bytes().to_vec())
+            .ok_or_else(|| format!("no module {uri}"))
+    }
+}
+
+#[test]
+fn a_static_variable_keeps_its_compile_time_value() {
+    // `$q` is computed when the stylesheet is compiled, from the static
+    // `$p` of the imported module. At run time `$p` is the variable of
+    // higher precedence, which is not static; `$q` does not follow it.
+    let module =
+        |body: &str| format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let loader = Modules(HashMap::from([(
+        "file:///s/a.xsl",
+        module(r#"<xsl:variable name="p" static="yes" select="1"/>"#),
+    )]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = module(
+        r#"<xsl:import href="a.xsl"/>
+           <xsl:variable name="p" select="0"/>
+           <xsl:variable name="q" static="yes" select="$p + 10"/>
+           <xsl:template name="xsl:initial-template"><out p="{$p}" q="{$q}"/></xsl:template>"#,
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let result = transform(&s, TransformOptions::default())
+        .unwrap()
+        .principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result, &params).unwrap(),
+        r#"<out p="0" q="11"/>"#
+    );
+}
+
+#[test]
+fn apply_imports_looks_only_at_modules_imported_into_the_current_level() {
+    // `b` is imported after `a`, so it has higher precedence, but `a` is
+    // not imported into `b`: `xsl:apply-imports` in a rule of `b` goes
+    // to the built-in rule, not to `a`'s rule. From the importing module
+    // both are reached, the higher precedence first.
+    let module =
+        |body: &str| format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let loader = Modules(HashMap::from([
+        (
+            "file:///s/a.xsl",
+            module(r#"<xsl:template match="x">A<xsl:apply-imports/></xsl:template>"#),
+        ),
+        (
+            "file:///s/b.xsl",
+            module(
+                r#"<xsl:template match="x">B<xsl:apply-imports/></xsl:template>
+                   <xsl:template match="y">b<xsl:next-match/></xsl:template>"#,
+            ),
+        ),
+    ]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = module(
+        r#"<xsl:import href="a.xsl"/><xsl:import href="b.xsl"/>
+           <xsl:template match="/"><out><xsl:apply-templates select="r/*"/></out></xsl:template>
+           <xsl:template match="x">M<xsl:apply-imports/></xsl:template>
+           <xsl:template match="y">m<xsl:apply-imports/></xsl:template>"#,
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let tree = parse_source(
+        b"<r><x>1</x><y>2</y></r>",
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap().principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result, &params).unwrap(),
+        "<out>MB1mb2</out>"
+    );
 }
 
 #[test]

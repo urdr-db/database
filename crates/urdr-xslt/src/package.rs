@@ -1533,6 +1533,7 @@ pub(crate) fn link(
             .unwrap_or(0);
         for mut d in linked.declarations {
             d.precedence += base;
+            d.imports_from += base;
             if d.package == 0 {
                 d.package = *uses;
             }
@@ -1556,6 +1557,9 @@ pub(crate) fn link(
             overrides.push(Declaration {
                 element: o,
                 precedence: u.precedence,
+                // `xsl:apply-imports` in an overriding rule goes on to
+                // every rule below it, those of the used packages too.
+                imports_from: 0,
                 package: 0,
             });
         }
@@ -1654,7 +1658,11 @@ pub(crate) fn link(
             }
         }
     }
-    let mut mine: Vec<Declaration> = own.into_iter().chain(overrides).collect();
+    let own = own.into_iter().map(|mut d| {
+        d.imports_from += base;
+        d
+    });
+    let mut mine: Vec<Declaration> = own.chain(overrides).collect();
     for d in &mut mine {
         d.precedence += base;
     }

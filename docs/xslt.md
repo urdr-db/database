@@ -105,7 +105,13 @@ stylesheet text
      every match in the document and checking that the node is one of
      them;
    - a template in a **union pattern** becomes one rule per alternative,
-     each with its own next rule, which is how `xsl:next-match` works;
+     each with its own next rule, which is how `xsl:next-match` works.
+     `xsl:apply-imports` goes on to the rules of lower import precedence
+     that come from modules imported into the stylesheet level of the
+     current rule (section 6.8): each declaration records the lowest
+     precedence among those modules (`Declaration::imports_from`), and
+     the rules between it and the level's own precedence are the ones
+     tried, so a module imported beside the level is not reached;
      a mode's rules are tested best first, and when eight or more of
      them each match elements of one name (the last step of the pattern
      is `child::` with a name test), a map built once per run (`mx{i}_{k}`)
@@ -125,7 +131,15 @@ stylesheet text
      no tunnel parameters of its own does not merge a new map;
    - `xsl:function`, global variables and parameters become prolog
      declarations; sequence constructors become sequences, `let`
-     clauses and constructors. A function declared
+     clauses and constructors. A static variable is given the value it
+     had when the stylesheet was compiled, as a static parameter is, so
+     a variable of higher import precedence that is not static and has
+     the name of a static one its expression used does not change it.
+     An attribute value template makes each expression's value into a
+     string as simple content with a space between items (section 5.6),
+     so adjacent text nodes join without a space; with XSLT 1.0
+     behaviour only the first item of the atomized value is used
+     (section 5.6.1). A function declared
      `new-each-time="no"` is marked `memo`: a call whose arguments
      hold only nodes and atomic values reuses the result of an earlier
      call with identical arguments (the same nodes, atomic values of the

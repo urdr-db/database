@@ -156,6 +156,16 @@ fn id_and_idref_read_the_dtd() {
         eval_in("idref('a') ! name(), count(idref('b'))", Some(d.clone())).unwrap(),
         "ref refs 1"
     );
+    // Each string given to `idref` is one ID: it is not split at
+    // whitespace as the strings of `id` are.
+    assert_eq!(
+        eval_in(
+            "count(idref('a b')), count(idref(('a', 'b')))",
+            Some(d.clone())
+        )
+        .unwrap(),
+        "0 2"
+    );
     assert_eq!(
         eval_in("element-with-id('a') is id('a')", Some(d)).unwrap(),
         "true"
