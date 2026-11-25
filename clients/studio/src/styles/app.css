@@ -996,19 +996,6 @@ textarea.input.mono {
   font-size: var(--sm);
 }
 
-.titlebar .server-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 4px;
-  flex: none;
-}
-
-.titlebar .address {
-  font-family: var(--font-code);
-  font-size: var(--sm);
-  color: var(--muted);
-}
-
 .titlebar .user {
   color: var(--muted);
 }
@@ -1134,6 +1121,12 @@ textarea.input.mono {
 .statusline .first {
   margin-left: 23px;
   color: var(--text);
+}
+
+/* The server's address, which the title bar showed before; its saved
+   name is the tooltip. */
+.statusline .address {
+  font-family: var(--font-code);
 }
 
 .statusline .right {
@@ -4262,23 +4255,6 @@ body[data-resizing="y"] {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-}
-
-.titlebar .title-project {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px 0 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--sm);
-}
-
-.titlebar .title-project:hover {
-  background: var(--hover);
 }
 
 .project-rows {
