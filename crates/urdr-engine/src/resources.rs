@@ -10,13 +10,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind, STREAM_MIN_BYTES};
 use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, ParsedDocument, StoredDocument};
 use urdr_security::access::{AccessControl, AccessError, Action, Grant, Privilege};
+use urdr_security::sandbox::Sandbox;
 use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Txn, TxnError};
 use urdr_xdm::AtomicValue;
@@ -224,6 +225,9 @@ pub(crate) struct Resources {
     pub(crate) plans: crate::plans::PlanCache,
     /// Threads an index build uses; 0 for the default.
     build_threads: usize,
+    /// What queries may reach outside the database (architecture
+    /// invariant 15); set by `Engine::with_sandbox`.
+    sandbox: RwLock<Arc<Sandbox>>,
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -489,7 +493,18 @@ impl Resources {
             stylesheets: urdr_xslt::StylesheetCache::default(),
             plans: crate::plans::PlanCache::default(),
             build_threads,
+            sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
         })
+    }
+
+    /// What queries may reach outside the database.
+    pub(crate) fn sandbox(&self) -> Arc<Sandbox> {
+        Arc::clone(&self.sandbox.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Puts `sandbox` in place of what queries may reach.
+    pub(crate) fn set_sandbox(&self, sandbox: Sandbox) {
+        *self.sandbox.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(sandbox);
     }
 
     fn lock(&self) -> MutexGuard<'_, BTreeMap<String, Arc<Worker>>> {
@@ -1446,6 +1461,12 @@ impl Resources {
         let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first, base);
         let mut out = Available {
             default: wanted.default.clone(),
+            outside: Some(crate::outside::Outside::new(
+                self.sandbox(),
+                Arc::clone(&self.access),
+                user,
+                memory,
+            )),
             ..Available::default()
         };
         let mut plan = Some(plan);
