@@ -192,7 +192,11 @@ that collection still give correct answers, but take the slower route:
 value lookups go through the path index, as with `path_index` off,
 full-text searches read the text, and range comparisons walk the nodes.
 If the server stops before the build, the next open of the database
-finishes it.
+finishes it. The build reads each document once for all of these indexes
+and needs the database to itself: it answers "busy" while a transaction
+or a query's results are still open, and if a document is stored in that
+collection while it runs, the indexes stay deferred, with correct answers
+by the slower route, until the next build.
 
 **API:** the clients' `defer_value_index` / `deferValueIndex` turn it
 off and `build_value_indexes` / `buildValueIndexes` build every deferred

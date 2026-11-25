@@ -51,6 +51,13 @@ its own evaluator. The engine's XQuery evaluator compiles each key
 expression again per thread, so the keys are the same. An evaluator that
 offers none keeps the build on the database thread.
 
+The build of the indexes a bulk import deferred (decision `bulk-import`)
+runs these three as one pipeline since 25 Nov 2026: a helper decodes a
+document once and finds its value entries, its words in every full-text
+index and its keys in every range index, and the database thread hands
+them to the three builders in document order. Building one index on a
+collection that holds documents still uses that index's own build.
+
 Chosen over staying on one core (simpler, but the full-text and value
 index steps of a load would stay serial) and over helpers that each
 take a batch of documents in turn (tried first: it gained nothing,
