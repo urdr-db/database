@@ -472,6 +472,19 @@ fn try_(e: Expr, fallback: Expr) -> Expr {
     })
 }
 
+/// `e`, or `false()` where evaluating it raises an error, as an error in
+/// a pattern means no match (section 5.5.4); but a circularity
+/// (`XTDE0640`, `XTDE3400`, raised through [`guarded`]) is passed on.
+fn pattern_try(e: Expr) -> Expr {
+    parse_template(
+        &format!(
+            "try {{ $Q{{{GEN_NS}}}_e }} catch err:XTDE0640 | err:XTDE3400 {{ error($err:code, $err:description, $err:value) }} catch * {{ false() }}"
+        ),
+        vec![("_e", e)],
+    )
+    .unwrap_or_else(|_| false_())
+}
+
 /// `e1 ! e2`.
 fn map_op(lhs: Expr, rhs: Expr) -> Expr {
     binary(BinaryOp::SimpleMap, lhs, rhs)
@@ -4251,7 +4264,7 @@ impl Gen<'_> {
             ExprKind::ContextItem => fn_("exists", vec![x]),
             // An error in the predicate means no match (section 5.5.4).
             ExprKind::Filter { .. } if filter_on_context(p) => {
-                try_(fn_("exists", vec![replace_context(p.clone(), x)]), false_())
+                pattern_try(fn_("exists", vec![replace_context(p.clone(), x)]))
             }
             ExprKind::Path { root, steps } if steps.is_empty() && *root == PathRoot::Root => {
                 instance_of(x, KindTest::Document(None))
@@ -4328,10 +4341,10 @@ impl Gen<'_> {
                 }
                 and(
                     instance_of(x.clone(), KindTest::AnyKind),
-                    try_(
-                        fn_("exists", vec![binary(BinaryOp::Intersect, candidates, x)]),
-                        false_(),
-                    ),
+                    pattern_try(fn_(
+                        "exists",
+                        vec![binary(BinaryOp::Intersect, candidates, x)],
+                    )),
                 )
             }
         }
@@ -4654,6 +4667,20 @@ fn avt_text(e: &XslElement, attr: &str) -> Option<String> {
     }
 }
 
+/// `body`, evaluated through `urdr:guard` with the key `key` (a string):
+/// evaluating it again with the same key in the course of evaluating it
+/// raises `code` (a circularity, such as `XTDE0640` or `XTDE3400`)
+/// instead of recursing without end.
+fn guarded(key: Expr, code: &str, body: Expr) -> Result<Expr> {
+    parse_template(
+        &format!(
+            "Q{{{}}}guard($Q{{{GEN_NS}}}_key, '{code}', function() {{ $Q{{{GEN_NS}}}_body }})",
+            urdr_xq_functions::URDR_NAMESPACE,
+        ),
+        vec![("_key", key), ("_body", body)],
+    )
+}
+
 fn error_call(code: &str, message: &str) -> Expr {
     fn_(
         "error",
@@ -4762,8 +4789,25 @@ impl Gen<'_> {
                 let n = qname_of(x, "name").unwrap_or_default();
                 let value = self.variable_value(x)?;
                 let value = coerce(value, type_attr(x).as_ref(), "XTTE0570");
-                let rest = self.constructor(&instrs[k + 1..])?;
-                out.push(let_(name(&n.0, &n.1), value, rest));
+                let mut rest = self.constructor(&instrs[k + 1..])?;
+                let v = name(&n.0, &n.1);
+                // A variable nothing refers to is not evaluated, as XPath
+                // 3.1 section 2.3.4 allows for values a result does not
+                // need, so a circularity through it is no error.
+                let mut used = false;
+                let _ = walk_exprs(&mut rest, &mut |x| {
+                    if let ExprKind::VarRef(r) = &x.kind {
+                        used |= r.uri == v.uri && r.local == v.local;
+                    }
+                    Ok(())
+                });
+                // Its expression stays, never evaluated, for the static
+                // errors it may hold.
+                out.push(if used {
+                    let_(v, value, rest)
+                } else {
+                    seq(vec![if_(false_(), value, empty()), rest])
+                });
                 return Ok(seq(out));
             }
             out.push(self.instruction(i)?);
@@ -6128,6 +6172,16 @@ impl Gen<'_> {
                 ),
                 holes,
             )?;
+            // A key whose patterns or values need the key itself is
+            // circular: XTDE0640.
+            let table = guarded(
+                string(&format!(
+                    "key Q{{{}}}{}",
+                    self.keys[i].0.0, self.keys[i].0.1
+                )),
+                "XTDE0640",
+                table,
+            )?;
             let as_string = if string_keys == Some(true) {
                 " ! string(.)"
             } else {
@@ -6187,6 +6241,14 @@ impl Gen<'_> {
         let body = parse_template(
             &format!("{nodes}[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"),
             holes,
+        )?;
+        let body = guarded(
+            string(&format!(
+                "key Q{{{}}}{}",
+                self.keys[i].0.0, self.keys[i].0.1
+            )),
+            "XTDE0640",
+            body,
         )?;
         Ok(vec![PrologDecl::Function {
             annotations: Vec::new(),
@@ -6852,7 +6914,13 @@ impl Gen<'_> {
                 let sel = self.x(x, "select")?;
                 let validation = self.validation(x)?;
                 let sets = self.use_attribute_sets(x, x.text("use-attribute-sets"))?;
-                let c = validation.content(attributes_first(seq(vec![sets, content(self)?]))?);
+                // A `select` changes the focus, which clears the current
+                // template rule.
+                let absent = self.rule_absent;
+                self.rule_absent |= sel.is_some();
+                let body = content(self);
+                self.rule_absent = absent;
+                let c = validation.content(attributes_first(seq(vec![sets, body?]))?);
                 let dot = || ex(ExprKind::ContextItem);
                 // `copy-namespaces="no"` leaves out the element's own
                 // namespaces; namespace fixup adds those its names use.
@@ -7107,11 +7175,30 @@ impl Gen<'_> {
                         "accumulator-applicable",
                         vec![gvar("node"), gvar("name")],
                     ),
-                    call(
-                        GEN_NS,
-                        &format!("acc{i}"),
-                        vec![gvar("node"), gvar("after")],
-                    ),
+                    // An accumulator rule that needs its own
+                    // accumulator's value at the same node is XTDE3400.
+                    // A value that is known already, such as the value
+                    // before a node in a rule of its end phase, is no
+                    // circularity.
+                    guarded(
+                        fn_(
+                            "string-join",
+                            vec![
+                                seq(vec![
+                                    string(&format!("accumulator {}", self.accumulators[i].0)),
+                                    fn_("generate-id", vec![gvar("node")]),
+                                    fn_("string", vec![gvar("after")]),
+                                ]),
+                                string(" "),
+                            ],
+                        ),
+                        "XTDE3400",
+                        call(
+                            GEN_NS,
+                            &format!("acc{i}"),
+                            vec![gvar("node"), gvar("after")],
+                        ),
+                    )?,
                     error_call(
                         "XTDE3362",
                         "the accumulator does not apply to the tree of the context node",
@@ -7202,7 +7289,7 @@ impl Gen<'_> {
                 // `$value` is the accumulator's value so far.
                 let value = let_(name("", "value"), gvar("v"), map_op(gvar("n"), value));
                 let value = coerce(value, ty.as_ref(), "XTTE0570");
-                chain = if_(try_(test, false_()), value, chain);
+                chain = if_(pattern_try(test), value, chain);
             }
             out.push(PrologDecl::Function {
                 annotations: Vec::new(),

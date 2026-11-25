@@ -201,6 +201,20 @@ stylesheet text
      declared streamable may apply to it too, which the specification
      allows. A copy made with `copy-accumulators="yes"` keeps the nodes
      themselves (below), so it keeps their accumulators;
+   - circularities that would otherwise recurse until the stack runs out
+     are errors: an accumulator rule that needs its own accumulator's
+     value at the node it is computing, directly or through other
+     accumulators, is `XTDE3400`, and a key whose pattern or `use` needs
+     the key itself is `XTDE0640`. A value that is known already, such as
+     the value before a node in a rule of the node's end phase, is no
+     circularity. The generated code computes each accumulator value and
+     each key's index through `urdr:guard`. An error in a pattern still
+     means no match, but these two pass through. A local variable nothing
+     refers to is not evaluated, so a circularity through it is no error;
+     its expression is still compiled, for its static errors;
+   - `xsl:copy` with `select` clears the current template rule, as the
+     other instructions that change the focus do, so `xsl:next-match` or
+     `xsl:apply-imports` inside it is `XTDE0560`;
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of

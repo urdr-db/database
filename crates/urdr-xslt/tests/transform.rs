@@ -1816,6 +1816,76 @@ fn accumulators_apply_to_the_trees_that_name_them() {
 }
 
 #[test]
+fn circularities_are_errors_not_endless_recursion() {
+    // An accumulator rule that needs its own accumulator is XTDE3400,
+    // also through another accumulator.
+    let own = r##"
+        <xsl:mode use-accumulators="#all"/>
+        <xsl:accumulator name="a" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + accumulator-before('a')"/>
+        </xsl:accumulator>
+        <xsl:template match="b"><xsl:value-of select="accumulator-after('a')"/></xsl:template>"##;
+    assert_eq!(error(own, "<a><b/></a>"), "XTDE3400");
+    let through = r##"
+        <xsl:mode use-accumulators="#all"/>
+        <xsl:accumulator name="a" initial-value="0">
+          <xsl:accumulator-rule match="b" select="accumulator-after('c')"/>
+        </xsl:accumulator>
+        <xsl:accumulator name="c" initial-value="0">
+          <xsl:accumulator-rule match="b" select="accumulator-after('a')"/>
+        </xsl:accumulator>
+        <xsl:template match="b"><xsl:value-of select="accumulator-after('a')"/></xsl:template>"##;
+    assert_eq!(error(through, "<a><b/></a>"), "XTDE3400");
+    // A key whose pattern uses the key is XTDE0640, though an error in a
+    // pattern otherwise means no match.
+    let key = r#"
+        <xsl:key name="k" match="key('k', '1')" use="."/>
+        <xsl:template match="/"><out><xsl:value-of select="key('k', '2')"/></out></xsl:template>"#;
+    assert_eq!(error(key, "<a>1</a>"), "XTDE0640");
+    // Accumulators that read each other's values on other nodes are fine.
+    let fine = r##"
+        <xsl:mode use-accumulators="#all"/>
+        <xsl:accumulator name="a" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:accumulator name="c" initial-value="0">
+          <xsl:accumulator-rule match="b" select="accumulator-before('a') * 10"/>
+        </xsl:accumulator>
+        <xsl:template match="/"><out><xsl:apply-templates select="//b"/></out></xsl:template>
+        <xsl:template match="b"><xsl:value-of select="accumulator-after('c')"/>,</xsl:template>"##;
+    assert_eq!(run(fine, "<a><b/><b/></a>"), "<out>10,20,</out>");
+    // A variable nothing refers to is not evaluated, so a circularity
+    // through it is no error.
+    let unused = r#"
+        <xsl:variable name="x" select="f:f(1)" xmlns:f="urn:f"/>
+        <xsl:function name="f:f" xmlns:f="urn:f">
+          <xsl:param name="a"/>
+          <xsl:variable name="b" select="$x"/>
+          <xsl:sequence select="$a + 2"/>
+        </xsl:function>
+        <xsl:template match="/"><out><xsl:value-of select="$x"/></out></xsl:template>"#;
+    assert_eq!(run(unused, "<a/>"), "<out>3</out>");
+}
+
+#[test]
+fn next_match_needs_a_current_rule_after_copy_select() {
+    // `xsl:copy select` changes the focus, which clears the current
+    // template rule: `xsl:next-match` inside it is XTDE0560.
+    let body = r#"
+        <xsl:template match="b" priority="1"><x/></xsl:template>
+        <xsl:template match="b" priority="2">
+          <xsl:copy select=".."><xsl:next-match/></xsl:copy>
+        </xsl:template>
+        <xsl:template match="/"><out><xsl:apply-templates select="//b"/></out></xsl:template>"#;
+    assert_eq!(error(body, "<a><b/></a>"), "XTDE0560");
+    let without_select = r#"
+        <xsl:template match="b" priority="1"><x/></xsl:template>
+        <xsl:template match="b" priority="2"><xsl:copy><xsl:next-match/></xsl:copy></xsl:template>
+        <xsl:template match="/"><out><xsl:apply-templates select="//b"/></out></xsl:template>"#;
+    assert_eq!(run(without_select, "<a><b/></a>"), "<out><b><x/></b></out>");
+}
+
+#[test]
 fn many_rules_by_element_name_keep_their_order() {
     // Eight or more rules that each name one element are picked by the
     // element's name; rules that name no element still rank among them.
