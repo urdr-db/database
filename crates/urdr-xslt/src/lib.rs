@@ -33,6 +33,7 @@ pub mod pattern;
 mod schema;
 pub mod space;
 pub mod static_eval;
+pub mod streamability;
 pub mod transform;
 pub mod tree;
 pub mod xpath;

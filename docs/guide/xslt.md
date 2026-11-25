@@ -241,7 +241,9 @@ stays fast.
 ## Not yet
 
 - Running a stylesheet from Studio.
-- Streaming (`xsl:stream`).
+- Streaming large documents in bounded memory. Stylesheets written for
+  streaming (`streamable="yes"` modes, `xsl:source-document`,
+  accumulators) run, but read each document whole.
 - Some of schema-aware XSLT: schema location hints (`xsi:schemaLocation`)
   in the documents validated, and checking ENTITY values against a
   document's unparsed entities.

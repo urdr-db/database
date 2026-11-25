@@ -226,6 +226,7 @@ impl XsltProcessor for UrdrXsltProcessor {
             static_params,
             loader: Some(&FileLoader),
             packages: Some(&library),
+            streamability: crate::xslt::run::TARGET_FEATURES.contains(&"streaming"),
         };
         let stylesheet =
             match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {

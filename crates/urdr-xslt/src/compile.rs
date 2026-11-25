@@ -107,6 +107,11 @@ pub struct CompileOptions<'a> {
     pub loader: Option<&'a dyn ModuleLoader>,
     /// Finds the packages `xsl:use-package` names; `None` finds none.
     pub packages: Option<&'a dyn PackageLoader>,
+    /// Check that the constructs declared streamable are guaranteed
+    /// streamable (section 19.10), as a processor offering the streaming
+    /// feature must: `XTSE3430` otherwise. Off, they simply run without
+    /// streaming.
+    pub streamability: bool,
 }
 
 impl std::fmt::Debug for CompileOptions<'_> {
@@ -118,6 +123,7 @@ impl std::fmt::Debug for CompileOptions<'_> {
             )
             .field("loader", &self.loader.is_some())
             .field("packages", &self.packages.is_some())
+            .field("streamability", &self.streamability)
             .finish()
     }
 }
@@ -371,6 +377,9 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
         .at(Some(c.out.sources.location(c.out.root_pos))));
     }
     crate::analyze::check(&c.out)?;
+    if options.streamability {
+        crate::streamability::check(&c.out)?;
+    }
     Ok(c.out)
 }
 
@@ -424,7 +433,11 @@ fn used_package(
             return Err(fail("XTSE3000", format!("{uri} is not an xsl:package")));
         }
         c.link()?;
-        crate::analyze::check(&c.out)
+        crate::analyze::check(&c.out)?;
+        if options.streamability {
+            crate::streamability::check(&c.out)?;
+        }
+        Ok(())
     });
     out.sources = std::mem::take(&mut c.out.sources);
     out.xpath = std::mem::take(&mut c.out.xpath);
