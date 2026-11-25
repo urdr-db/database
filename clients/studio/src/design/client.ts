@@ -34,7 +34,7 @@ import {
   type TransformResult,
   type ValidationReport,
 } from "@urdr/client";
-import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, LETTER_OUTLINE, PLAN, ROLES, SCHEMAS, serverLog, USERS } from "./fixtures";
+import { BACKUPS, DOCUMENTS, EMPTY_COLLECTIONS, grantsOf, INDEXES, LETTER_OUTLINE, PLAN, ROLES, SANDBOX, SCHEMAS, serverLog, USERS } from "./fixtures";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -60,7 +60,7 @@ class DesignServer {
   /** As the real client's handshake: what the server is and speaks. */
   readonly welcome = {
     serverVersion: "design stand-in",
-    version: { major: 1, minor: 13 },
+    version: { major: 1, minor: 15 },
     languages: ["XQUERY31", "XPATH31", "XQUF30", "XSLT30"],
     authMechanisms: [],
     maxFrameSize: 0,
@@ -74,6 +74,7 @@ class DesignServer {
   private indexes = clone(INDEXES);
   private backups = clone(BACKUPS);
   private schemas = clone(SCHEMAS);
+  private sandbox = clone(SANDBOX);
   private log: ServerLogEntry[] = serverLog();
   private started = Date.now();
   private requestCount = 0;
@@ -339,6 +340,41 @@ class DesignServer {
     await wait();
     this.schemas.copies = this.schemas.copies.filter((c) => !urls.includes(c.url));
     return clone(this.schemas);
+  }
+
+  // ---- folders and hosts ----
+
+  async listSandbox() {
+    await wait();
+    return clone(this.sandbox);
+  }
+
+  async openFolder(path: string, writable = false) {
+    await wait();
+    if (!this.sandbox.folderRoots.some((r) => path.startsWith(`${r}/`))) {
+      throw new Error(`${path} lies outside every folder root; the server's configuration names them with --allow-folder-root`);
+    }
+    this.sandbox.addedFolders = [...this.sandbox.addedFolders.filter((f) => f.path !== path), { path, writable }];
+    return clone(this.sandbox);
+  }
+
+  async closeFolder(path: string) {
+    await wait();
+    this.sandbox.addedFolders = this.sandbox.addedFolders.filter((f) => f.path !== path);
+    return clone(this.sandbox);
+  }
+
+  async openHost(host: string) {
+    await wait();
+    const h = host.toLowerCase();
+    if (!this.sandbox.addedHosts.includes(h) && !this.sandbox.fixedHosts.includes(h)) this.sandbox.addedHosts.push(h);
+    return clone(this.sandbox);
+  }
+
+  async closeHost(host: string) {
+    await wait();
+    this.sandbox.addedHosts = this.sandbox.addedHosts.filter((h) => h !== host.toLowerCase());
+    return clone(this.sandbox);
   }
 
   // ---- indexes ----

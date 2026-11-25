@@ -1,7 +1,7 @@
 // Sample data for design mode (`npm run design`): what the stand-in server
 // (`./client.ts`) holds when the page opens. Change it freely to see a
 // screen with more, less or odder data; nothing here reaches a real server.
-import type { BackupInfo, CollectionIndexes, Grant, OutlineElement, RoleInfo, SchemaOutline, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
+import type { BackupInfo, CollectionIndexes, Grant, OutlineElement, RoleInfo, SandboxState, SchemaOutline, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 
 /** Stored documents, by database, then by path inside it. */
 export const DOCUMENTS: Record<string, Record<string, string>> = {
@@ -178,6 +178,17 @@ export const SCHEMAS: SchemaState = {
     { url: "https://www.tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng", source: "https://www.tei-c.org/release/xml/tei/custom/schema/relaxng/tei_all.rng", bytes: 2_734_112, fetched: new Date(Date.now() - 9 * DAY), plainHttp: false },
     { url: "http://schemas.example.org/old.xsd", source: "http://schemas.example.org/old.xsd", bytes: 14_220, fetched: new Date(Date.now() - 30 * DAY), plainHttp: true },
   ],
+};
+
+export const SANDBOX: SandboxState = {
+  folderRoots: ["/srv/editions"],
+  fixedFolders: [{ path: "/srv/urdr/import", writable: false }],
+  addedFolders: [
+    { path: "/srv/editions/haller/facsimiles", writable: false },
+    { path: "/srv/editions/export", writable: true },
+  ],
+  fixedHosts: ["www.tei-c.org"],
+  addedHosts: ["*.geonames.org"],
 };
 
 /** The server log as the page opens; the stand-in adds to it as Studio asks. */

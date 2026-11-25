@@ -300,7 +300,12 @@ export function App() {
       { label: "Go to Logs", words: "requests history metrics server log", hint, icon: "logs", run: () => openManaged("Logs", () => setPage("logs")) },
       ...(perms.canManageUsers() ? [section("Go to Users", "users", "settings people accounts"), section("Go to Roles", "roles", "settings grants permissions")] : []),
       ...(switchable ? [section("Go to Backups", "backups", "settings restore"), section("Go to Indexes", "indexes", "settings full-text range value")] : []),
-      ...(perms.isAdmin() ? [section("Go to Schema sites", "schemas", "settings schema download allow")] : []),
+      ...(perms.isAdmin()
+        ? [
+            section("Go to Schema sites", "schemas", "settings schema download allow"),
+            section("Go to Folders and hosts", "sandbox", "settings sandbox files folder host network allow open"),
+          ]
+        : []),
     ];
     return [
       { label: "New query", words: "tab xquery", icon: "query", badge: "plus", run: () => openQuery("", null) },
