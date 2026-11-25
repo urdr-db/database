@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use urdr_engine::{
     AccessControl, CancelToken, DocumentRef, Engine, EngineError, Grant, OutputMethod, Privilege,
-    QueryRequest, ScramCredential, Session, StoreMode,
+    QueryRequest, ScramCredential, Session, StoreMode, TransformRequest,
 };
 
 const TEXT: &str = r#"xquery version "3.1";
@@ -342,6 +342,91 @@ fn an_error_in_a_module_names_its_place_and_points_at_the_import() {
 }
 
 #[test]
+fn a_runtime_error_in_a_module_names_its_place() {
+    let (_dir, e) = engine();
+    // An error in the query itself keeps its span.
+    let a = e.session("admin");
+    let err = run(&a, &format!("{}, 1 div 0", import("/ed/modules/text.xqm"))).unwrap_err();
+    assert_eq!(err.code.local_name, "FOAR0001");
+    assert!(!err.message.starts_with("in module"), "{}", err.message);
+    assert!(err.span.is_some());
+
+    module(
+        &e,
+        "modules/util.xqm",
+        "module namespace u = \"urn:edition:util\";\n\ndeclare function u:upper($s) {\n  error(xs:QName(\"u:bad\"), \"no \" || $s)\n};\n",
+    );
+    let err = run(&a, &import("/ed/modules/text.xqm")).unwrap_err();
+    assert_eq!(
+        err.message,
+        "in module /ed/modules/util.xqm, line 4, column 3: no letter"
+    );
+    // The span would be in the module's text, not the query's.
+    assert_eq!(err.span, None);
+
+    // A function item of the query that a module calls is the query's.
+    module(
+        &e,
+        "modules/util.xqm",
+        "module namespace u = \"urn:edition:util\";\ndeclare function u:apply($f) { $f() };\n",
+    );
+    let q = r#"import module namespace u = "urn:edition:util" at "/ed/modules/util.xqm";
+               u:apply(function () { 1 div 0 })"#;
+    let err = run(&a, q).unwrap_err();
+    assert_eq!(err.code.local_name, "FOAR0001");
+    assert!(!err.message.starts_with("in module"), "{}", err.message);
+    assert!(err.span.is_some());
+}
+
+#[test]
+fn a_module_s_own_place_is_its_base_uri() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    a.create_collection("ed", "modules/data").unwrap();
+    a.store_document(
+        "ed",
+        "modules/data/names.xml",
+        StoreMode::Upsert,
+        b"<names><n>Haller</n></names>".to_vec(),
+    )
+    .unwrap();
+    module(
+        &e,
+        "modules/util.xqm",
+        r#"module namespace u = "urn:edition:util";
+declare function u:base() { static-base-uri() };
+declare function u:names() { doc("data/names.xml")//n/string() };
+declare function u:there() { doc-available("data/names.xml") };
+declare function u:resolved() { resolve-uri("data/names.xml") };
+declare function u:computed($p) { doc($p)//n/string() };
+"#,
+    );
+    let q = r#"declare base-uri "/ed/queries/";
+               import module namespace u = "urn:edition:util" at "../modules/util.xqm";
+               u:base(), static-base-uri(), u:names(), u:there(), u:resolved()"#;
+    let unescaped: Vec<String> = run(&a, q)
+        .unwrap()
+        .iter()
+        .map(|s| s.replace("\\/", "/"))
+        .collect();
+    assert_eq!(
+        unescaped,
+        [
+            r#""urdr:/ed/modules/util.xqm""#,
+            r#""/ed/queries/""#,
+            r#""Haller""#,
+            "true",
+            r#""urdr:/ed/modules/data/names.xml""#,
+        ]
+    );
+    // A computed relative URI resolves against the module too, once it
+    // reaches the module's code.
+    let q = r#"import module namespace u = "urn:edition:util" at "/ed/modules/util.xqm";
+               u:computed("/ed/modules/data/names.xml")"#;
+    assert_eq!(run(&a, q).unwrap(), [r#""Haller""#]);
+}
+
+#[test]
 fn load_xquery_module_reads_stored_modules_too() {
     let (_dir, e) = engine();
     let a = e.session("admin");
@@ -472,4 +557,174 @@ fn a_collection_everyone_writes_holds_modules_only_for_everyone() {
     let message = error(run(&e.session("reader"), &q));
     assert!(message.starts_with("err:XQST0059"), "{message}");
     assert!(error(run(&a, &q)).contains("users guest, reader"));
+}
+
+const XSL: &str = "http://www.w3.org/1999/XSL/Transform";
+
+/// A stylesheet that writes `text`, or imports `import` and calls its
+/// template `t`.
+fn stylesheet(e: &Engine, path: &str, text: Option<&str>, import: Option<&str>) {
+    let body = match (text, import) {
+        (Some(t), _) => format!(r#"<xsl:template name="t">{t}</xsl:template>"#),
+        (None, Some(i)) => format!(r#"<xsl:import href="{i}"/>"#),
+        (None, None) => String::new(),
+    };
+    let sheet = format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="{XSL}">{body}
+             <xsl:output method="text"/>
+             <xsl:template name="xsl:initial-template"><xsl:call-template name="t"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    e.session("admin")
+        .store_document("ed", path, StoreMode::Upsert, sheet.into_bytes())
+        .unwrap();
+}
+
+fn transform(e: &Engine, user: &str, path: &str) -> Result<String, EngineError> {
+    let request = TransformRequest {
+        stylesheet: DocumentRef {
+            database: "ed".into(),
+            path: path.into(),
+        },
+        ..TransformRequest::default()
+    };
+    let out = e.session(user).transform(&request, &CancelToken::new())?;
+    Ok(String::from_utf8(out.principal.data).unwrap())
+}
+
+#[test]
+fn stylesheets_follow_the_same_rule() {
+    let (_dir, e) = engine();
+    team(&e);
+    // `modules` is the developer's; `lib` only administrators change.
+    stylesheet(&e, "modules/dev.xsl", Some("dev"), None);
+    stylesheet(&e, "lib/admin.xsl", None, Some("../modules/dev.xsl"));
+    stylesheet(&e, "lib/own.xsl", Some("own"), None);
+
+    // The reader holds nothing the developer lacks.
+    assert_eq!(transform(&e, "reader", "modules/dev.xsl").unwrap(), "dev");
+    let a = e.session("admin");
+    a.grant_user(
+        "reader",
+        Grant::Collection {
+            database: "ed".into(),
+            collection: "lib".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    // Once the reader may read `lib`, which the developer may not, the
+    // developer's stylesheet no longer runs for them.
+    let refused = transform(&e, "reader", "modules/dev.xsl").unwrap_err();
+    assert_eq!(refused.code.local_name, "PERM0001", "{}", refused.message);
+    assert!(
+        refused
+            .message
+            .starts_with("/ed/modules/dev.xsl may be changed by someone"),
+        "{}",
+        refused.message
+    );
+
+    // An administrator runs the developer's stylesheet neither as the
+    // principal module nor through `xsl:import`, and is told by whom.
+    let refused = transform(&e, "admin", "modules/dev.xsl").unwrap_err();
+    assert!(
+        refused.message.contains("may be changed by user dev"),
+        "{}",
+        refused.message
+    );
+    let refused = transform(&e, "admin", "lib/admin.xsl").unwrap_err();
+    assert_eq!(refused.code.local_name, "XTSE0165");
+    assert!(
+        refused
+            .message
+            .contains("/ed/modules/dev.xsl may be changed by user dev"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(transform(&e, "admin", "lib/own.xsl").unwrap(), "own");
+
+    // `fn:transform` in a query loads it the same way.
+    let q = r#"transform(map { "stylesheet-location": "/ed/modules/dev.xsl",
+                               "initial-template": QName("http://www.w3.org/1999/XSL/Transform",
+                                                          "initial-template") })?output"#;
+    let message = error(run(&a, q));
+    assert!(message.starts_with("err:FOXT0003"), "{message}");
+    assert!(message.contains("may be changed by user dev"), "{message}");
+    // A sent stylesheet text is the caller's own.
+    let request = TransformRequest {
+        stylesheet_text: Some(
+            format!(
+                r#"<xsl:stylesheet version="3.0" xmlns:xsl="{XSL}"><xsl:output method="text"/>
+                     <xsl:template name="xsl:initial-template">sent</xsl:template>
+                   </xsl:stylesheet>"#
+            )
+            .into_bytes(),
+        ),
+        ..TransformRequest::default()
+    };
+    let out = a.transform(&request, &CancelToken::new()).unwrap();
+    assert_eq!(out.principal.data, b"sent");
+}
+
+#[test]
+fn packages_follow_the_same_rule() {
+    let (_dir, e) = engine();
+    team(&e);
+    let a = e.session("admin");
+    a.create_collection("ed", "packages").unwrap();
+    a.grant_user(
+        "dev",
+        Grant::Collection {
+            database: "ed".into(),
+            collection: "packages".into(),
+            privilege: Privilege::Write,
+        },
+    )
+    .unwrap();
+    a.store_document(
+        "ed",
+        "packages/labels.xsl",
+        StoreMode::Upsert,
+        format!(
+            r#"<xsl:package name="urn:labels" package-version="1" version="3.0" xmlns:xsl="{XSL}">
+                 <xsl:template name="label" visibility="public">label</xsl:template>
+               </xsl:package>"#
+        )
+        .into_bytes(),
+    )
+    .unwrap();
+    a.store_document(
+        "ed",
+        "lib/uses.xsl",
+        StoreMode::Upsert,
+        format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="{XSL}">
+                 <xsl:output method="text"/>
+                 <xsl:use-package name="urn:labels" package-version="1"/>
+                 <xsl:template name="xsl:initial-template"><xsl:call-template name="label"/></xsl:template>
+               </xsl:stylesheet>"#
+        )
+        .into_bytes(),
+    )
+    .unwrap();
+    let refused = transform(&e, "admin", "lib/uses.xsl").unwrap_err();
+    assert_eq!(refused.code.local_name, "XTSE3000");
+    assert!(
+        refused
+            .message
+            .contains("/ed/packages/labels.xsl may be changed by user dev"),
+        "{}",
+        refused.message
+    );
+    a.revoke_user(
+        "dev",
+        &Grant::Collection {
+            database: "ed".into(),
+            collection: "packages".into(),
+            privilege: Privilege::Write,
+        },
+    )
+    .unwrap();
+    assert_eq!(transform(&e, "admin", "lib/uses.xsl").unwrap(), "label");
 }

@@ -20,6 +20,7 @@ fn run(q: &str) -> String {
     };
     let options = LowerOptions {
         libraries: &program.libraries,
+        places: &[],
         schemas: &program.schemas,
         ..LowerOptions::default()
     };

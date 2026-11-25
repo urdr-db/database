@@ -77,14 +77,9 @@ impl StaticError {
         self.import
     }
 
-    pub(crate) fn in_module(mut self, namespace: &str) -> Self {
-        if self.module.is_none() {
-            self.module = Some(namespace.to_owned());
-        }
-        self
-    }
-
-    /// [`StaticError::in_module`], for an error in the text of `source`.
+    /// Marks an error in the text of `source`, the library module with
+    /// target namespace `namespace`, unless it is already marked as in a
+    /// module imported from there.
     pub(crate) fn in_source(mut self, namespace: &str, source: &LibrarySource) -> Self {
         if self.module.is_none() {
             self.module = Some(namespace.to_owned());

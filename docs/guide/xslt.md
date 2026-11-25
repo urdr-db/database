@@ -84,6 +84,13 @@ on the stylesheet, its imported modules and the source document. A
 document named in `doc()` that you may not read is simply not there
 (`FODC0002`), as in queries.
 
+A stylesheet runs with your privileges, so a stored stylesheet, a
+module it imports or includes, and a package it uses run only if
+everyone who may change them already holds every privilege you have,
+the rule for [XQuery library modules](modules.md#who-may-load-a-module).
+Keep shared stylesheets where only equally or more privileged users may
+write.
+
 ## Several output files (`xsl:result-document`)
 
 A stylesheet can write more than one result, for example one page per

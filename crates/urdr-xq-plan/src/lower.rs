@@ -14,9 +14,9 @@ use urdr_xsd_types::{Comparison, NoPrefixes};
 use crate::{
     ArithOp, Axis, CATCH_VARIABLES, Catch, Clause, ContextItemDecl, CopyNamespaces,
     DecimalFormatDecl, ErrorTest, FunctionRef, InlineFunction, InsertPosition, ItemTest, LocalVar,
-    LookupKey, NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec, Param, PlanError,
-    SeqType, SetOp, Span, StaticScope, TypeCase, UserFunction, VarName, VarSource, Window,
-    WindowCondition,
+    LookupKey, ModulePlace, NodeName, NodeOrder, NodeTest, Occurrence, Op, OpKind, OrderSpec,
+    Param, PlanError, SeqType, SetOp, Span, StaticScope, TypeCase, UserFunction, VarName,
+    VarSource, Window, WindowCondition,
 };
 
 type R<T = Op> = Result<T, PlanError>;
@@ -85,6 +85,13 @@ pub struct LowerOptions<'a> {
     /// (`urdr_xq_analyze::analyze_program`). Their functions and variables
     /// are lowered with the main module's.
     pub libraries: &'a [Module],
+    /// Where each of [`LowerOptions::libraries`] came from, in the same
+    /// order; a library past its end, or with `None`, has the host's base
+    /// URI and its errors are not placed. A placed library's
+    /// [`ModulePlace::base_uri`] is its static base URI: relative literal
+    /// URIs of `fn:doc` and the like in it are resolved against it here,
+    /// so a host that reads documents before the query runs finds them.
+    pub places: &'a [Option<ModulePlace>],
     /// Collations the host defines under its own URIs, as `(uri, known)`:
     /// `uri` names the collation that `known`, a URI Urdr knows
     /// (`urdr_collation::Collation::from_uri`), names. The plan carries
@@ -112,9 +119,19 @@ pub struct LowerOptions<'a> {
 /// As [`lower`], and `XQST0038` for a default collation Urdr does not know.
 pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     let namespaces = options.namespaces;
-    // `declare base-uri` resolves against the host's base URI.
-    let base_uri_of = |module: &Module| {
-        let mut base_uri = options.base_uri.map(str::to_owned);
+    // `declare base-uri` resolves against the host's base URI, or a
+    // library's place.
+    let places: Vec<Option<Arc<ModulePlace>>> = std::iter::once(None)
+        .chain(
+            (0..options.libraries.len())
+                .map(|i| options.places.get(i).cloned().flatten().map(Arc::new)),
+        )
+        .collect();
+    let base_uri_of = |module: &Module, place: Option<&Arc<ModulePlace>>| {
+        let mut base_uri = match place {
+            Some(p) => Some(p.base_uri.to_string()),
+            None => options.base_uri.map(str::to_owned),
+        };
         for d in &module.prolog {
             if let PrologDecl::BaseUri { uri, .. } = d {
                 base_uri = Some(match &base_uri {
@@ -181,7 +198,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     // First the settings of every module, which variables need.
     for (m, module) in modules.iter().enumerate() {
         l.namespaces.clone_from(&host_namespaces);
-        l.base_uri = base_uri_of(module);
+        l.base_uri = base_uri_of(module, places[m].as_ref());
         l.boundary_preserve = false;
         l.copy = CopyNamespaces::default();
         l.empty_greatest = false;
@@ -199,7 +216,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
     }
     // What the evaluator needs of each module's static context. A query
     // with libraries wraps each module's code in its own.
-    for (settings, module) in l.settings.iter().zip(&modules) {
+    for (m, (settings, module)) in l.settings.iter().zip(&modules).enumerate() {
         let decimal_formats: Vec<DecimalFormatDecl> = module
             .prolog
             .iter()
@@ -220,6 +237,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             schemas: crate::Schemas(Arc::clone(&l.schemas)),
             builtin_schemas: !options.no_builtin_schemas,
             strip_keeps_ids: options.strip_keeps_ids,
+            module: places[m].clone(),
             construction_strip: module.prolog.iter().any(|d| {
                 matches!(
                     d,
@@ -617,6 +635,14 @@ impl<'m> Lower<'m> {
         self.empty_greatest = s.empty_greatest;
     }
 
+    /// Whether the code being lowered is a library module's that the host
+    /// gave a place ([`LowerOptions::places`]).
+    fn placed(&self) -> bool {
+        self.scopes
+            .get(self.module)
+            .is_some_and(|s| s.module.is_some())
+    }
+
     /// `body` in the static context of the module being lowered, when the
     /// query has more than one module.
     fn scoped(&self, body: Op) -> Op {
@@ -1011,6 +1037,32 @@ impl<'m> Lower<'m> {
                         Some(b) => OpKind::Literal(urdr_xdm::AtomicValue::any_uri(Arc::clone(b))),
                         None => OpKind::Empty,
                     });
+                }
+                (
+                    "doc"
+                    | "doc-available"
+                    | "collection"
+                    | "uri-collection"
+                    | "unparsed-text"
+                    | "unparsed-text-lines"
+                    | "unparsed-text-available"
+                    | "json-doc",
+                    1..,
+                ) if self.placed() => {
+                    // In a library with a place, a relative literal URI is
+                    // resolved now, against the library's base URI, so a
+                    // host that reads documents before the query runs
+                    // finds them where the call will look.
+                    if let Some(base) = &self.base_uri
+                        && let Some(Op {
+                            kind: OpKind::Literal(v),
+                            ..
+                        }) = args.first_mut()
+                        && let Some(text) = v.as_str()
+                        && let Ok(resolved) = urdr_xq_functions::builtins::resolve_uri(text, base)
+                    {
+                        *v = urdr_xdm::AtomicValue::string(resolved);
+                    }
                 }
                 ("resolve-uri", 1) => {
                     // The second argument is the static base URI, or the

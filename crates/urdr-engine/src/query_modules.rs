@@ -38,6 +38,7 @@ use std::sync::Arc;
 use urdr_xml_validate::xsd::Schema;
 use urdr_xq_analyze::{LibrarySource, ModuleResolver, SchemaImportError};
 
+use crate::available::STORED_SCHEME;
 use crate::error::ErrorCode;
 use crate::query_schemas::QuerySchemas;
 use crate::resources::{Found, Resources};
@@ -58,21 +59,35 @@ impl ModulePrint {
     pub(crate) fn holds(&self, resources: &Resources, user: &str) -> bool {
         self.print.is_some()
             && stamp(resources, user, &self.path) == self.print
-            && trusted(resources, user, &self.path).is_ok()
+            && trusted(resources, user, &self.path, Code::Module).is_ok()
     }
 }
 
-/// `Ok` if everyone who may change the module at `path` already holds
-/// every privilege of `user`, so running it gives none of them more.
-/// Otherwise why not: naming those users to someone who may manage users,
-/// who could list them anyway.
-fn trusted(resources: &Resources, user: &str, path: &str) -> Result<(), String> {
+/// What kind of stored code [`trusted`] checks, for its message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Code {
+    /// An XQuery library module.
+    Module,
+    /// An XSLT stylesheet, stylesheet module or package.
+    Stylesheet,
+}
+
+/// `Ok` if everyone who may change the stored code at `path` already
+/// holds every privilege of `user`, so running it as `user` gives none of
+/// them more (decision `module-imports`). Otherwise why not: naming those
+/// users to someone who may manage users, who could list them anyway.
+pub(crate) fn trusted(
+    resources: &Resources,
+    user: &str,
+    path: &str,
+    code: Code,
+) -> Result<(), String> {
     let Some((database, doc_path)) = split(path) else {
-        return Err(format!("{path} names no stored module"));
+        return Err(format!("{path} names no stored document"));
     };
     let collection = match doc_path.rsplit_once('/') {
         Some((collection, _)) => collection,
-        None => return Err(format!("{path} names no stored module")),
+        None => return Err(format!("{path} names no stored document")),
     };
     let access = resources.access();
     let lacking = access.writers_lacking(user, database, collection);
@@ -85,10 +100,14 @@ fn trusted(resources: &Resources, user: &str, path: &str) -> Result<(), String> 
     } else {
         "someone".to_owned()
     };
+    let runs = match code {
+        Code::Module => "a module runs with the privileges of whoever imports it",
+        Code::Stylesheet => "a stylesheet runs with the privileges of whoever runs it",
+    };
     Err(format!(
-        "{path} may be changed by {who} without every privilege {user} has, and a module \
-         runs with the privileges of whoever imports it; it is loaded only if everyone who \
-         may write to {database}/{collection} holds all of yours"
+        "{path} may be changed by {who} without every privilege {user} has, and {runs}; \
+         it is loaded only if everyone who may write to {database}/{collection} holds all \
+         of yours"
     ))
 }
 
@@ -214,7 +233,7 @@ impl<'a> StoredModules<'a> {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| format!("{path} is not UTF-8 text"))?
             .to_owned();
-        trusted(self.resources, self.user, path)?;
+        trusted(self.resources, self.user, path, Code::Module)?;
         self.read.borrow_mut().push(ModulePrint {
             path: path.to_owned(),
             print,
@@ -222,6 +241,7 @@ impl<'a> StoredModules<'a> {
         Ok(LibrarySource {
             text,
             location: Some(path.to_owned()),
+            base_uri: Some(format!("{STORED_SCHEME}{path}")),
         })
     }
 

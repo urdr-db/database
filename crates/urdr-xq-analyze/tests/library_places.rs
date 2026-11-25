@@ -49,6 +49,7 @@ impl ModuleResolver for Placed {
         Ok(vec![LibrarySource {
             text: text.into(),
             location: Some(format!("/db/m/{local}.xqm")),
+            base_uri: None,
         }])
     }
 }

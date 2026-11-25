@@ -495,6 +495,7 @@ impl UrdrProcessor {
                     base_uri,
                     default_collation: static_context.default_collation.as_deref(),
                     libraries: &program.libraries,
+                    places: &[],
                     schemas: &program.schemas,
                     collations: &host_collations(&static_context.collations),
                     no_builtin_schemas: false,

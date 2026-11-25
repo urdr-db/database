@@ -290,6 +290,7 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
             base_uri: o.base_uri.as_deref(),
             default_collation: o.default_collation.as_deref(),
             libraries: &[],
+            places: &[],
             collations: &collations,
             schemas: &[],
             no_builtin_schemas: !cx.q.scope.builtin_schemas,

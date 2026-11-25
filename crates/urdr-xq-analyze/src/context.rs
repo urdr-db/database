@@ -107,11 +107,16 @@ impl StaticContext {
 pub struct LibrarySource {
     /// The module's text.
     pub text: String,
-    /// Where the module was found, such as `urdr:/edition/modules/text.xqm`:
-    /// its static base URI, which the `at` locations of its own imports
-    /// resolve against, and how errors in it name it. `None` when it has
-    /// no place; it then has the host's base URI.
+    /// Where the module was found, such as `/edition/modules/text.xqm`:
+    /// the `at` locations of its own imports resolve against it, and
+    /// errors in it name it. `None` when it has no place; it then has the
+    /// host's base URI.
     pub location: Option<String>,
+    /// The module's static base URI, an absolute URI such as
+    /// `urdr:/edition/modules/text.xqm`, which `fn:static-base-uri()` and
+    /// relative URIs in its code use. `None` uses
+    /// [`LibrarySource::location`].
+    pub base_uri: Option<String>,
 }
 
 /// Finds the source text of library modules for `import module`.
@@ -148,7 +153,7 @@ pub trait ModuleResolver {
             .into_iter()
             .map(|text| LibrarySource {
                 text,
-                location: None,
+                ..LibrarySource::default()
             })
             .collect())
     }

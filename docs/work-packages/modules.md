@@ -29,9 +29,14 @@ Applications built on eXist-db and BaseX keep their shared code in XQuery librar
 - **Do:** MOD-D4.
 - **Done when:** a project folder mapped to a collection publishes new and changed files with their expected versions, lists them first, reports conflicts, and the mapping survives export, import and a folder project reopened from disk.
 
+### MOD-04 Module places at run time, and trusted stylesheets
+- **Crates:** `urdr-xq-analyze`, `urdr-xq-plan`, `urdr-xq-exec`, `urdr-engine`. Done in the same pull request as MOD-01, at Martin's request.
+- **Do:** carry each library's place into the plan (`LowerOptions::places`, `StaticScope::module`) so that `fn:static-base-uri()` and relative URIs in a module use its place and literal `fn:doc`-family URIs resolve against it before the engine reads documents; mark dynamic errors leaving a module's code with its place, and report them by place, line and column. Apply MOD-D1 to stored stylesheets: the one run, its imports and includes, its packages, and those `fn:transform` loads. Document that a transaction imports modules as last committed.
+- **Must not touch:** the protocol, storage, Studio.
+- **Done when:** `crates/urdr-engine/tests/stored_modules.rs` passes `a_runtime_error_in_a_module_names_its_place`, `a_module_s_own_place_is_its_base_uri`, `stylesheets_follow_the_same_rule` and `packages_follow_the_same_rule`, and the earlier transformation tests still pass.
+
 ## Known gaps
 
-- A dynamic error raised inside a module's function carries a span in the module's text, without naming the module; static errors are placed correctly.
-- `fn:static-base-uri()` and relative `fn:doc` URIs inside a module still use the query's base URI, not the module's place.
-- A query in an open transaction reads its modules as last committed, not as the transaction sees them.
-- `xsl:import` and `xsl:include` read stylesheets with `read` alone; applying MOD-D1 to stylesheets is a separate decision.
+- A query in an open transaction imports its modules as last committed, not as the transaction sees them (kept by decision; documented in the guide).
+- `fn:load-xquery-module` resolves relative location hints against the query's context document, not against the module that calls it.
+- A module is found only by its `at` locations, never by namespace alone.
