@@ -110,6 +110,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`stylesheet-cache`](stylesheet-cache.md) | 2026-11-23 | The engine keeps up to 64 compiled XSLT stylesheets, known by the digests of their texts; each run still reads every module with the caller's permissions |
 | [`stylesheet-packages`](stylesheet-packages.md) | 2026-11-23 | `xsl:use-package` finds packages in the `packages/` collection of the stylesheet's database, the highest matching version first |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
+| [`tool-parity-check`](tool-parity-check.md) | 2026-11-25 | Every protocol field is listed with, for each tool, yes, n/a or gap; `cargo xtask check-parity` fails a pull request that adds a field without its line |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |

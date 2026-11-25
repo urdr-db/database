@@ -16,15 +16,20 @@ cargo test --workspace
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo xtask check-layers        # layer and unsafe-code rules
+cargo xtask check-parity        # every protocol field lists its tools
 ```
 
-All five must pass before you open a pull request. CI runs them on Linux, macOS and Windows, plus `cargo deny check`.
+All six must pass before you open a pull request. CI runs them on Linux, macOS and Windows, plus `cargo deny check`.
 
 ## Rules
 
 - **Tests define done.** A work package is finished when its acceptance tests pass, not when the code looks complete.
 - **Never weaken tests.** Do not edit, skip, filter or special-case conformance catalogs (QT3, XQUF, Full Text, XSLT 3.0 test suites) or the holdout tests. Do not add `#[ignore]` to make CI green. If a test looks wrong, report it.
-- **Every tool gets the feature.** A package that adds a protocol request also adds the `urdr shell` command (or `urdr` subcommand) and the `urdr-client` method, covered by its acceptance tests. The TypeScript client and Studio alone are not done (decision `tool-parity`).
+- **Every tool gets the feature.** A package that adds a protocol request also adds the `urdr shell` command (or `urdr` subcommand) and the `urdr-client` method, covered by its acceptance tests. The TypeScript client and Studio alone are not done (decision `tool-parity`). A new request, option or answer field also gets its line in `docs/parity/protocol-fields.txt`, saying for the shell, Rust, TypeScript, Studio and HTTP `yes`, `n/a` or `gap` (decision `tool-parity-check`). Before you open the pull request, check:
+  - the shell, Rust client and TypeScript client send every new field, and show every new answer field;
+  - Studio offers it, or you filed the Studio part as follow-up work, in its own Studio-only pull request;
+  - a feature that changes no protocol field but changes what tools show (a new kind of message, a new log or error detail) is shown by each tool too;
+  - the HTTP API has it, unless decision `http-scope` leaves it out.
 - **No test-specific code paths.** Code must not detect that it is running a particular test.
 - **Respect layers.** Add a dependency only on a crate in your own or a lower layer. Update `layers.txt` only as part of a package that says so.
 - **No `unsafe`** outside `urdr-storage-page`, `urdr-bufmgr` and `urdr-io`, apart from the glue `wasm-bindgen` generates in `urdr-validate-wasm` (decision `offline-validation`). Inside them, every `unsafe` block needs a `// SAFETY:` comment and test coverage.

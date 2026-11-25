@@ -10,11 +10,16 @@
 //! `cargo xtask changelog-release <version>` manage changelog fragments; see
 //! `changelog.d/README.md`.
 //!
+//! `cargo xtask check-parity [<base-ref>]` checks that every field of the
+//! wire protocol says, in `docs/parity/protocol-fields.txt`, which tools
+//! offer it; see `parity.rs`.
+//!
 //! `cargo xtask set-version <VERSION | patch | minor | major>` sets the
 //! release version in every file a release checks (docs/releasing.md).
 #![forbid(unsafe_code)]
 
 mod changelog;
+mod parity;
 mod version;
 
 use std::collections::BTreeMap;
@@ -32,6 +37,7 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("check-layers") => check_layers().map(|()| "layer check passed".to_string()),
+        Some("check-parity") => parity::check(&workspace_root(), args.get(1).map(String::as_str)),
         Some("changelog-check") => match args.get(1) {
             Some(base) => changelog::check(&workspace_root(), base),
             None => Err(vec!["usage: cargo xtask changelog-check <base-ref>".into()]),
@@ -51,7 +57,7 @@ fn main() -> ExitCode {
             ]),
         },
         _ => Err(vec![
-            "usage: cargo xtask <check-layers | changelog-check <base-ref> | changelog-release <version> | set-version <VERSION | patch | minor | major> | build-wasm <out-dir>>"
+            "usage: cargo xtask <check-layers | check-parity [<base-ref>] | changelog-check <base-ref> | changelog-release <version> | set-version <VERSION | patch | minor | major> | build-wasm <out-dir>>"
                 .into(),
         ]),
     };

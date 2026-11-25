@@ -94,6 +94,9 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask changelog-check origin/${{ github.base_ref }}
+      # Every protocol field says which tools offer it (decision
+      # `tool-parity-check`).
+      - run: cargo xtask check-parity origin/${{ github.base_ref }}
 
   # Compiles and lints the Windows- and macOS-only code paths (for example
   # IOCP in urdr-io) on a Linux runner, without running them. Catches most
