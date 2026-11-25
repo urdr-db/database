@@ -303,6 +303,40 @@ fn part_key(doc: u64, chunk: u32, part: u16) -> Vec<u8> {
     k
 }
 
+/// Joins the parts of chunk `e` of `doc`, as read in key order, into the
+/// chunk as stored, checking them against its directory entry.
+fn assemble_chunk(doc: u64, e: &DirEntry, mut parts: Vec<Vec<u8>>) -> Result<StoredChunk> {
+    if parts.len() != usize::from(e.parts) {
+        return Err(corrupt(format!(
+            "chunk {} of document {doc} has {} parts, not {}",
+            e.chunk,
+            parts.len(),
+            e.parts
+        )));
+    }
+    // A chunk of one part (most are) is that part's bytes as read.
+    let bytes = if parts.len() == 1 {
+        parts.pop().unwrap_or_default()
+    } else {
+        let mut bytes = Vec::with_capacity(e.len);
+        for p in &parts {
+            bytes.extend_from_slice(p);
+        }
+        bytes
+    };
+    if bytes.len() != e.len {
+        return Err(corrupt(format!(
+            "chunk {} of document {doc} has the wrong size",
+            e.chunk
+        )));
+    }
+    Ok(StoredChunk {
+        chunk: e.chunk,
+        bytes,
+        raw: e.raw,
+    })
+}
+
 /// Which records [`NodeStore::read_partial`] keeps for its targets: a
 /// target, its ancestors and its subtree, and the attributes of its
 /// ancestors. Labels sort in document order and a label is an ancestor
@@ -729,35 +763,39 @@ impl<F: Fs + Clone> NodeStore<F> {
             .chunks
             .range(&self.db, snapshot, &start, end.as_deref())
             .await?;
-        if found.len() != usize::from(e.parts) {
-            return Err(corrupt(format!(
-                "chunk {} of document {doc} has {} parts, not {}",
-                e.chunk,
-                found.len(),
-                e.parts
-            )));
+        assemble_chunk(doc, e, found.into_iter().map(|(_, p)| p).collect())
+    }
+
+    /// Reads every chunk in `dir`, the directory of `doc`, as stored and
+    /// in directory order: one walk down the chunk tree and one scan along
+    /// its leaves for the whole document, where
+    /// [`fetch_chunk`](Self::fetch_chunk) walks down once per chunk.
+    async fn fetch_all(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+        dir: &[DirEntry],
+    ) -> Result<Vec<StoredChunk>> {
+        let start = doc_key(doc);
+        let end = prefix_end(&start);
+        let found = self
+            .chunks
+            .range(&self.db, snapshot, &start, end.as_deref())
+            .await?;
+        // The parts by chunk ID, each chunk's in part order, as the keys
+        // sort. Chunk IDs need not follow the directory's label order.
+        let mut parts: HashMap<u32, Vec<Vec<u8>>> = HashMap::with_capacity(dir.len());
+        for (k, p) in found {
+            let id = k
+                .get(start.len()..start.len() + 4)
+                .and_then(|b| <[u8; 4]>::try_from(b).ok())
+                .map(u32::from_be_bytes)
+                .ok_or_else(|| corrupt(format!("a chunk key of document {doc} is too short")))?;
+            parts.entry(id).or_default().push(p);
         }
-        // A chunk of one part (most are) is that part's bytes as read.
-        let bytes = if found.len() == 1 {
-            found.into_iter().next().map(|(_, p)| p).unwrap_or_default()
-        } else {
-            let mut bytes = Vec::with_capacity(e.len);
-            for (_, p) in &found {
-                bytes.extend_from_slice(p);
-            }
-            bytes
-        };
-        if bytes.len() != e.len {
-            return Err(corrupt(format!(
-                "chunk {} of document {doc} has the wrong size",
-                e.chunk
-            )));
-        }
-        Ok(StoredChunk {
-            chunk: e.chunk,
-            bytes,
-            raw: e.raw,
-        })
+        dir.iter()
+            .map(|e| assemble_chunk(doc, e, parts.remove(&e.chunk).unwrap_or_default()))
+            .collect()
     }
 
     async fn document(&self, doc: u64, records: Vec<Record>) -> Result<StoredDocument> {
@@ -779,8 +817,7 @@ impl<F: Fs + Clone> NodeStore<F> {
             return Ok(None);
         }
         let mut records: Vec<Record> = Vec::new();
-        for e in &dir {
-            let chunk = self.fetch_chunk(snapshot, doc, e).await?;
+        for chunk in self.fetch_all(snapshot, doc, &dir).await? {
             chunk.decode_into(doc, &mut records)?;
         }
         self.document(doc, records).await.map(Some)
@@ -799,10 +836,7 @@ impl<F: Fs + Clone> NodeStore<F> {
         if dir.is_empty() {
             return Ok(None);
         }
-        let mut chunks = Vec::with_capacity(dir.len());
-        for e in &dir {
-            chunks.push(self.fetch_chunk(snapshot, doc, e).await?);
-        }
+        let chunks = self.fetch_all(snapshot, doc, &dir).await?;
         Ok(Some(EncodedDocument { doc, chunks }))
     }
 
