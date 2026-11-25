@@ -83,7 +83,10 @@ await db.queryJson(query, { context: library, variables: { author: "Jane Austen"
 // ["Pride and Prejudice"]
 ```
 
-Give a variable in `variables` by its name without the `$`. A declared
+Give a variable in `variables` by its name without the `$`. A variable
+in a namespace is named `Q{uri}local`, such as `"Q{urn:example}word"` for
+`$e:word` when `e` is bound to `urn:example`; stylesheet `parameters`
+are named the same way. A declared
 variable that you do not pass fails with `err:XPDY0002`; one you pass
 that the query does not declare is ignored. A default can be declared
 in the query: `declare variable $limit external := 10;`.

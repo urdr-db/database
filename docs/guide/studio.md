@@ -112,6 +112,7 @@ text stay in your browser between visits.
   `external`, one `name = value` per line, as the shell's `\bind` does.
   A value is a string unless you name its type: `n as xs:integer = 41`,
   `day as xs:date = 2026-11-24`, `doc as xml = <a/>` or `as json`. A
+  variable in a namespace is written `Q{urn:example}word = …`. A
   value is never pasted into the query text, so it cannot change what
   the query does: this is where input from other people belongs. The tab
   keeps its variables, and a query that declares none ignores them.

@@ -1,0 +1,2 @@
+- `clients/typescript`: external variables and stylesheet parameters named `Q{uri}local` are sent in their namespace (`variableName` splits such a name); before, the whole text was sent as a local name and the value never arrived.
+- `studio`: the Variables dialog takes a variable in a namespace as `Q{uri}name = value`.

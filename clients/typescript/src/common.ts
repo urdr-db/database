@@ -1,5 +1,6 @@
 /** Everything but the transports: shared by the Node.js and browser entry points. */
 export { BUILTIN_FUNCTIONS } from "./functions.js";
+export { variableName, type VariableName } from "./names.js";
 
 /** One of the server's built-in functions, as `BUILTIN_FUNCTIONS` lists it. */
 export interface BuiltinFunction {
