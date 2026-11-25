@@ -23,7 +23,7 @@ declare function t:title($s as xs:string) as xs:string {
 ```
 
 ```sh
-urdr import ./modules --database edition --collection modules
+urdr import ./modules edition modules
 ```
 
 The text must be UTF-8 (a byte order mark is fine). A module stored as an

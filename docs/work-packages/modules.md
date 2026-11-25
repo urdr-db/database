@@ -20,7 +20,7 @@ Applications built on eXist-db and BaseX keep their shared code in XQuery librar
 - **Done when:** `crates/urdr-engine/tests/stored_modules.rs` passes: absolute, `urdr:` and relative locations, modules importing each other, one namespace in two files, each refusal with its reason, `read` needed, an application only administrators change runs for everyone, a developer's modules run for users with fewer privileges only, a collection everyone writes holds modules only for everyone, a changed or deleted module and a changed grant take effect on the next run, errors in modules point at the import, `fn:load-xquery-module`; plus the unit tests of the plan cache, the analyzer (`tests/library_places.rs`) and `writers_lacking`.
 
 ### MOD-02 Migration guide
-- **Crate:** none (docs).
+- **Crate:** none (docs). Done together with MOD-01, since the guide merged first.
 - **Do:** remove "stored library modules are not importable yet" from `docs/guide/migrating.md` and explain rewriting `xmldb:exist:///db/...` locations and how MOD-D1 fits eXist-db's `/db/apps` layout.
 - **Done when:** the guide's examples run against a server with MOD-01.
 
