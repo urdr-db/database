@@ -109,6 +109,11 @@ fn check(full: &StoredDocument, part: &StoredDocument, targets: &[OrdPath]) {
     assert!(part.is_partial());
     assert!(!full.is_partial());
     assert_eq!(part.records(), expected(full.records(), targets).as_slice());
+    // The part is written as its events are, like a whole document.
+    assert_eq!(
+        part.to_xml(),
+        urdr_xml_serialize::write_events(&part.events())
+    );
     for t in targets {
         let (fk, pk) = (full.find(t).unwrap(), part.find(t).unwrap());
         // The subtree, node by node.
