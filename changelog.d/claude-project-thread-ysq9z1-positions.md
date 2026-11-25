@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: a global variable's value is shared instead of copied on each reference, and `count($g)`, `$g[$i]`, `subsequence($g, ...)`, `$s[last()]` and `$s[last() - $i]` go straight to the length or position of a bound sequence, local or global (X-02).

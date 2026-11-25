@@ -528,10 +528,13 @@ in scope are a linked list that is never changed, only extended: binding
 `$x` for the next row adds one link in front of the shared rest, so making
 a row costs one small allocation.
 
-A bound sequence is read where it is held. `$s[$i]`, and any predicate
-made only of variables, numeric literals, arithmetic and such filters of
-a variable (`$s[$i - 1]`, `$s[$t[$j]]`), has the same value for every
-item it tests, so it is evaluated once and the item at that position is
+A bound sequence, of a local or a global variable, is read where it is
+held; a global variable's value is computed once and shared, not copied
+on each reference. `$s[$i]`, and any predicate made only of variables,
+numeric literals, arithmetic, `last()` and such filters of a variable
+(`$s[$i - 1]`, `$s[$t[$j]]`, `$s[last()]`, `$s[last() - 1]`), has the
+same value for every item it tests, so it is evaluated once, with the
+length of `$s` as the context size, and the item at that position is
 taken directly. `subsequence($s, ...)` slices `$s`, and `count($s)` reads
 its length. Without these, a loop over the positions of a long sequence
 reads it from the start each time and takes time in the square of its
