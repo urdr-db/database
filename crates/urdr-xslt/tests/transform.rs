@@ -1787,6 +1787,35 @@ fn disable_output_escaping_marks_result_text() {
 }
 
 #[test]
+fn accumulators_apply_to_the_trees_that_name_them() {
+    // The initial match selection takes the accumulators of the initial
+    // mode's `use-accumulators`, none without it; a temporary tree takes
+    // every accumulator (XSLT 3.0, section 18.2.2). Calling one that does
+    // not apply is XTDE3362.
+    let acc = r#"
+        <xsl:accumulator name="n" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:template match="/"><out>{accumulator-after('n')}</out></xsl:template>"#;
+    assert_eq!(error(acc, "<a><b/><b/></a>"), "XTDE3362");
+    let named = format!(r#"<xsl:mode use-accumulators="n"/>{acc}"#);
+    assert_eq!(run(&named, "<a><b/><b/></a>"), "<out>2</out>");
+    let all = format!(r##"<xsl:mode use-accumulators="#all"/>{acc}"##);
+    assert_eq!(run(&all, "<a><b/><b/></a>"), "<out>2</out>");
+    let none = format!(r#"<xsl:mode use-accumulators=""/>{acc}"#);
+    assert_eq!(error(&none, "<a><b/><b/></a>"), "XTDE3362");
+    let temporary = r#"
+        <xsl:accumulator name="n" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:variable name="v"><a><b/><b/><b/></a></xsl:variable>
+        <xsl:template name="xsl:initial-template">
+          <out><xsl:for-each select="$v">{accumulator-after('n')}</xsl:for-each></out>
+        </xsl:template>"#;
+    assert_eq!(run(temporary, ""), "<out>3</out>");
+}
+
+#[test]
 fn many_rules_by_element_name_keep_their_order() {
     // Eight or more rules that each name one element are picked by the
     // element's name; rules that name no element still rank among them.

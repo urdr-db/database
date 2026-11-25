@@ -237,7 +237,17 @@ fn quick(reader: Box<dyn BufRead + '_>) -> Reader<Box<dyn BufRead + '_>> {
 /// cannot be written literally (`literal`: the text is in the document
 /// entity).
 fn check_chars(s: &str, xml11: bool, literal: bool) -> Result<()> {
-    match s
+    // Printable ASCII, tab and line ends are allowed in both versions and
+    // are most text; only from the first other byte on are the characters
+    // decoded and tested. That byte starts a character, as every byte
+    // before it is ASCII.
+    let Some(from) = s
+        .bytes()
+        .position(|b| !matches!(b, 0x20..=0x7E | b'\t' | b'\n' | b'\r'))
+    else {
+        return Ok(());
+    };
+    match s[from..]
         .chars()
         .find(|c| !is_referable(*c, xml11) || (xml11 && literal && is_restricted(*c)))
     {
@@ -990,5 +1000,34 @@ impl<'a> Parser<'a> {
             self.state = State::Epilog;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chars::{is_referable, is_restricted};
+
+    #[test]
+    fn character_checks_skip_only_what_every_version_allows() {
+        let by_class = |s: &str, xml11: bool, literal: bool| {
+            s.chars()
+                .all(|c| is_referable(c, xml11) && !(xml11 && literal && is_restricted(c)))
+        };
+        let tails = ["", "\u{7F}", "\u{85}", "é", "\u{FFFE}", "a\u{1}b"];
+        for xml11 in [false, true] {
+            for literal in [false, true] {
+                for c in (0u32..0x100).filter_map(char::from_u32) {
+                    for tail in tails {
+                        let s = format!("ab{c}cd{tail}");
+                        assert_eq!(
+                            check_chars(&s, xml11, literal).is_ok(),
+                            by_class(&s, xml11, literal),
+                            "{s:?} xml11={xml11} literal={literal}"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
