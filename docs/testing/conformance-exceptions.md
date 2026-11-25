@@ -14,9 +14,9 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
-| QT3, XQuery 3.1 | 31,631 | 31,629 | 2 | 190 |
+| QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,724 | 11,468 | 256 | 2,877 |
+| XSLT 3.0 | 11,789 | 11,531 | 258 | 2,812 |
 | XQuery Update (XQUTS) | 712 | 712 | 0 | 103 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -61,7 +61,6 @@ Their tests do not apply. Each feature could be added later to bring its tests i
   - the `FULLY-NORMALIZED` form;
   - XML 1.0 before its fifth edition.
 - **XSLT:**
-  - `XML_1.1` (65 tests), although the QT3 runner already runs XML 1.1 tests;
   - `disabling_output_escaping` (33);
   - `xsl-stylesheet-processing-instruction` (18), for stylesheets embedded in the source.
 - **XQUTS:** `revalidation:strict` and `revalidation:lax`, and the tests that import a schema. The engine is schema-aware now, so these are candidates.
@@ -69,7 +68,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 ## Still failing, to fix
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
-- **XSLT:** 232 visible and 24 holdout tests. The largest groups:
+- **XSLT:** 234 visible and 24 holdout tests. The largest groups:
   - accumulators on copied nodes (`accumulator-064` to `-070`);
   - streamability errors the analysis does not raise yet (`XTSE3430`);
   - schemas with features the validator does not read yet (`import-schema`, `validation`);

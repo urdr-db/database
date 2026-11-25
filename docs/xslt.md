@@ -510,6 +510,18 @@ one snapshot (`urdr-engine`, `stored_stream.rs`; see
 through a filter in about 55 MB with a small page cache; what grows is
 the document's chunk directory, about 4 MB per 100 MB.
 
+## XML 1.1
+
+Stylesheets and the documents a transformation reads are XML 1.0 by
+default. `CompileOptions::xml11` reads stylesheet modules that declare
+`version="1.1"` by the XML 1.1 rules, where `xmlns:p=""` takes the prefix
+`p` out of scope for the elements below it. `TransformOptions::xml11`
+lets `fn:parse-xml` read documents that declare XML 1.1 by its rules and
+`fn:codepoints-to-string` return the C0 controls XML 1.1 allows; the host
+decides how it reads source documents. To write those characters,
+`xsl:output` needs `version="1.1"`; with XML 1.0 output they are
+`SERE0006`. `fn:transform` called from a query runs as XML 1.0.
+
 ## `fn:transform` and the database
 
 `call.rs` implements `fn:transform` for queries. It reads the options

@@ -694,17 +694,20 @@ impl UrdrProcessor {
         }
         dc.modules = Some(Arc::new(modules));
         let dir = request.test_set.file.parent().unwrap_or(Path::new("."));
-        let params = self.output_params(&outputs, dir);
+        let params = self.output_params(&outputs, dir, xml11);
         Ok((evaluate_to_sequence(&plan, &dc)?, params))
     }
 
     /// The serialization parameters a query declares: a parameter
     /// document first (relative to the test set's file), then the other
-    /// declarations, which take precedence over it.
+    /// declarations, which take precedence over it. A query run as XML
+    /// 1.1 is written as XML 1.1 unless it says otherwise, so the C0
+    /// controls its strings may hold can be written at all.
     fn output_params(
         &mut self,
         outputs: &OutputDeclarations,
         dir: &Path,
+        xml11: bool,
     ) -> Result<Params, String> {
         let mut params = Params::default();
         let code = |e: urdr_xml_serialize::XdmError| format!("err:{}", e.code());
@@ -721,6 +724,9 @@ impl UrdrProcessor {
             if name != "parameter-document" {
                 params.set(name, value, &resolve).map_err(code)?;
             }
+        }
+        if xml11 && params.version.is_none() && params.method != urdr_xml_serialize::Method::Html {
+            params.version = Some("1.1".to_owned());
         }
         Ok(params)
     }
@@ -915,6 +921,12 @@ impl UrdrProcessor {
 
 /// Parses an XML fragment wrapped in an element, for `assert-xml`.
 pub(crate) fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
+    parse_fragment_as(text, false)
+}
+
+/// Parses an XML fragment wrapped in an element, by the XML 1.1 rules when
+/// `xml11` is set (the catalog's `xml-version="1.1"` on `assert-xml`).
+pub(crate) fn parse_fragment_as(text: &str, xml11: bool) -> Result<NodeHandle, String> {
     let text = text.trim_start_matches('\u{feff}');
     let text = match text.strip_prefix("<?xml") {
         Some(rest) => rest.split_once("?>").map_or("", |(_, r)| r),
@@ -923,9 +935,14 @@ pub(crate) fn parse_fragment(text: &str) -> Result<NodeHandle, String> {
     // Whitespace around the fragment is layout in the catalog (an expected
     // result indented inside its CDATA section), not part of the value.
     let text = text.trim_matches([' ', '\t', '\n', '\r']);
-    let wrapped = format!("<urdr-fragment>{text}</urdr-fragment>");
-    let tree = parse_tree(wrapped.as_bytes(), ParseOptions::default())
-        .map_err(|e| format!("not well-formed: {e}"))?;
+    let declaration = if xml11 { "<?xml version=\"1.1\"?>" } else { "" };
+    let wrapped = format!("{declaration}<urdr-fragment>{text}</urdr-fragment>");
+    let options = ParseOptions {
+        xml11,
+        ..ParseOptions::default()
+    };
+    let tree =
+        parse_tree(wrapped.as_bytes(), options).map_err(|e| format!("not well-formed: {e}"))?;
     tree.root_handle()
         .children()
         .next()

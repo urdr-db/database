@@ -368,6 +368,26 @@ fn serialization_errors() {
         .unwrap(),
         "<a><![CDATA[\u{e7}]]></a>"
     );
+    // A C0 control, from an XML 1.1 document, has no form in XML 1.0.
+    let bell = parse_tree(
+        b"<?xml version='1.1'?><a b='&#1;'>&#7;</a>",
+        ParseOptions {
+            xml11: true,
+            ..ParseOptions::default()
+        },
+    )
+    .unwrap()
+    .root_handle();
+    let bell = Sequence::one(bell);
+    assert_eq!(with(&bell, &[]), Err("SERE0006"));
+    assert_eq!(
+        with(
+            &bell,
+            &[("version", "1.1"), ("omit-xml-declaration", "yes")]
+        )
+        .unwrap(),
+        "<a b=\"&#x1;\">&#x7;</a>"
+    );
 }
 
 #[test]

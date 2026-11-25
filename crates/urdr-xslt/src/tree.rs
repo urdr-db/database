@@ -251,7 +251,8 @@ fn to_u32(n: usize) -> u32 {
 }
 
 /// Reads one stylesheet module. `file` is its index in the source map;
-/// `uri` is its base URI.
+/// `uri` is its base URI. With `xml11`, a module that declares
+/// `version="1.1"` is read by the XML 1.1 rules.
 ///
 /// # Errors
 /// `XTSE0165` if the module is not well-formed XML: it then does not
@@ -261,10 +262,12 @@ pub fn read_module(
     file: u32,
     uri: &str,
     resolver: Option<&dyn urdr_xml_parse::EntityResolver>,
+    xml11: bool,
 ) -> Result<Element> {
     let options = ParseOptions {
         base_uri: Some(uri),
         resolver,
+        xml11,
         ..ParseOptions::default()
     };
     let not_xml = |e: &urdr_xml_parse::XmlError| {
@@ -320,7 +323,15 @@ pub fn read_module(
                         .filter(|(p, _)| !declared.iter().any(|(d, _)| d == p))
                         .cloned()
                         .collect();
-                    ns.extend(declared.iter().cloned());
+                    // An XML 1.1 undeclaration (`xmlns:p=""`) takes the
+                    // prefix out of scope; an empty default namespace
+                    // stays, as the record that it is undeclared.
+                    ns.extend(
+                        declared
+                            .iter()
+                            .filter(|(p, u)| p.is_empty() || !u.is_empty())
+                            .cloned(),
+                    );
                     Arc::new(ns)
                 };
                 let mut attrs = Vec::new();
@@ -415,7 +426,7 @@ mod tests {
     use super::*;
 
     fn read(text: &str) -> Element {
-        read_module(text.as_bytes(), 0, "file:///s.xsl", None).unwrap()
+        read_module(text.as_bytes(), 0, "file:///s.xsl", None, false).unwrap()
     }
 
     #[test]
@@ -470,8 +481,20 @@ mod tests {
     }
 
     #[test]
+    fn an_xml_1_1_undeclaration_takes_a_prefix_out_of_scope() {
+        let src = b"<?xml version='1.1'?><a xmlns:p='u'><b xmlns:p=''/></a>";
+        let e = read_module(src, 0, "file:///s.xsl", None, true).unwrap();
+        let b = e.elements().next().unwrap();
+        assert_eq!(b.namespace("p"), None);
+        assert!(b.namespaces.iter().all(|(p, _)| p != "p"));
+        // Read as XML 1.0, the undeclaration is not well-formed.
+        let e = read_module(src, 0, "file:///s.xsl", None, false).unwrap_err();
+        assert_eq!(e.code(), "XTSE0165");
+    }
+
+    #[test]
     fn not_well_formed() {
-        let e = read_module(b"<a><b></a>", 0, "file:///s.xsl", None).unwrap_err();
+        let e = read_module(b"<a><b></a>", 0, "file:///s.xsl", None, false).unwrap_err();
         assert_eq!(e.code(), "XTSE0165");
     }
 }
