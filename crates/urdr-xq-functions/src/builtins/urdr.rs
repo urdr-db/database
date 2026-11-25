@@ -5,7 +5,9 @@
 //! `xsl:analyze-string` runs on (decision `analyze-string-zero-length`),
 //! `urdr:unescaped-text`, which `disable-output-escaping` runs on
 //! (decision `disable-output-escaping`), and `urdr:attributes-first`,
-//! XSLT's rules for the attributes in the content of an element.
+//! XSLT's rules for the attributes in the content of an element, and
+//! `urdr:in-scope-namespaces`, the namespace nodes `xsl:copy` gives the
+//! copy of an element.
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
@@ -21,6 +23,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "attributes-first" {
         return Some(attributes_first(&args[0]));
+    }
+    if local == "in-scope-namespaces" {
+        return Some(in_scope_namespaces(&args[0]));
     }
     let uri = match local {
         "unparsed-entity-uri" => true,
@@ -113,4 +118,20 @@ fn attributes_first(content: &Sequence) -> XdmResult<Sequence> {
         .map(|(_, i)| i.clone())
         .collect::<Vec<_>>()
         .into())
+}
+
+/// `urdr:in-scope-namespaces($element as element()) as namespace-node()*`:
+/// a namespace node for each in-scope namespace of the element other
+/// than `xml`, in the order the tree lists them, so that a copy of the
+/// element declares its namespaces as the original does.
+fn in_scope_namespaces(arg: &Sequence) -> XdmResult<Sequence> {
+    match (arg.get(0), arg.len()) {
+        (Some(Item::Node(n)), 1) if n.kind() == NodeKind::Element => Ok(n
+            .declared_namespace_nodes()
+            .into_iter()
+            .map(Item::Node)
+            .collect::<Vec<_>>()
+            .into()),
+        _ => Err(type_error("expected an element")),
+    }
 }

@@ -1596,7 +1596,10 @@ their own that points back to the element. Identity and order still
 follow the data model. Two namespace nodes made for the same element and
 prefix are the same node (`is`, duplicates removal and `fn:generate-id`
 agree), the element is their parent, and they sort after the element and
-before its attributes and children. The default namespace's node has no
+before its attributes and children.
+`NodeHandle::declared_namespace_nodes` gives the same nodes without `xml`
+in the order the tree lists the namespaces, for `urdr:in-scope-namespaces`
+(a sequence that is not in document order). The default namespace's node has no
 name: `namespace::*` matches it, `namespace::Q{}*` does not. The
 `ancestor`, `following` and `preceding` axes from a namespace node go
 through its element.

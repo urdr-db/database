@@ -4185,25 +4185,14 @@ fn stream_hole(m: usize, f: &str) -> Expr {
     )
 }
 
-/// Namespace nodes copying the in-scope namespaces of the element `e`.
+/// Namespace nodes copying the in-scope namespaces of the element `e`,
+/// in the order it declares them (`urdr:in-scope-namespaces`).
 fn copy_namespaces(e: Expr) -> Expr {
-    let p = gname("prefix");
-    ex(ExprKind::Flwor {
-        clauses: vec![
-            Clause::For(vec![ForBinding {
-                var: p.clone(),
-                ty: None,
-                allowing_empty: false,
-                position: None,
-                expr: fn_("in-scope-prefixes", vec![e.clone()]),
-            }]),
-            Clause::Where(binary(BinaryOp::ValNe, var(p.clone()), string("xml"))),
-        ],
-        ret: Box::new(ex(ExprKind::CompNamespace(
-            CompName::Expr(Box::new(var(p.clone()))),
-            Some(Box::new(fn_("namespace-uri-for-prefix", vec![var(p), e]))),
-        ))),
-    })
+    call(
+        urdr_xq_functions::URDR_NAMESPACE,
+        "in-scope-namespaces",
+        vec![e],
+    )
 }
 
 fn axis_step(axis: urdr_xq_syntax::ast::Axis, test: NodeTest, predicates: Vec<Expr>) -> Step {
