@@ -481,16 +481,25 @@ pub(crate) fn call_user_with(
             module: None,
         });
     };
-    // A memo function called with one node in each argument: the same
-    // nodes give the same result for the rest of the run.
-    let key = if f.memo {
+    // A memo function called with nodes and atomic values only: the same
+    // arguments give the same result for the rest of the run.
+    let key = if f.memo != urdr_xq_plan::Memo::Never {
         args.iter()
-            .map(|a| match a.as_slice() {
-                [Item::Node(n)] => Some(n.clone()),
-                _ => None,
+            .map(|a| {
+                a.iter()
+                    .map(|item| match item {
+                        Item::Node(n) => Some(crate::eval::MemoItem::Node(n.clone())),
+                        Item::Atomic(v) => Some(crate::eval::MemoItem::Atomic(
+                            v.type_annotation(),
+                            v.schema_type(),
+                            urdr_xdm::MapKey::from(v.clone()),
+                        )),
+                        _ => None,
+                    })
+                    .collect::<Option<Vec<_>>>()
             })
             .collect::<Option<Vec<_>>>()
-            .map(|nodes| (cx.q.program, i, nodes))
+            .map(|items| (cx.q.program, i, items))
     } else {
         None
     };
@@ -499,6 +508,11 @@ pub(crate) fn call_user_with(
     {
         return Ok(found.clone());
     }
+    // What a call can be observed to do besides returning: new nodes
+    // (counted on every thread, so work elsewhere can only stop a result
+    // from being kept) and `fn:trace` output.
+    let observed = || (urdr_xdm::TreeId::allocated(), cx.q.traces.get());
+    let before = observed();
     let out = invoke_body(
         &f.params,
         f.ret.as_ref(),
@@ -508,7 +522,9 @@ pub(crate) fn call_user_with(
         cx,
         span,
     )?;
-    if let Some(key) = key {
+    if let Some(key) = key
+        && (f.memo == urdr_xq_plan::Memo::Always || before == observed())
+    {
         cx.q.memo.borrow_mut().insert(key, out.clone());
     }
     Ok(out)

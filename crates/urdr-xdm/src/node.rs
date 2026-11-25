@@ -42,11 +42,20 @@ pub enum NodeKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TreeId(u64);
 
+/// The next [`TreeId`] to allocate.
+static NEXT_TREE: AtomicU64 = AtomicU64::new(1);
+
 impl TreeId {
     /// Allocates a new identifier, greater than every identifier allocated before it.
     pub fn fresh() -> TreeId {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        TreeId(NEXT.fetch_add(1, AtomicOrdering::Relaxed))
+        TreeId(NEXT_TREE.fetch_add(1, AtomicOrdering::Relaxed))
+    }
+
+    /// How many identifiers [`TreeId::fresh`] has allocated so far, on
+    /// any thread. When this is the same before and after a piece of
+    /// work, that work made no new tree, so no node with a new identity.
+    pub fn allocated() -> u64 {
+        NEXT_TREE.load(AtomicOrdering::Relaxed)
     }
 
     /// The raw identifier value.
