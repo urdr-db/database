@@ -7,7 +7,7 @@
 //! quantifier's iteration or a closure can keep its bindings cheaply.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::iter;
 use std::rc::Rc;
@@ -92,6 +92,14 @@ pub(crate) struct Query<'a> {
     /// accumulators `urdr:use-accumulators` restricted; every
     /// accumulator applies to the others.
     pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
+    /// Copies that keep the accumulator values of their originals
+    /// (`urdr:copy-accumulators`): each copied node, by the node it was
+    /// copied from.
+    pub(crate) copies: Rc<RefCell<HashMap<NodeHandle, NodeHandle>>>,
+    /// The keys of the `urdr:guard` calls being evaluated, to find a
+    /// circularity such as an accumulator rule that reads its own
+    /// accumulator.
+    pub(crate) guards: Rc<RefCell<HashSet<String>>>,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
@@ -188,6 +196,8 @@ impl<'a> Query<'a> {
             collations: program.collations,
             scores: Rc::clone(&self.scores),
             accumulators: Rc::clone(&self.accumulators),
+            copies: Rc::clone(&self.copies),
+            guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
@@ -619,6 +629,8 @@ pub(crate) fn run_updating<'a>(
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
         accumulators: Rc::default(),
+        copies: Rc::default(),
+        guards: Rc::default(),
         memo: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),
@@ -2269,8 +2281,10 @@ fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
 }
 
 /// How many items `op` gives, when the host can say without them: a scan
-/// from a document function whose nodes the host counted in its index
-/// ([`IndexResults::scan_count`]), a full-text scan whose hits it counted
+/// from a document function, bare or under the predicate its value key
+/// came from ([`urdr_xq_plan::exact_scan`]), whose nodes the host counted
+/// in its index ([`IndexResults::scan_count`]), a full-text scan whose
+/// hits it counted
 /// ([`counted_search`]), or a call of `fn:collection`, whose documents
 /// the host may know the number of
 /// ([`AvailableDocuments::collection_count`]). `None` for every other
@@ -2283,12 +2297,10 @@ fn counted_search(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
 /// [`IndexResults::scan_count`]: crate::IndexResults::scan_count
 /// [`AvailableDocuments::collection_count`]: crate::AvailableDocuments::collection_count
 fn host_count(op: &Op, cx: &Cx<'_>) -> Option<R<usize>> {
+    if let Some(id) = urdr_xq_plan::exact_scan(op) {
+        return cx.ctx().index.as_ref()?.scan_count(id).map(Ok);
+    }
     match &op.kind {
-        OpKind::IndexScan {
-            id,
-            source: Some(_),
-            ..
-        } => cx.ctx().index.as_ref()?.scan_count(*id).map(Ok),
         OpKind::FullTextScan { .. } => counted_search(op, cx),
         OpKind::Call { function, args }
             if function.namespace == urdr_xq_functions::Namespace::Fn

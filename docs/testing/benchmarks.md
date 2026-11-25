@@ -88,6 +88,16 @@ cargo run --release -p urdr-bench --bin urdr-storebench -- target/x100.xml targe
 
 `.github/workflows/bench.yml` runs every night at 02:17 UTC (and on demand) on `main`. It benchmarks scale factors 0.01, 0.1 and 1, gathers the criterion estimates with `urdr-bench-collect` into one JSON file (commit, date, runner, the machine, and mean, median and standard deviation per benchmark), uploads it as an artifact, and commits it to the orphan `bench-results` branch as `results/<date>-<commit>.json`. That branch is the long-term record; only this job has write access, and only for that push.
 
+## Reading through the engine
+
+`urdr-readbench` measures how fast stored documents are read through `urdr-engine`, by one client and by several at once (performance review of 25 Nov 2026; decision `caller-thread-decode`):
+
+```sh
+cargo run --release -p urdr-bench --bin urdr-readbench -- 100MB target/readbench
+```
+
+It stores the dictionary corpus once into a database under the work directory, with the automatic path and value index, and reuses it in later runs, so runs before and after a change read the same files. Each measurement runs for `--seconds` (default 3): whole documents fetched and serialized, and indexed lookups of one entry (`collection("bench/dict")//entry[@num = "N"]`), each by one client and by `--clients` (default 4); the latency of lookups while another client reads the whole collection again and again (`--scan` gives another query for that client); and one big document (XMark at `--xmark`, default 0.1) fetched whole. It prints a Markdown table. Like the server it uses mimalloc (decision `memory-allocator`). It is run by hand; the nightly job does not run it.
+
 Every result file (nightly, dictionary and comparison) records the machine it ran on under `machine`: the processor model, the logical cores and the total memory, from `urdr_bench::machine`. The dictionary and comparison reports also print it above their tables. Hosted runners vary from night to night, so compare results across days only when the machine matches; the 23 Nov 2026 run landed on a different runner, so the next night's load looked 37% faster and its prefix lookups 54% slower, while on one machine the two commits differed by about 7%.
 
 The `dictionary` job of the same workflow runs `urdr-dictbench` at 100 MB every night and at 1 GB every Sunday at 04:17 UTC; a manual run takes the size as input. Its JSON goes to the same branch as `results/<date>-<commit>-dictionary-<size>.json` and into the job summary.

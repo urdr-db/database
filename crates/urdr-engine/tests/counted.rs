@@ -741,6 +741,400 @@ fn shortcuts_agree_with_reading_the_nodes() {
     }
 }
 
+/// A count with a condition the value index decides reads no document:
+/// the index's hits are exactly the nodes the condition keeps.
+#[test]
+fn counted_conditions_read_no_document() {
+    let (_dir, engine) = setup(nothing_fits());
+    let a = engine.session("admin");
+    let c = "collection('dict/dict')";
+    let fold = "'urn:urdr:collation:fold'";
+    // Asked so that the nodes are needed, the hit's document is read.
+    assert_eq!(
+        code(run(
+            &a,
+            &format!("count({c}//lemma[. = 'auto']/self::node())")
+        )),
+        "urdr:LIMT0001"
+    );
+    for (q, want) in [
+        (format!("count({c}//lemma[. = 'auto'])"), "1"),
+        (format!("count({c}//lemma['auto' = .])"), "1"),
+        (format!("count({c}//lemma[. eq 'auto'])"), "1"),
+        (format!("count({c}//lemma[. = 'nic'])"), "0"),
+        (format!("exists({c}//lemma[. = 'bratr'])"), "true"),
+        (format!("empty({c}//lemma[. = 'bratr'])"), "false"),
+        (format!("exists({c}//lemma[. = 'nic'])"), "false"),
+        (format!("count({c}//lemma[starts-with(., 'b')])"), "2"),
+        (format!("count({c}//lemma[starts-with(., 'ce')])"), "2"),
+        (format!("exists({c}//lemma[starts-with(., 'x')])"), "true"),
+        // The condition on an attribute or a child of the counted node.
+        // `other/o.xml` has an entry for "auto" too, outside the
+        // collection.
+        (format!("count({c}//entry[@search = 'auto'])"), "1"),
+        (format!("count({c}//entry[@search eq 'auto'])"), "1"),
+        (format!("count({c}//entry[starts-with(@search, 'a')])"), "2"),
+        (format!("count({c}//entry[lemma = 'cesta'])"), "1"),
+        (format!("count({c}//entry[@* = 'celek'])"), "1"),
+        (format!("count({c}/dict/entry/sub[@n = 'bratr'])"), "1"),
+        (
+            "count(collection('dict')//entry[@search = 'auto'])".into(),
+            "2",
+        ),
+        (
+            "count(collection('dict/other')//entry[@search = 'auto'])".into(),
+            "1",
+        ),
+        (
+            "count(collection('dict/none')//entry[@search = 'auto'])".into(),
+            "0",
+        ),
+        (
+            "count(doc('dict/dict/a.xml')//lemma[starts-with(., 'a')])".into(),
+            "2",
+        ),
+        (
+            "count(doc('dict/dict/b.xml')//lemma[starts-with(., 'a')])".into(),
+            "0",
+        ),
+        // Exact values tell case and accents apart; the fold collation
+        // does not.
+        (format!("count({c}//lemma[. = 'Auto'])"), "0"),
+        (format!("count({c}//lemma[. = 'brana'])"), "0"),
+        (
+            format!("count({c}//lemma[starts-with(., 'BRA', {fold})])"),
+            "2",
+        ),
+        (
+            format!("declare default collation {fold}; count({c}//lemma[. = 'BRANA'])"),
+            "1",
+        ),
+        (
+            format!("declare default collation {fold}; count({c}//entry[@search = 'Brána'])"),
+            "1",
+        ),
+        // Several in one query.
+        (
+            format!("count({c}//lemma[. = 'auto']) + count({c}//lemma[starts-with(., 'c')])"),
+            "3",
+        ),
+        (
+            format!(
+                "(# urdr:xpath1-compatibility yes #) {{ count({c}//entry[@search = 'auto']) }}"
+            ),
+            "1",
+        ),
+        // The note is some 4 KB of text; the index holds its first 200
+        // bytes, which decide a shorter value.
+        (format!("count({c}//note[. = 'auto'])"), "0"),
+        (format!("count({c}//note[starts-with(., '0 ')])"), "4"),
+    ] {
+        assert_eq!(one(&a, &q), want, "{q}");
+    }
+    // The value from an external variable.
+    let with = |query: &str, value: Value| {
+        run_with(
+            &a,
+            &QueryRequest {
+                query: format!("declare variable $w external; {query}"),
+                variables: vec![(String::new(), "w".into(), vec![value])],
+                ..QueryRequest::default()
+            },
+        )
+    };
+    let counted = format!("count({c}//lemma[. = $w])");
+    assert_eq!(with(&counted, Value::String("auto".into())).unwrap(), ["1"]);
+    let untyped = Value::Atomic {
+        type_name: "xs:untypedAtomic".into(),
+        lexical: "auto".into(),
+    };
+    assert_eq!(with(&counted, untyped).unwrap(), ["1"]);
+    // A value that does not compare as a string is the query's to
+    // compare, with the documents.
+    assert_eq!(code(with(&counted, Value::Integer(1))), "urdr:LIMT0001");
+    let uri = Value::Atomic {
+        type_name: "xs:anyURI".into(),
+        lexical: "auto".into(),
+    };
+    assert_eq!(code(with(&counted, uri)), "urdr:LIMT0001");
+}
+
+/// The first nodes a condition keeps come from the value index too, and
+/// only their documents are read.
+#[test]
+fn first_nodes_of_a_condition_read_only_their_documents() {
+    // Two letters fit; lemmas starting with "a", "b" or "c" are in three.
+    let (_dir, engine) = setup(QueryLimits {
+        memory: Some(10_500),
+        ..QueryLimits::default()
+    });
+    let a = engine.session("admin");
+    let c = "collection('dict/dict')";
+    // Every note starts alike, in four documents: asked so that all of
+    // them are needed, they do not fit.
+    let notes = format!("{c}//note[starts-with(., '0 ')]");
+    assert_eq!(
+        code(run(&a, &format!("({notes}/self::node())[1] ! name()"))),
+        "urdr:LIMT0001"
+    );
+    assert_eq!(
+        code(run(&a, &format!("{notes}[last()] ! name()"))),
+        "urdr:LIMT0001"
+    );
+    for (q, want) in [
+        (
+            format!("({c}//lemma[starts-with(., 'c')])[1] ! string()"),
+            vec!["cesta"],
+        ),
+        (
+            format!("({c}//lemma[starts-with(., 'b')])[position() le 2] ! string()"),
+            vec!["brána", "bratr"],
+        ),
+        (
+            format!("head({c}//entry[@search = 'celek'])/lemma ! string()"),
+            vec!["celek"],
+        ),
+        (
+            format!("({c}//entry[lemma = 'xylofon'])[1]/@search ! string()"),
+            vec!["xylofon"],
+        ),
+        // The first in path order: a.xml, then b.xml.
+        (
+            format!("({notes})[1] ! base-uri(.)"),
+            vec!["/dict/dict/a.xml"],
+        ),
+        (
+            format!("({notes})[position() le 2] ! (../entry[1]/@search ! string())"),
+            vec!["auto", "brána"],
+        ),
+        (
+            format!("subsequence({notes}, 2, 1) ! (../entry[2]/lemma ! string())"),
+            vec!["bratr"],
+        ),
+    ] {
+        let got = run(&a, &q).unwrap_or_else(|e| panic!("{q}: {e:?}"));
+        assert_eq!(got, want, "{q}");
+    }
+}
+
+/// What the value index cannot decide is still read and filtered by the
+/// query: a wrapper element (no value entry), a value longer than the
+/// index keeps, `eq` and `starts-with` on a child that may occur twice.
+#[test]
+fn conditions_the_index_cannot_decide_read_the_hits() {
+    let c = "collection('dict/dict')";
+    let long = padding();
+    let undecided = [
+        // `entry` has only element children: the index has a marker for
+        // it, not its value.
+        (format!("count({c}//entry[. = 'autoauto'])"), "0"),
+        (format!("count({c}//entry[. = 'auto'])"), "1"),
+        // The whole note, far past the 200 bytes the index holds.
+        (format!("count({c}//note[. = '{long}'])"), "4"),
+        (format!("count({c}//note[starts-with(., '{long}')])"), "4"),
+        (format!("count({c}//entry[lemma eq 'auto'])"), "1"),
+        (format!("count({c}//entry[starts-with(lemma, 'b')])"), "2"),
+    ];
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for (q, want) in &undecided {
+        assert_eq!(one(&a, q), *want, "{q}");
+    }
+    let (_dir, engine) = setup(nothing_fits());
+    let a = engine.session("admin");
+    for (q, _) in &undecided {
+        assert_eq!(code(run(&a, q)), "urdr:LIMT0001", "{q}");
+    }
+    // A child that occurs twice fails `eq` as it did before.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    a.store_document(
+        "dict",
+        "dict/two.xml",
+        StoreMode::Create,
+        b"<dict><entry><lemma>dva</lemma><lemma>dvoje</lemma></entry></dict>".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(
+        code(run(&a, &format!("count({c}//entry[lemma eq 'dva'])"))),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        code(run(
+            &a,
+            &format!("count({c}//entry[starts-with(lemma, 'dv')])")
+        )),
+        "err:XPTY0004"
+    );
+    // A general comparison is true for the entry once, whichever lemma
+    // matches.
+    assert_eq!(one(&a, &format!("count({c}//entry[lemma = 'dva'])")), "1");
+    a.store_document(
+        "dict",
+        "dict/twice.xml",
+        StoreMode::Create,
+        b"<dict><entry><lemma>dva</lemma><lemma>dva</lemma></entry></dict>".to_vec(),
+    )
+    .unwrap();
+    assert_eq!(one(&a, &format!("count({c}//entry[lemma = 'dva'])")), "2");
+    assert_eq!(one(&a, &format!("count({c}//lemma[. = 'dva'])")), "3");
+}
+
+/// Words for [`valued_document`]: plain ones, some that differ only in
+/// case, accents or white space, and two longer than the 200 bytes the
+/// value index keeps of a value, alike in those bytes.
+fn words() -> Vec<String> {
+    let long = "dlouhé slovo ".repeat(20);
+    let mut words: Vec<String> = [
+        "auto", "Auto", "áuto", "aut", "automat", " auto", "auto ", "b", "", "chata", "CHATA",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    words.push(format!("{long}x"));
+    words.push(format!("{long}y"));
+    words
+}
+
+/// A random document of `e` elements with a `t` attribute and `l`
+/// children, sometimes several, with values from `words`; some `l` have
+/// their text in a child element (a wrapper, which the value index keeps
+/// no value of) or around one (mixed content, which it does).
+fn valued_document(rng: &mut Rng, words: &[String]) -> String {
+    let mut out = String::from("<r>");
+    for _ in 0..rng.below(7) {
+        out.push_str("<e");
+        if rng.below(4) > 0 {
+            out.push_str(&format!(" t=\"{}\"", words[rng.below(words.len())]));
+        }
+        if rng.below(6) == 0 {
+            out.push_str(&format!(" u=\"{}\"", words[rng.below(words.len())]));
+        }
+        out.push('>');
+        for _ in 0..rng.below(4) {
+            let w = &words[rng.below(words.len())];
+            match rng.below(6) {
+                0 => out.push_str(&format!("<l><i>{w}</i></l>")),
+                1 => out.push_str(&format!("<l><i>a</i>{w}</l>")),
+                _ => out.push_str(&format!("<l>{w}</l>")),
+            }
+        }
+        if rng.below(8) == 0 {
+            out.push_str(&words[rng.below(words.len())]);
+        }
+        out.push_str("</e>");
+    }
+    out.push_str("</r>");
+    out
+}
+
+/// Counts and first nodes under a value condition give what filtering
+/// every node gives: asked through a `self::` step, no index takes part
+/// and the query compares every node itself. Values that differ in case,
+/// accents and white space, values longer than the index keeps, wrapper
+/// elements and repeated children are all among them.
+#[test]
+fn conditions_agree_with_filtering_every_node() {
+    let dir = tempfile::tempdir().unwrap();
+    let admin = ScramCredential::new(PASSWORD, 4096).unwrap();
+    let engine = Engine::open(dir.path(), Arc::new(AccessControl::in_memory(admin))).unwrap();
+    let a = engine.session("admin");
+    a.create_database("d").unwrap();
+    for c in ["c", "c/sub", "e"] {
+        a.create_collection("d", c).unwrap();
+    }
+    let words = words();
+    let mut rng = Rng(20_261_126);
+    let places = ["c", "c/sub", "e"];
+    let fold = "'urn:urdr:collation:fold'";
+    let outcome = |query: &str| run(&a, query).map_err(|e| e.code.to_string());
+    for round in 0..2 {
+        for i in 0..7 {
+            let path = format!("{}/{}{i}.xml", places[rng.below(3)], ["k", "f"][round]);
+            a.store_document(
+                "d",
+                &path,
+                StoreMode::Upsert,
+                valued_document(&mut rng, &words).into_bytes(),
+            )
+            .unwrap();
+        }
+        // The values asked for: the words, starts of them, and one in
+        // capitals.
+        let mut values: Vec<String> = words.clone();
+        values.extend(["a", "au", "AU", "ch", "dlouhé", "nic"].map(str::to_owned));
+        values.push(words[11].chars().take(150).collect());
+        values.push(words[11].chars().take(230).collect());
+        // The node tested, and the same node reached without an index.
+        let nodes = [
+            ("//l", "//self::l"),
+            ("//e", "//self::e"),
+            ("/r/e", "/r/self::node()/e"),
+        ];
+        for source in [
+            "collection('d/c')",
+            "collection('d')",
+            "collection('d/c/sub')",
+        ] {
+            for value in &values {
+                let (node, plain) = nodes[rng.below(nodes.len())];
+                let of_e = node != "//l";
+                let mut conditions = vec![
+                    format!(". = '{value}'"),
+                    format!("'{value}' = ."),
+                    format!(". eq '{value}'"),
+                    format!("starts-with(., '{value}')"),
+                    format!("starts-with(., '{value}', {fold})"),
+                ];
+                if of_e {
+                    conditions.extend([
+                        format!("@t = '{value}'"),
+                        format!("@t eq '{value}'"),
+                        format!("starts-with(@t, '{value}')"),
+                        format!("starts-with(@t, '{value}', {fold})"),
+                        format!("@* = '{value}'"),
+                        format!("l = '{value}'"),
+                    ]);
+                }
+                for condition in &conditions {
+                    for prolog in ["", "declare default collation 'urn:urdr:collation:fold'; "] {
+                        let uses = |scan: &str| {
+                            format!(
+                                "{prolog}count({scan}), '|', exists({scan}), empty({scan}), '|', \
+                                 ({scan})[1] ! path(.), '|', \
+                                 ({scan})[position() le 3] ! (base-uri(.) || path(.)), '|', \
+                                 subsequence({scan}, 2, 2) ! path(.)"
+                            )
+                        };
+                        let scan = format!("{source}{node}[{condition}]");
+                        let filtered = format!("{source}{plain}[{condition}]");
+                        assert_eq!(
+                            outcome(&uses(&scan)),
+                            outcome(&uses(&filtered)),
+                            "round {round}: {prolog}{scan}"
+                        );
+                    }
+                }
+                // A child that may occur twice: `eq` and `starts-with`
+                // fail then, with or without the count. These are asked
+                // as before, through the index and then the query.
+                if of_e {
+                    for condition in [
+                        format!("l eq '{value}'"),
+                        format!("starts-with(l, '{value}')"),
+                    ] {
+                        let scan = format!("{source}{node}[{condition}]");
+                        assert_eq!(
+                            outcome(&format!("count({scan})")),
+                            outcome(&format!("count({scan}/self::node())")),
+                            "round {round}: {scan}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A stylesheet's `count(collection(...))` lists the collection too, in
 /// XSLT 1.0 compatibility mode as well, and when the stylesheet strips
 /// type annotations from what it reads.

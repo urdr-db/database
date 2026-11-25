@@ -713,18 +713,23 @@ pub trait IndexResults: fmt::Debug + Send + Sync {
         None
     }
 
-    /// How many nodes [`scan_source`](Self::scan_source) would give for
-    /// scan `id`, when the query only counts them or asks whether there
-    /// are any: when every place the scan occurs is the whole argument of
-    /// `fn:count`, `fn:exists` or `fn:empty`
-    /// (`urdr_xq_plan::counts_its_argument`). A host can then count the
-    /// nodes in its index without reading their documents; the evaluator
-    /// asks for the number first and, given one, never asks for the
-    /// nodes. For a scan the query never counts, only asks about with
-    /// `fn:exists` or `fn:empty`, any number above zero stands for "some":
-    /// a host may stop at the first node. `None` if the host has no count,
-    /// in which case the evaluator asks [`scan_source`](Self::scan_source).
-    /// The default has none.
+    /// How many nodes scan `id` stands for, when the query only counts
+    /// them or asks whether there are any: when every place the scan
+    /// occurs is the whole argument of `fn:count`, `fn:exists` or
+    /// `fn:empty` (`urdr_xq_plan::counts_its_argument`), bare or under the
+    /// one predicate its value key came from
+    /// (`urdr_xq_plan::exact_scan`). For a bare scan that is how many
+    /// nodes [`scan_source`](Self::scan_source) would give; for a scan
+    /// under its predicate, how many of them the predicate keeps, which a
+    /// host may only say when its index decides every one. A host can
+    /// then count the nodes in its index without reading their documents;
+    /// the evaluator asks for the number first and, given one, never asks
+    /// for the nodes. For a scan the query never counts, only asks about
+    /// with `fn:exists` or `fn:empty`, any number above zero stands for
+    /// "some": a host may stop at the first node. `None` if the host has
+    /// no count, in which case the evaluator asks
+    /// [`scan_source`](Self::scan_source) and filters as usual. The
+    /// default has none.
     fn scan_count(&self, id: usize) -> Option<usize> {
         let _ = id;
         None

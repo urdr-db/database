@@ -2897,6 +2897,7 @@ dependencies = [
  "serde_json",
  "urdr-bufmgr",
  "urdr-catalog",
+ "urdr-engine",
  "urdr-fulltext",
  "urdr-index",
  "urdr-io",
@@ -3142,6 +3143,7 @@ dependencies = [
  "urdr-wal",
  "urdr-xdm",
  "urdr-xml-parse",
+ "urdr-xml-serialize",
 ]
 
 [[package]]
@@ -3342,6 +3344,7 @@ version = "0.4.0"
 dependencies = [
  "encoding_rs",
  "icu_normalizer",
+ "proptest",
  "serde_json",
  "urdr-xdm",
  "urdr-xml-parse",

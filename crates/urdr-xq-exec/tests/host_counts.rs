@@ -183,6 +183,51 @@ fn a_scan_without_a_count_is_counted_from_its_nodes() {
     }
 }
 
+/// A scan under the one predicate its value key came from stands for
+/// the nodes the predicate keeps (`urdr_xq_plan::exact_scan`): the host's
+/// count is theirs, and without one the evaluator filters the nodes.
+#[test]
+fn a_scan_under_its_value_condition_is_counted_too() {
+    let with_count = || {
+        let mut host = Host::new();
+        host.counts.insert(0, 99);
+        host
+    };
+    for (q, want) in [
+        ("count(collection('c')//e[@t = 'x'])", "99"),
+        ("count(collection('c')//e['x' = @t])", "99"),
+        ("count(collection('c')//e[@t eq 'x'])", "99"),
+        ("count(collection('c')//e[starts-with(@t, 'x')])", "99"),
+        ("count(collection('c')//e[. = 'x'])", "99"),
+        ("count(collection('c')//e[f = 'x'])", "99"),
+        ("exists(collection('c')//e[. = 'x'])", "true"),
+        ("empty(collection('c')//e[starts-with(., 'x')])", "false"),
+    ] {
+        for q in [q.to_owned(), format!("{COMPAT} {{ {q} }}")] {
+            assert_eq!(run(with_count(), &q), (Ok(want.to_owned()), 0), "{q}");
+            // No `e` of the host's documents has a value "x".
+            let none = match want {
+                "99" => "0",
+                "true" => "false",
+                _ => "true",
+            };
+            assert_eq!(run(Host::new(), &q), (Ok(none.to_owned()), 1), "{q}");
+        }
+    }
+    // More than the comparison, or one the index cannot decide: the
+    // nodes are filtered, whatever the host counted.
+    for q in [
+        "count(collection('c')//e[@t = 'x' and true()])",
+        "count(collection('c')//e[@t = 'x'][true()])",
+        "count(collection('c')//e[f eq 'x'])",
+        "count(collection('c')//e[starts-with(f, 'x')])",
+        "count(collection('c')//e[@* eq 'x'])",
+        "count(collection('c')//e[@t = 'x']/self::e)",
+    ] {
+        assert_eq!(run(with_count(), q), (Ok("0".to_owned()), 1), "{q}");
+    }
+}
+
 #[test]
 fn a_counted_collection_is_never_asked_for_its_documents() {
     let sized = |sizes: &[(&str, Result<usize, &'static str>)]| {

@@ -109,7 +109,7 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
         return Ok(Some(Item::Node(tree.root_handle())));
     }
     let root = tree.root();
-    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
     Ok(Some(Item::Node(NodeHandle::new(preserved, root))))
 }
 
@@ -172,6 +172,19 @@ struct Types {
 struct PreservedTree {
     inner: Arc<urdr_xml_parse::Tree>,
     types: Types,
+    /// The ID table, built over this tree (whose `is-id` properties can
+    /// differ from the inner tree's) the first time `fn:id` asks.
+    ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
+}
+
+impl PreservedTree {
+    fn new(inner: Arc<urdr_xml_parse::Tree>, types: Types) -> Self {
+        Self {
+            inner,
+            types,
+            ids: std::sync::OnceLock::new(),
+        }
+    }
 }
 
 impl TreeSource for PreservedTree {
@@ -276,6 +289,13 @@ impl TreeSource for PreservedTree {
             Some(k) => k.is_id,
             None => self.inner.is_id(node),
         }
+    }
+
+    fn id_index(&self) -> Option<&urdr_xdm::IdIndex> {
+        Some(
+            self.ids
+                .get_or_init(|| urdr_xdm::IdIndex::build(self, self.inner.root())),
+        )
     }
 
     fn is_idrefs(&self, node: NodeKey) -> bool {
@@ -1387,7 +1407,7 @@ fn copy_node(
         return Ok(tree.root_handle());
     }
     let root = tree.root();
-    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
     Ok(NodeHandle::new(preserved, root))
 }
 
@@ -1446,7 +1466,7 @@ pub(crate) fn update_content(
             tree.root_handle()
         } else {
             let root = tree.root();
-            let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree { inner: tree, types });
+            let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
             NodeHandle::new(preserved, root)
         };
         nodes = root.children().collect();

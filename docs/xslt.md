@@ -156,7 +156,10 @@ stylesheet text
      place of a node among its siblings is a lookup instead of a count of
      the siblings before it. An attribute or namespace node, a `from`
      pattern with `level="any"`, or a pattern with variables counts the
-     nodes before it, as before;
+     nodes before it, as before. When the `format`, `lang`, `ordinal`,
+     `grouping-separator` and `grouping-size` of an `xsl:number` are all
+     constant, the format is parsed once into a global map (`nfmt{i}`)
+     instead of on every call;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another;
@@ -200,7 +203,27 @@ stylesheet text
      not apply). A streamed document is read whole, so an accumulator not
      declared streamable may apply to it too, which the specification
      allows. A copy made with `copy-accumulators="yes"` keeps the nodes
-     themselves (below), so it keeps their accumulators;
+     themselves (below), so it keeps their accumulators. The copies that
+     `fn:copy-of` and `fn:snapshot` make, and validated copies with
+     `copy-accumulators="yes"`, are recorded with
+     `urdr:copy-accumulators`; `accumulator-before` and `accumulator-after`
+     on a node of such a copy read the values of the node it was copied
+     from (found with `urdr:accumulator-original`), and only the
+     accumulators that apply to the original apply to the copy;
+   - circularities that would otherwise recurse until the stack runs out
+     are errors: an accumulator rule that needs its own accumulator's
+     value at the node it is computing, directly or through other
+     accumulators, is `XTDE3400`, and a key whose pattern or `use` needs
+     the key itself is `XTDE0640`. A value that is known already, such as
+     the value before a node in a rule of the node's end phase, is no
+     circularity. The generated code computes each accumulator value and
+     each key's index through `urdr:guard`. An error in a pattern still
+     means no match, but these two pass through. A local variable nothing
+     refers to is not evaluated, so a circularity through it is no error;
+     its expression is still compiled, for its static errors;
+   - `xsl:copy` with `select` clears the current template rule, as the
+     other instructions that change the focus do, so `xsl:next-match` or
+     `xsl:apply-imports` inside it is `XTDE0560`;
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of

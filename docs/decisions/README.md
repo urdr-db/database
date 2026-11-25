@@ -15,6 +15,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`best-hits-first`](best-hits-first.md) | 2026-11-21 | A query that needs only the first few full-text hits passing its filters reads the best few first, and all of them only if too few pass |
 | [`binary-store`](binary-store.md) | 2026-11-23 | `StoreDocument` and `RetrieveDocument` store and fetch binary resources byte for byte (protocol 1.6), in every client and in transactions |
 | [`bulk-import`](bulk-import.md) | 2026-11-21 | A big import builds the value index once at its end, with the collection's index off meanwhile |
+| [`caller-thread-decode`](caller-thread-decode.md) | 2026-11-25 | The database's thread only fetches stored chunks, in batches of about 256 KiB; the caller's thread decodes them; a compaction waits for reads between batches |
 | [`chunk-compression`](chunk-compression.md) | 2026-11-20 | Stored document chunks are compressed with LZ4 when that makes them smaller |
 | [`chunk-size`](chunk-size.md) | 2026-11-24 | Stored documents are cut into chunks of about 4 KiB, not 16 KiB, so index lookups decompress and scan less |
 | [`ci-labels`](ci-labels.md) | 2026-11-20 | Labels add costly CI checks and force side jobs, which otherwise run only when the change needs them; labels stay in force, never skip checks, never run macOS |

@@ -54,6 +54,7 @@ mod backup;
 mod bulk;
 mod compact;
 mod counted;
+mod doc_reads;
 mod error;
 mod fetch;
 mod format;
@@ -148,11 +149,7 @@ pub enum Resource {
 /// What a lookup found, as a [`Resource`]: an XML document serialized.
 fn resource_of(found: resources::Found) -> Resource {
     match found {
-        resources::Found::Xml(doc) => Resource::Xml(
-            urdr_xml_serialize::write_events(&doc.events())
-                .into_bytes()
-                .into(),
-        ),
+        resources::Found::Xml(doc) => Resource::Xml(doc.to_xml().into_bytes().into()),
         resources::Found::Binary(data) => Resource::Binary(data),
     }
 }
@@ -673,9 +670,7 @@ impl Session {
     /// and between top-level nodes) may differ.
     pub fn retrieve_document(&self, database: &str, path: &str) -> Result<Arc<[u8]>, EngineError> {
         let doc = self.engine.resources.document(&self.user, database, path)?;
-        Ok(urdr_xml_serialize::write_events(&doc.events())
-            .into_bytes()
-            .into())
+        Ok(doc.to_xml().into_bytes().into())
     }
 
     /// Checks `data` against XML Schema as the document `path` of

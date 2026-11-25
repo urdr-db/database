@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use urdr_xdm::{NodeKey, NodeKind, QName as XQName, TreeId, TreeSource};
 use urdr_xml_parse::{Attribute, AttributeType, Event, NamespaceDecl, QName, StartElement};
+use urdr_xml_serialize::EventWriter;
 
 use crate::error::{Result, corrupt};
 use crate::names::Name;
@@ -244,6 +245,113 @@ impl StoredDocument {
         }
         events.finish(&name, &mut out);
         out
+    }
+
+    /// The document as XML text, as stored in the sense of invariant 21:
+    /// what `urdr_xml_serialize::write_events` makes of
+    /// [`events`](Self::events), written from the records as they are,
+    /// without a copy of every name and string in between.
+    pub fn to_xml(&self) -> String {
+        // Markup takes more room than its records: a guess that saves
+        // most of the regrowing, not a bound.
+        let mut w = EventWriter::with_capacity(self.records.len().saturating_mul(24));
+        // The open elements, by label and name, and the element whose
+        // start tag is still open for its attributes: label, name, and
+        // whether the tag is an empty-element tag.
+        let mut open: Vec<(&[u8], u32)> = Vec::new();
+        let mut pending: Option<(&[u8], u32, bool)> = None;
+        for r in &self.records {
+            if let Body::Attribute {
+                name,
+                value,
+                raw,
+                specified,
+            } = &r.body
+            {
+                // The attributes of an element follow it.
+                if pending.is_some() {
+                    let (prefix, local) = self.written_name(*name);
+                    w.attribute(prefix, local, value, raw.as_deref(), *specified);
+                }
+                continue;
+            }
+            if let Some((label, name, empty)) = pending.take() {
+                w.start_end(empty);
+                open.push((label, name));
+            }
+            let (close_to, label) = match (&r.label, &r.body) {
+                (_, Body::Marker { depth, .. }) => (*depth as usize, &[][..]),
+                (_, Body::Document) | (None, _) => continue,
+                (Some(label), _) => {
+                    let parent = label.parent_len().map(|n| &label.as_bytes()[..n]);
+                    let inside = open.iter().rposition(|(l, _)| Some(*l) == parent);
+                    (inside.map_or(0, |i| i + 1), label.as_bytes())
+                }
+            };
+            while open.len() > close_to {
+                if let Some((_, name)) = open.pop() {
+                    let (prefix, local) = self.written_name(name);
+                    w.end_element(prefix, local);
+                }
+            }
+            match &r.body {
+                Body::Element {
+                    name,
+                    namespaces,
+                    empty,
+                } => {
+                    let (prefix, local) = self.written_name(*name);
+                    w.start_element(prefix, local);
+                    for (prefix, uri) in namespaces {
+                        w.namespace(prefix.as_deref(), uri);
+                    }
+                    pending = Some((label, *name, *empty));
+                }
+                Body::Text(segments) | Body::Marker { segments, .. } => {
+                    write_segments(segments, &mut w);
+                }
+                Body::Comment(c) => w.comment(c),
+                Body::Pi { target, data } => w.processing_instruction(target, data),
+                Body::Document | Body::Attribute { .. } => {}
+            }
+        }
+        if let Some((label, name, empty)) = pending.take() {
+            w.start_end(empty);
+            open.push((label, name));
+        }
+        while let Some((_, name)) = open.pop() {
+            let (prefix, local) = self.written_name(name);
+            w.end_element(prefix, local);
+        }
+        w.finish()
+    }
+
+    /// The prefix and local part of the name with dictionary ID `id`, as
+    /// a tag is written with them.
+    fn written_name(&self, id: u32) -> (Option<&str>, &str) {
+        self.name_parts(id)
+            .map_or((None, ""), |n| (n.prefix.as_deref(), &n.local))
+    }
+}
+
+fn write_segments(segments: &[Segment], w: &mut EventWriter) {
+    for s in segments {
+        match s {
+            Segment::Text(t) => w.text(t),
+            Segment::CData(t) => w.cdata(t),
+            Segment::StartEntity(n) => w.start_entity(n),
+            Segment::EndEntity(_) => w.end_entity(),
+            Segment::SkippedEntity(n) => w.skipped_entity(n),
+            Segment::XmlDeclaration(d) => {
+                w.xml_declaration(&d.version, d.encoding.as_deref(), d.standalone);
+            }
+            Segment::Doctype(d) => w.doctype(
+                &d.name,
+                d.public_id.as_deref(),
+                d.system_id.as_deref(),
+                d.internal_subset.as_deref(),
+            ),
+        }
     }
 }
 
