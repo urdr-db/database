@@ -122,4 +122,5 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`xsd-version`](xsd-version.md) | 2026-11-21 | The validator follows XSD 1.1 in full from the start, with XPath in schemas run through a trait the engine implements |
 | [`xsl-evaluate`](xsl-evaluate.md) | 2026-11-24 | `xsl:evaluate` compiles its target expression while the stylesheet runs, through the engine function `xpath:evaluate` in `urn:urdr:xpath`, which queries may call too |
 | [`xslt-shared-engine`](xslt-shared-engine.md) | 2026-11-21 | Stylesheets compile into the query tree XQuery uses and run on the shared analyzer, planner and evaluator |
+| [`xslt-streaming-executor`](xslt-streaming-executor.md) | 2026-11-25 | Transformations that start in a streamable mode run in a separate executor over parser events, with template rules still run on the shared engine; it updates `xslt-shared-engine` |
 | [`xslt-test-line-ends`](xslt-test-line-ends.md) | 2026-11-24 | The XSLT runner turns CRLF into LF in expected serialization files before comparing |

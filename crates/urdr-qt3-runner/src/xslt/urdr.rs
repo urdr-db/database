@@ -226,7 +226,9 @@ impl XsltProcessor for UrdrXsltProcessor {
             static_params,
             loader: Some(&FileLoader),
             packages: Some(&library),
-            streamability: crate::xslt::run::TARGET_FEATURES.contains(&"streaming"),
+            // Tests that need `streaming-fallback` expect constructs written
+            // for streaming to run without it, so without the analysis.
+            streamability: TARGET_FEATURES.contains(&"streaming") && !needs_fallback(request),
         };
         let stylesheet =
             match urdr_xslt::read_stylesheet(&text, &file_uri(principal_file), &options) {
@@ -534,6 +536,9 @@ fn source_schema(
 /// The source documents of a test.
 struct Sources {
     context_item: Option<Item>,
+    /// The text and URI of the global context item when the test streams
+    /// it, and whether it was read with the suite's external entities.
+    streamed: Option<(Vec<u8>, Option<String>, bool)>,
     params: Vec<(String, urdr_xdm::NodeHandle)>,
     available: Available,
 }
@@ -551,6 +556,7 @@ impl UrdrXsltProcessor {
     ) -> Result<Sources, Failure> {
         let mut out = Sources {
             context_item: None,
+            streamed: None,
             params: Vec::new(),
             available: Available {
                 root: request.catalog.root.clone(),
@@ -565,8 +571,6 @@ impl UrdrXsltProcessor {
             if src.defines_stylesheet {
                 continue;
             }
-            // A source to stream is read whole: a processor without
-            // streaming runs streamable stylesheets that way.
             let validation = match src.validation.as_deref() {
                 Some("strict") => Some(ValidationMode::Strict),
                 Some("lax") => Some(ValidationMode::Lax),
@@ -592,6 +596,7 @@ impl UrdrXsltProcessor {
             // The suite's external DTDs and entities are read; a document
             // whose DTD is not in the suite is read without it, as a
             // processor that does not read external DTDs would.
+            let mut external = true;
             let tree = urdr_xslt::parse_source(
                 &bytes,
                 ParseOptions {
@@ -600,7 +605,10 @@ impl UrdrXsltProcessor {
                 },
                 space,
             )
-            .or_else(|_| urdr_xslt::parse_source(&bytes, options, space))
+            .or_else(|_| {
+                external = false;
+                urdr_xslt::parse_source(&bytes, options, space)
+            })
             .map_err(|e| Failure::Unsupported(format!("cannot parse the source: {e}")))?;
             let mut node = tree.root_handle();
             // A source to validate is validated against the environment's
@@ -656,7 +664,14 @@ impl UrdrXsltProcessor {
                 };
             }
             match src.role.as_deref() {
-                Some(".") => out.context_item = Some(Item::Node(node)),
+                Some(".") => {
+                    // A source to stream is also read whole, for the
+                    // stylesheets the streaming executor declines.
+                    if src.streaming && src.select.is_none() && validation.is_none() {
+                        out.streamed = Some((bytes.clone(), uri.clone(), external));
+                    }
+                    out.context_item = Some(Item::Node(node));
+                }
                 Some(r) if r.starts_with('$') => out.params.push((r[1..].to_owned(), node)),
                 _ => {}
             }
@@ -674,6 +689,7 @@ impl UrdrXsltProcessor {
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
         let sources = self.sources(request, &space, stylesheet.schema.as_ref())?;
         let context_item = sources.context_item;
+        let streamed = sources.streamed;
         let mut params = HashMap::new();
         for (name, node) in sources.params {
             let ctx = NameContext {
@@ -789,42 +805,75 @@ impl UrdrXsltProcessor {
                 urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
             });
         let available = Arc::new(sources.available);
-        let result = urdr_xslt::transform(
-            stylesheet,
-            TransformOptions {
-                entry,
-                context_item,
-                select,
-                params,
-                documents: Some(Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>),
-                // `fn:transform` in the stylesheet runs on the same
-                // processor, over the same files.
-                transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
-                    available,
-                })),
-                max_call_depth: Some(crate::urdr::CALL_DEPTH),
-                // A runaway test stops instead of holding up the run.
-                interrupt: urdr_xq_exec::Interrupt::with(
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(CASE_SECONDS)),
-                    None,
-                ),
-                current_datetime: None,
-                template_params,
-                tunnel_params,
-                function_params,
-                messages: Some(Arc::clone(messages)),
-                // The suite's `enable_assertions` dependency is met.
-                assertions: true,
-                base_output_uri,
-                // `output/@tree="no"`: the raw result, without building
-                // a result tree from it (XSLT 3.0, section 2.3.6).
-                raw: test.output.as_ref().and_then(|o| o.tree) == Some(false),
-            },
-        )?;
+        let raw = test.output.as_ref().and_then(|o| o.tree) == Some(false);
+        // A streamed source in an initial mode, with no selection or
+        // parameters of the mode, goes through the streaming executor
+        // when it can stream the stylesheet and writes XML, which the
+        // runner reads back for the assertions.
+        let streamer = match (&streamed, &entry) {
+            (Some(_), Some(Entry::Mode(mode)))
+                if select.is_none()
+                    && template_params.is_empty()
+                    && tunnel_params.is_empty()
+                    && !raw
+                    && xml_output(stylesheet) =>
+            {
+                urdr_xslt::stream::Streamer::new(stylesheet, mode.as_ref())?
+            }
+            _ => None,
+        };
+        let options = TransformOptions {
+            entry,
+            context_item,
+            select,
+            params,
+            documents: Some(Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>),
+            // `fn:transform` in the stylesheet runs on the same
+            // processor, over the same files.
+            transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
+                available: Arc::clone(&available),
+            })),
+            max_call_depth: Some(crate::urdr::CALL_DEPTH),
+            // A runaway test stops instead of holding up the run.
+            interrupt: urdr_xq_exec::Interrupt::with(
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(CASE_SECONDS)),
+                None,
+            ),
+            current_datetime: None,
+            template_params,
+            tunnel_params,
+            function_params,
+            messages: Some(Arc::clone(messages)),
+            // The suite's `enable_assertions` dependency is met.
+            assertions: true,
+            base_output_uri,
+            // `output/@tree="no"`: the raw result, without building
+            // a result tree from it (XSLT 3.0, section 2.3.6).
+            raw,
+        };
+        if let (Some(streamer), Some((bytes, uri, external))) = (streamer, streamed) {
+            let mut out = Vec::new();
+            let parse = ParseOptions {
+                base_uri: uri.as_deref(),
+                xml11: true,
+                resolver: external.then_some(&*available as &dyn urdr_xml_parse::EntityResolver),
+                ..ParseOptions::default()
+            };
+            streamer.run(stylesheet, &mut bytes.as_slice(), parse, &mut out, &options)?;
+            let principal = streamed_result(&out)?;
+            let output = urdr_xslt::output::output_settings(stylesheet, None)
+                .and_then(|o| o.params(&principal));
+            let result = urdr_xslt::TransformResult {
+                principal: principal.clone(),
+                output,
+                result_documents: Vec::new(),
+            };
+            return Ok((principal, result));
+        }
+        let result = urdr_xslt::transform(stylesheet, options)?;
         // The principal is already a result tree unless `build-tree`
         // says otherwise; the assertions still read a tree then, unless
         // the test asks for the raw result (`output/@tree="no"`).
-        let raw = test.output.as_ref().and_then(|o| o.tree) == Some(false);
         let single_document = matches!(
             result.principal.iter().collect::<Vec<_>>().as_slice(),
             [Item::Node(n)] if n.kind() == urdr_xdm::NodeKind::Document
@@ -840,6 +889,59 @@ impl UrdrXsltProcessor {
         };
         Ok((principal, result))
     }
+}
+
+/// Whether the test, or its test set, needs the `streaming-fallback`
+/// feature.
+fn needs_fallback(request: &XsltRequest<'_>) -> bool {
+    request
+        .test_set
+        .dependencies
+        .iter()
+        .chain(&request.test_case.dependencies)
+        .any(|d| {
+            d.kind == "feature"
+                && d.satisfied
+                && d.value
+                    .split_whitespace()
+                    .any(|v| v == "streaming-fallback")
+        })
+}
+
+/// Whether the stylesheet's principal output uses the `xml` method: only
+/// then can the result tree the assertions read be read back from the
+/// output of the streaming executor.
+fn xml_output(stylesheet: &urdr_xslt::compile::Stylesheet) -> bool {
+    urdr_xslt::output::output_settings(stylesheet, None)
+        .and_then(|o| o.params(&Sequence::default()))
+        .is_ok_and(|p| p.method == urdr_xml_serialize::Method::Xml)
+}
+
+/// The XML output of the streaming executor read back as a document
+/// node, for the assertions: the markup after its XML declaration as the
+/// document's children.
+fn streamed_result(out: &[u8]) -> Result<Sequence, Failure> {
+    let text = String::from_utf8_lossy(out);
+    let items = {
+        let body = match text.strip_prefix("<?xml") {
+            Some(rest) => rest.split_once("?>").map_or("", |(_, r)| r),
+            None => &text,
+        };
+        let wrapped = format!("<urdr-streamed>{body}</urdr-streamed>");
+        let tree = urdr_xml_parse::tree::parse_tree(wrapped.as_bytes(), ParseOptions::default())
+            .map_err(|e| {
+                Failure::Error(
+                    "err:SERE0001".into(),
+                    format!("the streamed result is not well-formed: {e}"),
+                )
+            })?;
+        tree.root_handle()
+            .children()
+            .find(|c| c.kind() == urdr_xdm::NodeKind::Element)
+            .map(|w| w.children().map(Item::Node).collect())
+            .unwrap_or_default()
+    };
+    Ok(urdr_xslt::result_tree(items, None)?)
 }
 
 /// Evaluates the parameters of the initial mode or template into the

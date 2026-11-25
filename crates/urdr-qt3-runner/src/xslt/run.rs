@@ -467,8 +467,7 @@ pub fn select_xslt(
 /// (`docs/work-packages/xslt.md`): a basic XSLT 3.0 processor with the
 /// backwards compatibility, dynamic evaluation (`xsl:evaluate`),
 /// higher-order functions and serialization features, XPath 3.1, DTD
-/// processing, the namespace axis and schema awareness. Streaming is not
-/// offered, so its tests do not apply.
+/// processing, the namespace axis, schema awareness and streaming.
 pub const TARGET_FEATURES: &[&str] = &[
     "backwards_compatibility",
     "built_in_derived_types",
@@ -478,6 +477,7 @@ pub const TARGET_FEATURES: &[&str] = &[
     "namespace_axis",
     "schema_aware",
     "serialization",
+    "streaming",
     "streaming-fallback",
     "XPath_3.1",
 ];

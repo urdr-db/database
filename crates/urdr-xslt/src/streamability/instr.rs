@@ -12,6 +12,7 @@ use super::{
 };
 use crate::compile::{Instr, Stylesheet, Value, XslElement};
 use crate::error::{Result, XsltError};
+use crate::generate::{StreamGen, holeable};
 use crate::tree::Pos;
 use crate::xpath::{AvtPart, resolve_qname};
 
@@ -327,6 +328,150 @@ impl<'s> Analyzer<'s> {
                 })
                 .collect(),
         }
+    }
+
+    /// What the streaming executor needs to stream the stylesheet's
+    /// streamable modes ([`StreamGen`]).
+    pub(crate) fn stream_gen(&self) -> StreamGen {
+        let modes = self
+            .modes
+            .iter()
+            .map(|n| (!(n.0.is_empty() && n.1 == "#unnamed")).then(|| n.clone()))
+            .collect();
+        let bursts = self
+            .s
+            .declarations
+            .iter()
+            .map(|d| &d.element)
+            .filter(|t| t.name == "template" && pattern_attr(t, "match").is_some())
+            .filter(|t| {
+                self.template_modes(t).into_iter().any(|m| match m {
+                    None => !self.modes.is_empty(),
+                    Some(m) => self.modes.contains(&m),
+                })
+            })
+            .filter(|t| !self.hole_shaped(t))
+            .map(|t| t.pos)
+            .collect();
+        let mut patterns = Vec::new();
+        for t in self.s.declarations.iter().map(|d| &d.element) {
+            let Some(p) = pattern_attr(t, "match").filter(|_| t.name == "template") else {
+                continue;
+            };
+            for m in self.template_modes(t) {
+                let m = m.map(|n| (!(n.0.is_empty() && n.1 == "#unnamed")).then_some(n));
+                patterns.push((m, p.clone()));
+            }
+        }
+        StreamGen {
+            modes,
+            bursts,
+            patterns,
+        }
+    }
+
+    /// Whether the executor can run template rule `t` on its node without
+    /// the node's children: its body applies templates to the children
+    /// once, in a streamable mode, outside any instruction that repeats or
+    /// changes the focus ([`holeable`]), and is motionless apart from that.
+    fn hole_shaped(&self, t: &XslElement) -> bool {
+        fn walk(instrs: &[Instr], allowed: bool, found: &mut Vec<(bool, *const XslElement)>) {
+            for i in instrs {
+                match i {
+                    Instr::Xsl(x) => {
+                        if x.name == "apply-templates" && holeable(x).is_some() {
+                            found.push((allowed, std::ptr::from_ref(x)));
+                        }
+                        let keeps =
+                            matches!(x.name, "element" | "if" | "choose" | "when" | "otherwise")
+                                || (x.name == "copy" && x.attr("select").is_none());
+                        walk(&x.children, allowed && keeps, found);
+                    }
+                    Instr::Literal(l) => walk(&l.children, allowed, found),
+                    Instr::Unknown(_) | Instr::Text(..) | Instr::TextTemplate(..) => {}
+                }
+            }
+        }
+        fn strip(instrs: &[Instr], hole: *const XslElement) -> Vec<Instr> {
+            instrs
+                .iter()
+                .filter(|i| !matches!(i, Instr::Xsl(x) if std::ptr::eq(x, hole)))
+                .map(|i| match i {
+                    // The children are stripped before the element is
+                    // copied: `hole` points into the original.
+                    Instr::Xsl(x) => {
+                        let children = strip(&x.children, hole);
+                        let mut x = x.clone();
+                        x.children = children;
+                        Instr::Xsl(x)
+                    }
+                    Instr::Literal(l) => {
+                        let children = strip(&l.children, hole);
+                        let mut l = l.clone();
+                        l.children = children;
+                        Instr::Literal(l)
+                    }
+                    other => other.clone(),
+                })
+                .collect()
+        }
+        let Some(pattern) = pattern_attr(t, "match") else {
+            return false;
+        };
+        let mut found = Vec::new();
+        walk(&t.children, true, &mut found);
+        let [(true, hole)] = found[..] else {
+            return false;
+        };
+        // `hole` is only compared with the elements of the body.
+        let target = t
+            .children
+            .iter()
+            .find_map(|i| find_by_ptr(i, hole))
+            .and_then(|at| at.text("mode").map(str::trim).map(str::to_owned));
+        let default = || {
+            t.settings.default_mode.as_ref().map_or_else(
+                || (String::new(), "#unnamed".to_owned()),
+                |n| (n.uri.clone(), n.local.clone()),
+            )
+        };
+        let streamed = match target.as_deref() {
+            Some("#current") => true,
+            None | Some("#default") => self.modes.contains(&default()),
+            Some("#unnamed") => self.modes.contains(&(String::new(), "#unnamed".to_owned())),
+            Some(m) => qname(t, m).is_some_and(|n| self.modes.contains(&n)),
+        };
+        if !streamed {
+            return false;
+        }
+        let rest = strip(&t.children, hole);
+        let mut cx = Ctx::new(Posture::Striding, self.match_type(pattern));
+        for p in rest.iter().filter_map(|i| match i {
+            Instr::Xsl(x) if x.name == "param" => Some(x),
+            _ => None,
+        }) {
+            let ps = self.select_or_content(p, &cx, Usage::Navigation);
+            if !ps.is_motionless() || ps.is_free() {
+                return false;
+            }
+            if let Some((uri, local)) = name_of(p) {
+                let ty = type_attr(p, "as");
+                cx.vars = cx.vars.bind(
+                    &uri,
+                    &local,
+                    Binding::Plain(ty.map_or(UType::ANY, UType::of), ty.cloned()),
+                );
+            }
+        }
+        let body = self.seq_of(
+            rest.iter()
+                .filter(|c| !matches!(c, Instr::Xsl(x) if NOT_CONTENT.contains(&x.name))),
+            &self.in_sequence(&cx),
+        );
+        body.is_still()
+            && !content_any(&rest, false, &|e| {
+                calls(e, &[("position", 0), ("last", 0)], false)
+            })
     }
 
     fn check_template(&self, t: &XslElement) -> Result<()> {
@@ -1243,7 +1388,7 @@ impl<'s> Analyzer<'s> {
 
 /// Whether an expression in `instrs`, at any depth, satisfies `f`; not
 /// looking into `xsl:for-each-group` and `xsl:merge` when `skip_groups`.
-fn content_any(instrs: &[Instr], skip_groups: bool, f: &dyn Fn(&Expr) -> bool) -> bool {
+pub(super) fn content_any(instrs: &[Instr], skip_groups: bool, f: &dyn Fn(&Expr) -> bool) -> bool {
     let avt = |parts: &[AvtPart]| parts.iter().any(|p| matches!(p, AvtPart::Expr(e) if f(e)));
     instrs.iter().any(|i| match i {
         Instr::Xsl(x) => {
@@ -1264,4 +1409,14 @@ fn content_any(instrs: &[Instr], skip_groups: bool, f: &dyn Fn(&Expr) -> bool) -
         Instr::TextTemplate(parts, _) => avt(parts),
         Instr::Text(..) => false,
     })
+}
+
+/// The `xsl:apply-templates` element at `ptr` within `i`, if any.
+fn find_by_ptr(i: &Instr, ptr: *const XslElement) -> Option<&XslElement> {
+    match i {
+        Instr::Xsl(x) if std::ptr::eq(x, ptr) => Some(x),
+        Instr::Xsl(x) => x.children.iter().find_map(|c| find_by_ptr(c, ptr)),
+        Instr::Literal(l) => l.children.iter().find_map(|c| find_by_ptr(c, ptr)),
+        _ => None,
+    }
 }

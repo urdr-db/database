@@ -79,6 +79,59 @@ pub struct Generated {
     /// The namespaces of each `xsl:result-document`, by the index its
     /// marker carries, for the names in its `format` and settings.
     pub result_document_names: Vec<crate::xpath::NameContext>,
+    /// The name of each mode, by the index a streaming marker carries.
+    pub mode_names: Vec<Option<QName>>,
+    /// The `on-no-match` of each mode, by the same index.
+    pub mode_on_no_match: Vec<String>,
+}
+
+/// The namespace of the markers that a module generated for the
+/// streaming executor ([`StreamGen`]) puts in its results.
+pub const STREAM_NS: &str = "http://urdr.dev/ns/xslt-stream";
+
+/// What the streaming executor (`crate::stream`) needs the generated
+/// module to do differently. The executor runs the template rules of a
+/// streamed mode on a *spine*: the node being streamed, without its
+/// children, below its ancestors. On that node (the external variable
+/// `$gen:spine`), the module returns markers instead of reading the
+/// missing children:
+///
+/// - `xsl:apply-templates` to the children ([`holeable`]), and the
+///   built-in rules that recurse, return a `hole` element with the index
+///   of the mode (`m`) and which children (`f`, `all` or `elements`): the
+///   executor streams the children there;
+/// - a rule in [`StreamGen::bursts`], and the `deep-copy` built-in rule,
+///   return a `burst` element: the executor reads the node whole and runs
+///   the mode on it as usual.
+#[derive(Debug, Clone, Default)]
+pub struct StreamGen {
+    /// The streamed modes, by name (`None`: the unnamed mode).
+    pub modes: Vec<Option<QName>>,
+    /// The template rules that need their node whole, by the position of
+    /// their `xsl:template` element.
+    pub bursts: Vec<crate::tree::Pos>,
+    /// The match patterns of the rules of the streamed modes, with their
+    /// mode (`None`: `#all`).
+    pub patterns: Vec<(Option<Option<QName>>, Expr)>,
+}
+
+/// Which children an `xsl:apply-templates` that the streaming executor
+/// can stream selects: `all` without `select` or with `node()`,
+/// `elements` with `*`. `None` for any other, and for one with
+/// `xsl:sort` or `xsl:with-param`.
+#[must_use]
+pub fn holeable(x: &XslElement) -> Option<&'static str> {
+    if x.children
+        .iter()
+        .any(|c| matches!(c, Instr::Xsl(e) if e.name == "sort" || e.name == "with-param"))
+    {
+        return None;
+    }
+    match x.text("select").map(str::trim) {
+        None | Some("node()" | "child::node()") => Some("all"),
+        Some("*" | "child::*") => Some("elements"),
+        _ => None,
+    }
 }
 
 fn sp() -> Span {
@@ -1980,6 +2033,8 @@ struct Gen<'s> {
     /// forwards-compatible mode, where a call to an unknown extension
     /// function is an error only when evaluated.
     compat: bool,
+    /// What the streaming executor needs, when generating for it.
+    stream: Option<&'s StreamGen>,
 }
 
 /// Generates the module for a stylesheet.
@@ -1988,6 +2043,19 @@ struct Gen<'s> {
 /// What the stylesheet uses that is not supported yet
 /// (`urdr:NIMP0001`), and static errors found while generating.
 pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
+    generate_with(s, entry, None)
+}
+
+/// [`generate`], for the streaming executor when `stream` is given (see
+/// [`StreamGen`]).
+///
+/// # Errors
+/// As [`generate`].
+pub fn generate_with(
+    s: &Stylesheet,
+    entry: &Entry,
+    stream: Option<&StreamGen>,
+) -> Result<Generated> {
     let mut g = Gen {
         s,
         accumulators: Vec::new(),
@@ -2018,6 +2086,7 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         public_functions: public_functions(s),
         function_namespaces: function_namespaces(s),
         compat: false,
+        stream,
     };
     g.collect()?;
     for d in &s.declarations {
@@ -2251,6 +2320,16 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         value: Some(empty()),
         span: sp(),
     });
+    if stream.is_some() {
+        prolog.push(PrologDecl::Variable {
+            annotations: Vec::new(),
+            name: gname("spine"),
+            ty: None,
+            external: true,
+            value: Some(empty()),
+            span: sp(),
+        });
+    }
     // The parameters `template-params` and `tunnel-params` give the
     // initial template or mode.
     for v in ["entry-params", "entry-tunnel"] {
@@ -2337,6 +2416,32 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
             )
         }
     };
+    // The streaming executor names the mode of each node it streams in
+    // `$gen:stream-mode`; without it, the entry's mode.
+    let body = match (stream, entry) {
+        (Some(_), Entry::Mode(_)) => {
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: gname("stream-mode"),
+                ty: None,
+                external: true,
+                value: Some(empty()),
+                span: sp(),
+            });
+            (0..g.modes.len()).rev().fold(body, |otherwise, i| {
+                if_(
+                    binary(BinaryOp::GenEq, gvar("stream-mode"), integer(i)),
+                    call(
+                        GEN_NS,
+                        &format!("m{i}"),
+                        vec![gvar("select"), gvar("entry-params"), gvar("entry-tunnel")],
+                    ),
+                    otherwise,
+                )
+            })
+        }
+        _ => body,
+    };
     let body = match global_context_item(s)? {
         Some(check) => seq(vec![check, body]),
         None => body,
@@ -2385,6 +2490,8 @@ pub fn generate(s: &Stylesheet, entry: &Entry) -> Result<Generated> {
         },
         params,
         result_document_names: g.result_document_names,
+        mode_names: g.modes.iter().map(|(n, _)| n.clone()).collect(),
+        mode_on_no_match: g.modes.iter().map(|(_, m)| m.on_no_match.clone()).collect(),
     })
 }
 
@@ -3194,6 +3301,16 @@ impl<'s> Gen<'s> {
         };
         self.rule_absent = false;
         let mut b = b?;
+        if let Some((m, _)) = rule
+            && self.streamed(m)
+            && self.stream.is_some_and(|st| st.bursts.contains(&e.pos))
+        {
+            b = if_(
+                on_spine(gvar("node")),
+                stream_marker("burst", Vec::new()),
+                b,
+            );
+        }
         bind_focus_seq(&mut b, &pos, &last);
         // Parameters: from the maps, else their defaults.
         let mut bindings = Vec::new();
@@ -3491,6 +3608,37 @@ impl<'s> Gen<'s> {
                 vec![sel, gvar("params"), gvar("tunnel")],
             )
         };
+        // On the streamed node the children are streamed instead.
+        let streamed = self.streamed(i);
+        let recurse_children = || {
+            let r = recurse(children());
+            if streamed {
+                if_(on_spine(node()), stream_hole(i, "all"), r)
+            } else {
+                r
+            }
+        };
+        let attributes_then_children = || {
+            if streamed {
+                seq(vec![
+                    recurse(path(
+                        node(),
+                        urdr_xq_syntax::ast::Axis::Attribute,
+                        kind(KindTest::AnyKind),
+                    )),
+                    recurse_children(),
+                ])
+            } else {
+                recurse(seq(vec![
+                    path(
+                        node(),
+                        urdr_xq_syntax::ast::Axis::Attribute,
+                        kind(KindTest::AnyKind),
+                    ),
+                    children(),
+                ]))
+            }
+        };
         let is = |k: KindTest| instance_of(node(), k);
         // Text and attribute nodes, and atomic values, become text.
         let text_like = || {
@@ -3518,20 +3666,12 @@ impl<'s> Gen<'s> {
             )
         };
         match self.modes[i].1.on_no_match.as_str() {
+            "deep-copy" if streamed => {
+                if_(on_spine(node()), stream_marker("burst", Vec::new()), node())
+            }
             "deep-copy" => node(),
             "deep-skip" => empty(),
-            "shallow-skip" => if_(
-                element_or_doc(),
-                recurse(seq(vec![
-                    path(
-                        node(),
-                        urdr_xq_syntax::ast::Axis::Attribute,
-                        kind(KindTest::AnyKind),
-                    ),
-                    children(),
-                ])),
-                empty(),
-            ),
+            "shallow-skip" => if_(element_or_doc(), attributes_then_children(), empty()),
             "fail" => fn_(
                 "error",
                 vec![
@@ -3543,17 +3683,10 @@ impl<'s> Gen<'s> {
                 ],
             ),
             "shallow-copy" => {
-                let content = recurse(seq(vec![
-                    path(
-                        node(),
-                        urdr_xq_syntax::ast::Axis::Attribute,
-                        kind(KindTest::AnyKind),
-                    ),
-                    children(),
-                ]));
+                let content = attributes_then_children();
                 if_(
                     is(KindTest::Document(None)),
-                    ex(ExprKind::CompDocument(Some(Box::new(recurse(children()))))),
+                    ex(ExprKind::CompDocument(Some(Box::new(recurse_children())))),
                     if_(
                         is(KindTest::Element {
                             name: None,
@@ -3570,7 +3703,7 @@ impl<'s> Gen<'s> {
             // text-only-copy, the default.
             _ => if_(
                 element_or_doc(),
-                recurse(children()),
+                recurse_children(),
                 if_(
                     text_like(),
                     ex(ExprKind::CompText(Some(Box::new(fn_(
@@ -3582,6 +3715,41 @@ impl<'s> Gen<'s> {
             ),
         }
     }
+}
+
+/// Whether `x` is the node being streamed (`$gen:spine`), for the
+/// streaming executor.
+fn on_spine(x: Expr) -> Expr {
+    if_(
+        instance_of(x.clone(), KindTest::AnyKind),
+        binary(BinaryOp::Is, x, gvar("spine")),
+        false_(),
+    )
+}
+
+/// A marker element for the streaming executor ([`StreamGen`]).
+fn stream_marker(local: &str, attrs: Vec<(&str, Expr)>) -> Expr {
+    let content: Vec<Expr> = attrs
+        .into_iter()
+        .map(|(n, v)| {
+            ex(ExprKind::CompAttribute(
+                CompName::Name(name("", n)),
+                Some(Box::new(v)),
+            ))
+        })
+        .collect();
+    ex(ExprKind::CompElement(
+        CompName::Name(name(STREAM_NS, local)),
+        Some(Box::new(seq(content))),
+    ))
+}
+
+/// The `hole` marker: stream the children (`f`) in mode `m` here.
+fn stream_hole(m: usize, f: &str) -> Expr {
+    stream_marker(
+        "hole",
+        vec![("m", string(&m.to_string())), ("f", string(f))],
+    )
 }
 
 /// Namespace nodes copying the in-scope namespaces of the element `e`.
@@ -5137,6 +5305,13 @@ pub const BASE_OUTPUT_VAR: &str = "base-output-uri";
 impl Gen<'_> {
     /// Whether a named template (no mode of its own) is being generated
     /// outside any `xsl:for-each`.
+    /// Whether mode `i` is streamed by the executor this module is
+    /// generated for.
+    fn streamed(&self, i: usize) -> bool {
+        self.stream
+            .is_some_and(|st| st.modes.contains(&self.modes[i].0))
+    }
+
     fn in_named_template(&self) -> bool {
         self.in_template && self.current_mode.is_none() && !self.rule_absent
     }
@@ -5757,7 +5932,15 @@ impl Gen<'_> {
                 };
                 let params = self.params_map(x, false)?;
                 let tunnel = self.params_map(x, true)?;
-                call(GEN_NS, &format!("m{mode}"), vec![sel, params, tunnel])
+                let applied = call(GEN_NS, &format!("m{mode}"), vec![sel, params, tunnel]);
+                match holeable(x) {
+                    Some(f) if self.stream.is_some() && self.in_template => if_(
+                        on_spine(ex(ExprKind::ContextItem)),
+                        stream_hole(mode, f),
+                        applied,
+                    ),
+                    _ => applied,
+                }
             }
             "call-template" => {
                 let n = qname_of(x, "name").unwrap_or_default();
