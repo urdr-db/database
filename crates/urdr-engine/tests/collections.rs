@@ -1047,3 +1047,43 @@ fn top_n_exact_matches_keep_ties_in_document_order() {
         assert_eq!(run(&a, &top).unwrap(), all[..n.min(5)], "{n}");
     }
 }
+
+#[test]
+fn documents_with_many_hits_are_read_whole_and_answer_the_same() {
+    // One document with more hits than a partial read takes, split over
+    // two scans, and one with a few: the first is read whole, the second
+    // in part, and both answer as a walk would.
+    let (_dir, engine) = setup(QueryLimits::default());
+    let a = engine.session("admin");
+    for (name, n) in [("many", 60), ("few", 3)] {
+        let entries: String = (0..n)
+            .map(|i| {
+                format!("<entry><lemma>q{name}{i:03}</lemma><form>r{name}{i:03}</form></entry>")
+            })
+            .collect();
+        a.store_document(
+            "dict",
+            &format!("dict/{name}.xml"),
+            StoreMode::Create,
+            format!("<dict>{entries}</dict>").into_bytes(),
+        )
+        .unwrap();
+    }
+    let fold = "'urn:urdr:collation:fold'";
+    let q = format!(
+        "count((collection('dict/dict')//lemma[starts-with(., 'q', {fold})], \
+         collection('dict/dict')//form[starts-with(., 'r', {fold})]))"
+    );
+    assert_eq!(one(&a, &q), "126");
+    let q = format!(
+        "for $l in collection('dict/dict')//lemma[starts-with(., 'q', {fold})] \
+         return count($l/preceding::lemma)"
+    );
+    let got = run(&a, &q).unwrap();
+    let want: Vec<String> = (0..60).chain(0..3).map(|i| i.to_string()).collect();
+    let mut got_sorted = got.clone();
+    got_sorted.sort();
+    let mut want_sorted = want.clone();
+    want_sorted.sort();
+    assert_eq!(got_sorted, want_sorted, "{got:?}");
+}
