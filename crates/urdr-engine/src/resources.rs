@@ -12,7 +12,7 @@ use std::ops::Bound;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind};
+use urdr_catalog::{CatalogError, CollectionSettings, DocumentKind, STREAM_MIN_BYTES};
 use urdr_index::{IndexError, RangeIndexDef};
 use urdr_io::PoolFs;
 use urdr_nodestore::{NodeStoreError, ParsedDocument, StoredDocument};
@@ -352,6 +352,10 @@ fn conflict(what: &str) -> EngineError {
 enum Content {
     /// Parsed into records on the caller's thread; the text is freed then.
     Xml(Result<ParsedDocument, NodeStoreError>),
+    /// A document over `STREAM_MIN_BYTES`, parsed and stored a batch at a
+    /// time on the database's thread, so its records are never all in
+    /// memory. A parse error then comes after the store began to write.
+    LargeXml(Vec<u8>),
     Binary(Vec<u8>),
 }
 
@@ -841,6 +845,7 @@ impl Resources {
         // error is reported where storing would have found it, after the
         // checks below.
         let content = match kind {
+            DocumentKind::Xml if data.len() > STREAM_MIN_BYTES => Content::LargeXml(data),
             DocumentKind::Xml => {
                 let parsed = ParsedDocument::parse(&data);
                 drop(data);
@@ -869,19 +874,21 @@ impl Resources {
                     _ => {}
                 }
                 check_version(&path, current, expected.as_ref())?;
-                let content = match content {
-                    Content::Xml(Err(e)) => return Err(catalog_error(CatalogError::Store(e))),
-                    Content::Xml(Ok(parsed)) => Ok(parsed),
-                    Content::Binary(data) => Err(data),
-                };
+                if let Content::Xml(Err(e)) = content {
+                    return Err(catalog_error(CatalogError::Store(e)));
+                }
                 ctx.txns.writing();
                 let info = match content {
-                    Ok(parsed) => {
+                    Content::Xml(Ok(parsed)) => {
                         ctx.catalog
                             .store_parsed(txn, &collection, &name, parsed)
                             .await
                     }
-                    Err(data) => {
+                    Content::Xml(Err(e)) => Err(CatalogError::Store(e)),
+                    Content::LargeXml(data) => {
+                        ctx.catalog.store_xml(txn, &collection, &name, &data).await
+                    }
+                    Content::Binary(data) => {
                         ctx.catalog
                             .store_binary(txn, &collection, &name, &data)
                             .await

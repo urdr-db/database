@@ -1194,3 +1194,89 @@ fn deferred_range_indexes_are_the_same_on_any_number_of_threads() {
     assert!(!built[0].is_empty());
     assert_eq!(built[0], built[1]);
 }
+
+/// A document stored in batches (over the streaming size) gets its path
+/// and value entries at once and its full-text and range entries from
+/// `index_pending`; meanwhile its collection reports the indexes
+/// deferred. Replacing or deleting it before then leaves nothing behind,
+/// and the result is the index a store of the whole document gives.
+#[test]
+fn a_document_stored_in_batches_waits_for_its_full_text_and_range_entries() {
+    use urdr_index::{KeyField, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
+    let sim = Sim::new(23);
+    let fs = sim.fs();
+    let h = sim.handle();
+    h.block_on(async {
+        let (db, cat) = open(&fs, true).await;
+        let t = db.begin().await.unwrap();
+        cat.create_collection(&t, "c", CollectionSettings::default())
+            .await
+            .unwrap();
+        cat.create_fulltext_index(&t, "c", "ft", FullTextDef::elements("e"))
+            .await
+            .unwrap();
+        let def = RangeIndexDef {
+            target: vec![Step {
+                axis: StepAxis::Descendant,
+                kind: NodeTest::Element,
+                name: NameTest::local("e"),
+            }],
+            fields: vec![KeyField {
+                expr: ".".into(),
+                ty: KeyType::String { collation: None },
+            }],
+        };
+        cat.create_index(&t, "c", "r", def).await.unwrap();
+        t.commit().await.unwrap();
+        cat.set_stream_min_bytes(30);
+        let big = |w: &str| format!("<r><e>{w}</e><e>dom</e><x>padding padding</x></r>");
+
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "a", big("pes").as_bytes())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "b", big("kocka").as_bytes())
+            .await
+            .unwrap();
+        cat.store_xml(&t, "c", "small", b"<r><e>pes</e></r>")
+            .await
+            .unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        let c = cat.collection(&s, "c").await.unwrap().unwrap();
+        assert!(c.indexes_deferred && !c.values_deferred);
+        // Only the small document has full-text and range entries yet.
+        assert_eq!(found(&cat, &s, "pes").await, 1);
+        assert_eq!(range_keys(&cat, &s).await, 1);
+        drop(s);
+
+        // Replaced and deleted while waiting: their marks go with them.
+        let t = db.begin().await.unwrap();
+        cat.store_xml(&t, "c", "a", big("caelum").as_bytes())
+            .await
+            .unwrap();
+        cat.delete_document(&t, "c", "b").await.unwrap();
+        t.commit().await.unwrap();
+
+        assert_eq!(cat.index_pending().await.unwrap(), 1);
+        assert_eq!(cat.index_pending().await.unwrap(), 0);
+        let s = db.snapshot();
+        let c = cat.collection(&s, "c").await.unwrap().unwrap();
+        assert!(!c.indexes_deferred);
+        assert_eq!(found(&cat, &s, "pes").await, 1);
+        assert_eq!(found(&cat, &s, "kocka").await, 0);
+        assert_eq!(found(&cat, &s, "caelum").await, 1);
+        assert_eq!(found(&cat, &s, "dom").await, 1);
+        assert_eq!(range_keys(&cat, &s).await, 3);
+        drop(s);
+
+        // Deleting it once indexed removes its entries as usual.
+        let t = db.begin().await.unwrap();
+        cat.delete_document(&t, "c", "a").await.unwrap();
+        t.commit().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(found(&cat, &s, "caelum").await, 0);
+        assert_eq!(range_keys(&cat, &s).await, 1);
+    })
+    .unwrap();
+}

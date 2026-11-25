@@ -32,7 +32,9 @@ use urdr_index::{
     RangeIndexHandle, SimpleKeyEvaluator, ValueIndex,
 };
 use urdr_io::Fs;
-use urdr_nodestore::{NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument};
+use urdr_nodestore::{
+    NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument, StreamParser,
+};
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
 
@@ -179,9 +181,11 @@ pub struct CollectionInfo {
     /// collection must not use the index.
     pub values_deferred: bool,
     /// The full-text and range indexes are off for a bulk import too, until
-    /// the same build: documents are stored without their entries, and
-    /// searches and lookups in the collection must not use them. They then
-    /// read the text instead, with the same answers.
+    /// the same build, or while a large document stored in batches waits
+    /// for its entries ([`Catalog::index_pending`]): documents are stored
+    /// without their entries, and searches and lookups in the collection
+    /// must not use them. They then read the text instead, with the same
+    /// answers.
     pub indexes_deferred: bool,
 }
 
@@ -225,6 +229,22 @@ const COLL: u8 = b'C';
 const DOC: u8 = b'D';
 const INDEX: u8 = b'X';
 const FULLTEXT: u8 = b'T';
+/// A document stored in batches whose full-text and range entries are
+/// still to come: `P`, collection ID, document ID.
+const PENDING: u8 = b'P';
+
+/// Documents with more bytes of XML than this are stored a batch of
+/// records at a time ([`Catalog::store_xml`]), so their size does not
+/// set the memory a store takes (decision `streaming-store`).
+pub const STREAM_MIN_BYTES: usize = 16 << 20;
+
+/// Records parsed and written at a time when a document is stored in
+/// batches.
+const STREAM_BATCH: usize = 64 * 1024;
+
+/// Bytes each of a streamed document's sorts keeps in memory before it
+/// writes runs to files.
+const STREAM_SORT_MEMORY: usize = 64 << 20;
 const BLOB_PART: usize = 960;
 const ID_STEP: u64 = 1024;
 
@@ -239,6 +259,13 @@ fn check_name(name: &str, slash_ok: bool) -> Result<()> {
         return Err(CatalogError::InvalidName(name.to_owned()));
     }
     Ok(())
+}
+
+fn pending_key(coll: u64, doc: u64) -> Vec<u8> {
+    let mut k = vec![PENDING];
+    k.extend_from_slice(&coll.to_be_bytes());
+    k.extend_from_slice(&doc.to_be_bytes());
+    k
 }
 
 fn coll_key(name: &str) -> Vec<u8> {
@@ -478,6 +505,11 @@ pub struct Catalog<F: Fs + Clone> {
     /// Threads an index build uses, the caller's included; 0 for the
     /// default (see [`Catalog::open_with_threads`]).
     build_threads: usize,
+    /// Whether documents may wait for their full-text and range entries
+    /// ([`Catalog::index_pending`]); cleared once none do.
+    maybe_pending: Cell<bool>,
+    /// Documents with more bytes of XML are stored in batches.
+    stream_min: Cell<usize>,
 }
 
 impl<F: Fs + Clone> fmt::Debug for Catalog<F> {
@@ -532,6 +564,8 @@ impl<F: Fs + Clone> Catalog<F> {
             id_bound: Cell::new(bound),
             id_extending: Cell::new(false),
             build_threads,
+            maybe_pending: Cell::new(true),
+            stream_min: Cell::new(STREAM_MIN_BYTES),
         };
         cat.refresh_paths().await?;
         cat.refresh_values().await?;
@@ -1278,7 +1312,7 @@ impl<F: Fs + Clone> Catalog<F> {
                 let mut c = CollectionInfo::decode(name.to_owned(), &v)?;
                 let mark = self.deferral(c.id).await?;
                 c.values_deferred = mark.is_some();
-                c.indexes_deferred = mark == Some(true);
+                c.indexes_deferred = mark == Some(true) || self.has_pending(snapshot, c.id).await?;
                 Ok(Some(c))
             }
             None => Ok(None),
@@ -1301,7 +1335,7 @@ impl<F: Fs + Clone> Catalog<F> {
             let mut c = CollectionInfo::decode(name, &v)?;
             let mark = deferred.get(&c.id).copied();
             c.values_deferred = mark.is_some();
-            c.indexes_deferred = mark == Some(true);
+            c.indexes_deferred = mark == Some(true) || self.has_pending(snapshot, c.id).await?;
             out.push(c);
         }
         Ok(out)
@@ -1401,9 +1435,21 @@ impl<F: Fs + Clone> Catalog<F> {
         if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
             let doc = Arc::new(doc);
             let mark = self.deferral(d.collection).await?;
+            // A document stored in batches may still wait for its
+            // full-text and range entries; then it has none to remove.
+            let pending = pending_key(d.collection, d.id);
+            let waiting = self.maybe_pending.get()
+                && self
+                    .meta
+                    .get(&self.db, txn.snapshot(), &pending)
+                    .await?
+                    .is_some();
+            if waiting {
+                self.meta.delete(txn, &pending).await?;
+            }
             // Deferred indexes are cleared and built from the documents
             // still there, so they need no removals now.
-            let all_deferred = mark == Some(true);
+            let all_deferred = mark == Some(true) || waiting;
             let indexes = if all_deferred {
                 Vec::new()
             } else {
@@ -1464,6 +1510,14 @@ impl<F: Fs + Clone> Catalog<F> {
     }
 
     /// Stores an XML document, replacing any document of that name.
+    ///
+    /// A document of more than [`STREAM_MIN_BYTES`] (see
+    /// [`set_stream_min_bytes`](Self::set_stream_min_bytes)) is stored a batch of
+    /// records at a time, with its path and value entries sorted in a
+    /// bounded amount of memory, so its size does not set the memory the
+    /// store takes. Its full-text and range entries are left to
+    /// [`index_pending`](Self::index_pending); until then searches and
+    /// lookups in its collection read the text (`indexes_deferred`).
     pub async fn store_xml(
         &self,
         txn: &Txn<F>,
@@ -1471,8 +1525,144 @@ impl<F: Fs + Clone> Catalog<F> {
         name: &str,
         xml: &[u8],
     ) -> Result<DocumentInfo> {
+        if xml.len() > self.stream_min.get() {
+            return self.store_in_batches(txn, collection, name, xml).await;
+        }
         self.store_document(txn, collection, name, Xml::Text(xml))
             .await
+    }
+
+    /// Sets the size above which [`store_xml`](Self::store_xml) stores a
+    /// document in batches ([`STREAM_MIN_BYTES`] by default).
+    pub fn set_stream_min_bytes(&self, bytes: usize) {
+        self.stream_min.set(bytes);
+    }
+
+    /// [`store_xml`](Self::store_xml) a batch of records at a time.
+    async fn store_in_batches(
+        &self,
+        txn: &Txn<F>,
+        collection: &str,
+        name: &str,
+        xml: &[u8],
+    ) -> Result<DocumentInfo> {
+        let coll = self.need_collection(txn.snapshot(), collection).await?;
+        let mut info = self.put_entry(txn, &coll, name, DocumentKind::Xml).await?;
+        let mut parser = StreamParser::new(xml)?;
+        let mut writer = self.nodes.write_doc(txn, info.id).await?;
+        let mut paths = self.paths.entries(info.id, STREAM_SORT_MEMORY).await?;
+        let mut values = if coll.has_value_index() {
+            Some(self.values.entries(info.id, STREAM_SORT_MEMORY).await?)
+        } else {
+            None
+        };
+        while let Some(batch) = parser.next_batch(STREAM_BATCH)? {
+            let records = writer.write(batch).await?;
+            let postings = paths.push(&self.paths, &records, writer.names()).await?;
+            if let Some(v) = &mut values {
+                v.push(&records, postings).await?;
+            }
+        }
+        let stats = writer.finish().await?;
+        paths.add(&self.paths, txn).await?;
+        if let Some(v) = values {
+            v.add_to(&self.values, txn).await?;
+        }
+        // A bulk import's build adds every document's entries anyway.
+        if self.deferral(coll.id).await? != Some(true)
+            && self
+                .has_text_or_range_indexes(txn.snapshot(), coll.id)
+                .await?
+        {
+            self.meta
+                .put(txn, &pending_key(coll.id, info.id), &[])
+                .await?;
+            self.maybe_pending.set(true);
+        }
+        info.size = stats.bytes as u64;
+        self.meta
+            .put(txn, &doc_key(coll.id, name), &info.encode())
+            .await?;
+        Ok(info)
+    }
+
+    async fn has_text_or_range_indexes(&self, snapshot: &Snapshot, coll: u64) -> Result<bool> {
+        Ok(!self.fulltexts_of(snapshot, coll).await?.is_empty()
+            || !self.indexes_of(snapshot, coll).await?.is_empty())
+    }
+
+    /// Whether a document of collection `coll` waits for its full-text and
+    /// range entries in `snapshot`.
+    async fn has_pending(&self, snapshot: &Snapshot, coll: u64) -> Result<bool> {
+        if !self.maybe_pending.get() {
+            return Ok(false);
+        }
+        let mut prefix = vec![PENDING];
+        prefix.extend_from_slice(&coll.to_be_bytes());
+        Ok(!self
+            .meta
+            .prefix(&self.db, snapshot, &prefix)
+            .await?
+            .is_empty())
+    }
+
+    /// Adds the full-text and range entries of the documents stored in
+    /// batches that wait for them, each in a transaction of its own, and
+    /// returns how many it indexed. The database thread calls it after
+    /// each job while no transaction is open; a document whose
+    /// transaction has not committed is left for the next call.
+    ///
+    /// # Errors
+    /// Storage errors, or a range key expression that fails.
+    pub async fn index_pending(&self) -> Result<usize> {
+        if !self.maybe_pending.get() {
+            return Ok(0);
+        }
+        let waiting = self
+            .meta
+            .prefix(&self.db, &self.db.snapshot(), &[PENDING])
+            .await?;
+        let mut done = 0;
+        for (k, _) in waiting {
+            let (Some(coll), Some(doc)) = (k.get(1..9), k.get(9..17)) else {
+                return Err(corrupt("pending mark is not 17 bytes"));
+            };
+            let coll = u64::from_be_bytes(coll.try_into().map_err(|_| corrupt("pending mark"))?);
+            let doc = u64::from_be_bytes(doc.try_into().map_err(|_| corrupt("pending mark"))?);
+            let txn = self.db.begin().await?;
+            let snapshot = txn.snapshot();
+            // Gone, or replaced, since: its mark went with it.
+            if self.meta.get(&self.db, snapshot, &k).await?.is_none() {
+                txn.abort().await?;
+                continue;
+            }
+            if let Some(stored) = self.nodes.read(snapshot, doc).await? {
+                for i in &self.fulltexts_of(snapshot, coll).await? {
+                    let h = self.fulltext_handle(i)?;
+                    self.fulltext.add(&txn, &h, &self.paths, &stored).await?;
+                }
+                let indexes = self.indexes_of(snapshot, coll).await?;
+                if !indexes.is_empty() {
+                    let stored = Arc::new(stored);
+                    let eval = self.evaluator.borrow().clone();
+                    for i in &indexes {
+                        let h = self.range_handle(i)?;
+                        self.ranges
+                            .add(&txn, &h, &*eval, &self.paths, &stored)
+                            .await?;
+                    }
+                }
+            }
+            self.meta.delete(&txn, &k).await?;
+            txn.commit().await?;
+            done += 1;
+        }
+        let left = self
+            .meta
+            .prefix(&self.db, &self.db.snapshot(), &[PENDING])
+            .await?;
+        self.maybe_pending.set(!left.is_empty());
+        Ok(done)
     }
 
     /// Like [`store_xml`](Self::store_xml), for a document the caller has
@@ -1584,8 +1774,10 @@ impl<F: Fs + Clone> Catalog<F> {
             self.values.add(txn, &self.paths, &doc).await?;
         }
         // A bulk import's documents get these entries when the deferred
-        // indexes are built.
-        if coll.indexes_deferred {
+        // indexes are built. (`indexes_deferred` is also set while a
+        // document stored in batches waits for its entries; the others
+        // still get theirs now.)
+        if self.deferral(coll.id).await? == Some(true) {
             return Ok(());
         }
         for i in &self.fulltexts_of(txn.snapshot(), coll.id).await? {
