@@ -24,6 +24,7 @@
 //! indexes are still not read and the next build does it all again, as
 //! after a crash.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -54,8 +55,10 @@ const IN_FLIGHT: usize = 16;
 /// Bytes of entries and postings the builders of one build keep in
 /// memory between them before they write to run files or to the index:
 /// the value index's sort, the range indexes' sort and each full-text
-/// index's postings get equal shares.
-const BUILD_MEMORY: usize = 3 * REBUILD_MEMORY;
+/// index's postings get equal shares. It is what one of them had while
+/// each index was built in a pass of its own: at 1 GB of dictionary, three
+/// times as much built no faster and peaked 190 MB higher.
+const BUILD_MEMORY: usize = REBUILD_MEMORY;
 
 /// The least one builder gets of [`BUILD_MEMORY`], however many there
 /// are.
@@ -214,6 +217,15 @@ fn busy(what: &str) -> CatalogError {
     CatalogError::Txn(TxnError::Busy(what.into()))
 }
 
+/// Marks the catalog as building until dropped, however the build ends.
+struct Building<'a>(&'a Cell<bool>);
+
+impl Drop for Building<'_> {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
 /// The builders one pass feeds.
 struct Builders<'a, F: Fs + Clone> {
     values: ValueRebuild<F>,
@@ -334,11 +346,18 @@ impl<F: Fs + Clone> Catalog<F> {
     /// once every index is durable.
     ///
     /// # Errors
-    /// [`TxnError::Busy`] while a transaction runs, another rebuild or a
-    /// backup is under way, a snapshot is in use that the build would
-    /// leave behind, or the documents or indexes changed while it ran;
+    /// [`TxnError::Busy`] while a transaction runs, another build, a
+    /// rebuild or a backup is under way, a snapshot is in use that the
+    /// build would leave behind, or the documents or indexes changed while
+    /// it ran;
     /// storage errors. The marks then stay.
     pub(crate) async fn rebuild_values(&self, all: bool) -> Result<()> {
+        // One at a time: a second build would remove the run files of the
+        // first.
+        if self.building.replace(true) {
+            return Err(busy("the indexes are being built"));
+        }
+        let _building = Building(&self.building);
         let marks = self.deferred().await?;
         if !all && marks.is_empty() {
             return Ok(());
@@ -351,15 +370,17 @@ impl<F: Fs + Clone> Catalog<F> {
             (work.commits(), work.builders())
         };
         let memory = (BUILD_MEMORY / builders).max(MIN_BUILDER_MEMORY);
-        let mut values = self.values.rebuild_later(memory).await?;
+        let mut values;
         let s = if commits {
             // The transactions of the build itself cannot run with
             // transactions held off, so it asks that nothing else is under
             // way, and checks what it built before the swap.
             self.db.check_idle().await?;
+            values = self.values.rebuild_later(memory).await?;
             self.db.snapshot()
         } else {
             // Nothing can change from here on.
+            values = self.values.rebuild(memory).await?;
             values.hold().await?.clone()
         };
         let work = self.build_work(&s, &marks, all).await?;

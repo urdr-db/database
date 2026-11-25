@@ -1083,9 +1083,10 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// runs, another rebuild or a backup is under way, or a snapshot older
     /// than the newest commit is in use; storage errors.
     pub async fn rebuild(&self, memory: usize) -> Result<ValueRebuild<F>> {
-        let mut rebuild = self.rebuild_later(memory).await?;
-        rebuild.hold().await?;
-        Ok(rebuild)
+        // Claimed first: only one rebuild at a time uses the run files.
+        let rebuild = self.entries.rebuild(&self.db).await?;
+        let sorter = Sorter::new(self.db.fs().clone(), self.db.dir(), memory).await?;
+        Ok(self.rebuilding(Some(rebuild), sorter))
     }
 
     /// Like [`rebuild`](Self::rebuild), but transactions are held off
@@ -1097,20 +1098,26 @@ impl<F: Fs + Clone> ValueIndex<F> {
     /// the caller must see to it that the documents it adds do not
     /// change.
     ///
-    /// Only one rebuild at a time uses the run files.
+    /// Its run files, `~sort-build-N`, are its own, since other sorts may
+    /// run in transactions before it holds them off; the caller must see
+    /// to it that only one such rebuild runs at a time.
     ///
     /// # Errors
     /// Storage errors removing the runs an earlier sort left.
     pub async fn rebuild_later(&self, memory: usize) -> Result<ValueRebuild<F>> {
-        let sorter = Sorter::new(self.db.fs().clone(), self.db.dir(), memory).await?;
-        Ok(ValueRebuild {
+        let sorter = Sorter::named(self.db.fs().clone(), self.db.dir(), "build", memory).await?;
+        Ok(self.rebuilding(None, sorter))
+    }
+
+    fn rebuilding(&self, rebuild: Option<Rebuild<F>>, sorter: Sorter<F>) -> ValueRebuild<F> {
+        ValueRebuild {
             db: self.db.clone(),
             entries: self.entries,
-            rebuild: None,
+            rebuild,
             sorter: Some(sorter),
             threads: pipeline::default_threads(),
             pipeline: None,
-        })
+        }
     }
 
     /// Reads the entries of `path` whose folded key starts with `key`

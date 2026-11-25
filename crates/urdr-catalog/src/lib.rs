@@ -511,6 +511,9 @@ pub struct Catalog<F: Fs + Clone> {
     /// Threads an index build uses, the caller's included; 0 for the
     /// default (see [`Catalog::open_with_threads`]).
     build_threads: usize,
+    /// Whether a build of deferred indexes or a value index rebuild is
+    /// under way: one runs at a time.
+    building: Cell<bool>,
     /// Whether documents may wait for their full-text and range entries
     /// ([`Catalog::index_pending`]); cleared once none do.
     maybe_pending: Cell<bool>,
@@ -570,6 +573,7 @@ impl<F: Fs + Clone> Catalog<F> {
             id_bound: Cell::new(bound),
             id_extending: Cell::new(false),
             build_threads,
+            building: Cell::new(false),
             maybe_pending: Cell::new(true),
             stream_min: Cell::new(STREAM_MIN_BYTES),
         };

@@ -80,7 +80,7 @@ document gives its value entries, its words in each full-text index and
 its keys in each range index (`crates/urdr-catalog/src/build.rs`).
 Before, the value index rebuild, the full-text build and the range index
 build each read and decoded every document again. The three builders
-share one memory budget, 192 MiB in equal shares, where each had 64 MiB
+share one memory budget of 64 MiB, in equal shares, where each had 64 MiB
 of its own. A build cut short starts the whole pass again at the next
 open or the next build.
 

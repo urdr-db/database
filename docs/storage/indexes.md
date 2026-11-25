@@ -222,9 +222,11 @@ builders:
   (`RangeRebuild::push`, from `RangeIndex::rebuild`), and each document's
   summary of them to the same transactions.
 
-The builders share 192 MiB for what they keep in memory before they write
+The builders share 64 MiB for what they keep in memory before they write
 (`BUILD_MEMORY`, in equal shares, at least 8 MiB each); a sort that
-outgrows its share writes run files (`~sort-run-N`, `~sort-ranges-N`).
+outgrows its share writes run files (`~sort-build-N`, `~sort-ranges-N`,
+not those of other sorts, which may run in transactions meanwhile). One
+such build runs at a time; a second one fails as busy.
 After the last document, the full-text builds write their last records
 and commit, a checkpoint writes the pages those transactions changed,
 `RangeRebuild::finish` writes the sorted range entries in place, page by

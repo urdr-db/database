@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::ops::Bound;
 use std::path::Path;
 use std::rc::Rc;
+use std::time::Duration;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CatalogError, CollectionSettings};
@@ -18,7 +19,7 @@ use urdr_index::{
     KeyField, KeyForm, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis, ValueHit,
 };
 use urdr_sim::{FaultConfig, Runner, Sim, SimFs};
-use urdr_txn::{Database, DbConfig, Snapshot, TxnError, VTree, WallClock, yield_now};
+use urdr_txn::{Database, DbConfig, Snapshot, TxnError, VTree, WallClock};
 use urdr_wal::WalConfig;
 
 const DIR: &str = "/db";
@@ -179,12 +180,8 @@ async fn answers(cat: &Catalog<SimFs>, s: &Snapshot) -> Answers {
         let h = cat.fulltext_handle(&info).unwrap();
         for word in ["pes", "w3", "x17", "vec", "x201", "x102", "x300"] {
             let q = FtQuery::Words(word.into());
-            out.text.push(
-                cat.fulltext()
-                    .search(s, &h, &q, usize::MAX)
-                    .await
-                    .unwrap(),
-            );
+            out.text
+                .push(cat.fulltext().search(s, &h, &q, usize::MAX).await.unwrap());
         }
         for name in ["r", "k"] {
             let info = cat.index(s, c, name).await.unwrap().unwrap();
@@ -358,11 +355,10 @@ fn a_crash_during_the_build_is_made_good_at_the_next_open() {
                     let Ok(db) = Database::open(&fs2, Path::new(DIR), config()).await else {
                         return;
                     };
-                    let _ =
-                        Catalog::open_with_threads(&db, Rc::new(TestClock::default()), 2).await;
+                    let _ = Catalog::open_with_threads(&db, Rc::new(TestClock::default()), 2).await;
                 });
                 let wait = h.random_below(20_000_000);
-                h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                h.block_on(h.sleep(Duration::from_nanos(wait)))
                     .map_err(|e| e.to_string())?;
                 drop(task);
                 sim.crash();
@@ -372,10 +368,9 @@ fn a_crash_during_the_build_is_made_good_at_the_next_open() {
                         let db = Database::open(&fs, Path::new(DIR), config())
                             .await
                             .map_err(|x| e(&x))?;
-                        let cat =
-                            Catalog::open_with_threads(&db, Rc::new(TestClock::default()), 2)
-                                .await
-                                .map_err(|x| e(&x))?;
+                        let cat = Catalog::open_with_threads(&db, Rc::new(TestClock::default()), 2)
+                            .await
+                            .map_err(|x| e(&x))?;
                         let found = (
                             deferred(&cat, &db, "c").await,
                             counts(&cat, &db.snapshot()).await,
@@ -395,9 +390,9 @@ fn a_crash_during_the_build_is_made_good_at_the_next_open() {
         });
 }
 
-/// Runs a build as a task of its own and, once it has committed entries of
-/// its first documents, stores document `name` in `collection` in another
-/// transaction. Returns what the build returned.
+/// Runs a build as a task of its own and, once it has read which documents
+/// to build from and begun to write, stores document `name` in
+/// `collection` in another transaction. Returns what the build returned.
 async fn build_with_a_store_meanwhile(
     h: &urdr_sim::SimHandle,
     db: &Database<SimFs>,
@@ -405,27 +400,32 @@ async fn build_with_a_store_meanwhile(
     collection: &str,
     name: &str,
 ) -> Result<(), CatalogError> {
-    let stats = VTree::named(db, "ft.stats").await.unwrap();
-    let before = stats
-        .range_limit(db, &db.snapshot(), &[], None, 1 << 20)
-        .await
-        .unwrap();
+    // Read as stored, without a snapshot: a build that commits does not
+    // start while a snapshot is in use.
+    let units = VTree::named(db, "ft.units").await.unwrap().tree();
+    let stored = async || {
+        let mut records = Vec::new();
+        units
+            .scan(db.trees(), b"", |k, v| {
+                records.push((k.to_vec(), v.to_vec()));
+                true
+            })
+            .await
+            .unwrap();
+        records
+    };
+    let before = stored().await;
     let build = h.spawn({
         let cat = Rc::clone(cat);
         async move { cat.build_value_indexes().await }
     });
-    // The build clears the index, then commits its documents' records a
-    // batch at a time: wait for the first of them.
-    let mut cleared = false;
+    // The build takes its snapshot, then clears the full-text index of
+    // `c` and writes it again: wait until it has begun to.
     for turn in 0.. {
-        assert!(turn < 10_000_000, "the build never committed");
-        yield_now().await;
-        let now = stats
-            .range_limit(db, &db.snapshot(), &[], None, 1 << 20)
-            .await
-            .unwrap();
-        cleared |= now.len() < before.len();
-        if cleared && !now.is_empty() && now != before {
+        assert!(turn < 200_000, "the build never began to write");
+        // Simulated time must pass for the build's reads and writes.
+        h.sleep(Duration::from_micros(20)).await;
+        if stored().await != before {
             break;
         }
     }
@@ -434,6 +434,11 @@ async fn build_with_a_store_meanwhile(
         .await
         .unwrap();
     t.commit().await.unwrap();
+    // One build at a time.
+    assert!(matches!(
+        cat.build_value_indexes().await,
+        Err(CatalogError::Txn(TxnError::Busy(_)))
+    ));
     build.await
 }
 

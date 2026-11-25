@@ -1,7 +1,7 @@
 - `urdr-catalog`: the index build after a bulk import reads and decodes
   each document once and fills the value index, the full-text indexes and
   the range indexes from that one pass, with one shared memory budget of
-  192 MiB (decision `bulk-import`). It starts only when nothing else uses
+  64 MiB (decision `bulk-import`). It starts only when nothing else uses
   the database and, before it turns the indexes on, checks that no document
   was stored, replaced or deleted in the collections it built; if one was,
   it fails as busy and the indexes stay deferred until the next build. The
