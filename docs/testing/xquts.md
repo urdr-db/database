@@ -36,12 +36,12 @@ Options as for the XSLT 3.0 runner: `--out`, `--suite`, `--set PREFIX` (test gro
 
 ### Which tests apply
 
-A group may depend on an optional feature. Urdr offers every revalidation mode (`revalidation:skip`, `strict` and `lax`; decision `update-revalidation`) and `full-axis`, so the groups written for processors without a mode (`… Unsupported`) do not apply. It does not offer the update static typing feature, and offers `fn:put` only of documents and elements, so the `put:comment`, `put:text`, `put:attribute` and `put:processing-instruction` groups do not apply and their `-fail` counterparts do.
+A group may depend on an optional feature. Urdr offers every revalidation mode (`revalidation:skip`, `strict` and `lax`; decision `update-revalidation`) and `full-axis`, so the groups written for processors without a mode (`… Unsupported`) do not apply. It offers the update static typing feature: as in QT3, the runner checks static types (`check_static_types`) only for the tests that need the feature. It offers `fn:put` only of documents and elements, so the `put:comment`, `put:text`, `put:attribute` and `put:processing-instruction` groups do not apply and their `-fail` counterparts do.
 
 The runner is schema-aware. A source document that names a schema of the catalog (`books.xml` names `books.xsd`) is read validated against it, and `import schema` finds the catalog's schemas by target namespace, so the tests that check which types an update keeps (`Revalidation Declaration Skip`) and how updated trees are revalidated apply. The catalog lists no library modules; a query that imports one finds the library modules in its own directory by the namespace each declares.
 
 ### Where Urdr stands
 
-On the pinned suite, with the in-memory update engine of U-02: 780 of the 781 applicable tests pass, 34 do not apply. The one failure is believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state, and a result from its second. Before the runner was schema-aware, 712 of 712 passed and 103 did not apply; with typed updates but `skip` only, 741 of 742.
+On the pinned suite, with the in-memory update engine of U-02: 807 of the 808 applicable tests pass, 7 do not apply. The one failure is believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state, and a result from its second. Before the runner was schema-aware, 712 of 712 passed and 103 did not apply; with typed updates but `skip` only, 741 of 742; before update static typing, 780 of 781.
 
 A document stored with `fn:put` is written out and read back, as a file would be, so a stored element becomes the document element of a new document.

@@ -1657,6 +1657,93 @@ fn a_fixed_sort_language_must_be_a_language_tag() {
 }
 
 #[test]
+fn number_level_any_counts_from_one_index_per_tree() {
+    // Default count (same kind and name), a count pattern, an attribute
+    // (which walks: the preceding axis holds no attributes), and a from
+    // pattern (which walks).
+    let body = r#"<xsl:template match="/">
+  <out>
+    <xsl:for-each select="//q"><n><xsl:number level="any"/></n></xsl:for-each>
+    <xsl:for-each select="//q"><c><xsl:number level="any" count="q | note"/></c></xsl:for-each>
+    <xsl:for-each select="//q/@id"><a><xsl:number level="any"/></a></xsl:for-each>
+    <xsl:for-each select="//q"><f><xsl:number level="any" from="div"/></f></xsl:for-each>
+  </out>
+</xsl:template>"#;
+    let source = r#"<doc><q id="x"/><div><note/><q/><p><q id="y"/></p></div><div><q/></div></doc>"#;
+    assert_eq!(
+        run(body, source),
+        "<out><n>1</n><n>2</n><n>3</n><n>4</n><c>1</c><c>3</c><c>4</c><c>5</c><a>1</a><a>1</a><f>1</f><f>1</f><f>2</f><f>1</f></out>"
+    );
+}
+
+#[test]
+fn group_adjacent_over_many_items_keeps_groups() {
+    let items: String = (0..2000).map(|i| format!("<i k=\"{}\"/>", i / 3)).collect();
+    let body = r#"<xsl:template match="/">
+  <out><xsl:for-each-group select="//i" group-adjacent="@k"><xsl:if test="position() le 3 or position() eq last()"><g k="{current-grouping-key()}" n="{count(current-group())}"/></xsl:if></xsl:for-each-group></out>
+</xsl:template>"#;
+    assert_eq!(
+        run(body, &format!("<d>{items}</d>")),
+        r#"<out><g k="0" n="3"/><g k="1" n="3"/><g k="2" n="3"/><g k="666" n="2"/></out>"#
+    );
+}
+
+#[test]
+fn positions_and_subsequences_of_bound_sequences() {
+    let body = r#"<xsl:template match="/">
+  <xsl:variable name="s" select="(10, 20, 30, 40, 50)"/>
+  <xsl:variable name="t" select="(2, 4)"/>
+  <xsl:variable name="i" select="3"/>
+  <out>{$s[$i - 1]} {$s[$t[2]]} {$s[$i * 2]} {$s[-$i]} {$s[$i div 2]} | {subsequence($s, 2, 2)} | {subsequence($s, 0)} | {subsequence($s, 4.5)} | {subsequence($s, -1, 3)} | {subsequence($s, xs:double('NaN'))} | {subsequence($s, 2, xs:double('INF'))} | {subsequence($s, xs:double('-INF'), xs:double('INF'))} | {count($s)}</out>
+</xsl:template>"#;
+    let body = body.replace(
+        "<xsl:template",
+        r#"<xsl:template xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs""#,
+    );
+    // A NaN start, or an end of -INF + INF, selects nothing (F&O 3.1,
+    // section 14.1.12).
+    assert_eq!(
+        run(&body, "<a/>"),
+        "<out>20 40    | 20 30 | 10 20 30 40 50 | 50 | 10 |  | 20 30 40 50 |  | 5</out>"
+    );
+}
+
+#[test]
+fn map_merge_combine_keeps_key_order_and_values() {
+    let body = r#"<xsl:template match="/">
+  <xsl:variable name="m" select="map:merge(for $i in 1 to 9 return map:entry($i mod 3, $i), map { 'duplicates': 'combine' })"/>
+  <out>{map:keys($m)} | {$m(1)} | {$m(0)}</out>
+</xsl:template>"#;
+    let body = body.replace(
+        "<xsl:template",
+        r#"<xsl:template xmlns:map="http://www.w3.org/2005/xpath-functions/map" exclude-result-prefixes="map""#,
+    );
+    assert_eq!(run(&body, "<a/>"), "<out>1 2 0 | 1 4 7 | 3 6 9</out>");
+}
+
+#[test]
+fn id_finds_the_first_element_of_each_value() {
+    let body = r#"<xsl:template match="/">
+  <out>{id('b a z  c')/@n} | {id('a')/@n} | {element-with-id('c')/@n} | {count(id(''))}</out>
+</xsl:template>"#;
+    let source = r#"<d><e xml:id="a" n="1"/><e xml:id="b" n="2"/><e xml:id=" a " n="3"/><e xml:id="c" n="4"/></d>"#;
+    assert_eq!(run(body, source), "<out>1 2 4 | 1 | 4 | 0</out>");
+}
+
+#[test]
+fn a_filtered_union_step_in_a_pattern_matches_each_alternative() {
+    // `(a|c)[b]//b` is tested as `a[b]//b or c[b]//b`, not by selecting
+    // every match in the document; a positional predicate keeps the
+    // general test.
+    let body = r#"<xsl:key name="k" match="(a|c)[b]//b" use="@n"/>
+<xsl:key name="p" match="(a|c)[1]//b" use="@n"/>
+<xsl:template match="/"><out>{key('k', ('1', '2', '3', '4'))/@n} | {key('p', ('1', '2', '3', '4'))/@n}</out></xsl:template>"#;
+    let source =
+        r#"<d><a><x><b n="1"/></x></a><c><b n="2"/><y><b n="3"/></y></c><a><b n="4"/></a></d>"#;
+    assert_eq!(run(body, source), "<out>2 3 4 | 1</out>");
+}
+
+#[test]
 fn disable_output_escaping_marks_result_text() {
     let body = r#"<xsl:template match="/">
           <out>
@@ -1697,4 +1784,29 @@ fn disable_output_escaping_marks_result_text() {
         urdr_xml_serialize::serialize(&result, &params).unwrap(),
         "<out>&lt;b/&gt;&lt;&amp;amp;</out>"
     );
+}
+
+#[test]
+fn many_rules_by_element_name_keep_their_order() {
+    // Eight or more rules that each name one element are picked by the
+    // element's name; rules that name no element still rank among them.
+    let body = r#"
+        <xsl:template match="/"><out><xsl:for-each select="r/node()"><xsl:apply-templates select="."/>,</xsl:for-each></out></xsl:template>
+        <xsl:template match="n:a[@k]" xmlns:n="urn:n">A!</xsl:template>
+        <xsl:template match="n:a" xmlns:n="urn:n">A</xsl:template>
+        <xsl:template match="n:b" xmlns:n="urn:n">B<xsl:next-match/></xsl:template>
+        <xsl:template match="n:c" xmlns:n="urn:n">c</xsl:template>
+        <xsl:template match="n:d" xmlns:n="urn:n">d</xsl:template>
+        <xsl:template match="n:e" xmlns:n="urn:n">e</xsl:template>
+        <xsl:template match="n:f" xmlns:n="urn:n">f</xsl:template>
+        <xsl:template match="n:g" xmlns:n="urn:n">g</xsl:template>
+        <xsl:template match="n:h" xmlns:n="urn:n">h</xsl:template>
+        <xsl:template match="x">X</xsl:template>
+        <xsl:template match="*[@hi]" priority="5">H</xsl:template>
+        <xsl:template match="*[@mid]" priority="0.25">M</xsl:template>
+        <xsl:template match="*" priority="-1">?</xsl:template>
+        <xsl:template match="text()">t</xsl:template>
+    "#;
+    let source = r#"<r xmlns:n="urn:n"><n:a k="1"/><n:a/><n:a mid="1"/><n:a k="1" mid="1"/><n:b/><n:c hi="1"/><n:h/><x/><x mid="1"/><y/><m:a xmlns:m="urn:m"/>txt</r>"#;
+    assert_eq!(run(body, source), "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>");
 }
