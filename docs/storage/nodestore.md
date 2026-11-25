@@ -146,7 +146,17 @@ query planner may use a partial read only when the rest of the query
 stays inside the found nodes, for example returning or serializing them;
 otherwise it reads the whole document.
 
-## Decoding on other threads (decision `parallel-builds`)
+`NodeStore::read_partial_encoded` does the first half only: it reads the
+chunks the targets need, as stored, into an `EncodedPartial`, and
+`EncodedPartial::decode(names)` decompresses them and picks the records
+out on whatever thread it is called on, giving the same document. The
+engine reads for queries this way (decision `caller-thread-decode`).
+Which chunks are needed is known from the chunk directory alone, with one
+exception: whether an ancestor's attributes run on into the next chunk.
+That is asked only when a chunk's last label is a child of the ancestor,
+and answered by stepping over the chunk's records without building any.
+
+## Decoding on other threads (decisions `parallel-builds`, `caller-thread-decode`)
 
 Index builds read every document of a collection, and decompressing and
 decoding the chunks is most of that work. It needs no storage, so a build
@@ -155,11 +165,15 @@ documents. `NodeStore::read_encoded(snapshot, doc)` reads a document's
 chunks as they are stored and returns an `EncodedDocument`, which may be
 sent to another thread. `EncodedDocument::decode(names)` decompresses and
 decodes it into the same `StoredDocument` that `NodeStore::read` gives;
-`read` itself fetches and decodes in the same two steps.
+`read` itself fetches and decodes in the same two steps. Queries read
+their documents the same way: the database's thread fetches, the thread
+running the query decodes.
 
 Decoding needs the element and attribute names by ID. The name
 dictionary lives in storage, so `NodeStore::name_table()` reads all of it
-into a `NameTable` that helpers share. Names are never removed, and a
+into a `NameTable` that helpers share. The table is kept until a name is
+added, so asking again, as every query that reads documents does, costs
+nothing while the dictionary stays as it is. Names are never removed, and a
 name is in the dictionary before any document using it commits, so a
 table read after the build's snapshot was taken has every name the
 documents it reads use. A document using a name the table lacks fails to
@@ -172,7 +186,10 @@ holding it whole. `NodeStore::open_cursor(snapshot, doc)` reads the
 document's chunk directory into a `ChunkCursor`, and
 `NodeStore::read_next(snapshot, cursor, max)` reads the next `max`
 chunks as an `EncodedDocument`; `EncodedDocument::into_records` decodes
-them. `RecordEvents` turns the records, in document order, into parser
+them. `NodeStore::read_next_bytes` reads chunks up to a number of stored
+bytes instead, and `EncodedDocument::append` puts such pieces together
+again, so a big document can be fetched in short jobs and decoded whole
+(decision `caller-thread-decode`). `RecordEvents` turns the records, in document order, into parser
 events: `push` for each record, `finish` at the end. It keeps only the
 open elements, so a document of any size is turned into events in the
 memory of its deepest path. `StoredDocument::events` is built on it.
@@ -182,7 +199,8 @@ holds the chunk keys of that version, and a later snapshot may no longer
 see them. The engine keeps the snapshot and the cursor together on the
 database's thread between batches (`urdr-engine`, `stored_stream.rs`),
 expires a read left idle for ten minutes, and refuses compaction while a
-read is open.
+read is open. Reads for queries (`doc_reads.rs`) keep theirs the same
+way, expire after five minutes, and make a compaction wait.
 
 ## New versions of a document (U-03)
 

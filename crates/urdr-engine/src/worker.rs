@@ -6,7 +6,10 @@
 //! threads hand it jobs and wait for the answer. Work that needs no
 //! database, such as parsing a document to store, is done by the caller
 //! before it hands the job over, so callers working in parallel keep the
-//! thread busy with storing alone.
+//! thread busy with storing alone. Reading is split the same way: the
+//! thread fetches a document's chunks as stored, a batch per job, and the
+//! caller decodes them ([`crate::doc_reads`], decision
+//! `caller-thread-decode`).
 //!
 //! Between jobs the thread checkpoints the database: after a job once
 //! [`CHECKPOINT_LOG_BYTES`] were logged since the last checkpoint, and when
@@ -15,7 +18,8 @@
 //!
 //! A compaction (decision 77) also runs between jobs: the thread copies
 //! its database into [`COMPACT_DIR`], closes it, and opens it again, which
-//! swaps the copy in.
+//! swaps the copy in. It waits for the reads that are between two
+//! batches, whose snapshots closing the database would end.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -69,6 +73,9 @@ pub(crate) struct Ctx {
     pub(crate) txns: crate::txns::OpenTxns,
     /// Stored documents being read for streamed transformations (X-05).
     pub(crate) reads: crate::stored_stream::OpenReads,
+    /// Reads of queries' documents that wait for their next batch
+    /// (decision `caller-thread-decode`).
+    pub(crate) doc_reads: crate::doc_reads::OpenDocReads,
 }
 
 /// A future that runs on a database thread.
@@ -141,6 +148,10 @@ impl Worker {
                     }
                 };
                 let mut last_job = Instant::now();
+                // Compactions asked for while queries' reads waited for
+                // their next batches: they run once those reads are done.
+                let mut waiting: Vec<mpsc::SyncSender<Result<CompactStats, EngineError>>> =
+                    Vec::new();
                 loop {
                     // A failed checkpoint is safe to skip: the log still
                     // holds every change, and the next one tries again.
@@ -152,13 +163,8 @@ impl Worker {
                         .map_or(CHECKPOINT_IDLE, |t| t.min(CHECKPOINT_IDLE));
                     let received = jobs_rx.recv_timeout(wait);
                     block_on(crate::txns::expire(&ctx));
-                    // The idle work waits until the thread was idle for
-                    // the whole of CHECKPOINT_IDLE.
-                    if matches!(received, Err(mpsc::RecvTimeoutError::Timeout))
-                        && last_job.elapsed() < CHECKPOINT_IDLE
-                    {
-                        continue;
-                    }
+                    ctx.doc_reads.expire();
+                    let mut timed_out = false;
                     match received {
                         Ok(Msg::Job(job)) => {
                             block_on(job(&ctx));
@@ -171,21 +177,31 @@ impl Worker {
                             let _ = block_on(ctx.db.checkpoint_if_due(CHECKPOINT_LOG_BYTES));
                             last_job = Instant::now();
                         }
-                        Ok(Msg::Compact(reply)) if !ctx.txns.is_empty() => {
-                            // Compacting closes the database, which would
-                            // roll the open transactions back.
-                            let _ = reply.send(Err(storage_error(
-                                "the database cannot be compacted while a transaction is open",
-                            )));
-                        }
-                        Ok(Msg::Compact(reply)) if !ctx.reads.is_empty() => {
-                            // Compacting closes the database, which would
-                            // end the snapshots of streamed reads.
-                            let _ = reply.send(Err(storage_error(
-                                "the database cannot be compacted while a streamed transformation reads it",
-                            )));
-                        }
-                        Ok(Msg::Compact(reply)) => {
+                        Ok(Msg::Compact(reply)) => match cannot_compact(&ctx) {
+                            Some(e) => {
+                                let _ = reply.send(Err(e));
+                            }
+                            None => waiting.push(reply),
+                        },
+                        Err(mpsc::RecvTimeoutError::Timeout) => timed_out = true,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                    // A compaction closes the database, which would end
+                    // the snapshots of the reads waiting for batches: it
+                    // waits for them, and new reads meanwhile leave none
+                    // open (decision `caller-thread-decode`).
+                    ctx.doc_reads.hold(!waiting.is_empty());
+                    if !waiting.is_empty() && ctx.doc_reads.is_empty() {
+                        ctx.doc_reads.hold(false);
+                        let mut replies = std::mem::take(&mut waiting).into_iter();
+                        let Some(reply) = replies.next() else {
+                            continue;
+                        };
+                        // A transaction or a streamed read may have begun
+                        // while the compaction waited.
+                        let result = if let Some(e) = cannot_compact(&ctx) {
+                            Err(e)
+                        } else {
                             let (reopened, result) = block_on(compact(
                                 &fs,
                                 &thread_dir,
@@ -193,25 +209,36 @@ impl Worker {
                                 cache_pages,
                                 build_threads,
                             ));
-                            let _ = reply.send(result);
                             match reopened {
                                 Some(c) => ctx = c,
                                 // The database could not be opened again;
                                 // queued jobs fail as if the thread stopped,
                                 // and the next start tries again.
-                                None => return,
+                                None => {
+                                    let _ = reply.send(result);
+                                    return;
+                                }
                             }
+                            result
+                        };
+                        // Several asked while the reads finished: the one
+                        // compaction answers them all.
+                        for other in replies {
+                            let _ = other.send(result.clone());
                         }
-                        Err(mpsc::RecvTimeoutError::Timeout) => {
-                            // Nothing deferred costs one read of an empty
-                            // tree; a failed build leaves the indexes
-                            // deferred for the next try or open.
-                            if last_job.elapsed() >= BUILD_IDLE {
-                                let _ = block_on(ctx.catalog.build_value_indexes());
-                            }
-                            let _ = block_on(ctx.db.checkpoint_if_due(0));
+                        let _ = reply.send(result);
+                        continue;
+                    }
+                    // The idle work waits until the thread was idle for
+                    // the whole of CHECKPOINT_IDLE.
+                    if timed_out && last_job.elapsed() >= CHECKPOINT_IDLE {
+                        // Nothing deferred costs one read of an empty
+                        // tree; a failed build leaves the indexes
+                        // deferred for the next try or open.
+                        if last_job.elapsed() >= BUILD_IDLE {
+                            let _ = block_on(ctx.catalog.build_value_indexes());
                         }
-                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        let _ = block_on(ctx.db.checkpoint_if_due(0));
                     }
                 }
                 // A checkpoint shortens recovery at the next start; the log
@@ -295,6 +322,23 @@ impl Drop for Worker {
     }
 }
 
+/// Why the database cannot be compacted now, if it cannot: compacting
+/// closes it, which would roll the open transactions back and end the
+/// snapshots of streamed reads.
+fn cannot_compact(ctx: &Ctx) -> Option<EngineError> {
+    if !ctx.txns.is_empty() {
+        Some(storage_error(
+            "the database cannot be compacted while a transaction is open",
+        ))
+    } else if !ctx.reads.is_empty() {
+        Some(storage_error(
+            "the database cannot be compacted while a streamed transformation reads it",
+        ))
+    } else {
+        None
+    }
+}
+
 /// The settings a database is opened with: the buffer manager keeps at
 /// most `cache_pages` pages in memory.
 pub(crate) fn db_config(cache_pages: usize) -> DbConfig {
@@ -338,6 +382,7 @@ async fn open_database(
         listings: RefCell::default(),
         txns: crate::txns::OpenTxns::default(),
         reads: crate::stored_stream::OpenReads::default(),
+        doc_reads: crate::doc_reads::OpenDocReads::default(),
     })
 }
 
