@@ -458,8 +458,14 @@ host runs the whole document, when the stylesheet uses accumulators,
 method is not `xml` or `text` or it sets serialization parameters other
 than `omit-xml-declaration` and `standalone`. Whitespace stripping
 (`xsl:strip-space`, `xml:space`) applies to streamed and burst nodes.
-The executor streams files and other byte streams; documents stored in
-the database are read whole for now.
+The executor streams files and other byte streams, and the server
+streams documents stored in the database: `Streamer::start` returns a
+`StreamRun` that takes parser events one at a time, and the engine feeds
+it the events of the stored document's chunks, read a few at a time on
+one snapshot (`urdr-engine`, `stored_stream.rs`; see
+[nodestore](storage/nodestore.md)). A stored document of 100 MB streams
+through a filter in about 55 MB with a small page cache; what grows is
+the document's chunk directory, about 4 MB per 100 MB.
 
 ## `fn:transform` and the database
 

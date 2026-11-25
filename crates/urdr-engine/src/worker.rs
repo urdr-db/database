@@ -67,6 +67,8 @@ pub(crate) struct Ctx {
     pub(crate) listings: RefCell<crate::available::Listings>,
     /// Transactions open between requests (U-05).
     pub(crate) txns: crate::txns::OpenTxns,
+    /// Stored documents being read for streamed transformations (X-05).
+    pub(crate) reads: crate::stored_stream::OpenReads,
 }
 
 /// A future that runs on a database thread.
@@ -168,6 +170,13 @@ impl Worker {
                             // roll the open transactions back.
                             let _ = reply.send(Err(storage_error(
                                 "the database cannot be compacted while a transaction is open",
+                            )));
+                        }
+                        Ok(Msg::Compact(reply)) if !ctx.reads.is_empty() => {
+                            // Compacting closes the database, which would
+                            // end the snapshots of streamed reads.
+                            let _ = reply.send(Err(storage_error(
+                                "the database cannot be compacted while a streamed transformation reads it",
                             )));
                         }
                         Ok(Msg::Compact(reply)) => {
@@ -322,6 +331,7 @@ async fn open_database(
         catalog,
         listings: RefCell::default(),
         txns: crate::txns::OpenTxns::default(),
+        reads: crate::stored_stream::OpenReads::default(),
     })
 }
 

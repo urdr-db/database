@@ -268,12 +268,12 @@ error code: [`docs/xslt.md`](../xslt.md#schema-awareness).
 
 ## Not yet
 
-- Streaming documents stored in the database, `xsl:source-document`
-  and accumulators in bounded memory. Stylesheets written for streaming
-  run, but read each such document whole. For programs that embed Urdr
-  (Rust API only), a file streamed from a `streamable="yes"` mode
-  through `urdr_xslt::stream::Streamer` is already transformed in
-  bounded memory, and the check the standard asks of a streaming
+- `xsl:source-document` and accumulators in bounded memory.
+  Stylesheets that use them run, but read each such document whole. A
+  transform whose initial mode is `streamable="yes"` already streams its
+  source, stored or sent, on the server, and programs that embed Urdr
+  (Rust API only) can stream a file through
+  `urdr_xslt::stream::Streamer`. The check the standard asks of a streaming
   processor (are the parts marked streamable really streamable?
   `err:XTSE3430` if not) exists as `CompileOptions::streamability`; the
   server leaves it off, so such stylesheets simply run.

@@ -71,6 +71,7 @@ mod schema_cache;
 mod schema_store;
 mod schemas;
 mod slots;
+mod stored_stream;
 mod topn;
 mod transaction;
 mod transform;

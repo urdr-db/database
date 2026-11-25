@@ -146,6 +146,18 @@ pub(crate) fn transform(
     let stylesheet = &*compiled.stylesheet;
     let entry = entry(request)?;
     let prepared = compiled.prepare(entry.as_ref()).map_err(xslt_error)?;
+    // A source the initial mode can stream is read as the transformation
+    // goes, never built into a tree (X-05, decision
+    // `xslt-streaming-executor`).
+    let has_source = request.source.is_some() || request.source_text.is_some();
+    let streamer = match &entry {
+        None if has_source => urdr_xslt::stream::Streamer::new(stylesheet, None),
+        Some(Entry::Mode(m)) if has_source => {
+            urdr_xslt::stream::Streamer::new(stylesheet, m.as_ref())
+        }
+        _ => Ok(None),
+    }
+    .map_err(xslt_error)?;
 
     // Read what the stylesheet names, and the stored source document. The
     // plan `prepare` would rewrite for index scans is not used: the
@@ -153,7 +165,7 @@ pub(crate) fn transform(
     let stored_source = request
         .source
         .as_ref()
-        .filter(|_| request.source_text.is_none());
+        .filter(|_| request.source_text.is_none() && streamer.is_none());
     let (_, available) = resources.prepare(
         user,
         stored_source,
@@ -164,6 +176,47 @@ pub(crate) fn transform(
         Some(&base),
         None,
     )?;
+    let params: HashMap<_, _> = crate::vars::convert(&request.parameters)?
+        .into_iter()
+        .map(|(name, value)| ((name.namespace.to_string(), name.local.to_string()), value))
+        .collect();
+    if let Some(streamer) = &streamer {
+        let sink = Arc::new(Messages::default());
+        let options = TransformOptions {
+            params,
+            documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
+            interrupt: Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory),
+            messages: Some(Arc::clone(&sink)),
+            assertions: request.assertions,
+            ..TransformOptions::default()
+        };
+        let mut out = Limited {
+            data: Vec::new(),
+            max: limits.result_size,
+            exceeded: false,
+        };
+        let streamed = stream_source(
+            resources, user, request, streamer, stylesheet, &options, &mut out, cancel,
+        );
+        let returned = take_messages(&sink, limits, messages);
+        if out.exceeded {
+            return Err(too_large(limits));
+        }
+        streamed?;
+        if limits
+            .result_size
+            .is_some_and(|max| returned.saturating_add(out.data.len() as u64) > max)
+        {
+            return Err(too_large(limits));
+        }
+        let params = urdr_xslt::output::output_settings(stylesheet, None)
+            .and_then(|o| o.params(&Sequence::default()))
+            .map_err(xslt_error)?;
+        return Ok(TransformOutput {
+            principal: output(String::new(), out.data, &params),
+            result_documents: Vec::new(),
+        });
+    }
     let space = SpaceRules::of(stylesheet);
     let context_item = match (&request.source, &request.source_text) {
         (source, Some(text)) => Some(parse_source(
@@ -198,10 +251,6 @@ pub(crate) fn transform(
         }
         (None, None) => None,
     };
-    let params = crate::vars::convert(&request.parameters)?
-        .into_iter()
-        .map(|(name, value)| ((name.namespace.to_string(), name.local.to_string()), value))
-        .collect();
     if cancel.is_cancelled() {
         return Err(EngineError::new(
             ErrorCode::CANC0001,
@@ -222,18 +271,7 @@ pub(crate) fn transform(
             ..TransformOptions::default()
         },
     );
-    // Messages count toward the result size limit; those past it are
-    // left out.
-    let mut returned: u64 = 0;
-    for m in sink.take() {
-        let text = message_text(&m);
-        let size = returned.saturating_add(text.len() as u64);
-        if limits.result_size.is_some_and(|max| size > max) {
-            break;
-        }
-        returned = size;
-        messages.push(text);
-    }
+    let mut returned = take_messages(&sink, limits, messages);
     let result = result.map_err(xslt_error)?;
     let mut write = |href: String,
                      value: &Sequence,
@@ -266,6 +304,120 @@ pub(crate) fn transform(
         principal,
         result_documents,
     })
+}
+
+/// Adds the texts of the messages in `sink` to `messages`, and gives
+/// their size. Messages count toward the result size limit; those past
+/// it are left out.
+fn take_messages(sink: &Messages, limits: QueryLimits, messages: &mut Vec<String>) -> u64 {
+    let mut returned: u64 = 0;
+    for m in sink.take() {
+        let text = message_text(&m);
+        let size = returned.saturating_add(text.len() as u64);
+        if limits.result_size.is_some_and(|max| size > max) {
+            break;
+        }
+        returned = size;
+        messages.push(text);
+    }
+    returned
+}
+
+fn too_large(limits: QueryLimits) -> EngineError {
+    EngineError::new(
+        ErrorCode::LIMT0002,
+        format!(
+            "the transformation's results exceed the limit of {} bytes",
+            limits.result_size.unwrap_or_default()
+        ),
+    )
+}
+
+/// The principal output of a streamed transformation, which stops
+/// taking bytes past the result size limit.
+struct Limited {
+    data: Vec<u8>,
+    max: Option<u64>,
+    exceeded: bool,
+}
+
+impl std::io::Write for Limited {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self
+            .max
+            .is_some_and(|max| (self.data.len() + buf.len()) as u64 > max)
+        {
+            self.exceeded = true;
+            return Err(std::io::Error::other("the result size limit is reached"));
+        }
+        self.data.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Streams the request's source through `streamer` into `out`: a sent
+/// text as it is parsed, a stored document a few chunks at a time.
+#[allow(clippy::too_many_arguments)]
+fn stream_source(
+    resources: &Resources,
+    user: &str,
+    request: &TransformRequest,
+    streamer: &urdr_xslt::stream::Streamer,
+    stylesheet: &urdr_xslt::Stylesheet,
+    options: &TransformOptions,
+    out: &mut Limited,
+    cancel: &CancelToken,
+) -> Result<(), EngineError> {
+    let cancelled = || EngineError::new(ErrorCode::CANC0001, "request cancelled by the client");
+    match (&request.source, &request.source_text) {
+        (source, Some(text)) => {
+            let uri = source.as_ref().map(stored_uri);
+            let parse = ParseOptions {
+                base_uri: uri.as_deref(),
+                ..ParseOptions::default()
+            };
+            streamer
+                .run(stylesheet, &mut text.as_slice(), parse, out, options)
+                .map_err(|e| match e.code() {
+                    // As for a source built into a tree.
+                    "FODC0002" => EngineError::new(
+                        ErrorCode::DOC0001,
+                        format!("the source document is not well-formed: {}", e.message()),
+                    ),
+                    _ => xslt_error(e),
+                })?;
+        }
+        (Some(doc), None) => {
+            let mut reader = crate::stored_stream::StoredReader::open(
+                resources,
+                user,
+                &doc.database,
+                &doc.path,
+            )?;
+            let uri = stored_uri(doc);
+            let mut run = streamer.start(stylesheet, Some(&uri), out, options);
+            let mut events = Vec::new();
+            loop {
+                if cancel.is_cancelled() {
+                    return Err(cancelled());
+                }
+                let more = reader.next(&mut events)?;
+                for e in events.drain(..) {
+                    run.event(e).map_err(xslt_error)?;
+                }
+                if !more {
+                    break;
+                }
+            }
+            run.finish().map_err(xslt_error)?;
+        }
+        (None, None) => {}
+    }
+    Ok(())
 }
 
 /// The text of one message: its document serialized as XML without a
