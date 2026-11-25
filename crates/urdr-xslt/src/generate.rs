@@ -1390,7 +1390,7 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                     g("n"),
                 );
                 let text = format!(
-                    "{items} ! (let {o} := . return Q{{urn:urdr}}copy-accumulators((let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
+                    "{items} ! (let {o} := . let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
                      if (empty({anc})) then {copy} else \
                      let {build} := function({slf}, {i}) {{ \
                        if ({i} gt count({anc})) then \
@@ -1401,10 +1401,10 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                          else element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }} }} \
                      let {root} := {build}({build}, 1) \
                      let {parent} := fold-left(2 to count({anc}), {root}, function({n}, {i}) {{ {n}/node() }}) \
-                     return typeswitch ({o}) \
+                     return Q{{urn:urdr}}copy-accumulators(typeswitch ({o}) \
                        case attribute() return {parent}/@*[node-name(.) eq node-name({o})] \
                        case namespace-node() return {namespaces} \
-                       default return {parent}/node()), {o}))",
+                       default return {parent}/node(), {o}))",
                     items = g("_items"),
                     copy = g("_copy"),
                     ns = g("_ns"),
