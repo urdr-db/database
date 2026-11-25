@@ -1285,13 +1285,81 @@ whose probe does not read the focus, and where neither side calls
 something with side effects or code the plan cannot see (`fn:trace`,
 `fn:random-number-generator`, function items, higher-order functions,
 full-text and index scans, updates). Declared functions count by their
-bodies. The filter's input must be a variable, global or local, holding
-at least 16 items: that is how the evaluator knows the sequence is the
-same one (`Sequence::identity`). A function parameter counts when the
-caller passes a variable and the parameter's type keeps the value as
-it is (see function calls above). A filter whose input is a fresh
-sequence each time (a path, a parameter whose type converts the
-value) is tested item by item.
+bodies and by the functions those call (`urdr_xq_plan::FunctionFacts`,
+worked out once for a program).
+
+The evaluator must also know that the sequence is the same one as last
+time. For a variable holding at least 16 items that is its storage
+(`Sequence::identity`). A function parameter counts when the caller
+passes a variable and the parameter's type keeps the value as it is
+(see function calls above).
+
+A join is more often written with a path than with a variable:
+
+```xquery
+for $p in $d/person
+return $d/order[@buyer = $p/@id]
+```
+
+Here `$d/order` is evaluated again for every person, and it gives the
+same nodes each time, because the only thing it reads, `$d`, does not
+change inside the loop. Think of someone who walks to the archive for
+the same folder a thousand times: the second time they could have kept
+it on the desk. `urdr_xq_plan::repeatable` says which inputs are safe
+to keep and what they read: the context item and local variables. An
+input qualifies when it has no side effects, does not read the context
+position or size, and makes no new nodes (a constructor or
+`fn:parse-xml` gives different nodes on every evaluation, and
+`is` or `|` would tell a kept one from a new one), in its own code or in
+a declared function it calls. Index scans qualify: a host gives a scan
+the same nodes each time.
+
+The first time such a filter runs, the evaluator only notes the values
+of what its input reads: for the context item and for a variable
+holding one node, that node; for a longer sequence, its storage. A
+single atomic value is never taken to be the same again. When the
+filter runs again and every value is the same, the evaluator evaluates
+the input once more, in full, builds the table and keeps the items that
+have a key (the others can never be found). Later runs with the same
+values look the probe up and never touch the input. A run with other values (another `$d`) drops the kept items and
+starts noting again, so a path inside a function is indexed for each
+document the function is called with in turn. This covers
+
+- a filter over any such input: `($d/order)[@buyer = $id]`,
+  `local:orders()[@buyer = $id]`;
+- a step with predicates at the end of a path:
+  `$d/order[@buyer = $id]`, `//order[@buyer = $id]`. The table is
+  built for the first predicate that has a key. Predicates before it
+  belong to the kept input, so they may count positions as usual.
+  Predicates after it are applied to what the table finds, which is
+  only right when they do not count positions: each must give a boolean
+  or nodes and not read `fn:position` or `fn:last`. The key must not
+  read them either, since a step counts positions within the nodes of
+  one context node. A step that fails these is evaluated node by node.
+
+A join written with `where` gets the same treatment, because lowering
+moves the condition into the `for` it tests:
+
+```xquery
+for $p in $d/person, $o in $d/order
+where $o/@buyer = $p/@id
+return ...
+```
+
+becomes `for $o in ($d/order)[./@buyer = $p/@id]`
+(`push_where` in `urdr-xq-plan`). The move is made only where it
+cannot change the result: the `where` directly follows the `for`; the
+`for` binds nothing but its variable (no `at`, `score`,
+`allowing empty` or type); the condition is an `=`, or one operand of a
+chain of `and`, with the variable on exactly one side; every mention
+of the variable stands where `.` would mean the same item (not inside a
+step, a predicate, a `!` or a function item); and neither side reads
+the context item of the surrounding expression, which the predicate
+would hide. The rest of an `and` stays in the `where`.
+
+With these, the join above over 4,000 by 4,000 nodes takes about 30
+milliseconds instead of 19 seconds, and XMark's join of people with
+closed auctions on a 10 MB document about 30 milliseconds.
 
 The table gives exactly what testing each item gives. It is used only
 where `=` compares strings by their characters: every key and probe
@@ -1300,9 +1368,11 @@ collation is the Unicode code point collation, and XPath 1.0
 compatibility mode is off. Anything else falls back to testing each
 item, which keeps the comparison's own result and errors: a number
 among the keys, a probe value that is not a string, a key that raises an
-error (it would only have been raised for a non-empty probe), or a
-table that would take the query over its memory limit. A program keeps
-at most 32 tables at a time, each counted against that limit.
+error (it would only have been raised for a non-empty probe), an input
+that raises an error when it is read to the end (the query may never
+have read that far), or a table that would take the query over its
+memory limit. A program keeps at most 32 tables at a time, each counted
+against that limit together with the items it keeps.
 
 The namespace axis (XPath only; XQuery has none) gives an element's
 namespace nodes: one for each in-scope namespace, plus `xml`, ordered by

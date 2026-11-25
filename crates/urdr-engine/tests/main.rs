@@ -18,6 +18,7 @@ mod format_upgrade;
 mod fulltext;
 mod import;
 mod index_list;
+mod joins;
 mod lemma;
 mod limits;
 mod nesting_stack;

@@ -2175,7 +2175,10 @@ impl<'m> Lower<'m> {
                         out.push(Clause::Let { var, ty, value });
                     }
                 }
-                ast::Clause::Where(cond) => out.push(Clause::Where(self.expr(cond)?)),
+                ast::Clause::Where(cond) => {
+                    let cond = self.expr(cond)?;
+                    crate::keyed::push_where(&mut out, cond);
+                }
                 ast::Clause::Count(name) => {
                     let var = self.bind(name);
                     bound.push(var.clone());

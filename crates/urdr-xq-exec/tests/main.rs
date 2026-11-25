@@ -25,6 +25,7 @@ mod indexed_filter;
 mod json;
 mod json_validate;
 mod keyed_filter;
+mod keyed_paths;
 mod modules;
 mod namespace_axis;
 mod resources;

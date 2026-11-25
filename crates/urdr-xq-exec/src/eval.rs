@@ -1547,7 +1547,7 @@ fn has_type(node: &NodeHandle, namespace: &str, local: &str) -> bool {
     false
 }
 
-fn axis_step<'a>(
+pub(crate) fn axis_step<'a>(
     node: &NodeHandle,
     ax: Axis,
     test: &'a NodeTest,
@@ -1598,6 +1598,9 @@ fn path<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span) -> Items<'a> {
 /// `XPTY0019` rather than `XPTY0018`: the outer `/` would raise it for
 /// those items anyway, and it is the error of the expression as a whole.
 fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) -> Items<'a> {
+    if let Some(items) = crate::keyed::step(input, step, &cx, span) {
+        return items;
+    }
     let ctx = cx.ctx();
     let inner = cx.clone();
     let source = match &input.kind {
@@ -1658,7 +1661,7 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
 }
 
 /// Nodes in document order without duplicates.
-fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
+pub(crate) fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
     let mut nodes: Vec<NodeHandle> = items
         .into_iter()
         .filter_map(|i| match i {
@@ -1719,7 +1722,7 @@ fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a
     })
 }
 
-fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
+pub(crate) fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
     if let Some(k) = literal_position(predicate) {
         // Stop pulling input once position k has been seen.
         if k == 0 {
