@@ -1518,6 +1518,15 @@ textarea.input.mono {
   color: var(--danger);
 }
 
+/* The whole entry is a link to the problem's place in the editor. */
+.message.problem {
+  cursor: pointer;
+}
+
+.message.problem:hover {
+  background: var(--hover);
+}
+
 .message.problem .code-name {
   font-family: var(--font-ui);
   font-size: var(--sm);

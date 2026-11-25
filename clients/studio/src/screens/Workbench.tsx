@@ -2126,11 +2126,22 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                 </div>
               ) : (
                 active.problems.map((p, i) => (
-                  <div key={i} className="message problem">
+                  // A click anywhere in the entry goes to the problem; the
+                  // "line …, column …" button is its keyboard stop, and its
+                  // click bubbles up here. A drag that selects text, to copy
+                  // the message, is left alone.
+                  <div
+                    key={i}
+                    className="message problem"
+                    onClick={() => {
+                      if (!window.getSelection()?.isCollapsed) return;
+                      if (view.current) goToProblem(view.current, p);
+                    }}
+                  >
                     <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : p.source === "references" ? "References" : "Well-formedness"}</span>
                     {p.constraint && <span className="constraint mono">{p.constraint}</span>}
                     <pre>{p.message}</pre>
-                    <button type="button" className="where" onClick={() => view.current && goToProblem(view.current, p)}>
+                    <button type="button" className="where">
                       line {p.line}, column {p.column}
                     </button>
                   </div>
