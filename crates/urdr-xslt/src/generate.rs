@@ -2619,9 +2619,18 @@ fn default_priority(p: &Expr) -> f64 {
                     test,
                     predicates,
                 } if predicates.is_empty()
+                    // One step on a forward axis; `document-node(...)`
+                    // alone is compiled to a step on the self axis.
                     && matches!(
                         axis,
-                        urdr_xq_syntax::ast::Axis::Child | urdr_xq_syntax::ast::Axis::Attribute
+                        urdr_xq_syntax::ast::Axis::Child
+                            | urdr_xq_syntax::ast::Axis::Attribute
+                            | urdr_xq_syntax::ast::Axis::SelfAxis
+                            | urdr_xq_syntax::ast::Axis::Descendant
+                            | urdr_xq_syntax::ast::Axis::DescendantOrSelf
+                            | urdr_xq_syntax::ast::Axis::FollowingSibling
+                            | urdr_xq_syntax::ast::Axis::Following
+                            | urdr_xq_syntax::ast::Axis::Namespace
                     ) =>
                 {
                     match test {
@@ -2660,7 +2669,8 @@ fn kind_priority(k: &KindTest) -> f64 {
         },
         KindTest::SchemaElement(_) | KindTest::SchemaAttribute(_) => 0.25,
         KindTest::Pi(Some(_)) => 0.0,
-        KindTest::Document(Some(inner)) => kind_priority(inner).max(0.0),
+        // That of the element test inside (`-0.5` for `element(*)`).
+        KindTest::Document(Some(inner)) => kind_priority(inner),
         _ => -0.5,
     }
 }
@@ -4099,7 +4109,9 @@ impl<'s> Gen<'s> {
                 if_(on_spine(node()), stream_marker("burst", Vec::new()), node())
             }
             "deep-copy" => node(),
-            "deep-skip" => empty(),
+            // A document node's children are still processed ("Built-in
+            // Templates: Deep Skip").
+            "deep-skip" => if_(is(KindTest::Document(None)), recurse_children(), empty()),
             "shallow-skip" => if_(element_or_doc(), attributes_then_children(), empty()),
             "fail" => fn_(
                 "error",
