@@ -1,0 +1,1 @@
+- `urdr-nodestore`: reading a whole document fetches its chunks in one scan of the chunk tree instead of one lookup per chunk (performance finding R5).

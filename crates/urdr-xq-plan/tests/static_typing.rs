@@ -144,3 +144,97 @@ fn empty_axis_steps() {
         assert_eq!(check(q), None, "{q}");
     }
 }
+
+/// The error code static typing raises for the updating query `q`, or
+/// `None`.
+fn check_update(q: &str) -> Option<&'static str> {
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.update = true;
+    let module = analyze_query(q, &ctx, &NoModules).unwrap();
+    let plan = lower(&module).unwrap();
+    check_static_types(&plan).err().map(|e| e.code)
+}
+
+#[test]
+fn well_typed_updates_pass() {
+    for q in [
+        "insert nodes (attribute a {1}, <b/>, 'text') into <a/>",
+        "insert node <b/> after <a><c/></a>/c[1]",
+        "insert node attribute a {1} into document { <a/> }/a[1]",
+        "delete nodes <a><b/><b/></a>/b",
+        "replace node <a><b/></a>/b[1] with (<c/>, 'text')",
+        "replace node <a b='1'/>/@b[1] with attribute c {2}",
+        "replace value of node <a/> with 'x'",
+        "rename node <a/> as 'b'",
+        "rename node <a b='1'/>/@b[1] as xs:QName('c')",
+        "copy $c := <a/> modify delete node $c/b return $c",
+    ] {
+        assert_eq!(check_update(q), None, "{q}");
+    }
+}
+
+#[test]
+fn update_operand_types() {
+    let more = "(<a/>, <b/>)";
+    // An attribute after another node.
+    assert_eq!(
+        check_update("insert nodes (<b/>, attribute a {1}) into <a/>"),
+        Some("XUTY0004")
+    );
+    assert_eq!(
+        check_update("declare variable $n as node()* external; insert nodes $n into <a/>"),
+        Some("XUTY0004")
+    );
+    // Targets that may be more than one node, or of the wrong kind.
+    assert_eq!(
+        check_update(&format!("insert node <b/> into {more}")),
+        Some("XUTY0005")
+    );
+    assert_eq!(
+        check_update("insert node <b/> into <a b='1'/>/@b[1]"),
+        Some("XUTY0005")
+    );
+    assert_eq!(
+        check_update("insert node attribute a {1} into document { <a/> }"),
+        Some("XUTY0022")
+    );
+    assert_eq!(
+        check_update("declare variable $n as node() external; insert node <b/> after $n"),
+        Some("XUTY0006")
+    );
+    assert_eq!(check_update("delete node 'a'"), Some("XUTY0007"));
+    assert_eq!(
+        check_update(&format!("replace node {more} with <c/>")),
+        Some("XUTY0008")
+    );
+    assert_eq!(
+        check_update(&format!("replace value of node {more} with 'x'")),
+        Some("XUTY0008")
+    );
+    // Replacements of the wrong kind.
+    assert_eq!(
+        check_update("replace node <a><b/></a>/b[1] with attribute c {1}"),
+        Some("XUTY0010")
+    );
+    assert_eq!(
+        check_update("replace node <a b='1'/>/@b[1] with <c/>"),
+        Some("XUTY0011")
+    );
+    assert_eq!(
+        check_update("rename node <a><!--c--></a>/comment()[1] as 'b'"),
+        Some("XUTY0012")
+    );
+    assert_eq!(
+        check_update("rename node <a/> as xs:duration('P1M')"),
+        Some("XPTY0004")
+    );
+    // A copy source that is not exactly one node.
+    assert_eq!(
+        check_update(&format!("copy $c := {more} modify () return $c")),
+        Some("XUTY0013")
+    );
+    assert_eq!(
+        check_update("copy $c := 'a' modify () return $c"),
+        Some("XUTY0013")
+    );
+}

@@ -1,0 +1,1 @@
+- `urdr-bench`: `urdr-dictbench` uses mimalloc, the server's memory allocator, so its numbers match the server's (performance finding W5).

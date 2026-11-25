@@ -145,6 +145,19 @@ gives an attribute whose typed value is the integer 7. An invalid node is
 (unless it has an `xsi:type`, which it is then validated against).
 XSLT's `validation` and `type` attributes run on it.
 
+## Accumulators for XSLT (`urdr:use-accumulators`)
+
+XSLT's `accumulator-before` and `accumulator-after` run on two functions
+that say which accumulators apply to a tree (XSLT 3.0, section 18.2.2).
+Accumulators are named as EQNames, `Q{uri}local`.
+
+| Function | What it does |
+| --- | --- |
+| `urdr:use-accumulators($items, $names)` | Returns `$items`, after making only the accumulators in `$names` apply to the trees of its nodes. |
+| `urdr:accumulator-applicable($node, $name)` | Whether the accumulator `$name` applies to the tree of `$node`. It is true for a tree that `urdr:use-accumulators` never named. |
+
+The marks last for one query or transformation.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,

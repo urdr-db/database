@@ -1,0 +1,4 @@
+- `urdr-compare`: `urdr-xslt-run` and `xslt/compare.py` time stylesheets against Saxon-HE on TEI and 20 MB workloads and check the outputs match (`docs/testing/xslt-comparison.md`).
+- `urdr-xq-functions`: `fn:id` and `fn:element-with-id` look IDs up in a table each parsed tree builds once (`TreeSource::id_index`); `map:merge` with `combine` no longer copies each key's values on every addition.
+- `urdr-xq-exec`: `$s[$i - 1]`, `$s[$t[$j]]`, `subsequence($s, ...)` and `count($s)` go straight to the positions of a bound sequence, which made `xsl:for-each-group group-adjacent` quadratic.
+- `urdr-xslt`: `xsl:number level="any"` without `from` lists the nodes it counts once per tree and searches them; a pattern step that is a union filtered by non-positional predicates, `(a|b)[p]//c`, is tested per alternative instead of by searching the whole document (X-02).

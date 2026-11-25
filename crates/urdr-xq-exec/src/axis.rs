@@ -3,7 +3,9 @@
 //! Forward axes yield nodes in document order, reverse axes in reverse
 //! document order, as predicates number them. Everything that can be
 //! produced one node at a time is; `preceding` and `preceding-sibling`
-//! collect first because the tree has no backward links.
+//! step backwards one node at a time on trees that link backward
+//! ([`TreeSource::links_backward`]); on others they collect a parent's
+//! children, and `preceding` each subtree, when it gets to them.
 
 use std::sync::Arc;
 
@@ -71,6 +73,14 @@ pub(crate) fn axis(node: &NodeHandle, axis: Axis) -> Box<dyn Iterator<Item = Nod
             if is_attribute_like(&tree, key) {
                 return Box::new(std::iter::empty());
             }
+            if tree.links_backward() {
+                let mut next = previous_sibling(&tree, key);
+                return Box::new(std::iter::from_fn(move || {
+                    let k = next?;
+                    next = previous_sibling(&tree, k);
+                    Some(wrap(&tree, k))
+                }));
+            }
             let mut before = Vec::new();
             if let Some(parent) = tree.parent(key) {
                 let mut c = tree.first_child(parent);
@@ -86,10 +96,27 @@ pub(crate) fn axis(node: &NodeHandle, axis: Axis) -> Box<dyn Iterator<Item = Nod
         }
         Axis::Namespace => Box::new(node.namespace_nodes().into_iter()),
         Axis::Following => Box::new(following(tree, key).map(move |(t, k)| wrap(&t, k))),
-        Axis::Preceding => {
-            let nodes = preceding(&tree, key);
-            Box::new(nodes.into_iter().rev().map(move |k| wrap(&tree, k)))
+        Axis::Preceding if tree.links_backward() => {
+            let stop = if is_attribute_like(&tree, key) {
+                tree.parent(key)
+            } else {
+                Some(key)
+            };
+            let mut ancestor = stop.and_then(|k| tree.parent(k));
+            let mut at = stop;
+            Box::new(std::iter::from_fn(move || {
+                loop {
+                    let k = tree.previous_in_order(at?)?;
+                    at = Some(k);
+                    if Some(k) == ancestor {
+                        ancestor = tree.parent(k);
+                        continue;
+                    }
+                    return Some(wrap(&tree, k));
+                }
+            }))
         }
+        Axis::Preceding => Box::new(preceding(tree, key).map(move |(t, k)| wrap(&t, k))),
     }
 }
 
@@ -129,6 +156,23 @@ fn namespace_node_axis(
 
 fn is_attribute_like(tree: &Tree, key: NodeKey) -> bool {
     matches!(tree.kind(key), NodeKind::Attribute | NodeKind::Namespace)
+}
+
+/// The sibling before `key`, stepping back through the nodes before it
+/// in document order: the first one whose parent is `key`'s parent is
+/// it, and reaching the parent means there is none. For trees that
+/// [link backward](TreeSource::links_backward).
+fn previous_sibling(tree: &Tree, key: NodeKey) -> Option<NodeKey> {
+    let parent = tree.parent(key)?;
+    let mut k = tree.previous_in_order(key)?;
+    while k != parent {
+        let p = tree.parent(k)?;
+        if p == parent {
+            return Some(k);
+        }
+        k = p;
+    }
+    None
 }
 
 /// `first` and its following siblings.
@@ -215,31 +259,50 @@ fn following(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
         .map(move |h| (Arc::clone(&tree), h.key()))
 }
 
-/// The `preceding` axis in document order: nodes before `key` that are not
-/// its ancestors (and never attributes).
-fn preceding(tree: &Tree, key: NodeKey) -> Vec<NodeKey> {
-    let stop = if is_attribute_like(tree, key) {
-        match tree.parent(key) {
-            Some(p) => p,
-            None => return Vec::new(),
-        }
+/// The `preceding` axis, in reverse document order, on a tree without
+/// backward links: for the node (an attribute's element) and then each
+/// ancestor, its previous siblings, nearest first, each with its subtree read
+/// forwards and given backwards. Each sibling list and
+/// subtree is read only when the axis gets to it, so `preceding::x[1]`
+/// stops at the first subtree holding an `x`.
+fn preceding(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> {
+    let stop = if is_attribute_like(&tree, key) {
+        tree.parent(key)
     } else {
-        key
+        Some(key)
     };
-    let mut ancestors = Vec::new();
-    let mut a = tree.parent(stop);
-    while let Some(k) = a {
-        ancestors.push(k);
-        a = tree.parent(k);
+    let mut chain = Vec::new();
+    let mut n = stop;
+    while let Some(k) = n {
+        chain.push(k);
+        n = tree.parent(k);
     }
-    let root = tree.root();
-    let walk = Descendants {
-        tree: Arc::clone(tree),
-        origin: root,
-        next: Some(root),
-    };
-    walk.map(|h| h.key())
-        .take_while(|k| *k != stop)
-        .filter(|k| !ancestors.contains(k))
-        .collect()
+    let t = Arc::clone(&tree);
+    chain
+        .into_iter()
+        .flat_map(move |a| {
+            let mut before = Vec::new();
+            if let Some(parent) = t.parent(a) {
+                let mut c = t.first_child(parent);
+                while let Some(k) = c {
+                    if k == a {
+                        break;
+                    }
+                    before.push(k);
+                    c = t.next_sibling(k);
+                }
+            }
+            let t = Arc::clone(&t);
+            before.into_iter().rev().flat_map(move |s| {
+                let subtree: Vec<NodeKey> = Descendants {
+                    tree: Arc::clone(&t),
+                    origin: s,
+                    next: Some(s),
+                }
+                .map(|h| h.key())
+                .collect();
+                subtree.into_iter().rev()
+            })
+        })
+        .map(move |k| (Arc::clone(&tree), k))
 }

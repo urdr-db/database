@@ -204,6 +204,29 @@ guarantee that the operation succeeds, not only where it is sure to fail.
   - a value that may not match a variable's or function's declared type.
 - `XPST0005` for an axis step that can only select the empty sequence,
   such as `@a/child::node()`, `/..` or `self::b` on an element named `a`.
+- The update typing errors (XQuery Update 1.0, section 4.5), where an
+  operand of an updating expression may not be what the update needs:
+  - `XUTY0004` where the nodes `insert` inserts may hold an attribute
+    after a node that is not one. Atomic values count as text. The members
+    of a sequence are checked in order; one member whose type holds both
+    attributes and other nodes, more than once, fails, since the inferred
+    type keeps no order;
+  - `XUTY0005`, `XUTY0006`, `XUTY0008` and `XUTY0012` where the target of
+    `insert into`, `insert before` or `after`, `replace` and `rename` may
+    be more than one item, or an item of a kind the expression does not
+    change;
+  - `XUTY0007` where `delete` may be given an item that is not a node;
+  - `XUTY0010` and `XUTY0011` where a replacement may hold an attribute
+    for a target that is not one, or another node for an attribute;
+  - `XUTY0013` where a `copy` clause may not be given exactly one node;
+  - `XUTY0022` where `insert into` may insert attributes into what may
+    be a document node, checked before the target's own type;
+  - `XPTY0004` where the new name of `rename` may not be one `xs:QName`,
+    `xs:string` or `xs:untypedAtomic`.
+
+A path from a value of type `item()`, such as an external variable
+declared without a type, selects what it would select from a node of any
+kind.
 
 Built-in functions take their types from the Functions and Operators
 catalog, except where the result follows the argument's type (`fn:head`,
