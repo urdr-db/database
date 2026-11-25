@@ -1,13 +1,26 @@
 import { defineConfig } from "@playwright/test";
 import { APP_PORT, PREVIEW_PORT as PORT } from "./e2e/server";
 
+// Test files run side by side, each worker against its own server
+// (e2e/global-setup.ts). Playwright loads this file again in every worker,
+// after setting TEST_PARALLEL_INDEX, so here a worker picks its server.
+const worker = process.env.TEST_PARALLEL_INDEX;
+if (worker !== undefined && process.env[`URDR_PORT_${worker}`]) {
+  process.env.URDR_PORT = process.env[`URDR_PORT_${worker}`];
+  process.env.URDR_DATA_DIR = process.env[`URDR_DATA_DIR_${worker}`];
+}
+
 // End-to-end tests: the built app in a headless browser against a live
 // server (work package ST-03). Run `npm run build` first.
 export default defineConfig({
   testDir: "e2e",
   globalSetup: "./e2e/global-setup.ts",
+  // Tests within one file run in order, as they may build on each other;
+  // files run side by side. URDR_E2E_WORKERS overrides how many at once.
+  // Two on CI, whose Linux runners have few cores: each worker also needs
+  // its own browser and server.
   fullyParallel: false,
-  workers: 1,
+  workers: process.env.URDR_E2E_WORKERS ? Number(process.env.URDR_E2E_WORKERS) : process.env.CI ? 2 : undefined,
   timeout: 30_000,
   reporter: process.env.CI ? "list" : "line",
   use: {

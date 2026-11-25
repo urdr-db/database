@@ -1,0 +1,1 @@
+- `studio`: the browser tests run two test files at a time on CI, each worker against its own `urdr` server, instead of one test at a time; `URDR_E2E_WORKERS` sets how many.
