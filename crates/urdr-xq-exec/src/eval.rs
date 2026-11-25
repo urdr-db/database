@@ -88,6 +88,10 @@ pub(crate) struct Query<'a> {
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
     pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
+    /// The accumulators applicable to a tree, for the trees whose
+    /// accumulators `urdr:use-accumulators` restricted; every
+    /// accumulator applies to the others.
+    pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// argument nodes.
@@ -183,6 +187,7 @@ impl<'a> Query<'a> {
             collation: program.collation,
             collations: program.collations,
             scores: Rc::clone(&self.scores),
+            accumulators: Rc::clone(&self.accumulators),
             memo: Rc::clone(&self.memo),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
@@ -613,6 +618,7 @@ pub(crate) fn run_updating<'a>(
         collation: Collation::codepoint(),
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
+        accumulators: Rc::default(),
         memo: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),

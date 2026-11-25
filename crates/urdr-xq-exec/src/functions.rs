@@ -923,6 +923,12 @@ pub(crate) fn builtin(
     if f.namespace == Namespace::Urdr && f.local == "validate" {
         return crate::validate::constructed(&args, cx, span);
     }
+    if f.namespace == Namespace::Urdr && f.local == "use-accumulators" {
+        return Ok(use_accumulators(args, cx));
+    }
+    if f.namespace == Namespace::Urdr && f.local == "accumulator-applicable" {
+        return Ok(accumulator_applicable(&args, cx));
+    }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
         Namespace::Map | Namespace::Array => collection_higher_order(f, &args, cx, span),
@@ -1999,4 +2005,53 @@ fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         processed.insert(key.clone(), out.into_iter().collect());
     }
     Ok(vec![Item::Map(processed)])
+}
+
+/// `urdr:use-accumulators($items as item()*, $names as xs:string*) as
+/// item()*`: `$items`, after making only the accumulators named in
+/// `$names` (`Q{uri}local`) applicable to the trees of its nodes (XSLT 3.0,
+/// section 18.2.2). A tree it never names keeps every accumulator.
+fn use_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
+    let names: Arc<[String]> = args
+        .get(1)
+        .into_iter()
+        .flatten()
+        .filter_map(|n| match n {
+            Item::Atomic(v) => v.as_str().map(str::to_owned),
+            _ => None,
+        })
+        .collect();
+    let items = if args.is_empty() {
+        Vec::new()
+    } else {
+        args.swap_remove(0)
+    };
+    let mut trees = cx.q.accumulators.borrow_mut();
+    for i in &items {
+        if let Item::Node(n) = i {
+            trees.insert(n.tree().tree_id(), Arc::clone(&names));
+        }
+    }
+    items
+}
+
+/// `urdr:accumulator-applicable($node as node(), $name as xs:string) as
+/// xs:boolean`: whether the accumulator named `$name` (`Q{uri}local`)
+/// applies to the tree of `$node`.
+fn accumulator_applicable(args: &[Vec<Item>], cx: &Cx<'_>) -> Vec<Item> {
+    let applicable = match (
+        args.first().map(Vec::as_slice),
+        args.get(1).map(Vec::as_slice),
+    ) {
+        (Some([Item::Node(n)]), Some([Item::Atomic(name)])) => {
+            match cx.q.accumulators.borrow().get(&n.tree().tree_id()) {
+                Some(names) => name
+                    .as_str()
+                    .is_some_and(|name| names.iter().any(|a| a == name)),
+                None => true,
+            }
+        }
+        _ => true,
+    };
+    vec![Item::Atomic(AtomicValue::boolean(applicable))]
 }
