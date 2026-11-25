@@ -95,9 +95,11 @@ Two differences to watch for:
   such calls to `doc("file:///srv/tei/a.xml")`.
 - **EXPath `file:` and `http:` are not there yet.** `file:read-text`,
   `file:list`, `file:write` and `http:send-request` answer
-  `err:XPST0017`; use `unparsed-text`, `doc` and `json-doc` for reading.
-  `doc("https://...")` does not fetch yet either: fetch web data in your
-  own program, or load files with `urdr import`, below.
+  `err:XPST0017`. For reading, use `unparsed-text`, `doc` and `json-doc`,
+  which also fetch `https:` addresses from hosts the server opens
+  (`--allow-host`, with the `network` grant; see [Fetching from hosts in
+  queries](security.md#fetching-from-hosts-in-queries)). Plain `http:`
+  works only for a host the server lists as `http://name`.
 
 ### Your own library modules
 

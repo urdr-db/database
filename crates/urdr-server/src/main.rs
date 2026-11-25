@@ -80,9 +80,10 @@ enum Command {
         /// directory and TLS files are never reachable.
         #[arg(long = "allow-folder", value_name = "DIR")]
         allow_folders: Vec<PathBuf>,
-        /// A host queries may connect to, for users with the `network`
-        /// grant: `example.org`, `*.example.org`, optionally with `:PORT`
-        /// (repeatable). Off by default.
+        /// A host queries may fetch from, for users with the `network`
+        /// grant: `example.org`, `*.example.org`, optionally with `:PORT`,
+        /// over https; `http://name[:PORT]` also allows plain http to that
+        /// host (repeatable). Off by default.
         #[arg(long = "allow-host", value_name = "PATTERN")]
         allow_hosts: Vec<String>,
         /// A program queries may run, for users with the `processes` grant

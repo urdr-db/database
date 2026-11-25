@@ -228,6 +228,8 @@ pub(crate) struct Resources {
     /// What queries may reach outside the database (architecture
     /// invariant 15); set by `Engine::with_sandbox`.
     sandbox: RwLock<Arc<Sandbox>>,
+    /// TLS for queries' `https:` fetches; set by `Engine::with_schema_sites`.
+    tls: RwLock<Option<Arc<dyn crate::fetch::SchemaTls>>>,
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -494,12 +496,22 @@ impl Resources {
             plans: crate::plans::PlanCache::default(),
             build_threads,
             sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
+            tls: RwLock::new(None),
         })
     }
 
     /// What queries may reach outside the database.
     pub(crate) fn sandbox(&self) -> Arc<Sandbox> {
         Arc::clone(&self.sandbox.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Sets the TLS queries fetch `https:` addresses over.
+    pub(crate) fn set_tls(&self, tls: Arc<dyn crate::fetch::SchemaTls>) {
+        *self.tls.write().unwrap_or_else(|e| e.into_inner()) = Some(tls);
+    }
+
+    fn tls(&self) -> Option<Arc<dyn crate::fetch::SchemaTls>> {
+        self.tls.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Puts `sandbox` in place of what queries may reach.
@@ -1466,6 +1478,7 @@ impl Resources {
                 Arc::clone(&self.access),
                 user,
                 memory,
+                self.tls(),
             )),
             ..Available::default()
         };

@@ -1,7 +1,17 @@
-//! Files a query reads from the folders the server opens to queries
-//! (P1-21, architecture invariant 15): `fn:doc`, `fn:doc-available`,
+//! Files a query reads from the folders the server opens to queries, and
+//! documents it fetches from the hosts the server opens (P1-21,
+//! architecture invariant 15): `fn:doc`, `fn:doc-available`,
 //! `fn:unparsed-text` (with `-lines` and `-available`) and `fn:json-doc`
-//! on `file:` URIs.
+//! on `file:`, `https:` and `http:` URIs.
+//!
+//! A fetch needs the `network` grant and a host the server opens
+//! ([`Sandbox::url`]): over `https:`, from public addresses, unless the
+//! server names the host exactly; plain `http:` only to a host listed as
+//! `http://name`. It goes through the engine's own downloader
+//! ([`crate::fetch`]), which checks every redirect and every address the
+//! host name resolves to the same way, and gives up after
+//! [`DEFAULT_TIMEOUT`] or past the query's memory limit (32 MiB without
+//! one).
 //!
 //! Every read asks the [`Sandbox`] first and uses only the path it gives
 //! back: the user needs the `files` grant, and the file must lie in a
@@ -13,17 +23,24 @@
 //! without a scheme names a stored database, collection or document
 //! (decision `collection-uris`).
 //!
-//! Each file is read when the query first asks for it, and an XML file is
-//! read once per query: the same URI gives the same document node. No
-//! external entity or DTD of a file is read.
+//! Each file or document is read when the query first asks for it, and an
+//! XML one is read once per query: the same URI gives the same document
+//! node. No external entity or DTD of one is read.
 
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use std::net::IpAddr;
+use std::time::Instant;
+
 use urdr_security::access::AccessControl;
 use urdr_security::sandbox::Sandbox;
+use urdr_security::schema_sites::{DEFAULT_MAX_FILE_BYTES, DEFAULT_TIMEOUT, SchemaUrl};
+
+use crate::error::{EngineError, ErrorCode};
+use crate::fetch::{Gate, SchemaTls};
 use urdr_xdm::NodeHandle;
 use urdr_xml_parse::{ParseOptions, parse_tree};
 use urdr_xq_exec::{DynamicError, Interrupt, Reservation};
@@ -40,6 +57,8 @@ pub(crate) struct Outside {
     user: String,
     /// The query's memory limit: no file read may be larger.
     max_bytes: Option<usize>,
+    /// TLS for `https:` fetches, from the program that embeds the engine.
+    tls: Option<Arc<dyn SchemaTls>>,
     /// The query's interrupt, which file bytes are counted against
     /// ([`Outside::count_memory_in`]).
     interrupt: OnceLock<Interrupt>,
@@ -62,19 +81,58 @@ enum Failure {
 }
 
 /// The error the text resource functions raise for a URI that names no
-/// text resource: anything but a `file:` URI.
+/// text resource: anything but a `file:`, `https:` or `http:` URI.
 pub(crate) fn no_text(uri: &str) -> DynamicError {
     DynamicError::w3c(
         "FOUT1170",
-        format!("there is no text resource '{uri}': name a file with a file: URI"),
+        format!(
+            "there is no text resource '{uri}': name a file with a file: URI, \
+             or a web resource with an https: or http: URI"
+        ),
         Span::default(),
     )
 }
 
 /// Whether `uri` has the `file:` scheme, in any case.
 pub(crate) fn is_file_uri(uri: &str) -> bool {
-    uri.get(..5)
-        .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
+    has_scheme(uri, "file:")
+}
+
+/// Whether `uri` has the `https:` or `http:` scheme, in any case.
+pub(crate) fn is_web_uri(uri: &str) -> bool {
+    has_scheme(uri, "https:") || has_scheme(uri, "http:")
+}
+
+fn has_scheme(uri: &str, scheme: &str) -> bool {
+    uri.get(..scheme.len())
+        .is_some_and(|s| s.eq_ignore_ascii_case(scheme))
+}
+
+/// The query sandbox as a gate for the downloader.
+struct QueryGate<'a> {
+    outside: &'a Outside,
+}
+
+impl Gate for QueryGate<'_> {
+    fn check(&self, url: &str) -> Result<SchemaUrl, EngineError> {
+        let o = self.outside;
+        o.sandbox
+            .url(&o.access, &o.user, url)
+            .map(|q| q.url)
+            .map_err(|e| EngineError::new(ErrorCode::PERM0001, e.to_string()))
+    }
+
+    fn address(&self, url: &SchemaUrl, address: IpAddr) -> Result<(), EngineError> {
+        let o = self.outside;
+        o.sandbox
+            .url(&o.access, &o.user, &url.url)
+            .and_then(|q| q.check_address(address))
+            .map_err(|e| EngineError::new(ErrorCode::PERM0001, e.to_string()))
+    }
+
+    fn failed(&self, url: &str, why: &dyn std::fmt::Display) -> EngineError {
+        EngineError::new(ErrorCode::PERM0001, format!("cannot fetch {url}: {why}"))
+    }
 }
 
 impl Outside {
@@ -83,12 +141,14 @@ impl Outside {
         access: Arc<AccessControl>,
         user: &str,
         max_bytes: Option<usize>,
+        tls: Option<Arc<dyn SchemaTls>>,
     ) -> Self {
         Outside {
             sandbox,
             access,
             user: user.to_owned(),
             max_bytes,
+            tls,
             interrupt: OnceLock::new(),
             docs: Mutex::default(),
         }
@@ -101,14 +161,14 @@ impl Outside {
         let _ = self.interrupt.set(interrupt.clone());
     }
 
-    /// `Some(outside)` if `uri` is a `file:` URI, for `outside` to read;
-    /// `None` for any other URI. A `file:` URI with no `outside` (a query
-    /// run without one) cannot be read.
+    /// `Some(outside)` if `uri` is a `file:`, `https:` or `http:` URI,
+    /// for `outside` to read; `None` for any other URI. Such a URI with no
+    /// `outside` (a query run without one) cannot be read.
     pub(crate) fn for_uri<'a>(
         outside: Option<&'a Outside>,
         uri: &str,
     ) -> Result<Option<&'a Outside>, DynamicError> {
-        if !is_file_uri(uri) {
+        if !is_file_uri(uri) && !is_web_uri(uri) {
             return Ok(None);
         }
         outside.map(Some).ok_or_else(|| {
@@ -186,6 +246,37 @@ impl Outside {
     /// bytes against the query's memory until the reservation it gives is
     /// dropped.
     fn read(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+        if is_web_uri(uri) {
+            self.fetch(uri)
+        } else {
+            self.read_file(uri)
+        }
+    }
+
+    /// Fetches `uri` from a host the sandbox opens, and counts its bytes
+    /// against the query's memory.
+    fn fetch(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+        let max = self.max_bytes.map_or(DEFAULT_MAX_FILE_BYTES, |m| m as u64);
+        let fetched = crate::fetch::get(
+            &QueryGate { outside: self },
+            self.tls.as_ref(),
+            uri,
+            Instant::now() + DEFAULT_TIMEOUT,
+            max,
+        )
+        .map_err(|e| Failure::Unreadable(format!("cannot read '{uri}': {}", e.message)))?;
+        let reservation = match self.interrupt.get() {
+            Some(i) => Some(
+                i.reserve(fetched.bytes.len(), Span::default())
+                    .map_err(Failure::Total)?,
+            ),
+            None => None,
+        };
+        Ok((fetched.bytes, reservation))
+    }
+
+    /// Reads the file `uri` if the sandbox allows it.
+    fn read_file(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let path = file_path(uri).ok_or_else(|| {
             Failure::BadUri(format!(
                 "'{uri}' is not a file URI this server can read: use file:///absolute/path"
