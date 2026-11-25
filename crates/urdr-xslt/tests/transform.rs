@@ -1325,3 +1325,24 @@ fn global_variables_without_a_global_context_item() {
         <xsl:template match="/">{count($g)}</xsl:template>"#;
     assert_eq!(error(body, "<a/>"), "XPDY0002");
 }
+
+#[test]
+fn pattern_errors_and_namespace_patterns() {
+    // An error while testing a pattern means no match (section 5.5.4):
+    // `1 eq 'x'` fails, so 1 falls through to the earlier rule.
+    let body = r#"
+        <xsl:template match="/"><out><xsl:apply-templates select="1, 'x'"/></out></xsl:template>
+        <xsl:template match=".[. instance of Q{http://www.w3.org/2001/XMLSchema}integer]">i</xsl:template>
+        <xsl:template match=".[. eq 'x']">s</xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), "<out>is</out>");
+    // A parentless namespace node matches `namespace::p`.
+    let body = r#"
+        <xsl:template match="/">
+          <xsl:variable name="ns" as="node()"><xsl:namespace name="p">urn:p</xsl:namespace></xsl:variable>
+          <out><xsl:apply-templates select="$ns"/></out>
+        </xsl:template>
+        <xsl:template match="namespace::p">{.}</xsl:template>
+    "#;
+    assert_eq!(run(body, "<a/>"), "<out>urn:p</out>");
+}

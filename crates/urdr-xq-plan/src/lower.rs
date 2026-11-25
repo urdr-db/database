@@ -63,8 +63,7 @@ pub fn lower_with_base(
             default_collation: None,
             libraries: &[],
             collations: &[],
-            schemas: &[],
-            no_builtin_schemas: false,
+            ..LowerOptions::default()
         },
     )
 }
@@ -100,6 +99,11 @@ pub struct LowerOptions<'a> {
     /// true()` raises `FOJS0004` and `fn:analyze-string` results stay
     /// untyped unless a schema in [`LowerOptions::schemas`] declares them.
     pub no_builtin_schemas: bool,
+    /// The host is XSLT, where a copy that loses its types under
+    /// `construction strip` keeps the `is-id` and `is-idrefs` properties
+    /// of the original (XSLT 3.0, section 11.9.2), so that `fn:id` and
+    /// `fn:idref` still find it. XQuery keeps only `xml:id`.
+    pub strip_keeps_ids: bool,
 }
 
 /// Lowers a main module with the host's static context.
@@ -215,6 +219,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             base_uri: settings.base_uri.clone(),
             schemas: crate::Schemas(Arc::clone(&l.schemas)),
             builtin_schemas: !options.no_builtin_schemas,
+            strip_keeps_ids: options.strip_keeps_ids,
             construction_strip: module.prolog.iter().any(|d| {
                 matches!(
                     d,

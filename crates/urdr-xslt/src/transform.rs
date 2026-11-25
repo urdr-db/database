@@ -224,6 +224,7 @@ pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepare
             schemas: stylesheet.schema.as_slice(),
             collations: &[],
             no_builtin_schemas: false,
+            strip_keeps_ids: true,
         },
     )
     .map_err(|e| {
@@ -476,7 +477,8 @@ fn split_result_documents(
         let (value, output) = match output {
             Ok(settings) => {
                 let value = if settings.build_tree() && !raw_results {
-                    result_tree(value, settings.item_separator())?
+                    let tree = result_tree(value, settings.item_separator())?;
+                    validate_result(stylesheet, tree, &text(get(m, "validation")))?
                 } else {
                     value
                 };
@@ -569,6 +571,7 @@ pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequenc
             schemas: &[],
             collations: &[],
             no_builtin_schemas: true,
+            strip_keeps_ids: false,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
@@ -590,6 +593,113 @@ pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequenc
         let code = if code == "XQTY0105" { "SENR0001" } else { code };
         XsltError::new(code.to_owned(), e.message.clone())
     })
+}
+
+/// The result tree `tree` of an `xsl:result-document`, validated as its
+/// `validation` or `type` attribute says (section 25.4.4): `mode` is
+/// `strict`, `lax`, a type `Q{uri}local`, or empty for none.
+///
+/// # Errors
+/// `XTTE1550` for a document without exactly one element child and no
+/// text, `XTTE1512` for strict validation without a declaration of that
+/// element or an `xsi:type`, `XTTE1555` when IDs or IDREFs fail,
+/// `XTTE1510` for a bad `xsi:type`, and otherwise `XTTE1510` (strict),
+/// `XTTE1515` (lax) or `XTTE1540` (a type) for an invalid document.
+fn validate_result(stylesheet: &Stylesheet, tree: Sequence, mode: &str) -> Result<Sequence> {
+    use urdr_xml_validate::xsd::{self, ValidationErrorKind, ValidationMode};
+    let mode = mode.trim();
+    let Some(Item::Node(doc)) = tree.iter().next().cloned() else {
+        return Ok(tree);
+    };
+    if mode.is_empty() {
+        return Ok(tree);
+    }
+    let mut element = None;
+    for c in doc.children() {
+        match c.kind() {
+            urdr_xdm::NodeKind::Element if element.is_none() => element = Some(c),
+            urdr_xdm::NodeKind::Comment | urdr_xdm::NodeKind::ProcessingInstruction => {}
+            _ => {
+                return Err(XsltError::new(
+                    "XTTE1550",
+                    "a validated result document needs exactly one element child and no text",
+                ));
+            }
+        }
+    }
+    let Some(element) = element else {
+        return Err(XsltError::new(
+            "XTTE1550",
+            "a validated result document needs exactly one element child",
+        ));
+    };
+    let schema = stylesheet
+        .schema
+        .clone()
+        .unwrap_or_else(xsd::builtin_schema);
+    let (validation, invalid) = match mode {
+        "strict" => {
+            let name = element.name();
+            let (ns, local) = name
+                .as_ref()
+                .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
+                .unwrap_or_default();
+            // An element with an `xsi:type` is validated against it.
+            let typed = element.attributes().any(|a| {
+                a.name().is_some_and(|n| {
+                    n.namespace() == Some("http://www.w3.org/2001/XMLSchema-instance")
+                        && n.local_name() == "type"
+                })
+            });
+            if !typed && schema.element(ns, local).is_none() {
+                return Err(XsltError::new(
+                    "XTTE1512",
+                    format!(
+                        "strict validation needs a declaration of {}, and there is none",
+                        name.map_or_else(String::new, |n| n.to_string())
+                    ),
+                ));
+            }
+            (ValidationMode::Strict, "XTTE1510")
+        }
+        "lax" => (ValidationMode::Lax, "XTTE1515"),
+        eqname => {
+            let ty = eqname
+                .strip_prefix("Q{")
+                .and_then(|r| r.split_once('}'))
+                .and_then(|(uri, local)| schema.type_named(uri, local))
+                .ok_or_else(|| {
+                    XsltError::new("XTSE1520", format!("{eqname} is not a type of the schema"))
+                })?;
+            (ValidationMode::Type(ty), "XTTE1540")
+        }
+    };
+    match xsd::validate_constructed(&schema, &doc, validation) {
+        Ok(valid) => Ok(Sequence::one(Item::Node(valid))),
+        Err(errors) => {
+            let first = errors.first();
+            let code = match first.map(|e| &e.kind) {
+                // IDs and IDREFs are checked across the document;
+                // identity constraints belong to their element.
+                Some(ValidationErrorKind::Invalid(c)) if c.starts_with("cvc-id.") => "XTTE1555",
+                // An element with `xsi:type` is assessed strictly, even
+                // under lax validation.
+                Some(ValidationErrorKind::Invalid(c))
+                    if c.starts_with("cvc-elt.4.") && mode == "lax" =>
+                {
+                    "XTTE1510"
+                }
+                _ => invalid,
+            };
+            Err(XsltError::new(
+                code,
+                first.map_or_else(
+                    || "the result document is not valid".to_owned(),
+                    ToString::to_string,
+                ),
+            ))
+        }
+    }
 }
 
 /// Strips the type annotations of the source documents (section 4.4.1):

@@ -9,8 +9,11 @@ use urdr_xml_validate::xsd::{self, ValidationErrorKind, ValidationMode};
 use urdr_xq_plan::{CopyNamespaces, Op, Schemas, Span, ValidateMode};
 
 use crate::DynamicError;
-use crate::construct::deep_copy;
+use crate::construct::untyped_copy;
 use crate::eval::{Cx, R, eval};
+
+/// The XML Schema instance namespace, of `xsi:type`.
+const XSI_NAMESPACE: &str = "http://www.w3.org/2001/XMLSchema-instance";
 
 /// `validate mode { input }`.
 pub(crate) fn validate(
@@ -65,7 +68,7 @@ pub(crate) fn validate(
         },
     };
     // The result is a new node, without the operand's parent.
-    let copy = deep_copy(
+    let copy = untyped_copy(
         node,
         CopyNamespaces {
             preserve: true,
@@ -191,9 +194,16 @@ pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<
             .cloned()
             .unwrap_or_else(xsd::builtin_schema)
     };
+    // An element with an `xsi:type` is validated strictly against that
+    // type, declared or not.
+    let typed = !attribute
+        && named.attributes().any(|a| {
+            a.name()
+                .is_some_and(|n| n.namespace() == Some(XSI_NAMESPACE) && n.local_name() == "type")
+        });
     let (schema, mode) = match mode.trim() {
         // The `xml:` attributes are declared in every schema.
-        "strict" if attribute => (any(), ValidationMode::Strict),
+        "strict" if attribute || (typed && declaring.is_none()) => (any(), ValidationMode::Strict),
         "strict" => match declaring {
             Some(s) => (Arc::clone(s), ValidationMode::Strict),
             None => {
@@ -226,7 +236,7 @@ pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<
         }
     };
     // The result is a new node, without the operand's parent.
-    let copy = deep_copy(
+    let copy = untyped_copy(
         node,
         CopyNamespaces {
             preserve: true,

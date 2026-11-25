@@ -293,6 +293,7 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
             collations: &collations,
             schemas: &[],
             no_builtin_schemas: !cx.q.scope.builtin_schemas,
+            strip_keeps_ids: cx.q.scope.strip_keeps_ids,
         },
     )
     .map_err(|e| {

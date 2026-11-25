@@ -86,7 +86,9 @@ stylesheet text
      candidates from the node's parent and checking that the node is
      among them, so positional predicates count siblings; a node without
      a parent is tested on its own against a one-step pattern such as
-     `b[@x]` (section 5.5.3);
+     `b[@x]` (section 5.5.3), and a parentless namespace node against
+     `namespace::*`; an error while testing a pattern means the item does
+     not match (section 5.5.4);
    - a template in a **union pattern** becomes one rule per alternative,
      each with its own next rule, which is how `xsl:next-match` works;
      named templates receive the caller's current mode and rule through
@@ -290,15 +292,33 @@ and `default-validation`) become `generate::Validation`:
   cross-checking its IDs, an attribute on its own. Its errors become
   `XTTE1510` (strict), `XTTE1512` (no declaration), `XTTE1515` (lax),
   `XTTE1540` (a type), `XTTE1550` (a document without one element),
-  `XTTE1555` (a document whose IDs or identity constraints fail),
-  `XTTE1545` (an attribute validated on its own against a QName or
-  NOTATION type, which has no namespaces to resolve it) and `XTTE1535`
-  (an attribute given a complex type).
+  `XTTE1555` (a document whose IDs or IDREFs fail), `XTTE1545` (an
+  attribute validated on its own against a QName or NOTATION type, which
+  has no namespaces to resolve it) and `XTTE1535` (an attribute given a
+  complex type). An element with a bad `xsi:type` is `XTTE1510` even
+  under `lax`, since XML Schema assesses it strictly. Identity
+  constraints belong to their element, so they fail with the mode's code.
+- `preserve` also raises `XTTE0950` for a copy that would lose the
+  namespaces its QName or NOTATION content needs: an element copied with
+  `copy-namespaces="no"`, or such an attribute copied on its own.
 
 `type="xs:untyped"` builds untyped nodes, and `type="xs:untypedAtomic"`
 also rejects an element with element children (`XTTE1540`); neither is a
 schema type. An unprefixed type name is in the `xpath-default-namespace`.
-`xsl:attribute` with a complex type is `XTSE1530`. On
+`xsl:attribute` with a complex type is `XTSE1530`. `xsl:copy` validates
+its copy too. `xsl:copy-of validation="strip"` makes untyped copies
+itself where the enclosing constructor keeps types (a temporary tree, or
+`default-validation="preserve"`); elsewhere that constructor strips them.
+Under `strip` a copy keeps the `is-id` and `is-idrefs` properties of the
+original, so `id()` and `idref()` still find it: the stylesheet is
+lowered with `LowerOptions::strip_keeps_ids`, which XQuery leaves off.
+`fn:copy-of` copies as `xsl:copy-of validation="preserve"` does.
+
+`xsl:result-document` with `validation` or `type` validates the result
+tree in `transform`, after it is built: `XTTE1550` for a document without
+exactly one element child, `XTTE1512` for `strict` without a declaration
+(or `xsi:type`) of the element, then the codes above. On
+
 `xsl:source-document` and `xsl:merge-source` (with `for-each-source`;
 elsewhere `XTSE0020`) `validation` and `type` validate the documents read.
 
@@ -317,6 +337,11 @@ the types of the source documents: the initial match selection, the
 global context item and every document `doc()`, `document()` and
 `collection()` read, each tree through one untyped view
 (`urdr_xdm::strip_type_annotations`) so that its nodes stay identical.
+`element(*, U)` and `attribute(*, U)` for a union type `U` without facets
+also match nodes of its member types. `type-available` knows the atomic
+types, `xs:anyType`, `xs:anySimpleType`, `xs:untyped`, the built-in list
+types and the imported schema's types; an unprefixed name is in the
+`xpath-default-namespace`.
 
 A cast to a schema type derived from `xs:QName` or `xs:NOTATION` (`cast
 as`, `castable as` or the constructor function) runs inside the pragma

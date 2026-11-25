@@ -206,3 +206,72 @@ fn typed_modes_and_attribute_patterns() {
         "<out>code other</out>"
     );
 }
+
+#[test]
+fn result_documents_are_validated() {
+    let doc = |content: &str, attrs: &str| {
+        format!(
+            r#"<xsl:template match="/"><xsl:result-document {attrs}>{content}</xsl:result-document></xsl:template>"#
+        )
+    };
+    let strict = r#"validation="strict""#;
+    assert_eq!(
+        run(&doc("<list><n>5</n></list>", strict)).unwrap(),
+        "<list><n>5</n></list>"
+    );
+    // Not an integer; no declaration; IDs that clash; not one element.
+    assert_eq!(
+        run(&doc("<list><n>x</n></list>", strict)).unwrap_err(),
+        "XTTE1510"
+    );
+    assert_eq!(run(&doc("<other/>", strict)).unwrap_err(), "XTTE1512");
+    assert_eq!(
+        run(&doc(
+            r#"<list><n id="a">1</n><n id="a">2</n></list>"#,
+            strict
+        ))
+        .unwrap_err(),
+        "XTTE1555"
+    );
+    assert_eq!(run(&doc("<list/><list/>", strict)).unwrap_err(), "XTTE1550");
+    assert_eq!(
+        run(&doc("<list><n>x</n></list>", r#"validation="lax""#)).unwrap_err(),
+        "XTTE1515"
+    );
+}
+
+#[test]
+fn copies_and_their_types() {
+    let source = r#"<list><n id="a">1</n></list>"#;
+    // Under validation="strip" a copy is untyped but keeps its IDs;
+    // fn:copy-of keeps the types.
+    let body = r#"<xsl:template match="/">
+        <xsl:variable name="v"><z><xsl:copy-of select="list" validation="strip"/></z></xsl:variable>
+        <xsl:variable name="t"><xsl:copy-of select="list" validation="strip"/></xsl:variable>
+        <out>{count(id('a', $v))} {data($v//n) instance of xs:integer} {data($t//n) instance of xs:integer} {data(copy-of(list/n)) instance of xs:integer}</out>
+      </xsl:template>"#;
+    assert_eq!(
+        run_on(body, "", source).unwrap(),
+        "<out>1 false false true</out>"
+    );
+    // xsl:copy validates its copy.
+    let copy = |content: &str| {
+        format!(
+            r#"<xsl:template match="/">
+              <xsl:variable name="u" as="element()"><n/></xsl:variable>
+              <xsl:variable name="c" as="element()"><xsl:for-each select="$u"><xsl:copy validation="strict">{content}</xsl:copy></xsl:for-each></xsl:variable>
+              <out>{{data($c) + 1}}</out>
+            </xsl:template>"#
+        )
+    };
+    assert_eq!(run(&copy("7")).unwrap(), "<out>8</out>");
+    assert_eq!(run(&copy("x")).unwrap_err(), "XTTE1510");
+}
+
+#[test]
+fn type_available_knows_schema_types() {
+    let body = r#"<xsl:template match="/">
+        <out>{type-available('xs:anyType')} {type-available('xs:IDREFS')} {type-available('xs:untyped')} {type-available('xs:nope')}</out>
+      </xsl:template>"#;
+    assert_eq!(run(body).unwrap(), "<out>true true true false</out>");
+}

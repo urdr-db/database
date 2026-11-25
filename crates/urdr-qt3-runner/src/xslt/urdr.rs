@@ -487,6 +487,7 @@ fn xpath_text(
             schemas: &program.schemas,
             collations: &[],
             no_builtin_schemas: false,
+            strip_keeps_ids: false,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;

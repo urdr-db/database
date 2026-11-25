@@ -908,11 +908,14 @@ annotation, typed value and `nilled`, `is-id` and `is-idrefs` properties,
 so `<e>{$typed/n}</e>/n` is still an `xs:integer` element. Copying a node
 whose typed value holds a QName or NOTATION raises `XQTY0086` when the
 copy cannot keep the namespaces it needs: under `copy-namespaces
-no-preserve`, or for an attribute copied on its own. Under `declare
+no-preserve`, or for an attribute copied on its own. The copies of XQuery
+Update's `copy $v := ...` follow the same rule. Under `declare
 construction strip` every constructed and copied node is untyped
 (`xs:untyped`, `xs:untypedAtomic`). Stylesheets compile with `strip`,
 since XSLT result trees are untyped unless a `validation` attribute says
-otherwise.
+otherwise; there a copy keeps `is-id` and `is-idrefs`, as XSLT requires
+(`LowerOptions::strip_keeps_ids`), while XQuery keeps them only for
+`xml:id`.
 
 ### String constructors
 
@@ -931,7 +934,9 @@ validation every element is `xs:untyped` and every attribute
 a validated document. `document-node(element(a))` matches a document whose
 only element child matches the inner test; comments and processing
 instructions may sit beside it, text may not. The type may be a built-in
-XSD type or one of the in-scope schema definitions (below).
+XSD type or one of the in-scope schema definitions (below); a union type
+without facets also matches nodes of its member types (`derives-from`,
+XPath 3.1 section 2.5.6.1).
 
 ### Schema types (SA-06, first part)
 

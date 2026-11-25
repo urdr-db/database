@@ -122,7 +122,8 @@ Unlike the `validate { }` expression it takes an attribute on its own,
 and an element's IDs and IDREFs are not checked against each other (a
 document's are). `urdr:validate(attribute code { '7' }, 'Q{http://www.w3.org/2001/XMLSchema}integer')`
 gives an attribute whose typed value is the integer 7. An invalid node is
-`XQDY0027`, `strict` on an element without a declaration `XQDY0084`.
+`XQDY0027`, `strict` on an element without a declaration `XQDY0084`
+(unless it has an `xsi:type`, which it is then validated against).
 XSLT's `validation` and `type` attributes run on it.
 
 ## Deleting and moving documents (`urdr:`)
