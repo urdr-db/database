@@ -5,7 +5,7 @@ use num_bigint::BigInt;
 use urdr_xdm::{AtomicType, AtomicValue, DateTime, Decimal, Duration, Integer, Payload};
 
 use crate::canonical::to_string;
-use crate::lexical::{PrefixResolver, parse, parse_decimal, parse_integer};
+use crate::lexical::{PrefixResolver, parse, parse_integer};
 use crate::{XdmError, XdmResult, facets};
 
 fn not_allowed(from: AtomicType, to: AtomicType) -> XdmError {
@@ -156,7 +156,9 @@ fn to_decimal(p: &Payload, source: AtomicType, target: AtomicType) -> XdmResult<
         // The exact value of the binary number: decimals keep every
         // digit, so nothing is lost (F&O 3.1, section 19.1.2.3).
         Payload::Double(d) => Decimal::from_f64_exact(*d).ok_or_else(|| nan_error(target)),
-        Payload::Float(f) => Decimal::from_f64_exact(f64::from(*f)).ok_or_else(|| nan_error(target)),
+        Payload::Float(f) => {
+            Decimal::from_f64_exact(f64::from(*f)).ok_or_else(|| nan_error(target))
+        }
         _ => Err(not_allowed(source, target)),
     }
 }

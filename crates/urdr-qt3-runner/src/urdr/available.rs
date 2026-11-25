@@ -216,14 +216,14 @@ impl AvailableDocuments for Available {
                 .collect();
         }
         None.ok_or_else(|| {
-                error(
-                    "FODC0002",
-                    match uri {
-                        Some(u) => format!("there is no collection '{u}'"),
-                        None => "there is no default collection".into(),
-                    },
-                )
-            })
+            error(
+                "FODC0002",
+                match uri {
+                    Some(u) => format!("there is no collection '{u}'"),
+                    None => "there is no default collection".into(),
+                },
+            )
+        })
     }
 
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
