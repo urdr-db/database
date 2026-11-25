@@ -1088,6 +1088,7 @@ static TYPES: &[Entry] = &[
         &["xs:string?", "xs:string", "xs:string"],
         "element(fn:analyze-string-result)",
     ),
+    (Namespace::Urdr, "attributes-first", &["item()*"], "item()*"),
     (
         Namespace::Urdr,
         "copy-accumulators",

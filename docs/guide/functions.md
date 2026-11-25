@@ -178,6 +178,21 @@ declare function local:f($n) {
 local:f(1)   (: raises err:XTDE0640 :)
 ```
 
+## Attributes in element content, as XSLT has them (`urdr:attributes-first`)
+
+`urdr:attributes-first($content)` returns `$content` under XSLT's rules
+for the attributes an element's content adds (XSLT 3.0, section 11.1.3).
+Among the attribute and namespace nodes at the start, an attribute
+replaces an earlier one of the same name. An attribute after any other
+item raises `err:XTDE0410`. Everything else comes back as it is. XQuery's
+own constructors differ: two attributes of one name are `XQDY0025` there.
+XSLT's literal result elements, `xsl:element` and `xsl:copy` run on it.
+
+```xquery
+<e>{ urdr:attributes-first((attribute a { 1 }, attribute b { 2 }, attribute a { 3 }, 'x')) }</e>
+(: <e b="2" a="3">x</e> :)
+```
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
