@@ -468,34 +468,26 @@ impl<F: Fs + Clone> NodeStore<F> {
         records: Vec<Record>,
         names: HashMap<u32, Arc<Name>>,
     ) -> Result<(DocStats, StoredDocument)> {
-        let mut stats = DocStats {
-            nodes: records.iter().filter(|r| r.label.is_some()).count(),
-            ..DocStats::default()
-        };
-        let mut chunk = Vec::with_capacity(CHUNK_TARGET + 1024);
-        let mut prev: Option<OrdPath> = None;
-        let mut chunk_id = 0u32;
-        for (i, r) in records.iter().enumerate() {
-            encode(r, prev.as_ref(), &mut chunk);
-            if r.label.is_some() {
-                prev.clone_from(&r.label);
-            }
-            let last = i + 1 == records.len();
-            if last || (chunk.len() >= CHUNK_TARGET && r.label.is_some()) {
-                let end = if last { None } else { prev.clone() };
-                stats.stored += self
-                    .write_chunk(txn, doc, chunk_id, end.as_ref(), &chunk)
-                    .await?;
-                stats.chunks += 1;
-                stats.bytes += chunk.len();
-                chunk.clear();
-                prev = None;
-                chunk_id = chunk_id
-                    .checked_add(1)
-                    .ok_or_else(|| corrupt("too many chunks"))?;
-            }
+        let mut w = ChunkWriter::default();
+        for r in &records {
+            w.push(self, txn, doc, r).await?;
         }
+        let stats = w.finish(self, txn, doc).await?;
         Ok((stats, StoredDocument::new(doc, records, names)?))
+    }
+
+    /// Starts storing document `doc` a batch of records at a time,
+    /// replacing any document stored under that ID: see [`DocWriter`].
+    pub async fn write_doc<'s>(&'s self, txn: &'s Txn<F>, doc: u64) -> Result<DocWriter<'s, F>> {
+        self.delete(txn, doc).await?;
+        Ok(DocWriter {
+            store: self,
+            txn,
+            doc,
+            ids: Vec::new(),
+            names: HashMap::new(),
+            chunks: ChunkWriter::default(),
+        })
     }
 
     /// Writes one chunk, compressed when that makes it smaller; returns
@@ -880,6 +872,209 @@ impl<F: Fs + Clone> NodeStore<F> {
         doc: u64,
     ) -> Result<Option<Arc<StoredDocument>>> {
         Ok(self.read(snapshot, doc).await?.map(Arc::new))
+    }
+}
+
+/// Cuts records into chunks as [`NodeStore::write_records`] always has,
+/// one record at a time: a chunk ends after a labeled record once it holds
+/// [`CHUNK_TARGET`] bytes, and the last chunk's directory key is
+/// `AFTER_ALL`. Whether a full chunk is the last one is known only at the
+/// next record, so a full chunk waits for it.
+#[derive(Default)]
+struct ChunkWriter {
+    chunk: Vec<u8>,
+    prev: Option<OrdPath>,
+    /// A full chunk and its last label, not written yet.
+    held: Option<(Vec<u8>, Option<OrdPath>)>,
+    next_id: u32,
+    stats: DocStats,
+}
+
+impl ChunkWriter {
+    async fn push<F: Fs + Clone>(
+        &mut self,
+        store: &NodeStore<F>,
+        txn: &Txn<F>,
+        doc: u64,
+        r: &Record,
+    ) -> Result<()> {
+        if let Some((bytes, end)) = self.held.take() {
+            self.write(store, txn, doc, end.as_ref(), &bytes).await?;
+        }
+        encode(r, self.prev.as_ref(), &mut self.chunk);
+        if r.label.is_some() {
+            self.stats.nodes += 1;
+            self.prev.clone_from(&r.label);
+            if self.chunk.len() >= CHUNK_TARGET {
+                let bytes =
+                    std::mem::replace(&mut self.chunk, Vec::with_capacity(CHUNK_TARGET + 1024));
+                self.held = Some((bytes, self.prev.take()));
+            }
+        }
+        Ok(())
+    }
+
+    async fn write<F: Fs + Clone>(
+        &mut self,
+        store: &NodeStore<F>,
+        txn: &Txn<F>,
+        doc: u64,
+        end: Option<&OrdPath>,
+        bytes: &[u8],
+    ) -> Result<()> {
+        self.stats.stored += store
+            .write_chunk(txn, doc, self.next_id, end, bytes)
+            .await?;
+        self.stats.chunks += 1;
+        self.stats.bytes += bytes.len();
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| corrupt("too many chunks"))?;
+        Ok(())
+    }
+
+    /// Writes what is left; the last chunk gets the `AFTER_ALL` key.
+    async fn finish<F: Fs + Clone>(
+        mut self,
+        store: &NodeStore<F>,
+        txn: &Txn<F>,
+        doc: u64,
+    ) -> Result<DocStats> {
+        let chunk = std::mem::take(&mut self.chunk);
+        match self.held.take() {
+            Some((bytes, end)) if !chunk.is_empty() => {
+                self.write(store, txn, doc, end.as_ref(), &bytes).await?;
+                self.write(store, txn, doc, None, &chunk).await?;
+            }
+            Some((bytes, _)) => self.write(store, txn, doc, None, &bytes).await?,
+            None if !chunk.is_empty() => self.write(store, txn, doc, None, &chunk).await?,
+            None => {}
+        }
+        Ok(self.stats)
+    }
+}
+
+/// A document parsed a batch of records at a time, for
+/// [`NodeStore::write_doc`]: only the records of one batch are in memory.
+pub struct StreamParser<'a> {
+    parser: urdr_xml_parse::Parser<'a>,
+    builder: Option<crate::build::Builder>,
+}
+
+impl std::fmt::Debug for StreamParser<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StreamParser").finish_non_exhaustive()
+    }
+}
+
+/// Records [`StreamParser::next_batch`] made, with the names they first
+/// use; for [`DocWriter::write`].
+#[derive(Debug)]
+pub struct RecordBatch(Built);
+
+impl RecordBatch {
+    /// How many records the batch holds.
+    pub fn len(&self) -> usize {
+        self.0.records.len()
+    }
+
+    /// Whether the batch holds no records.
+    pub fn is_empty(&self) -> bool {
+        self.0.records.is_empty()
+    }
+}
+
+impl<'a> StreamParser<'a> {
+    /// Starts parsing `xml` (namespaces on, no external entities).
+    ///
+    /// # Errors
+    /// [`NodeStoreError::Xml`] if the start of `xml` is not well-formed.
+    pub fn new(xml: &'a [u8]) -> Result<Self> {
+        Ok(Self {
+            parser: urdr_xml_parse::Parser::new(xml, urdr_xml_parse::ParseOptions::default())?,
+            builder: Some(crate::build::Builder::new()),
+        })
+    }
+
+    /// The next batch of about `records` records (more when one start
+    /// tag has many attributes), or `None` once the document has ended.
+    ///
+    /// # Errors
+    /// [`NodeStoreError::Xml`] if the document is not well-formed.
+    pub fn next_batch(&mut self, records: usize) -> Result<Option<RecordBatch>> {
+        let Some(b) = self.builder.as_mut() else {
+            return Ok(None);
+        };
+        while b.finished() < records.max(1) {
+            match self.parser.next_event()? {
+                Some(e) => b.push(e)?,
+                None => {
+                    let b = self
+                        .builder
+                        .take()
+                        .ok_or_else(|| corrupt("parser ended twice"))?;
+                    return Ok(Some(RecordBatch(b.finish()?)));
+                }
+            }
+        }
+        Ok(Some(RecordBatch(b.take())))
+    }
+}
+
+/// Stores one document a batch of records at a time, from
+/// [`NodeStore::write_doc`]: each [`write`](Self::write) interns the
+/// batch's new names and writes its full chunks, and hands the records
+/// back, with their names' IDs, for the indexes. The chunks are exactly
+/// those [`NodeStore::store_xml`] writes.
+pub struct DocWriter<'s, F: Fs + Clone> {
+    store: &'s NodeStore<F>,
+    txn: &'s Txn<F>,
+    doc: u64,
+    /// Dictionary ID of each name handed out so far, by its index.
+    ids: Vec<u32>,
+    names: HashMap<u32, Arc<Name>>,
+    chunks: ChunkWriter,
+}
+
+impl<F: Fs + Clone> std::fmt::Debug for DocWriter<'_, F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DocWriter")
+            .field("doc", &self.doc)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> DocWriter<'_, F> {
+    /// Writes `batch`; returns its records, their names resolved.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn write(&mut self, batch: RecordBatch) -> Result<Vec<Record>> {
+        let mut built = batch.0;
+        for n in std::mem::take(&mut built.names) {
+            let id = self.store.names.intern(&n).await?;
+            self.ids.push(id);
+            self.names.insert(id, Arc::new(n));
+        }
+        built.resolve(&self.ids)?;
+        for r in &built.records {
+            self.chunks.push(self.store, self.txn, self.doc, r).await?;
+        }
+        Ok(built.records)
+    }
+
+    /// The names of the records written so far, by dictionary ID.
+    pub fn names(&self) -> &HashMap<u32, Arc<Name>> {
+        &self.names
+    }
+
+    /// Writes the last chunk.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn finish(self) -> Result<DocStats> {
+        self.chunks.finish(self.store, self.txn, self.doc).await
     }
 }
 

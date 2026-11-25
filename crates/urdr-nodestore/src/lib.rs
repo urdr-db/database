@@ -26,5 +26,6 @@ pub use error::{NodeStoreError, Result};
 pub use names::Name;
 pub use ordpath::{OrdPath, OrdPathError};
 pub use store::{
-    CHUNK_TARGET, DocStats, EncodedDocument, NameTable, NodeStore, PART_SIZE, ParsedDocument,
+    CHUNK_TARGET, DocStats, DocWriter, EncodedDocument, NameTable, NodeStore, PART_SIZE,
+    ParsedDocument, RecordBatch, StreamParser,
 };

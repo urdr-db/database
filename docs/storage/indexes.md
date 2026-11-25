@@ -47,6 +47,16 @@ Entries are versioned (`urdr-txn`), and the catalog adds and removes them
 in the same transaction as the document (invariant 9), so every snapshot
 sees an index that matches its data.
 
+**A document in batches.** A large document is stored a batch of
+records at a time (`NodeStore::write_doc`), so its records are never in
+memory together. `PathIndex::entries` collects its entries meanwhile:
+each batch's nodes get their paths as above, the open elements carrying
+over between batches, and each (path, label) pair goes to an external
+sorter that keeps 64 MB at most in memory and writes sorted runs to
+`~sort-paths-N` files in the database directory beyond that. At the end
+the runs are merged and cut into the same lists, under the same keys, as
+`PathIndex::add` writes for the whole document.
+
 **API.** `PathIndex::find(snapshot, steps, doc)` takes a path of `/` and
 `//` steps with name tests (wildcards allowed) and returns postings
 (document ID and label) in document order; `match_paths` and `lookup`

@@ -66,6 +66,8 @@ pub(crate) struct Builder {
     pending: Vec<Segment>,
     names: Vec<Name>,
     ids: HashMap<Name, u32>,
+    /// How many of `names` [`take`](Self::take) has handed out.
+    handed: usize,
 }
 
 impl Builder {
@@ -82,6 +84,24 @@ impl Builder {
             pending: Vec::new(),
             names: Vec::new(),
             ids: HashMap::new(),
+            handed: 0,
+        }
+    }
+
+    /// How many records are finished and not taken yet.
+    pub(crate) fn finished(&self) -> usize {
+        self.out.len()
+    }
+
+    /// The records finished so far, and the names first used since the
+    /// last take: a name's index is its position among every name handed
+    /// out, in order. Records of an open element's text wait for its end.
+    pub(crate) fn take(&mut self) -> Built {
+        let names = self.names[self.handed..].to_vec();
+        self.handed = self.names.len();
+        Built {
+            records: std::mem::take(&mut self.out),
+            names,
         }
     }
 
@@ -224,16 +244,13 @@ impl Builder {
         Ok(())
     }
 
-    /// The records, once every event is in.
+    /// The records not taken yet, once every event is in.
     pub(crate) fn finish(mut self) -> Result<Built> {
         self.flush()?;
         if self.stack.len() != 1 {
             return Err(bad("unclosed element"));
         }
-        Ok(Built {
-            records: self.out,
-            names: self.names,
-        })
+        Ok(self.take())
     }
 }
 

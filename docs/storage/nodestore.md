@@ -59,6 +59,14 @@ take 24 bytes per node. Storing a 94 MB XMark document peaks at about
 1.4 GB with a 1 GiB page cache, down from 3.3 GB when all of the events
 were kept (`urdr-storebench`).
 
+A large document can instead be stored a batch of records at a time:
+`StreamParser` hands out the records of the next few thousand nodes, and
+`NodeStore::write_doc` gives a `DocWriter` that interns each batch's new
+names, writes each chunk as it fills and hands the records back for the
+indexes. The chunks are byte for byte the ones a whole-document store
+writes: a full chunk waits for the next record, since the last chunk's
+directory key is different.
+
 The records are cut into chunks of about 4 KiB, always after a labeled
 record. A lookup that returns one node must decompress its chunk and read
 it from the start up to that node, so the chunk size sets the cost of

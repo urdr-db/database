@@ -23,8 +23,8 @@ mod sort;
 mod value;
 
 pub use path::{
-    IndexError, NameTest, NodeTest, PathId, PathIndex, PathStep, PathTable, Posting, Result, Step,
-    StepAxis,
+    IndexError, NameTest, NodeTest, PathEntries, PathId, PathIndex, PathStep, PathTable, Posting,
+    Result, Step, StepAxis,
 };
 pub use range::{
     EvaluatorFactory, KeyEvaluator, KeyField, KeyType, MAX_KEYS_PER_NODE, MAX_STRING_KEY,
