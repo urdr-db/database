@@ -7,7 +7,10 @@ the first comparison with BaseX and eXist-db (decision
 The `urdr` server program uses mimalloc as its memory allocator (the
 `mimalloc` crate, MIT licence) instead of the system's. Only the binary
 sets it: the library crates, and programs that embed the engine, keep
-whatever allocator their program chooses.
+whatever allocator their program chooses. The `urdr-dictbench`
+benchmark uses mimalloc too, so that its numbers show what the server
+does: with the system allocator, allocating and freeing were about 18%
+of its profile (performance review of 25 Nov 2026, finding W5).
 
 Why: reading or storing a document makes and frees one or more small
 allocations per node, millions in a bulk load, and the system allocators
