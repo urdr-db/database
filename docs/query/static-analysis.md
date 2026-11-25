@@ -65,6 +65,12 @@ for example:
 | `XQST0047`, `XQST0048`, `XQST0059`, `XQST0088`, `XQST0113` | Module import problems |
 | `XQST0108`, `XQST0109`, `XQST0110` | Invalid output declarations |
 
+The analysis stops at the first error. Where an expression holds more than
+one, which is reported is up to the processor; in `instance of`, `treat
+as`, `cast as` and `castable as`, the type is checked before its operand,
+so `local:f() instance of xs:NMTOKENS` is `XPST0051` even without a
+function `local:f`.
+
 Built-in function signatures come from `urdr-xq-functions`, generated from the
 Functions and Operators 3.1 function catalog and tagged with the language
 version each function first appears in. Constructor functions (`xs:integer`)

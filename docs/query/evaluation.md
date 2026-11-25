@@ -695,9 +695,13 @@ built-in schemas off (`LowerOptions::no_builtin_schemas`): then
 `fn:analyze-string` results are untyped. Stylesheets are schema-aware and
 use them. `parse-xml` and
 `parse-xml-fragment` parse a string into a new document whose base URI is
-the static base URI; the parser loads no external entities and no
-external DTD subset, so a query cannot make the server read a file or
-fetch a URL this way (a reference to an external entity is skipped).
+the static base URI. External entities and the external DTD subset are
+read, relative to that base, as the host gives resources to
+`fn:unparsed-text` (`AvailableDocuments::resource_bytes`), so a query
+reaches nothing this way it could not read anyway; the server gives
+queries no such resources. When one cannot be read, the string is parsed
+without them, as a non-validating parser may (a reference to an external
+entity is then skipped).
 `random-number-generator` returns the map of F&O 17.3 with SplitMix64
 numbers: the same seed gives the same numbers, and without a seed the
 query's current date and time is the seed, so every call in one query

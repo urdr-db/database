@@ -105,6 +105,9 @@ fn namespaces_and_types() {
     assert_eq!(code("<p:a/>"), "XPST0081");
     assert_eq!(code("1 instance of xs:anyType"), "XPST0051");
     assert_eq!(code("1 instance of xs:NMTOKENS"), "XPST0051");
+    // The type is checked before its operand.
+    assert_eq!(code("local:f() instance of xs:NMTOKENS"), "XPST0051");
+    assert_eq!(code("local:f() cast as xs:anyAtomicType"), "XPST0080");
     assert_eq!(code("1 cast as xs:anyAtomicType"), "XPST0080");
     assert_eq!(code("1 cast as xs:untyped"), "XQST0052");
     assert_eq!(code("1 instance of element(*, xs:unknown)"), "XPST0008");

@@ -25,7 +25,8 @@ UCA parameters (Functions and Operators 3.1, section 5.3.3), separated by
 | `maxVariable` | `space`, `punct`, `symbol`, `currency` | What `shifted` ignores. |
 | `caseLevel`, `caseFirst`, `numeric` | as in the spec | `numeric=yes` sorts `a2` before `a10`. |
 | `normalization` | `yes`, `no` | Input is always normalized, which is correct for both. |
-| `backwards`, `reorder`, `version` | | Not supported. |
+| `backwards` | `yes`, `no` | `yes` compares accents from the end of the string, as in Canadian French. Supported for the root order, English and French (it is CLDR's `fr-CA` tailoring); for other languages it is unsupported. |
+| `reorder`, `version` | | Not supported. |
 | `fallback` | `yes` (default), `no` | With `yes`, unsupported parameters are ignored; with `no`, they raise `err:FOCH0002`. |
 
 Unknown URIs raise `err:FOCH0002`.

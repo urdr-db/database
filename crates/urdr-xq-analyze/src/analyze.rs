@@ -1546,13 +1546,16 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                 }
                 self.args(args)
             }
+            // The type is checked before the operand: when both are in
+            // error, the error of the type names the expression's own
+            // problem (which error is reported is up to the processor).
             ExprKind::InstanceOf(x, t) | ExprKind::TreatAs(x, t) => {
-                self.expr(x)?;
-                self.sequence_type(t)
+                self.sequence_type(t)?;
+                self.expr(x)
             }
             ExprKind::CastableAs(x, t) | ExprKind::CastAs(x, t) => {
-                self.expr(x)?;
-                self.cast_target(t)
+                self.cast_target(t)?;
+                self.expr(x)
             }
             ExprKind::If {
                 cond,

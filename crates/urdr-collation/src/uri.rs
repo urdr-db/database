@@ -30,6 +30,25 @@ pub struct UcaOptions {
     /// level. `alternate` is then `shifted`, and a quaternary strength,
     /// the level where `shifted` still sees them, is lowered to tertiary.
     pub blanked: bool,
+    /// `backwards=yes`: accents compare from the end of the string, the
+    /// French-Canadian order. Supported for the root collation, English
+    /// and French, as CLDR's `fr-CA` tailoring, which is the root
+    /// collation with exactly this change.
+    pub backwards: bool,
+}
+
+/// Languages whose collation is the root collation, so that the root
+/// collation compared backwards at the second level is CLDR's `fr-CA`.
+const BACKWARDS_LANGS: [&str; 2] = ["en", "fr"];
+
+/// Whether `backwards=yes` can be honoured with `lang`.
+fn backwards_supported(lang: Option<&str>) -> bool {
+    lang.is_none_or(|l| {
+        let language = l.split(['-', '_']).next().unwrap_or(l);
+        BACKWARDS_LANGS
+            .iter()
+            .any(|b| language.eq_ignore_ascii_case(b))
+    })
 }
 
 /// Parses the query part of a UCA collation URI (the text after `?`, or
@@ -62,7 +81,13 @@ pub(crate) fn parse_uca_params(uri: &str, query: &str) -> Result<UcaOptions, Col
     };
 
     let mut options = UcaOptions::default();
+    // `backwards` depends on `lang`, which may come after it.
+    let mut backwards = None;
     for (key, value) in params {
+        if key == "backwards" {
+            backwards = Some(value);
+            continue;
+        }
         // With fallback=yes an unsupported parameter or value is ignored and
         // the default is used; with fallback=no it is an error.
         let supported = apply(&mut options, key, value);
@@ -70,6 +95,22 @@ pub(crate) fn parse_uca_params(uri: &str, query: &str) -> Result<UcaOptions, Col
             return Err(unsupported(
                 uri,
                 format!("`{key}={value}` is not supported"),
+            ));
+        }
+    }
+    if let Some(value) = backwards {
+        let supported = match value {
+            "no" => true,
+            "yes" if backwards_supported(options.lang.as_deref()) => {
+                options.backwards = true;
+                true
+            }
+            _ => false,
+        };
+        if !supported && !fallback {
+            return Err(unsupported(
+                uri,
+                format!("`backwards={value}` is not supported"),
             ));
         }
     }
@@ -155,9 +196,8 @@ fn apply(options: &mut UcaOptions, key: &str, value: &str) -> bool {
         // ICU4X always normalizes, which gives the same results as
         // normalization=no for normalized input and correct results otherwise.
         "normalization" => matches!(value, "yes" | "no"),
-        // Only the default (no French-style backwards accents, no script
-        // reordering, the library's own UCA version) is supported.
-        "backwards" => value == "no",
+        // Script reordering and other UCA versions than the library's
+        // own are not supported. `backwards` is applied by the caller.
         "reorder" | "version" => false,
         _ => false,
     }
@@ -198,6 +238,32 @@ mod tests {
         assert!(parse_uca_params(URI, "fallback=no;unknown=1").is_err());
         assert!(parse_uca_params(URI, "fallback=no;lang=cs;strength=primary").is_ok());
         assert!(parse_uca_params(URI, "fallback=maybe").is_err());
+    }
+
+    #[test]
+    fn backwards_needs_a_language_with_the_root_order() {
+        assert!(
+            parse_uca_params(URI, "backwards=yes;lang=en")
+                .unwrap()
+                .backwards
+        );
+        assert!(
+            parse_uca_params(URI, "lang=fr-FR;backwards=yes;fallback=no")
+                .unwrap()
+                .backwards
+        );
+        assert!(parse_uca_params(URI, "backwards=yes").unwrap().backwards);
+        assert!(
+            !parse_uca_params(URI, "backwards=yes;lang=de")
+                .unwrap()
+                .backwards
+        );
+        assert!(parse_uca_params(URI, "backwards=yes;lang=de;fallback=no").is_err());
+        assert!(
+            !parse_uca_params(URI, "backwards=no;fallback=no")
+                .unwrap()
+                .backwards
+        );
     }
 
     #[test]

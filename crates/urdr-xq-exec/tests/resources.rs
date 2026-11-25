@@ -47,6 +47,8 @@ impl AvailableDocuments for Texts {
             "http://x.org/r/a.txt" => Ok("one\r\ntwo\n".into()),
             "http://x.org/r/a.json" => Ok(r#"{"a": [1, 2]}"#.into()),
             "http://x.org/r/bad.txt" => Ok("\u{1}".into()),
+            "http://x.org/r/e/bar.ent" => Ok("<bar>baz</bar>".into()),
+            "http://x.org/r/e/d.dtd" => Ok("<!ATTLIST a k CDATA 'v'>".into()),
             _ => Err(DynamicError::w3c(
                 "FOUT1170",
                 format!("no {uri}"),
@@ -119,6 +121,26 @@ fn unparsed_text() {
     let plan = lower_with_base(&analyze_query(q, &ctx, &NoModules).unwrap(), &[], None).unwrap();
     let e = evaluate_to_sequence(&plan, &DynamicContext::default()).unwrap_err();
     assert_eq!(e.prefixed_code(), "err:FOUT1170");
+}
+
+/// `fn:parse-xml` reads external entities and DTD subsets as text
+/// resources, and parses without them when they cannot be read.
+#[test]
+fn parse_xml_reads_external_entities_as_resources() {
+    let q = |doctype: &str, body: &str| {
+        format!(
+            "serialize(parse-xml('<!DOCTYPE a {doctype}><a>{body}</a>'))",
+            doctype = doctype.replace('\'', "''"),
+        )
+    };
+    assert_eq!(
+        eval(&q("[<!ENTITY e SYSTEM 'e/bar.ent'>]", "&amp;e;")),
+        "<a><bar>baz</bar></a>"
+    );
+    assert_eq!(eval(&q("SYSTEM 'e/d.dtd'", "")), r#"<a k="v"/>"#);
+    // Neither is a resource: the text is parsed without them.
+    assert_eq!(eval(&q("[<!ENTITY e SYSTEM 'no.ent'>]", "&amp;e;")), "<a/>");
+    assert_eq!(eval(&q("SYSTEM 'no.dtd'", "")), "<a/>");
 }
 
 #[test]

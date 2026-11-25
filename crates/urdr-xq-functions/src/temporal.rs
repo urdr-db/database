@@ -97,6 +97,14 @@ fn datetime_overflow() -> XdmError {
     XdmError::new("FODT0001", "the date is out of range")
 }
 
+/// `year` if a date can have it ([`DateTime::MAX_YEAR`]).
+fn in_range(year: impl TryInto<i64>) -> XdmResult<i64> {
+    year.try_into()
+        .ok()
+        .filter(|y: &i64| y.abs() <= DateTime::MAX_YEAR)
+        .ok_or_else(datetime_overflow)
+}
+
 /// An `xs:dayTimeDuration` of `nanos` nanoseconds.
 pub(crate) fn day_time(nanos: i128) -> XdmResult<AtomicValue> {
     let seconds = i64::try_from(nanos / NANOS_PER_SECOND).map_err(|_| duration_overflow())?;
@@ -210,7 +218,7 @@ pub(crate) fn instant_nanos(v: &DateTime, default_tz: i16) -> i128 {
 
 /// Nanoseconds since 0000-03-01T00:00:00 in the value's own local time.
 pub(crate) fn local_nanos(v: &DateTime) -> i128 {
-    let days = days_from_civil(i64::from(v.year), v.month, v.day);
+    let days = days_from_civil(v.year, v.month, v.day);
     let secs = i128::from(v.hour) * 3_600 + i128::from(v.minute) * 60 + i128::from(v.second);
     i128::from(days) * NANOS_PER_DAY + secs * NANOS_PER_SECOND + i128::from(v.nanosecond)
 }
@@ -225,7 +233,7 @@ pub(crate) fn from_local_nanos(nanos: i128, timezone: Option<i16>) -> XdmResult<
     // Each field is in range by construction: rest is below one day.
     let field = |n: i128| u8::try_from(n).map_err(|_| datetime_overflow());
     Ok(DateTime {
-        year: i32::try_from(year).map_err(|_| datetime_overflow())?,
+        year: in_range(year)?,
         month,
         day,
         hour: field(secs / 3_600)?,
@@ -245,10 +253,10 @@ fn add_nanos(v: DateTime, nanos: i128) -> XdmResult<DateTime> {
 /// becomes its last day (`2000-03-31` plus one month is `2000-04-30`).
 fn add_months(v: DateTime, months: i128) -> XdmResult<DateTime> {
     let total = i128::from(v.year) * 12 + i128::from(v.month) - 1 + months;
-    let year = i32::try_from(total.div_euclid(12)).map_err(|_| datetime_overflow())?;
+    let year = in_range(total.div_euclid(12))?;
     // rem_euclid(12) + 1 is in 1..=12.
     let month = u8::try_from(total.rem_euclid(12) + 1).map_err(|_| datetime_overflow())?;
-    let day = v.day.min(days_in_month(i64::from(year), month));
+    let day = v.day.min(days_in_month(year, month));
     Ok(DateTime {
         year,
         month,
@@ -399,6 +407,21 @@ mod tests {
             "xs:dateTime 2001-02-28T12:00:00Z"
         );
         assert_eq!(run(ArithOp::Sub, &d, &m), "xs:date 2000-02-29");
+    }
+
+    #[test]
+    fn years_past_four_billion_stay_in_range() {
+        let d = v(AtomicType::DateTime, "2008-05-12T12:59:00");
+        let y = v(AtomicType::YearMonthDuration, "P4026720960Y");
+        assert_eq!(
+            run(ArithOp::Add, &d, &y),
+            "xs:dateTime 4026722968-05-12T12:59:00"
+        );
+        let far = v(AtomicType::YearMonthDuration, "P99999999999Y");
+        assert_eq!(run(ArithOp::Add, &d, &far), "FODT0001");
+        let day = v(AtomicType::DayTimeDuration, "P1D");
+        let last = v(AtomicType::Date, "4294967295-12-31");
+        assert_eq!(run(ArithOp::Add, &last, &day), "FODT0001");
     }
 
     #[test]

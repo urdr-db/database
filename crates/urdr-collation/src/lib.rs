@@ -14,7 +14,8 @@
 //! - the Unicode Collation Algorithm ([`UCA_URI`]) with the parameters of
 //!   XPath and XQuery Functions and Operators 3.1, section 5.3.3
 //!   (`lang`, `strength`, `alternate`, `maxVariable`, `caseLevel`,
-//!   `caseFirst`, `numeric`, `fallback`), on ICU4X. `lang=cs` gives the Czech
+//!   `caseFirst`, `numeric`, `fallback`, and `backwards` for the root
+//!   order, English and French), on ICU4X. `lang=cs` gives the Czech
 //!   tailoring;
 //! - Urdr's fold collation ([`FOLD_URI`], decision `fold-collation`), where
 //!   strings are equal when their [`fold`]ed forms are: accents and case
@@ -382,7 +383,14 @@ fn uca_collator(
     uri: &str,
     options: &UcaOptions,
 ) -> Result<CollatorBorrowed<'static>, CollationError> {
-    let mut prefs = match &options.lang {
+    // `backwards` is CLDR's `fr-CA` tailoring: the root collation, which
+    // English and French use, compared backwards at the second level.
+    let lang = if options.backwards {
+        Some("fr-CA")
+    } else {
+        options.lang.as_deref()
+    };
+    let mut prefs = match lang {
         Some(lang) => {
             let locale = icu_locale_core::Locale::try_from_str(lang).map_err(|e| {
                 CollationError::Unsupported {
@@ -489,6 +497,9 @@ fn uca_uri(options: &UcaOptions) -> String {
             .to_owned(),
         );
     }
+    if options.backwards {
+        params.push("backwards=yes".to_owned());
+    }
     if params.is_empty() {
         UCA_URI.to_owned()
     } else {
@@ -578,6 +589,17 @@ mod tests {
                 .supports_collation_units()
         );
         assert!(Collation::codepoint().supports_collation_units());
+    }
+
+    #[test]
+    fn backwards_compares_accents_from_the_end() {
+        let forwards = Collation::from_uri(&format!("{UCA_URI}?lang=en")).unwrap();
+        let backwards = Collation::from_uri(&format!("{UCA_URI}?lang=en;backwards=yes")).unwrap();
+        // The last accent decides when accents are read from the end.
+        assert_eq!(forwards.compare("cote", "côte"), Ordering::Less);
+        assert_eq!(forwards.compare("côte", "coté"), Ordering::Greater);
+        assert_eq!(backwards.compare("côte", "coté"), Ordering::Less);
+        assert_eq!(backwards.uri(), format!("{UCA_URI}?lang=en;backwards=yes"));
     }
 
     #[test]
