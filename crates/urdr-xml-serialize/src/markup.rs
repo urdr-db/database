@@ -483,7 +483,11 @@ impl<'o, 'p> Markup<'o, 'p> {
             NodeKind::Element => self.element(node, scope, level, indent, raw)?,
             NodeKind::Text => {
                 let s = node.string_value();
-                if cdata {
+                // Text marked by `disable-output-escaping` is written as
+                // it is, even in a CDATA section element.
+                if node.escaping_disabled() {
+                    self.out.text(&s, Escape::None)?;
+                } else if cdata {
                     self.cdata(&s)?;
                 } else if raw {
                     self.out.text(&s, Escape::None)?;

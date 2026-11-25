@@ -276,6 +276,10 @@ impl TreeSource for PreservedTree {
             None => self.inner.is_idrefs(node),
         }
     }
+
+    fn escaping_disabled(&self, node: NodeKey) -> bool {
+        self.inner.escaping_disabled(node)
+    }
 }
 
 fn xml_error(e: &urdr_xml_parse::XmlError, span: Span) -> DynamicError {
@@ -392,6 +396,23 @@ impl<'c> Builder<'c> {
         self.started();
         self.tree.text(s);
         Ok(())
+    }
+
+    /// A copy of a text node: one marked to be serialized without
+    /// escaping keeps its mark.
+    fn copy_text(&mut self, tree: &dyn TreeSource, node: NodeKey, span: Span) -> R<()> {
+        let s = tree.string_value(node);
+        if !tree.escaping_disabled(node) {
+            return self.text(&s, span);
+        }
+        if s.is_empty() {
+            return Ok(());
+        }
+        self.count(s.len(), span)?;
+        self.started();
+        self.tree
+            .text_unescaped(&s)
+            .map_err(|e| xml_error(&e, span))
     }
 
     /// Opens an element named `name` with the declarations `own`, adding
@@ -834,7 +855,7 @@ impl<'c> Builder<'c> {
                     span,
                 )
             }
-            NodeKind::Text => self.text(&tree.string_value(node), span),
+            NodeKind::Text => self.copy_text(tree, node, span),
             NodeKind::Comment | NodeKind::ProcessingInstruction => self.leaf(tree, node, span),
             NodeKind::Document | NodeKind::Element => {
                 // The namespaces the copies below the copied node may
@@ -863,7 +884,7 @@ impl<'c> Builder<'c> {
                                 next = tree.first_child(k);
                             }
                             NodeKind::Text => {
-                                self.text(&tree.string_value(k), span)?;
+                                self.copy_text(tree, k, span)?;
                                 next = tree.next_sibling(k);
                             }
                             _ => {
@@ -1336,7 +1357,12 @@ fn copy_node(
         NodeKind::Text => {
             let value = node.string_value();
             b.count(value.len(), span)?;
-            b.tree.text_root(&value).map_err(|e| xml_error(&e, span))?;
+            let r = if node.escaping_disabled() {
+                b.tree.text_root_unescaped(&value)
+            } else {
+                b.tree.text_root(&value)
+            };
+            r.map_err(|e| xml_error(&e, span))?;
         }
         NodeKind::Namespace => {
             let prefix = node.name().map(|n| n.local_name().to_owned());

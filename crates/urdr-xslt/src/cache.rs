@@ -259,6 +259,7 @@ impl StylesheetCache {
                 packages: packages.as_ref().map(|r| r as &dyn PackageLoader),
                 streamability: options.streamability,
                 xml11: options.xml11,
+                ignore_disable_output_escaping: options.ignore_disable_output_escaping,
             },
         )?;
         let modules = modules.map_or_else(Vec::new, |r| {

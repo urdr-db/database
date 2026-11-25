@@ -260,6 +260,12 @@ impl<'w> Writer<'w> {
                         close: None,
                     });
                 }
+                // Text marked by `disable-output-escaping` is written as
+                // it is.
+                NodeKind::Text if node.escaping_disabled() => {
+                    self.after_atomic = false;
+                    self.put(&node.string_value())?;
+                }
                 NodeKind::Text => self.text(&node.string_value(), false)?,
                 NodeKind::Comment if self.method == Method::Xml => {
                     self.after_atomic = false;

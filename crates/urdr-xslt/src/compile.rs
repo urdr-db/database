@@ -116,6 +116,11 @@ pub struct CompileOptions<'a> {
     /// rules (`urdr_xml_parse::ParseOptions::xml11`). Off, every module is
     /// read as XML 1.0.
     pub xml11: bool,
+    /// Ignore `disable-output-escaping`, as a processor without the
+    /// optional feature does. Off, `xsl:text` and `xsl:value-of` with
+    /// `disable-output-escaping="yes"` make text nodes the serializer
+    /// writes without escaping (decision `disable-output-escaping`).
+    pub ignore_disable_output_escaping: bool,
 }
 
 impl std::fmt::Debug for CompileOptions<'_> {
@@ -129,6 +134,10 @@ impl std::fmt::Debug for CompileOptions<'_> {
             .field("packages", &self.packages.is_some())
             .field("streamability", &self.streamability)
             .field("xml11", &self.xml11)
+            .field(
+                "ignore_disable_output_escaping",
+                &self.ignore_disable_output_escaping,
+            )
             .finish()
     }
 }
@@ -330,6 +339,9 @@ pub struct Stylesheet {
     /// Whether a module has `input-type-annotations="strip"`: the source
     /// documents lose their type annotations (section 4.4.1).
     pub strip_input_types: bool,
+    /// `disable-output-escaping` is ignored
+    /// ([`CompileOptions::ignore_disable_output_escaping`]).
+    pub ignore_disable_output_escaping: bool,
 }
 
 impl Stylesheet {
@@ -789,6 +801,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             uses,
         };
         c.out.statics.values.clone_from(&options.static_params);
+        c.out.ignore_disable_output_escaping = options.ignore_disable_output_escaping;
         c
     }
 

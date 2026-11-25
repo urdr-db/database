@@ -1655,3 +1655,46 @@ fn a_fixed_sort_language_must_be_a_language_tag() {
         "<out>12</out>"
     );
 }
+
+#[test]
+fn disable_output_escaping_marks_result_text() {
+    let body = r#"<xsl:template match="/">
+          <out>
+            <xsl:text disable-output-escaping="yes">&lt;b/&gt;</xsl:text>
+            <xsl:variable name="v">
+              <xsl:value-of select="'&lt;'" disable-output-escaping="yes"/>
+            </xsl:variable>
+            <xsl:copy-of select="$v"/>
+            <xsl:call-template name="t"/>
+          </out>
+        </xsl:template>
+        <xsl:template name="t" as="text()">
+          <xsl:value-of select="'&amp;amp;'" disable-output-escaping="yes"/>
+        </xsl:template>"#;
+    // The text in the variable's temporary tree loses the mark.
+    assert_eq!(run(body, "<a/>"), "<out><b/>&lt;&amp;</out>");
+    let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions {
+            ignore_disable_output_escaping: true,
+            ..CompileOptions::default()
+        },
+    )
+    .unwrap();
+    let tree = parse_source(b"<a/>", ParseOptions::default(), &SpaceRules::of(&s)).unwrap();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap().principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result, &params).unwrap(),
+        "<out>&lt;b/&gt;&lt;&amp;amp;</out>"
+    );
+}
