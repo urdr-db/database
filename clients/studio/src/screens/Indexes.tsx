@@ -576,6 +576,7 @@ function FullTextCard({ f, onDrop }: { f: FullText; onDrop?: () => void }) {
         <dd>
           {languageName(f.language ?? "")}
           {f.noLatinRules && " · no medieval Latin rules"}
+          {f.lemmas && " · with lemmas"}
         </dd>
         <dt>Inline</dt>
         <dd>{inline}</dd>
@@ -606,6 +607,7 @@ function FullTextDialog({
   const [replaceInline, setReplaceInline] = useState(false);
   const [skip, setSkip] = useState("");
   const [latinRules, setLatinRules] = useState(true);
+  const [lemmas, setLemmas] = useState(false);
   return (
     <FormDialog
       title={`New full-text index on ${collection}`}
@@ -620,6 +622,7 @@ function FullTextDialog({
           replaceInline,
           skip: words(skip),
           noLatinRules: !latinRules,
+          ...(lemmas ? { lemmas: true } : {}),
         })
       }
     >
@@ -656,6 +659,10 @@ function FullTextDialog({
       <label className="check">
         <input type="checkbox" checked={latinRules} onChange={(e) => setLatinRules(e.target.checked)} />
         Medieval Latin spelling rules for Latin text
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={lemmas} onChange={(e) => setLemmas(e.target.checked)} />
+        Also file Czech and Latin words under their lemmas, so lemma searches use the index
       </label>
       <div className="faint">Element names are written hi, Q{"{uri}"}hi, *:hi or *. The index is built for the stored documents now.</div>
     </FormDialog>

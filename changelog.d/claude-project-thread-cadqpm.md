@@ -1,0 +1,3 @@
+- `studio`: the New full-text index dialog can file Czech and Latin words under their lemmas (protocol 1.14), and the index's card says "with lemmas".
+- `studio`: a stylesheet's mode warnings (`warning-on-no-match`, `warning-on-multiple-match`) are labelled "mode warning" under Messages, apart from `xsl:message`.
+- `studio`: the server log shows an HTTP API request's method, path and status.
