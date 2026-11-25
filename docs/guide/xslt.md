@@ -212,6 +212,16 @@ Messages arrive also when the run fails, so `xsl:message` with
 `terminate="yes"`, which stops the run with its error code
 (`err:XTMM9000` unless `error-code` names another), says why.
 
+Warnings come back the same way, among the messages in the order they
+were made, as text starting with `warning: `. A mode asks for them with
+`warning-on-no-match="yes"` (no template rule matched a node, so the
+built-in rule ran) or `warning-on-multiple-match="yes"` (several rules
+matched a node equally well, and the last one ran):
+
+```xml
+<xsl:mode name="toc" warning-on-no-match="yes"/>
+```
+
 `xsl:assert` checks are off unless the request asks for them, as most
 XSLT processors leave them off: `\assertions on` in the shell,
 `"assertions": true` over HTTP, and `assertions` in the clients. A

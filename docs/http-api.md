@@ -177,7 +177,7 @@ The answer is the principal result as the stylesheet's output definition writes 
              {"href": "entries/water.html", "method": "html", "media_type": "text/html", "encoding": "UTF-8", "data": "<p>water</p>"}]}
 ```
 
-`data` is the result as text; a stylesheet whose output names an encoding other than UTF-8 should be run without `results=all`. That answer also has `"messages"`: the text of each `xsl:message`, and of each failed `xsl:assert`, as XML, in the order the stylesheet made them. When the transformation fails, the error answer carries `"messages"` too, so a terminating `xsl:message` says why; the principal-only answer has no messages. XSLT errors answer `400` with their W3C code (`err:XTSE0010`) and the place in the stylesheet in the message; the other errors are those of queries.
+`data` is the result as text; a stylesheet whose output names an encoding other than UTF-8 should be run without `results=all`. That answer also has `"messages"`: the text of each `xsl:message`, and of each failed `xsl:assert`, as XML, and each warning a mode asked for (`warning-on-no-match`, `warning-on-multiple-match`) as text starting with `warning: `, in the order the stylesheet made them. When the transformation fails, the error answer carries `"messages"` too, so a terminating `xsl:message` says why; the principal-only answer has no messages. XSLT errors answer `400` with their W3C code (`err:XTSE0010`) and the place in the stylesheet in the message; the other errors are those of queries.
 
 ## Validation
 

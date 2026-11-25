@@ -109,15 +109,15 @@ test("manages users, roles and grants, which then apply", async ({ page, browser
   // user administration.
   const as = await loginAs(browser, "lena", "lena's password");
   await as.getByRole("button", { name: "Settings", exact: true }).click();
-  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Studio", "Backups", "Indexes"]);
+  // She manages nothing, so Studio is in Edit for her, with no switch and
+  // only her own sections (decision `studio-modes`).
+  await expect(as.getByRole("radiogroup", { name: "Studio mode" })).toHaveCount(0);
+  await expect(sections(as).getByRole("button")).toHaveText(["My account", "Studio"]);
   const account = as.getByRole("region", { name: "My account" });
   await expect(account.getByLabel("Roles")).toHaveText("editors");
   // Her access, worked out from the role: write on drafts, nothing on the server.
   await expect(account.getByRole("list", { name: "Databases" }).getByRole("listitem")).toHaveText([/^drafts.*Write$/]);
   await expect(account.getByRole("list", { name: "On the server" }).getByRole("listitem").filter({ hasText: /Allowed$/ })).toHaveCount(0);
-  await sections(as).getByRole("button", { name: "Backups" }).click();
-  await expect(as.getByText("No backups of the databases you manage.")).toBeVisible();
-  await expect(as.getByRole("button", { name: "Back up a database" })).toHaveCount(0);
   await as.getByRole("button", { name: "Browse", exact: true }).click();
   await as.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "drafts" }).click();
   await expect(as.getByRole("button", { name: "Compact" })).toHaveCount(0);
@@ -242,25 +242,24 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await expect(dialog(page).getByRole("alert")).toContainText("INDX0001");
   await dialog(page).getByRole("button", { name: "Cancel" }).click();
 
-  // A writer of one collection may defer its value index, but neither
-  // build it (that needs manage on the database, §4a) nor declare or drop
-  // full-text indexes (manage on the collection).
+  // A writer of one collection may defer its value index. She manages
+  // nothing, so she works in Edit, where Settings has no Indexes: she
+  // defers from the collection's menu in Browse, where documents go in
+  // (decision `studio-modes`); building it needs manage on the database.
   const as = await loginAs(browser, "ota", "ota's password");
   await as.getByRole("button", { name: "Settings", exact: true }).click();
   await expect(sections(as).getByRole("button", { name: "Users" })).toHaveCount(0);
-  await sections(as).getByRole("button", { name: "Indexes" }).click();
-  await choose(as.getByLabel("Database"), "lexicon");
-  await as.getByRole("table").getByRole("row", { name: /notes/ }).click();
-  const notes = as.getByRole("region", { name: "Indexes of notes" });
-  await expect(notes.getByRole("button", { name: "Defer for an import" })).toHaveCount(0);
-  await as.getByRole("table").getByRole("row", { name: /entries/ }).click();
-  const entries = as.getByRole("region", { name: "Indexes of entries" });
-  await expect(entries.getByRole("button", { name: "New full-text index" })).toHaveCount(0);
-  await expect(entries.getByRole("button", { name: "Drop full-text index lemmas" })).toHaveCount(0);
-  await entries.getByRole("button", { name: "Defer for an import" }).click();
+  await expect(sections(as).getByRole("button", { name: "Indexes" })).toHaveCount(0);
+  await as.getByRole("button", { name: "Browse", exact: true }).click();
+  const tree = as.getByRole("tree", { name: "Databases" });
+  await tree.getByRole("button", { name: "lexicon" }).click();
+  await as.getByRole("row", { name: /notes Collection/ }).click({ button: "right" });
+  await expect(as.getByRole("menu").getByRole("menuitem", { name: "Defer value index for an import…" })).toHaveCount(0);
+  await as.keyboard.press("Escape");
+  await as.getByRole("row", { name: /entries Collection/ }).click({ button: "right" });
+  await as.getByRole("menu").getByRole("menuitem", { name: "Defer value index for an import…" }).click();
   await dialog(as).getByRole("button", { name: "Defer" }).click();
-  await expect(as.getByRole("table").getByRole("row", { name: /entries/ })).toContainText("Deferred");
-  await expect(entries.getByRole("button", { name: "Build now" })).toHaveCount(0);
+  await expect(as.getByText("Deferred the value index of entries until it is built again.")).toBeVisible();
   await as.context().close();
 
   // The administrator builds it and drops the full-text index.
