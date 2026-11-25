@@ -44,7 +44,7 @@ import { Sections } from "../components/Sections";
 import { useSaveToDatabase } from "../components/SaveToDatabase";
 import { Icon } from "../components/Icon";
 import { HeadButton } from "../components/PanelHead";
-import { Menu, useContextMenu, type MenuEntry } from "../components/Menu";
+import { Menu, MoreButton, useContextMenu, type MenuEntry } from "../components/Menu";
 import { PlanLegend, PlanTree } from "../components/PlanTree";
 import { Select } from "../components/Select";
 import { Combobox, rank, type Suggestion } from "../components/Combobox";
@@ -459,7 +459,6 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const [beginOpen, setBeginOpen] = useState(false);
   const beginButton = useRef<HTMLButtonElement>(null);
   /** Where the toolbar's More menu opens, while it is open. */
-  const [moreAt, setMoreAt] = useState<{ x: number; y: number }>();
   const [addAt, setAddAt] = useState<{ x: number; y: number }>();
   /** New document's dialog, from the tab bar's + without a project. */
   const [newDocument, setNewDocument] = useState<NewKind>();
@@ -1735,25 +1734,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** The toolbar's "⋯" button with its menu, and the transaction form it
    * opens, the same on every kind of tab. */
   const moreButton = (
-    <span style={{ position: "relative" }}>
-      {/* What the toolbar has no room for: the tab's less frequent
-          actions, and a query's transaction. */}
-      <button
-        ref={beginButton}
-        type="button"
-        className="btn icon"
-        aria-label="More"
-        title="More"
-        aria-haspopup="menu"
-        aria-expanded={!!moreAt || beginOpen}
-        onClick={(e) => {
-          const r = e.currentTarget.getBoundingClientRect();
-          setMoreAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
-        }}
-      >
-        <Icon name="more" size={14} />
-      </button>
-      {moreAt && <Menu label="More" x={moreAt.x} y={moreAt.y} items={moreMenu()} onClose={() => setMoreAt(undefined)} />}
+    // What the toolbar has no room for: the tab's less frequent actions,
+    // and a query's transaction.
+    <MoreButton items={moreMenu} buttonRef={beginButton} busy={beginOpen}>
       {beginOpen && (
         <BeginForm
           trigger={beginButton}
@@ -1764,7 +1747,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           }}
         />
       )}
-    </span>
+    </MoreButton>
   );
 
   return (

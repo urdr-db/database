@@ -3,7 +3,8 @@
 // listing what can be done with it; its last item, "Open browser menu",
 // lets the next right-click through to the browser's own menu, as
 // Shift+right-click always does.
-import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
+import { Icon } from "./Icon";
 import { createPortal } from "react-dom";
 import { place, useDismiss } from "../lib/dismiss";
 
@@ -131,6 +132,46 @@ function tidy(items: (MenuEntry | false | undefined)[]): MenuEntry[] {
   }
   while (out[out.length - 1] === "-") out.pop();
   return out;
+}
+
+/** A toolbar's "⋯" button and the menu it opens: what the toolbar has no
+ * room for (docs/studio/design.md, Editor toolbar). The editor's tabs and
+ * Browse's panels share it. `items` is read when the menu opens; actions
+ * given as `false` are left out. `children` floats beside the button, such
+ * as a form one of the items opens, and `busy` keeps it marked open then. */
+export function MoreButton({
+  items,
+  buttonRef,
+  busy,
+  children,
+}: {
+  items: () => (MenuEntry | false | undefined)[];
+  buttonRef?: Ref<HTMLButtonElement>;
+  busy?: boolean;
+  children?: ReactNode;
+}) {
+  const [at, setAt] = useState<{ x: number; y: number }>();
+  return (
+    <span style={{ position: "relative" }}>
+      <button
+        ref={buttonRef}
+        type="button"
+        className="btn icon"
+        aria-label="More"
+        title="More"
+        aria-haspopup="menu"
+        aria-expanded={!!at || !!busy}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setAt((m) => (m ? undefined : { x: r.right - 240, y: r.bottom + 4 }));
+        }}
+      >
+        <Icon name="more" size={14} />
+      </button>
+      {at && <Menu label="More" x={at.x} y={at.y} items={tidy(items())} onClose={() => setAt(undefined)} />}
+      {children}
+    </span>
+  );
 }
 
 /** Right-click menus: `open(e, label, items)` from an onContextMenu handler,

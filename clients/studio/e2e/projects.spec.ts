@@ -784,7 +784,8 @@ test("renames a folder project from the workbench, and adds databases to project
   // Browse adds the database it shows to any project.
   await rail(page, "Browse").click();
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "registers" }).click();
-  await page.getByRole("button", { name: "Add to project" }).click();
+  await page.getByRole("region", { name: "Collection" }).getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Add to another project…" }).click();
   await choose(dialog(page).getByLabel("Project"), "Other");
   await dialog(page).getByRole("button", { name: "Add", exact: true }).click();
   await expect(page.locator(".notice", { hasText: "Added to Other." })).toBeVisible();

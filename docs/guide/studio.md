@@ -301,9 +301,9 @@ sees it; it only sees what you later choose to save into it.
     section, or the link while it is empty) lists the server's
     databases: tick the ones the project works with, untick the ones it
     no longer does.
-  - In Browse, the **Add to project** button (the project icon with a
-    plus) at the top of a database or collection
-    adds it to a project you pick, the open one first. Right-click a
+  - In Browse, **Add to project…** in the ⋯ menu at the top of a
+    database or collection adds it to a project you pick, the open one
+    first. Right-click a
     database, collection or XML document for **Add to** the open project,
     or **Add to another project…**.
 
@@ -474,6 +474,18 @@ tree, the documents of the collection you pick, and a preview of the
 document you pick. Studio shows only the actions you may take; the
 server checks each one again.
 
+The collection and the preview each have a bar across the top, like a
+query tab's toolbar. On the left is where you are: the path, whose
+steps you can click to go up, with what the collection holds, or the
+document's name. On the right are the frequent actions as buttons, with
+the main one filled: **Query**, **New collection** and **Upload** for a
+collection (New collection at the top of a database, which holds only
+collections), and **Query** and **Edit** for a document (**Open** for a
+stylesheet or a stored query, **Download** for a file Studio cannot
+open). Everything else, such as New document, Upload folder, Back up,
+Compact, Download, Delete and Drop, is in the **⋯** menu next to them,
+which lists what the right-click menu does.
+
 Right-click a database, a collection or a document for everything you can
 do with it. For a document:
 
@@ -531,7 +543,7 @@ How it was stored decides whether it is XML: a schema or stylesheet
 stored as XML always opens as XML, whatever its name. For a binary
 resource, the name decides: one ending in an XQuery or XPath extension
 is shown as **XQuery** or **XPath** in the listing, previewed, and
-opened by **Open in editor** (in its right-click menu, as the pencil
+opened by **Open in editor** (in its right-click menu, as **Open**
 above its preview, or with a double-click). It opens in a query tab
 that runs it like any query and has a **Save** button (Ctrl+S or ⌘S)
 that stores the text back as it is. As for documents, a copper dot
@@ -545,7 +557,7 @@ resource; a schema uploaded as XML stays XML.
 
 ## Editing documents
 
-**Edit as XML**, in a document's right-click menu or as the pencil above
+**Edit as XML**, in a document's right-click menu or as **Edit** above
 its preview, opens the document in a tab of the query workbench, next to
 your query tabs. If it is open already, Studio switches to its tab.
 

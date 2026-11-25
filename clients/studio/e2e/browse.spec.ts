@@ -4,7 +4,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
 import { PASSWORD } from "./server";
 
@@ -29,6 +29,13 @@ function admin() {
 
 const tree = (page: Page) => page.getByRole("tree", { name: "Databases" });
 const dialog = (page: Page) => page.getByRole("dialog");
+const listing = (page: Page) => page.getByRole("region", { name: "Collection" });
+const preview = (page: Page) => page.getByRole("region", { name: "Preview" });
+/** Opens a panel's ⋯ menu and returns its items. */
+async function more(panel: Locator) {
+  await panel.getByRole("button", { name: "More" }).click();
+  return panel.page().getByRole("menu", { name: "More" }).getByRole("menuitem");
+}
 
 test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await login(page);
@@ -44,6 +51,12 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await page.getByRole("row", { name: /1750 Collection/ }).click();
   await expect(page.getByRole("navigation", { name: "Path" })).toHaveText("letters/1750");
+  // The head bar is the editor's toolbar: where it is first, then
+  // text-only buttons with ⋯ the only icon and Upload the one primary
+  // (docs/studio/design.md, Browse).
+  await expect(listing(page).locator(".listing-bar .tools .btn")).toHaveText(["", "Query", "New collection", "Upload"]);
+  await expect(listing(page).locator(".listing-bar .tools .btn svg")).toHaveCount(1);
+  await expect(listing(page).locator(".listing-bar .btn.primary")).toHaveText("Upload");
 
   // Upload two documents; anything that is not XML is refused.
   await page.getByLabel("Upload documents").setInputFiles([
@@ -66,8 +79,23 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await expect(preview.locator(".t-tag").first()).toHaveText("letter");
   await expect(preview).toContainText("/letters/1750/a.xml");
 
-  // "Query this document" opens a query tab with the document as context.
-  await preview.getByRole("button", { name: "Query this document" }).click();
+  // Its bar: Query, and Edit as the main verb; the rest is in ⋯.
+  await expect(preview.locator(".preview-bar .tools .btn")).toHaveText(["", "Query", "Edit"]);
+  await expect(await more(preview)).toHaveText([
+    "Use as query context",
+    "Bind to $doc in a new query",
+    "Transform with XSLT",
+    "Check against schema…",
+    "Add to project…",
+    /^Copy path/,
+    "Copy as doc()",
+    "Download",
+    "Delete…",
+  ]);
+  await page.keyboard.press("Escape");
+
+  // Query opens a query tab with the document as context.
+  await preview.getByRole("button", { name: "Query", exact: true }).click();
   await expect(page.getByRole("button", { name: /^Context letters \/ 1750\/a\.xml/ })).toBeVisible();
   await page.getByRole("button", { name: /^Run/ }).click();
   await expect(page.locator(".result pre")).toHaveText(['<letter n="1"><to>Gessner</to></letter>']);
@@ -77,10 +105,10 @@ test("creates, browses, previews, uploads and deletes", async ({ page }) => {
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await expect(page.getByRole("navigation", { name: "Path" })).toHaveText("letters/1750");
   await page.getByRole("row", { name: /b\.xml/ }).click();
-  await page.getByRole("button", { name: "Delete document" }).click();
+  await (await more(preview)).filter({ hasText: "Delete…" }).click();
   await dialog(page).getByRole("button", { name: "Delete" }).click();
   await expect(rows).toHaveCount(2);
-  await page.getByRole("button", { name: "Drop collection" }).click();
+  await (await more(listing(page))).filter({ hasText: "Drop collection…" }).click();
   await dialog(page).getByRole("button", { name: "Drop" }).click();
   await expect(page.getByRole("navigation", { name: "Path" })).toHaveText("letters");
   await expect(page.getByText("This database has no collections yet.")).toBeVisible();
@@ -106,24 +134,28 @@ test("a reader sees no actions they may not take", async ({ page }) => {
 
   // Read only: no upload, new collection, drop or delete.
   await tree(page).getByRole("button", { name: "shelf" }).click();
-  await expect(page.getByRole("button", { name: "Drop database" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "New collection" })).toHaveCount(0);
+  await expect((await more(listing(page))).filter({ hasText: /^(Drop|New|Upload|Back up|Compact)/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await page.getByRole("row", { name: /open Collection/ }).click();
   await expect(page.getByRole("button", { name: /^Upload/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Drop collection" })).toHaveCount(0);
+  await expect((await more(listing(page))).filter({ hasText: /^(Drop|New|Upload)/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await page.getByRole("row", { name: /1\.xml/ }).click();
-  await expect(page.getByRole("region", { name: "Preview" }).getByLabel("Source")).toHaveText("<book/>");
-  await expect(page.getByRole("button", { name: "Delete document" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Query this document" })).toBeVisible();
+  await expect(preview(page).getByLabel("Source")).toHaveText("<book/>");
+  await expect(preview(page).getByRole("button", { name: "Query", exact: true })).toBeVisible();
+  await expect((await more(preview(page))).filter({ hasText: "Delete…" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
 
   // Write on a collection allows uploads and new sub-collections there,
   // but dropping it needs manage on the database.
   await page.getByRole("button", { name: "shelf", exact: true }).click();
   await page.getByRole("row", { name: /closed Collection/ }).click();
   await expect(page.getByRole("button", { name: "Upload", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Upload folder" })).toBeVisible();
   await expect(page.getByRole("button", { name: "New collection" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Drop collection" })).toHaveCount(0);
+  const items = await more(listing(page));
+  await expect(items.filter({ hasText: "Upload folder…" })).toBeVisible();
+  await expect(items.filter({ hasText: "Drop collection…" })).toHaveCount(0);
 });
 
 test("uploads a folder into the open collection, and again to update it", async ({ page }) => {
@@ -148,7 +180,8 @@ test("uploads a folder into the open collection, and again to update it", async 
     await login(page);
     await tree(page).getByRole("button", { name: "folder-import" }).click();
     // A folder goes into a collection, not a database's top level.
-    await expect(page.getByRole("button", { name: "Upload folder" })).toHaveCount(0);
+    await expect((await more(listing(page))).filter({ hasText: "Upload folder…" })).toHaveCount(0);
+    await page.keyboard.press("Escape");
     await page.getByRole("row", { name: /corpus Collection/ }).click();
     await page.getByLabel("Upload a folder").setInputFiles(folder);
 
@@ -202,7 +235,7 @@ test("makes a new document of any kind Studio edits in the open collection", asy
   await page.getByRole("row", { name: /notes Collection/ }).click();
 
   // An XML document opens in a document tab, stored as XML.
-  await page.getByRole("button", { name: "New document" }).click();
+  await (await more(listing(page))).filter({ hasText: "New document…" }).click();
   await expect(dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio", { name: "XML" })).toHaveAttribute("aria-checked", "true");
   await dialog(page).getByLabel("Name").fill("first");
   await dialog(page).getByRole("button", { name: "Create" }).click();
@@ -211,7 +244,7 @@ test("makes a new document of any kind Studio edits in the open collection", asy
 
   // A query is stored as written, and opens in a tab that runs it.
   await page.getByRole("button", { name: "Browse", exact: true }).click();
-  await page.getByRole("button", { name: "New document" }).click();
+  await (await more(listing(page))).filter({ hasText: "New document…" }).click();
   await dialog(page).getByLabel("Name").fill("count");
   await dialog(page).getByRole("radiogroup", { name: "Kind" }).getByRole("radio", { name: "XQuery", exact: true }).click();
   await expect(dialog(page)).toContainText("Saved as count.xq");
