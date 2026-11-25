@@ -401,6 +401,20 @@ impl<F: Fs + Clone> PathEntries<F> {
             .await
     }
 
+    /// Deletes the entries in `txn`, in key order: those of a document
+    /// already stored, read again a batch of records at a time, to remove
+    /// it. Paths are never removed, so [`push`](Self::push) adds none.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn remove(self, paths: &PathIndex<F>, txn: &Txn<F>) -> Result<()> {
+        self.each(async |k, _| {
+            paths.postings.delete(txn, k).await?;
+            Ok(())
+        })
+        .await
+    }
+
     /// Hands each entry to `f`, in key order, then removes the run files.
     async fn each(self, mut f: impl AsyncFnMut(&[u8], &[u8]) -> Result<()>) -> Result<()> {
         let mut merged = self.sorter.finish().await?;
