@@ -91,6 +91,46 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
     /// attribute and namespace nodes.
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey>;
 
+    /// Whether [`previous_in_order`](Self::previous_in_order) answers
+    /// without reading a parent's children from the first, so that the
+    /// `preceding` and `preceding-sibling` axes can step backwards one
+    /// node at a time instead of collecting what comes before the node.
+    fn links_backward(&self) -> bool {
+        false
+    }
+
+    /// The node just before `node` in document order, leaving out
+    /// attribute and namespace nodes: the last descendant of its previous
+    /// sibling, or else its parent. For an attribute or namespace node,
+    /// its element. The default reads the parent's children from the
+    /// first; trees that can do better say so with
+    /// [`links_backward`](Self::links_backward).
+    fn previous_in_order(&self, node: NodeKey) -> Option<NodeKey> {
+        let parent = self.parent(node)?;
+        if matches!(self.kind(node), NodeKind::Attribute | NodeKind::Namespace) {
+            return Some(parent);
+        }
+        let mut before = None;
+        let mut c = self.first_child(parent);
+        while let Some(k) = c {
+            if k == node {
+                break;
+            }
+            before = Some(k);
+            c = self.next_sibling(k);
+        }
+        let Some(mut last) = before else {
+            return Some(parent);
+        };
+        while let Some(mut c) = self.first_child(last) {
+            while let Some(n) = self.next_sibling(c) {
+                c = n;
+            }
+            last = c;
+        }
+        Some(last)
+    }
+
     /// The first attribute of an element node.
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey>;
 
