@@ -53,6 +53,34 @@ export interface Project {
   /** The folder on disk the project lives in, if it lives in one; its
    * folders are then the folder's, and {@link folders} is empty. */
   folder?: { handle: FileSystemDirectoryHandle; name: string };
+  /** Where its folders are published (MOD-03), for a project kept in the
+   * browser; a folder project keeps them in its `.urdr-project.json`. */
+  publish?: PublishTarget[];
+}
+
+/**
+ * A project folder mapped to a collection, to publish with one click
+ * (work package MOD-03, decision `module-imports`): each file under
+ * `folder` is stored at its path below `collection`. What was published
+ * is remembered per file, so the next publish sends only new and changed
+ * files, each checked against the version it left in the database.
+ */
+export interface PublishTarget {
+  /** The project folder, without a trailing slash; empty for the whole project. */
+  folder: string;
+  database: string;
+  /** The collection path; empty for the database's top level. */
+  collection: string;
+  /** Each published file, by its path inside {@link folder}. */
+  published: Record<string, PublishedFile>;
+}
+
+/** What the last publish of a file left in the database. */
+export interface PublishedFile {
+  /** The stored document's version then. */
+  version: string;
+  /** A hash of the file's text then, to tell whether it changed since. */
+  hash: string;
 }
 
 /** A project file without its text, as a listing gives it. */
@@ -257,7 +285,7 @@ export function kindMismatch(path: string, text: string): string | undefined {
 }
 
 /** The file a project's settings travel in, in a zip or a folder on disk:
- * its icon, colour, bookmarks and links. */
+ * its icon, colour, bookmarks, links and publish targets. */
 export const MANIFEST = ".urdr-project.json";
 
 /** Why a name cannot be a file or folder name, or undefined if it can. */
@@ -372,6 +400,7 @@ function clean(p: Project): Project {
     color: PROJECT_COLOURS.some((c) => c.value === p.color) ? p.color : PROJECT_COLOURS[0]!.value,
     folders: Array.isArray(p.folders) ? p.folders : [],
     bookmarks: Array.isArray(p.bookmarks) ? p.bookmarks : [],
+    ...(p.publish ? { publish: cleanTargets(p.publish) } : {}),
     // The desktop app's folder handles come back from IndexedDB as plain
     // records (`desktop.ts`).
     ...(p.folder && DESKTOP ? { folder: { ...p.folder, handle: revive(p.folder.handle) } } : {}),
@@ -414,15 +443,113 @@ async function linksIn(handle: FileSystemDirectoryHandle): Promise<Record<string
   return links && typeof links === "object" ? links : {};
 }
 
-/** A project's files without their text, and its folders. */
-export async function listEntries(project: Project): Promise<{ files: FileInfo[]; folders: string[] }> {
+/** Publish targets as read from a manifest or a record, with any that are
+ * not well-formed left out. */
+export function cleanTargets(v: unknown): PublishTarget[] {
+  if (!Array.isArray(v)) return [];
+  const out: PublishTarget[] = [];
+  for (const t of v as Partial<PublishTarget>[]) {
+    if (!t || typeof t !== "object" || typeof t.folder !== "string" || typeof t.database !== "string" || !t.database || typeof t.collection !== "string") continue;
+    if (out.some((o) => o.folder === t.folder)) continue;
+    const published: Record<string, PublishedFile> = {};
+    if (t.published && typeof t.published === "object")
+      for (const [k, f] of Object.entries(t.published)) if (f && typeof f.version === "string" && typeof f.hash === "string") published[k] = { version: f.version, hash: f.hash };
+    out.push({ folder: t.folder, database: t.database, collection: t.collection.replace(/^\/+|\/+$/g, ""), published });
+  }
+  return out.sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+/** A project's files without their text, its folders, and where its
+ * folders are published. */
+export async function listEntries(project: Project): Promise<{ files: FileInfo[]; folders: string[]; targets: PublishTarget[] }> {
   if (project.folder) {
     const handle = (await folderOf(project.id)) ?? project.folder.handle;
-    const [{ files, folders }, links] = await Promise.all([disk.walk(handle), linksIn(handle)]);
-    return { files: files.map((f) => (links[f.path] ? { ...f, link: links[f.path] } : f)), folders };
+    const [{ files, folders }, m] = await Promise.all([disk.walk(handle), disk.readManifest(handle)]);
+    const links = m?.links && typeof m.links === "object" ? m.links : {};
+    return { files: files.map((f) => (links[f.path] ? { ...f, link: links[f.path] } : f)), folders, targets: cleanTargets(m?.publish) };
   }
   const files = await listFiles(project.id);
-  return { files: files.map(({ path, updated, link }) => (link ? { path, updated, link } : { path, updated })), folders: project.folders };
+  return { files: files.map(({ path, updated, link }) => (link ? { path, updated, link } : { path, updated })), folders: project.folders, targets: project.publish ?? [] };
+}
+
+/** Where a project's folders are published (MOD-03). */
+export async function listTargets(project: string): Promise<PublishTarget[]> {
+  const handle = await folderOf(project);
+  if (handle) return cleanTargets((await disk.readManifest(handle))?.publish);
+  return (await getProject(project))?.publish ?? [];
+}
+
+/** Changes a project's publish targets, in its record or, for a folder
+ * project, in its `.urdr-project.json`. */
+async function retarget(project: string, f: (targets: PublishTarget[]) => PublishTarget[]): Promise<void> {
+  const handle = await folderOf(project);
+  if (handle) {
+    await disk.writeManifest(handle, (m) => {
+      const next = f(cleanTargets(m.publish));
+      const { publish: _, ...rest } = m;
+      return next.length ? { ...rest, publish: next } : rest;
+    });
+    await touched(project);
+    return;
+  }
+  await write(async (projects) => {
+    await touch(projects, project, (p) => {
+      const next = f(cleanTargets(p.publish));
+      const { publish: _, ...rest } = p;
+      return next.length ? { ...rest, publish: next } : rest;
+    });
+  });
+}
+
+/** Maps a project folder to a collection, or changes where it goes. A
+ * target that moves to another place starts over: nothing counts as
+ * published there yet. */
+export async function setTarget(project: string, target: Omit<PublishTarget, "published">): Promise<void> {
+  const collection = target.collection.replace(/^\/+|\/+$/g, "");
+  await retarget(project, (list) => {
+    const old = list.find((t) => t.folder === target.folder);
+    const same = old && old.database === target.database && old.collection === collection;
+    const next: PublishTarget = { folder: target.folder, database: target.database, collection, published: same ? old.published : {} };
+    return [...list.filter((t) => t.folder !== target.folder), next].sort((a, b) => a.folder.localeCompare(b.folder));
+  });
+}
+
+/** Stops publishing a folder. Nothing in the database changes. */
+export async function removeTarget(project: string, folder: string): Promise<void> {
+  await retarget(project, (list) => list.filter((t) => t.folder !== folder));
+}
+
+/** Records what a publish stored: each file's new version and hash, or
+ * undefined to forget a file. */
+export async function recordPublished(project: string, folder: string, files: Record<string, PublishedFile | undefined>): Promise<void> {
+  await retarget(project, (list) =>
+    list.map((t) => {
+      if (t.folder !== folder) return t;
+      const published = { ...t.published };
+      for (const [k, v] of Object.entries(files)) {
+        if (v) published[k] = v;
+        else delete published[k];
+      }
+      return { ...t, published };
+    }),
+  );
+}
+
+/** Targets after `from` moved to `to`: a target in it moves along, still
+ * publishing to the same place. A file that moved keeps no record: it is
+ * new at its new path, which is another document. */
+function movedTargets(list: PublishTarget[], from: string, to: string): PublishTarget[] {
+  return list.map((t) => (t.folder && within(t.folder, from) ? { ...t, folder: to + t.folder.slice(from.length) } : t)).sort((a, b) => a.folder.localeCompare(b.folder));
+}
+
+/** Targets after `path` was deleted: a target in it goes too. */
+function removedTargets(list: PublishTarget[], path: string): PublishTarget[] {
+  return list.filter((t) => !(t.folder && within(t.folder, path)));
+}
+
+/** A path inside `folder`, relative to it. */
+export function relative(folder: string, path: string): string {
+  return folder ? path.slice(folder.length + 1) : path;
 }
 
 export async function listFiles(project: string): Promise<ProjectFile[]> {
@@ -473,6 +600,7 @@ export interface ProjectContent {
   bookmarks: Bookmark[];
   folders: string[];
   files: { path: string; text: string; updated: number; link?: FileLink }[];
+  publish?: PublishTarget[];
 }
 
 /** Creates a project with its files, all in one step: if any part is
@@ -488,6 +616,7 @@ export async function createProjectWith(content: ProjectContent): Promise<Projec
     color: content.color,
     folders: [...new Set(content.folders)].sort(),
     bookmarks: content.bookmarks,
+    ...(content.publish?.length ? { publish: content.publish } : {}),
     created: now,
     updated: now,
   });
@@ -570,11 +699,14 @@ export async function moveToFolder(id: string, handle: FileSystemDirectoryHandle
   for (const f of files) await disk.write(handle, f.path, f.text, { create: true });
   const links: Record<string, FileLink> = {};
   for (const f of files) if (f.link) links[f.path] = f.link;
-  await disk.writeManifest(handle, () => ({ urdrProject: 1, name: p.name, icon: p.icon, color: p.color, bookmarks: p.bookmarks, links }));
+  const publish = p.publish?.length ? { publish: p.publish } : {};
+  await disk.writeManifest(handle, () => ({ urdrProject: 1, name: p.name, icon: p.icon, color: p.color, bookmarks: p.bookmarks, links, ...publish }));
   await write(async (projects, store) => {
     const now = await done(projects.get(id) as IDBRequest<Project | undefined>);
     if (!now) throw new Error("The project is gone.");
-    projects.put({ ...now, folders: [], folder: { handle, name: handle.name }, updated: Date.now() });
+    // Its publish targets are in the folder now, with the rest.
+    const { publish: _, ...rest } = now;
+    projects.put({ ...rest, folders: [], folder: { handle, name: handle.name }, updated: Date.now() });
     handles.set(id, handle);
     const keys = await done(store.index("project").getAllKeys(id));
     for (const k of keys) store.delete(k);
@@ -739,6 +871,7 @@ export async function move(project: string, from: string, to: string): Promise<v
   if (handle) {
     await disk.moveEntry(handle, from, to);
     await relink(handle, (links) => Object.fromEntries(Object.entries(links).map(([k, v]) => [within(k, from) ? to + k.slice(from.length) : k, v])));
+    await disk.writeManifest(handle, (m) => (m.publish ? { ...m, publish: movedTargets(cleanTargets(m.publish), from, to) } : m));
     await touched(project);
     return;
   }
@@ -758,7 +891,8 @@ export async function move(project: string, from: string, to: string): Promise<v
       files.delete([project, f.path]);
       files.put({ ...f, path: moved(f.path) });
     }
-    projects.put({ ...p, folders: p.folders.map((f) => (within(f, from) ? moved(f) : f)).sort(), updated: Date.now() });
+    const publish = p.publish ? { publish: movedTargets(cleanTargets(p.publish), from, to) } : {};
+    projects.put({ ...p, ...publish, folders: p.folders.map((f) => (within(f, from) ? moved(f) : f)).sort(), updated: Date.now() });
   });
 }
 
@@ -768,13 +902,14 @@ export async function remove(project: string, path: string): Promise<void> {
   if (handle) {
     await disk.removeEntry(handle, path);
     await relink(handle, (links) => Object.fromEntries(Object.entries(links).filter(([k]) => !within(k, path))));
+    await disk.writeManifest(handle, (m) => (m.publish ? { ...m, publish: removedTargets(cleanTargets(m.publish), path) } : m));
     await touched(project);
     return;
   }
   await write(async (projects, files) => {
     const all = await done(files.index("project").getAll(project) as IDBRequest<ProjectFile[]>);
     for (const f of all) if (within(f.path, path)) files.delete([project, f.path]);
-    await touch(projects, project, (p) => ({ ...p, folders: p.folders.filter((f) => !within(f, path)) }));
+    await touch(projects, project, (p) => ({ ...p, folders: p.folders.filter((f) => !within(f, path)), ...(p.publish ? { publish: removedTargets(cleanTargets(p.publish), path) } : {}) }));
   });
 }
 

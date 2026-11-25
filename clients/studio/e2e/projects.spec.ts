@@ -103,9 +103,9 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await dialog(page).getByRole("radio", { name: "Plum" }).click();
   await dialog(page).getByRole("button", { name: "Create" }).click();
 
-  // Creating opens it in Query, named in the panel and the title bar.
+  // Creating opens it in Query, named in the panel (not the title bar).
   await expect(panel(page).getByRole("button", { name: "Project Letters" })).toBeVisible();
-  await expect(page.locator(".titlebar .title-project")).toHaveText("Letters");
+  await expect(page.locator(".titlebar")).not.toContainText("Letters");
 
   // A folder, and a file in it: the kind gives the extension.
   await panel(page).getByRole("button", { name: "New folder" }).click();
@@ -201,7 +201,6 @@ test("keeps a project's folders and files in the browser and runs them as their 
   await expect(cards(page).getByRole("listitem")).toHaveCount(1);
   await rail(page, "Query").click();
   await expect(panel(page)).toContainText("No project is open.");
-  await expect(page.locator(".titlebar .title-project")).toHaveCount(0);
 });
 
 // Tabs kept only in Studio save into the open project, and a file's kind
@@ -253,17 +252,8 @@ test("closes the open project from its right-click menus", async ({ page }) => {
   await login(page);
   await rail(page, "Projects").click();
   await newProject(page, "Atlas", "Map", "Slate");
-  const title = page.locator(".titlebar .title-project");
-  await expect(title).toHaveText("Atlas");
-
-  // The title bar's project.
-  await title.click({ button: "right" });
-  await page.getByRole("menuitem", { name: "Close project" }).click();
-  await expect(title).toHaveCount(0);
 
   // The project panel's name.
-  await rail(page, "Projects").click();
-  await cards(page).getByRole("button", { name: "Open Atlas" }).click();
   await panel(page).getByRole("button", { name: "Project Atlas" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close project" }).click();
   await expect(panel(page)).toContainText("No project is open.");
@@ -274,8 +264,9 @@ test("closes the open project from its right-click menus", async ({ page }) => {
   await rail(page, "Projects").click();
   await cards(page).getByRole("listitem", { name: "Atlas" }).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-  await expect(title).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
+  await rail(page, "Query").click();
+  await expect(panel(page)).toContainText("No project is open.");
 });
 
 test("saves editor tabs into the open project, and a rename changes the kind", async ({ page }) => {
@@ -793,5 +784,142 @@ test("renames a folder project from the workbench, and adds databases to project
   await panel(page).getByRole("button", { name: "Project Charters" }).click();
   await page.getByRole("menuitem", { name: "Other" }).click();
   await expect(inDatabase.getByRole("list", { name: "Bookmarks" }).getByRole("listitem")).toHaveText([/registers/]);
+  c.close();
+});
+
+// MOD-03: a project folder mapped to a collection publishes its new and
+// changed files with one click, each checked against the version its
+// last publish left; what changed in the database meanwhile is listed as
+// a conflict and left alone unless the user replaces it. The mapping is
+// kept in the folder's .urdr-project.json, so it survives export, import
+// and opening the folder again.
+test("publishes a project folder to a collection, listing changes first and leaving conflicts alone", async ({ page }) => {
+  const c = await connectClient({
+    port: Number(process.env.URDR_PORT),
+    ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+    username: "admin",
+    password: PASSWORD,
+  });
+  await c.createDatabase("pubs");
+  const stored = async (path: string) => new TextDecoder().decode((await c.retrieve("pubs", path)).data);
+
+  await stubFolderPicker(page);
+  await login(page);
+  await onDisk(page, "modlib/lib/util.xqm", 'module namespace u = "urn:util"; declare function u:hi() { "hi" };');
+  await onDisk(page, "modlib/lib/data.xml", "<data n='1'/>");
+  await onDisk(page, "modlib/main.xq", 'import module namespace u = "urn:util" at "urdr:/pubs/modules/util.xqm"; u:hi()');
+  await rail(page, "Projects").click();
+  await page.evaluate(() => ((window as unknown as { nextFolder: string }).nextFolder = "modlib"));
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await expect(tree(page).getByRole("button", { name: "lib" })).toBeVisible();
+
+  // Mapped once: the dialog asks where, then lists what it will do.
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Publish to a collection…" }).click();
+  await choose(dialog(page).getByLabel("Database", { exact: true }), "pubs");
+  await expect(dialog(page).getByLabel("Collection")).toHaveValue("lib");
+  await dialog(page).getByLabel("Collection").fill("modules");
+  await dialog(page).getByRole("button", { name: "Next" }).click();
+  const changes = dialog(page).getByRole("list", { name: "Changes" }).getByRole("listitem");
+  await expect(changes).toHaveText([/lib\/data\.xml\s*New/, /lib\/util\.xqm\s*New/]);
+  await expect(dialog(page)).toContainText("Creates the collection modules.");
+  await dialog(page).getByRole("button", { name: "Publish 2 files" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.locator(".statusline")).toContainText("Published 2 files to pubs / modules");
+  expect(await stored("modules/data.xml")).toContain('n="1"');
+  expect(await stored("modules/util.xqm")).toContain("u:hi");
+  expect((await c.retrieve("pubs", "modules/util.xqm")).kind).toBe("binary");
+  await expect(tree(page).getByRole("button", { name: "lib" }).getByLabel("Published to a collection")).toBeVisible();
+  const manifest = JSON.parse((await onDisk(page, "modlib/.urdr-project.json"))!);
+  expect(manifest.publish).toMatchObject([{ folder: "lib", database: "pubs", collection: "modules" }]);
+  expect(Object.keys(manifest.publish[0].published).sort()).toEqual(["data.xml", "util.xqm"]);
+
+  // A changed file, a new one, and a document someone else changed.
+  await onDisk(page, "modlib/lib/util.xqm", 'module namespace u = "urn:util"; declare function u:hi() { "hello" };');
+  await onDisk(page, "modlib/lib/extra.xqm", 'module namespace x = "urn:extra"; declare function x:one() { 1 };');
+  await c.storeDocument("pubs", "modules/data.xml", "<data n='theirs'/>");
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Publish\s*pubs \/ modules/ }).click();
+  await expect(changes).toHaveText([/lib\/data\.xml\s*Conflict: changed in the database since your last publish/, /lib\/extra\.xqm\s*New/, /lib\/util\.xqm\s*Changed/]);
+  await dialog(page).getByRole("button", { name: "Publish 2 files" }).click();
+  await expect(page.locator(".statusline")).toContainText("Published 2 files to pubs / modules; left 1 conflict as it is");
+  expect(await stored("modules/util.xqm")).toContain('"hello"');
+  expect(await stored("modules/extra.xqm")).toContain("x:one");
+  expect(await stored("modules/data.xml")).toContain("theirs");
+
+  // The conflict is published only when the user replaces it.
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Publish\s*pubs \/ modules/ }).click();
+  await expect(changes).toHaveText([/lib\/data\.xml\s*Conflict/]);
+  await expect(dialog(page).getByRole("button", { name: "Publish", exact: true })).toBeDisabled();
+  await dialog(page).getByLabel("Replace the conflicting document with the project's file").check();
+  await dialog(page).getByRole("button", { name: "Publish 1 file" }).click();
+  await expect(page.locator(".statusline")).toContainText("Published 1 file to pubs / modules");
+  expect(await stored("modules/data.xml")).toContain('n="1"');
+
+  // A document changed between the listing and the publish is caught by
+  // its expected version: the dialog stays and lists it.
+  await onDisk(page, "modlib/lib/util.xqm", 'module namespace u = "urn:util"; declare function u:hi() { "hi again" };');
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Publish\s*pubs \/ modules/ }).click();
+  await expect(changes).toHaveText([/lib\/util\.xqm\s*Changed/]);
+  await c.storeBinary("pubs", "modules/util.xqm", "(: theirs :)");
+  await dialog(page).getByRole("button", { name: "Publish 1 file" }).click();
+  await expect(dialog(page).getByRole("alert")).toContainText("Published 0 files to pubs / modules. 1 changed in the database meanwhile and was left alone: lib/util.xqm.");
+  await expect(changes).toHaveText([/lib\/util\.xqm\s*Conflict: changed in the database since your last publish/]);
+  expect(await stored("modules/util.xqm")).toBe("(: theirs :)");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // The whole project can be published too, to another place.
+  await panel(page).getByRole("button", { name: "Project modlib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Publish to a collection…" }).click();
+  await choose(dialog(page).getByLabel("Database", { exact: true }), "pubs");
+  await dialog(page).getByLabel("Collection").fill("app");
+  await dialog(page).getByRole("button", { name: "Next" }).click();
+  await expect(changes).toHaveText([/lib\/data\.xml\s*New/, /lib\/extra\.xqm\s*New/, /lib\/util\.xqm\s*New/, /main\.xq\s*New/]);
+  await dialog(page).getByRole("button", { name: "Publish 4 files" }).click();
+  await expect(page.locator(".statusline")).toContainText("Published 4 files to pubs / app");
+  expect(await stored("app/main.xq")).toContain("u:hi()");
+
+  // Exported and imported: the copy publishes to the same places, with
+  // nothing new to send.
+  await rail(page, "Projects").click();
+  const download = page.waitForEvent("download");
+  await cards(page).getByRole("button", { name: "Export modlib" }).click();
+  const saved = test.info().outputPath("modlib.zip");
+  await (await download).saveAs(saved);
+  await cards(page).getByRole("button", { name: "Delete modlib" }).click();
+  await dialog(page).getByRole("button", { name: "Delete project" }).click();
+  await page.getByLabel("Project archive to import").setInputFiles(saved);
+  await expect(page.locator(".projects-page .notice")).toHaveText("Imported modlib, with 4 files.");
+  await cards(page).getByRole("button", { name: "Open modlib" }).click();
+  await expect(tree(page).getByRole("button", { name: "lib" }).getByLabel("Published to a collection")).toBeVisible();
+  await panel(page).getByRole("button", { name: "Project modlib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: /^Publish\s*pubs \/ app/ }).click();
+  await expect(dialog(page)).toContainText("Every file is as you last published it.");
+  await expect(dialog(page)).toContainText("4 files are unchanged.");
+  await dialog(page).getByRole("button", { name: "Cancel" }).click();
+
+  // The folder opened again from disk keeps its targets too.
+  await rail(page, "Projects").click();
+  await cards(page).getByRole("button", { name: "Delete modlib" }).click();
+  await dialog(page).getByRole("button", { name: "Delete project" }).click();
+  await page.getByRole("button", { name: "Open folder…" }).click();
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: /^Publish\s*pubs \/ modules/ })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Renaming the folder keeps its target; stopping forgets it, and
+  // nothing in the database changes.
+  await tree(page).getByRole("button", { name: "lib" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename…" }).click();
+  await dialog(page).getByLabel("Name").fill("modules");
+  await dialog(page).getByRole("button", { name: "Rename" }).click();
+  await expect(tree(page).getByRole("button", { name: "modules" }).getByLabel("Published to a collection")).toBeVisible();
+  await tree(page).getByRole("button", { name: "modules" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Stop publishing" }).click();
+  await expect(tree(page).getByRole("button", { name: "modules" }).getByLabel("Published to a collection")).toHaveCount(0);
+  expect(JSON.parse((await onDisk(page, "modlib/.urdr-project.json"))!).publish).toMatchObject([{ folder: "", collection: "app" }]);
+  expect(await stored("modules/extra.xqm")).toContain("x:one");
   c.close();
 });

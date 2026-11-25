@@ -996,19 +996,6 @@ textarea.input.mono {
   font-size: var(--sm);
 }
 
-.titlebar .server-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 4px;
-  flex: none;
-}
-
-.titlebar .address {
-  font-family: var(--font-code);
-  font-size: var(--sm);
-  color: var(--muted);
-}
-
 .titlebar .user {
   color: var(--muted);
 }
@@ -1134,6 +1121,12 @@ textarea.input.mono {
 .statusline .first {
   margin-left: 23px;
   color: var(--text);
+}
+
+/* The server's address, which the title bar showed before; its saved
+   name is the tooltip. */
+.statusline .address {
+  font-family: var(--font-code);
 }
 
 .statusline .right {
@@ -4319,23 +4312,6 @@ body[data-resizing="y"] {
   gap: 6px;
 }
 
-.titlebar .title-project {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 24px;
-  padding: 0 8px 0 2px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font-size: var(--sm);
-}
-
-.titlebar .title-project:hover {
-  background: var(--hover);
-}
-
 .project-rows {
   display: flex;
   flex-direction: column;
@@ -5540,4 +5516,50 @@ body[data-resizing="y"] {
 
 .toast button:hover {
   opacity: 1;
+}
+
+/* What publishing a project folder changes (MOD-03): one row per file,
+   its path and what happens to it; a conflict's in the error colour. */
+.publish-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.publish-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  background: var(--line);
+  font-size: var(--sm);
+}
+
+.publish-list .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.publish-list .state {
+  flex: none;
+  color: var(--muted);
+}
+
+.publish-list li.conflict .state {
+  color: var(--danger);
+}
+
+.publish-notes {
+  margin: 0;
+  font-size: var(--sm);
+  color: var(--muted);
 }
