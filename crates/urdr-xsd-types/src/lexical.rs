@@ -338,13 +338,13 @@ fn split_timezone(s: &str) -> Option<(&str, Option<i16>)> {
 }
 
 /// `-?YYYY` (at least four digits, no leading zero beyond four).
-fn parse_year(s: &str) -> Option<i32> {
+fn parse_year(s: &str) -> Option<i64> {
     let body = s.strip_prefix('-').unwrap_or(s);
     if body.len() < 4 || !digits(body) || (body.len() > 4 && body.starts_with('0')) {
         return None;
     }
     let y: i64 = s.parse().ok()?;
-    i32::try_from(y).ok()
+    (y.abs() <= DateTime::MAX_YEAR).then_some(y)
 }
 
 fn two(s: &str) -> Option<u8> {
@@ -394,8 +394,8 @@ fn overflowing_year(s: &str) -> Option<String> {
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(body.len());
     let year = &body[..end];
-    (year.len() > 4 && !year.starts_with('0') && year.parse::<i32>().is_err())
-        .then(|| format!("2000{}", &body[end..]))
+    let too_large = year.parse::<i64>().map_or(true, |y| y > DateTime::MAX_YEAR);
+    (year.len() > 4 && !year.starts_with('0') && too_large).then(|| format!("2000{}", &body[end..]))
 }
 
 /// Every date/time type.
@@ -429,10 +429,7 @@ fn parse_datetime(ty: AtomicType, s: &str) -> XdmResult<DateTime> {
         v.year = parse_year(ys)?;
         v.month = two(rest.0)?;
         v.day = two(rest.1)?;
-        if !(1..=12).contains(&v.month)
-            || v.day == 0
-            || v.day > days_in_month(i64::from(v.year), v.month)
-        {
+        if !(1..=12).contains(&v.month) || v.day == 0 || v.day > days_in_month(v.year, v.month) {
             return None;
         }
         Some(())
@@ -499,7 +496,7 @@ fn parse_datetime(ty: AtomicType, s: &str) -> XdmResult<DateTime> {
 
 /// The date `days` days after `v` (time fields unchanged).
 pub fn add_days(v: DateTime, days: i64) -> Option<DateTime> {
-    let mut year = i64::from(v.year);
+    let mut year = v.year;
     let mut month = v.month;
     let mut day = i64::from(v.day) + days;
     while day > i64::from(days_in_month(year, month)) {
@@ -519,7 +516,7 @@ pub fn add_days(v: DateTime, days: i64) -> Option<DateTime> {
         day += i64::from(days_in_month(year, month));
     }
     Some(DateTime {
-        year: i32::try_from(year).ok()?,
+        year: (year.abs() <= DateTime::MAX_YEAR).then_some(year)?,
         month,
         day: u8::try_from(day).ok()?,
         ..v

@@ -19,7 +19,8 @@ const NANOS_PER_SECOND: i64 = 1_000_000_000;
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct DateTime {
     /// Year; negative for years BCE (XSD 1.1 has a year zero, meaning 1 BCE).
-    pub year: i32,
+    /// Within `-MAX_YEAR..=MAX_YEAR`.
+    pub year: i64,
     /// Month, 1 to 12.
     pub month: u8,
     /// Day of the month, 1 to 31.
@@ -37,6 +38,12 @@ pub struct DateTime {
 }
 
 impl DateTime {
+    /// The largest year a value can have, and the negative of the
+    /// smallest: 2^32 - 1, which keeps [`instant`](Self::instant)'s
+    /// seconds well inside an `i64`. XSD asks for at least four digits;
+    /// the XSLT 3.0 tests assume years past 2^32 are not supported.
+    pub const MAX_YEAR: i64 = 4_294_967_295;
+
     /// The XPath reference value, `1972-12-31T00:00:00` without a timezone.
     pub const REFERENCE: DateTime = DateTime {
         year: 1972,
@@ -56,7 +63,7 @@ impl DateTime {
     /// Two values with timezones denote the same instant exactly when their
     /// results are equal.
     pub fn instant(&self, default_tz: i16) -> (i64, u32) {
-        let days = days_from_civil(i64::from(self.year), self.month, self.day);
+        let days = days_from_civil(self.year, self.month, self.day);
         let tz = i64::from(self.timezone.unwrap_or(default_tz));
         let secs = days * 86_400
             + i64::from(self.hour) * 3_600
@@ -68,7 +75,8 @@ impl DateTime {
 }
 
 /// Days from 0000-03-01 to the given proleptic Gregorian date, using Howard
-/// Hinnant's `days_from_civil` algorithm. Works for any year in the `i32` range.
+/// Hinnant's `days_from_civil` algorithm. Works for any year within
+/// [`DateTime::MAX_YEAR`].
 #[must_use]
 pub fn days_from_civil(year: i64, month: u8, day: u8) -> i64 {
     let m = i64::from(month);
@@ -194,7 +202,7 @@ impl fmt::Debug for Duration {
 mod tests {
     use super::*;
 
-    fn dt(y: i32, mo: u8, d: u8, h: u8, tz: Option<i16>) -> DateTime {
+    fn dt(y: i64, mo: u8, d: u8, h: u8, tz: Option<i16>) -> DateTime {
         DateTime {
             year: y,
             month: mo,

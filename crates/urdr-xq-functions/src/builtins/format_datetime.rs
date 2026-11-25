@@ -350,20 +350,19 @@ struct Fields {
 }
 
 fn iso_weekday(v: &DateTime) -> u8 {
-    let days = days_from_civil(i64::from(v.year), v.month, v.day);
+    let days = days_from_civil(v.year, v.month, v.day);
     let thursday = days_from_civil(1970, 1, 1);
     // 1970-01-01 was a Thursday; Monday is 1. The result is in 1..=7.
     ((days - thursday + 3).rem_euclid(7) + 1) as u8
 }
 
 fn day_of_year(v: &DateTime) -> i64 {
-    days_from_civil(i64::from(v.year), v.month, v.day) - days_from_civil(i64::from(v.year), 1, 1)
-        + 1
+    days_from_civil(v.year, v.month, v.day) - days_from_civil(v.year, 1, 1) + 1
 }
 
 /// The Thursday of `v`'s ISO week, as (year, month, day).
 fn thursday_of_week(v: &DateTime) -> (i64, u8, u8) {
-    let days = days_from_civil(i64::from(v.year), v.month, v.day);
+    let days = days_from_civil(v.year, v.month, v.day);
     let thursday = days + 4 - i64::from(iso_weekday(v));
     urdr_xdm::datetime::civil_from_days(thursday)
 }
@@ -391,7 +390,7 @@ fn week_of_month(v: &DateTime) -> i64 {
         } else {
             (v.year, v.month - 1)
         };
-        let last = urdr_xsd_types::days_in_month(i64::from(y), m);
+        let last = urdr_xsd_types::days_in_month(y, m);
         return week_of_month(&DateTime {
             year: y,
             month: m,
@@ -496,7 +495,7 @@ fn format_component(m: &Marker, f: &Fields, s: &Settings) -> XdmResult<String> {
         }
     }
     let value: i64 = match m.component {
-        'Y' => i64::from(v.year).abs(),
+        'Y' => v.year.abs(),
         'M' => i64::from(v.month),
         'D' => i64::from(v.day),
         'd' => day_of_year(v),

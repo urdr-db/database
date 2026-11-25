@@ -225,97 +225,133 @@ impl StoredDocument {
     /// serializing it needs to give back the same markup (invariant 21).
     pub fn events(&self) -> Vec<Event> {
         let mut out = Vec::new();
-        let mut open: Vec<(OrdPath, u32)> = Vec::new();
-        let mut i = 0;
-        while i < self.records.len() {
-            let r = &self.records[i];
-            i += 1;
-            match (&r.label, &r.body) {
-                (_, Body::Marker { depth, segments }) => {
-                    while open.len() > *depth as usize {
-                        if let Some((_, n)) = open.pop() {
-                            out.push(Event::EndElement(self.parse_qname(n)));
-                        }
-                    }
-                    push_segments(segments, &mut out);
-                    continue;
-                }
-                (_, Body::Document | Body::Attribute { .. }) => continue,
-                (Some(label), _) => {
-                    let parent = label.parent();
-                    while open.last().is_some_and(|(l, _)| Some(l) != parent.as_ref()) {
-                        if let Some((_, n)) = open.pop() {
-                            out.push(Event::EndElement(self.parse_qname(n)));
-                        }
-                    }
-                }
-                (None, _) => continue,
-            }
-            match &r.body {
-                Body::Element {
-                    name,
-                    namespaces,
-                    empty,
-                } => {
-                    let mut attributes = Vec::new();
-                    while let Some(Record {
-                        body:
-                            Body::Attribute {
-                                name,
-                                value,
-                                raw,
-                                specified,
-                            },
-                        ..
-                    }) = self.records.get(i)
-                    {
-                        let name = self.parse_qname(*name);
-                        // Stored records keep no DTD attribute types, so
-                        // only `xml:id` is known to be an ID.
-                        let declared =
-                            if name.prefix.as_deref() == Some("xml") && name.local == "id" {
-                                AttributeType::Id
-                            } else {
-                                AttributeType::default()
-                            };
-                        attributes.push(Attribute {
-                            name,
-                            value: value.clone(),
-                            raw: raw.clone(),
-                            specified: *specified,
-                            declared,
-                        });
-                        i += 1;
-                    }
-                    out.push(Event::StartElement(StartElement {
-                        name: self.parse_qname(*name),
-                        attributes,
-                        namespaces: namespaces
-                            .iter()
-                            .map(|(p, u)| NamespaceDecl {
-                                prefix: p.clone(),
-                                uri: u.clone(),
-                            })
-                            .collect(),
-                        empty: *empty,
-                    }));
-                    if let Some(l) = &r.label {
-                        open.push((l.clone(), *name));
-                    }
-                }
-                Body::Text(segments) => push_segments(segments, &mut out),
-                Body::Comment(c) => out.push(Event::Comment(c.clone())),
-                Body::Pi { target, data } => out.push(Event::ProcessingInstruction {
-                    target: target.clone(),
-                    data: data.clone(),
-                }),
-                Body::Document | Body::Attribute { .. } | Body::Marker { .. } => {}
-            }
+        let mut events = RecordEvents::default();
+        let name = |id| self.parse_qname(id);
+        for r in &self.records {
+            events.push(r, &name, &mut out);
         }
-        while let Some((_, n)) = open.pop() {
-            out.push(Event::EndElement(self.parse_qname(n)));
-        }
+        events.finish(&name, &mut out);
         out
+    }
+}
+
+/// Turns the records of a document, given in document order, into the
+/// parser events it was stored from, a few records at a time: what
+/// [`StoredDocument::events`] gives, for a document read a few chunks at
+/// a time ([`NodeStore::read_next`](crate::NodeStore::read_next)).
+#[derive(Debug, Default)]
+pub struct RecordEvents {
+    /// The open elements: label and name.
+    open: Vec<(OrdPath, u32)>,
+    /// An element whose attributes may follow, with its label and name.
+    pending: Option<(StartElement, Option<(OrdPath, u32)>)>,
+}
+
+impl RecordEvents {
+    /// Adds the events of record `r` to `out`. `name` gives the name with
+    /// a dictionary ID.
+    pub fn push(&mut self, r: &Record, name: &dyn Fn(u32) -> QName, out: &mut Vec<Event>) {
+        if let Body::Attribute {
+            name: n,
+            value,
+            raw,
+            specified,
+        } = &r.body
+        {
+            // The attributes of an element follow it.
+            if let Some((start, _)) = &mut self.pending {
+                let n = name(*n);
+                // Stored records keep no DTD attribute types, so only
+                // `xml:id` is known to be an ID.
+                let declared = if n.prefix.as_deref() == Some("xml") && n.local == "id" {
+                    AttributeType::Id
+                } else {
+                    AttributeType::default()
+                };
+                start.attributes.push(Attribute {
+                    name: n,
+                    value: value.clone(),
+                    raw: raw.clone(),
+                    specified: *specified,
+                    declared,
+                });
+            }
+            return;
+        }
+        self.flush(out);
+        match (&r.label, &r.body) {
+            (_, Body::Marker { depth, segments }) => {
+                self.close_to(*depth as usize, name, out);
+                push_segments(segments, out);
+                return;
+            }
+            (_, Body::Document) | (None, _) => return,
+            (Some(label), _) => {
+                let parent = label.parent();
+                while self
+                    .open
+                    .last()
+                    .is_some_and(|(l, _)| Some(l) != parent.as_ref())
+                {
+                    if let Some((_, n)) = self.open.pop() {
+                        out.push(Event::EndElement(name(n)));
+                    }
+                }
+            }
+        }
+        match &r.body {
+            Body::Element {
+                name: n,
+                namespaces,
+                empty,
+            } => {
+                let start = StartElement {
+                    name: name(*n),
+                    attributes: Vec::new(),
+                    namespaces: namespaces
+                        .iter()
+                        .map(|(p, u)| NamespaceDecl {
+                            prefix: p.clone(),
+                            uri: u.clone(),
+                        })
+                        .collect(),
+                    empty: *empty,
+                };
+                self.pending = Some((start, r.label.clone().map(|l| (l, *n))));
+            }
+            Body::Text(segments) => push_segments(segments, out),
+            Body::Comment(c) => out.push(Event::Comment(c.clone())),
+            Body::Pi { target, data } => out.push(Event::ProcessingInstruction {
+                target: target.clone(),
+                data: data.clone(),
+            }),
+            Body::Document | Body::Attribute { .. } | Body::Marker { .. } => {}
+        }
+    }
+
+    /// Adds the events that end the document to `out`: the end tags of
+    /// the elements still open.
+    pub fn finish(&mut self, name: &dyn Fn(u32) -> QName, out: &mut Vec<Event>) {
+        self.flush(out);
+        self.close_to(0, name, out);
+    }
+
+    /// Writes the start tag of the pending element.
+    fn flush(&mut self, out: &mut Vec<Event>) {
+        if let Some((start, open)) = self.pending.take() {
+            out.push(Event::StartElement(start));
+            if let Some(o) = open {
+                self.open.push(o);
+            }
+        }
+    }
+
+    fn close_to(&mut self, depth: usize, name: &dyn Fn(u32) -> QName, out: &mut Vec<Event>) {
+        while self.open.len() > depth {
+            if let Some((_, n)) = self.open.pop() {
+                out.push(Event::EndElement(name(n)));
+            }
+        }
     }
 }
 

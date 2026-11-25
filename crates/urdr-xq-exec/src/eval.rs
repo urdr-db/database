@@ -429,6 +429,10 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
             t.trace(label, value);
         }
     }
+
+    fn resource_bytes(&self, uri: &str) -> Option<Vec<u8>> {
+        self.0.ctx.documents.as_deref()?.resource_bytes(uri).ok()
+    }
 }
 
 /// Local variable bindings: an immutable list, innermost first.

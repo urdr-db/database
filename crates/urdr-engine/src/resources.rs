@@ -273,7 +273,7 @@ pub(crate) fn not_found(what: &str, name: &str) -> EngineError {
 }
 
 /// Why an XML document could not be read: missing, or a binary resource.
-async fn not_xml(
+pub(crate) async fn not_xml(
     ctx: &Ctx,
     snapshot: &urdr_txn::Snapshot,
     collection: &str,

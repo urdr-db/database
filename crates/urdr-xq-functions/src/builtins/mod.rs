@@ -120,6 +120,16 @@ pub trait Context {
     fn trace(&self, label: &str, value: &Sequence) {
         let _ = (label, value);
     }
+
+    /// The bytes of the resource at the absolute `uri`, if the host makes
+    /// it available as it does to `fn:unparsed-text`. `fn:parse-xml`
+    /// reads the external entities and DTD subset of the text it parses
+    /// this way, so a string reaches no more than a query already can. By
+    /// default there are no resources.
+    fn resource_bytes(&self, uri: &str) -> Option<Vec<u8>> {
+        let _ = uri;
+        None
+    }
 }
 
 /// The Unicode codepoint collation.

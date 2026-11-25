@@ -165,6 +165,25 @@ table read after the build's snapshot was taken has every name the
 documents it reads use. A document using a name the table lacks fails to
 decode with a corruption error rather than getting a wrong name.
 
+## Reading a document a few chunks at a time
+
+A streamed transform (work package X-05) reads a stored document without
+holding it whole. `NodeStore::open_cursor(snapshot, doc)` reads the
+document's chunk directory into a `ChunkCursor`, and
+`NodeStore::read_next(snapshot, cursor, max)` reads the next `max`
+chunks as an `EncodedDocument`; `EncodedDocument::into_records` decodes
+them. `RecordEvents` turns the records, in document order, into parser
+events: `push` for each record, `finish` at the end. It keeps only the
+open elements, so a document of any size is turned into events in the
+memory of its deepest path. `StoredDocument::events` is built on it.
+
+Every call must use the snapshot the cursor was opened on: the cursor
+holds the chunk keys of that version, and a later snapshot may no longer
+see them. The engine keeps the snapshot and the cursor together on the
+database's thread between batches (`urdr-engine`, `stored_stream.rs`),
+expires a read left idle for ten minutes, and refuses compaction while a
+read is open.
+
 ## New versions of a document (U-03)
 
 `NodeStore::store_version(txn, old, doc, events, kept)` stores an edited

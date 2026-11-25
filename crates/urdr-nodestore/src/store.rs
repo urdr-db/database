@@ -67,6 +67,7 @@ pub struct DocStats {
 }
 
 /// One entry of a document's chunk directory.
+#[derive(Debug, Clone)]
 struct DirEntry {
     /// The chunk's last label, or `[AFTER_ALL]` for the last chunk.
     end: Vec<u8>,
@@ -167,6 +168,46 @@ impl EncodedDocument {
     }
 }
 
+impl EncodedDocument {
+    /// Decompresses and decodes the chunks into their records, in
+    /// document order, without building a tree: what a streamed read
+    /// ([`NodeStore::read_next`]) turns into events with
+    /// [`RecordEvents`](crate::RecordEvents).
+    ///
+    /// # Errors
+    /// A damaged chunk.
+    pub fn into_records(self) -> Result<Vec<Record>> {
+        let mut records = Vec::new();
+        for c in self.chunks {
+            c.decode_into(self.doc, &mut records)?;
+        }
+        Ok(records)
+    }
+}
+
+/// Where a streamed read of a document is ([`NodeStore::open_cursor`]):
+/// its chunk directory, as the snapshot it was opened with sees it, and
+/// the next chunk to read. Reading a document a few chunks at a time
+/// holds only those chunks in memory, besides the directory.
+#[derive(Debug, Clone)]
+pub struct ChunkCursor {
+    doc: u64,
+    dir: Vec<DirEntry>,
+    next: usize,
+}
+
+impl ChunkCursor {
+    /// The document ID in the node store.
+    pub fn doc_id(&self) -> u64 {
+        self.doc
+    }
+
+    /// Whether every chunk was read.
+    pub fn is_done(&self) -> bool {
+        self.next >= self.dir.len()
+    }
+}
+
 /// The names of a database by ID, from [`NodeStore::name_table`], for
 /// [`EncodedDocument::decode`]. Cloning it is cheap.
 #[derive(Debug, Clone, Default)]
@@ -175,6 +216,11 @@ pub struct NameTable {
 }
 
 impl NameTable {
+    /// The name with dictionary ID `id`.
+    pub fn get(&self, id: u32) -> Option<&Name> {
+        self.names.get(&id).map(|n| &**n)
+    }
+
     /// How many names the table holds.
     pub fn len(&self) -> usize {
         self.names.len()
@@ -725,6 +771,44 @@ impl<F: Fs + Clone> NodeStore<F> {
             chunks.push(self.fetch_chunk(snapshot, doc, e).await?);
         }
         Ok(Some(EncodedDocument { doc, chunks }))
+    }
+
+    /// Opens document `doc` as `snapshot` sees it for reading a few
+    /// chunks at a time with [`read_next`](Self::read_next), or `None`
+    /// when there is no such document. Each read must use the same
+    /// snapshot.
+    ///
+    /// # Errors
+    /// Storage errors, or a damaged directory.
+    pub async fn open_cursor(&self, snapshot: &Snapshot, doc: u64) -> Result<Option<ChunkCursor>> {
+        let dir = self.directory(snapshot, doc).await?;
+        if dir.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(ChunkCursor { doc, dir, next: 0 }))
+    }
+
+    /// Reads the next `max` chunks (at least one) of the document
+    /// `cursor` reads, as stored; none once every chunk was read.
+    ///
+    /// # Errors
+    /// Storage errors, or a damaged chunk.
+    pub async fn read_next(
+        &self,
+        snapshot: &Snapshot,
+        cursor: &mut ChunkCursor,
+        max: usize,
+    ) -> Result<EncodedDocument> {
+        let end = cursor.dir.len().min(cursor.next + max.max(1));
+        let mut chunks = Vec::with_capacity(end.saturating_sub(cursor.next));
+        for e in &cursor.dir[cursor.next.min(end)..end] {
+            chunks.push(self.fetch_chunk(snapshot, cursor.doc, e).await?);
+        }
+        cursor.next = end;
+        Ok(EncodedDocument {
+            doc: cursor.doc,
+            chunks,
+        })
     }
 
     /// Every name in the dictionary, for [`EncodedDocument::decode`].
