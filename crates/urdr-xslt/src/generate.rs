@@ -2009,6 +2009,9 @@ struct Gen<'s> {
     /// counts, one per instruction that can use one (`nx{i}`), and the
     /// search over them; see [`Gen::number`].
     number_indexes: Vec<PrologDecl>,
+    /// Whether `nbefore`, the search the `xsl:number` indexes share, is
+    /// among them.
+    nbefore_declared: bool,
     /// Named templates by name: index into `templates`.
     named: HashMap<QName, usize>,
     /// All templates.
@@ -2122,6 +2125,7 @@ pub fn generate_with(
         iterations: Vec::new(),
         result_document_names: Vec::new(),
         number_indexes: Vec::new(),
+        nbefore_declared: false,
         names: crate::xpath::NameContext::default(),
         collation: None,
         base_uri: s.settings.base_uri.clone(),
@@ -2801,6 +2805,30 @@ fn default_collation(e: &mut Expr, collation: &str) {
     });
 }
 
+/// The text giving the place of node `node` in the index `index` of an
+/// `xsl:number` (`Gen::number_list`): looked up by its `generate-id`, or
+/// for a node the count pattern does not match, how many counted nodes
+/// come before it.
+fn place_in(index: &str, node: &str) -> String {
+    let (ix, p) = (format!("$Q{{{GEN_NS}}}nix"), format!("$Q{{{GEN_NS}}}npl"));
+    format!(
+        "(let {ix} := {index} let {p} := {ix}[1](generate-id({node})) \
+         return if (exists({p})) then {p} \
+         else Q{{{GEN_NS}}}nbefore({ix}[2], {node}, 1, Q{{http://www.w3.org/2005/xpath-functions/array}}size({ix}[2])))"
+    )
+}
+
+/// The kind and name of node `v` (an expression's text), as `xsl:number`
+/// files nodes for its default count.
+fn number_key(v: &str) -> String {
+    format!(
+        "((if ({v} instance of element()) then 'e' else if ({v} instance of text()) then 't' \
+           else if ({v} instance of comment()) then 'c' \
+           else if ({v} instance of processing-instruction()) then 'p' else 'd') \
+           || '|' || namespace-uri({v}) || '|' || local-name({v}))"
+    )
+}
+
 /// How many rules of a chain must each name one element before the chain
 /// dispatches on the node's name ([`Gen::name_dispatch`]).
 const NAME_DISPATCH_MIN: usize = 8;
@@ -2808,6 +2836,12 @@ const NAME_DISPATCH_MIN: usize = 8;
 /// `"uri|local"` when pattern `p` can only match elements of that name:
 /// its last step is `child::` with a name test (with any predicates).
 fn element_key(p: &Expr) -> Option<String> {
+    element_name(p).map(|(uri, local)| format!("{uri}|{local}"))
+}
+
+/// The namespace URI and local name of the elements pattern `p` can
+/// only match, as for [`element_key`].
+fn element_name(p: &Expr) -> Option<(String, String)> {
     let ExprKind::Path { steps, .. } = &p.kind else {
         return None;
     };
@@ -2816,7 +2850,7 @@ fn element_key(p: &Expr) -> Option<String> {
             axis: urdr_xq_syntax::ast::Axis::Child,
             test: NodeTest::Name(NameTest::Name(n)),
             ..
-        } => n.uri.as_ref().map(|u| format!("{u}|{}", n.local)),
+        } => n.uri.as_ref().map(|u| (u.to_string(), n.local.to_string())),
         _ => None,
     }
 }
@@ -2834,6 +2868,7 @@ fn peel_filters(e: &Expr) -> (&Expr, Vec<Expr>) {
     }
 }
 
+/// The alternatives of a pattern: the operands of top-level unions.
 fn alternatives(p: &Expr) -> Vec<Expr> {
     match &p.kind {
         ExprKind::Binary {
@@ -5959,6 +5994,9 @@ impl Gen<'_> {
         let mut indexable = true;
         let mut string_keys = None;
         let mut namespaces = false;
+        // The element names every pattern of the key is limited to, if
+        // each alternative of each pattern names one.
+        let mut element_names: Option<Vec<(String, String)>> = Some(Vec::new());
         for d in decls {
             self.names = d.settings.names.clone();
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
@@ -5969,6 +6007,16 @@ impl Gen<'_> {
             };
             namespaces |= may_match_namespaces(pattern);
             let pattern = self.prepare_pattern(pattern.clone());
+            for alt in alternatives(&pattern) {
+                match (&mut element_names, element_name(&alt)) {
+                    (Some(names), Some(n)) => {
+                        if !names.contains(&n) {
+                            names.push(n);
+                        }
+                    }
+                    (names, _) => *names = None,
+                }
+            }
             let matches = self.matches(&pattern, var(node.clone()));
             let use_ = match self.x(d, "use")? {
                 Some(u) => u,
@@ -6040,9 +6088,30 @@ impl Gen<'_> {
         } else {
             String::new()
         };
-        let nodes = format!(
-            "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
-        );
+        // When every pattern names the elements it matches, only those
+        // elements are read; each is still tested against the patterns.
+        // (A URI with braces cannot be written in `Q{}`: such keys read
+        // every node.)
+        let q = |(uri, local): &(String, String)| format!("Q{{{uri}}}{local}");
+        let names = element_names.filter(|names| {
+            !namespaces
+                && !names.is_empty()
+                && names.iter().all(|(uri, _)| !uri.contains(['{', '}']))
+        });
+        let nodes = match names.as_deref() {
+            Some([one]) => format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(one)),
+            Some(names) => format!(
+                "$Q{{{GEN_NS}}}top/descendant-or-self::element()[{}]",
+                names
+                    .iter()
+                    .map(|n| format!("self::{}", q(n)))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            ),
+            _ => format!(
+                "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
+            ),
+        };
         let param = |n: Name| Param { name: n, ty: None };
         if indexable && !entries.is_empty() {
             let each = entries
@@ -8159,8 +8228,9 @@ impl Gen<'_> {
     /// `xsl:number` (section 12): the place numbers of a node, or the
     /// numbers `value` gives, formatted by `format`.
     /// For `xsl:number level="any"` without `from`: the nodes it may
-    /// count are listed once per tree, in document order, by a function
-    /// the evaluator keeps the result of (`%Q{urn:urdr:internal}memo`),
+    /// count are listed once per tree, in document order, in an array (one
+    /// item, so binding it copies nothing), by a function the evaluator
+    /// keeps the result of (`%Q{urn:urdr:internal}memo`),
     /// and the number is found by a binary search for the numbered node
     /// in that list, instead of reading every node before it on each
     /// call (quadratic over a document). With the default `count`, the
@@ -8176,13 +8246,59 @@ impl Gen<'_> {
         explicit_count: bool,
         holes: &[(&str, Expr)],
     ) -> Result<Option<(String, Expr)>> {
+        let Some(count) = self.own_count(explicit_count, holes) else {
+            return Ok(None);
+        };
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        self.ensure_nbefore()?;
+        let i = self.number_indexes.len();
+        self.number_list(
+            &format!("nx{i}"),
+            explicit_count,
+            count,
+            "descendant-or-self",
+        )?;
+        let n = g("nn");
+        let index = parse_template(&format!("Q{{{GEN_NS}}}nx{i}(root({n}))"), Vec::new())?;
+        Ok(Some((
+            place_in(&format!("$Q{{{GEN_NS}}}_nindex"), &n),
+            index,
+        )))
+    }
+
+    /// For `xsl:number level="single"` and `"multiple"`: the text giving
+    /// the place of `$a` among its siblings that `count` matches, found
+    /// by a binary search in the list of the parent's counted children,
+    /// built once per parent (`ns{i}`, kept with `memo`) instead of
+    /// counting the siblings before it on each call. `None` when the
+    /// count pattern refers to variables; the caller then counts.
+    fn sibling_index(
+        &mut self,
+        explicit_count: bool,
+        holes: &[(&str, Expr)],
+        a: &str,
+    ) -> Result<Option<String>> {
+        let Some(count) = self.own_count(explicit_count, holes) else {
+            return Ok(None);
+        };
+        self.ensure_nbefore()?;
+        let i = self.number_indexes.len();
+        self.number_list(&format!("ns{i}"), explicit_count, count, "child")?;
+        Ok(Some(format!(
+            "(if ({a} instance of attribute() or {a} instance of namespace-node() or empty({a}/..)) then 1 \
+             else {place})",
+            place = place_in(&format!("Q{{{GEN_NS}}}ns{i}({a}/..)"), a)
+        )))
+    }
+
+    /// The count pattern of an `xsl:number` when indexing its matches is
+    /// safe: the default (same kind and name), or a pattern whose only
+    /// variables are the node tested and `current()`.
+    fn own_count(&self, explicit_count: bool, holes: &[(&str, Expr)]) -> Option<Expr> {
         let count = holes
             .iter()
             .find(|(k, _)| *k == "_count")
-            .map(|(_, e)| e.clone());
-        let Some(count) = count else {
-            return Ok(None);
-        };
+            .map(|(_, e)| e.clone())?;
         if explicit_count {
             let mut own = true;
             var_refs(&count, &mut |n| {
@@ -8190,26 +8306,90 @@ impl Gen<'_> {
                     || (n.uri.as_deref() == Some(GEN_NS) && n.local.starts_with("current"));
             });
             if !own {
-                return Ok(None);
+                return None;
             }
         }
+        Some(count)
+    }
+
+    /// Declares the memo function `name($nroot)`: the nodes on `axis`
+    /// from `$nroot` that `count` matches, in document order, or with the
+    /// default count a map from each node's kind and name to its nodes.
+    fn number_list(
+        &mut self,
+        function: &str,
+        explicit_count: bool,
+        count: Expr,
+        axis: &str,
+    ) -> Result<()> {
         let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
-        let key = |v: &str| {
-            format!(
-                "((if ({v} instance of element()) then 'e' else if ({v} instance of text()) then 't' \
-                   else if ({v} instance of comment()) then 'c' \
-                   else if ({v} instance of processing-instruction()) then 'p' else 'd') \
-                   || '|' || namespace-uri({v}) || '|' || local-name({v}))"
-            )
+        let (c, r) = (g("nc"), g("nroot"));
+        // A map from each node's `generate-id` to its place, and for a
+        // count pattern the array of the nodes, to search for a node
+        // the pattern does not match.
+        let body = if explicit_count {
+            parse_template(
+                &format!(
+                    "let {l} := {r}/{axis}::node()[let {c} := . return $Q{{{GEN_NS}}}_count] \
+                     return (map:merge(for {c} at {p} in {l} return map:entry(generate-id({c}), {p})), \
+                       array {{ {l} }})",
+                    l = g("nl"),
+                    p = g("np"),
+                ),
+                vec![("_count", count)],
+            )?
+        } else {
+            parse_template(
+                &format!(
+                    "let {m} := map:merge(for {c} in {r}/{axis}::node() return map:entry({k}, {c}), \
+                       map {{ 'duplicates': 'combine' }}) \
+                     return (map:merge(for {l} in map:keys({m}) return \
+                       for {c} at {p} in {m}({l}) return map:entry(generate-id({c}), {p})), [])",
+                    k = number_key(&c),
+                    m = g("nm"),
+                    l = g("nl"),
+                    p = g("np"),
+                ),
+                Vec::new(),
+            )?
         };
-        if self.number_indexes.is_empty() {
-            // How many nodes of `$s` (in document order) are `$n` or
-            // before it, between positions `$lo` and `$hi`.
+        self.number_indexes.push(PrologDecl::Function {
+            annotations: vec![urdr_xq_syntax::ast::Annotation {
+                name: name(
+                    urdr_xq_plan::MEMO_ANNOTATION.0,
+                    urdr_xq_plan::MEMO_ANNOTATION.1,
+                ),
+                values: Vec::new(),
+            }],
+            name: gname(function),
+            params: vec![Param {
+                name: gname("nroot"),
+                ty: None,
+            }],
+            ret: None,
+            external: false,
+            body: Some(body),
+            span: sp(),
+        });
+        Ok(())
+    }
+
+    /// Declares `nbefore`, the binary search the `xsl:number` indexes
+    /// share, once.
+    fn ensure_nbefore(&mut self) -> Result<()> {
+        if self.nbefore_declared {
+            return Ok(());
+        }
+        self.nbefore_declared = true;
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        {
+            // How many members of array `$s` (nodes in document order)
+            // are `$n` or before it, between positions `$lo` and `$hi`.
             let body = parse_template(
                 &format!(
                     "if ({lo} gt {hi}) then {lo} - 1 \
                      else let {m} := ({lo} + {hi}) idiv 2 \
-                     return if ({s}[{m}] is {n} or {s}[{m}] << {n}) \
+                     return if ({s}({m}) is {n} or {s}({m}) << {n}) \
                        then Q{{{GEN_NS}}}nbefore({s}, {n}, {m} + 1, {hi}) \
                        else Q{{{GEN_NS}}}nbefore({s}, {n}, {lo}, {m} - 1)",
                     s = g("bs"),
@@ -8236,60 +8416,7 @@ impl Gen<'_> {
                 span: sp(),
             });
         }
-        let i = self.number_indexes.len() - 1;
-        let root = gname("nroot");
-        let (c, r) = (g("nc"), g("nroot"));
-        let body = if explicit_count {
-            parse_template(
-                &format!(
-                    "{r}/descendant-or-self::node()[let {c} := . return $Q{{{GEN_NS}}}_count]"
-                ),
-                vec![("_count", count)],
-            )?
-        } else {
-            parse_template(
-                &format!(
-                    "map:merge(for {c} in {r}/descendant-or-self::node() return map:entry({k}, {c}), \
-                     map {{ 'duplicates': 'combine' }})",
-                    k = key(&c)
-                ),
-                Vec::new(),
-            )?
-        };
-        self.number_indexes.push(PrologDecl::Function {
-            annotations: vec![urdr_xq_syntax::ast::Annotation {
-                name: name(
-                    urdr_xq_plan::MEMO_ANNOTATION.0,
-                    urdr_xq_plan::MEMO_ANNOTATION.1,
-                ),
-                values: Vec::new(),
-            }],
-            name: gname(&format!("nx{i}")),
-            params: vec![Param {
-                name: root,
-                ty: None,
-            }],
-            ret: None,
-            external: false,
-            body: Some(body),
-            span: sp(),
-        });
-        let n = g("nn");
-        let index = if explicit_count {
-            parse_template(&format!("Q{{{GEN_NS}}}nx{i}(root({n}))"), Vec::new())?
-        } else {
-            parse_template(
-                &format!("Q{{{GEN_NS}}}nx{i}(root({n}))({k})", k = key(&n)),
-                Vec::new(),
-            )?
-        };
-        let list = g("nlist");
-        Ok(Some((
-            format!(
-                "let {list} := $Q{{{GEN_NS}}}_nindex return Q{{{GEN_NS}}}nbefore({list}, {n}, 1, count({list}))"
-            ),
-            index,
-        )))
+        Ok(())
     }
 
     fn number(&mut self, x: &XslElement) -> Result<Expr> {
@@ -8380,6 +8507,12 @@ impl Gen<'_> {
             } else {
                 None
             };
+            // The place of `$na` among its counted siblings.
+            let place = match level {
+                "any" => None,
+                _ => self.sibling_index(pattern_attr(x, "count").is_some(), &holes, &a)?,
+            }
+            .unwrap_or_else(|| format!("1 + count({a}/preceding-sibling::node(){counted})"));
             let numbers = match (level, indexed_any) {
                 ("any", Some((lookup, index))) => {
                     holes.push(("_nindex", index));
@@ -8399,12 +8532,12 @@ impl Gen<'_> {
                 ("multiple", _) => format!(
                     "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
                      for {a} in {n}/ancestor-or-self::node(){counted}{within} \
-                     return 1 + count({a}/preceding-sibling::node(){counted})"
+                     return {place}"
                 ),
                 _ => format!(
                     "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
                      let {a} := ({n}/ancestor-or-self::node(){counted}{within})[last()] \
-                     return if (exists({a})) then 1 + count({a}/preceding-sibling::node(){counted}) else ()"
+                     return if (exists({a})) then {place} else ()"
                 ),
             };
             format!(

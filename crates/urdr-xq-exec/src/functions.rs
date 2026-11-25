@@ -838,13 +838,15 @@ pub(crate) fn is_updating(f: &Item, cx: &Cx<'_>, span: Span) -> R<bool> {
     })
 }
 
-/// Calls a built-in function with evaluated arguments.
-pub(crate) fn builtin(
+/// The arguments of a call of `f` as the function receives them: checked
+/// against an older language version's signature, converted in XPath 1.0
+/// compatibility mode, and cast from `xs:untypedAtomic`.
+fn converted(
     f: &BuiltinFunction,
     args: Vec<Vec<Item>>,
     cx: &Cx<'_>,
     span: Span,
-) -> R<Vec<Item>> {
+) -> R<Vec<Vec<Item>>> {
     cx.q.ctx.interrupt.check(span)?;
     if cx.q.ctx.version < urdr_xq_syntax::Version::V3_1 {
         older_signature(f, &args, cx.q.ctx.version, span)?;
@@ -854,7 +856,31 @@ pub(crate) fn builtin(
     } else {
         args
     };
-    let mut args = untyped_arguments(f, args, span)?;
+    untyped_arguments(f, args, span)
+}
+
+/// How many items the call `collection(args)` of `fn:collection` gives,
+/// without the items when the host can count them
+/// ([`crate::documents::collection_size`]). The arguments are converted
+/// as [`builtin`] converts them, so the call fails as it would there.
+pub(crate) fn collection_size(
+    collection: &BuiltinFunction,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<usize> {
+    let args = converted(collection, args, cx, span)?;
+    crate::documents::collection_size(&args, cx, span)
+}
+
+/// Calls a built-in function with evaluated arguments.
+pub(crate) fn builtin(
+    f: &BuiltinFunction,
+    args: Vec<Vec<Item>>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let mut args = converted(f, args, cx, span)?;
     // A static call of `resolve-uri#1` gets the base URI while lowering;
     // one through a function item gets it here.
     if f.namespace == Namespace::Fn && f.local == "resolve-uri" && args.len() == 1 {

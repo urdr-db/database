@@ -49,8 +49,11 @@ a path from the document node (`/` or `//`) made of child, attribute and
 `//` steps with name tests (`lemma`, `*`, `*:p`, `Q{uri}x`). It stops at:
 
 - a step with a predicate that might be positional, such as `[1]` or
-  `[@n]`. Only plain true/false tests such as `[@page = '3']` are kept, and
-  they run on the index's nodes afterwards;
+  `[@n]`, or that asks for `position()` or `last()`, such as
+  `[position() le 2]`: those count among the nodes the step selected
+  from one parent, not among all the index lists. Only plain true/false
+  tests such as `[@page = '3']` are kept, and they run on the index's
+  nodes afterwards;
 - an attribute step (attributes have no children);
 - a kind test (`text()`, `comment()`) or another axis (`ancestor::`).
 
@@ -349,6 +352,102 @@ value key came from, one `order by` on `string($x)` or `$x`, `return
 $x`, and `[position() le N]` or `[position() lt N]` with an integer
 literal. Anything else reads every hit as before.
 
+### Counts and first nodes from the index
+
+Some queries never need every node of a scan:
+
+```xquery
+count(collection("db/dict")//lemma)
+exists(collection("db/dict")//lemma)
+(collection("db/dict")//lemma)[1]
+(collection("db/dict")//lemma)[position() le 20]
+count(collection("db/dict"))
+```
+
+The engine reads everything a query needs before the query runs, so
+each of these used to read every document with a `lemma` (or every
+document of the collection), only to count the nodes or keep the first.
+The path index lists every `lemma` already, by document, and the
+catalog lists the documents. The engine now answers from those
+(`crates/urdr-engine/src/counted.rs`, `available.rs`):
+
+- **Counted scans.** A scan that is the whole argument of `fn:count`,
+  `fn:exists` or `fn:empty` is counted in the index
+  (`PathIndex::count_each`), without making a list of its nodes: an
+  index entry says how many labels it holds. For `exists` and `empty`
+  the count stops at the first node. No document is read, and the
+  evaluator asks the host for the number before it would ask for the
+  nodes (`IndexResults::scan_count`).
+- **First nodes.** A scan that is the whole input of `[k]` or
+  `[position() le n]` (`lt`, `<`, `<=` too), the whole argument of
+  `fn:head`, or the first argument of `fn:subsequence($scan, s, l)` with
+  integer literals, is used only through its first `n` nodes (`s + l -
+  1` for `subsequence`). The engine counts the hits of each document,
+  goes through the documents in path order, which is document order
+  across a collection, and takes hits until it has `n`. Only those
+  documents are read, usually as partial reads (decision
+  `partial-reads`). With `n` or fewer hits in all, the scan is read as
+  before.
+- **Counted collections.** A `collection()` call that is the whole
+  argument of one of the three functions is listed, not read
+  (`DocumentCall::counted`): the evaluator asks the host how many
+  documents it has (`AvailableDocuments::collection_count`). A
+  collection the query also reads elsewhere is counted the same way,
+  from its listing.
+
+The answer is the one reading would give, for these reasons:
+
+- The path index is always on and is written in the same transaction as
+  the documents, so in the query's snapshot it lists exactly the nodes
+  the documents have. Inside an open transaction that includes the
+  transaction's own changes.
+- The count keeps only the documents the query may read from that
+  source: the documents of the collection (with its sub-collections)
+  that the user can read, or the one document of `doc()`.
+- A source that cannot be answered (a collection that does not exist, a
+  document the user may not read) gets no number. The evaluator then
+  does what it did before and raises the same error.
+- The host and the evaluator decide which calls only count with one
+  test (`urdr_xq_plan::counts_its_argument`), so a scan the host counted
+  is never asked for its nodes. The evaluator asks for the count before
+  it leaves its streaming shortcuts in XPath 1.0 compatibility mode:
+  the three functions take `item()*`, so that mode converts nothing.
+
+Only exact shapes count, and every place a scan occurs must have one. A
+step, a filter or a variable between the call and the scan
+(`count(collection("db/dict")//lemma[@n])`, `let $l := … return
+(count($l), $l[1])`), a scan with a value key
+(`count(collection("db/dict")//entry[@type = "x"])`), a function item (`count#1`), or a
+position that is not among the first (`[last()]`, `[position() ge 3]`)
+reads every hit as before. A scan both counted and used through its
+first nodes does too. `count(collection(…)//*)` is counted in the index;
+`(collection(…)//*)[1]` is not, since every document has a hit.
+
+A query memory limit no longer refuses these queries
+(`urdr:LIMT0001`), since they read nothing or little.
+
+Stylesheets get the collection count too: `count(collection(…))` in an
+XSLT transformation lists the collection instead of reading it. A
+wrapper around the engine's documents has to pass `collection_count`
+on, as `StrippedDocuments` in `urdr-xslt` does.
+
+On the 100 MB dictionary (584 documents, 954,044 lemmas), with the data
+in memory, median of five runs through the engine:
+
+| Query | Before | After |
+| --- | --- | --- |
+| `count(collection("db/dict")//lemma)` | 2.93 s | 8.4 ms |
+| `exists(collection("db/dict")//lemma)` | 2.83 s | 0.45 ms |
+| `(collection("db/dict")//lemma)[1]` | 2.88 s | 8.3 ms |
+| `(collection("db/dict")//lemma)[position() le 20] ! string()` | 2.87 s | 9.4 ms |
+| `count(collection("db/dict")//*)` | 2.91 s | 35 ms |
+| `count(collection("db/dict"))` | 1.93 s | 0.05 ms |
+
+The first nodes cost as much as the count because the hits of every
+document are counted first, to know which documents hold the first `n`
+in path order (the index files its entries by document id, not by
+path).
+
 ### Range indexes
 
 A declared range index (P1-14c, `Session::create_index`) knows what a value
@@ -528,10 +627,13 @@ in scope are a linked list that is never changed, only extended: binding
 `$x` for the next row adds one link in front of the shared rest, so making
 a row costs one small allocation.
 
-A bound sequence is read where it is held. `$s[$i]`, and any predicate
-made only of variables, numeric literals, arithmetic and such filters of
-a variable (`$s[$i - 1]`, `$s[$t[$j]]`), has the same value for every
-item it tests, so it is evaluated once and the item at that position is
+A bound sequence, of a local or a global variable, is read where it is
+held; a global variable's value is computed once and shared, not copied
+on each reference. `$s[$i]`, and any predicate made only of variables,
+numeric literals, arithmetic, `last()` and such filters of a variable
+(`$s[$i - 1]`, `$s[$t[$j]]`, `$s[last()]`, `$s[last() - 1]`), has the
+same value for every item it tests, so it is evaluated once, with the
+length of `$s` as the context size, and the item at that position is
 taken directly. `subsequence($s, ...)` slices `$s`, and `count($s)` reads
 its length. Without these, a loop over the positions of a long sequence
 reads it from the start each time and takes time in the square of its

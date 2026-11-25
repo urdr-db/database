@@ -53,6 +53,7 @@ mod available;
 mod backup;
 mod bulk;
 mod compact;
+mod counted;
 mod doc_reads;
 mod error;
 mod fetch;

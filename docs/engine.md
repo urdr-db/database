@@ -95,6 +95,13 @@ a database is created, opened or dropped, never while a job runs.
    whole, within the query's memory limit (`urdr:LIMT0001` before reading
    otherwise). The worker finds the documents and fetches their chunks;
    the caller's thread decodes them (`doc_reads.rs`).
+   A scan the query only counts (`count`, `exists`, `empty`) is counted
+   in the path index and reads no document, a scan it uses only through
+   its first `n` nodes (`[1]`, `[position() le n]`, `head`,
+   `subsequence`) reads only the first documents with hits, and a
+   collection it only counts is listed, not read (`counted.rs`; see
+   "Counts and first nodes from the index" in
+   [query/evaluation](query/evaluation.md)).
 3. **Top-N shortcut** (`topn.rs`). For the exact shape
    `(for $x in SCAN order by string($x) return $x)[position() le N]`,
    the engine sorts index hits by their stored string values and hands

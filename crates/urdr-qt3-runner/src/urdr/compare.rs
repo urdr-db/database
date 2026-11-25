@@ -38,7 +38,7 @@ pub fn deep_equal(a: &Sequence, b: &Sequence) -> bool {
 fn item_equal(a: &Item, b: &Item) -> bool {
     match (a, b) {
         (Item::Atomic(x), Item::Atomic(y)) => atomic_equal(x, y),
-        (Item::Node(x), Item::Node(y)) => node_equal(x, y, false),
+        (Item::Node(x), Item::Node(y)) => node_equal(x, y, DEEP_EQUAL),
         (Item::Map(x), Item::Map(y)) => {
             x.len() == y.len()
                 && x.iter().all(|(k, v)| {
@@ -66,15 +66,37 @@ fn same_key(a: &AtomicValue, b: &AtomicValue) -> bool {
     atomic_equal(a, b)
 }
 
+/// `fn:deep-equal`'s comparison of children.
+const DEEP_EQUAL: Mode = Mode {
+    all: false,
+    no_whitespace: false,
+};
+
+/// How [`node_equal`] compares children.
+#[derive(Clone, Copy)]
+struct Mode {
+    /// Comments and processing instructions count (for `assert-xml`).
+    all: bool,
+    /// Whitespace-only text nodes are left out.
+    no_whitespace: bool,
+}
+
 /// The children deep-equal compares: comments and processing
-/// instructions are ignored unless `all` is set.
-fn children(n: &NodeHandle, all: bool) -> Vec<NodeHandle> {
+/// instructions are ignored unless `all` is set, and whitespace-only
+/// text nodes with `no_whitespace`.
+fn children(n: &NodeHandle, mode: Mode) -> Vec<NodeHandle> {
     n.children()
         .filter(|c| {
-            all || !matches!(
-                c.kind(),
-                NodeKind::Comment | NodeKind::ProcessingInstruction
-            )
+            mode.all
+                || !matches!(
+                    c.kind(),
+                    NodeKind::Comment | NodeKind::ProcessingInstruction
+                )
+        })
+        .filter(|c| {
+            !(mode.no_whitespace
+                && c.kind() == NodeKind::Text
+                && c.string_value().trim().is_empty())
         })
         .collect()
 }
@@ -90,24 +112,23 @@ fn same_name(a: &NodeHandle, b: &NodeHandle) -> bool {
     }
 }
 
-/// Node comparison of `fn:deep-equal`. With `all`, comments and processing
-/// instructions count too (for `assert-xml`).
-fn node_equal(a: &NodeHandle, b: &NodeHandle, all: bool) -> bool {
+/// Node comparison of `fn:deep-equal`, children compared as `mode` says.
+fn node_equal(a: &NodeHandle, b: &NodeHandle, mode: Mode) -> bool {
     if a.kind() != b.kind() {
         return false;
     }
     match a.kind() {
-        NodeKind::Document => list_equal(&children(a, all), &children(b, all), all),
+        NodeKind::Document => list_equal(&children(a, mode), &children(b, mode), mode),
         NodeKind::Element => {
             if !same_name(a, b) {
                 return false;
             }
             let (xa, xb): (Vec<_>, Vec<_>) = (a.attributes().collect(), b.attributes().collect());
-            if xa.len() != xb.len() || !xa.iter().all(|x| xb.iter().any(|y| node_equal(x, y, all)))
+            if xa.len() != xb.len() || !xa.iter().all(|x| xb.iter().any(|y| node_equal(x, y, mode)))
             {
                 return false;
             }
-            list_equal(&children(a, all), &children(b, all), all)
+            list_equal(&children(a, mode), &children(b, mode), mode)
         }
         NodeKind::Attribute | NodeKind::ProcessingInstruction | NodeKind::Namespace => {
             same_name(a, b) && a.string_value() == b.string_value()
@@ -116,8 +137,8 @@ fn node_equal(a: &NodeHandle, b: &NodeHandle, all: bool) -> bool {
     }
 }
 
-fn list_equal(a: &[NodeHandle], b: &[NodeHandle], all: bool) -> bool {
-    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| node_equal(x, y, all))
+fn list_equal(a: &[NodeHandle], b: &[NodeHandle], mode: Mode) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| node_equal(x, y, mode))
 }
 
 /// Whether `actual` holds the same items as `expected` in any order.
@@ -143,5 +164,29 @@ pub fn permutation(actual: &Sequence, expected: &Sequence) -> bool {
 /// equal, comments and processing instructions included.
 #[must_use]
 pub fn xml_equal(a: &NodeHandle, b: &NodeHandle) -> bool {
-    node_equal(a, b, true)
+    node_equal(
+        a,
+        b,
+        Mode {
+            all: true,
+            no_whitespace: false,
+        },
+    )
+}
+
+/// Whether two parsed XML fragments are equal as [`xml_equal`] says, with
+/// whitespace-only text nodes left out on both sides. The XSLT 3.0 suite's
+/// expected results assume this: some are indented where the result is
+/// not, and some leave out whitespace their source documents give the
+/// result (`docs/testing/xslt30.md`, Martin's choice, 25 November 2026).
+#[must_use]
+pub fn xml_equal_without_whitespace(a: &NodeHandle, b: &NodeHandle) -> bool {
+    node_equal(
+        a,
+        b,
+        Mode {
+            all: true,
+            no_whitespace: true,
+        },
+    )
 }

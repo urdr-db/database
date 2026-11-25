@@ -67,8 +67,8 @@ pub use fulltext::{
     use_fulltext_indexes,
 };
 pub use index::{
-    DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, document_calls, index_scans,
-    use_path_index,
+    DocumentCall, IndexPath, IndexStep, ScanRef, ValueKey, ValueTest, counts_its_argument,
+    document_calls, index_scans, use_path_index,
 };
 pub use inline::inline_document_sources;
 pub use keyed::{KeyedPredicate, keyed_predicate};
