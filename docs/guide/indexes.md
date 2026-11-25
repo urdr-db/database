@@ -98,6 +98,16 @@ programs can do the same as an import with
 `Session::defer_value_index` before storing and
 `Session::build_value_indexes` after.
 
+**One big document:** a single document of more than 16 MB is stored a
+piece at a time, so storing it does not need memory for the whole of
+it. Its full-text and range entries are added just after its store
+commits, again a piece at a time; until then, searches and range
+comparisons in its collection read the text, with the same answers. A
+range index whose key looks outside the node it indexes (`../@id`,
+`root()`, `//x`) needs the document read whole for that step, so on a
+document of several GB prefer keys that look only down, such as
+`@when` or `form/orth`.
+
 Building the index at the end pauses every write to the whole database,
 not just the collection being imported, like a shop closing its doors
 while it restocks one shelf. So it needs `manage` on the database, the
@@ -187,7 +197,8 @@ finishes it.
 **API:** the clients' `defer_value_index` / `deferValueIndex` turn it
 off and `build_value_indexes` / `buildValueIndexes` build every deferred
 index; Studio's index screen has **Defer for an import** and **Build
-now**. In Rust, `Catalog::defer_value_index(collection)`,
+now**, and a collection's menu in Browse has **Defer value index for an
+import…** for anyone who may write it. In Rust, `Catalog::defer_value_index(collection)`,
 `Catalog::build_value_indexes()`, `CollectionInfo::values_deferred` and
 `CollectionInfo::indexes_deferred`. `urdr import` and
 `\import` do this for you for imports of 16 MB or more (see

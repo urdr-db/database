@@ -24,7 +24,7 @@ mod types;
 mod update;
 
 pub use analyze::{Program, analyze, analyze_program, analyze_query, analyze_with_libraries};
-pub use context::{ModuleResolver, NoModules, SchemaImportError, StaticContext};
+pub use context::{LibrarySource, ModuleResolver, NoModules, SchemaImportError, StaticContext};
 pub use error::StaticError;
 pub use names::{ExpandedName, ns};
 pub use output::{OutputDeclarations, output_declarations};

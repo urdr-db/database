@@ -11,7 +11,8 @@ use urdr_xq_syntax::ast::*;
 use urdr_xq_syntax::{Language, ParseOptions, Span, Version, parse};
 
 use crate::context::{
-    BUILTIN_COLLATIONS, ModuleResolver, SchemaImportError, StaticContext, UCA_COLLATION,
+    BUILTIN_COLLATIONS, LibrarySource, ModuleResolver, SchemaImportError, StaticContext,
+    UCA_COLLATION,
 };
 use crate::error::StaticError;
 use crate::names::{ExpandedName, collapse, ns};
@@ -398,6 +399,15 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     fn run(mut self, module: &mut Module) -> R {
         self.declare(module)?;
         self.finish(module)
+    }
+
+    /// The analyzer of a library module found at `source`'s place, which
+    /// becomes its static base URI.
+    fn placed(mut self, source: &LibrarySource) -> Self {
+        if let Some(place) = &source.location {
+            self.base_uri = Some(place.clone());
+        }
+        self
     }
 
     /// Builds the module's own static context and collects its declarations.
@@ -1000,7 +1010,10 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
                     format!("the module '{uri}' is imported twice"),
                 );
             }
-            let exports = load_library(self.g, uri, locations, *span)?;
+            let base = self.base_uri.clone();
+            let main = self.library.is_none();
+            let exports = load_library(self.g, uri, locations, base.as_deref(), *span)
+                .map_err(|e| if main { e.via_import(*span) } else { e })?;
             // In XQuery 1.0, the types and declarations its interface names
             // must be in this module's in-scope schema definitions (dropped
             // in 3.0).
@@ -2334,12 +2347,22 @@ fn load_library(
     g: &mut Global<'_>,
     namespace: &str,
     locations: &[String],
+    base: Option<&str>,
     span: Span,
 ) -> R<Exports> {
     if let Some(e) = g.modules.get(namespace) {
         return Ok(e.clone());
     }
-    let sources = g.resolver.resolve(namespace, locations);
+    let sources = match g.resolver.library(namespace, locations, base) {
+        Ok(sources) => sources,
+        Err(why) => {
+            return err(
+                "XQST0059",
+                span,
+                format!("no module with namespace '{namespace}' was found: {why}"),
+            );
+        }
+    };
     if sources.is_empty() {
         return err(
             "XQST0059",
@@ -2358,7 +2381,8 @@ fn load_library(
             xml11: g.ctx.xml11,
             update: g.ctx.update,
         };
-        let module = parse(&src, options).map_err(|e| StaticError::from(e).in_module(namespace))?;
+        let module = parse(&src.text, options)
+            .map_err(|e| StaticError::from(e).in_source(namespace, &src))?;
         let Some(decl) = &module.module_decl else {
             return err(
                 "XQST0059",
@@ -2373,28 +2397,29 @@ fn load_library(
                 "a module namespace must not be empty",
                 decl.span,
             )
-            .in_module(namespace));
+            .in_source(namespace, &src));
         }
         if !valid_uri(&declared) {
             return err("XQST0046", span, format!("'{declared}' is not a valid URI"));
         }
         g.files += 1;
-        modules.push((module, declared, g.files));
+        modules.push((module, declared, g.files, src));
     }
-    for (module, declared, file) in &mut modules {
+    for (module, declared, file, src) in &mut modules {
         let exports = ModuleAnalyzer::new(g, Some(declared.clone()), *file)
+            .placed(src)
             .declare(module)
-            .map_err(|e| e.in_module(declared))?;
+            .map_err(|e| e.in_source(declared, src))?;
         let entry = g.modules.entry(declared.clone()).or_default();
         entry.functions.extend(exports.functions);
         entry.variables.extend(exports.variables);
     }
-    for (module, declared, file) in &mut modules {
-        let mut a = ModuleAnalyzer::new(g, Some(declared.clone()), *file);
-        a.declare(module).map_err(|e| e.in_module(declared))?;
-        a.finish(module).map_err(|e| e.in_module(declared))?;
+    for (module, declared, file, src) in &mut modules {
+        let mut a = ModuleAnalyzer::new(g, Some(declared.clone()), *file).placed(src);
+        a.declare(module).map_err(|e| e.in_source(declared, src))?;
+        a.finish(module).map_err(|e| e.in_source(declared, src))?;
     }
-    for (module, declared, _) in &modules {
+    for (module, declared, _, _) in &modules {
         let mut types = Vec::new();
         for d in &module.prolog {
             match d {
@@ -2423,14 +2448,15 @@ fn load_library(
             .extend(types);
     }
     // Errors inside a module are reported before a namespace mismatch.
-    if let Some((_, declared, _)) = modules.iter().find(|(_, d, _)| d != namespace) {
+    if let Some((_, declared, _, _)) = modules.iter().find(|(_, d, _, _)| d != namespace) {
         return err(
             "XQST0059",
             span,
             format!("the module found for '{namespace}' has namespace '{declared}'"),
         );
     }
-    g.libraries.extend(modules.into_iter().map(|(m, _, _)| m));
+    g.libraries
+        .extend(modules.into_iter().map(|(m, _, _, _)| m));
     Ok(g.modules.get(namespace).cloned().unwrap_or_default())
 }
 

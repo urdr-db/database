@@ -301,6 +301,31 @@ pub trait ModuleSource: fmt::Debug + Send + Sync {
     /// there is none.
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
 
+    /// The library modules for `namespace`, with their places, as
+    /// [`urdr_xq_analyze::ModuleResolver::library`]: `locations` are the
+    /// caller's hints, or the `at` hints of a loaded module's own import,
+    /// whose static base URI is `base`. By default
+    /// [`ModuleSource::resolve`], with no places.
+    ///
+    /// # Errors
+    /// As [`urdr_xq_analyze::ModuleResolver::library`].
+    fn library(
+        &self,
+        namespace: &str,
+        locations: &[String],
+        base: Option<&str>,
+    ) -> Result<Vec<urdr_xq_analyze::LibrarySource>, String> {
+        let _ = base;
+        Ok(self
+            .resolve(namespace, locations)
+            .into_iter()
+            .map(|text| urdr_xq_analyze::LibrarySource {
+                text,
+                location: None,
+            })
+            .collect())
+    }
+
     /// The schema for `namespace` that a loaded module's `import schema`
     /// finds, as [`urdr_xq_analyze::ModuleResolver::schema`]; by default
     /// none can be imported (`XQST0009`).

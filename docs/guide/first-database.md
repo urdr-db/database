@@ -176,7 +176,8 @@ stored 2 documents, created 3 collections, skipped 0 files, 0 failed
 
 Each sub-folder became a sub-collection: `letters`, `letters/1850` and
 `letters/1851`. Schemas, stylesheets and XQuery files in the folder are
-stored too; other files, such as a README, are skipped. Running the
+stored too; other files, such as a README, are skipped (`--all` keeps
+them, byte for byte). Running the
 same import again replaces the documents, so you can re-import after
 editing the files. In Studio, **Upload folder** in a collection does the
 same; the TypeScript client has `importFiles`, and `importPath` in

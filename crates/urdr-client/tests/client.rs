@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use urdr_client::{
-    Bulk, Client, ClientError, Compaction, ConnectOptions, Grant, Holder, ImportOptions, Privilege,
-    Query, Transform, v1,
+    Bulk, Client, ClientError, Compaction, ConnectOptions, Grant, Holder, ImportFiles,
+    ImportOptions, Privilege, Query, Transform, v1,
 };
 use urdr_engine::{AccessControl, Engine, ScramCredential};
 use urdr_server::{Limits, Server, Shared, tls};
@@ -294,6 +294,45 @@ async fn import_a_folder_tree() {
 }
 
 #[tokio::test]
+async fn import_every_file_when_asked() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("ed").await.unwrap();
+    let src = tempfile::tempdir().unwrap();
+    let root = src.path();
+    std::fs::create_dir_all(root.join("facs")).unwrap();
+    std::fs::write(root.join("1.xml"), "<r>1</r>").unwrap();
+    std::fs::write(
+        root.join("__contents__.xml"),
+        r#"<collection xmlns="http://exist.sourceforge.net/NS/exist" name="/db/ed"/>"#,
+    )
+    .unwrap();
+    std::fs::write(root.join("facs/p1.png"), [0x89, b'P', b'N', b'G']).unwrap();
+    std::fs::write(root.join(".hidden"), "x").unwrap();
+
+    let known = db.import(root, "ed", "c").await.unwrap();
+    assert_eq!(known.stored, 1);
+    assert!(known.skipped.contains(&root.join("__contents__.xml")));
+    assert!(known.skipped.contains(&root.join("facs/p1.png")));
+
+    let options = ImportOptions {
+        files: ImportFiles::All,
+        ..ImportOptions::default()
+    };
+    let all = db.import_with(root, "ed", "c", options).await.unwrap();
+    assert_eq!(all.stored, 2, "{:?}", all.failed);
+    let mut skipped = all.skipped.clone();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [root.join(".hidden"), root.join("__contents__.xml")]
+    );
+    let png = db.retrieve("ed", "c/facs/p1.png").await.unwrap();
+    assert_eq!(png.kind, urdr_client::v1::ResourceKind::Binary);
+    assert_eq!(png.data, [0x89, b'P', b'N', b'G']);
+}
+
+#[tokio::test]
 async fn imports_keep_two_documents_in_flight() {
     let server = start().await;
     let mut db = admin(&server).await;
@@ -414,6 +453,7 @@ async fn bulk_imports_build_the_value_index_at_their_end() {
     let bulk = ImportOptions {
         compaction: Compaction::Never,
         bulk: Bulk::Always,
+        ..ImportOptions::default()
     };
     let report = db.import_with(root, "dict", "c", bulk).await.unwrap();
     assert!(report.bulk && report.stored == 2 && report.compacted.is_none());

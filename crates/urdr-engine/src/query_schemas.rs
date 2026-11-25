@@ -19,7 +19,8 @@
 //! Compiled schemas are kept in [`crate::schema_cache`], so a schema is
 //! compiled once, not on every query.
 //!
-//! Library modules (`import module`) are not resolved on the server.
+//! Library modules (`import module`) are found by
+//! [`crate::query_modules`].
 
 use std::sync::Arc;
 

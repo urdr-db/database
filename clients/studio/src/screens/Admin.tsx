@@ -15,6 +15,7 @@ import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { accessFrom, SERVER_PRIVILEGE_TEXT, SERVER_PRIVILEGES, sourceText, type Level, type ServerPrivilege, type Sourced } from "../lib/access";
 import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
+import type { Mode } from "../lib/mode";
 import type { Permissions } from "../lib/perms";
 import { forgetServer, loadServers, recolourServer, SERVER_COLOURS, type SavedServer } from "../lib/servers";
 import { hasKeptSession, type Session } from "../lib/session";
@@ -23,7 +24,7 @@ import type { ThemeChoice } from "../lib/theme";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
-type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "indexes";
+export type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "indexes";
 
 /** The sections, in two groups: what is the user's own, and the server's. */
 const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "index"; group?: string }[] = [
@@ -78,6 +79,11 @@ export interface AdminProps {
   /** After a change that may change the user's own permissions. */
   onChanged(): void;
   onLogOut(): void;
+  /** Edit shows only the You group; Manage adds the Server group
+   * (decision `studio-modes`). Manage when not given. */
+  mode?: Mode;
+  /** A section to show, such as a search command asks for. */
+  goto?: { section: Section; n: number };
 }
 
 /** The user's own sign-ins from the server log, and how long it reaches back. */
@@ -90,7 +96,7 @@ interface SignIns {
 /** Sign-ins shown on My account. */
 const SIGN_INS = 5;
 
-export function Admin({ client, session, perms, theme, onTheme, onChanged, onLogOut }: AdminProps) {
+export function Admin({ client, session, perms, theme, onTheme, onChanged, onLogOut, mode = "manage", goto }: AdminProps) {
   const manager = perms.canManageUsers();
   // Restoring and deleting backups need the admin role (decision `database-backup`).
   const admin = perms.isAdmin();
@@ -179,9 +185,24 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
 
   const [explorerWidth, setExplorerWidth] = useStoredSize(explorerName("admin"), EXPLORER, "explorer");
   // Schema sites are the administrators' to change, so only they see them.
+  // In Edit only the user's own sections show.
   const visible = SECTIONS.filter(
-    (s) => (manager || (s.id !== "users" && s.id !== "roles")) && (admin || s.id !== "schemas"),
+    (s) =>
+      (manager || (s.id !== "users" && s.id !== "roles")) &&
+      (admin || s.id !== "schemas") &&
+      (mode === "manage" || s.id === "account" || s.id === "studio"),
   );
+  // A section asked for, and back to My account when the one shown goes
+  // away (a switch to Edit).
+  useEffect(() => {
+    if (goto) go(goto.section);
+    // Only a new request moves; `go` only sets state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [goto?.n]);
+  useEffect(() => {
+    if (!visible.some((s) => s.id === section)) go("account");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode]);
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
 

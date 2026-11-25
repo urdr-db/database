@@ -23,6 +23,9 @@ you want the full detail, but you should not need to.
   data, right-click menus, and opening the guide's examples as queries.
 - [What works today](what-works.md): which features you can use, and from
   which tool (shell, HTTP, TypeScript or Rust client).
+- [Coming from eXist-db or BaseX](migrating.md): what changes in your
+  queries (paths, modules, update syntax, full text), and moving your
+  data over with `urdr import`.
 - Tutorials
   - [Load a TEI corpus](tutorials/tei-corpus.md): import a small corpus
     of letters, get past the namespace trap, and ask first questions:
@@ -51,6 +54,9 @@ you want the full detail, but you should not need to.
   - [Running XSLT stylesheets](xslt.md): turning stored XML into HTML,
     text or other XML with a stored or sent stylesheet, and getting back
     every file it writes.
+  - [Library modules](modules.md): storing shared XQuery code in a
+    database, importing it with `import module ... at`, and who may load
+    whose code.
   - [Checking documents against a schema](validation.md): XML Schema
     validation of stored documents and drafts, from the shell, HTTP and
     the clients.

@@ -1,4 +1,4 @@
-import { connectWebSocket, UrdrError, type Client } from "@urdr/client";
+import { connectWebSocket, SUBPROTOCOL, UrdrError, websocketUrl, type Client } from "@urdr/client";
 import { begin, failure, logged } from "./requests";
 import { serverUrl } from "./servers";
 import { DESIGN, DESKTOP } from "./app";
@@ -192,4 +192,40 @@ export function describeError(e: unknown): string {
   if (e instanceof Error) return e.message;
   if (typeof Event !== "undefined" && e instanceof Event) return "the server could not be reached";
   return String(e);
+}
+
+/**
+ * Whether a server answers at `address`: a WebSocket opens there within
+ * `ms`, and closes again without logging in. The offline app's start
+ * screen asks this of the saved servers, to show the login only when one
+ * can be reached.
+ */
+export function probeServer(address: string, ms = 1500): Promise<boolean> {
+  if (DESIGN) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let socket: { close(): void; onopen: unknown; onerror: unknown; onclose: unknown } | undefined;
+    let done = false;
+    const end = (answered: boolean) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        socket?.close();
+      } catch {
+        // Already closed.
+      }
+      resolve(answered);
+    };
+    const timer = setTimeout(() => end(false), ms);
+    try {
+      const url = websocketUrl(serverUrl(address));
+      const s = DESKTOP ? new NativeSocket(url, SUBPROTOCOL) : new WebSocket(url, SUBPROTOCOL);
+      socket = s;
+      s.onopen = () => end(true);
+      s.onerror = () => end(false);
+      s.onclose = () => end(false);
+    } catch {
+      end(false);
+    }
+  });
 }

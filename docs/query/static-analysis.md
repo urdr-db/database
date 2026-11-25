@@ -17,7 +17,14 @@ every namespace prefix declared, are prolog settings given at most once.
    analyzes the library modules, and makes their public functions and
    variables visible. Modules may import each other; all files with the
    same target namespace are declared before any of them is analyzed
-   further.
+   further. The resolver's `library` method gets the `at` hints as
+   written and the importing module's static base URI; each module it
+   returns may carry a place (`LibrarySource::location`), which becomes
+   that module's static base URI and names it in errors inside it
+   (`StaticError::location`, with line and column, and
+   `StaticError::import_span`, the main module's import that led there).
+   A host that gives a reason for finding nothing gets `XQST0059` with
+   that reason.
 3. Walks every expression, resolves names **in place** (each
    `Name::uri` is set; the empty string means no namespace) and checks
    scopes.

@@ -55,6 +55,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-word-breaks`](fulltext-word-breaks.md) | 2026-11-24 | TEI milestones with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
+| [`import-all-files`](import-all-files.md) | 2026-11-25 | A folder import keeps other files, byte for byte, only when asked (`--all`), never hidden ones; eXist-db's `__contents__.xml` backup descriptors are always skipped |
 | [`index-admin`](index-admin.md) | 2026-11-23 | Range indexes and the value index switch are managed from every tool with `CreateRangeIndex`, `DropRangeIndex` and `SetCollectionSettings` (protocol 1.10), needing `manage` on the collection |
 | [`lemma-lists`](lemma-lists.md) | 2026-11-24 | Czech and Latin lemma lists come from UD Czech-CAC and Latin-LLCT (CC BY-SA) with ending rules; lemmas are indexed only where an index turns them on |
 | [`list-indexes`](list-indexes.md) | 2026-11-21 | Clients list each collection's value index state and full-text indexes with `ListIndexes` |
@@ -63,6 +64,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`login-tokens`](login-tokens.md) | 2026-11-23 | Clients ask for a login token with `CreateToken` (protocol 1.9) and log in again with the `TOKEN` login, sharing the HTTP API's tokens; Studio keeps one per tab so a reload stays logged in |
 | [`medieval-latin-rules`](medieval-latin-rules.md) | 2026-11-20 | Medieval Latin spelling rules are on for Latin text by default, switchable per collection |
 | [`memory-allocator`](memory-allocator.md) | 2026-11-21 | The `urdr` server binary uses mimalloc instead of the system allocator |
+| [`module-imports`](module-imports.md) | 2026-11-25 | A stored library module loads only if everyone who may change it holds all of the caller's privileges; relative locations in a query use its `declare base-uri`, then its context document; plans that import modules are kept, checked against module stamps |
 | [`mysql-baseline`](mysql-baseline.md) | 2026-11-21 | MySQL is a relational speed reference: entry rows plus a folded lemma table, with XML parsing counted in its load |
 | [`offline-validation`](offline-validation.md) | 2026-11-24 | Studio validates documents without a server by running Urdr's own validators compiled to WebAssembly (`urdr-validate-wasm`), sharing the server's checking rules from `urdr_xml_validate::check` |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
@@ -99,6 +101,8 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`studio-docker-layer`](studio-docker-layer.md) | 2026-11-24 | `Dockerfile.studio` puts a Studio built from the checkout on an existing server image, any published tag (`latest` by default), so trying Studio in Docker needs no Rust |
 | [`studio-history`](studio-history.md) | 2026-11-23 | Studio keeps its page, Browse's place and the guide page in the address's hash, so Back and Forward move through Studio and an address reopens its place after the login |
 | [`studio-home`](studio-home.md) | 2026-11-24 | Studio's Home is one launchpad that works without a server and adds a Server band, database sizes and backups and the server log when logged in; read on open and with Refresh, never polled |
+| [`studio-modes`](studio-modes.md) | 2026-11-25 | Studio has Edit and Manage views; Edit hides Logs, Settings › Server and the server's numbers; anyone who manages something switches in the title bar, others are always in Edit |
+| [`studio-start`](studio-start.md) | 2026-11-25 | Studio's start screen keeps the ink on the left half; the right half is the login, and in the offline and desktop apps the latest projects above it, with the login folded while no saved server answers |
 | [`studio-projects`](studio-projects.md) | 2026-11-23 | Studio keeps users' own files in projects in the browser or a disk folder, apart from the database; saving to the database is an ordinary checked store |
 | [`studio-serving`](studio-serving.md) | 2026-11-21 | The server serves a built Studio under `/studio/` from a folder named in its configuration |
 | [`studio-settings`](studio-settings.md) | 2026-11-24 | Studio's Admin becomes Settings: My account, Studio preferences, and users and roles in a side panel with an access table; recent sign-ins for admins only |
@@ -117,6 +121,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
+| [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); revisit when multi-GB documents are stored or replaced short of memory |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
 | [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |

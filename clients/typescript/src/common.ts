@@ -31,6 +31,7 @@ export {
   IMPORT_BINARY_EXTENSIONS,
   IMPORT_XML_EXTENSIONS,
   importKind,
+  isExistContents,
   type ImportEntry,
   type ImportOptions,
   type ImportProgress,

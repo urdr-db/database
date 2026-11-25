@@ -19,6 +19,9 @@ same folder, so the shell (`urdr import`, `\import`), the Rust client,
 the engine's `Session::import`, the TypeScript client and Studio all use
 this list.
 
+Decision `import-all-files` adds an option that stores the other files
+too, byte for byte, and skips eXist-db's backup descriptors.
+
 Chosen over a new collection named after the folder, which is what
 uploading a folder does in file managers but differs from the shell, and
 over storing only `.xml` files, which would skip the schemas and queries

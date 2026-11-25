@@ -25,7 +25,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_bufmgr::btree::BTree;
-use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex};
+use urdr_fulltext::{BUILD_MEMORY, FullTextDef, FullTextHandle, FullTextIndex, FullTextParts};
 use urdr_index::pipeline::BuildDoc;
 use urdr_index::{
     IndexError, KeyEvaluator, PathIndex, REBUILD_MEMORY, RangeIndex, RangeIndexDef,
@@ -33,7 +33,7 @@ use urdr_index::{
 };
 use urdr_io::Fs;
 use urdr_nodestore::{
-    NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument, StreamParser,
+    ChunkCursor, NodeStore, NodeStoreError, OrdPath, ParsedDocument, StoredDocument, StreamParser,
 };
 use urdr_txn::{Database, Snapshot, Txn, TxnError, VTree, WallClock};
 use urdr_xml_parse::Event;
@@ -245,6 +245,13 @@ const STREAM_BATCH: usize = 64 * 1024;
 /// Bytes each of a streamed document's sorts keeps in memory before it
 /// writes runs to files.
 const STREAM_SORT_MEMORY: usize = 64 << 20;
+
+/// Chunks of a big document read at a time when its entries are removed.
+const STREAM_CHUNKS: usize = 1024;
+
+/// Full-text units, or range index targets, of a big document read at a
+/// time, with their subtrees and ancestors.
+const UNITS_PER_PART: usize = 4096;
 const BLOB_PART: usize = 960;
 const ID_STEP: u64 = 1024;
 
@@ -1430,8 +1437,13 @@ impl<F: Fs + Clone> Catalog<F> {
     }
 
     /// Removes the index entries of the XML document `d`, keeping its
-    /// nodes.
+    /// nodes. A document of more than the stream threshold
+    /// ([`set_stream_min_bytes`](Self::set_stream_min_bytes)) is read a
+    /// part at a time.
     async fn remove_entries(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
+        if d.size >= self.stream_min.get() as u64 {
+            return self.remove_entries_in_parts(txn, d).await;
+        }
         if let Some(doc) = self.nodes.read(txn.snapshot(), d.id).await? {
             let doc = Arc::new(doc);
             let mark = self.deferral(d.collection).await?;
@@ -1478,6 +1490,169 @@ impl<F: Fs + Clone> Catalog<F> {
             self.paths.remove(txn, &doc).await?;
         }
         Ok(())
+    }
+
+    /// [`remove_entries`](Self::remove_entries) of a big document: its
+    /// full-text entries from its units read a batch at a time, its path
+    /// and value entries from its records read a few chunks at a time.
+    /// Only range entries still need the document whole.
+    async fn remove_entries_in_parts(&self, txn: &Txn<F>, d: &DocumentInfo) -> Result<()> {
+        let snapshot = txn.snapshot();
+        let Some(mut cursor) = self.nodes.open_cursor(snapshot, d.id).await? else {
+            return Ok(());
+        };
+        let mark = self.deferral(d.collection).await?;
+        let pending = pending_key(d.collection, d.id);
+        let waiting = self.maybe_pending.get()
+            && self.meta.get(&self.db, snapshot, &pending).await?.is_some();
+        if waiting {
+            self.meta.delete(txn, &pending).await?;
+        }
+        // Full-text and range entries first: they find the document's
+        // nodes in the path index.
+        if mark != Some(true) && !waiting {
+            for i in &self.fulltexts_of(snapshot, d.collection).await? {
+                let h = self.fulltext_handle(i)?;
+                if self.fulltext.indexed(snapshot, &h, d.id).await? {
+                    let parts = self.fulltext_parts(snapshot, &h, &cursor).await?;
+                    parts.remove(&self.fulltext, txn).await?;
+                }
+            }
+            self.range_entries_in_parts(txn, d.collection, &cursor, false)
+                .await?;
+        }
+        let names = self.nodes.name_table().await?;
+        let mut paths = self.paths.entries(d.id, STREAM_SORT_MEMORY).await?;
+        // A deferred value index drops the entries of documents that are
+        // gone when it is built.
+        let mut values = if mark.is_none() {
+            Some(self.values.entries(d.id, STREAM_SORT_MEMORY).await?)
+        } else {
+            None
+        };
+        while !cursor.is_done() {
+            let records = self
+                .nodes
+                .read_next(snapshot, &mut cursor, STREAM_CHUNKS)
+                .await?
+                .into_records()?;
+            let postings = paths.push(&self.paths, &records, names.map()).await?;
+            if let Some(v) = &mut values {
+                v.push(&records, postings).await?;
+            }
+        }
+        if let Some(v) = values {
+            v.remove_from(&self.values, txn).await?;
+        }
+        paths.remove(&self.paths, txn).await?;
+        Ok(())
+    }
+
+    /// Adds (or removes) the entries of the document `cursor` reads in
+    /// the range indexes of collection `coll`. For an index whose keys
+    /// read only their node's subtree, the target's nodes are read
+    /// [`UNITS_PER_PART`] at a time; the other indexes read the document
+    /// whole, once.
+    async fn range_entries_in_parts(
+        &self,
+        txn: &Txn<F>,
+        coll: u64,
+        cursor: &ChunkCursor,
+        add: bool,
+    ) -> Result<()> {
+        let snapshot = txn.snapshot();
+        let doc = cursor.doc_id();
+        let indexes = self.indexes_of(snapshot, coll).await?;
+        if indexes.is_empty() {
+            return Ok(());
+        }
+        let eval = self.evaluator.borrow().clone();
+        let mut whole: Option<Arc<StoredDocument>> = None;
+        for i in &indexes {
+            let h = self.range_handle(i)?;
+            let in_parts = h
+                .def()
+                .fields
+                .iter()
+                .all(|f| eval.reads_subtree_only(&f.expr));
+            if !in_parts {
+                if whole.is_none() {
+                    whole = self.nodes.read(snapshot, doc).await?.map(Arc::new);
+                }
+                if let Some(stored) = &whole {
+                    if add {
+                        self.ranges
+                            .add(txn, &h, &*eval, &self.paths, stored)
+                            .await?;
+                    } else {
+                        self.ranges
+                            .remove(txn, &h, &*eval, &self.paths, stored)
+                            .await?;
+                    }
+                }
+                continue;
+            }
+            let mut parts = if add {
+                self.ranges.add_parts(&h, doc)
+            } else {
+                match self.ranges.remove_parts(txn, &h, doc).await? {
+                    Some(p) => p,
+                    None => continue,
+                }
+            };
+            let ids = self.paths.match_paths(&h.def().target);
+            let targets: Vec<OrdPath> = self
+                .paths
+                .lookup(snapshot, &ids, Some(doc))
+                .await?
+                .into_iter()
+                .map(|p| p.label)
+                .collect();
+            for batch in targets.chunks(UNITS_PER_PART) {
+                let part = self
+                    .nodes
+                    .read_partial_at(snapshot, cursor, batch)
+                    .await?
+                    .ok_or_else(|| corrupt(format!("nodes of document {doc} are missing")))?;
+                parts.push(txn, &*eval, &Arc::new(part), batch).await?;
+            }
+            parts.finish(txn).await?;
+        }
+        Ok(())
+    }
+
+    /// The full-text entries of the document `cursor` reads in index
+    /// `h`, collected from its units read [`UNITS_PER_PART`] at a time.
+    async fn fulltext_parts(
+        &self,
+        snapshot: &Snapshot,
+        h: &FullTextHandle,
+        cursor: &ChunkCursor,
+    ) -> Result<FullTextParts<F>> {
+        let doc = cursor.doc_id();
+        let mut ids = Vec::new();
+        for t in &h.def().units {
+            ids.extend(self.paths.match_paths(t));
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        let units: Vec<OrdPath> = self
+            .paths
+            .lookup(snapshot, &ids, Some(doc))
+            .await?
+            .into_iter()
+            .map(|p| p.label)
+            .collect();
+        let mut parts = self.fulltext.parts(h, doc, STREAM_SORT_MEMORY).await?;
+        for batch in units.chunks(UNITS_PER_PART) {
+            let part = self
+                .nodes
+                .read_partial_at(snapshot, cursor, batch)
+                .await?
+                .ok_or_else(|| corrupt(format!("units of document {doc} are missing")))?;
+            parts.push(h, &part, batch).await?;
+        }
+        Ok(parts)
     }
 
     /// Writes the entry for a new or replaced document; returns it.
@@ -1636,22 +1811,14 @@ impl<F: Fs + Clone> Catalog<F> {
                 txn.abort().await?;
                 continue;
             }
-            if let Some(stored) = self.nodes.read(snapshot, doc).await? {
+            if let Some(cursor) = self.nodes.open_cursor(snapshot, doc).await? {
                 for i in &self.fulltexts_of(snapshot, coll).await? {
                     let h = self.fulltext_handle(i)?;
-                    self.fulltext.add(&txn, &h, &self.paths, &stored).await?;
+                    let parts = self.fulltext_parts(snapshot, &h, &cursor).await?;
+                    parts.add(&self.fulltext, &txn).await?;
                 }
-                let indexes = self.indexes_of(snapshot, coll).await?;
-                if !indexes.is_empty() {
-                    let stored = Arc::new(stored);
-                    let eval = self.evaluator.borrow().clone();
-                    for i in &indexes {
-                        let h = self.range_handle(i)?;
-                        self.ranges
-                            .add(&txn, &h, &*eval, &self.paths, &stored)
-                            .await?;
-                    }
-                }
+                self.range_entries_in_parts(&txn, coll, &cursor, true)
+                    .await?;
             }
             self.meta.delete(&txn, &k).await?;
             txn.commit().await?;

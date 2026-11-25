@@ -3,13 +3,22 @@
 //!
 //! ```text
 //! urdr-storebench <file.xml> <work-dir> [--cache-mb M] [--split yes|no]
+//!                 [--indexes yes|no] [--replace yes|no] [--stream-mb N]
 //! ```
 //!
 //! With `--split yes` (the default) the document is parsed first, as the
 //! server does on the caller's thread, and its text freed before it is
 //! stored, so parsing and storing show separately; with `no` it is
-//! stored from its text in one step. Peak resident memory comes
-//! from `/proc/self/status` and is reset between steps on Linux.
+//! stored from its text in one step, a batch at a time when it is over
+//! 16 MB. `--indexes yes` declares a full-text index on `//item` and a
+//! range index on `//item/@id` first (XMark's items), and times
+//! `Catalog::index_pending` after the commit, which fills them for a
+//! document stored in batches. `--replace yes` then stores the document
+//! again under the same name, which removes the old version's entries.
+//! `--stream-mb` sets the size above which `store_xml` stores in batches
+//! (default 16; a big value stores whole, as before).
+//! Peak resident memory comes from `/proc/self/status` and is reset
+//! between steps on Linux.
 
 use std::future::Future;
 use std::path::PathBuf;
@@ -22,13 +31,16 @@ use std::time::Instant;
 
 use urdr_bufmgr::BufferConfig;
 use urdr_catalog::{Catalog, CollectionSettings};
+use urdr_fulltext::FullTextDef;
+use urdr_index::{KeyField, KeyType, NameTest, NodeTest, RangeIndexDef, Step, StepAxis};
 use urdr_io::PoolFs;
 use urdr_nodestore::ParsedDocument;
 use urdr_storage_api::PAGE_SIZE;
 use urdr_txn::{Database, DbConfig, SystemClock};
 use urdr_wal::WalConfig;
 
-const USAGE: &str = "usage: urdr-storebench <file.xml> <work-dir> [--cache-mb M] [--split yes|no]";
+const USAGE: &str = "usage: urdr-storebench <file.xml> <work-dir> [--cache-mb M] [--split yes|no] \
+                     [--indexes yes|no] [--replace yes|no] [--stream-mb N]";
 
 struct Unpark(Thread);
 
@@ -71,11 +83,15 @@ fn run(args: &[String]) -> Result<(), String> {
     let [file, work, rest @ ..] = args else {
         return Err(USAGE.into());
     };
-    let (mut cache_mb, mut split) = (1024u64, true);
+    let (mut cache_mb, mut split, mut indexes, mut replace) = (1024u64, true, false, false);
+    let mut stream_mb: Option<usize> = None;
     for pair in rest.chunks(2) {
         match pair {
             [k, v] if k == "--cache-mb" => cache_mb = v.parse().map_err(|_| USAGE)?,
             [k, v] if k == "--split" => split = v == "yes",
+            [k, v] if k == "--indexes" => indexes = v == "yes",
+            [k, v] if k == "--replace" => replace = v == "yes",
+            [k, v] if k == "--stream-mb" => stream_mb = Some(v.parse().map_err(|_| USAGE)?),
             _ => return Err(USAGE.into()),
         }
     }
@@ -103,10 +119,32 @@ fn run(args: &[String]) -> Result<(), String> {
         let cat = Catalog::open(&db, Rc::new(SystemClock))
             .await
             .map_err(|e| e.to_string())?;
+        if let Some(mb) = stream_mb {
+            cat.set_stream_min_bytes(mb << 20);
+        }
         let t = db.begin().await.map_err(|e| e.to_string())?;
         cat.create_collection(&t, "c", CollectionSettings::default())
             .await
             .map_err(|e| e.to_string())?;
+        if indexes {
+            cat.create_fulltext_index(&t, "c", "items", FullTextDef::elements("item"))
+                .await
+                .map_err(|e| e.to_string())?;
+            let def = RangeIndexDef {
+                target: vec![Step {
+                    axis: StepAxis::Descendant,
+                    kind: NodeTest::Element,
+                    name: NameTest::local("item"),
+                }],
+                fields: vec![KeyField {
+                    expr: "@id".into(),
+                    ty: KeyType::String { collation: None },
+                }],
+            };
+            cat.create_index(&t, "c", "ids", def)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
         t.commit().await.map_err(|e| e.to_string())?;
         step("open", t0);
 
@@ -138,6 +176,22 @@ fn run(args: &[String]) -> Result<(), String> {
         let t0 = Instant::now();
         db.checkpoint().await.map_err(|e| e.to_string())?;
         step("checkpoint", t0);
+        if indexes {
+            let t0 = Instant::now();
+            cat.index_pending().await.map_err(|e| e.to_string())?;
+            step("index pending", t0);
+        }
+        if replace {
+            let t0 = Instant::now();
+            let xml = std::fs::read(file).map_err(|e| e.to_string())?;
+            let t = db.begin().await.map_err(|e| e.to_string())?;
+            cat.store_xml(&t, "c", "doc.xml", &xml)
+                .await
+                .map_err(|e| e.to_string())?;
+            drop(xml);
+            t.commit().await.map_err(|e| e.to_string())?;
+            step("replace", t0);
+        }
         Ok::<_, String>(())
     })?;
     println!("| total | {:.2} s | | |", total.elapsed().as_secs_f64());

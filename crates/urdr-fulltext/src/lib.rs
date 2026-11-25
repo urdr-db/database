@@ -27,4 +27,4 @@ pub use urdr_fulltext_core::{
 };
 
 pub use build::FullTextBuild;
-pub use index::{BUILD_MEMORY, FtHit, FullTextHandle, FullTextIndex};
+pub use index::{BUILD_MEMORY, FtHit, FullTextHandle, FullTextIndex, FullTextParts};

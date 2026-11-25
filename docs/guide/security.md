@@ -65,6 +65,15 @@ Shell examples: `\grant read library to role readers`,
 `\grant write library/letters to user ada`. Full table of what each operation
 needs: [`docs/security/permissions.md`](../security/permissions.md).
 
+## Library modules: code other people can change
+
+A query that imports a library module runs the module's code with your
+privileges. So a module loads only if everyone who may write to its
+collection already holds every privilege you have; otherwise the import
+fails with `err:XQST0059`. Keep shared modules in collections that only
+equally or more privileged users may write. Details:
+[Library modules](modules.md#who-may-load-a-module).
+
 ## Sandbox: what queries can reach
 
 By default a query can reach nothing outside the database: no files, no
@@ -76,6 +85,39 @@ network, no programs. To open something, **both** must be true:
 
 The data directory and the TLS key are never reachable, and the server
 refuses to start if an allowed folder lies inside them.
+
+### Reading files in queries
+
+With a folder opened and the `files` grant, queries read files in it by
+`file:` URI:
+
+```xquery
+doc("file:///srv/tei/letters/1771-03-02.xml")//persName,
+unparsed-text-lines("file:///srv/tei/lists/places.txt"),
+json-doc("file:///srv/tei/config.json")?title
+```
+
+`doc`, `doc-available`, `unparsed-text`, `unparsed-text-lines`,
+`unparsed-text-available` and `json-doc` all work this way, in queries
+and in stylesheets. The URI may be computed by the query. The rules:
+
+- Files are named with `file:` URIs only, such as
+  `file:///srv/tei/a.xml` (on Windows, `file:///C:/tei/a.xml`). A path
+  without a scheme, such as `/srv/tei/a.xml`, names a stored database
+  (here `srv`), as it always has.
+- The path is resolved first, `..` and symbolic links included, so a link
+  inside an opened folder that points out of it is refused.
+- Only plain files are read, never folders, devices or pipes, and none
+  larger than the query's memory limit (`urdr:LIMT0001`).
+- An XML file is read once per query: `doc` gives the same node each time.
+  Its external entities and DTD are not read.
+- A file that is missing, outside every opened folder, or that the user may
+  not read gives the function's usual error (`FODC0002` for `doc`,
+  `FOUT1170` for the text functions), and `doc-available` and
+  `unparsed-text-available` answer `false`. The message says why.
+
+Reaching hosts from queries and writing files (EXPath `file:`) are not
+available yet.
 
 ## Which web pages may connect
 

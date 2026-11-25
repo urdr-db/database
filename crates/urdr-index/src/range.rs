@@ -111,6 +111,17 @@ pub trait KeyEvaluator {
         node: NodeKey,
     ) -> std::result::Result<Vec<AtomicValue>, String>;
 
+    /// Whether `expr` reads only the subtree of its context node, so that
+    /// it gives the same answer on a document read only in part for that
+    /// node ([`read_partial`](urdr_nodestore::NodeStore::read_partial)):
+    /// a big document's entries are then made a part at a time
+    /// ([`RangeParts`]). `false`, the default, has the document read
+    /// whole.
+    fn reads_subtree_only(&self, expr: &str) -> bool {
+        let _ = expr;
+        false
+    }
+
     /// Makes evaluators that give the same answers on other threads, for
     /// index builds that compute keys on helper threads (decision
     /// `parallel-builds`); `None`, the default, keeps every evaluation on
@@ -192,6 +203,11 @@ impl KeyEvaluator for SimpleKeyEvaluator {
 
     fn check(&self, expr: &str) -> std::result::Result<(), String> {
         simple_steps(expr).map(|_| ())
+    }
+
+    /// Simple paths go only down: to children and attributes.
+    fn reads_subtree_only(&self, expr: &str) -> bool {
+        simple_steps(expr).is_ok()
     }
 
     fn evaluate(
@@ -538,19 +554,161 @@ fn built_with() -> [u8; 8] {
 /// A summary of one document's entries in one index: how many, and a
 /// checksum of their keys that does not depend on their order.
 fn summary(entries: &[Entry]) -> [u8; 12] {
-    let mut sum = 0u64;
-    for (k, ..) in entries {
-        // FNV-1a over the key.
-        let mut h = 0xCBF2_9CE4_8422_2325u64;
-        for b in k {
-            h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01B3);
+    let mut s = Summary::default();
+    s.add(entries);
+    s.bytes()
+}
+
+/// [`summary`] built up a batch of entries at a time.
+#[derive(Debug, Default, Clone, Copy)]
+struct Summary {
+    count: usize,
+    sum: u64,
+}
+
+impl Summary {
+    fn add(&mut self, entries: &[Entry]) {
+        for (k, ..) in entries {
+            // FNV-1a over the key.
+            let mut h = 0xCBF2_9CE4_8422_2325u64;
+            for b in k {
+                h = (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01B3);
+            }
+            self.sum = self.sum.wrapping_add(h);
         }
-        sum = sum.wrapping_add(h);
+        self.count += entries.len();
     }
-    let mut out = [0u8; 12];
-    out[..4].copy_from_slice(&(entries.len() as u32).to_le_bytes());
-    out[4..].copy_from_slice(&sum.to_le_bytes());
-    out
+
+    fn bytes(self) -> [u8; 12] {
+        let mut out = [0u8; 12];
+        out[..4].copy_from_slice(&(self.count as u32).to_le_bytes());
+        out[4..].copy_from_slice(&self.sum.to_le_bytes());
+        out
+    }
+}
+
+/// The entries of one document in one range index added or removed a
+/// part of the document at a time ([`RangeIndex::add_parts`],
+/// [`RangeIndex::remove_parts`]): each part is the document as
+/// [`read_partial`](urdr_nodestore::NodeStore::read_partial) reads it for
+/// a batch of the target's nodes. A key expression that reads only its
+/// node's subtree gives the same keys on such a part as on the whole
+/// document.
+pub struct RangeParts<'a, F: Fs + Clone> {
+    ranges: &'a RangeIndex<F>,
+    index: &'a RangeIndexHandle,
+    doc: u64,
+    summary: Summary,
+    remove: Option<Removal>,
+}
+
+/// What removing a document's entries in parts checks at the end.
+struct Removal {
+    /// The summary recorded when they were added.
+    recorded: Vec<u8>,
+    /// Whether a key expression failed on a part.
+    failed: bool,
+}
+
+impl<F: Fs + Clone> fmt::Debug for RangeParts<'_, F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RangeParts")
+            .field("index", &self.index.id)
+            .field("doc", &self.doc)
+            .field("entries", &self.summary.count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs + Clone> RangeParts<'_, F> {
+    /// Adds, or removes, the entries of the target's nodes `labels`, in
+    /// document order after those of earlier parts, from `part`.
+    ///
+    /// # Errors
+    /// When adding, a key expression that fails on one of the nodes;
+    /// storage errors.
+    pub async fn push(
+        &mut self,
+        txn: &Txn<F>,
+        eval: &dyn KeyEvaluator,
+        part: &Arc<StoredDocument>,
+        labels: &[OrdPath],
+    ) -> Result<()> {
+        if part.doc_id() != self.doc {
+            return Err(corrupt("range index part of another document"));
+        }
+        let entries = match (
+            node_entries(self.index, eval, labels.iter().cloned(), part),
+            &mut self.remove,
+        ) {
+            (Ok(e), _) => e,
+            (Err(e), None) => return Err(e),
+            // As when removing a whole document: a key that fails now
+            // means the entries are found by reading the index.
+            (Err(_), Some(r)) => {
+                r.failed = true;
+                return Ok(());
+            }
+        };
+        if self.remove.as_ref().is_some_and(|r| r.failed) {
+            return Ok(());
+        }
+        self.summary.add(&entries);
+        let ranges = self.ranges;
+        let keys: Vec<&[u8]> = entries.iter().map(|(k, ..)| k.as_slice()).collect();
+        ranges.entries.prefetch(txn.database(), &keys).await?;
+        for (k, flags, _, label) in &entries {
+            if self.remove.is_some() {
+                ranges.entries.delete(txn, k).await?;
+            } else {
+                ranges
+                    .entries
+                    .put(txn, k, &RangeIndex::<F>::entry_value(*flags, label)?)
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Finishes: records the summary of the entries added or, when
+    /// removing, checks the entries removed against the one recorded and,
+    /// if they differ, removes the document's entries left by reading the
+    /// whole index, as [`RangeIndex::remove`] does.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn finish(self, txn: &Txn<F>) -> Result<()> {
+        let ranges = self.ranges;
+        match self.remove {
+            None => {
+                if self.summary.count > 0 {
+                    ranges
+                        .by_doc
+                        .put(
+                            txn,
+                            &RangeIndex::<F>::by_doc_key(self.index.id, self.doc),
+                            &self.summary.bytes(),
+                        )
+                        .await?;
+                }
+            }
+            Some(r) => {
+                if r.failed || self.summary.bytes()[..] != r.recorded[..] {
+                    let prefix = self.index.id.to_be_bytes();
+                    for (k, v) in ranges
+                        .entries
+                        .prefix(&ranges.db, txn.snapshot(), &prefix)
+                        .await?
+                    {
+                        if RangeIndex::<F>::decode_entry(&k, &v)?.1 == self.doc {
+                            ranges.entries.delete(txn, &k).await?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A declared index ready for use: its ID, definition and encoders.
@@ -702,11 +860,22 @@ fn entries_with(
     postings: Vec<(PathId, OrdPath)>,
     doc: &Arc<StoredDocument>,
 ) -> Result<Vec<Entry>> {
+    let labels = postings
+        .into_iter()
+        .filter(|(path, _)| targets.contains(path))
+        .map(|(_, label)| label);
+    node_entries(index, eval, labels, doc)
+}
+
+/// The entries of the nodes `labels` of `doc` in `index`, sorted.
+fn node_entries(
+    index: &RangeIndexHandle,
+    eval: &dyn KeyEvaluator,
+    labels: impl IntoIterator<Item = OrdPath>,
+    doc: &Arc<StoredDocument>,
+) -> Result<Vec<Entry>> {
     let mut out = Vec::new();
-    for (path, label) in postings {
-        if !targets.contains(&path) {
-            continue;
-        }
+    for label in labels {
         let node = doc
             .find(&label)
             .ok_or_else(|| corrupt(format!("node {label} vanished")))?;
@@ -898,6 +1067,49 @@ impl<F: Fs + Clone> RangeIndex<F> {
             }
         }
         Ok(())
+    }
+
+    /// Starts adding the entries of document `doc` to `index` a part of
+    /// the document at a time ([`RangeParts`]), for a document too big to
+    /// read whole. Only for an index whose key expressions read only the
+    /// target's subtree ([`KeyEvaluator::reads_subtree_only`]).
+    pub fn add_parts<'a>(&'a self, index: &'a RangeIndexHandle, doc: u64) -> RangeParts<'a, F> {
+        RangeParts {
+            ranges: self,
+            index,
+            doc,
+            summary: Summary::default(),
+            remove: None,
+        }
+    }
+
+    /// Starts removing the entries of document `doc` from `index` a part
+    /// of the document at a time, as [`remove`](Self::remove) does, or
+    /// `None` when the document has no entries there.
+    ///
+    /// # Errors
+    /// Storage errors.
+    pub async fn remove_parts<'a>(
+        &'a self,
+        txn: &Txn<F>,
+        index: &'a RangeIndexHandle,
+        doc: u64,
+    ) -> Result<Option<RangeParts<'a, F>>> {
+        let key = Self::by_doc_key(index.id, doc);
+        let Some(recorded) = self.by_doc.get(&self.db, txn.snapshot(), &key).await? else {
+            return Ok(None);
+        };
+        self.by_doc.delete(txn, &key).await?;
+        Ok(Some(RangeParts {
+            ranges: self,
+            index,
+            doc,
+            summary: Summary::default(),
+            remove: Some(Removal {
+                recorded,
+                failed: false,
+            }),
+        }))
     }
 
     /// Deletes every entry of `index` in `txn`.

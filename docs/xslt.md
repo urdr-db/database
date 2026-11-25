@@ -263,9 +263,12 @@ stylesheet text
      `collation-key`, kept beside the key that `current-merge-key()`
      returns;
    - a mode's `warning-on-no-match` and `warning-on-multiple-match` call
-     `fn:trace` with a warning label, which the `Messages` sink keeps
-     apart from `xsl:message` output (`Messages::take_warnings`). The
-     built-in rules the streaming executor applies itself report none;
+     `fn:trace` with a warning label. The `Messages` sink keeps them in
+     order with the `xsl:message` output, as `Note::Warning`
+     (`Messages::take_all`; `take` and `take_warnings` take one kind).
+     The engine returns them as messages that start with `warning: `.
+     The built-in rules the streaming executor applies itself report
+     none;
    - engine errors whose XQuery code differs from the one XSLT names
      are mapped in `transform.rs`: a namespace node for the default
      namespace on an element in no namespace is `XTDE0440`, bad
