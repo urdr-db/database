@@ -1868,6 +1868,27 @@ fn circularities_are_errors_not_endless_recursion() {
 }
 
 #[test]
+fn copies_keep_the_accumulator_values_of_their_originals() {
+    // `fn:copy-of` and `fn:snapshot` copy the accumulator values: the
+    // copy of the second `b` has the value of the original, not 1 as the
+    // root of a tree of its own would.
+    let body = r#"
+        <xsl:accumulator name="n" initial-value="0">
+          <xsl:accumulator-rule match="b" select="$value + 1"/>
+        </xsl:accumulator>
+        <xsl:variable name="v"><a><b/><b><c/></b></a></xsl:variable>
+        <xsl:template name="xsl:initial-template">
+          <xsl:variable name="copy" as="element()" select="copy-of($v//b[2])"/>
+          <xsl:variable name="snap" as="element()" select="snapshot($v//b[2])"/>
+          <out>
+            <xsl:value-of select="$copy/accumulator-before('n'), $copy/c/accumulator-after('n'),
+                                  $snap/accumulator-before('n')"/>
+          </out>
+        </xsl:template>"#;
+    assert_eq!(run(body, ""), "<out>2 2 2</out>");
+}
+
+#[test]
 fn next_match_needs_a_current_rule_after_copy_select() {
     // `xsl:copy select` changes the focus, which clears the current
     // template rule: `xsl:next-match` inside it is XTDE0560.

@@ -92,6 +92,10 @@ pub(crate) struct Query<'a> {
     /// accumulators `urdr:use-accumulators` restricted; every
     /// accumulator applies to the others.
     pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
+    /// Copies that keep the accumulator values of their originals
+    /// (`urdr:copy-accumulators`): each copied node, by the node it was
+    /// copied from.
+    pub(crate) copies: Rc<RefCell<HashMap<NodeHandle, NodeHandle>>>,
     /// The keys of the `urdr:guard` calls being evaluated, to find a
     /// circularity such as an accumulator rule that reads its own
     /// accumulator.
@@ -192,6 +196,7 @@ impl<'a> Query<'a> {
             collations: program.collations,
             scores: Rc::clone(&self.scores),
             accumulators: Rc::clone(&self.accumulators),
+            copies: Rc::clone(&self.copies),
             guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
             reads_size: Rc::clone(&self.reads_size),
@@ -624,6 +629,7 @@ pub(crate) fn run_updating<'a>(
         collations: Arc::from(Vec::new()),
         scores: Rc::default(),
         accumulators: Rc::default(),
+        copies: Rc::default(),
         guards: Rc::default(),
         memo: Rc::default(),
         reads_size: Rc::default(),
