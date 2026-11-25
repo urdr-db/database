@@ -482,6 +482,13 @@ created, what it skipped and which files failed, such as a document that
 is not well-formed. A big folder (16 MB of XML or more) is imported in
 bulk mode, as the shell does (decision `bulk-import`).
 
+When it skipped other files, such as facsimile images or PDFs, the
+message offers **Store the N skipped files too**: that stores just
+those, exactly as they are, as binary resources, as `urdr import --all`
+does (decision `import-all-files`). Hidden files (names starting with
+`.`) are never stored, and the `__contents__.xml` files of an eXist-db
+backup are always left out, so a backup folder uploads as it is.
+
 ### Stored XQuery and XPath files
 
 A binary resource has no content type, so Studio goes by two things.

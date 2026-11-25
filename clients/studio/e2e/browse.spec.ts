@@ -164,6 +164,12 @@ test("uploads a folder into the open collection, and again to update it", async 
     await expect(rows.filter({ hasText: "index.xml" })).toHaveCount(1);
     await expect(page.getByRole("row", { name: /1750 Collection/ })).toBeVisible();
 
+    // The skipped file can be stored too, byte for byte (decision
+    // `import-all-files`).
+    await alert.getByRole("button", { name: "Store the 1 skipped file too" }).click();
+    await expect(page.getByRole("status").filter({ hasText: "Imported letters" })).toContainText("Imported letters: stored 1 document");
+    await expect(rows.filter({ hasText: "notes.txt" })).toHaveCount(1);
+
     // Again, with the broken file fixed: nothing new is created.
     writeFileSync(join(folder, "1750", "broken.xml"), '<letter n="2"/>');
     await page.getByLabel("Upload a folder").setInputFiles(folder);
@@ -174,6 +180,7 @@ test("uploads a folder into the open collection, and again to update it", async 
     try {
       const listing = await check.listCollection("folder-import", "corpus");
       expect(listing.resources.find((r) => r.name === "count.xq")?.kind).toBe("binary");
+      expect(listing.resources.find((r) => r.name === "notes.txt")?.kind).toBe("binary");
       const n = await check.queryJson('collection("folder-import/corpus/1750")/letter/@n/string()');
       expect([...n].sort()).toEqual(["1", "2"]);
     } finally {
