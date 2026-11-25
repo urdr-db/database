@@ -65,6 +65,15 @@ Shell examples: `\grant read library to role readers`,
 `\grant write library/letters to user ada`. Full table of what each operation
 needs: [`docs/security/permissions.md`](../security/permissions.md).
 
+## Library modules: code other people can change
+
+A query that imports a library module runs the module's code with your
+privileges. So a module loads only if everyone who may write to its
+collection already holds every privilege you have; otherwise the import
+fails with `err:XQST0059`. Keep shared modules in collections that only
+equally or more privileged users may write. Details:
+[Library modules](modules.md#who-may-load-a-module).
+
 ## Sandbox: what queries can reach
 
 By default a query can reach nothing outside the database: no files, no

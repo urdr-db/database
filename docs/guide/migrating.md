@@ -101,12 +101,35 @@ Two differences to watch for:
 
 ### Your own library modules
 
-Importing a library module **stored in the database** does not work
-yet: `import module namespace x = "..." at
-"/edition/modules/x.xqm"` answers `err:XQST0059` (module not found). An
-eXist-db or BaseX application spread over many stored `.xqm` files
-cannot run inside Urdr as it is today; keep the main logic in your
-application and send Urdr the queries.
+Library modules stored in the database work as in eXist-db: store the
+`.xqm` files in a collection and import them with `at` ([Library
+modules](modules.md)). Three things change.
+
+- **Locations.** Write `/database/path`, as for `doc()`: eXist-db's
+  `xmldb:exist:///db/apps/edition/modules/text.xqm` or
+  `/db/apps/edition/modules/text.xqm` becomes, say,
+  `/edition/modules/text.xqm`. `xmldb:` locations are refused with
+  `err:XQST0059`. Relative locations inside a module (`at "util.xqm"`)
+  keep working unchanged, so a module folder that keeps its layout needs
+  no edits.
+- **Loading the files.** `urdr import ./modules edition modules`
+  stores every `.xqm`, `.xql` and `.xq` file as
+  text, sub-folders as sub-collections. BaseX modules installed in its
+  repository (`REPO INSTALL`) are found by namespace alone; in Urdr they
+  need an `at` location pointing at where you stored them.
+- **Who may load them.** A module runs with the rights of whoever runs
+  the query, so Urdr loads it only if everyone who may write to its
+  collection already holds all of that person's privileges. eXist-db's
+  usual layout, an application under `/db/apps` that only an
+  administrator changes and users only read, fits this as it is. If a
+  developer account writes the modules, it needs every privilege of the
+  users who run them, and an administrator's own queries cannot import
+  them ([who may load a module](modules.md#who-may-load-a-module)).
+  eXist-db's execute bit and setuid modules have no counterpart: modules
+  always run as the caller.
+
+Modules that call eXist-db or BaseX extension functions (above) still
+fail where those functions are called.
 
 ## Updates: XQuery Update instead of `update insert`
 

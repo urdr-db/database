@@ -381,5 +381,4 @@ same validators, compiled to WebAssembly, so that works without a server
 - Suggestions from DTDs and RELAX NG compact syntax in `\describe-schema`
   and Studio.
 - Finding a schema for `import schema` by its namespace alone.
-- `import module` of library modules stored in the database.
 - Checking documents automatically when they are stored.

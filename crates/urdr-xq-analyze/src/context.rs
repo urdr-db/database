@@ -102,6 +102,18 @@ impl StaticContext {
     }
 }
 
+/// A library module's source text and where it was found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LibrarySource {
+    /// The module's text.
+    pub text: String,
+    /// Where the module was found, such as `urdr:/edition/modules/text.xqm`:
+    /// its static base URI, which the `at` locations of its own imports
+    /// resolve against, and how errors in it name it. `None` when it has
+    /// no place; it then has the host's base URI.
+    pub location: Option<String>,
+}
+
 /// Finds the source text of library modules for `import module`.
 pub trait ModuleResolver {
     /// Returns the source text of every library module with target
@@ -109,6 +121,37 @@ pub trait ModuleResolver {
     /// against nothing) where they help. An empty result means no module was
     /// found (`XQST0059`).
     fn resolve(&self, namespace: &str, locations: &[String]) -> Vec<String>;
+
+    /// The library modules with target namespace `namespace` that an
+    /// `import module` names with the `at` hints `locations`, as written.
+    /// `base` is the importing module's static base URI: its `declare
+    /// base-uri`, else the place its own [`LibrarySource::location`] gave
+    /// it, else the host's. Relative hints resolve against it. An empty
+    /// result means no module was found (`XQST0059`).
+    ///
+    /// The default asks [`ModuleResolver::resolve`] and gives the modules
+    /// no place.
+    ///
+    /// # Errors
+    /// Why no module could be loaded, such as a location that names
+    /// nothing or a module the caller may not read; reported as
+    /// `XQST0059` with this reason.
+    fn library(
+        &self,
+        namespace: &str,
+        locations: &[String],
+        base: Option<&str>,
+    ) -> Result<Vec<LibrarySource>, String> {
+        let _ = base;
+        Ok(self
+            .resolve(namespace, locations)
+            .into_iter()
+            .map(|text| LibrarySource {
+                text,
+                location: None,
+            })
+            .collect())
+    }
 
     /// The schema an `import schema` names: the components for target
     /// namespace `namespace` (empty for none), found with the `at` hints
