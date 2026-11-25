@@ -20,6 +20,9 @@
 //! Compiled schemas are kept between checks while their texts stay the
 //! same, so a large grammar such as `tei_all.rng` is read once.
 //!
+//! The module also runs XSLT stylesheets offline, on the engine's own
+//! processor ([`transform`], decision `offline-transform`).
+//!
 //! Layer: 6. See `ARCHITECTURE.md` for what this crate may depend on.
 //! The crate is on the `unsafe` list only for the export markers
 //! `wasm-bindgen` writes in [`bindings`]; it has no unsafe code of its own.
@@ -44,6 +47,7 @@ use urdr_xml_validate::{dtd, rng, schematron, xsd};
 use urdr_xq_exec::SchemaXPath;
 
 pub mod bindings;
+pub mod transform;
 
 /// What to check.
 #[derive(Debug, Clone, Default)]
@@ -288,6 +292,16 @@ fn hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
+}
+
+/// Stylesheet modules (`xsl:include`, `xsl:import`), for an offline run
+/// ([`transform`]), read as schemas are.
+impl urdr_xslt::ModuleLoader for Files<'_> {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        self.text(uri)
+            .map(|t| t.as_bytes().to_vec())
+            .ok_or_else(|| format!("{uri} was not found"))
+    }
 }
 
 impl rng::Resolver for Files<'_> {

@@ -21,10 +21,10 @@ use std::time::Instant;
 
 use urdr_xdm::{Item, NodeHandle, Sequence, TreeSource};
 use urdr_xml_parse::ParseOptions;
-use urdr_xml_serialize::{Method, Params};
+use urdr_xml_serialize::Params;
 use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span, Transformer};
 use urdr_xslt::{
-    CompileOptions, Entry, Messages, ModuleLoader, Note, SpaceRules, TransformOptions, XsltError,
+    CompileOptions, Entry, Messages, ModuleLoader, SpaceRules, TransformOptions, XsltError,
 };
 
 use crate::available::STORED_SCHEME;
@@ -324,11 +324,7 @@ pub(crate) fn transform(
 /// limit; those past it are left out.
 fn take_messages(sink: &Messages, limits: QueryLimits, messages: &mut Vec<String>) -> u64 {
     let mut returned: u64 = 0;
-    for note in sink.take_all() {
-        let text = match note {
-            Note::Message(m) => message_text(&m),
-            Note::Warning(w) => format!("{WARNING_PREFIX}{w}"),
-        };
+    for text in urdr_xslt::host::message_texts(sink) {
         let size = returned.saturating_add(text.len() as u64);
         if limits.result_size.is_some_and(|max| size > max) {
             break;
@@ -338,10 +334,6 @@ fn take_messages(sink: &Messages, limits: QueryLimits, messages: &mut Vec<String
     }
     returned
 }
-
-/// The start of a message that is a warning of the stylesheet's modes
-/// (`warning-on-no-match`, `warning-on-multiple-match`).
-const WARNING_PREFIX: &str = "warning: ";
 
 fn too_large(limits: QueryLimits) -> EngineError {
     EngineError::new(
@@ -440,82 +432,25 @@ fn stream_source(
     Ok(())
 }
 
-/// The text of one message: its document serialized as XML without a
-/// declaration, or with the adaptive method if it cannot be (a message
-/// of attribute nodes, for example).
-fn message_text(message: &Sequence) -> String {
-    let xml = Params {
-        omit_xml_declaration: true,
-        ..Params::default()
-    };
-    let adaptive = Params {
-        method: Method::Adaptive,
-        ..xml.clone()
-    };
-    urdr_xml_serialize::serialize_to_bytes(message, &xml)
-        .or_else(|_| urdr_xml_serialize::serialize_to_bytes(message, &adaptive))
-        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-        .unwrap_or_default()
-}
-
 /// A result with its method and media type.
 pub(crate) fn output(href: String, data: Vec<u8>, params: &Params) -> OutputDocument {
-    let (method, usual) = match params.method {
-        Method::Xml => ("xml", "application/xml"),
-        Method::Html => ("html", "text/html"),
-        Method::Xhtml => ("xhtml", "application/xhtml+xml"),
-        Method::Text => ("text", "text/plain"),
-        Method::Json => ("json", "application/json"),
-        Method::Adaptive => ("adaptive", "text/plain"),
-    };
+    let (method, media_type) = urdr_xslt::host::output_kind(params);
     OutputDocument {
         href,
         data,
         method,
-        media_type: params
-            .media_type
-            .clone()
-            .unwrap_or_else(|| usual.to_owned()),
+        media_type,
         encoding: params.encoding.clone(),
     }
 }
 
 /// Where the transformation starts.
 fn entry(request: &TransformRequest) -> Result<Option<Entry>, EngineError> {
-    match (&request.initial_template, &request.initial_mode) {
-        (Some(_), Some(_)) => Err(EngineError::new(
-            ErrorCode::RES0003,
-            "give an initial template or an initial mode, not both",
-        )),
-        (Some(t), None) => Ok(Some(Entry::Template(eqname(t)?))),
-        (None, Some(m)) => Ok(Some(Entry::Mode(Some(eqname(m)?)))),
-        (None, None) => Ok(None),
-    }
-}
-
-/// Reads `local` or `Q{uri}local`.
-fn eqname(text: &str) -> Result<(String, String), EngineError> {
-    let bad = || {
-        EngineError::new(
-            ErrorCode::RES0003,
-            format!("{text:?} is not a name such as 'main' or 'Q{{urn:example}}main'"),
-        )
-    };
-    let (uri, local) = match text.strip_prefix("Q{") {
-        Some(rest) => rest.split_once('}').ok_or_else(bad)?,
-        None => ("", text),
-    };
-    let ok = !local.is_empty()
-        && !local.contains(':')
-        && local
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-        && !local.starts_with(|c: char| c.is_ascii_digit() || c == '-' || c == '.');
-    if ok {
-        Ok((uri.to_owned(), local.to_owned()))
-    } else {
-        Err(bad())
-    }
+    urdr_xslt::host::entry(
+        request.initial_template.as_deref(),
+        request.initial_mode.as_deref(),
+    )
+    .map_err(|why| EngineError::new(ErrorCode::RES0003, why))
 }
 
 /// `urdr:/database/path`, the absolute URI of a stored document.
@@ -801,19 +736,12 @@ const ROOT_URI: &str = "urdr:/";
 /// The engine error for an XSLT error, with its place in the stylesheet
 /// in the message.
 fn xslt_error(e: XsltError) -> EngineError {
-    let code = urdr_xq_exec::static_code(e.code());
+    let (code, message) = urdr_xslt::host::error_report(&e);
     let namespace = if URDR_CODES.contains(&code) {
         URDR_ERRORS
     } else {
         W3C_ERRORS
     };
-    let mut message = e.message().to_owned();
-    if code != e.code() {
-        message = format!("{}: {message}", e.code());
-    }
-    if let Some(l) = e.location() {
-        message = format!("{message} (at {l})");
-    }
     let mut out = EngineError::query(namespace, code, message, (0, 0));
     out.span = None;
     out
@@ -826,18 +754,6 @@ const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "N
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
-
-    #[test]
-    fn reads_names() {
-        assert_eq!(eqname("main").unwrap(), (String::new(), "main".into()));
-        assert_eq!(
-            eqname("Q{urn:x}main").unwrap(),
-            ("urn:x".into(), "main".into())
-        );
-        assert!(eqname("p:main").is_err());
-        assert!(eqname("").is_err());
-        assert!(eqname("Q{urn:x").is_err());
-    }
 
     #[test]
     fn names_stored_documents() {
