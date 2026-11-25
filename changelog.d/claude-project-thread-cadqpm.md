@@ -1,0 +1,5 @@
+- `studio`: the New full-text index dialog can file Czech and Latin words under their lemmas (protocol 1.14), and the index's card says "with lemmas".
+- `studio`: a stylesheet's mode warnings (`warning-on-no-match`, `warning-on-multiple-match`) are labelled "mode warning" under Messages, apart from `xsl:message`.
+- `studio`: the server log shows an HTTP API request's method, path and status.
+- `clients/typescript`: external variables and stylesheet parameters named `Q{uri}local` are sent in their namespace (`variableName` splits such a name); before, the whole text was sent as a local name and the value never arrived.
+- `studio`: the Variables dialog takes a variable in a namespace as `Q{uri}name = value`.

@@ -34,12 +34,15 @@ export function requestAction(e: ServerLogEntry): string {
 
 export function serverRow(e: ServerLogEntry): ServerRow {
   const at = [e.database, e.path].filter(Boolean).join("/");
-  const detail =
+  const said =
     e.request === "Execute"
       ? firstLine(e.query)
       : e.request === "Login"
         ? e.address && `from ${e.address}`
         : [at, e.detail].filter(Boolean).join(" · ");
+  // An HTTP API request (protocol 1.13) is logged as the request that does
+  // the same; its method, path and status say which call it was.
+  const detail = e.http ? [`${e.http.method} ${e.http.path} → ${e.http.status}`, said].filter(Boolean).join(" · ") : said;
   return {
     id: e.id,
     at: e.started,

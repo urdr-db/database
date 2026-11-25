@@ -97,6 +97,11 @@ test("passes external variables", async () => {
     { variables: { n: [1, 2], d: { type: "xs:date", lexical: "2026-11-19" }, j: { json: '{"a": true}' } } },
   );
   assert.deepEqual(typed, [1, 2, "2026-11-19", { a: true }]);
+  // A variable in a namespace is named Q{uri}local.
+  const namespaced = await db.queryJson('declare namespace e = "urn:e"; declare variable $e:x external; $e:x', {
+    variables: { "Q{urn:e}x": "in a namespace" },
+  });
+  assert.deepEqual(namespaced, ["in a namespace"]);
   await assert.rejects(db.queryJson("declare variable $n external; $n"), (e: unknown) => {
     assert.ok(e instanceof UrdrError);
     assert.equal(e.code, "err:XPDY0002");
@@ -476,6 +481,18 @@ test("runs a stylesheet and returns every result", async () => {
   assert.equal(results[0]!.text().trim(), "Headword: water");
   assert.equal(results[1]!.href, "form.txt");
   assert.equal(results[1]!.text(), "water");
+  // A parameter in a namespace is named Q{uri}local.
+  const named = await db.transform(
+    {
+      text: `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:p="urn:p">
+         <xsl:param name="p:title"/>
+         <xsl:output method="text"/>
+         <xsl:template name="xsl:initial-template"><xsl:value-of select="$p:title"/></xsl:template>
+       </xsl:stylesheet>`,
+    },
+    { parameters: { "Q{urn:p}title": "Namespaced" } },
+  );
+  assert.equal(named[0]!.text(), "Namespaced");
 
   await assert.rejects(
     db.transform({ database: "xslt", path: "c/missing.xsl" }, { source: { text: "<r/>" } }),

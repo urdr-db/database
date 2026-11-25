@@ -169,6 +169,33 @@ test("shows a stylesheet's messages and checks xsl:assert when asked", async ({ 
   await expect(page.getByRole("button", { name: /^Parameters template main, assertions on/ })).toBeVisible();
 });
 
+const WARNS = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:mode name="m" warning-on-no-match="yes"/>
+  <xsl:template name="xsl:initial-template">
+    <xsl:message>before</xsl:message>
+    <xsl:variable name="e"><e/></xsl:variable>
+    <xsl:apply-templates select="$e" mode="m"/>
+    <done/>
+  </xsl:template>
+</xsl:stylesheet>`;
+
+test("labels a mode's warnings apart from xsl:message", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await newStylesheetTab(page);
+  await typeAll(page, WARNS);
+  await page.getByRole("button", { name: /^Run/ }).click();
+
+  const results = page.getByRole("region", { name: "Results" });
+  await expect(results.locator(".output pre")).toContainText("<done/>");
+  await page.getByRole("tab", { name: /Messages/ }).click();
+  const first = results.locator(".message").first();
+  await expect(first.locator(".code-name")).toHaveText("xsl:message");
+  await expect(first.locator("pre")).toHaveText("before");
+  const warning = results.locator(".message").filter({ has: page.locator(".code-name", { hasText: "mode warning" }) }).first();
+  await expect(warning.locator("pre")).toHaveText(/^no template rule matches/);
+});
+
 test("says a schema in a stylesheet tab is not a stylesheet, without running it", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Query", exact: true }).click();
@@ -225,6 +252,50 @@ test("opens a stored stylesheet from Browse and runs it where it is stored", asy
   const principal = page.getByRole("region", { name: "Results" }).getByRole("listitem", { name: "Principal result" });
   await expect(principal.locator(".meta")).toContainText("text");
   await expect(principal.locator("pre")).toHaveText("Dear Ada");
+});
+
+test("runs in an initial mode over an open tab's unsaved text", async ({ page }) => {
+  const c = await admin();
+  await c.createDatabase("xslt-tab");
+  await c.createCollection("xslt-tab", "letters");
+  await c.storeDocument("xslt-tab", "letters/l7.xml", LETTER);
+  c.close();
+
+  await login(page);
+  await openCollection(page, "xslt-tab", "letters");
+  await page.getByRole("row", { name: /l7\.xml/ }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+  await expect(editor(page)).toContainText("Ada");
+  // Changed, not saved: the run sees the text as it is now.
+  await typeAll(page, '<letter n="8"><to>Grace</to></letter>');
+
+  await newStylesheetTab(page);
+  await typeAll(
+    page,
+    `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>
+  <xsl:template match="/">default</xsl:template>
+  <xsl:template match="/" mode="names">Hello <xsl:value-of select="letter/to"/></xsl:template>
+</xsl:stylesheet>`,
+  );
+  await page.getByRole("button", { name: /^Source none/ }).click();
+  await page.getByRole("form", { name: "Source document" }).getByRole("group", { name: "Open tabs" }).getByRole("button", { name: /l7\.xml/ }).click();
+  await expect(page.getByRole("button", { name: /^Source tab .*l7\.xml/ })).toBeVisible();
+
+  // A run starts in a template or a mode, not both.
+  await page.getByRole("button", { name: /^Parameters none/ }).click();
+  const params = page.getByRole("form", { name: "Stylesheet parameters" });
+  await params.getByLabel("Initial template").fill("main");
+  await params.getByLabel("Initial mode").fill("names");
+  await expect(params.getByRole("alert")).toContainText("not both");
+  await expect(params.getByRole("button", { name: "Apply" })).toBeDisabled();
+  await params.getByLabel("Initial template").fill("");
+  await params.getByRole("button", { name: "Apply" }).click();
+  await expect(page.getByRole("button", { name: /^Parameters mode names/ })).toBeVisible();
+
+  await page.getByRole("button", { name: /^Run/ }).click();
+  const principal = page.getByRole("region", { name: "Results" }).getByRole("listitem", { name: "Principal result" });
+  await expect(principal.locator("pre")).toHaveText("Hello Grace");
 });
 
 test("transforms a document from Browse with a new stylesheet", async ({ page }) => {

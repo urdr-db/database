@@ -6308,7 +6308,9 @@ impl Gen<'_> {
                 // XTDE0920: not a prefix, or xmlns; XTDE0925: the xml
                 // prefix and namespace not together; XTDE0930: an empty
                 // namespace for a prefix; XTDE0905: the xmlns namespace,
-                // or a value that is not a URI (a fragment holds no `#`).
+                // or a value outside the lexical space of xs:anyURI, which
+                // in XSD 1.1 holds nearly every string (decision
+                // `xsd-version`), so `####` is a namespace.
                 let text = "let $Q{urn:urdr:xslt}n := normalize-space($Q{urn:urdr:xslt}_name) \
                      let $Q{urn:urdr:xslt}v := string($Q{urn:urdr:xslt}_value) \
                      let $Q{urn:urdr:xslt}x := 'http://www.w3.org/XML/1998/namespace' \
@@ -6318,8 +6320,7 @@ impl Gen<'_> {
                        else if (($Q{urn:urdr:xslt}n eq 'xml') ne ($Q{urn:urdr:xslt}v eq $Q{urn:urdr:xslt}x)) then 'XTDE0925' \
                        else if ($Q{urn:urdr:xslt}v eq '') then 'XTDE0930' \
                        else if ($Q{urn:urdr:xslt}v eq 'http://www.w3.org/2000/xmlns/' \
-                         or not($Q{urn:urdr:xslt}v castable as Q{http://www.w3.org/2001/XMLSchema}anyURI) \
-                         or contains(substring-after($Q{urn:urdr:xslt}v, '#'), '#')) then 'XTDE0905' \
+                         or not($Q{urn:urdr:xslt}v castable as Q{http://www.w3.org/2001/XMLSchema}anyURI)) then 'XTDE0905' \
                        else () \
                      return if (exists($Q{urn:urdr:xslt}c)) \
                        then error(QName('http://www.w3.org/2005/xqt-errors', 'err:' || $Q{urn:urdr:xslt}c), \
