@@ -85,7 +85,7 @@ mod worker;
 
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
-pub use error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
+pub use error::{EngineError, ErrorCode, FILE_ERRORS, URDR_ERRORS, W3C_ERRORS};
 pub use fetch::{SchemaStream, SchemaTls};
 pub use format::{DATA_FORMAT_VERSION, RecordStep, UpgradeReport, UpgradeStep};
 /// How much of each database's pages the engine keeps in memory unless

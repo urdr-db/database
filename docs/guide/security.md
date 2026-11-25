@@ -159,7 +159,25 @@ queries in, but the doorman still checks where each guest really goes:
 - Failures give the same errors as for files (`FODC0002` for `doc`,
   `FOUT1170` for the text functions), with the reason in the message.
 
-Writing files (EXPath `file:`) is not available yet.
+### Reading files with `file:`
+
+The EXPath File functions (`file:exists`, `file:list`,
+`file:read-text`, `file:read-binary` and their relatives; see
+[Functions](functions.md#files-and-folders-file)) follow the same rules
+as `doc` on a `file:` URI: the `files` grant, an opened folder, links
+resolved, and only plain files read. They take native paths too, such
+as `/srv/tei/a.xml`, which is what BaseX scripts use.
+
+- Paths must be absolute: a relative one gives `file:is-relative`.
+- `file:exists` answers `false` only for something missing inside an
+  opened folder. Asked about anything outside, it fails with
+  `file:io-error`, so a query cannot probe which files exist elsewhere.
+- `file:list` leaves out a link that leads out of the opened folders,
+  and lists a link that stays inside without going into it, so a link
+  cannot make a listing go round in circles.
+- Files read count toward the query's memory limit, as above.
+
+Writing files is not available yet.
 
 ## Which web pages may connect
 

@@ -19,6 +19,6 @@ mod temporal;
 pub mod types;
 
 pub use signatures::{
-    BuiltinFunction, FT_NAMESPACE, Namespace, URDR_NAMESPACE, VALIDATE_NAMESPACE, XPATH_NAMESPACE,
-    lookup,
+    BuiltinFunction, FILE_NAMESPACE, FT_NAMESPACE, Namespace, URDR_NAMESPACE, VALIDATE_NAMESPACE,
+    XPATH_NAMESPACE, lookup,
 };

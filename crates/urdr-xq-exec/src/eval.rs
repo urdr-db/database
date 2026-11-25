@@ -2694,7 +2694,7 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     };
     // Urdr's own errors (stopped queries, limits, missing features) are
     // never caught: a query must not be able to hide them.
-    if error.global || (error.raised.is_none() && error.namespace != ERR_NAMESPACE) {
+    if error.global || (error.raised.is_none() && error.namespace == crate::URDR_NAMESPACE) {
         return fail(error);
     }
     let Some(clause) = clauses.iter().find(|c| catches(c, &error)) else {
@@ -2703,7 +2703,11 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     let (code, value) = match &error.raised {
         Some(r) => (r.code.clone(), r.value.clone()),
         None => (
-            QName::new(Some(ERR_NAMESPACE), Some("err"), error.code),
+            if error.namespace == crate::FILE_NAMESPACE {
+                QName::new(Some(crate::FILE_NAMESPACE), Some("file"), error.code)
+            } else {
+                QName::new(Some(ERR_NAMESPACE), Some("err"), error.code)
+            },
             Sequence::empty(),
         ),
     };
