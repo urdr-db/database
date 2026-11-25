@@ -3,13 +3,16 @@
 //! definitions, whose nodes carry the types validation gives them. A node
 //! whose name no in-scope schema declares is looked up in the schemas the
 //! host supplies for validation as well
-//! ([`crate::DynamicContext::validation_schemas`]).
+//! ([`crate::DynamicContext::validation_schemas`]). IDREFs must name an
+//! ID only when the node validated is a document (decision
+//! `validate-idrefs`).
 
 use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, NodeKind};
 use urdr_xml_validate::xsd::{self, ValidationErrorKind, ValidationMode};
 use urdr_xq_plan::{CopyNamespaces, Op, Schemas, Span, ValidateMode};
+use urdr_xq_update::{Revalidation, UpdateError};
 
 use crate::DynamicError;
 use crate::construct::untyped_copy;
@@ -81,7 +84,72 @@ pub(crate) fn validate(
         cx,
         span,
     )?;
-    validated(&copy, mode, span, |n, m| xsd::validate_with(&schema, n, m))
+    validated(&copy, mode, span, |n, m| {
+        xsd::validate_constructed(&schema, n, m)
+    })
+}
+
+/// How the trees an update changes are revalidated under `declare
+/// revalidation strict` or `lax` (`upd:revalidate`, XQuery Update 3.0):
+/// each new version is validated as `validate strict` or `validate lax`
+/// would validate it, against the in-scope schema definitions and the
+/// host's schemas, and keeps the types validation gives it. A tree that
+/// is not valid raises `XQDY0027`; under `strict`, one whose element no
+/// schema declares raises `XQDY0084`.
+pub(crate) fn revalidation(mode: &ValidateMode, cx: &Cx<'_>) -> Revalidation {
+    let strict = !matches!(mode, ValidateMode::Lax);
+    let schemas = cx.scope().schemas.clone();
+    let host = cx.q.ctx.validation_schemas.clone();
+    let validate = move |node: &NodeHandle| -> Result<NodeHandle, UpdateError> {
+        let element = match node.kind() {
+            NodeKind::Document => node.children().find(|c| c.kind() == NodeKind::Element),
+            NodeKind::Element => Some(node.clone()),
+            _ => None,
+        };
+        // A tree with no element has nothing to revalidate.
+        let Some(element) = element else {
+            return Ok(node.clone());
+        };
+        let name = element.name();
+        let (ns, local) = name
+            .as_ref()
+            .map(|n| (n.namespace().unwrap_or(""), n.local_name()))
+            .unwrap_or_default();
+        let declaring = candidates(&schemas, &host).find(|s| s.element(ns, local).is_some());
+        let (schema, mode) = if strict {
+            match declaring {
+                Some(s) => (Arc::clone(s), ValidationMode::Strict),
+                None => {
+                    return Err(UpdateError {
+                        code: "XQDY0084",
+                        message: format!(
+                            "strict revalidation needs a declaration of {}, and there is none",
+                            name.map_or_else(String::new, |n| n.to_string())
+                        ),
+                    });
+                }
+            }
+        } else {
+            (
+                declaring
+                    .or_else(|| candidates(&schemas, &host).next())
+                    .cloned()
+                    .unwrap_or_else(xsd::builtin_schema),
+                ValidationMode::Lax,
+            )
+        };
+        xsd::validate_constructed(&schema, node, mode).map_err(|errors| UpdateError {
+            code: "XQDY0027",
+            message: errors.first().map_or_else(
+                || "the updated tree is not valid".to_owned(),
+                ToString::to_string,
+            ),
+        })
+    };
+    Revalidation {
+        strict,
+        validate: Arc::new(validate),
+    }
 }
 
 /// The schemas `validate` looks in for a declaration of the node it

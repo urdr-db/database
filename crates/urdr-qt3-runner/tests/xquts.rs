@@ -38,7 +38,7 @@ fn reads_the_mini_catalog() {
     assert_eq!(catalog.test_case_count(), 5);
     let strict = &catalog.groups[1];
     assert_eq!(strict.features.len(), 1);
-    assert!(strict.features[0].supported);
+    assert!(!strict.features[0].supported);
     let insert = &catalog.groups[0].cases[0];
     assert_eq!(insert.states.len(), 2);
     assert!(
@@ -69,6 +69,8 @@ fn runs_states_on_the_same_documents() {
     assert!(matches!(o["toy-wrong"], Outcome::Fail(_)));
     // The processor is schema-aware: the source is read validated.
     assert_eq!(o["toy-schema"], Outcome::Pass, "{:?}", o["toy-schema"]);
+    // Urdr offers revalidation strict, so a test for processors without
+    // it does not apply.
     assert!(matches!(o["toy-strict"], Outcome::NotApplicable(_)));
 }
 

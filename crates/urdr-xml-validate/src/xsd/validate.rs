@@ -73,9 +73,11 @@ pub fn validate_with(
 }
 
 /// Validates a node as XSLT validates the nodes its instructions
-/// construct (XSLT 3.0, section 25.4): as [`validate_with`] does, except
-/// that IDs and IDREFs are checked against each other (cvc-id) only when
-/// `node` is a document node.
+/// construct (XSLT 3.0, section 25.4) and as XQuery's `validate` and
+/// update revalidation validate (decision `validate-idrefs`): as
+/// [`validate_with`] does, except that IDs and IDREFs are checked against
+/// each other (cvc-id) only when `node` is a document node. An element
+/// validated on its own may refer to IDs outside it.
 ///
 /// # Errors
 /// As [`validate`].

@@ -174,8 +174,8 @@ fn inline_functions_and_invoke() {
 #[test]
 fn revalidation() {
     ok("declare revalidation skip; 1");
-    assert_eq!(code("declare revalidation strict; 1"), "XUST0026");
-    assert_eq!(code("declare revalidation lax; 1"), "XUST0026");
+    ok("declare revalidation strict; 1");
+    ok("declare revalidation lax; 1");
     assert_eq!(
         code("declare revalidation skip; declare revalidation skip; 1"),
         "XUST0003"

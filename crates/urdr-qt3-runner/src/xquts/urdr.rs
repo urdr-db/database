@@ -66,8 +66,11 @@ impl UrdrXqutsProcessor {
     }
 
     /// What `import schema` finds: every schema of the catalog that
-    /// compiles, by target namespace.
-    fn modules(&mut self, catalog: &XqutsCatalog) -> Modules {
+    /// compiles, by target namespace; and what `import module` finds: the
+    /// library modules in the directory of the query `query`, by their
+    /// namespaces. The catalog lists no modules; its queries name them
+    /// with location hints, relative to themselves.
+    fn modules(&mut self, catalog: &XqutsCatalog, query: &Path) -> Modules {
         let mut ids: Vec<&String> = catalog.schemas.keys().collect();
         ids.sort();
         let schemas = ids
@@ -77,7 +80,7 @@ impl UrdrXqutsProcessor {
                 Some((vec![catalog.schemas[id].uri.clone()], schema))
             })
             .collect();
-        Modules(Vec::new(), schemas)
+        Modules(library_modules(query), schemas)
     }
 }
 
@@ -141,6 +144,41 @@ impl Documents {
     }
 }
 
+/// The library modules next to `query`: the `.xq` files in its directory
+/// that begin with `module namespace p = "uri";`, as `(uri, file)`.
+fn library_modules(query: &Path) -> Vec<(String, PathBuf)> {
+    let Some(entries) = query.parent().and_then(|d| std::fs::read_dir(d).ok()) else {
+        return Vec::new();
+    };
+    let mut modules: Vec<(String, PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "xq") && p != query)
+        .filter_map(|p| {
+            let text = std::fs::read_to_string(&p).ok()?;
+            Some((module_namespace(&text)?, p))
+        })
+        .collect();
+    modules.sort();
+    modules
+}
+
+/// The namespace a library module declares, from `module namespace p =
+/// "uri";` after any comments.
+fn module_namespace(text: &str) -> Option<String> {
+    let mut rest = text.trim_start();
+    while let Some(r) = rest.strip_prefix("(:") {
+        rest = r.split_once(":)")?.1.trim_start();
+    }
+    let rest = rest.strip_prefix("module")?.trim_start();
+    let rest = rest.strip_prefix("namespace")?;
+    let (_, rest) = rest.split_once('=')?;
+    let rest = rest.trim_start();
+    let quote = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+    let (uri, _) = rest[1..].split_once(quote)?;
+    Some(uri.to_owned())
+}
+
 fn failure(f: Failure) -> Execution {
     match f {
         Failure::Unsupported(why) => Execution::Unsupported(why),
@@ -202,7 +240,8 @@ fn run_state(
         );
     }
     dc.documents = Some(Arc::new(docs.available(&catalog.root)));
-    let plan = match UrdrProcessor::compile(&query, &sc, &processor.modules(catalog)) {
+    let modules = processor.modules(catalog, &state.query);
+    let plan = match UrdrProcessor::compile(&query, &sc, &modules) {
         Ok((plan, _)) => plan,
         Err(f) => return failure(f),
     };
@@ -306,4 +345,22 @@ fn parse_document(text: &str) -> Option<NodeHandle> {
     parse_tree(text.as_bytes(), ParseOptions::default())
         .ok()
         .map(|t| t.root_handle())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::module_namespace;
+
+    #[test]
+    fn finds_the_namespace_of_a_library_module() {
+        assert_eq!(
+            module_namespace("(: Name: m :)\n(: x :)\nmodule namespace m1 = \"urn:m\";").as_deref(),
+            Some("urn:m")
+        );
+        assert_eq!(
+            module_namespace("module namespace m='urn:n'; declare variable $m:x := 1;").as_deref(),
+            Some("urn:n")
+        );
+        assert_eq!(module_namespace("declare variable $x external; $x"), None);
+    }
 }

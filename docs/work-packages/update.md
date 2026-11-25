@@ -41,7 +41,7 @@ A write that touches a record an unfinished transaction holds fails at once with
 
 ### U-01 Update syntax and static rules
 - **Crates:** `urdr-xq-syntax`, `urdr-xq-analyze`.
-- **Do:** parse `insert node(s) … (as first|as last)? into|after|before`, `delete node(s)`, `replace (value of)? node … with`, `rename node … as`, `copy … modify … return`, the `updating` function annotation, `%updating` function types, `invoke updating`, `declare revalidation`; only when the Update feature is on, so queries without it keep their meaning (invariant 11). Classify each expression as simple, updating or vacuous and raise `XUST0001`, `XUST0002`, `XUST0003`, `XUST0028` and `XUST0026` (revalidation other than `skip` before schema-aware updates).
+- **Do:** parse `insert node(s) … (as first|as last)? into|after|before`, `delete node(s)`, `replace (value of)? node … with`, `rename node … as`, `copy … modify … return`, the `updating` function annotation, `%updating` function types, `invoke updating`, `declare revalidation`; only when the Update feature is on, so queries without it keep their meaning (invariant 11). Classify each expression as simple, updating or vacuous and raise `XUST0001`, `XUST0002`, `XUST0003`, `XUST0028`. (`XUST0026`, for revalidation other than `skip`, went once `strict` and `lax` came; decision `update-revalidation`.)
 - **Done when:** every XQUTS query either parses and analyzes or fails with its expected static error; the printer round-trips the new syntax; QT3 results do not change.
 
 ### U-02 Pending update lists and copy-modify

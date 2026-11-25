@@ -224,6 +224,13 @@ pub(crate) fn changes(
             ));
         }
         let version = document_version(&edits).map_err(update_error)?;
+        // Under `declare revalidation strict` or `lax` the new version
+        // must be valid. Stored documents keep no types (SA-D2), so it is
+        // checked and then stored as it is.
+        if let Some(r) = pul.revalidation() {
+            let tree = rebuild(&edits).map_err(update_error)?;
+            (r.validate)(&tree.root_handle()).map_err(update_error)?;
+        }
         // A document the query replaces or deletes gets no new version
         // first; one it renames does, before it moves.
         let replaced = touched
