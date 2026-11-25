@@ -169,6 +169,33 @@ test("shows a stylesheet's messages and checks xsl:assert when asked", async ({ 
   await expect(page.getByRole("button", { name: /^Parameters template main, assertions on/ })).toBeVisible();
 });
 
+const WARNS = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:mode name="m" warning-on-no-match="yes"/>
+  <xsl:template name="xsl:initial-template">
+    <xsl:message>before</xsl:message>
+    <xsl:variable name="e"><e/></xsl:variable>
+    <xsl:apply-templates select="$e" mode="m"/>
+    <done/>
+  </xsl:template>
+</xsl:stylesheet>`;
+
+test("labels a mode's warnings apart from xsl:message", async ({ page }) => {
+  await login(page);
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await newStylesheetTab(page);
+  await typeAll(page, WARNS);
+  await page.getByRole("button", { name: /^Run/ }).click();
+
+  const results = page.getByRole("region", { name: "Results" });
+  await expect(results.locator(".output pre")).toContainText("<done/>");
+  await page.getByRole("tab", { name: /Messages/ }).click();
+  const first = results.locator(".message").first();
+  await expect(first.locator(".code-name")).toHaveText("xsl:message");
+  await expect(first.locator("pre")).toHaveText("before");
+  const warning = results.locator(".message").filter({ has: page.locator(".code-name", { hasText: "mode warning" }) }).first();
+  await expect(warning.locator("pre")).toHaveText(/^no template rule matches/);
+});
+
 test("says a schema in a stylesheet tab is not a stylesheet, without running it", async ({ page }) => {
   await login(page);
   await page.getByRole("button", { name: "Query", exact: true }).click();

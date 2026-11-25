@@ -192,6 +192,17 @@ test("binds a query's external variables, typed as written", async ({ page }) =>
   await expect(page.getByRole("region", { name: "Results" }).getByRole("alert")).toContainText("FORG0001");
 });
 
+test("binds a variable in a namespace, written Q{uri}name", async ({ page }) => {
+  await login(page);
+  await type(page, 'declare namespace e = "urn:e"; declare variable $e:word external; $e:word');
+  await page.getByRole("button", { name: /^Variables none/ }).click();
+  const form = page.getByRole("form", { name: "External variables" });
+  await form.getByLabel("Variables").fill("Q{urn:e}word = in a namespace");
+  await form.getByRole("button", { name: "Apply" }).click();
+  await page.getByRole("textbox", { name: "Query" }).press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["in a namespace"]);
+});
+
 test("the tab bar's + opens an XPath tab, and makes a document in the database without a project", async ({ page }) => {
   const db = await connect({
     port: Number(process.env.URDR_PORT),

@@ -227,11 +227,13 @@ test("lists, creates and drops full-text indexes and defers and builds value ind
   await dialog(page).getByLabel(/^Units/).fill("//entry, //lemma");
   await choose(dialog(page).getByLabel("Language of text without xml:lang"), "Czech");
   await dialog(page).getByLabel(/^Skipped elements/).fill("note");
+  await dialog(page).getByLabel(/under their lemmas/).check();
   await dialog(page).getByRole("button", { name: "Create" }).click();
   await expect(page.getByText("Created full-text index lemmas on entries.")).toBeVisible();
   const card = detail.getByRole("group", { name: "Full-text index lemmas" });
   await expect(card).toContainText("//entry, //lemma");
   await expect(card).toContainText("Czech");
+  await expect(card).toContainText("with lemmas");
   await expect(card).toContainText("note");
   await expect(table.getByRole("row", { name: /entries/ })).toContainText("lemmas");
   // A bad definition is refused with the server's message.

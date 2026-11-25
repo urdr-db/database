@@ -4,14 +4,14 @@ import type { VariableValue } from "@urdr/client";
  * shell's `\bind` takes them: `name = value` binds a string, and
  * `name as TYPE = value` another type, where TYPE is an atomic type such
  * as `xs:integer` or `xs:date`, `xml` for a document, or `json` for parsed
- * JSON. A leading `$` is allowed; blank lines and lines starting with `#`
+ * JSON. A name in a namespace is written `Q{uri}name`. A leading `$` is allowed; blank lines and lines starting with `#`
  * are left out. A query that does not declare a variable ignores it. */
 export function parseVariables(text: string | undefined): { variables: Record<string, VariableValue>; error?: string } {
   const variables: Record<string, VariableValue> = {};
   for (const [i, raw] of (text ?? "").split("\n").entries()) {
     const line = raw.trim();
     if (!line || line.startsWith("#")) continue;
-    const m = /^\$?([A-Za-z_][\w.-]*)(?:\s+as\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?))?\s*=(.*)$/.exec(line);
+    const m = /^\$?((?:Q\{[^}]*\})?[A-Za-z_][\w.-]*)(?:\s+as\s+([A-Za-z_][\w.-]*(?::[A-Za-z_][\w.-]*)?))?\s*=(.*)$/.exec(line);
     if (!m) return { variables, error: `Variable line ${i + 1} should read "name = value" or "name as xs:integer = value".` };
     const [, name, type, rest] = m as unknown as [string, string, string | undefined, string];
     const value = rest.trim();

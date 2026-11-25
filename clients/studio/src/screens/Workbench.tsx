@@ -134,6 +134,9 @@ interface Message {
   fromStylesheet?: boolean;
 }
 
+/** How a mode's warning starts among a stylesheet's messages. */
+const MODE_WARNING = "warning: ";
+
 type Status = "idle" | "running" | "done" | "failed" | "cancelled";
 
 /** The last run of the query: its items. */
@@ -1299,7 +1302,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       signal: abort.signal,
       parameters,
       assertions: !!tab.assertions,
-      onMessage: (text) => said.push({ kind: "info", code: "xsl:message", text, fromStylesheet: true }),
+      // A mode's warning-on-no-match or warning-on-multiple-match comes
+      // among the messages as text starting with "warning: ".
+      onMessage: (text) =>
+        said.push(
+          text.startsWith(MODE_WARNING)
+            ? { kind: "info", code: "mode warning", text: text.slice(MODE_WARNING.length), fromStylesheet: true }
+            : { kind: "info", code: "xsl:message", text, fromStylesheet: true },
+        ),
     };
     if (tab.context) options.source = { database: tab.context.database, path: tab.context.path };
     if (tab.initialTemplate?.trim()) options.initialTemplate = tab.initialTemplate.trim();

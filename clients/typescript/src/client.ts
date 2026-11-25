@@ -30,6 +30,7 @@ import {
 import { ConnectTimeoutError, ConnectionClosedError, UrdrError } from "./errors.js";
 import { SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramClient, scramCredential } from "./scram.js";
 import { importEntries, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
+import { variableName } from "./names.js";
 
 export const CLIENT_NAME = "@urdr/client";
 export const CLIENT_VERSION = "0.4.0";
@@ -129,7 +130,8 @@ export interface QueryOptions {
   output?: OutputMethod;
   /** Further serialization parameters, such as `{ indent: "yes" }`. */
   parameters?: Record<string, string>;
-  /** External variables by local name (no namespace). */
+  /** External variables by name: `word`, or `Q{uri}word` for a name in a
+   * namespace. */
   variables?: Record<string, VariableValue>;
   /**
    * Time limit for evaluating the query on the server, in milliseconds.
@@ -156,7 +158,8 @@ export interface TransformDocument {
 export interface TransformOptions {
   /** The source document; without it the stylesheet needs an initial template. */
   source?: TransformDocument;
-  /** Values of the stylesheet's top-level `xsl:param`s, by local name. */
+  /** Values of the stylesheet's top-level `xsl:param`s, by name: `word`,
+   * or `Q{uri}word` for a name in a namespace. */
   parameters?: Record<string, VariableValue>;
   /** The named template to call, as `main` or `Q{uri}main`. */
   initialTemplate?: string;
@@ -2280,8 +2283,8 @@ export class Client {
           sourceDatabase: source.database ?? "",
           sourcePath: source.path ?? "",
           sourceText: bytes(source.text),
-          parameters: Object.entries(options.parameters ?? {}).map(([localName, value]) => ({
-            localName,
+          parameters: Object.entries(options.parameters ?? {}).map(([name, value]) => ({
+            ...variableName(name),
             value: { items: (Array.isArray(value) ? value : [value]).map(valueItem) },
           })),
           initialTemplate: options.initialTemplate ?? "",
@@ -2384,8 +2387,8 @@ function executeInit(query: string, o: QueryOptions): MessageInitShape<typeof v1
     query,
     language: o.language === "xpath" ? v1.QueryLanguage.XPATH : v1.QueryLanguage.XQUERY,
     languageVersion: o.languageVersion ?? "",
-    variables: Object.entries(o.variables ?? {}).map(([localName, value]) => ({
-      localName,
+    variables: Object.entries(o.variables ?? {}).map(([name, value]) => ({
+      ...variableName(name),
       value: { items: (Array.isArray(value) ? value : [value]).map(valueItem) },
     })),
     output: {

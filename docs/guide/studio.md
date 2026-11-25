@@ -112,6 +112,7 @@ text stay in your browser between visits.
   `external`, one `name = value` per line, as the shell's `\bind` does.
   A value is a string unless you name its type: `n as xs:integer = 41`,
   `day as xs:date = 2026-11-24`, `doc as xml = <a/>` or `as json`. A
+  variable in a namespace is written `Q{urn:example}word = …`. A
   value is never pasted into the query text, so it cannot change what
   the query does: this is where input from other people belongs. The tab
   keeps its variables, and a query that declares none ignores them.
@@ -664,7 +665,9 @@ next to the data, in stylesheet tabs of the query workbench.
   `xsl:assert`, is listed under **Messages** too, in the order it said
   it, with a count on the tab. When a run stops, its messages are listed
   under the error, so a `terminate="yes"` message tells you why. Each run
-  replaces the last run's messages.
+  replaces the last run's messages. A warning a mode asks for with
+  `warning-on-no-match` or `warning-on-multiple-match` is listed there
+  too, labelled **mode warning**.
 - A schema is not a stylesheet. When the tab holds an XML Schema
   (`xs:schema`), a RELAX NG grammar or a Schematron schema, **Run** does
   not send it and **Messages** says so: a schema checks documents rather
@@ -721,7 +724,10 @@ their definitions. With `manage` on the collection you can:
 - **New full-text index** and **New range index**: declare one. A range
   index names its target nodes (`//entry`) and one or more keys, each an
   expression from the target node (`@date`), a type, and for text an
-  optional collation. The server builds it for the stored documents at
+  optional collation. A full-text index can also file Czech and Latin
+  words under their lemmas, so `ft:search` with the `lemma` option uses
+  it (see [Full-text search](full-text.md)); this needs a server of 0.4.0
+  or later. The server builds it for the stored documents at
   once; a definition it refuses shows its message in the dialog.
 - The bin icon on an index drops it.
 - **Turn off** and **Turn on** switch the collection's value index. Off
@@ -790,7 +796,9 @@ forgets them when you reload.
 If you are an administrator, **Server** at the top of the page
 switches to the server's own log: the logins and requests of every user
 and every program connected to the server, with who sent each one and
-from which address. New requests show up while the page is open. The
+from which address. A request to the HTTP API shows as the request
+that does the same, with its method, path and status, such as
+`GET /v1/databases → 200`. New requests show up while the page is open. The
 server keeps its last 10,000 requests until it restarts, and can also
 write them to a file (see
 [`docs/server.md`](../server.md#request-log)). Your browser keeps

@@ -87,6 +87,14 @@ test("shows the server's own log to administrators", async ({ page }) => {
   await page.getByRole("radio", { name: "Server" }).click();
   await expect(rows.filter({ hasText: "2 *" }).filter({ hasText: "Run query" })).toContainText("XPST0003", { timeout: 10_000 });
 
+  // A call to the HTTP API shows its method, path and status.
+  const auth = `Basic ${Buffer.from(`admin:${PASSWORD}`).toString("base64")}`;
+  const listed = await page.request.get(`https://localhost:${process.env.URDR_PORT}/v1/databases`, { headers: { Authorization: auth } });
+  expect(listed.status()).toBe(200);
+  await rail(page, "Logs").click();
+  await page.getByRole("radio", { name: "Server" }).click();
+  await expect(rows.filter({ hasText: "GET /v1/databases → 200" })).toContainText("admin", { timeout: 10_000 });
+
   // A logged query opens again from the server's log too.
   await query.click({ button: "right" });
   await page.getByRole("menu").getByRole("menuitem", { name: "Open in a new query" }).click();
