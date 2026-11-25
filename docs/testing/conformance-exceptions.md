@@ -14,7 +14,7 @@ Measured on 25 Nov 2026, with every test case run (`--select all`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
-| QT3, XQuery 3.1 | 31,628 | 31,625 | 3 | 193 |
+| QT3, XQuery 3.1 | 31,628 | 31,626 | 2 | 193 |
 | QT3, XPath 3.1 | 22,460 | 22,460 | 0 | 9,361 |
 | XSLT 3.0 | 11,720 | 11,463 | 257 | 2,881 |
 | XQuery Update (XQUTS) | 712 | 712 | 0 | 103 |
