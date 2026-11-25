@@ -68,6 +68,11 @@ A few behaviours the specification leaves to the implementation:
   attributes, a `\uXXXX` escape in JSON, and an error (`SERE0008`) where
   neither is possible, such as in a comment or with the `text` method.
   Other encodings are `SESU0007`.
+- **Text with escaping disabled** (XSLT's `disable-output-escaping`,
+  decision `disable-output-escaping`): a text node marked by
+  `urdr:unescaped-text` is written as it is with every method, also in a
+  `cdata-section-elements` element. A character the encoding lacks is
+  then `SERE0008`.
 - **Control characters**: with `version="1.1"` the C0 controls other than
   tab, line feed and carriage return are written as character references
   in text and attributes. XML 1.0 has no way to write them, so with the
