@@ -22,7 +22,7 @@ use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::{Method, Params};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span, Transformer};
 use urdr_xslt::{
-    CompileOptions, Entry, Messages, ModuleLoader, SpaceRules, TransformOptions, XsltError,
+    CompileOptions, Entry, Messages, ModuleLoader, Note, SpaceRules, TransformOptions, XsltError,
 };
 
 use crate::available::STORED_SCHEME;
@@ -307,12 +307,16 @@ pub(crate) fn transform(
 }
 
 /// Adds the texts of the messages in `sink` to `messages`, and gives
-/// their size. Messages count toward the result size limit; those past
-/// it are left out.
+/// their size. A warning of the stylesheet's modes is a message too, its
+/// text starting with `warning: `. Messages count toward the result size
+/// limit; those past it are left out.
 fn take_messages(sink: &Messages, limits: QueryLimits, messages: &mut Vec<String>) -> u64 {
     let mut returned: u64 = 0;
-    for m in sink.take() {
-        let text = message_text(&m);
+    for note in sink.take_all() {
+        let text = match note {
+            Note::Message(m) => message_text(&m),
+            Note::Warning(w) => format!("{WARNING_PREFIX}{w}"),
+        };
         let size = returned.saturating_add(text.len() as u64);
         if limits.result_size.is_some_and(|max| size > max) {
             break;
@@ -322,6 +326,10 @@ fn take_messages(sink: &Messages, limits: QueryLimits, messages: &mut Vec<String
     }
     returned
 }
+
+/// The start of a message that is a warning of the stylesheet's modes
+/// (`warning-on-no-match`, `warning-on-multiple-match`).
+const WARNING_PREFIX: &str = "warning: ";
 
 fn too_large(limits: QueryLimits) -> EngineError {
     EngineError::new(

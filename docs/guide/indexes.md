@@ -197,7 +197,8 @@ finishes it.
 **API:** the clients' `defer_value_index` / `deferValueIndex` turn it
 off and `build_value_indexes` / `buildValueIndexes` build every deferred
 index; Studio's index screen has **Defer for an import** and **Build
-now**. In Rust, `Catalog::defer_value_index(collection)`,
+now**, and a collection's menu in Browse has **Defer value index for an
+import…** for anyone who may write it. In Rust, `Catalog::defer_value_index(collection)`,
 `Catalog::build_value_indexes()`, `CollectionInfo::values_deferred` and
 `CollectionInfo::indexes_deferred`. `urdr import` and
 `\import` do this for you for imports of 16 MB or more (see
