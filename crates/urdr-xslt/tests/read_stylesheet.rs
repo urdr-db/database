@@ -109,6 +109,57 @@ fn imports_have_lower_precedence() {
 }
 
 #[test]
+fn a_module_whose_use_when_is_false_is_empty() {
+    let loader = Modules(HashMap::from([(
+        "file:///s/lib.xsl",
+        r#"<xsl:transform xmlns:xsl="http://www.w3.org/1999/XSL/Transform" version="3.0"
+             use-when="false()">
+             <xsl:template name="lib"/>
+           </xsl:transform>"#,
+    )]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:include href="lib.xsl"/>
+             <xsl:template name="main"/>
+           </xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    assert_eq!(names(&s), vec![("template", 0)]);
+}
+
+#[test]
+fn reads_a_stylesheet_embedded_in_a_document() {
+    let text = format!(
+        r##"<?xml-stylesheet type="text/xsl" href="#s"?>
+           <doc xmlns:p="urn:p" xsl:version="1.0" {XSL}>
+             <head>
+               <xsl:stylesheet id="s" version="3.0">
+                 <xsl:template match="/" name="main"><out/></xsl:template>
+               </xsl:stylesheet>
+             </head>
+           </doc>"##
+    );
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/doc.xml#s",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(names(&s), vec![("template", 0)]);
+    let e = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/doc.xml#t",
+        &CompileOptions::default(),
+    )
+    .unwrap_err();
+    assert_eq!(e.code(), "XTSE0165");
+}
+
+#[test]
 fn import_cycles_are_errors() {
     let loader = Modules(HashMap::from([(
         "file:///s/main.xsl",

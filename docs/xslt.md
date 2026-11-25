@@ -510,6 +510,19 @@ one snapshot (`urdr-engine`, `stored_stream.rs`; see
 through a filter in about 55 MB with a small page cache; what grows is
 the document's chunk directory, about 4 MB per 100 MB.
 
+## Embedded stylesheets
+
+A stylesheet can sit inside the document it transforms. `read_stylesheet`
+given a URI with a fragment identifier, such as `file:///doc.xml#style1`,
+reads the document and compiles the `xsl:stylesheet`, `xsl:transform` or
+`xsl:package` element whose `id` (or any element whose `xml:id`) is
+`style1`, or raises `XTSE0165` when there is none. The embedded module
+sees the namespaces its ancestors declare, but their attributes, such as
+`xsl:xpath-default-namespace`, have no effect. Finding the stylesheet
+from the document's `xml-stylesheet` processing instruction is up to the
+caller. A module whose `xsl:stylesheet` or `xsl:transform` has a false
+`use-when` is read as an empty module, embedded or not.
+
 ## XML 1.1
 
 Stylesheets and the documents a transformation reads are XML 1.0 by

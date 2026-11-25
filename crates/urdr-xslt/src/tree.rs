@@ -420,6 +420,31 @@ pub fn read_module(
     root.ok_or_else(|| XsltError::new("XTSE0165", format!("{uri} has no root element")))
 }
 
+/// The stylesheet embedded in a document: the element
+/// below `root`, or `root` itself, whose `xml:id`, or `id` on an
+/// `xsl:stylesheet`, `xsl:transform` or `xsl:package`, is `id`. It keeps
+/// the namespaces its ancestors declare; their attributes have no effect.
+#[must_use]
+pub fn embedded(root: Element, id: &str) -> Option<Element> {
+    let own = root.name.uri == XSLT_NS
+        && matches!(
+            root.name.local.as_str(),
+            "stylesheet" | "transform" | "package"
+        )
+        && root.value("id").is_some_and(|v| v.trim() == id);
+    let xml_id = root
+        .attrs
+        .iter()
+        .any(|a| a.name.is(XML_NS, "id") && a.value.trim() == id);
+    if own || xml_id {
+        return Some(root);
+    }
+    root.children.into_iter().find_map(|n| match n {
+        Node::Element(e) => embedded(e, id),
+        Node::Text(..) => None,
+    })
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)] // Tests may unwrap.
 mod tests {
@@ -490,6 +515,18 @@ mod tests {
         // Read as XML 1.0, the undeclaration is not well-formed.
         let e = read_module(src, 0, "file:///s.xsl", None, false).unwrap_err();
         assert_eq!(e.code(), "XTSE0165");
+    }
+
+    #[test]
+    fn finds_an_embedded_stylesheet_by_its_id() {
+        let e = read(
+            "<doc xmlns:x='u' x:a='1'><head><xsl:stylesheet id='s' version='3.0' \
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'/></head></doc>",
+        );
+        let s = embedded(e.clone(), "s").unwrap();
+        assert!(s.is_xsl("stylesheet"));
+        assert_eq!(s.namespace("x"), Some("u"));
+        assert!(embedded(e, "t").is_none());
     }
 
     #[test]
