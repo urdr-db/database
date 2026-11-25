@@ -7,12 +7,13 @@
 import { EditorState, type Extension, type Transaction, type TransactionSpec } from "@codemirror/state";
 import { EditorView, crosshairCursor, keymap, rectangularSelection, type Command, type KeyBinding } from "@codemirror/view";
 import { closeBrackets, closeBracketsKeymap, snippet } from "@codemirror/autocomplete";
-import { selectLine } from "@codemirror/commands";
+import { copyLineDown, copyLineUp, moveLineDown, moveLineUp, selectLine, toggleComment } from "@codemirror/commands";
 import { syntaxTree } from "@codemirror/language";
 import { gotoLine, highlightSelectionMatches, openSearchPanel, search, searchKeymap } from "@codemirror/search";
 import type { SyntaxNode } from "@lezer/common";
 import expand, { extract } from "emmet";
 import { findPanel } from "./findPanel";
+import type { Action } from "./keymaps";
 
 /**
  * Expands the Emmet abbreviation before the cursor, such as
@@ -106,3 +107,13 @@ export function editingKeys(): Extension[] {
     keymap.of([...closeBracketsKeymap, ...vscodeKeys, ...searchKeymap]),
   ];
 }
+
+/** The actions every editor tab has, for the keymap presets (`keymaps.ts`). */
+export const commonActions: Partial<Record<Action, Command>> = {
+  toggleComment,
+  goToLine: gotoLine,
+  moveLineUp,
+  moveLineDown,
+  copyLineUp,
+  copyLineDown,
+};

@@ -2130,3 +2130,18 @@ fn deterministic_and_cached_functions_keep_their_results() {
     );
     assert_eq!(sink.take().len(), 2);
 }
+
+#[test]
+fn copies_declare_namespaces_in_the_order_of_the_original() {
+    let body = r##"<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>"##;
+    // Not sorted by prefix: as the source declares them, and an inner
+    // element declares only what its parent does not.
+    let source = r#"<r xmlns:z="urn:z" xmlns:b="urn:b" xmlns:m="urn:m" xml:lang="en"><x xmlns:a="urn:a" xmlns:b="urn:b2" b:k="1"><y/></x></r>"#;
+    assert_eq!(run(body, source), source);
+    // `copy-namespaces="no"` keeps only what the names need.
+    let body = r##"<xsl:template match="@*|node()"><xsl:copy copy-namespaces="no"><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>"##;
+    assert_eq!(
+        run(body, source),
+        r#"<r xml:lang="en"><x xmlns:b="urn:b2" b:k="1"><y/></x></r>"#
+    );
+}

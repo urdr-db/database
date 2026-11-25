@@ -22,6 +22,7 @@ import { forgetServer, loadServers, recolourServer, SERVER_COLOURS, type SavedSe
 import { hasKeptSession, type Session } from "../lib/session";
 import { clearHistory, loadHistory, onHistory } from "../lib/storage";
 import type { ThemeChoice } from "../lib/theme";
+import { PRESETS, setKeymapPreset, useKeymapPreset } from "../editor/keymaps";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
@@ -1140,6 +1141,7 @@ function StudioPreferences({
   current: Pick<Session, "address" | "name">;
 }) {
   const [servers, setServers] = useState<SavedServer[]>(loadServers);
+  const keys = useKeymapPreset();
   const [history, setHistory] = useState(loadHistory);
   useEffect(() => onHistory(setHistory), []);
   const themes: { value: ThemeChoice; label: string; icon: "monitor" | "sun" | "moon" }[] = [
@@ -1170,6 +1172,28 @@ function StudioPreferences({
                 <button key={t.value} type="button" role="radio" className="seg-opt" aria-checked={theme === t.value} onClick={() => onTheme(t.value)}>
                   <Icon name={t.icon} size={13} />
                   {t.label}
+                </button>
+              ))}
+            </span>
+          </div>
+        </div>
+      </section>
+
+      <section className="settings-group" aria-labelledby="studio-editor">
+        <h2 id="studio-editor" className="settings-label">
+          Editor
+        </h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <Icon name="keyboard" size={16} />
+            <span className="text">
+              <span className="title">Keys</span>
+              <span className="detail">{PRESETS.find((p) => p.value === keys)?.detail} The editor's right-click menu shows each action's key.</span>
+            </span>
+            <span className="seg" role="radiogroup" aria-label="Keys">
+              {PRESETS.map((p) => (
+                <button key={p.value} type="button" role="radio" className="seg-opt" aria-checked={keys === p.value} onClick={() => setKeymapPreset(p.value)}>
+                  {p.label}
                 </button>
               ))}
             </span>

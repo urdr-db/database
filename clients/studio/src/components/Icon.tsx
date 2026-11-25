@@ -66,6 +66,7 @@ const PATHS = {
   xml: "M5 3h6l4 4v10H5zM11 3v4h4M8.5 10.5 7 12l1.5 1.5M11.5 10.5 13 12l-1.5 1.5",
   save: "M4 4h9.5L16 6.5V16H4zM7 4v3.5h5V4M7 16v-5h6v5",
   format: "M4 5h12M7 9h9M7 13h9M4 17h12",
+  keyboard: "M3.5 5.5h13a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-13a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1zM6 8.5h.01M9 8.5h.01M12 8.5h.01M15 8.5h.01M7 11.5h6",
   alert: "M10 3.5 17 16H3zM10 8.5v3.5M10 14.2v.1",
 } as const;
 
