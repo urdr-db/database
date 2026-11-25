@@ -2043,3 +2043,26 @@ fn attributes_in_element_content_follow_the_xslt_rules() {
         "XTDE0410"
     );
 }
+
+#[test]
+fn deep_skip_still_processes_a_document_nodes_children() {
+    // The deep-skip built-in rule skips elements and their subtrees, but
+    // a document node applies templates to its children.
+    let body = r#"<xsl:mode on-no-match="deep-skip"/>
+<xsl:template match="b">[{.}]</xsl:template>"#;
+    assert_eq!(run(body, "<b>x<c>y</c></b>"), "[xy]");
+    assert_eq!(run(body, "<a><b>x</b></a>"), "");
+}
+
+#[test]
+fn default_priorities_of_steps_on_other_forward_axes() {
+    // A single step on any forward axis takes its node test's priority
+    // (`descendant::*` is -0.5), and `document-node(element(*))` takes
+    // that of `element(*)`, so a rule at -0.25 beats both.
+    let body = r#"<xsl:template match="/"><out><xsl:apply-templates select="//c"/>|<xsl:apply-templates select="." mode="d"/></out></xsl:template>
+<xsl:template match="descendant::*">desc</xsl:template>
+<xsl:template match="node()" priority="-0.25">node</xsl:template>
+<xsl:template match="document-node(element(*))" mode="d">doc(element)</xsl:template>
+<xsl:template match="document-node()" mode="d" priority="-0.25">doc</xsl:template>"#;
+    assert_eq!(run(body, "<a><b><c/></b></a>"), "<out>node|doc</out>");
+}

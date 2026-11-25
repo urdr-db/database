@@ -575,11 +575,12 @@ impl<'s> Analyzer<'s> {
             && match category {
                 Category::Absorbing => r.posture == Grounded,
                 Category::Inspection => r.posture == Grounded && r.sweep == Motionless,
-                Category::Filter => {
-                    matches!(r.posture, Striding | Grounded) && r.sweep == Motionless
-                }
-                Category::ShallowDescent => matches!(r.posture, Striding | Grounded),
-                Category::DeepDescent => matches!(r.posture, Crawling | Striding | Grounded),
+                // As the rules of the categories say: a filter or
+                // shallow-descent body must be striding, a deep-descent
+                // body crawling, not grounded.
+                Category::Filter => r.posture == Striding && r.sweep == Motionless,
+                Category::ShallowDescent => r.posture == Striding,
+                Category::DeepDescent => r.posture == Crawling,
                 Category::Ascent => {
                     matches!(r.posture, Climbing | Grounded) && r.sweep == Motionless
                 }
