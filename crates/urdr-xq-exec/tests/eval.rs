@@ -412,6 +412,28 @@ proptest! {
 }
 
 #[test]
+fn positions_of_bound_sequences_local_and_global() {
+    // `count`, `$v[n]`, `$v[last()]` and `subsequence` read a bound
+    // sequence where it is, for global variables as for local ones.
+    let q = "declare variable $g := (10, 20, 30, 40, 50); \
+             declare variable $i := 2; declare variable $t := (1, 3); declare variable $z := (); \
+             let $s := ('a', 'b', 'c') return string-join(( \
+               count($g), $g[$i], $g[last()], $g[last() - $i], $s[last()], $s[last() - 1], \
+               $g[$i + 10], '|', subsequence($g, 2, 2), '|', $g[$s[last()] = 'c'], '|', \
+               $g[$t[last()]], $z[last()], count($z), (1 to 5)[. = $g[last()] div 10]) ! string(), ' ')";
+    let got = run(q, None).unwrap();
+    assert_eq!(
+        got.get(0).unwrap().as_atomic().unwrap().as_str().unwrap(),
+        "5 20 50 30 c b | 20 30 | 10 20 30 40 50 | 30 0 5"
+    );
+    let err = |q: &str| run(q, None).unwrap_err().code.to_string();
+    let bad = "declare variable $e as xs:integer := 'x'; ";
+    assert_eq!(err(&format!("{bad}count($e)")), "XPTY0004");
+    assert_eq!(err(&format!("{bad}$e[1]")), "XPTY0004");
+    assert_eq!(err(&format!("{bad}subsequence($e, 1)")), "XPTY0004");
+}
+
+#[test]
 fn external_variables() {
     let q = "declare variable $w external; declare variable $n as xs:integer? external := (); \
              (//lemma[. = $w]/ancestor::entry/@num, $n)";
