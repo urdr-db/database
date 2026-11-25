@@ -27,8 +27,8 @@ expression only chooses, and each kind (a conditional, a call, a `for`
 clause, a pragma) is lowered by a function of its own, so a level holds
 what its own kind needs and not room for every kind. The deepest nesting
 the parser accepts (395 nested `if`, `for` or `try` expressions) is
-lowered with 0.6 MB of stack in a release build and 2 MB in a debug
-build. It took 3.2 MB and 28.6 MB before, more than the 2 MiB of a
+lowered with 0.6 MiB of stack in a release build and 1.9 MiB in a debug
+build. It took 3.1 MiB and 28 MiB before, more than the 2 MiB of a
 default thread and, in a debug build, more than the 16 MiB of the
 server's query threads. `crates/urdr-xq-plan/tests/nesting_stack.rs`
 lowers each kind of nesting at that depth with 1 MiB of stack (4 MiB in

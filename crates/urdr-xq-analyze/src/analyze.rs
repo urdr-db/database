@@ -310,6 +310,17 @@ struct ModuleAnalyzer<'g, 'c> {
     ft_options: Vec<FtMatchOption>,
 }
 
+/// How the name of a computed constructor is resolved.
+#[derive(Clone, Copy)]
+enum Computed {
+    /// As an element name, with the default element namespace.
+    Element,
+    /// As an attribute name, with no default namespace.
+    Attribute,
+    /// An NCName (a namespace prefix or a processing instruction target).
+    NcName,
+}
+
 impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
     fn new(g: &'g mut Global<'c>, library: Option<String>, file: usize) -> Self {
         let ctx = g.ctx;
@@ -1453,64 +1464,32 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         r
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// Analyzes one expression.
+    ///
+    /// The walk recurses once per nesting level of the query, so this
+    /// function only chooses: each kind of expression that does more than
+    /// pass the walk on is analyzed by a function of its own, which is
+    /// never inlined here. A level then holds on the stack what its own
+    /// kind needs and not room for every kind (see
+    /// `tests/nesting_stack.rs`).
     fn expr(&mut self, e: &mut Expr) -> R {
         let span = e.span;
         match &mut e.kind {
             ExprKind::Sequence(items) | ExprKind::SquareArray(items) => self.exprs(items),
-            ExprKind::Literal(_) | ExprKind::ContextItem | ExprKind::DirComment(_) => Ok(()),
-            ExprKind::DirPi { .. } => Ok(()),
+            ExprKind::Literal(_)
+            | ExprKind::ContextItem
+            | ExprKind::DirComment(_)
+            | ExprKind::DirPi { .. } => Ok(()),
             ExprKind::VarRef(name) => self.check_variable(name),
-            ExprKind::FunctionCall { name, args } => {
-                let n = self.function_name(name)?;
-                self.check_function(&n, args.len(), name.span)?;
-                self.args(args)
-            }
-            ExprKind::NamedFunctionRef { name, arity } => {
-                let n = self.function_name(name)?;
-                let arity = arity.parse::<usize>().unwrap_or(usize::MAX);
-                self.check_function(&n, arity, name.span)
-            }
+            ExprKind::FunctionCall { name, args } => self.function_call(name, args),
+            ExprKind::NamedFunctionRef { name, arity } => self.named_function_ref(name, arity),
             ExprKind::InlineFunction {
                 annotations,
                 params,
                 ret,
                 body,
-            } => {
-                self.annotations(annotations, Annotated::InlineFunction)?;
-                let mut seen = HashSet::new();
-                for p in params.iter_mut() {
-                    let pn = self.plain_name(&mut p.name)?;
-                    if !seen.insert(pn.clone()) {
-                        return err(
-                            "XQST0039",
-                            p.name.span,
-                            format!("the parameter ${} is declared twice", pn.local),
-                        );
-                    }
-                    if let Some(t) = &mut p.ty {
-                        self.sequence_type(t)?;
-                    }
-                }
-                if let Some(t) = ret {
-                    self.sequence_type(t)?;
-                }
-                let names: Vec<ExpandedName> = params.iter().map(|p| name_of(&p.name)).collect();
-                self.scoped(|a| {
-                    a.locals.extend(names);
-                    let saved = std::mem::take(&mut a.flwor_vars);
-                    let r = a.opt(body);
-                    a.flwor_vars = saved;
-                    r
-                })
-            }
-            ExprKind::Map(entries) => {
-                for (k, v) in entries {
-                    self.expr(k)?;
-                    self.expr(v)?;
-                }
-                Ok(())
-            }
+            } => self.inline_function(annotations, params, ret, body),
+            ExprKind::Map(entries) => self.map_entries(entries),
             ExprKind::CurlyArray(body)
             | ExprKind::Ordered(body)
             | ExprKind::Unordered(body)
@@ -1518,300 +1497,445 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             | ExprKind::CompText(body)
             | ExprKind::CompComment(body) => self.opt(body),
             ExprKind::UnaryLookup(k) => self.key(k),
-            ExprKind::Lookup { base, key } => {
-                self.expr(base)?;
-                self.key(key)
+            ExprKind::Lookup { base, key } => self.lookup(base, key),
+            ExprKind::Filter {
+                base: first,
+                predicate: second,
             }
-            ExprKind::Filter { base, predicate } => {
-                self.expr(base)?;
-                self.expr(predicate)
+            | ExprKind::Binary {
+                lhs: first,
+                rhs: second,
+                ..
             }
-            ExprKind::DynamicCall { base, args } => {
-                self.expr(base)?;
-                self.args(args)
+            | ExprKind::Insert {
+                source: first,
+                target: second,
+                ..
             }
-            ExprKind::Path { steps, .. } => {
-                for s in steps {
-                    match &mut s.kind {
-                        StepKind::Axis {
-                            axis,
-                            test,
-                            predicates,
-                        } => {
-                            match test {
-                                NodeTest::Name(t) => self.name_test(
-                                    t,
-                                    !matches!(axis, Axis::Attribute | Axis::Namespace),
-                                )?,
-                                NodeTest::Kind(k) => self.kind_test(k)?,
-                            }
-                            self.exprs(predicates)?;
-                        }
-                        StepKind::Expr(e) => self.expr(e)?,
-                    }
-                }
-                Ok(())
+            | ExprKind::Replace {
+                target: first,
+                replacement: second,
+                ..
             }
-            ExprKind::Binary { lhs, rhs, .. } => {
-                self.expr(lhs)?;
-                self.expr(rhs)
-            }
-            ExprKind::Unary { expr, .. } => self.expr(expr),
-            ExprKind::Arrow { base, target, args } => {
-                self.expr(base)?;
-                match target {
-                    ArrowTarget::Name(name) => {
-                        let n = self.function_name(name)?;
-                        self.check_function(&n, args.len() + 1, name.span)?;
-                    }
-                    ArrowTarget::Expr(e) => self.expr(e)?,
-                }
-                self.args(args)
-            }
-            // The type is checked before the operand: when both are in
-            // error, the error of the type names the expression's own
-            // problem (which error is reported is up to the processor).
-            ExprKind::InstanceOf(x, t) | ExprKind::TreatAs(x, t) => {
-                self.sequence_type(t)?;
-                self.expr(x)
-            }
-            ExprKind::CastableAs(x, t) | ExprKind::CastAs(x, t) => {
-                self.cast_target(t)?;
-                self.expr(x)
-            }
+            | ExprKind::Rename {
+                target: first,
+                name: second,
+            } => self.both(first, second),
+            ExprKind::DynamicCall { base, args } => self.dynamic_call(base, args),
+            ExprKind::Path { steps, .. } => self.path(steps),
+            ExprKind::Unary { expr, .. } | ExprKind::Delete { target: expr, .. } => self.expr(expr),
+            ExprKind::Arrow { base, target, args } => self.arrow(base, target, args),
+            ExprKind::InstanceOf(x, t) | ExprKind::TreatAs(x, t) => self.typed(x, t),
+            ExprKind::CastableAs(x, t) | ExprKind::CastAs(x, t) => self.cast(x, t),
             ExprKind::If {
                 cond,
                 then,
                 otherwise,
-            } => {
-                self.expr(cond)?;
-                self.expr(then)?;
-                self.expr(otherwise)
-            }
+            } => self.conditional(cond, then, otherwise),
             ExprKind::Switch {
                 operand,
                 cases,
                 default,
-            } => {
-                self.expr(operand)?;
-                for c in cases {
-                    self.exprs(&mut c.operands)?;
-                    self.expr(&mut c.ret)?;
-                }
-                self.expr(default)
-            }
+            } => self.switch(operand, cases, default),
             ExprKind::Typeswitch {
                 operand,
                 cases,
                 default_var,
                 default,
-            } => {
-                self.expr(operand)?;
-                for c in cases {
-                    for t in &mut c.types {
-                        self.sequence_type(t)?;
-                    }
-                    let var = &mut c.var;
-                    let ret = &mut c.ret;
-                    self.scoped(|a| {
-                        if let Some(v) = var {
-                            let n = a.plain_name(v)?;
-                            a.locals.push(n);
-                        }
-                        a.expr(ret)
-                    })?;
-                }
-                self.scoped(|a| {
-                    if let Some(v) = default_var {
-                        let n = a.plain_name(v)?;
-                        a.locals.push(n);
-                    }
-                    a.expr(default)
-                })
-            }
+            } => self.typeswitch(operand, cases, default_var, default),
             ExprKind::Quantified {
                 bindings,
                 satisfies,
                 ..
-            } => self.scoped(|a| {
-                for (v, t, x) in bindings.iter_mut() {
-                    if let Some(t) = t {
-                        a.sequence_type(t)?;
-                    }
-                    a.expr(x)?;
-                    let n = a.plain_name(v)?;
-                    a.locals.push(n);
-                }
-                a.expr(satisfies)
-            }),
-            ExprKind::Flwor { clauses, ret } => self.scoped(|a| {
-                a.flwor_vars.push(Vec::new());
-                let r = a.flwor(clauses, ret);
-                a.flwor_vars.pop();
-                r
-            }),
-            ExprKind::TryCatch { body, catches } => {
-                self.opt(body)?;
-                for c in catches {
-                    for t in &mut c.tests {
-                        self.name_test(t, false)?;
-                    }
-                    let b = &mut c.body;
-                    self.scoped(|a| {
-                        for local in [
-                            "code",
-                            "description",
-                            "value",
-                            "module",
-                            "line-number",
-                            "column-number",
-                            "additional",
-                        ] {
-                            a.locals.push(ExpandedName::new(ns::ERR, local));
-                        }
-                        a.expr(b)
-                    })?;
-                }
-                Ok(())
-            }
+            } => self.quantified(bindings, satisfies),
+            ExprKind::Flwor { clauses, ret } => self.flwor_expr(clauses, ret),
+            ExprKind::TryCatch { body, catches } => self.try_catch(body, catches),
             ExprKind::FtContains {
                 expr,
                 selection,
                 ignore,
-            } => {
-                self.expr(expr)?;
-                self.ft_selection(selection)?;
-                if let Some(i) = ignore {
-                    self.expr(i)?;
-                }
-                // The module's default match options apply around the
-                // whole selection; options written in it override them.
-                if !self.ft_options.is_empty() {
-                    let span = selection.span;
-                    let inner = std::mem::replace(
-                        &mut **selection,
-                        FtSelection::new(FtSelectionKind::Or(Vec::new()), span),
-                    );
-                    **selection = FtSelection::new(
-                        FtSelectionKind::WithOptions {
-                            selection: Box::new(inner),
-                            options: self.ft_options.clone(),
-                            weight: None,
-                        },
-                        span,
-                    );
-                }
-                Ok(())
-            }
-            ExprKind::Extension { pragmas, body } => {
-                for p in pragmas.iter_mut() {
-                    self.plain_name(&mut p.name)?;
-                }
-                match body {
-                    Some(b) => self.expr(b),
-                    None => err(
-                        "XQST0079",
-                        span,
-                        "no pragma is recognized and the extension expression has no body",
-                    ),
-                }
-            }
-            ExprKind::Validate { mode, body } => {
-                if let ValidationMode::Type(n) = mode {
-                    let span = n.span;
-                    let t = self.element_name(n)?;
-                    if self.type_kind(&t).is_none() {
-                        return err(
-                            "XQST0104",
-                            span,
-                            format!("{t} is not a type of the in-scope schema definitions"),
-                        );
-                    }
-                }
-                self.expr(body)
-            }
-            ExprKind::StringConstructor(parts) => {
-                for p in parts {
-                    if let StringPart::Interpolation(e) = p {
-                        self.opt(e)?;
-                    }
-                }
-                Ok(())
-            }
+            } => self.ft_contains(expr, selection, ignore),
+            ExprKind::Extension { pragmas, body } => self.extension(pragmas, body, span),
+            ExprKind::Validate { mode, body } => self.validate(mode, body),
+            ExprKind::StringConstructor(parts) => self.string_constructor(parts),
             ExprKind::DirElement {
                 name,
                 attributes,
                 content,
             } => self.dir_element(name, attributes, content),
-            ExprKind::CompElement(name, body) => {
-                match name {
-                    CompName::Name(n) => {
-                        self.element_name(n)?;
-                    }
-                    CompName::Expr(e) => self.expr(e)?,
-                }
-                self.opt(body)
-            }
-            ExprKind::CompAttribute(name, body) => {
-                match name {
-                    CompName::Name(n) => {
-                        self.plain_name(n)?;
-                    }
-                    CompName::Expr(e) => self.expr(e)?,
-                }
-                self.opt(body)
-            }
+            ExprKind::CompElement(name, body) => self.computed(name, body, Computed::Element),
+            ExprKind::CompAttribute(name, body) => self.computed(name, body, Computed::Attribute),
             ExprKind::CompNamespace(name, body) | ExprKind::CompPi(name, body) => {
-                match name {
-                    CompName::Name(n) => {
-                        // An NCName: there is nothing to resolve.
-                        n.uri.get_or_insert_with(String::new);
-                    }
-                    CompName::Expr(e) => self.expr(e)?,
-                }
-                self.opt(body)
-            }
-            ExprKind::Insert { source, target, .. } => {
-                self.expr(source)?;
-                self.expr(target)
-            }
-            ExprKind::Delete { target, .. } => self.expr(target),
-            ExprKind::Replace {
-                target,
-                replacement,
-                ..
-            } => {
-                self.expr(target)?;
-                self.expr(replacement)
-            }
-            ExprKind::Rename { target, name } => {
-                self.expr(target)?;
-                self.expr(name)
+                self.computed(name, body, Computed::NcName)
             }
             ExprKind::CopyModify {
                 bindings,
                 modify,
                 ret,
-            } => self.scoped(|a| {
-                // Each copy is in scope in the copies after it, in `modify`
-                // and in `return`.
-                for (v, x) in bindings.iter_mut() {
-                    a.expr(x)?;
+            } => self.copy_modify(bindings, modify, ret),
+            ExprKind::TransformWith { base, modify } => self.transform_with(base, modify),
+            ExprKind::InvokeUpdating { function, args } => self.invoke_updating(function, args),
+        }
+    }
+
+    /// Two operands, analyzed in order.
+    #[inline(never)]
+    fn both(&mut self, first: &mut Expr, second: &mut Expr) -> R {
+        self.expr(first)?;
+        self.expr(second)
+    }
+
+    #[inline(never)]
+    fn function_call(&mut self, name: &mut Name, args: &mut [Argument]) -> R {
+        let n = self.function_name(name)?;
+        self.check_function(&n, args.len(), name.span)?;
+        self.args(args)
+    }
+
+    #[inline(never)]
+    fn named_function_ref(&mut self, name: &mut Name, arity: &str) -> R {
+        let n = self.function_name(name)?;
+        let arity = arity.parse::<usize>().unwrap_or(usize::MAX);
+        self.check_function(&n, arity, name.span)
+    }
+
+    #[inline(never)]
+    fn inline_function(
+        &mut self,
+        annotations: &mut [Annotation],
+        params: &mut [Param],
+        ret: &mut Option<Box<SequenceType>>,
+        body: &mut Option<Box<Expr>>,
+    ) -> R {
+        self.annotations(annotations, Annotated::InlineFunction)?;
+        let mut seen = HashSet::new();
+        for p in params.iter_mut() {
+            let pn = self.plain_name(&mut p.name)?;
+            if !seen.insert(pn.clone()) {
+                return err(
+                    "XQST0039",
+                    p.name.span,
+                    format!("the parameter ${} is declared twice", pn.local),
+                );
+            }
+            if let Some(t) = &mut p.ty {
+                self.sequence_type(t)?;
+            }
+        }
+        if let Some(t) = ret {
+            self.sequence_type(t)?;
+        }
+        let names: Vec<ExpandedName> = params.iter().map(|p| name_of(&p.name)).collect();
+        self.scoped(|a| {
+            a.locals.extend(names);
+            let saved = std::mem::take(&mut a.flwor_vars);
+            let r = a.opt(body);
+            a.flwor_vars = saved;
+            r
+        })
+    }
+
+    #[inline(never)]
+    fn map_entries(&mut self, entries: &mut [(Expr, Expr)]) -> R {
+        for (k, v) in entries {
+            self.expr(k)?;
+            self.expr(v)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn lookup(&mut self, base: &mut Expr, key: &mut KeySpecifier) -> R {
+        self.expr(base)?;
+        self.key(key)
+    }
+
+    #[inline(never)]
+    fn dynamic_call(&mut self, base: &mut Expr, args: &mut [Argument]) -> R {
+        self.expr(base)?;
+        self.args(args)
+    }
+
+    #[inline(never)]
+    fn path(&mut self, steps: &mut [Step]) -> R {
+        for s in steps {
+            match &mut s.kind {
+                StepKind::Axis {
+                    axis,
+                    test,
+                    predicates,
+                } => {
+                    match test {
+                        NodeTest::Name(t) => {
+                            self.name_test(t, !matches!(axis, Axis::Attribute | Axis::Namespace))?;
+                        }
+                        NodeTest::Kind(k) => self.kind_test(k)?,
+                    }
+                    self.exprs(predicates)?;
+                }
+                StepKind::Expr(e) => self.expr(e)?,
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn arrow(&mut self, base: &mut Expr, target: &mut ArrowTarget, args: &mut [Argument]) -> R {
+        self.expr(base)?;
+        match target {
+            ArrowTarget::Name(name) => {
+                let n = self.function_name(name)?;
+                self.check_function(&n, args.len() + 1, name.span)?;
+            }
+            ArrowTarget::Expr(e) => self.expr(e)?,
+        }
+        self.args(args)
+    }
+
+    /// `instance of` and `treat as`.
+    ///
+    /// The type is checked before the operand: when both are in error, the
+    /// error of the type names the expression's own problem (which error
+    /// is reported is up to the processor).
+    #[inline(never)]
+    fn typed(&mut self, x: &mut Expr, t: &mut SequenceType) -> R {
+        self.sequence_type(t)?;
+        self.expr(x)
+    }
+
+    /// `cast as` and `castable as`, the type first as in [`Self::typed`].
+    #[inline(never)]
+    fn cast(&mut self, x: &mut Expr, t: &mut SingleType) -> R {
+        self.cast_target(t)?;
+        self.expr(x)
+    }
+
+    #[inline(never)]
+    fn conditional(&mut self, cond: &mut Expr, then: &mut Expr, otherwise: &mut Expr) -> R {
+        self.expr(cond)?;
+        self.expr(then)?;
+        self.expr(otherwise)
+    }
+
+    #[inline(never)]
+    fn switch(&mut self, operand: &mut Expr, cases: &mut [SwitchCase], default: &mut Expr) -> R {
+        self.expr(operand)?;
+        for c in cases {
+            self.exprs(&mut c.operands)?;
+            self.expr(&mut c.ret)?;
+        }
+        self.expr(default)
+    }
+
+    #[inline(never)]
+    fn typeswitch(
+        &mut self,
+        operand: &mut Expr,
+        cases: &mut [TypeswitchCase],
+        default_var: &mut Option<Name>,
+        default: &mut Expr,
+    ) -> R {
+        self.expr(operand)?;
+        for c in cases {
+            for t in &mut c.types {
+                self.sequence_type(t)?;
+            }
+            let var = &mut c.var;
+            let ret = &mut c.ret;
+            self.scoped(|a| {
+                if let Some(v) = var {
                     let n = a.plain_name(v)?;
                     a.locals.push(n);
                 }
-                a.expr(modify)?;
                 a.expr(ret)
-            }),
-            ExprKind::TransformWith { base, modify } => {
-                self.expr(base)?;
-                self.opt(modify)
+            })?;
+        }
+        self.scoped(|a| {
+            if let Some(v) = default_var {
+                let n = a.plain_name(v)?;
+                a.locals.push(n);
             }
-            ExprKind::InvokeUpdating { function, args } => {
-                self.expr(function)?;
-                self.exprs(args)
+            a.expr(default)
+        })
+    }
+
+    #[inline(never)]
+    fn quantified(
+        &mut self,
+        bindings: &mut [(Name, Option<SequenceType>, Expr)],
+        satisfies: &mut Expr,
+    ) -> R {
+        self.scoped(|a| {
+            for (v, t, x) in bindings.iter_mut() {
+                if let Some(t) = t {
+                    a.sequence_type(t)?;
+                }
+                a.expr(x)?;
+                let n = a.plain_name(v)?;
+                a.locals.push(n);
+            }
+            a.expr(satisfies)
+        })
+    }
+
+    #[inline(never)]
+    fn flwor_expr(&mut self, clauses: &mut [Clause], ret: &mut Expr) -> R {
+        self.scoped(|a| {
+            a.flwor_vars.push(Vec::new());
+            let r = a.flwor(clauses, ret);
+            a.flwor_vars.pop();
+            r
+        })
+    }
+
+    #[inline(never)]
+    fn try_catch(&mut self, body: &mut Option<Box<Expr>>, catches: &mut [CatchClause]) -> R {
+        self.opt(body)?;
+        for c in catches {
+            for t in &mut c.tests {
+                self.name_test(t, false)?;
+            }
+            let b = &mut c.body;
+            self.scoped(|a| {
+                for local in [
+                    "code",
+                    "description",
+                    "value",
+                    "module",
+                    "line-number",
+                    "column-number",
+                    "additional",
+                ] {
+                    a.locals.push(ExpandedName::new(ns::ERR, local));
+                }
+                a.expr(b)
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn ft_contains(
+        &mut self,
+        expr: &mut Expr,
+        selection: &mut FtSelection,
+        ignore: &mut Option<Box<Expr>>,
+    ) -> R {
+        self.expr(expr)?;
+        self.ft_selection(selection)?;
+        self.opt(ignore)?;
+        // The module's default match options apply around the
+        // whole selection; options written in it override them.
+        if !self.ft_options.is_empty() {
+            let span = selection.span;
+            let inner = std::mem::replace(
+                selection,
+                FtSelection::new(FtSelectionKind::Or(Vec::new()), span),
+            );
+            *selection = FtSelection::new(
+                FtSelectionKind::WithOptions {
+                    selection: Box::new(inner),
+                    options: self.ft_options.clone(),
+                    weight: None,
+                },
+                span,
+            );
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn extension(&mut self, pragmas: &mut [Pragma], body: &mut Option<Box<Expr>>, span: Span) -> R {
+        for p in pragmas.iter_mut() {
+            self.plain_name(&mut p.name)?;
+        }
+        match body {
+            Some(b) => self.expr(b),
+            None => err(
+                "XQST0079",
+                span,
+                "no pragma is recognized and the extension expression has no body",
+            ),
+        }
+    }
+
+    #[inline(never)]
+    fn validate(&mut self, mode: &mut ValidationMode, body: &mut Expr) -> R {
+        if let ValidationMode::Type(n) = mode {
+            let span = n.span;
+            let t = self.element_name(n)?;
+            if self.type_kind(&t).is_none() {
+                return err(
+                    "XQST0104",
+                    span,
+                    format!("{t} is not a type of the in-scope schema definitions"),
+                );
             }
         }
+        self.expr(body)
+    }
+
+    #[inline(never)]
+    fn string_constructor(&mut self, parts: &mut [StringPart]) -> R {
+        for p in parts {
+            if let StringPart::Interpolation(e) = p {
+                self.opt(e)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A computed constructor with a name: the name, then the content.
+    #[inline(never)]
+    fn computed(&mut self, name: &mut CompName, body: &mut Option<Box<Expr>>, kind: Computed) -> R {
+        match name {
+            CompName::Name(n) => match kind {
+                Computed::Element => {
+                    self.element_name(n)?;
+                }
+                Computed::Attribute => {
+                    self.plain_name(n)?;
+                }
+                // An NCName: there is nothing to resolve.
+                Computed::NcName => {
+                    n.uri.get_or_insert_with(String::new);
+                }
+            },
+            CompName::Expr(e) => self.expr(e)?,
+        }
+        self.opt(body)
+    }
+
+    #[inline(never)]
+    fn copy_modify(
+        &mut self,
+        bindings: &mut [(Name, Expr)],
+        modify: &mut Expr,
+        ret: &mut Expr,
+    ) -> R {
+        self.scoped(|a| {
+            // Each copy is in scope in the copies after it, in `modify`
+            // and in `return`.
+            for (v, x) in bindings.iter_mut() {
+                a.expr(x)?;
+                let n = a.plain_name(v)?;
+                a.locals.push(n);
+            }
+            a.expr(modify)?;
+            a.expr(ret)
+        })
+    }
+
+    #[inline(never)]
+    fn transform_with(&mut self, base: &mut Expr, modify: &mut Option<Box<Expr>>) -> R {
+        self.expr(base)?;
+        self.opt(modify)
+    }
+
+    #[inline(never)]
+    fn invoke_updating(&mut self, function: &mut Expr, args: &mut [Expr]) -> R {
+        self.expr(function)?;
+        self.exprs(args)
     }
 
     fn key(&mut self, k: &mut KeySpecifier) -> R {
@@ -1821,109 +1945,122 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
         }
     }
 
+    /// The clauses of a FLWOR expression, then its `return`. Like
+    /// [`Self::expr`] it only chooses, since it recurses for every nested
+    /// FLWOR expression.
     fn flwor(&mut self, clauses: &mut [Clause], ret: &mut Expr) -> R {
         for c in clauses {
             match c {
-                Clause::For(bindings) => {
-                    for b in bindings {
-                        if let Some(t) = &mut b.ty {
-                            self.sequence_type(t)?;
-                        }
-                        self.expr(&mut b.expr)?;
-                        let v = self.bind(&mut b.var)?;
-                        if let Some(p) = &mut b.position {
-                            let pn = self.bind(p)?;
-                            if pn == v {
-                                return err(
-                                    "XQST0089",
-                                    p.span,
-                                    format!(
-                                        "the positional variable has the same name as ${}",
-                                        v.local
-                                    ),
-                                );
-                            }
-                        }
-                    }
-                }
-                Clause::Let(bindings) => {
-                    for b in bindings {
-                        if let Some(t) = &mut b.ty {
-                            self.sequence_type(t)?;
-                        }
-                        self.expr(&mut b.expr)?;
-                        self.bind(&mut b.var)?;
-                    }
-                }
-                Clause::Window(w) => self.window(w)?,
-                Clause::Where(e) => self.expr(e)?,
-                Clause::GroupBy(specs) => {
-                    for s in specs {
-                        if let Some(t) = &mut s.ty {
-                            self.sequence_type(t)?;
-                        }
-                        if let Some(c) = &mut s.collation {
-                            self.collation(c, s.var.span)?;
-                        }
-                        match &mut s.expr {
-                            Some(e) => {
-                                self.expr(e)?;
-                                self.bind(&mut s.var)?;
-                            }
-                            None => {
-                                let n = self.plain_name(&mut s.var)?;
-                                let bound = self.flwor_vars.last().is_some_and(|f| f.contains(&n));
-                                if !bound {
-                                    return err(
-                                        "XQST0094",
-                                        s.var.span,
-                                        format!(
-                                            "${} is not bound by this FLWOR expression",
-                                            n.local
-                                        ),
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
+                Clause::For(bindings) => bindings.iter_mut().try_for_each(|b| self.for_binding(b)),
+                Clause::Let(bindings) => bindings.iter_mut().try_for_each(|b| self.let_binding(b)),
+                Clause::Window(w) => self.window(w),
+                Clause::Where(e) => self.expr(e),
+                Clause::GroupBy(specs) => specs.iter_mut().try_for_each(|s| self.grouping_spec(s)),
                 Clause::OrderBy { specs, .. } => {
-                    for s in specs {
-                        self.expr(&mut s.expr)?;
-                        if let Some(c) = &mut s.collation {
-                            self.collation(c, s.expr.span)?;
-                        }
-                    }
+                    specs.iter_mut().try_for_each(|s| self.order_spec(s))
                 }
-                Clause::Count(v) => {
-                    self.bind(v)?;
-                }
-                Clause::ForScore { binding: b, score } => {
-                    if let Some(t) = &mut b.ty {
-                        self.sequence_type(t)?;
-                    }
-                    self.expr(&mut b.expr)?;
-                    let v = self.bind(&mut b.var)?;
-                    let mut names = vec![v];
-                    for extra in b.position.iter_mut().chain(std::iter::once(score)) {
-                        let n = self.bind(extra)?;
-                        if names.contains(&n) {
-                            return err(
-                                "XQST0089",
-                                extra.span,
-                                format!("${} is bound twice by one for binding", n.local),
-                            );
-                        }
-                        names.push(n);
-                    }
-                }
-                Clause::LetScore { score, expr } => {
-                    self.expr(expr)?;
-                    self.bind(score)?;
+                Clause::Count(v) => self.bind(v).map(drop),
+                Clause::ForScore { binding, score } => self.for_score(binding, score),
+                Clause::LetScore { score, expr } => self.let_score(score, expr),
+            }?;
+        }
+        self.expr(ret)
+    }
+
+    #[inline(never)]
+    fn for_binding(&mut self, b: &mut ForBinding) -> R {
+        if let Some(t) = &mut b.ty {
+            self.sequence_type(t)?;
+        }
+        self.expr(&mut b.expr)?;
+        let v = self.bind(&mut b.var)?;
+        if let Some(p) = &mut b.position {
+            let pn = self.bind(p)?;
+            if pn == v {
+                return err(
+                    "XQST0089",
+                    p.span,
+                    format!("the positional variable has the same name as ${}", v.local),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn let_binding(&mut self, b: &mut LetBinding) -> R {
+        if let Some(t) = &mut b.ty {
+            self.sequence_type(t)?;
+        }
+        self.expr(&mut b.expr)?;
+        self.bind(&mut b.var)?;
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn grouping_spec(&mut self, s: &mut GroupingSpec) -> R {
+        if let Some(t) = &mut s.ty {
+            self.sequence_type(t)?;
+        }
+        if let Some(c) = &mut s.collation {
+            self.collation(c, s.var.span)?;
+        }
+        match &mut s.expr {
+            Some(e) => {
+                self.expr(e)?;
+                self.bind(&mut s.var)?;
+            }
+            None => {
+                let n = self.plain_name(&mut s.var)?;
+                let bound = self.flwor_vars.last().is_some_and(|f| f.contains(&n));
+                if !bound {
+                    return err(
+                        "XQST0094",
+                        s.var.span,
+                        format!("${} is not bound by this FLWOR expression", n.local),
+                    );
                 }
             }
         }
-        self.expr(ret)
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn order_spec(&mut self, s: &mut OrderSpec) -> R {
+        self.expr(&mut s.expr)?;
+        if let Some(c) = &mut s.collation {
+            self.collation(c, s.expr.span)?;
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn for_score(&mut self, b: &mut ForBinding, score: &mut Name) -> R {
+        if let Some(t) = &mut b.ty {
+            self.sequence_type(t)?;
+        }
+        self.expr(&mut b.expr)?;
+        let v = self.bind(&mut b.var)?;
+        let mut names = vec![v];
+        for extra in b.position.iter_mut().chain(std::iter::once(score)) {
+            let n = self.bind(extra)?;
+            if names.contains(&n) {
+                return err(
+                    "XQST0089",
+                    extra.span,
+                    format!("${} is bound twice by one for binding", n.local),
+                );
+            }
+            names.push(n);
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn let_score(&mut self, score: &mut Name, expr: &mut Expr) -> R {
+        self.expr(expr)?;
+        self.bind(score)?;
+        Ok(())
     }
 
     /// Full-text selections (FT-06): resolves the names in pragmas and
