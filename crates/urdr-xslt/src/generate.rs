@@ -1930,6 +1930,11 @@ struct Mode {
     /// element name that begins a pattern of the mode means
     /// `schema-element(name)` when the schema declares it (section 6.7.4).
     implicit_schema_elements: Option<bool>,
+    /// The `xsl:mode` declaration whose `use-accumulators` says which
+    /// accumulators apply to the initial match selection when the mode
+    /// is the initial mode (section 18.2.2), by its place among the
+    /// stylesheet's declarations: none apply without one.
+    declaration: Option<usize>,
 }
 
 /// Rewrites `p`, a pattern of a mode with `typed="strict"` (`strict`) or
@@ -2443,7 +2448,11 @@ pub fn generate_with(
             call(
                 GEN_NS,
                 &format!("m{i}"),
-                vec![gvar("select"), gvar("entry-params"), gvar("entry-tunnel")],
+                vec![
+                    g.initial_selection(i),
+                    gvar("entry-params"),
+                    gvar("entry-tunnel"),
+                ],
             )
         }
         Entry::Template(n) => {
@@ -2492,7 +2501,11 @@ pub fn generate_with(
                     call(
                         GEN_NS,
                         &format!("m{i}"),
-                        vec![gvar("select"), gvar("entry-params"), gvar("entry-tunnel")],
+                        vec![
+                            g.initial_selection(i),
+                            gvar("entry-params"),
+                            gvar("entry-tunnel"),
+                        ],
                     ),
                     otherwise,
                 )
@@ -2872,7 +2885,7 @@ impl<'s> Gen<'s> {
             .map(|n| (n.uri.clone(), n.local.clone()));
         self.mode_index(None);
         self.mode_index(default);
-        for d in &self.s.declarations {
+        for (k, d) in self.s.declarations.iter().enumerate() {
             let e = &d.element;
             match e.name {
                 "attribute-set" => {
@@ -2891,6 +2904,10 @@ impl<'s> Gen<'s> {
                 }
                 "mode" => {
                     let i = self.mode_index(qname_of(e, "name"));
+                    if e.attr("use-accumulators").is_some() || self.modes[i].1.declaration.is_none()
+                    {
+                        self.modes[i].1.declaration = Some(k);
+                    }
                     if let Some(v) = e.text("on-no-match") {
                         self.modes[i].1.on_no_match = v.to_owned();
                     }
@@ -4863,6 +4880,49 @@ impl Gen<'_> {
         }))
     }
 
+    /// `$gen:select`, the initial match selection, when mode `i` is the
+    /// initial mode: only the accumulators its declaration names apply to
+    /// the trees of its nodes (section 18.2.2).
+    fn initial_selection(&self, i: usize) -> Expr {
+        let d = self.modes[i]
+            .1
+            .declaration
+            .map(|k| &self.s.declarations[k].element);
+        self.use_accumulators(gvar("select"), d)
+    }
+
+    /// `items`, after `urdr:use-accumulators` has made only the
+    /// accumulators that `x` (an `xsl:source-document`, `xsl:merge-source`
+    /// or `xsl:mode`) names in `use-accumulators` applicable to their
+    /// trees (section 18.2.2): none when `x` is `None` or names none, all
+    /// for `#all`. This processor reads a streamed document whole, so an
+    /// accumulator not declared streamable applies to it too, as the
+    /// specification allows (`XTDE3362` is optional there).
+    fn use_accumulators(&self, items: Expr, x: Option<&XslElement>) -> Expr {
+        let text = x.and_then(|x| x.text("use-accumulators")).unwrap_or("");
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let all = tokens.contains(&"#all");
+        let named: Vec<String> = match x {
+            Some(x) => tokens
+                .iter()
+                .filter_map(|t| resolve_qname(t, &x.settings.names, None).ok())
+                .map(|q| format!("Q{{{}}}{}", q.uri, q.local))
+                .collect(),
+            None => Vec::new(),
+        };
+        let names = self
+            .accumulators
+            .iter()
+            .filter(|(k, _)| all || named.contains(k))
+            .map(|(k, _)| string(k))
+            .collect();
+        call(
+            urdr_xq_functions::URDR_NAMESPACE,
+            "use-accumulators",
+            vec![items, seq(names)],
+        )
+    }
+
     /// `docs`, the documents `xsl:source-document` or `xsl:merge-source`
     /// `x` reads, annotated as its `validation` or `type` attribute says;
     /// without them the documents are used as they are.
@@ -6027,6 +6087,7 @@ impl Gen<'_> {
                     .filter(|c| !matches!(c, Instr::Xsl(f) if f.name == "fallback"))
                     .collect();
                 let doc = self.validate_sources(x, fn_("doc", vec![href]))?;
+                let doc = self.use_accumulators(doc, Some(x));
                 self.for_each(doc, &b)?
             }
             // The results of its children, in order: this processor runs
@@ -6768,10 +6829,21 @@ impl Gen<'_> {
                     gvar("name"),
                     string(&self.accumulators[i].0),
                 ),
-                call(
-                    GEN_NS,
-                    &format!("acc{i}"),
-                    vec![gvar("node"), gvar("after")],
+                if_(
+                    call(
+                        urdr_xq_functions::URDR_NAMESPACE,
+                        "accumulator-applicable",
+                        vec![gvar("node"), gvar("name")],
+                    ),
+                    call(
+                        GEN_NS,
+                        &format!("acc{i}"),
+                        vec![gvar("node"), gvar("after")],
+                    ),
+                    error_call(
+                        "XTDE3362",
+                        "the accumulator does not apply to the tree of the context node",
+                    ),
                 ),
                 body,
             );
@@ -7178,6 +7250,7 @@ impl Gen<'_> {
                     vec![("_u", uris), ("_b", string(&base))],
                 )?;
                 let docs = self.validate_sources(src, docs)?;
+                let docs = self.use_accumulators(docs, Some(src));
                 map_op(docs, arr(sel))
             } else {
                 arr(sel)

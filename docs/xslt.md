@@ -168,6 +168,19 @@ stylesheet text
      package, a mode without `xsl:mode` is public when template rules
      name it (bug 29827) and private when only `xsl:apply-templates`
      does;
+   - accumulators apply only to the trees section 18.2.2 says. The
+     initial match selection takes those its initial mode's
+     `use-accumulators` names (none without an `xsl:mode` declaration),
+     and so does a document `xsl:source-document` or an `xsl:merge-source`
+     reads. Every accumulator applies to other trees: temporary trees and
+     documents from `doc`, `document` and `collection`. The generated code
+     marks a restricted tree with `urdr:use-accumulators`, and
+     `accumulator-before` and `accumulator-after` check it with
+     `urdr:accumulator-applicable` (`XTDE3362` when the accumulator does
+     not apply). A streamed document is read whole, so an accumulator not
+     declared streamable may apply to it too, which the specification
+     allows. A copy made with `copy-accumulators="yes"` keeps the nodes
+     themselves (below), so it keeps their accumulators;
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of
