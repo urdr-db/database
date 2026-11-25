@@ -92,6 +92,23 @@ you want the full detail, but you should not need to.
     small Node.js web service that puts it all together.
   - [Client reference](typescript/reference.md): every method in one
     table.
+- Building an app in Rust
+  - [Connecting from Rust](rust/connecting.md): adding `urdr-client`,
+    certificates, logging in, every connection setting, and one
+    request at a time.
+  - [Running queries](rust/queries.md): XQuery and XPath, results and
+    output formats, user input as variables, time limits, streaming and
+    cancelling.
+  - [Transforming with XSLT](rust/xslt.md): running stylesheets on the
+    server and getting back every file they write.
+  - [Storing and fetching documents](rust/documents.md): databases,
+    collections, safe saving, transactions, imports, indexes and
+    backups.
+  - [Errors and lost connections](rust/errors.md): `ClientError`, error
+    codes, retrying conflicts, and reconnecting.
+  - [Example: a catalog tool](rust/example-app.md): a small
+    command-line program that puts it all together.
+  - [Client reference](rust/reference.md): every method in one table.
 - Reference
   - [Urdr's own functions](functions.md): `ft:` for full-text search,
     `validate:` for RELAX NG and Schematron, `urdr:` for deleting and
