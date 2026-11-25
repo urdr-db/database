@@ -140,6 +140,12 @@ stylesheet text
      `collation-key`;
    - `xsl:on-completion` runs as the body of an inline function called at
      once, so its focus is absent;
+   - the entry point `Entry::Mode(None)` is the default mode and
+     `Entry::Mode(Some(xsl:unnamed))` the unnamed mode. Another mode must
+     be public (`XTDE0045`); the default mode is always eligible. In a
+     package, a mode without `xsl:mode` is public when template rules
+     name it (bug 29827) and private when only `xsl:apply-templates`
+     does;
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of
@@ -241,7 +247,14 @@ stylesheet text
      its position as `position()` and the population size as `last()`.
      `lang` and `case-order` without a `collation` choose the UCA
      collation with that language and `caseFirst`, for `xsl:sort` and
-     `xsl:merge-key` alike;
+     `xsl:merge-key` alike. A computed `collation` on `xsl:merge-key` is
+     evaluated once; string keys are then sorted and grouped by their
+     `collation-key`, kept beside the key that `current-merge-key()`
+     returns;
+   - a mode's `warning-on-no-match` and `warning-on-multiple-match` call
+     `fn:trace` with a warning label, which the `Messages` sink keeps
+     apart from `xsl:message` output (`Messages::take_warnings`). The
+     built-in rules the streaming executor applies itself report none;
    - engine errors whose XQuery code differs from the one XSLT names
      are mapped in `transform.rs`: a namespace node for the default
      namespace on an element in no namespace is `XTDE0440`, bad

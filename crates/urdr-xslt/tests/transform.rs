@@ -1415,3 +1415,106 @@ fn merge_keys_sort_by_language_and_case_order() {
     "#;
     assert_eq!(run(body, ""), "<out>AaBb</out>");
 }
+
+#[test]
+fn mode_warnings_go_to_the_message_sink() {
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+          <xsl:mode warning-on-no-match="yes" warning-on-multiple-match="yes"/>
+          <xsl:template match="a"><x/></xsl:template>
+          <xsl:template match="a"><y/></xsl:template>
+        </xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let tree = parse_source(
+        b"<r><a/><b/></r>",
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap();
+    let sink = std::sync::Arc::new(urdr_xslt::Messages::default());
+    let options = TransformOptions {
+        context_item: Some(Item::Node(tree.root_handle())),
+        messages: Some(sink.clone()),
+        ..TransformOptions::default()
+    };
+    transform(&s, options).unwrap();
+    let warnings = sink.take_warnings();
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("no template rule matches"))
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("several template rules"))
+    );
+    assert!(sink.take().is_empty());
+}
+
+#[test]
+fn initial_modes_in_packages() {
+    let run_mode = |text: &str, mode: (&str, &str)| -> Result<String, String> {
+        let s = read_stylesheet(text.as_bytes(), "file:///p.xsl", &CompileOptions::default())
+            .map_err(|e| e.code().to_owned())?;
+        let tree = parse_source(b"<a/>", ParseOptions::default(), &SpaceRules::of(&s)).unwrap();
+        let options = TransformOptions {
+            context_item: Some(Item::Node(tree.root_handle())),
+            entry: Some(Entry::Mode(Some((mode.0.to_owned(), mode.1.to_owned())))),
+            ..TransformOptions::default()
+        };
+        let r = transform(&s, options).map_err(|e| e.code().to_owned())?;
+        let params = urdr_xml_serialize::Params {
+            omit_xml_declaration: true,
+            ..urdr_xml_serialize::Params::default()
+        };
+        Ok(urdr_xml_serialize::serialize(&r.principal, &params).unwrap())
+    };
+    let package = format!(
+        r##"<xsl:package {XSL} version="3.0" declared-modes="no" default-mode="d">
+          <xsl:template match="/" mode="#unnamed"><unnamed/></xsl:template>
+          <xsl:template match="/" mode="rule"><rule/><xsl:apply-templates mode="only-applied"/></xsl:template>
+        </xsl:package>"##
+    );
+    // The unnamed mode, which is not the default mode here.
+    let unnamed = ("http://www.w3.org/1999/XSL/Transform", "unnamed");
+    assert_eq!(run_mode(&package, unnamed).unwrap(), "<unnamed/>");
+    // A mode template rules name is eligible; one only applied is private.
+    assert_eq!(run_mode(&package, ("", "rule")).unwrap(), "<rule/>");
+    assert_eq!(
+        run_mode(&package, ("", "only-applied")).unwrap_err(),
+        "XTDE0045"
+    );
+    // The default mode can start a transformation even when private.
+    let private_default = format!(
+        r#"<xsl:package {XSL} version="3.0" default-mode="d">
+          <xsl:mode name="d" visibility="private"/>
+          <xsl:template match="/" mode="d"><d/></xsl:template>
+        </xsl:package>"#
+    );
+    assert_eq!(run_mode(&private_default, ("", "d")).unwrap(), "<d/>");
+}
+
+#[test]
+fn merge_keys_with_computed_collations_and_static_variable_visibility() {
+    // Case-blind merging by a collation computed at run time; the key is
+    // the first item's, as written.
+    let body = r#"
+        <xsl:param name="c" select="'http://www.w3.org/2013/collation/UCA?strength=secondary'"/>
+        <xsl:template name="xsl:initial-template">
+          <out><xsl:merge>
+            <xsl:merge-source select="'a', 'B'"><xsl:merge-key select="." collation="{$c}"/></xsl:merge-source>
+            <xsl:merge-source select="'A', 'b'"><xsl:merge-key select="." collation="{$c}"/></xsl:merge-source>
+            <xsl:merge-action><g k="{current-merge-key()}" n="{count(current-merge-group())}"/></xsl:merge-action>
+          </xsl:merge></out>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, ""),
+        r#"<out><g k="a" n="2"/><g k="B" n="2"/></out>"#
+    );
+    // A static variable is never a component.
+    let final_static = r#"<xsl:variable name="v" static="yes" select="2" visibility="final"/>"#;
+    assert_eq!(error(final_static, "<a/>"), "XTSE0020");
+}
