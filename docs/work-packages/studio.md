@@ -134,3 +134,10 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Do, later:** the app's own menus; Windows code signing; auto-update once builds are signed; forgetting an accepted certificate from Studio's settings.
 - **Done when:** the app's tests pass (`cargo test` in `clients/desktop/src-tauri`: a self-signed server refused, then refused as changed, then trusted once pinned, with no `Origin` header sent; folder access refused outside the picked folders, through `..` and through links); the TypeScript client's test of `openSocket`; and by hand, the app logs in to a server started without `--allow-origin`, runs a query, and opens, edits and saves a project in a folder, which opens again after a restart.
 - **Status:** part 1 in progress.
+
+### ST-16 Offline stylesheets
+- **Location:** part 1 `urdr-validate-wasm`, `urdr-xslt` (`host`), `urdr-engine` (its transform uses `urdr_xslt::host`); part 2 `clients/studio` only. **Depends on:** ST-10, ST-13 part 4. **Decisions:** `offline-transform`.
+- **Do, part 1:** the browser module runs a stylesheet with the engine's own XSLT processor: includes, imports and `fn:doc` documents from the caller's files, listing those it needed and was not given; outputs, messages and errors as the server's `Transform` gives them; the clock from the caller. The helpers every host shares move into `urdr_xslt::host`.
+- **Do, part 2:** Studio runs a project's stylesheet tab with the module when it is not logged in, reading what the run needs from the project, with Cancel and the tab's timeout ending the worker.
+- **Done when:** part 1, a parity test runs the same stylesheets through the engine and the module with the same outputs, messages and error codes, and the module's smoke test runs one in Node within its size budget; part 2, an end-to-end test runs a project stylesheet offline with an include and `fn:doc`.
+- **Status:** part 1 in progress.
