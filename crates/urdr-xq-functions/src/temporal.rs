@@ -420,7 +420,7 @@ mod tests {
         let far = v(AtomicType::YearMonthDuration, "P99999999999Y");
         assert_eq!(run(ArithOp::Add, &d, &far), "FODT0001");
         let day = v(AtomicType::DayTimeDuration, "P1D");
-        let last = v(AtomicType::Date, "99999999999-12-31");
+        let last = v(AtomicType::Date, "4294967295-12-31");
         assert_eq!(run(ArithOp::Add, &last, &day), "FODT0001");
     }
 

@@ -39,9 +39,10 @@ pub struct DateTime {
 
 impl DateTime {
     /// The largest year a value can have, and the negative of the
-    /// smallest: eleven digits, so that [`instant`](Self::instant)'s
-    /// seconds fit in an `i64`. XSD asks for at least four digits.
-    pub const MAX_YEAR: i64 = 99_999_999_999;
+    /// smallest: 2^32 - 1, which keeps [`instant`](Self::instant)'s
+    /// seconds well inside an `i64`. XSD asks for at least four digits;
+    /// the XSLT 3.0 tests assume years past 2^32 are not supported.
+    pub const MAX_YEAR: i64 = 4_294_967_295;
 
     /// The XPath reference value, `1972-12-31T00:00:00` without a timezone.
     pub const REFERENCE: DateTime = DateTime {

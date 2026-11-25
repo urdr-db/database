@@ -39,9 +39,10 @@ Functions and Operators 3.1 sections 8.2 and 9.7:
 `xs:duration` itself takes no arithmetic, and unary minus is for numbers
 only (`XPTY0004`). Numbers multiplying or dividing a duration are read as
 the shortest decimal that gives the same double, so `P2Y11M * 2.3` is
-`P6Y9M` as the specification's example says. Years have up to eleven
-digits (`DateTime::MAX_YEAR`, 99,999,999,999 either side of year zero), so
-that every instant fits in 64-bit seconds. Errors: `FODT0001` for a date
+`P6Y9M` as the specification's example says. Years go up to
+`DateTime::MAX_YEAR`, 4,294,967,295 (2^32 - 1) either side of year zero, so
+every instant fits in 64-bit seconds; the XSLT 3.0 tests assume later years
+are not supported. Errors: `FODT0001` for a date
 out of range, `FODT0002` for a duration out of range or division by zero,
 `FOCA0005` for NaN, `FOAR0001` for division by a zero-length duration.
 Exact quotients of two durations keep 18 decimal digits, like other
