@@ -1514,25 +1514,28 @@ pub(crate) async fn read(
         .iter()
         .flat_map(|(_, hits)| hits)
         .map(|(path, labels)| (path, labels.as_slice()));
+    // A partial read pays per hit for every record it reads, so with
+    // many hits in one document reading it whole is faster. A document
+    // moves to `whole` as soon as it has too many hits, so that the set
+    // of its hits is never built past the limit only to be dropped.
     for (path, labels) in scan_hits.chain(search_hits) {
-        if wanted.partial && !whole.contains(path) {
-            parts
-                .entry(path.clone())
-                .or_default()
-                .extend(labels.iter().cloned());
-        } else {
+        if !wanted.partial {
+            whole.insert(path.clone());
+            continue;
+        }
+        if whole.contains(path) {
+            continue;
+        }
+        let set = parts.entry(path.clone()).or_default();
+        let many = labels.iter().any(|l| {
+            set.insert(l.clone());
+            set.len() > PARTIAL_READ_MAX_HITS
+        });
+        if many {
+            parts.remove(path);
             whole.insert(path.clone());
         }
     }
-    // A partial read pays per hit for every record it reads, so with
-    // many hits in one document reading it whole is faster.
-    parts.retain(|path, labels| {
-        let few = labels.len() <= PARTIAL_READ_MAX_HITS;
-        if !few {
-            whole.insert(path.clone());
-        }
-        few
-    });
     let mut needed: BTreeSet<String> = whole.clone();
     needed.extend(parts.keys().cloned());
     // The context document is not counted, as before this read existed
