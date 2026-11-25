@@ -214,6 +214,28 @@ pub(crate) fn backup_lists(backups: &[BackupInfo], budget: usize) -> Vec<Message
 }
 
 /// The schema sites and copies as one `SchemaState` (spec/protocol §4d).
+pub(crate) fn sandbox_state(list: urdr_engine::SandboxList) -> Message {
+    let folders = |f: Vec<urdr_engine::OpenFolder>| {
+        f.into_iter()
+            .map(|f| v1::OpenFolder {
+                path: f.path.to_string_lossy().into_owned(),
+                writable: f.writable,
+            })
+            .collect()
+    };
+    Message::SandboxState(v1::SandboxState {
+        folder_roots: list
+            .folder_roots
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
+        fixed_folders: folders(list.fixed_folders),
+        added_folders: folders(list.added_folders),
+        fixed_hosts: list.fixed_hosts,
+        added_hosts: list.added_hosts,
+    })
+}
+
 pub(crate) fn schema_state(
     sites: urdr_engine::SchemaSiteList,
     copies: &[urdr_engine::CachedSchema],

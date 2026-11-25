@@ -20,6 +20,7 @@ use urdr_engine::{
 use urdr_protocol::v1;
 use urdr_protocol::{DEFAULT_MAX_FRAME_SIZE, Frame, Message};
 use urdr_security::access::AccessControl;
+use urdr_security::sandbox::{Sandbox, SandboxConfig};
 use urdr_security::scram::{
     ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
 };
@@ -102,6 +103,13 @@ impl Backend for TestBackend {
         command: urdr_server::backend::SchemaCommand,
     ) -> Result<(urdr_engine::SchemaSiteList, Vec<urdr_engine::CachedSchema>), EngineError> {
         self.0.manage_schemas(u, command)
+    }
+    fn manage_sandbox(
+        &self,
+        u: &str,
+        command: urdr_server::backend::SandboxCommand,
+    ) -> Result<urdr_engine::SandboxList, EngineError> {
+        self.0.manage_sandbox(u, command)
     }
     fn delete_document(
         &self,
@@ -269,12 +277,24 @@ async fn start_with(limits: Limits) -> TestServer {
     let users = Arc::new(AccessControl::in_memory(
         ScramCredential::new(PASSWORD, 4096).unwrap(),
     ));
+    // Administrators may open folders under `editions` (P1-21).
+    std::fs::create_dir_all(dir.path().join("editions/letters")).unwrap();
+    std::fs::create_dir_all(dir.path().join("db")).unwrap();
+    let sandbox = Sandbox::new(
+        &SandboxConfig {
+            folder_roots: vec![dir.path().join("editions")],
+            ..SandboxConfig::default()
+        },
+        &[&dir.path().join("db")],
+    )
+    .unwrap();
     let shared = Shared {
         backend: Arc::new(TestBackend(
             Engine::open(dir.path().join("db"), users.clone())
                 .unwrap()
                 .with_backups(dir.path().join("backups"))
-                .unwrap(),
+                .unwrap()
+                .with_sandbox(sandbox),
         )),
         users,
         login_secret: vec![1; 32],
@@ -2544,7 +2564,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 14
+            minor: 15
         })
     );
     assert!(
@@ -2957,6 +2977,114 @@ async fn administrators_edit_the_schema_sites() {
         panic!("expected SchemaState");
     };
     assert!(state.added_sites.is_empty());
+}
+
+#[tokio::test]
+async fn administrators_open_folders_and_hosts_to_queries() {
+    let server = start().await;
+    let mut admin = Client::ready(&server, 0).await;
+    let ada = "ada's long password";
+    let created = admin
+        .request(
+            1,
+            Message::CreateUser(v1::CreateUser {
+                name: "ada".into(),
+                credential: Some(wire_credential(ada)),
+            }),
+        )
+        .await;
+    assert!(matches!(created, Message::ResourceDone(_)), "{created:?}");
+    let manage = |action: v1::SandboxAction, folder: &str, writable: bool, host: &str| {
+        Message::ManageSandbox(v1::ManageSandbox {
+            action: action as i32,
+            folder: folder.into(),
+            writable,
+            host: host.into(),
+        })
+    };
+    async fn state(c: &mut Client, rid: u32, m: Message) -> v1::SandboxState {
+        c.send(rid, m).await;
+        let frame = c.recv().await.unwrap();
+        let Message::SandboxState(state) = frame.message else {
+            panic!("expected SandboxState, got {:?}", frame.message);
+        };
+        assert!(matches!(
+            c.recv().await.unwrap().message,
+            Message::ResourceDone(_)
+        ));
+        state
+    }
+    let letters = server
+        ._dir
+        .path()
+        .join("editions/letters")
+        .canonicalize()
+        .unwrap();
+    let letters = letters.to_str().unwrap();
+    let opened = state(
+        &mut admin,
+        2,
+        manage(v1::SandboxAction::AddFolder, letters, true, ""),
+    )
+    .await;
+    assert_eq!(opened.folder_roots.len(), 1);
+    assert_eq!(
+        opened.added_folders,
+        [v1::OpenFolder {
+            path: letters.into(),
+            writable: true,
+        }]
+    );
+    let opened = state(
+        &mut admin,
+        3,
+        manage(v1::SandboxAction::AddHost, "", false, "*.TEI-C.org"),
+    )
+    .await;
+    assert_eq!(opened.added_hosts, ["*.tei-c.org"]);
+
+    // Outside every root, and the server's own folders, stay closed.
+    let db = server._dir.path().join("db");
+    let outside = admin
+        .request(
+            4,
+            manage(
+                v1::SandboxAction::AddFolder,
+                db.to_str().unwrap(),
+                false,
+                "",
+            ),
+        )
+        .await;
+    assert_eq!(error_code(&outside), "urdr:RES0003");
+    let none = admin
+        .request(5, manage(v1::SandboxAction::Unspecified, "", false, ""))
+        .await;
+    assert_eq!(error_code(&none), "urdr:RES0003");
+
+    // A user without the files and network grants sees neither; only
+    // administrators change anything.
+    let mut c = Client::connect(&server).await;
+    c.hello(0).await;
+    assert!(matches!(c.login("ada", ada, true).await, Message::Ready(_)));
+    let seen = state(&mut c, 1, manage(v1::SandboxAction::List, "", false, "")).await;
+    assert_eq!(seen, v1::SandboxState::default());
+    let denied = c
+        .request(
+            2,
+            manage(v1::SandboxAction::RemoveHost, "", false, "*.tei-c.org"),
+        )
+        .await;
+    assert_eq!(error_code(&denied), "urdr:PERM0001");
+
+    let closed = state(
+        &mut admin,
+        6,
+        manage(v1::SandboxAction::RemoveFolder, letters, false, ""),
+    )
+    .await;
+    assert!(closed.added_folders.is_empty());
+    assert_eq!(closed.added_hosts, ["*.tei-c.org"]);
 }
 
 /// Sends a RetrieveDocument and joins its pieces; returns them with the

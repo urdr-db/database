@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.14
+# Ratatoskr wire protocol, version 1.15
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -356,6 +356,17 @@ From 1.4 a client can see and change where the server downloads schemas from (de
 
 `SchemaState` gives the state after the action: `fixed_sites`, `added_sites` and the `copies`, each with the address documents name it by, where it came from after redirects, its size, when it was downloaded and, from 1.8, `plain_http` for a copy downloaded over plain `http:`. `ADD_SITE` takes a host pattern in `site`, such as `tei-c.org` or `*.example.org` (subdomains only), optionally with `:PORT`; adding one already listed changes nothing, and a malformed one fails with `urdr:RES0003`. `REMOVE_SITE` removes one an administrator added; one of the configuration fails with `urdr:PERM0001`, one not listed with `urdr:RES0001`. Copies from a removed site stay but are not used. `REFRESH` downloads the copies at `urls` again, or all of them when `urls` is empty; a download that fails keeps the old copy and fails the request with `urdr:SCHM0001`. `FORGET` removes the copies at `urls`. A client MUST NOT send `ManageSchemas` unless the negotiated version is 1.4 or later.
 
+### The sandbox
+
+From 1.15 a client can see and change what queries may reach outside the database (P1-21). A query reads files only in folders the server opens, writes only in folders it opens for writing, and fetches only from hosts it opens, and only for users with the `files` or `network` grant. The server's configuration opens some, which only it can change; administrators open more with `ManageSandbox`: hosts freely, folders only under the configuration's folder roots. The server keeps those and applies them at once.
+
+| Request | Needs | Answer on success |
+| --- | --- | --- |
+| `ManageSandbox` with `LIST` | a login | `SandboxState`, then `ResourceDone` |
+| `ManageSandbox` with `ADD_FOLDER`, `REMOVE_FOLDER`, `ADD_HOST` or `REMOVE_HOST` | the `admin` role | `SandboxState`, then `ResourceDone` |
+
+`SandboxState` gives the state after the action: `folder_roots`, `fixed_folders` and `added_folders` (each with its `path` and whether it is `writable`), `fixed_hosts` and `added_hosts`. An administrator sees everything; a user with the `files` grant sees the folders but not the roots, one with `network` the hosts, and anyone else gets empty lists. `ADD_FOLDER` takes `folder`, an existing folder under a folder root, and `writable`; adding one already added sets `writable`. A folder that does not exist or lies under no root fails with `urdr:RES0003`. `ADD_HOST` takes `host`, a pattern as the configuration's (`example.org`, `*.example.org`, optionally `:PORT`, or `http://name[:PORT]` for plain `http:`); adding one already listed changes nothing, a malformed one fails with `urdr:RES0003`. `REMOVE_FOLDER` and `REMOVE_HOST` remove one an administrator added; one of the configuration fails with `urdr:PERM0001`, one not listed with `urdr:RES0001`. A client MUST NOT send `ManageSandbox` unless the negotiated version is 1.15 or later.
+
 ### Schema outlines
 
 From 1.5 a client can ask what a document's schema allows, for an editor to suggest it (decision `describe-schema`). `DescribeSchema` carries a text as `Validate` does, with the document's `path` and optionally a `schema`, in `data` and `continued` with further pieces in `DocumentData`; nothing is stored. The schema is found as for `Validate`: the one `schema` names, or else the one the text's location hints name (`xsi:schemaLocation` and `xsi:noNamespaceSchemaLocation` first, then an `xml-model` processing instruction naming RELAX NG), stored in the server or a copy from a listed site. XML Schema and RELAX NG in XML syntax are read. From 1.8 `allow_http` and `http_schemas` work as for `Validate`.
@@ -468,3 +479,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.12 | Stylesheet messages and assertions (§4, decision `transform-request`): `TransformMessage` (frame type 22) and `Transform.assertions` |
 | 1.13 | HTTP API requests in the server log (§4d, decision `http-scope`): `ServerLogEntry.transport`, `http_method`, `http_path` and `http_status` |
 | 1.14 | Full-text indexes with lemmas (§4, work package FT-07): `CreateFullTextIndex.lemmas` and `FullTextIndexInfo.lemmas` |
+| 1.15 | The sandbox (§4d, P1-21): `ManageSandbox` and `SandboxState` (frame types 121 and 122) |

@@ -55,7 +55,7 @@ Things to know:
 A query works on the database only (architecture invariant 15). To reach outside it, two things are needed:
 
 1. **A grant:** `files`, `network` or `processes` on the server, held by one of the user's roles or by the user.
-2. **The server's allow-list:** the folders, hosts and programs the administrator opened to queries when starting the server (`urdr serve --allow-folder DIR --allow-host PATTERN --allow-program PATH`, each repeatable; see `docs/server.md`).
+2. **The server's allow-list:** the folders, hosts and programs the administrator opened to queries when starting the server (`urdr serve --allow-folder DIR --allow-folder-write DIR --allow-host PATTERN --allow-program PATH`, each repeatable; see `docs/server.md`), plus the hosts and folders administrators opened while it runs (`ManageSandbox`, protocol 1.15). Those folders must lie under a folder root of the configuration (`--allow-folder-root`); hosts need none. The additions are kept in `databases/#sandbox/openings.json` and checked again when the server starts.
 
 Both are empty by default, so nothing outside the database is reachable, not even for `admin`. The server's own files (the data directory with the databases and `security/`, and the TLS certificate and key) are never reachable, even inside an allowed folder: a query that could read the raw files would bypass every permission. The server refuses to start if an allowed folder lies inside them.
 

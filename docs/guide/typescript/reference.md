@@ -128,6 +128,7 @@ Explained in [Users, security and limits](../security.md). All need
 | `db.deleteBackup(database, id)` | Deletes a backup. | `admin` role |
 | `db.readServerLog(after, limit)` | The server's request log from an entry on. [Monitoring](../monitoring.md) | administrator |
 | `db.readMetrics()` | What the server has counted since it started. [Monitoring](../monitoring.md) | administrator |
+| `db.listSandbox()`, `db.openFolder(folder, writable?)`, `db.closeFolder(folder)`, `db.openHost(host)`, `db.closeHost(host)` | The folders and hosts queries may reach, and opening or closing them while the server runs (protocol 1.15). [Sandbox](../security.md#opening-folders-and-hosts-while-the-server-runs) | listing: any user, who sees what their grants cover; changes: administrator |
 | `db.listSchemas()`, `db.addSchemaSite(site)`, `db.removeSchemaSite(site)`, `db.refreshSchemas(urls)`, `db.forgetSchemas(urls)` | Web sites schemas may be downloaded from, and the copies kept. [Schemas on the web](../validation.md#schemas-on-the-web) | administrator |
 
 ## Errors
@@ -144,6 +145,6 @@ Explained in [Users, security and limits](../security.md). All need
 | --- | --- |
 | `DEFAULT_PORT` | `7878` |
 | `CLIENT_VERSION` | The package version, such as `"0.3.1"`. |
-| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 14 }`. |
+| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 15 }`. |
 | `MIN_PASSWORD_LENGTH` | `8` |
 | `BULK_IMPORT_BYTES`, `COMPACT_AFTER_IMPORT_BYTES` | 16 MiB: the import size from which bulk mode and compaction start. |

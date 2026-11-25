@@ -83,7 +83,9 @@ network, no programs. To open something, **both** must be true:
 
 1. The server opens it: `--allow-folder` (read only),
    `--allow-folder-write` (read and write), `--allow-host`,
-   `--allow-program` (see [Configuration](configuration.md)).
+   `--allow-program` (see [Configuration](configuration.md)), or an
+   administrator opens a folder or host while the server runs (see
+   [Opening folders and hosts while the server runs](#opening-folders-and-hosts-while-the-server-runs)).
 2. The user holds the matching grant: `files`, `network` or `processes`.
 
 The data directory and the TLS key are never reachable, and the server
@@ -215,6 +217,38 @@ return file:write("/srv/urdr/export/" || $name, $letter)
 - `file:write` serializes its items as `fn:serialize` does, with the
   same parameters (`map { 'method': 'json' }`), in UTF-8 unless the map
   names an `encoding`.
+
+### Opening folders and hosts while the server runs
+
+Administrators can open hosts and folders without restarting the server,
+from the shell, the Rust and TypeScript clients (protocol 1.15). The
+server keeps what they open, in `databases/#sandbox/openings.json` in the
+data directory, and applies it at once, for every user.
+
+- **Hosts** may be opened freely, with the same patterns as
+  `--allow-host`: `\open-host '*.example.org'`, `\close-host
+  '*.example.org'`. Addresses inside the server's own network stay
+  refused unless the host is named exactly, as with `--allow-host`.
+- **Folders** may be opened only under a *folder root*, which the server's
+  configuration names: `--allow-folder-root /srv/editions` (or
+  `folder_roots` under `[sandbox]`). Without one, no folder can be opened
+  this way. Think of the root as the part of the disk the person who runs
+  the server has set aside; administrators then choose, inside it, which
+  folders queries see: `\open-folder /srv/editions/letters`, read only, or
+  `\open-folder /srv/editions/export write` to let queries write there
+  too. `\close-folder` closes one again. The folder must exist, and the
+  data directory and the TLS files stay closed even under a root.
+- Folders and hosts from the configuration are listed too, but only the
+  configuration can close them (`urdr:PERM0001`).
+- `\sandbox` lists what is open. Administrators see everything, the
+  folder roots included; a user with the `files` grant sees the open
+  folders, one with the `network` grant the open hosts, and other users
+  see nothing.
+- A kept folder that no longer exists, or no longer lies under a root
+  because the configuration changed, is left out when the server starts.
+
+Opening something is only half: users still need the `files` or
+`network` grant to use it.
 
 ## Which web pages may connect
 

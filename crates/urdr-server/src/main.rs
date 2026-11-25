@@ -85,6 +85,12 @@ enum Command {
         /// Off by default.
         #[arg(long = "allow-folder-write", value_name = "DIR")]
         allow_write_folders: Vec<PathBuf>,
+        /// A folder under which administrators may open more folders to
+        /// queries while the server runs, read-only or for writing, from
+        /// the shell, a client or Studio (repeatable). Opens nothing by
+        /// itself. Off by default.
+        #[arg(long = "allow-folder-root", value_name = "DIR")]
+        allow_folder_roots: Vec<PathBuf>,
         /// A host queries may fetch from, for users with the `network`
         /// grant: `example.org`, `*.example.org`, optionally with `:PORT`,
         /// over https; `http://name[:PORT]` also allows plain http to that
@@ -328,6 +334,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             key,
             allow_folders,
             allow_write_folders,
+            allow_folder_roots,
             allow_hosts,
             allow_programs,
             allow_schema_hosts,
@@ -379,6 +386,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     log_keep,
                     folders: allow_folders,
                     write_folders: allow_write_folders,
+                    folder_roots: allow_folder_roots,
                     hosts: allow_hosts,
                     programs: allow_programs,
                     schema_hosts: allow_schema_hosts,
@@ -405,6 +413,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &SandboxConfig {
                     folders: settings.folders.clone(),
                     write_folders: settings.write_folders.clone(),
+                    folder_roots: settings.folder_roots.clone(),
                     hosts: settings.hosts.clone(),
                     programs: settings.programs.clone(),
                 },

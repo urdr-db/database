@@ -149,7 +149,7 @@ fn now() -> u64 {
 }
 
 /// Writes `data` to `path` through a temporary file and a rename.
-fn write_atomic(path: &Path, data: &[u8]) -> Result<(), EngineError> {
+pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), EngineError> {
     let temp = path.with_extension(TEMP.trim_start_matches('.'));
     let mut f = fs::File::create(&temp).map_err(|e| io_error("create", &temp, &e))?;
     f.write_all(data)

@@ -28,10 +28,16 @@ impl Drop for Live {
 }
 
 fn serve(data: &Path) -> Live {
+    serve_with(data, &[])
+}
+
+/// [`serve`] with more command-line arguments.
+fn serve_with(data: &Path, more: &[&std::ffi::OsStr]) -> Live {
     let mut child = Command::new(BIN)
         .args(["serve", "--data-dir"])
         .arg(data)
         .args(["--listen", "127.0.0.1:0"])
+        .args(more)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
@@ -1134,5 +1140,48 @@ fn log_metrics_and_schema_sites_in_the_shell() {
     assert_eq!(
         stdout(&run(&["-c", "\\remove-schema-site tei-c.org"])),
         "sites from the configuration: none\nsites added: none\nno copies\n"
+    );
+}
+
+#[test]
+fn administrators_open_folders_and_hosts_in_the_shell() {
+    let (dir, data) = init();
+    let editions = dir.path().canonicalize().unwrap().join("editions");
+    std::fs::create_dir_all(editions.join("letters")).unwrap();
+    let live = serve_with(
+        &data,
+        &["--allow-folder-root".as_ref(), editions.as_os_str()],
+    );
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    let root = editions.display();
+    assert_eq!(
+        stdout(&run(&["-c", "\\sandbox"])),
+        format!("folder root {root}  administrators may open folders under it\n")
+    );
+    let letters = editions.join("letters");
+    let letters = letters.display();
+    assert_eq!(
+        stdout(&run(&["-c", &format!("\\open-folder {letters} write")])),
+        format!(
+            "folder {letters}  read and write, added\n\
+             folder root {root}  administrators may open folders under it\n"
+        )
+    );
+    assert_eq!(
+        stdout(&run(&["-c", "\\open-host *.example.org"])),
+        format!(
+            "folder {letters}  read and write, added\n\
+             host *.example.org  added\n\
+             folder root {root}  administrators may open folders under it\n"
+        )
+    );
+    let refused = run(&["-c", &format!("\\open-folder {}", dir.path().display())]);
+    assert!(!refused.status.success());
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(err.contains("RES0003"), "{err}");
+    stdout(&run(&["-c", &format!("\\close-folder {letters}")]));
+    assert_eq!(
+        stdout(&run(&["-c", "\\close-host *.example.org"])),
+        format!("folder root {root}  administrators may open folders under it\n")
     );
 }

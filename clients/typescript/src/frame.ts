@@ -36,9 +36,12 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `TransformMessage` and `Transform.assertions` (decision
  * `transform-request`); minor 13 added HTTP API requests in the server
  * log: `ServerLogEntry.transport` and the `http_*` fields (decision
- * `http-scope`).
+ * `http-scope`); minor 14 added full-text lemmas
+ * (`CreateFullTextIndex.lemmas`); minor 15 added `ManageSandbox` and
+ * `SandboxState`, the folders and hosts queries may reach (work package
+ * P1-21).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 14 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 15 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -125,6 +128,13 @@ export const HTTP_LOG_MINOR = 13;
  */
 export const FULLTEXT_LEMMAS_MINOR = 14;
 
+/**
+ * The first minor version of major 1 whose servers know `ManageSandbox`:
+ * listing, opening and closing the folders and hosts queries may reach. An
+ * older server ends the connection over a frame type it does not know.
+ */
+export const SANDBOX_MINOR = 15;
+
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
   [v1.FrameType.HELLO]: v1.HelloSchema,
@@ -192,6 +202,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.METRICS]: v1.MetricsSchema,
   [v1.FrameType.MANAGE_SCHEMAS]: v1.ManageSchemasSchema,
   [v1.FrameType.SCHEMA_STATE]: v1.SchemaStateSchema,
+  [v1.FrameType.MANAGE_SANDBOX]: v1.ManageSandboxSchema,
+  [v1.FrameType.SANDBOX_STATE]: v1.SandboxStateSchema,
   [v1.FrameType.DESCRIBE_SCHEMA]: v1.DescribeSchemaSchema,
   [v1.FrameType.SCHEMA_OUTLINE]: v1.SchemaOutlineSchema,
   [v1.FrameType.CREATE_TOKEN]: v1.CreateTokenSchema,
