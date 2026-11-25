@@ -130,7 +130,7 @@ fn fraction(nanos: u32) -> String {
     format!(".{}", f.trim_end_matches('0'))
 }
 
-fn year(y: i32) -> String {
+fn year(y: i64) -> String {
     if y < 0 {
         format!("-{:04}", y.unsigned_abs())
     } else {

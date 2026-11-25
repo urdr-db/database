@@ -324,7 +324,7 @@ fn build(year: i32, month: u8, day: u32, t: &Time) -> XdmResult<AtomicValue> {
         return Err(bad());
     }
     let local = DateTime {
-        year,
+        year: i64::from(year),
         month,
         day,
         hour: 0,

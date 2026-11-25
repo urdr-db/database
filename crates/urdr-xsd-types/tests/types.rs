@@ -58,6 +58,10 @@ fn dates_and_durations() {
     assert_eq!(err(T::DateTimeStamp, "2024-01-01T00:00:00"), "FORG0001");
     // A well-formed year too large to hold is out of range, not invalid.
     assert_eq!(err(T::Date, "99999999999999999999-01-01"), "FODT0001");
+    assert_eq!(err(T::Date, "100000000000-01-01"), "FODT0001");
+    // Years have up to eleven digits.
+    assert_eq!(canon(T::Date, "99999999999-12-31"), "99999999999-12-31");
+    assert_eq!(canon(T::GYear, "-4026722968"), "-4026722968");
     assert_eq!(err(T::GYearMonth, "99999999999999999999-XX"), "FORG0001");
 }
 
