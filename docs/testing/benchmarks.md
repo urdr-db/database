@@ -104,6 +104,51 @@ The `dictionary` job of the same workflow runs `urdr-dictbench` at 100 MB every 
 
 Hosted runners are noisy, so treat changes under about 5% as noise.
 
+## Evaluator work per item
+
+`urdr-evalbench` measures how much work the query evaluator does for one item (performance review of 25 Nov 2026, finding Q4). Each case is one small query or stylesheet that does the same thing for every item, so a change to the evaluator shows as a change of one number:
+
+| Case | One item is | Query or stylesheet |
+| --- | --- | --- |
+| `loop` | a `for` turn with an addition | `for $i in 1 to N return $i + 1` |
+| `builtin` | a `for` turn that calls a built-in function | `for $i in 1 to N return abs($i)` |
+| `call` | a `for` turn that calls a declared function | `local:f($i)`, where `local:f($x)` is `$x + 1` |
+| `construct` | an element with an attribute and a child, constructed | `for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a>` |
+| `walk` | an element reached on `//*` | `count(//*)` |
+| `predicate` | an element tested with `[@id]` | `count(//*[@id])` |
+| `compare` | an element tested with `[@id = 'person0']` | `count(//*[@id = 'person0'])` |
+| `xslt-copy` | a node copied by the identity stylesheet | `<xsl:mode on-no-match="shallow-copy"/>` |
+| `xslt-templates` | a node given to a template that makes an element | a template for `*` that makes `<e n="{local-name()}">`, and one for `text()` |
+
+The loop cases take a million turns (200,000 for `construct`). The others read an XMark document of about 10 MB (173,059 elements, 488,060 nodes with text and attributes), generated under the work directory on first use and parsed into memory; no database is involved. Parsing the document and compiling the query or stylesheet are not measured, and neither is serializing the result. Each case runs once to fill caches and then `--runs` times (5 by default).
+
+**It is run by hand**, before and after a change to the evaluator. Nothing runs it automatically: not CI, not the nightly job. Its test (`crates/urdr-bench/tests/evalbench.rs`) only checks that every case still runs, at a hundredth of the size.
+
+```sh
+cargo run --release -p urdr-bench --bin urdr-evalbench -- target/evalbench
+cargo run --release -p urdr-bench --bin urdr-evalbench -- target/evalbench --case loop --runs 9 --out eval.json
+scripts/evalbench-instructions.sh target/evalbench            # needs valgrind
+scripts/evalbench-instructions.sh target/evalbench loop call  # only these cases
+```
+
+The first prints the time per item, as the median and the fastest of the runs. Times wobble by a few percent from run to run and more from machine to machine. `scripts/evalbench-instructions.sh` counts CPU instructions per item instead: it runs each case once under valgrind's callgrind, which counts only inside the measured part (the function `evalbench_measured`). The count is the same on every run and does not depend on the machine's load, so it shows a change of one percent. It is about 50 times slower than a plain run, so the script uses a fifth of the size (`SCALE=0.2`); the count per item is the same at any size (`walk` gives 771 at a fifth and 770 at full size). Like `urdr-readbench`, the program uses mimalloc on Linux, as the server does; with the system allocator a quarter of the instructions of `loop` were allocation.
+
+Where the evaluator stood on 25 Nov 2026 (commit ba6b8d1, before the work on finding Q4), on an Intel Xeon at 2.1 GHz with 4 cores:
+
+| Case | Instructions per item | ns per item |
+| --- | ---: | ---: |
+| `loop` | 3,026 | 400 |
+| `builtin` | 4,117 | 610 |
+| `call` | 4,592 | 653 |
+| `construct` | 9,482 | 1,628 |
+| `walk` | 771 | 153 |
+| `predicate` | 6,093 | 941 |
+| `compare` | 3,779 | 570 |
+| `xslt-copy` | 23,503 | 4,411 |
+| `xslt-templates` | 76,834 | 15,491 |
+
+A pull request that changes the evaluator's cost per item gives this table before and after.
+
 ## Live charts
 
 After the archive step, the nightly job on `main` also sends each result to the maintainer's chart notebook through its live data API (`scripts/chartbook.sh bench`). The `bench-results` branch stays the record, and the charts are only a view of it. Two charts are fed, with one line per benchmark (for example "quick-xml, XMark 0.1") and the commit time on the x axis:

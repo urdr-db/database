@@ -2895,6 +2895,7 @@ dependencies = [
  "mimalloc",
  "quick-xml",
  "serde_json",
+ "tempfile",
  "urdr-bufmgr",
  "urdr-catalog",
  "urdr-engine",
@@ -2908,6 +2909,11 @@ dependencies = [
  "urdr-wal",
  "urdr-xdm",
  "urdr-xml-parse",
+ "urdr-xq-analyze",
+ "urdr-xq-exec",
+ "urdr-xq-plan",
+ "urdr-xq-syntax",
+ "urdr-xslt",
 ]
 
 [[package]]

@@ -25,6 +25,12 @@ urdr-storage-api = { path = "../urdr-storage-api" }
 urdr-txn = { path = "../urdr-txn" }
 urdr-wal = { path = "../urdr-wal" }
 urdr-xdm = { path = "../urdr-xdm" }
+urdr-xml-parse = { path = "../urdr-xml-parse" }
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
+urdr-xq-exec = { path = "../urdr-xq-exec" }
+urdr-xq-plan = { path = "../urdr-xq-plan" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
+urdr-xslt = { path = "../urdr-xslt" }
 
 # The dictionary and read benchmarks run on Linux (`bench.yml`). mimalloc is
 # built from C, which the cross-target clippy jobs cannot compile.
@@ -32,7 +38,7 @@ urdr-xdm = { path = "../urdr-xdm" }
 mimalloc = { version = "0.1", default-features = false }
 
 [dev-dependencies]
-urdr-xml-parse = { path = "../urdr-xml-parse" }
+tempfile = "3"
 urdr-storage-mem = { path = "../urdr-storage-mem" }
 criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 

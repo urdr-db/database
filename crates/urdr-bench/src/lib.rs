@@ -12,6 +12,10 @@
 //!   every result.
 //! - The `urdr-bench-collect` binary gathers criterion results into one
 //!   JSON file per commit for the nightly archive.
+//! - The `urdr-evalbench` binary measures the work the query evaluator
+//!   does per item (a loop turn, a call, a constructed element, a node on
+//!   a path), in time and, with `scripts/evalbench-instructions.sh`, in
+//!   CPU instructions.
 #![forbid(unsafe_code)]
 
 pub mod dict;
