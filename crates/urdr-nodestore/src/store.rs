@@ -216,6 +216,11 @@ pub struct NameTable {
 }
 
 impl NameTable {
+    /// Every name, by dictionary ID.
+    pub fn map(&self) -> &HashMap<u32, Arc<Name>> {
+        &self.names
+    }
+
     /// The name with dictionary ID `id`.
     pub fn get(&self, id: u32) -> Option<&Name> {
         self.names.get(&id).map(|n| &**n)
@@ -310,13 +315,17 @@ struct Wanted<'a> {
     /// For each of `sorted`, the nearest earlier one that is a proper
     /// prefix of it (its nearest ancestor among the targets).
     up: Vec<Option<usize>>,
+    /// The label depth of each of `sorted`.
+    depths: Vec<usize>,
 }
 
 impl<'a> Wanted<'a> {
     fn new(targets: &'a [OrdPath]) -> Self {
-        let mut sorted: Vec<&[u8]> = targets.iter().map(OrdPath::as_bytes).collect();
-        sorted.sort_unstable();
-        sorted.dedup();
+        let mut pairs: Vec<(&[u8], usize)> =
+            targets.iter().map(|t| (t.as_bytes(), t.depth())).collect();
+        pairs.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        pairs.dedup_by(|a, b| a.0 == b.0);
+        let (sorted, depths): (Vec<&[u8]>, Vec<usize>) = pairs.into_iter().unzip();
         let mut up: Vec<Option<usize>> = Vec::with_capacity(sorted.len());
         for (i, t) in sorted.iter().enumerate() {
             // The targets that are prefixes of `t` are those on the chain
@@ -330,7 +339,25 @@ impl<'a> Wanted<'a> {
             }
             up.push(j);
         }
-        Self { sorted, up }
+        Self { sorted, up, depths }
+    }
+
+    /// The depth of the outermost target that is `l` or an ancestor of
+    /// it, if any: every such target is on the chain of the last target
+    /// at or before `l`.
+    fn outermost_depth(&self, l: &[u8]) -> Option<usize> {
+        let at = self.sorted.partition_point(|t| *t <= l);
+        let mut j = at.checked_sub(1);
+        let mut found = None;
+        while let Some(k) = j {
+            if l.starts_with(self.sorted[k]) {
+                found = Some(k);
+            } else if found.is_some() {
+                break;
+            }
+            j = self.up[k];
+        }
+        found.map(|k| self.depths[k])
     }
 
     /// Whether the record labeled `l` is wanted; `attribute` says whether
@@ -578,15 +605,21 @@ impl<F: Fs + Clone> NodeStore<F> {
 
     /// Deletes document `doc`; returns whether `txn` saw it.
     pub async fn delete(&self, txn: &Txn<F>, doc: u64) -> Result<bool> {
-        let snap = txn.snapshot().clone();
+        // The parts are found from the directory, so the chunks are not
+        // read: deleting a big document holds only its directory.
+        let dir = self.directory(txn.snapshot(), doc).await?;
         let prefix = doc_key(doc);
-        let dir = self.dir.prefix(&self.db, &snap, &prefix).await?;
-        for (k, _) in &dir {
-            self.dir.delete(txn, k).await?;
-        }
-        let parts = self.chunks.prefix(&self.db, &snap, &prefix).await?;
-        for (k, _) in &parts {
-            self.chunks.delete(txn, k).await?;
+        let mut key = Vec::with_capacity(prefix.len() + 16);
+        for e in &dir {
+            key.clear();
+            key.extend_from_slice(&prefix);
+            key.extend_from_slice(&e.end);
+            self.dir.delete(txn, &key).await?;
+            for part in 0..e.parts {
+                self.chunks
+                    .delete(txn, &part_key(doc, e.chunk, part))
+                    .await?;
+            }
         }
         Ok(!dir.is_empty())
     }
@@ -838,6 +871,34 @@ impl<F: Fs + Clone> NodeStore<F> {
         targets: &[OrdPath],
     ) -> Result<Option<StoredDocument>> {
         let dir = self.directory(snapshot, doc).await?;
+        self.read_partial_in(snapshot, doc, &dir, targets).await
+    }
+
+    /// [`read_partial`](Self::read_partial) of the document `cursor`
+    /// reads, with the directory the cursor holds, so reading a big
+    /// document's targets a batch at a time reads its directory once.
+    /// The cursor does not move. `snapshot` must be the one it was opened
+    /// with.
+    ///
+    /// # Errors
+    /// Storage errors, or a damaged chunk.
+    pub async fn read_partial_at(
+        &self,
+        snapshot: &Snapshot,
+        cursor: &ChunkCursor,
+        targets: &[OrdPath],
+    ) -> Result<Option<StoredDocument>> {
+        self.read_partial_in(snapshot, cursor.doc, &cursor.dir, targets)
+            .await
+    }
+
+    async fn read_partial_in(
+        &self,
+        snapshot: &Snapshot,
+        doc: u64,
+        dir: &[DirEntry],
+        targets: &[OrdPath],
+    ) -> Result<Option<StoredDocument>> {
         if dir.is_empty() {
             return Ok(None);
         }
@@ -912,9 +973,11 @@ impl<F: Fs + Clone> NodeStore<F> {
             }
         }
         let mut records = Vec::new();
-        // The target whose subtree the last kept record is in: markers
-        // after it stay while they are inside that element.
+        // The depth of the outermost target whose subtree the last kept
+        // record is in: markers after it stay while they are inside that
+        // element.
         let mut inside: Option<usize> = None;
+        let wanted = &wanted;
         for d in loaded.into_values().flat_map(|c| c.records) {
             let r = match d {
                 Decoded::Skipped { .. } => {
@@ -925,7 +988,7 @@ impl<F: Fs + Clone> NodeStore<F> {
             };
             match &r.label {
                 Some(l) => {
-                    inside = targets.iter().position(|t| t == l || t.is_ancestor_of(l));
+                    inside = wanted.outermost_depth(l.as_bytes());
                     records.push(r);
                 }
                 None => {
@@ -934,7 +997,7 @@ impl<F: Fs + Clone> NodeStore<F> {
                     };
                     // A target element at label depth k has k elements open
                     // inside it (the document node has depth 0).
-                    if inside.is_some_and(|t| *depth as usize >= targets[t].depth()) {
+                    if inside.is_some_and(|d| *depth as usize >= d) {
                         records.push(r);
                     }
                 }
