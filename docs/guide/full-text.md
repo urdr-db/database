@@ -54,6 +54,17 @@ normalised spelling, the way a librarian files "MacDonald" and
 Each word keeps its position, so phrases can be checked, and its place in
 the text, so search results can show a snippet with the words marked.
 
+**Words split by a line or page break.** In a transcription, a word often
+runs over the end of a line: `bene<lb break="no"/>dicite`. TEI marks this
+with `break="no"`. Urdr reads such a break as sitting *inside* the word, so
+it indexes `benedicite`, dropping the whitespace around the break and a
+hyphen at the line end. This works for `lb`, `pb`, `cb`, `gb` and
+`milestone` with `break="no"`, in the TEI namespace or none; without it
+(or with `break="yes"` or `"maybe"`) these elements end a word like any
+other (decision `fulltext-word-breaks`). It is always on; there is
+nothing to set. An index made by an older build is rebuilt once, by
+itself, the first time its database opens.
+
 **Language** comes from the nearest `xml:lang` attribute: `cs`/`cze`/`ces`
 for Czech, `la`/`lat` for Latin, `en`/`eng` for English. Text with another
 language or none uses the index's default language. A unit can mix
@@ -155,8 +166,16 @@ it, lemma searches read the nodes one by one.
 ## Searching and ranking
 
 - A word, or several words as a **phrase** (next to each other, in order).
-- A **prefix**: words starting with `harb` (at most 10,000 different words).
+- A **prefix**: words starting with `harb`.
+- A **pattern** with `?` (one letter) and `*` (any number of letters).
+- A **fuzzy** word: one spelled a letter or two differently, for typos
+  and spelling variants the Latin rules do not cover.
+- **Proximity**: words near each other, not only next to each other.
 - **And**, **Or**, and **Not** inside And.
+
+A prefix or a pattern may stand for at most 10,000 different words of
+the index; a broader one fails with `urdr:FTQY0001` and asks you to
+narrow it.
 
 The query text is analysed with every language's rules, so a Latin
 `caelum` also finds `celum`. Results are ranked with **BM25**, the standard
@@ -193,9 +212,67 @@ The query is written like in a search box:
 | `sea OR ocean` | either word |
 | `sea NOT storm` | the first without the second |
 | `(sea OR ocean) storm` | grouping |
+| `h?rbour`, `harb*r`, `*bour` | words fitting the pattern: `?` is one letter, `*` any number |
+| `harbuor~` | words at most a few letters different (one added, left out or changed): none for words of 1 or 2 letters, 1 for 3 to 5 letters, 2 for longer words |
+| `harbuor~1` | the same, with the number of changes set yourself, from `~0` to `~2` |
+| `"open sea"~3` | the words in this order, with at most 3 other words between one and the next (`~0` is the plain phrase) |
+| `sea NEAR/5 storm` | both words at most 5 words apart, in either order |
+| `sea NEAR storm` | the same, at most 10 words apart |
 
-`AND`, `OR` and `NOT` must be in capitals. A query Urdr cannot read fails
-with `urdr:FTQY0001`, which says what is wrong.
+`AND`, `OR`, `NOT` and `NEAR` must be in capitals; in lower case they are
+ordinary words. `NOT` binds tightest, then `NEAR`, then `AND`, then `OR`,
+so `a OR b NEAR c` means `a OR (b NEAR c)`. Parts of `NEAR` are words,
+phrases, prefixes, patterns, fuzzy words, or `OR` of them in
+parentheses; several `NEAR`s in a row (`a NEAR/5 b NEAR/5 c`) must use
+one distance and join at most 6 parts. A `?` inside a word makes it a
+pattern, so a question typed with its question mark, such as `why?`,
+looks for four-letter words starting with `why`. A query Urdr cannot
+read fails with `urdr:FTQY0001`, which says what is wrong (decision
+`fulltext-search-syntax`).
+
+### Weighing some hits higher: `boost`
+
+In a dictionary, a hit in the headword usually matters more than the
+same word in an example sentence. The option `boost` multiplies the
+scores of units by the name of their element, so they rank higher:
+
+```xquery
+ft:search(collection("library/glossary")//term | collection("library/glossary")//example,
+          'harbour', map { "boost": map { "term": 3 } })
+```
+
+A factor is 0 or more (1 changes nothing; a negative one fails with
+`err:FORG0001`). The hits are sorted again after boosting, before
+`limit` keeps the best ones, and `ft:score` gives the boosted score
+(decision `fulltext-boost-facets`). Counting hits by a value, such as by
+part of speech, needs no option: it is an XQuery `group by` over the
+hits, shown in [`docs/query/full-text.md`](../query/full-text.md).
+
+### Where a hit is: folio, column and line
+
+An edition is cited by place, as in "folio 47r, line 12". When the text
+marks its pages, columns and lines with TEI `pb`, `cb` and `lb` (or
+`milestone` with `unit="page"`, `"column"` or `"line"`), Urdr can say
+where each hit is (decision `fulltext-locations`):
+
+- `ft:snippet` puts `page`, `column` and `line` attributes on its
+  `<snippet>`, for the first matching word.
+- `ft:locate($node, $query)` lists every matching word of the node, in
+  text order, as `<location>` elements with the word as written and the
+  attributes `page`, `column`, `line` and `word` (its number in the node,
+  from 1). A third argument takes the options `lemma` and `language`.
+
+```xquery
+for $p in ft:search(collection("library/letters")//p, '"open sea"')
+return ft:locate($p, '"open sea"')
+(: <location page="3r" line="12" word="41">open</location>, ... :)
+```
+
+Pages and columns are named by their `n` attribute. A line is named by
+its `n`, or else counted from 1 since the last page or column break. An
+attribute is left out when the text marks no such break. Finding the
+place walks the breaks before the node in its document, so it costs a
+little more the further into a long document the node is.
 
 **Using the index.** The search is fast when a full-text index answers it:
 search the index's units from `collection(...)` or `doc(...)`, and write
@@ -223,6 +300,24 @@ their namespace, as `//Q{http://www.tei-c.org/ns/1.0}p`: a plain `//p`
 covers only `p` in no namespace. The
 [full-text tutorial](tutorials/full-text-search.md#5-make-it-fast-with-an-index)
 shows all of this on a small corpus.
+
+## The W3C syntax: `contains text`
+
+Besides Urdr's own `ft:` functions, queries can use the standard W3C
+syntax, XQuery and XPath Full Text 3.0:
+
+```xquery
+collection("library/glossary")//example[. contains text "open" ftand "sea" distance at most 3 words]
+```
+
+It offers every selection, positional filter and match option of the
+standard, thesauri and stop-word lists read from stored documents, and
+score variables (`for $e score $s in ...`). The server announces it as
+`XQFT30` when a client connects (work package FT-06). It always reads the
+text directly and never uses a full-text index, so for searching a large
+collection `ft:search` is much faster. The W3C Full Text test suite
+runs in CI. Details:
+[`docs/query/xquery-full-text.md`](../query/xquery-full-text.md).
 
 ## Disk space
 

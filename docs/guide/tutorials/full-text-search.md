@@ -189,7 +189,8 @@ calls and the query syntax are different:
 | `ft:score($hit)` | `ft:score($hit)` |
 | `kwic:summarize($hit, ...)` | `ft:snippet($hit, $query)` |
 | Lucene query syntax: `river AND mill`, `mill*`, `"mill wheel"` | The same forms work: `river mill` or `river AND mill`, `mill*`, `"mill wheel"` |
-| `river~` (fuzzy), `"river mill"~5` (proximity), `boost^2` | Not supported |
+| `river~` (fuzzy), `"river mill"~5` (proximity) | The same forms work; `river NEAR/5 mill` finds the words in either order ([search syntax](../full-text.md#searching-from-a-query)) |
+| `boost^2` on a query word | Not supported; `map { "boost": map { "head": 2 } }` weighs whole units by element name instead |
 | XML queries: `<query><wildcard>mill*</wildcard></query>`, `<near slope="10">` | Not supported. Pass a string. |
 | `collection.xconf` with `<lucene><text qname="tei:p"/></lucene>` | `createFullTextIndex(db, collection, name, { units: ["//Q{http://www.tei-c.org/ns/1.0}p"] })` |
 | Analyzers configured per index | `language` per index, and `xml:lang` in the text |
@@ -199,7 +200,8 @@ A word of warning about XML queries: passing one does **not** fail.
 `<query><wildcard>mill*</wildcard></query>` happens to work as `mill*`.
 But `<near slope="10">river mill</near>` becomes `river mill`, meaning
 both words anywhere in the paragraph, not within ten words of each
-other. Rewrite such queries as strings so they mean what they say.
+other. Rewrite such queries as strings so they mean what they say:
+`river NEAR/10 mill`.
 
 ## Next
 

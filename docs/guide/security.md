@@ -96,6 +96,21 @@ or `origins` under `[websocket]` in `urdr.toml` (default: none; see
 such as the shell or the Rust and TypeScript clients run outside a
 browser, send no origin and are not affected.
 
+## Stored pages opened in a browser
+
+Stored XML can be a web page: an XHTML document, or what a stylesheet
+or a query with `?output=raw` makes. Such a page may hold scripts. If a
+browser ran them from the server's own address, they could act as the
+person logged in to Studio there. So every answer of the HTTP API
+(`/v1`) carries two headers that tell the browser not to:
+`X-Content-Type-Options: nosniff` (take the stated type at its word, do
+not guess that text is a page) and `Content-Security-Policy: sandbox`
+(show the page, but run nothing in it and treat it as coming from no
+site). This is always on and has no setting. A page you want to serve to
+readers with its scripts working belongs behind your own web server or
+application, not opened straight from the API
+([Running a server in production](production.md)).
+
 ## The request log
 
 The server writes down every login attempt and every request made over

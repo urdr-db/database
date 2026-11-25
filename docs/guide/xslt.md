@@ -238,15 +238,45 @@ is not valid XPath fails with `err:XTDE3160`. Each different expression
 is compiled once per run, so evaluating one expression for many nodes
 stays fast.
 
+## Schema-aware stylesheets
+
+A schema-aware stylesheet knows the types a schema gives your data: a
+`date` element holds an `xs:date`, not just text, so it can be compared
+and sorted as a date, and a result can be checked against the schema
+before it leaves. Think of a form whose fields are checked as they are
+filled in, rather than read by someone afterwards.
+
+- `xsl:import-schema` brings a schema in, written inside the declaration
+  or named by `schema-location`. On the server, `schema-location` names a
+  schema stored in a database, as `/database/path` or relative to the
+  stylesheet, read with your permissions; it is not downloaded from the
+  web.
+- The `validation` (`strict`, `lax`, `preserve`, `strip`) and `type`
+  attributes check what `xsl:element`, `xsl:attribute`, `xsl:document`,
+  `xsl:copy`, `xsl:copy-of`, `xsl:result-document`,
+  `xsl:source-document` and literal result elements build or read. The
+  default is `strip`: nodes carry no types, as before.
+- Patterns and modes can match on types: `schema-element(entry)`,
+  `element(*, my:dateType)`, and modes with `typed="strict"` or `"lax"`.
+  `input-type-annotations="strip"` drops the types of the source
+  documents.
+
+A node that does not fit fails the run with the XSLT error code for it,
+such as `err:XTTE1510`. The query function `urdr:validate` does the same
+check from XQuery ([Urdr's own functions](functions.md)). Every rule and
+error code: [`docs/xslt.md`](../xslt.md#schema-awareness).
+
 ## Not yet
 
-- Running a stylesheet from Studio.
 - Streaming documents stored in the database, `xsl:source-document`
   and accumulators in bounded memory. Stylesheets written for streaming
-  run, but read each such document whole. A file streamed from a
-  `streamable="yes"` mode through the Rust API
-  (`urdr_xslt::stream::Streamer`) is already transformed in bounded
-  memory.
+  run, but read each such document whole. For programs that embed Urdr
+  (Rust API only), a file streamed from a `streamable="yes"` mode
+  through `urdr_xslt::stream::Streamer` is already transformed in
+  bounded memory, and the check the standard asks of a streaming
+  processor (are the parts marked streamable really streamable?
+  `err:XTSE3430` if not) exists as `CompileOptions::streamability`; the
+  server leaves it off, so such stylesheets simply run.
 - Some of schema-aware XSLT: schema location hints (`xsi:schemaLocation`)
   in the documents validated, and checking ENTITY values against a
   document's unparsed entities.
