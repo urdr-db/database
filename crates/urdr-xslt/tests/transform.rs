@@ -2068,6 +2068,70 @@ fn default_priorities_of_steps_on_other_forward_axes() {
 }
 
 #[test]
+fn deterministic_and_cached_functions_keep_their_results() {
+    // `new-each-time="no"` returns the same nodes for the same
+    // arguments, which must have the same type as well as value.
+    // `cache="yes"` alone keeps a result only when reusing it cannot be
+    // told from running the body again: not a new node, and not after a
+    // message. Without kept results `f:fib(80)` would not end.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes" xmlns:f="urn:f"
+    xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="f xs">
+<xsl:function name="f:same" new-each-time="no">
+  <xsl:param name="n"/>
+  <e>{{$n instance of xs:integer}}</e>
+</xsl:function>
+<xsl:function name="f:new" cache="yes">
+  <xsl:param name="n"/>
+  <e>{{$n}}</e>
+</xsl:function>
+<xsl:function name="f:loud" cache="yes" as="xs:integer">
+  <xsl:param name="n" as="xs:integer"/>
+  <xsl:message>loud {{$n}}</xsl:message>
+  <xsl:sequence select="$n"/>
+</xsl:function>
+<xsl:function name="f:fib" cache="yes" as="xs:integer">
+  <xsl:param name="n" as="xs:integer"/>
+  <xsl:sequence select="if ($n le 2) then 1 else f:fib($n - 1) + f:fib($n - 2)"/>
+</xsl:function>
+<xsl:template name="xsl:initial-template">
+  <out same="{{count((f:same(1), f:same(1), f:same(2)) | ())}} {{f:same(1.0)}} {{f:same(1)}}"
+       new="{{count((f:new(1), f:new(1)) | ())}}"
+       loud="{{f:loud(1) + f:loud(1)}}"
+       fib="{{f:fib(80)}}"/>
+</xsl:template>
+</xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let sink = std::sync::Arc::new(urdr_xslt::Messages::default());
+    let options = TransformOptions {
+        messages: Some(sink.clone()),
+        ..TransformOptions::default()
+    };
+    // The recursion is 80 calls deep, which needs more stack than a
+    // test thread has in a debug build.
+    let run = move || {
+        let result = transform(&s, options).unwrap().principal;
+        let params = urdr_xml_serialize::Params {
+            omit_xml_declaration: true,
+            ..urdr_xml_serialize::Params::default()
+        };
+        urdr_xml_serialize::serialize(&result, &params).unwrap()
+    };
+    let out = std::thread::Builder::new()
+        .stack_size(64 << 20)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(
+        out,
+        r#"<out same="2 false true" new="2" loud="2" fib="23416728348467685"/>"#
+    );
+    assert_eq!(sink.take().len(), 2);
+}
+
+#[test]
 fn copies_declare_namespaces_in_the_order_of_the_original() {
     let body = r##"<xsl:template match="@*|node()"><xsl:copy><xsl:apply-templates select="@*|node()"/></xsl:copy></xsl:template>"##;
     // Not sorted by prefix: as the source declares them, and an inner
