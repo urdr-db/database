@@ -318,3 +318,55 @@ test("asks once before schemas are downloaded over plain http", async ({ page })
   await page.waitForTimeout(1500);
   await expect(ask).toBeHidden();
 });
+
+test("every file tab has a More menu with its kind's actions", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const c = await admin();
+  await c.createDatabase("more-menu");
+  await c.createCollection("more-menu", "box");
+  await c.storeDocument("more-menu", "box/one.xml", SOURCE);
+  await c.storeDocument("more-menu", "box/letters.rng", '<element name="letters" xmlns="http://relaxng.org/ns/structure/1.0"><empty/></element>');
+  c.close();
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const items = () => page.getByRole("menu", { name: "More" }).getByRole("menuitem");
+  const open = async (name: RegExp) => {
+    await page.getByRole("button", { name: "Browse", exact: true }).click();
+    await page.getByRole("row", { name }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Edit as XML" }).click();
+    await expect(page.getByRole("tab", { name })).toHaveAttribute("aria-selected", "true");
+  };
+
+  await login(page);
+  await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "more-menu" }).click();
+  await page.getByRole("row", { name: /box Collection/ }).click();
+
+  // A document: what it is for, the editing helpers, then where it lives.
+  await open(/one\.xml/);
+  await more.click();
+  await expect(items()).toHaveText([
+    "Query this document",
+    "Transform with a new stylesheet",
+    /^Find and replace/,
+    /^Go to line/,
+    /^Comment line/,
+    "Copy document",
+    "Downloadone.xml",
+    "Copy pathmore-menu/box/one.xml",
+    "Show in Browse",
+  ]);
+  // Transform opens a stylesheet over this document, with its own menu.
+  await page.getByRole("menuitem", { name: "Transform with a new stylesheet" }).click();
+  await expect(page.getByRole("tab", { name: /Stylesheet 1/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("button", { name: /^Source more-menu \/ box\/one\.xml/ })).toBeVisible();
+  await more.click();
+  await expect(items()).toHaveText([/^Find and replace/, /^Go to line/, /^Comment line/, "Duplicate tab", "Copy stylesheet", /^Download/]);
+  await page.keyboard.press("Escape");
+
+  // A schema adds the line that links documents to it.
+  await open(/letters\.rng/);
+  await more.click();
+  await page.getByRole("menuitem", { name: /^Copy link for documents/ }).click();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
+    '<?xml-model href="/more-menu/box/letters.rng" type="application/xml" schematypens="http://relaxng.org/ns/structure/1.0"?>',
+  );
+});

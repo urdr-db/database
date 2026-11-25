@@ -781,6 +781,31 @@ browser's menu, for example to inspect the page, hold Shift while you
 right-click, or pick **Open browser menu**, the last item of every
 Studio menu: the next right-click then opens the browser's menu.
 
+## The tab's More menu
+
+Every tab, whatever it edits, has a **⋯** (More) button at the start of
+the toolbar's buttons, for what the toolbar has no room for. Save,
+Format and Run stay on the toolbar. The menu starts with what the tab's
+kind is for:
+
+- a query: **Begin transaction…**;
+- a stored XML document: **Query this document** (a new query with the
+  document as its context) and **Transform with a new stylesheet** (a new
+  stylesheet tab with the document as its source), and **Revert to the
+  stored document** while it has unsaved changes;
+- a schema (`.rng`, `.sch` or `.xsd`): **Copy link for documents**, the
+  `<?xml-model href="…"?>` line that makes a document checked against
+  it; a stored schema is named as `/database/path`, so any document on
+  the server can use the line as it is.
+
+Then come **Find and replace**, **Go to line** and **Comment line**; then
+**Duplicate tab** for a query or stylesheet kept only in Studio, **Copy
+query** (or **Copy document**, **Copy stylesheet**), **Download** (the
+text as a file, named after it), and for a file that lives somewhere
+**Copy path**, **Show in Browse** and **Save a copy to project…**. A
+query with results ends with **Copy all results** and **Download
+results**.
+
 ## Back and Forward
 
 The browser's **Back** and **Forward** buttons (and their keys and mouse
