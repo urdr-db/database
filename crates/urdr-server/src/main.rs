@@ -75,11 +75,16 @@ enum Command {
         /// TLS private key (PEM); defaults to <data-dir>/tls/server.key.
         #[arg(long)]
         key: Option<PathBuf>,
-        /// A folder whose files queries may read and write, for users with
-        /// the `files` grant (repeatable). Off by default; the data
-        /// directory and TLS files are never reachable.
+        /// A folder whose files queries may read, for users with the
+        /// `files` grant (repeatable). Off by default; the data directory
+        /// and TLS files are never reachable.
         #[arg(long = "allow-folder", value_name = "DIR")]
         allow_folders: Vec<PathBuf>,
+        /// A folder queries may also write in: create, change, move and
+        /// delete files, for users with the `files` grant (repeatable).
+        /// Off by default.
+        #[arg(long = "allow-folder-write", value_name = "DIR")]
+        allow_write_folders: Vec<PathBuf>,
         /// A host queries may fetch from, for users with the `network`
         /// grant: `example.org`, `*.example.org`, optionally with `:PORT`,
         /// over https; `http://name[:PORT]` also allows plain http to that
@@ -322,6 +327,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             cert,
             key,
             allow_folders,
+            allow_write_folders,
             allow_hosts,
             allow_programs,
             allow_schema_hosts,
@@ -372,6 +378,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     build_threads: index_build_threads,
                     log_keep,
                     folders: allow_folders,
+                    write_folders: allow_write_folders,
                     hosts: allow_hosts,
                     programs: allow_programs,
                     schema_hosts: allow_schema_hosts,
@@ -397,6 +404,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             let sandbox = Sandbox::new(
                 &SandboxConfig {
                     folders: settings.folders.clone(),
+                    write_folders: settings.write_folders.clone(),
                     hosts: settings.hosts.clone(),
                     programs: settings.programs.clone(),
                 },

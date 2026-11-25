@@ -31,9 +31,13 @@ use crate::access::{AccessControl, AccessError, Action, ServerPrivilege};
 /// What the administrator opens to queries. Empty lists allow nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SandboxConfig {
-    /// Folders whose files and sub-folders queries may use. Each must
+    /// Folders whose files and sub-folders queries may read. Each must
     /// exist.
     pub folders: Vec<PathBuf>,
+    /// Folders queries may also write in: create, change, move and delete
+    /// files and sub-folders (decision: folders are read-only unless
+    /// opened for writing). Each must exist; queries may read them too.
+    pub write_folders: Vec<PathBuf>,
     /// Hosts queries may connect to: `example.org`, `*.example.org` (any
     /// subdomain, not the domain itself), or either with `:PORT`. Names are
     /// compared without regard to case. Queries fetch over `https:` only,
@@ -163,6 +167,8 @@ impl QueryUrl {
 #[derive(Clone, Debug, Default)]
 pub struct Sandbox {
     folders: Vec<PathBuf>,
+    /// The folders opened for writing; also in `folders`.
+    writable: Vec<PathBuf>,
     hosts: Vec<OpenHost>,
     programs: Vec<PathBuf>,
     protected: Vec<PathBuf>,
@@ -172,8 +178,9 @@ impl fmt::Display for Sandbox {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{} folder(s), {} host pattern(s) and {} program(s) open to queries",
+            "{} folder(s) ({} writable), {} host pattern(s) and {} program(s) open to queries",
             self.folders.len(),
+            self.writable.len(),
             self.hosts.len(),
             self.programs.len()
         )
@@ -200,11 +207,17 @@ impl Sandbox {
             .iter()
             .map(|p| resolve("protected folder", p))
             .collect::<Result<Vec<_>, _>>()?;
-        let folders = config
+        let writable = config
+            .write_folders
+            .iter()
+            .map(|p| resolve("writable folder", p))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut folders = config
             .folders
             .iter()
             .map(|p| resolve("allowed folder", p))
             .collect::<Result<Vec<_>, _>>()?;
+        folders.extend(writable.iter().cloned());
         for folder in &folders {
             if protected.iter().any(|p| folder.starts_with(p)) {
                 return Err(AccessError::Invalid(format!(
@@ -225,6 +238,7 @@ impl Sandbox {
             .collect::<Result<Vec<_>, _>>()?;
         Ok(Sandbox {
             folders,
+            writable,
             hosts,
             programs,
             protected,
@@ -454,6 +468,276 @@ impl Sandbox {
             .min_by_key(|(f, _)| f.as_os_str().len())
     }
 
+    /// Writes `data` to the file `path`, replacing what it held, or after
+    /// it with `append`; a missing file is created. The user needs the
+    /// `files` grant, and the file's folder, resolved, must lie in a
+    /// folder opened for writing. The file is opened from that folder
+    /// down without following any link, so a link at the file's own
+    /// name fails the write rather than lead elsewhere.
+    ///
+    /// # Errors
+    /// [`FileError::NoDir`] if the folder does not exist,
+    /// [`FileError::IsDir`] if `path` is a folder, [`FileError::Denied`]
+    /// if it is not open for writing, [`FileError::Io`] if writing fails.
+    pub fn write_file(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+        data: &[u8],
+        append: bool,
+    ) -> Result<(), FileError> {
+        use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
+        use std::io::Write;
+        let (dir, name) = self.writable_parent(access, user, path)?;
+        if dir.symlink_metadata(&name).is_ok_and(|m| m.is_dir()) {
+            return Err(FileError::IsDir(format!("{} is a folder", path.display())));
+        }
+        let mut options = cap_std::fs::OpenOptions::new();
+        options
+            .write(true)
+            .create(true)
+            .append(append)
+            .truncate(!append)
+            .follow(FollowSymlinks::No);
+        #[cfg(unix)]
+        {
+            use cap_std::fs::OpenOptionsExt;
+            options.custom_flags(rustix::fs::OFlags::NONBLOCK.bits().cast_signed());
+        }
+        let io = |e: std::io::Error| FileError::Io(format!("{}: {e}", path.display()));
+        let mut file = dir.open_with(&name, &options).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(FileError::Io(format!(
+                "{} is not a plain file",
+                path.display()
+            )));
+        }
+        file.write_all(data).map_err(io)?;
+        file.flush().map_err(io)
+    }
+
+    /// Creates the folder `path` and any missing folders above it, in a
+    /// folder opened for writing. An existing folder is fine.
+    ///
+    /// # Errors
+    /// [`FileError::Exists`] if a file is in the way, [`FileError::Denied`]
+    /// if the path is not open for writing, [`FileError::Io`] if creating
+    /// fails.
+    pub fn create_dir(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+    ) -> Result<(), FileError> {
+        use cap_fs_ext::DirExt;
+        access
+            .check(user, &Action::Capability(ServerPrivilege::Files))
+            .map_err(|e| FileError::Denied(e.to_string()))?;
+        if !path.is_absolute() {
+            return Err(self.not_writable(path));
+        }
+        // The nearest folder that exists, and the names still to create.
+        let mut missing = Vec::new();
+        let mut existing = path;
+        let resolved = loop {
+            match existing.canonicalize() {
+                Ok(r) => break r,
+                Err(_) => {
+                    let (Some(parent), Some(Component::Normal(name))) =
+                        (existing.parent(), existing.components().next_back())
+                    else {
+                        return Err(self.not_writable(path));
+                    };
+                    missing.push(name);
+                    existing = parent;
+                }
+            }
+        };
+        let (root, inside) = self
+            .writable_beneath(&resolved)
+            .ok_or_else(|| self.not_writable(path))?;
+        let io = |e: std::io::Error| FileError::Io(format!("{}: {e}", path.display()));
+        let names = plain_names(inside).map_err(io)?;
+        let mut dir = match dir_beneath(root, &names) {
+            Ok(d) => d,
+            Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => {
+                return Err(FileError::Exists(format!(
+                    "{} is a file, not a folder",
+                    existing.display()
+                )));
+            }
+            Err(e) => return Err(io(e)),
+        };
+        for name in missing.into_iter().rev() {
+            match dir.create_dir(name) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(io(e)),
+            }
+            dir = dir.open_dir_nofollow(name).map_err(io)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes the file or folder `path` in a folder opened for writing; a
+    /// folder that is not empty only with `recursive`. A symbolic link is
+    /// deleted itself, never what it points to. A folder opened for
+    /// writing cannot be deleted itself.
+    ///
+    /// # Errors
+    /// [`FileError::NotFound`] if nothing is there, [`FileError::IsDir`]
+    /// for a folder that is not empty without `recursive`,
+    /// [`FileError::Denied`] if it is not open for writing,
+    /// [`FileError::Io`] if deleting fails.
+    pub fn delete(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+        recursive: bool,
+    ) -> Result<(), FileError> {
+        let (dir, name) = match self.writable_parent(access, user, path) {
+            Err(FileError::NoDir(m)) => return Err(FileError::NotFound(m)),
+            other => other?,
+        };
+        let io = |e: std::io::Error| FileError::Io(format!("{}: {e}", path.display()));
+        let metadata = match dir.symlink_metadata(&name) {
+            Ok(m) => m,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(FileError::NotFound(format!(
+                    "{} does not exist",
+                    path.display()
+                )));
+            }
+            Err(e) => return Err(io(e)),
+        };
+        if !metadata.is_dir() {
+            return dir.remove_file(&name).map_err(io);
+        }
+        if recursive {
+            dir.remove_dir_all(&name).map_err(io)
+        } else {
+            dir.remove_dir(&name).map_err(|e| {
+                if dir
+                    .read_dir(&name)
+                    .is_ok_and(|mut entries| entries.next().is_some())
+                {
+                    FileError::IsDir(format!("{} is a folder that is not empty", path.display()))
+                } else {
+                    io(e)
+                }
+            })
+        }
+    }
+
+    /// Moves the file or folder `from` to `to`, both in folders opened for
+    /// writing. A file already at `to` is replaced; if `to` is a folder,
+    /// `from` moves into it.
+    ///
+    /// # Errors
+    /// [`FileError::NotFound`] if `from` does not exist, [`FileError::NoDir`]
+    /// if `to`'s folder does not, [`FileError::Denied`] if either is not
+    /// open for writing, [`FileError::Io`] if the move fails (also across
+    /// file systems).
+    pub fn rename(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        from: &Path,
+        to: &Path,
+    ) -> Result<(), FileError> {
+        let (from_dir, from_name) = match self.writable_parent(access, user, from) {
+            Err(FileError::NoDir(m)) => return Err(FileError::NotFound(m)),
+            other => other?,
+        };
+        if from_dir.symlink_metadata(&from_name).is_err() {
+            return Err(FileError::NotFound(format!(
+                "{} does not exist",
+                from.display()
+            )));
+        }
+        let target = if to.is_dir() {
+            to.join(&from_name)
+        } else {
+            to.to_path_buf()
+        };
+        let (to_dir, to_name) = self.writable_parent(access, user, &target)?;
+        from_dir
+            .rename(&from_name, &to_dir, &to_name)
+            .map_err(|e| FileError::Io(format!("{} to {}: {e}", from.display(), to.display())))
+    }
+
+    /// The folder of `path`, opened without following links from a folder
+    /// opened for writing, and `path`'s own name in it.
+    fn writable_parent(
+        &self,
+        access: &AccessControl,
+        user: &str,
+        path: &Path,
+    ) -> Result<(cap_std::fs::Dir, std::ffi::OsString), FileError> {
+        access
+            .check(user, &Action::Capability(ServerPrivilege::Files))
+            .map_err(|e| FileError::Denied(e.to_string()))?;
+        let (Some(parent), Some(Component::Normal(name))) = (
+            path.parent().filter(|_| path.is_absolute()),
+            path.components().next_back(),
+        ) else {
+            return Err(self.not_writable(path));
+        };
+        let resolved = match parent.canonicalize() {
+            Ok(r) => r,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                // Said only of a folder that would be writable.
+                let known = parent
+                    .ancestors()
+                    .find_map(|a| a.canonicalize().ok())
+                    .is_some_and(|a| self.writable_beneath(&a).is_some());
+                return Err(if known {
+                    FileError::NoDir(format!("the folder of {} does not exist", path.display()))
+                } else {
+                    self.not_writable(path)
+                });
+            }
+            Err(e) => return Err(FileError::Io(format!("{}: {e}", path.display()))),
+        };
+        let (root, inside) = self
+            .writable_beneath(&resolved)
+            .ok_or_else(|| self.not_writable(path))?;
+        let io = |e: std::io::Error| FileError::Io(format!("{}: {e}", path.display()));
+        let names = plain_names(inside).map_err(io)?;
+        let dir = dir_beneath(root, &names).map_err(io)?;
+        Ok((dir, name.to_owned()))
+    }
+
+    /// As [`Sandbox::beneath`], over the folders opened for writing.
+    fn writable_beneath<'a>(&'a self, resolved: &'a Path) -> Option<(&'a Path, &'a Path)> {
+        if self.protected.iter().any(|p| resolved.starts_with(p)) {
+            return None;
+        }
+        self.writable
+            .iter()
+            .filter_map(|f| {
+                resolved
+                    .strip_prefix(f)
+                    .ok()
+                    .map(|rest| (f.as_path(), rest))
+            })
+            .min_by_key(|(f, _)| f.as_os_str().len())
+    }
+
+    fn not_writable(&self, path: &Path) -> FileError {
+        FileError::Denied(format!(
+            "{} is not open to queries for writing",
+            path.display()
+        ))
+    }
+
     fn closed(&self, path: &Path) -> AccessError {
         AccessError::Denied(format!("{} is not open to queries", path.display()))
     }
@@ -608,6 +892,37 @@ fn dir_beneath(root: &Path, names: &[&std::ffi::OsStr]) -> std::io::Result<cap_s
     }
     Ok(dir)
 }
+
+/// Why writing, creating, deleting or moving a file failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileError {
+    /// The user, or the path, is not allowed.
+    Denied(String),
+    /// Nothing is there.
+    NotFound(String),
+    /// The folder a file would go in does not exist.
+    NoDir(String),
+    /// A folder is where a file was expected, or a folder is not empty.
+    IsDir(String),
+    /// A file is where a folder was expected.
+    Exists(String),
+    /// The system refused.
+    Io(String),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (FileError::Denied(m)
+        | FileError::NotFound(m)
+        | FileError::NoDir(m)
+        | FileError::IsDir(m)
+        | FileError::Exists(m)
+        | FileError::Io(m)) = self;
+        f.write_str(m)
+    }
+}
+
+impl std::error::Error for FileError {}
 
 /// One file or folder, as [`Sandbox::entry`] and [`Sandbox::list`] give
 /// it.
