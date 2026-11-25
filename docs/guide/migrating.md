@@ -69,7 +69,7 @@ What to use instead:
 | `transform:transform`, `xslt:transform` | the standard `fn:transform` ([Running XSLT stylesheets](xslt.md)) |
 | `validation:validate`, BaseX's `validate:xsd`, `validate:rng` | XML Schema with the standard `import schema` and `validate { }`; RELAX NG and Schematron with Urdr's `validate:rng` and `validate:schematron` ([Checking documents against a schema](validation.md)) |
 | `exist:serialize`, `output:` options | standard serialization: `declare namespace output = "http://www.w3.org/2010/xslt-xquery-serialization";` and `declare option output:method "json";` |
-| `file:`, `http:`, `proc:` | nothing by default: see the [sandbox](#files-and-the-network) below |
+| `file:`, `http:`, `proc:` | nothing yet: see [Files and the network](#files-and-the-network) below |
 
 Before moving a whole application, search its queries for these
 prefixes; each hit needs one of the changes above.
@@ -77,14 +77,15 @@ prefixes; each hit needs one of the changes above.
 ### Files and the network
 
 eXist-db and BaseX let queries read files and fetch web pages. Urdr's
-queries reach nothing outside the database by default:
-`doc("file:///...")` and `doc("https://...")` answer `err:FODC0005`, and
-`unparsed-text("file:///...")` answers `err:FOUT1170`. A server can open
-chosen folders, hosts or programs with `--allow-folder`, `--allow-host`
-and `--allow-program`, and a user also needs the matching `files`,
-`network` or `processes` grant ([Users, security and
-limits](security.md#sandbox-what-queries-can-reach)). Loading data is
-usually better done with `urdr import`, below.
+queries cannot yet: `doc("file:///...")` and `doc("https://...")` answer
+`err:FODC0005`, and `unparsed-text("file:///...")` answers
+`err:FOUT1170`. The server already has settings to open chosen folders,
+hosts and programs (`--allow-folder`, `--allow-host`, `--allow-program`,
+with the `files`, `network` and `processes` grants, see [Users, security
+and limits](security.md#sandbox-what-queries-can-reach)), but no query
+function uses them yet, so opening a folder does not make it readable
+from a query. Load files with `urdr import`, below, and fetch web data
+in your own program.
 
 ### Your own library modules
 
