@@ -256,9 +256,10 @@ impl StoredDocument {
         // most of the regrowing, not a bound.
         let mut w = EventWriter::with_capacity(self.records.len().saturating_mul(24));
         // The open elements, by label and name, and the element whose
-        // start tag is still open for its attributes.
+        // start tag is still open for its attributes: label, name, and
+        // whether the tag is an empty-element tag.
         let mut open: Vec<(&[u8], u32)> = Vec::new();
-        let mut pending: Option<(Option<(&[u8], u32)>, bool)> = None;
+        let mut pending: Option<(&[u8], u32, bool)> = None;
         for r in &self.records {
             if let Body::Attribute {
                 name,
@@ -274,17 +275,17 @@ impl StoredDocument {
                 }
                 continue;
             }
-            if let Some((element, empty)) = pending.take() {
+            if let Some((label, name, empty)) = pending.take() {
                 w.start_end(empty);
-                open.extend(element);
+                open.push((label, name));
             }
-            let close_to = match (&r.label, &r.body) {
-                (_, Body::Marker { depth, .. }) => *depth as usize,
+            let (close_to, label) = match (&r.label, &r.body) {
+                (_, Body::Marker { depth, .. }) => (*depth as usize, &[][..]),
                 (_, Body::Document) | (None, _) => continue,
                 (Some(label), _) => {
                     let parent = label.parent_len().map(|n| &label.as_bytes()[..n]);
                     let inside = open.iter().rposition(|(l, _)| Some(*l) == parent);
-                    inside.map_or(0, |i| i + 1)
+                    (inside.map_or(0, |i| i + 1), label.as_bytes())
                 }
             };
             while open.len() > close_to {
@@ -304,8 +305,7 @@ impl StoredDocument {
                     for (prefix, uri) in namespaces {
                         w.namespace(prefix.as_deref(), uri);
                     }
-                    let label = r.label.as_ref().map(|l| (l.as_bytes(), *name));
-                    pending = Some((label, *empty));
+                    pending = Some((label, *name, *empty));
                 }
                 Body::Text(segments) | Body::Marker { segments, .. } => {
                     write_segments(segments, &mut w);
@@ -315,9 +315,9 @@ impl StoredDocument {
                 Body::Document | Body::Attribute { .. } => {}
             }
         }
-        if let Some((element, empty)) = pending.take() {
+        if let Some((label, name, empty)) = pending.take() {
             w.start_end(empty);
-            open.extend(element);
+            open.push((label, name));
         }
         while let Some((_, name)) = open.pop() {
             let (prefix, local) = self.written_name(name);
