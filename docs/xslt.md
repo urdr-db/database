@@ -83,6 +83,8 @@ stylesheet text
      parameters and a map of tunnel parameters;
    - each **mode** becomes a dispatcher function that tries the rules'
      patterns best first, then falls back to the mode's built-in rule.
+     For an array the built-in rule of `text-only-copy`, `shallow-copy`
+     and `shallow-skip` applies templates to its members;
      A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
      element and attribute, which are all untyped here;
    - a pattern step whose predicates do not depend on position (no
@@ -151,7 +153,10 @@ stylesheet text
      `XTTE0590` when it is not of the declared type. The declarations of
      the modules must agree (`XTSE3087`, types compared without spans).
      With `use="absent"` each global variable's value is the body of a
-     function item called at once, so its focus is absent;
+     function item called at once, so its focus is absent. The global
+     variables of a used package always run that way, because a library
+     package has no global context item, and a used package that
+     declares `use="required"` is `XTTE0590`;
    - `xsl:context-item` checks the template's context item with
      `instance of`, without converting it (`XTTE0590`); with
      `use="absent"` the body runs without a focus. Its static rules
@@ -236,7 +241,13 @@ stylesheet text
      (`current#0`, `current-group#0` and the merge functions) raise
      their dynamic error when called. `fn:function-lookup` looks up the
      XSLT functions by name and arity first and passes other names to
-     the engine;
+     the engine. In a used package it finds the package's own functions
+     as the package declares them (private ones under their hidden
+     names, overridden ones without the override), built-in functions,
+     and nothing else. `function-available` with a name outside the
+     standard namespaces, or with a computed arity, is decided when it
+     runs, so it finds stylesheet functions; outside `use-when` it also
+     knows the functions XSLT adds (`current`, `key` and the rest);
    - simple content (attribute values, text value templates, comments,
      processing instructions) merges adjacent text nodes before joining
      the items with the separator (section 5.7.2);

@@ -144,8 +144,9 @@ query runs, not how it compiles:
   takes the first. An argument where a string is expected becomes
   `fn:string` of it, and an argument where a number is expected becomes
   `fn:number` of it (a number keeps its type). The empty sequence stays
-  empty where the parameter allows it, so `upper-case(())` is still `""`
-  but `substring('abc', ())` is `""` too, because the start is `NaN`.
+  empty where a string parameter allows it, so `upper-case(())` is still
+  `""`, but it becomes `NaN` where a number is expected, as `fn:number(())`
+  is: `substring('abc', ())` is `""` and `round(())` is `NaN`.
 - Each operand of an arithmetic or unary expression is its first atomic
   value; a string, boolean, decimal, float or untyped value is converted
   with `fn:number`. An empty operand makes the result `NaN`, so `() + 1` is

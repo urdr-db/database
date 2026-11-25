@@ -647,7 +647,25 @@ impl UrdrXsltProcessor {
                     Some(file_uri(f)),
                 ),
                 (None, Some(c)) => (c.clone().into_bytes(), None),
-                (None, None) => continue,
+                // Without a document, `select` alone gives the item, as
+                // `parse-xml('<root/>')` does.
+                (None, None) => {
+                    if let (Some(select), Some(".")) = (&src.select, src.role.as_deref()) {
+                        let selected = xpath_text(select, &[], &[], None, Language::XPath, None)
+                            .map_err(Failure::Unsupported)?;
+                        match selected.iter().next() {
+                            Some(item) if selected.len() == 1 => {
+                                out.context_item = Some(item.clone());
+                            }
+                            _ => {
+                                return Err(Failure::Unsupported(
+                                    "a source select that is not one item".into(),
+                                ));
+                            }
+                        }
+                    }
+                    continue;
+                }
             };
             let uri = src.uri.clone().or_else(|| file.clone());
             let options = ParseOptions {
