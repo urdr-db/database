@@ -74,14 +74,12 @@ export const editorTheme = EditorView.theme({
   },
   // Tooltips float, so they are glass (docs/studio/design.md); the
   // document editor draws them on the page's body so that the blur works.
-  // Low and soft, with no line (docs/studio/design.md: what floats has a
-  // shadow, no border), so a pop-up stays close to the text it is about.
   ".cm-tooltip": {
-    border: "0",
+    border: "1px solid var(--border)",
     borderRadius: "8px",
     backgroundColor: "var(--glass)",
     backdropFilter: "blur(24px) saturate(150%)",
-    boxShadow: "var(--float-low)",
+    boxShadow: "var(--float)",
     color: "var(--text)",
   },
   ".cm-lintRange-warning": {
