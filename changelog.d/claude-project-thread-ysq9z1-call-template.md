@@ -1,0 +1,1 @@
+- `urdr-xslt`: `xsl:call-template` passes the caller's current mode and template rule only to named templates that use them, directly or through templates they call, and a call without tunnel parameters of its own passes the tunnel map unchanged. A call to such a template takes less than half the time it did (X-02).

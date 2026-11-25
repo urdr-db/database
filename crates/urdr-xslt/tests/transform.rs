@@ -1975,3 +1975,18 @@ fn keys_on_named_elements_read_only_those_elements() {
     let source = r#"<d xmlns:n="urn:n"><a n="1" x="top"><a n="1" x="in"/></a><n:b n="2"/><n:b/><c n="3"/><b n="2"/></d>"#;
     assert_eq!(run(body, source), "<out>a a n:b | n:b b | top in</out>");
 }
+
+#[test]
+fn named_templates_see_the_callers_mode_through_other_named_templates() {
+    // Only templates that read the caller's mode or rule get it passed;
+    // `outer` reads neither itself but calls `inner`, which does.
+    let body = r##"<xsl:template match="/"><out><xsl:apply-templates select="r/a" mode="m"><xsl:with-param name="t" select="'T'" tunnel="yes"/></xsl:apply-templates></out></xsl:template>
+        <xsl:template match="a" mode="m" priority="2"><xsl:call-template name="outer"/><xsl:call-template name="plain"/></xsl:template>
+        <xsl:template match="a" mode="m">next</xsl:template>
+        <xsl:template match="b" mode="m">m:b</xsl:template>
+        <xsl:template match="b">default:b</xsl:template>
+        <xsl:template name="outer">[<xsl:call-template name="inner"/>]</xsl:template>
+        <xsl:template name="inner"><xsl:apply-templates select="b" mode="#current"/>,<xsl:next-match/></xsl:template>
+        <xsl:template name="plain"><xsl:param name="t" tunnel="yes"/>(<xsl:value-of select="$t"/>)</xsl:template>"##;
+    assert_eq!(run(body, "<r><a><b/></a></r>"), "<out>[m:b,next](T)</out>");
+}
