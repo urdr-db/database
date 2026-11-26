@@ -34,6 +34,7 @@ mod namespace_axis;
 mod resources;
 mod schema_types;
 mod schema_xpath;
+mod single_values;
 mod static_scope;
 mod typed;
 mod typed_update;

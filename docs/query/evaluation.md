@@ -1405,6 +1405,24 @@ and the result must be in document order without duplicates, so that step
 collects, sorts and removes duplicates. Paths that start from one node and
 step along a forward axis (`/a/b`, `//a`) are already in order and stream.
 
+A stream costs something to set up, and much of a query never needs one:
+a literal, a variable bound to one item, the context item, an addition or
+a unary minus gives one item or none. Where an operand of arithmetic, of
+a value comparison, of `to`, of `||` or of `switch` is one of these, or
+the `return` or a `let` of a FLWOR, the evaluator computes the item
+directly (`eval::single`) instead of making a stream that holds it: the
+person hands over the one bucket instead of joining the row. In
+`for $i in 1 to 1000000 return $i + 1` that leaves one allocation per
+turn (the variable's binding) where there were six, and the turn takes
+about 1,100 CPU instructions instead of about 3,000. Two integers are added,
+subtracted, multiplied or divided without the general steps of converting
+untyped values and promoting numbers. What is computed, in which order,
+and which errors are raised do not change: the direct path and the stream
+share the code of each operator, a variable bound to several items still
+goes the general way, and a `return` is still computed only when its item
+is asked for. `scripts/evalbench-instructions.sh` gives the numbers
+([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
+
 Atomizing a node gives its typed value (`TreeSource::typed_value`). In
 a document nobody validated that is the string value as
 `xs:untypedAtomic`; in a document validated against an XSD schema

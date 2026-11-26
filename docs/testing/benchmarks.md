@@ -149,6 +149,13 @@ Where the evaluator stood on 25 Nov 2026 (commit 4fb92ce, before the work on fin
 
 A pull request that changes the evaluator's cost per item gives this table before and after.
 
+What the stages of that work changed, in instructions per item, each measured before and after on the same commit:
+
+| Stage | Case | Before | After |
+| --- | --- | ---: | ---: |
+| 1: single values without a stream | `loop` | 3,025 | 1,109 |
+| | `call` | 4,596 | 2,934 |
+
 ## Live charts
 
 After the archive step, the nightly job on `main` also sends each result to the maintainer's chart notebook through its live data API (`scripts/chartbook.sh bench`). The `bench-results` branch stays the record, and the charts are only a view of it. Two charts are fed, with one line per benchmark (for example "quick-xml, XMark 0.1") and the commit time on the x axis:

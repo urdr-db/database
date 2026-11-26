@@ -160,6 +160,11 @@ pub fn arithmetic_with_timezone(
     b: &AtomicValue,
     implicit_timezone: i16,
 ) -> XdmResult<AtomicValue> {
+    // The commonest case, a loop counter or a position: nothing to
+    // convert or promote.
+    if let (Payload::Integer(i), Payload::Integer(j)) = (a.payload(), b.payload()) {
+        return integer_op(op, i, j);
+    }
     let a = untyped_to_double(a)?;
     let b = untyped_to_double(b)?;
     let (Some(x), Some(y)) = (Num::of(&a), Num::of(&b)) else {
