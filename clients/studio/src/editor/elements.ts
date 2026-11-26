@@ -231,3 +231,63 @@ export function contentOf(text: string, from: number, to: number): { children: s
   rest = rest.replace(/<\/?[^>]*>?/g, "");
   return { children: [...children], text: rest.trim().length > 0 };
 }
+
+/** The path of elements from the root to the caret at `offset`, such as
+ * `/TEI/text/body/div[2]/p[3]`. Names are as written; a position is given
+ * where the parent has more than one child of that name. Undefined
+ * outside the root element. */
+export function pathAt(text: string, offset: number): string | undefined {
+  const all = elements(text);
+  // Each element's parent, from the last open element one level up.
+  const parent: Array<Element | undefined> = [];
+  const lastAt: Element[] = [];
+  for (const e of all) {
+    parent.push(e.depth > 0 ? lastAt[e.depth - 1] : undefined);
+    lastAt[e.depth] = e;
+    lastAt.length = e.depth + 1;
+  }
+  let inner = -1;
+  for (let k = 0; k < all.length; k++) {
+    const e = all[k]!;
+    if (e.open.start < offset && offset < e.end && (inner < 0 || e.depth > all[inner]!.depth)) inner = k;
+  }
+  if (inner < 0) return undefined;
+  const chain: number[] = [];
+  for (let k = inner; k >= 0; ) {
+    chain.unshift(k);
+    const up: Element | undefined = parent[k];
+    k = up ? all.indexOf(up) : -1;
+  }
+  return chain
+    .map((k) => {
+      const e = all[k]!;
+      const siblings = all.filter((x, j) => parent[j] === parent[k] && x.depth === e.depth && x.open.name === e.open.name);
+      return siblings.length > 1 ? `/${e.open.name}[${siblings.indexOf(e) + 1}]` : `/${e.open.name}`;
+    })
+    .join("");
+}
+
+/** The element to select from the selection `start`..`end`: the
+ * innermost element holding it, or, when the selection is already an
+ * element or its content, the next one out. */
+export function selectElement(text: string, start: number, end: number): { start: number; end: number } | undefined {
+  let best: Element | undefined;
+  for (const e of elements(text)) {
+    const holds = e.open.start <= start && end <= e.end && (start < e.end || start < end) && !(e.open.start === start && e.end === end);
+    if (holds && (!best || e.depth > best.depth)) best = e;
+  }
+  return best ? { start: best.open.start, end: best.end } : undefined;
+}
+
+/** Where Go to Matching Tag goes from `offset`: from a start tag to the
+ * name in its end tag and back; elsewhere, to the start tag of the
+ * element around. */
+export function matchingTag(text: string, offset: number): number | undefined {
+  let around: Element | undefined;
+  for (const e of elements(text)) {
+    if (e.open.start <= offset && offset < e.open.end) return e.close ? e.close.nameStart : e.open.nameStart;
+    if (e.close && e.close.start <= offset && offset < e.close.end) return e.open.nameStart;
+    if (e.open.start < offset && offset < e.end && (!around || e.depth > around.depth)) around = e;
+  }
+  return around?.open.nameStart;
+}

@@ -1133,6 +1133,31 @@ textarea.input.mono {
   margin-left: auto;
 }
 
+/* The caret's path in a document tab (ST-12c): a quiet button that
+   copies it, before the language, cut short when long. */
+.statusline .caret-path {
+  margin-left: auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-family: var(--font-code);
+  cursor: pointer;
+}
+
+.statusline .caret-path:hover {
+  color: var(--text);
+}
+
+.statusline .caret-path + .right {
+  margin-left: 0;
+}
+
 /* ---------- explorer ---------- */
 .explorer {
   flex: 0 1 240px;

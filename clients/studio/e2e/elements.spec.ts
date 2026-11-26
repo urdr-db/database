@@ -189,3 +189,52 @@ test("Studio keys keep Emmet on Ctrl+E; the actions stay in the menu; XMLSpy key
   await page.keyboard.press("F8");
   await expect(page.getByRole("tab", { name: /Problems/ })).toHaveAttribute("aria-selected", "true");
 });
+
+test("the caret's path, Copy XPath, Select Element, Go to Matching Tag, schema-aware Format and XPath colours", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-write"]);
+  await openDoc(page);
+  const status = page.locator(".statusline");
+
+  // The status line names the element the cursor is in; a click copies it.
+  const two = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd"><name>Ann</name><name>Bo</name></p>`;
+  await setDoc(page, two, "<name>B");
+  const path = status.getByRole("button", { name: /^Copy XPath/ });
+  await expect(path).toHaveText("/p/name[2]");
+  await path.click();
+  await expect(status).toContainText("Copied /p/name[2]");
+  // So does Copy XPath in the right-click menu.
+  await setDoc(page, two, "<name>A");
+  await page.getByRole("textbox", { name: "Document" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy XPath" }).click({ timeout: 5000 });
+  await expect(status).toContainText("Copied /p/name[1]");
+  await setDoc(page, two, "<name>B");
+
+  // Select Element, from the menu, selects <name>Bo</name>; again, <p>.
+  const editor = page.getByRole("textbox", { name: "Document" });
+  const selected = () => page.evaluate(() => getSelection()?.toString() ?? "");
+  await editor.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Select element" }).click({ timeout: 5000 });
+  await expect.poll(selected).toBe("<name>Bo</name>");
+
+  // Go to Matching Tag (Ctrl+Shift+\) goes from the start tag to the end tag's name.
+  await setDoc(page, two, "<name>Ann</name><na");
+  await page.keyboard.press("ControlOrMeta+Shift+Backslash");
+  await expect(status).toContainText(`Col ${two.lastIndexOf("</name>") + 3}`);
+  // And back to the start tag's name.
+  await page.keyboard.press("ControlOrMeta+Shift+Backslash");
+  await expect(status).toContainText(`Col ${two.indexOf("<name>Bo") + 2}`);
+
+  // Format keeps <p> as written: the schema lets it hold text, so a line
+  // break between its children would add text. Once the schema is read.
+  await expect(async () => {
+    await setDoc(page, two, "<name>B");
+    await page.keyboard.press("Shift+Alt+F");
+    await expect(status).toContainText("Formatted");
+    expect(await text(page)).toBe(two);
+  }).toPass({ timeout: 10_000 });
+
+  // An expression attribute is coloured as XPath, its parts apart.
+  await setDoc(page, `<p><name select="count(//name) + 1"/></p>`, "<p>");
+  await expect(editor.locator(".cm-line span", { hasText: /^count$/ })).toHaveCount(1);
+  await expect(editor.locator(".cm-line span", { hasText: /^1$/ })).toHaveCount(1);
+});

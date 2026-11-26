@@ -110,6 +110,12 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 - **Done when:** end-to-end tests surround with the schema's list split in two and with a required attribute to fill, surround with the last tag and with a typed name, delete tags, split, join and rename with Oxygen's keys, keep Emmet on Ctrl/⌘E with Studio's keys, surround from the menu, and check the text with XMLSpy's F8.
 - **Status:** done (`e2e/elements.spec.ts`).
 
+### ST-12c Editing features from the VS Code extension
+- **Location:** `clients/studio` only. **Depends on:** ST-12b. **Issue:** #666.
+- **Do:** bring the Urðr-XML VS Code extension's editing features to Studio, porting its pure logic and keeping the two in step. Part 1: XPath colours in expression attributes and attribute value templates; the caret's path in the status line, with Copy XPath; Select Element and Go to Matching Tag; Format that keeps what the schema lets hold text. Part 2: TEI id links (go to an id, list its pointers, rename an id with them) and Evaluate XPath on the open document, their results in a tab of the bottom panel beside Problems (Martin's choice). Part 3: quick fixes from schema problems. Part 4: go to definition, outline and references for XSLT and XQuery across includes and imports.
+- **Done when:** end-to-end tests cover each part.
+- **Status:** part 1 in review (`e2e/elements.spec.ts`).
+
 ### ST-13 Projects
 - **Location:** `clients/studio` only (ST-D20). **Depends on:** ST-08, ST-10. **Decisions:** ST-D15 to ST-D25.
 - **Do, part 1:** a project store in IndexedDB; a Projects page on the rail listing projects with a curated icon and colour, to create, edit and delete them; Query showing one open project, with its own tabs (ST-D23), whose explorer creates, renames and deletes folders and files; XQuery, XPath, XML and XSLT files that open in workbench tabs, are kept as the user types and run as their kind (XPath with the XPath language).

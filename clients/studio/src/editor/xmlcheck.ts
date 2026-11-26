@@ -5,6 +5,8 @@
 // document again when it is saved and refuses it if it is not well-formed,
 // so this check only tells the user sooner.
 
+import { format, type FormatOptions } from "./format";
+
 /** Something wrong in the text, with where it is (lines and columns
  * count from 1). */
 export interface Problem {
@@ -136,83 +138,23 @@ export function tokens(text: string): Token[] {
   return out;
 }
 
-interface Node_ {
-  start?: Token & { kind: "start" };
-  end?: Token & { kind: "end" };
-  children: (Node_ | Token)[];
-}
-
-function isNode(n: Node_ | Token): n is Node_ {
-  return "children" in n;
-}
-
-/** Whether an element's children may go on lines of their own: it has no
- * text but whitespace and no CDATA, and does not ask to keep its spaces.
- * Mixed content, as in `<p>a <hi>b</hi> c</p>`, is left exactly as it is,
- * since a new line there would change the text. */
-function elementOnly(n: Node_): boolean {
-  if (n.start?.preserve) return false;
-  let any = false;
-  for (const c of n.children) {
-    if (isNode(c)) any = true;
-    else if (c.kind === "text") {
-      if (c.text.trim()) return false;
-    } else if (c.kind === "other" && c.cdata) return false;
-    else any = true;
-  }
-  return any;
-}
-
-function raw(n: Node_ | Token): string {
-  if (!isNode(n)) return n.text;
-  return (n.start?.text ?? "") + n.children.map(raw).join("") + (n.end?.text ?? "");
-}
-
 /**
- * `text` with element-only content indented two spaces a level. Every tag,
- * attribute, entity and comment keeps its exact characters, and so do
- * text, mixed content and elements with `xml:space="preserve"`; only the
- * whitespace between elements changes. Returns an error message instead
- * when the text is not well-formed.
+ * `text` with element-only content indented two spaces a level (Format
+ * and Indent, `format.ts`). Every tag, attribute, entity and comment keeps
+ * its exact characters, and so do text, mixed content and elements with
+ * `xml:space="preserve"`; only the whitespace between elements changes.
+ * `mixed` says whether the schema lets an element hold text, so that one
+ * holding only elements now, such as an empty-looking TEI `<p>`, is kept
+ * too. Returns an error message instead when the text is not well-formed.
  */
-export function formatXml(text: string): { text: string } | { error: string } {
+export function formatXml(text: string, mixed?: FormatOptions["mixed"]): { text: string } | { error: string } {
   const problems = checkWellFormed(text);
   if (problems.length) return { error: `Fix line ${problems[0]!.line} first: ${problems[0]!.message}` };
-  const root: Node_ = { children: [] };
-  const stack = [root];
-  for (const t of tokens(text)) {
-    const top = stack[stack.length - 1]!;
-    if (t.kind === "start" && !t.empty) {
-      const n: Node_ = { start: t, children: [] };
-      top.children.push(n);
-      stack.push(n);
-    } else if (t.kind === "start") top.children.push({ start: t, children: [] });
-    else if (t.kind === "end") {
-      top.end = t;
-      stack.pop();
-    } else top.children.push(t);
-  }
-  const lines: string[] = [];
-  const write = (n: Node_ | Token, depth: number) => {
-    const pad = INDENT.repeat(depth);
-    if (!isNode(n)) {
-      if (n.kind === "text") return;
-      lines.push(pad + n.text);
-      return;
-    }
-    if (!elementOnly(n)) {
-      lines.push(pad + raw(n));
-      return;
-    }
-    lines.push(pad + n.start!.text);
-    for (const c of n.children) write(c, depth + 1);
-    lines.push(pad + n.end!.text);
-  };
-  // Outside the document element only markup is allowed, one a line.
-  for (const c of root.children) write(c, 0);
+  const out = format(text, { indent: INDENT, mixed });
+  if (out === undefined) return { error: "The tags do not match, so the text was not formatted." };
   // No line break after the document element: the server does not keep
   // whitespace outside it, so the saved text matches the stored one.
-  return { text: lines.join("\n") };
+  return { text: out.replace(/\r?\n$/, "") };
 }
 
 /** One step of a validator path: an element with its position among the

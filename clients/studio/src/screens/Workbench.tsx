@@ -52,7 +52,7 @@ import { Combobox, rank, type Suggestion } from "../components/Combobox";
 import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { caretPath, documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
@@ -65,7 +65,7 @@ import { pathAt } from "../editor/pathAt";
 import { toggleComment } from "@codemirror/commands";
 import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { actionKey } from "../editor/keymaps";
-import { ELEMENT_ACTIONS } from "../editor/elementActions";
+import { ELEMENT_ACTIONS, READING_ACTIONS } from "../editor/elementActions";
 import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { parseVariables } from "../lib/variables";
@@ -397,13 +397,16 @@ export interface WorkbenchProps {
   onReveal(ref: DocumentRef): void;
   onStatus(text: string): void;
   onCursor(text: string): void;
+  /** The path of elements to the caret in a document or stylesheet tab,
+   * for the status line; undefined in other tabs. */
+  onCaretPath?(path: string | undefined): void;
   /** What the active tab holds, for the status line; with `pick` when the
    * user may change it there (a tab that is not a file or a document). */
   onLanguage?(text: string, pick?: LanguagePick): void;
   onDisconnected(): void;
 }
 
-export function Workbench({ client, project, onSwitchProject, onProjects, onBrowse, open, canWrite, onReveal, onStatus, onCursor, onLanguage, onDisconnected }: WorkbenchProps) {
+export function Workbench({ client, project, onSwitchProject, onProjects, onBrowse, open, canWrite, onReveal, onStatus, onCursor, onCaretPath, onLanguage, onDisconnected }: WorkbenchProps) {
   // A workbench belongs to one project for its whole life (App keeps one
   // per project), so its tabs are read and kept under that project.
   const [scope] = useState(project?.id);
@@ -1129,7 +1132,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const formatDocument = () => {
     const v = view.current;
     if (!editsXml(active) || !v || v.state.readOnly) return;
-    const out = formatXml(v.state.doc.toString());
+    // An element the schema lets hold text is kept as written.
+    const outline = outlines.current.get(active.id)?.outline;
+    const mixed = outline?.found ? (ns: string, local: string) => outline.elements.find((e) => e.local === local && e.namespace === ns)?.text : undefined;
+    const out = formatXml(v.state.doc.toString(), mixed);
     if ("error" in out) {
       note(active.id, { kind: "error", text: out.error }, true);
       onStatus("Not formatted");
@@ -1512,6 +1518,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       save(tabs);
     },
     onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
+    onCaretPath: (path) => onCaretPath?.(path),
     onProblems: (id, problems) => patch(id, (t) => ({ problems, schema: problems.some((p) => p.source === "well-formedness") ? undefined : t.schema })),
     validate: async (id, text) => {
       const tab = tabs.find((t) => t.id === id);
@@ -1587,6 +1594,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     [active.stylesheet, active.xpath],
   );
   useEffect(() => onLanguage?.(language, scratch ? pick : undefined), [language, scratch, pick, onLanguage]);
+  // Another tab's caret path, or none for a query tab.
+  const xmlTab = editsXml(active);
+  useEffect(() => {
+    const state = view.current?.state ?? states.current.get(active.id);
+    onCaretPath?.(xmlTab && state ? caretPath(state) : undefined);
+  }, [active.id, xmlTab, onCaretPath]);
 
   // Permissions can arrive after a document opens.
   const readOnly = active.document ? !!active.loading || !canWrite(active.document.database, active.document.path) : !!active.file && !!active.loading;
@@ -1617,7 +1630,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       detectSoon(active.id, text);
       save(tabs);
     },
-    onCursor: (line, column) => onCursor(`Ln ${line}, Col ${column}`),
+    onCursor: (line, column) => {
+      onCursor(`Ln ${line}, Col ${column}`);
+      onCaretPath?.(undefined);
+    },
     checker: () => currentChecker(checker),
     language: () => (active.xpath || (active.file && fileKind(active.file.path) === "xpath") ? "xpath" : "xquery"),
     lister,
@@ -1795,6 +1811,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       )}
     </MoreButton>
   );
+
+  /** Copies the path of elements to the cursor in the active document tab. */
+  const copyXPath = () => {
+    const state = view.current?.state;
+    const path = state && caretPath(state);
+    if (!path) return onStatus("Put the cursor inside an element to copy its XPath");
+    void navigator.clipboard?.writeText(path);
+    onStatus(`Copied ${path}`);
+  };
 
   return (
     <>
@@ -2453,10 +2478,11 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Comment line", hint: actionKey("toggleComment"), onSelect: command(toggleComment) },
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
       { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
+      xml && { label: "Copy XPath", onSelect: () => copyXPath() },
       ...(xml
         ? [
             "-" as const,
-            ...ELEMENT_ACTIONS.filter((a) => !readOnly || a.action === "renameElement").map((a) => ({
+            ...ELEMENT_ACTIONS.filter((a) => !readOnly || READING_ACTIONS.has(a.action)).map((a) => ({
               label: a.label,
               hint: actionKey(a.action),
               onSelect: command(elementCommands(() => outlines.current.get(active.id)?.outline)[a.action]),
