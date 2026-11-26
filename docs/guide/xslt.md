@@ -156,6 +156,12 @@ variables. `"delivery-format"` says what the values are:
 `"document"` (the default) gives XML trees you can query further,
 `"serialized"` gives text as the output definition says, and `"raw"`
 gives the stylesheet's result as it is.
+A function item in a raw result is the stylesheet's own: the query can
+call an inline function that uses nothing else of the stylesheet
+(`function($x) { $x + 1 }`), while calling one of the stylesheet's
+declared functions through such an item, or an inline function that calls
+one or reads a global variable, raises `XPTY0004`. Call those with
+`"initial-function"` instead.
 
 The stylesheet can be stored (`"stylesheet-location"`, a `/database/path`
 address), built in the query (`"stylesheet-node"`) or a string

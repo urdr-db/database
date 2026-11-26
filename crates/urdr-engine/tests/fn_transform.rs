@@ -275,6 +275,56 @@ fn initial_functions_parameters_and_post_processing() {
     );
 }
 
+/// With raw delivery the query gets the stylesheet's own items, function
+/// items too. The stylesheet ran as a program of its own, so a function
+/// it declares cannot be called from the query (`XPTY0004`, and not the
+/// query's function that happens to stand in the same place); an inline
+/// function that uses nothing of the stylesheet can.
+#[test]
+fn function_items_of_a_stylesheet() {
+    let (_dir, engine) = engine();
+    let call = |function: &str| {
+        query(
+            &engine,
+            "admin",
+            &format!(
+                r#"declare function local:mine($x) {{ "mine" }};
+                   let $sheet := <xsl:stylesheet version="3.0"
+                       xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+                       xmlns:f="urn:f">
+                     <xsl:function name="f:inc" visibility="public">
+                       <xsl:param name="a"/>
+                       <xsl:sequence select="$a + 1"/>
+                     </xsl:function>
+                     <xsl:function name="f:named" visibility="public">
+                       <xsl:sequence select="f:inc#1"/>
+                     </xsl:function>
+                     <xsl:function name="f:calling" visibility="public">
+                       <xsl:sequence select="function($x) {{{{ f:inc($x) }}}}"/>
+                     </xsl:function>
+                     <xsl:function name="f:inline" visibility="public">
+                       <xsl:sequence select="function($x) {{{{ $x + 1 }}}}"/>
+                     </xsl:function>
+                   </xsl:stylesheet>
+                   let $f := fn:transform(map {{ "stylesheet-node": $sheet,
+                                                 "initial-function": QName("urn:f", "{function}"),
+                                                 "function-params": [],
+                                                 "delivery-format": "raw" }})?output
+                   return (local:mine(0), $f(1))"#
+            ),
+        )
+    };
+    assert_eq!(call("named").unwrap_err().code.to_string(), "err:XPTY0004");
+    assert_eq!(
+        call("calling").unwrap_err().code.to_string(),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        call("inline").unwrap(),
+        vec!["mine".to_owned(), "2".to_owned()]
+    );
+}
+
 #[test]
 fn reading_needs_read_on_the_stylesheet() {
     let (_dir, engine) = engine();
