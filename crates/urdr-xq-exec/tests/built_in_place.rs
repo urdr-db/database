@@ -467,6 +467,144 @@ fn construction_and_copy_namespaces_modes_decide_as_before() {
     }
 }
 
+/// Content for `urdr:attributes-first`, with the answer in an element
+/// `a` in no namespace: an error code, or the element written out.
+const ATTRIBUTES_FIRST: &[(&str, &str)] = &[
+    (
+        "attribute a {1}, attribute b {2}, attribute a {3}, <c/>, 'x'",
+        "<a{} @b{}=2 @a{}=3><c{}></>[x]</>",
+    ),
+    (
+        "attribute a {1}, namespace p {'urn:p'}, attribute b {2}, 1, 2, <c/>, 'x'",
+        "<a{} p=urn:p @a{}=1 @b{}=2>[1 2]<c{} p=urn:p></>[x]</>",
+    ),
+    // Names are compared as QNames.
+    (
+        "attribute a {1}, attribute {QName('urn:n', 'a')} {2}, attribute a {3}",
+        "<a{} ns0=urn:n @ns0:a{urn:n}=2 @a{}=3></>",
+    ),
+    // The attribute replaced leaves nothing: not the prefix it would
+    // have declared, and not its place.
+    (
+        "attribute {QName('urn:n', 'p:a')} {1}, attribute b {2}, attribute {QName('urn:n', 'q:a')} {3}",
+        "<a{} q=urn:n @b{}=2 @q:a{urn:n}=3></>",
+    ),
+    (
+        "attribute {QName('urn:n1', 'p:a')} {1}, attribute {QName('urn:n2', 'p:b')} {2}, \
+         attribute {QName('urn:n1', 'p:a')} {3}",
+        "<a{} ns0=urn:n1 p=urn:n2 @p:b{urn:n2}=2 @ns0:a{urn:n1}=3></>",
+    ),
+    // Copied attributes and constructed ones replace each other.
+    (
+        "let $s := <s a='1' b='2'/> return ($s/@*, attribute a {9}, <c/>)",
+        "<a{} @b{}=2 @a{}=9><c{}></></>",
+    ),
+    (
+        "let $s := <s a='1' b='2'/> return (attribute a {9}, attribute c {8}, $s/@a, $s/@b)",
+        "<a{} @c{}=8 @a{}=1 @b{}=2></>",
+    ),
+    (
+        "(), attribute a {1}, (), text { () }, attribute b {2}",
+        "<a{} @a{}=1 @b{}=2></>",
+    ),
+    ("namespace p {'urn:p1'}, namespace p {'urn:p2'}", "XQDY0102"),
+    // An attribute after another item, whatever the item leaves.
+    ("<c/>, attribute a {1}", "XTDE0410"),
+    ("attribute a {1}, 'x', attribute a {2}", "XTDE0410"),
+    ("'', attribute a {1}", "XTDE0410"),
+    ("text { '' }, attribute a {1}", "XTDE0410"),
+    ("comment { 'c' }, attribute a {1}", "XTDE0410"),
+    (
+        "processing-instruction p { 'd' }, attribute a {1}",
+        "XTDE0410",
+    ),
+    ("document { () }, attribute a {1}", "XTDE0410"),
+    (
+        "let $s := <s a='1'><t/></s> return ($s/t, $s/@a)",
+        "XTDE0410",
+    ),
+    ("1, 2, attribute a {1}", "XTDE0410"),
+    // An array is another item, and its members are not items of the
+    // content: the constructor's own rules hold for them.
+    ("[attribute a {1}], attribute b {2}", "XTDE0410"),
+    ("[attribute a {1}], 'x'", "<a{} @a{}=1>[x]</>"),
+    ("<c/>, [attribute a {1}]", "XQTY0024"),
+    ("attribute a {1}, [attribute a {2}]", "XQDY0025"),
+    // A namespace node is not an attribute.
+    ("<c/>, namespace p {'urn:p'}", "XQTY0024"),
+    ("map {}", "XQTY0105"),
+    ("attribute a {1}, attribute a {2}, abs#1", "XQTY0105"),
+    // One call inside another, and inside an element of the content.
+    (
+        "urdr:attributes-first((attribute a {1}, attribute b {1})), attribute a {2}, \
+         <c>{ urdr:attributes-first((attribute a {1}, attribute a {2}, <d/>)) }</c>",
+        "<a{} @b{}=1 @a{}=2><c{} @a{}=2><d{}></></></>",
+    ),
+    (
+        "attribute a {1}, <c>{ urdr:attributes-first((<d/>, attribute a {1})) }</c>",
+        "XTDE0410",
+    ),
+];
+
+#[test]
+fn xslt_attribute_rules_hold_in_place() {
+    // The content reaches `urdr:attributes-first` three ways: as
+    // constructors the walk finds, as items of a variable, and through
+    // one more operator the walk goes through. Asked both ways, the
+    // variable holds the function's result.
+    for (content, expected) in ATTRIBUTES_FIRST {
+        for call in [
+            format!("urdr:attributes-first(({content}))"),
+            format!("urdr:attributes-first((for $x in ({content}) return $x))"),
+            format!("urdr:attributes-first((if ($one = 1) then ({content}) else ()))"),
+        ] {
+            let answer = both(FRAMES[0], &call);
+            let answer = answer.as_deref().unwrap_or_else(|e| e);
+            assert_eq!(answer, *expected, "{call}");
+            for frame in [FRAMES[1], FRAMES[2], FRAMES[5], FRAMES[6]] {
+                let _ = both(frame, &call);
+            }
+        }
+    }
+    // Under a document node the function is given the whole content, as
+    // before; an attribute that may stay is then the constructor's error.
+    assert_eq!(
+        err(FRAMES[6], "urdr:attributes-first((<c/>, attribute a {1}))"),
+        "XTDE0410"
+    );
+    assert_eq!(
+        err(FRAMES[6], "urdr:attributes-first((attribute a {1}, <c/>))"),
+        "XPTY0004"
+    );
+    // The call is the whole content of a direct constructor too.
+    assert_eq!(
+        run(&format!(
+            "{PROLOG}local:d(<a>{{ urdr:attributes-first((attribute a {{1}}, attribute a {{2}}, 'x')) }}</a>)"
+        )),
+        Ok("<a{} @a{}=2>[x]</>".to_owned())
+    );
+}
+
+#[test]
+fn the_first_of_two_errors_under_xslt_attribute_rules() {
+    // Built in place, the content is not computed whole before the
+    // function sees it: of two errors, the one whose item comes first is
+    // raised. (Given the whole content, the function raised `XTDE0410`
+    // before the constructor saw the map, and after `fn:error` ran.)
+    for (content, code) in [
+        ("map {}, <c/>, attribute a {1}", "XQTY0105"),
+        ("<c/>, attribute a {1}, error()", "XTDE0410"),
+        ("<c/>, error(), attribute a {1}", "FOER0000"),
+        (
+            "namespace p {'urn:1'}, namespace p {'urn:2'}, <c/>, attribute a {1}",
+            "XQDY0102",
+        ),
+    ] {
+        let q = format!("{PROLOG}local:d(<a>{{ urdr:attributes-first(({content})) }}</a>)");
+        assert_eq!(run(&q), Err(code.to_owned()), "{q}");
+    }
+}
+
 #[test]
 fn nodes_built_in_place_count_against_the_memory_limit() {
     let q = "count(<r>{ for $i in 1 to 200000 return <a b='{$i}'><c>{$i}</c></a> }</r>/a)";
