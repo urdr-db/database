@@ -223,6 +223,24 @@ bytes read, and an eighth more. The dictionary's tree then takes 180 MB.
 caller that copies a tree. Room the allocator declines is not an error:
 the table then doubles as before.
 
+A node is 48 bytes and owns no memory of its own apart from its name,
+which it shares with the other nodes of that name. The values of text
+nodes, attributes, comments and processing instructions lie one after
+another in blocks of 64 KiB that the tree holds, and a node says where
+its value starts and how long it is; a value longer than a block has a
+block to itself. The namespace declarations of the elements that have
+any are in a table beside the nodes. So a node with a value costs no
+allocation, and a tree is freed block by block instead of node by
+node. With that the dictionary's tree takes 128 MB instead of 180, and
+building it 2.19 thousand million instructions instead of 2.34.
+
+A small tree, such as an element a query constructs, pays for none of
+this: the first block lies in the tree itself and starts at 64 bytes,
+and a new `TreeBuilder::fragment` owns no memory until it is given a
+node. Constructing a small element takes six allocations fewer than
+before (`construct` in `urdr-evalbench`: 9,940 instructions for each
+element instead of 10,364).
+
 `Parser::entity_location` gives the location of the external entity
 being read, and `TreeBuilder::event_of` notes it for the elements
 written in the entity (a builder used as a `Handler` is told it with

@@ -67,9 +67,28 @@ fn recent_slot(local: &str) -> usize {
 /// event seldom adds more (an element and its attributes).
 const NEARLY_FULL: usize = 256;
 
+/// The size of a block of values. The first block of a tree grows to it
+/// as a string does, so a small tree has a small block; a block that
+/// has reached it is not made larger, and the next value starts another:
+/// the values of a large tree are never copied to make room, and no
+/// block is left more than a value short of full. A value longer than
+/// this has a block of its own. Larger blocks gain nothing and cost
+/// memory: the allocator gives a block of a megabyte more room than it
+/// asks for.
+const BLOCK: usize = 64 << 10;
+
+/// One node. The fields are ordered so that a node takes 48 bytes where a
+/// pointer takes eight: a tree has one for every node of its document.
 #[derive(Debug, Clone)]
 struct Node {
-    kind: NodeKind,
+    name: Option<QName>,
+    /// The value of a text, attribute, comment, processing-instruction or
+    /// namespace node: the block of the tree's values it is in, where it
+    /// starts there, and its length in bytes. The values of a tree are a
+    /// few long strings, not a string for each node.
+    value_block: u32,
+    value_start: u32,
+    value_len: u32,
     parent: u32,
     /// Next sibling; for attributes, the next attribute.
     next: u32,
@@ -77,11 +96,10 @@ struct Node {
     first_attribute: u32,
     /// Index of the last node below this one (itself for leaves).
     last_descendant: u32,
-    name: Option<QName>,
-    /// The value of text, attribute, comment and processing-instruction nodes.
-    value: Option<Arc<str>>,
-    /// Namespace declarations on an element, as `(prefix, uri)`.
-    namespaces: Option<Box<[Binding]>>,
+    /// The namespace declarations of an element: their place in the
+    /// tree's table of declarations, or [`NONE`]. Few elements have any.
+    namespaces: u32,
+    kind: NodeKind,
     /// For attributes: the declared type, for `fn:id` and `fn:idref`.
     declared: AttributeType,
     /// For text: serialize without escaping (`disable-output-escaping`).
@@ -98,8 +116,10 @@ impl Node {
             first_attribute: NONE,
             last_descendant: NONE,
             name: None,
-            value: None,
-            namespaces: None,
+            value_block: 0,
+            value_start: 0,
+            value_len: 0,
+            namespaces: NONE,
             declared: AttributeType::Cdata,
             unescaped: false,
         }
@@ -111,6 +131,12 @@ impl Node {
 pub struct Tree {
     id: TreeId,
     nodes: Vec<Node>,
+    /// The values of all nodes, one after the other in blocks
+    /// ([`Node::value_block`]).
+    values: Values,
+    /// The namespace declarations of the elements that have any, as
+    /// `(prefix, uri)` ([`Node::namespaces`]).
+    declarations: Vec<Vec<Binding>>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     /// The elements and processing instructions written in an external
@@ -123,10 +149,13 @@ pub struct Tree {
     /// The ID values of the tree, built the first time `fn:id` or
     /// `fn:element-with-id` asks: the tree never changes.
     ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
+}
+
+thread_local! {
     /// The binding of the `xml` prefix, which every element has in scope:
-    /// made once, so that asking for an element's namespaces makes no
-    /// string.
-    xml: Binding,
+    /// made once on each thread, so that asking for an element's
+    /// namespaces makes no string and building a tree makes none either.
+    static XML_BINDING: Binding = (Arc::from("xml"), Arc::from(XML_NS));
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -157,15 +186,31 @@ impl Tree {
         NodeHandle::new(tree, NodeKey(0))
     }
 
+    /// The value of a node that has one; of others, the empty string.
+    fn value(&self, node: &Node) -> &str {
+        let start = node.value_start as usize;
+        self.values
+            .get(node.value_block)
+            .and_then(|block| block.get(start..start + node.value_len as usize))
+            .unwrap_or_default()
+    }
+
+    /// The namespace declarations of an element.
+    fn declared(&self, node: &Node) -> &[Binding] {
+        self.declarations
+            .get(node.namespaces as usize)
+            .map_or(&[], Vec::as_slice)
+    }
+
     /// The `xml:base` attribute value of an element, if it has one.
-    fn xml_base(&self, node: &Node) -> Option<&Arc<str>> {
+    fn xml_base(&self, node: &Node) -> Option<&str> {
         let mut a = node.first_attribute;
         while let Some(attr) = self.nodes.get(a as usize) {
             if let Some(name) = &attr.name
                 && name.local_name() == "base"
                 && name.namespace() == Some(XML_NS)
             {
-                return attr.value.as_ref();
+                return Some(self.value(attr));
             }
             a = attr.next;
         }
@@ -256,13 +301,13 @@ impl TreeSource for Tree {
             return Vec::new();
         }
         let mut out: Vec<Binding> = Vec::with_capacity(4);
-        out.push(self.xml.clone());
+        out.push(XML_BINDING.with(Clone::clone));
         // Prefixes an element nearer to `node` undeclared: a declaration
         // further up does not bring them back. Few documents have any.
         let mut undeclared: Vec<&Arc<str>> = Vec::new();
         let mut current = Some(node);
         while let Some(n) = current.and_then(|k| self.get(k)) {
-            for (prefix, uri) in n.namespaces.iter().flat_map(|d| d.iter()) {
+            for (prefix, uri) in self.declared(n) {
                 if out.iter().any(|(p, _)| p == prefix) || undeclared.contains(&prefix) {
                     continue;
                 }
@@ -281,14 +326,14 @@ impl TreeSource for Tree {
     /// An element without declarations of its own has the namespaces of
     /// its parent.
     fn declares_namespaces(&self, node: NodeKey) -> bool {
-        self.get(node).is_none_or(|n| n.namespaces.is_some())
+        self.get(node).is_none_or(|n| n.namespaces != NONE)
     }
 
     fn string_value_ref(&self, node: NodeKey) -> Option<&str> {
         let n = self.get(node)?;
         match n.kind {
             NodeKind::Document | NodeKind::Element => None,
-            _ => Some(n.value.as_deref().unwrap_or_default()),
+            _ => Some(self.value(n)),
         }
     }
 
@@ -302,15 +347,13 @@ impl TreeSource for Tree {
                 let end = n.last_descendant as usize;
                 let mut s = String::new();
                 for d in self.nodes.get(start + 1..=end).unwrap_or(&[]) {
-                    if d.kind == NodeKind::Text
-                        && let Some(v) = &d.value
-                    {
-                        s.push_str(v);
+                    if d.kind == NodeKind::Text {
+                        s.push_str(self.value(d));
                     }
                 }
                 s
             }
-            _ => n.value.as_deref().unwrap_or_default().to_owned(),
+            _ => self.value(n).to_owned(),
         }
     }
 
@@ -334,7 +377,7 @@ impl TreeSource for Tree {
         while let Some((k, n)) = current.and_then(|k| Some((k, self.get(k)?))) {
             if n.kind == NodeKind::Element {
                 if let Some(b) = self.xml_base(n) {
-                    bases.push(Arc::clone(b));
+                    bases.push(b);
                 }
                 // An element at the top of an external entity starts
                 // from the entity's location, not from its parent.
@@ -411,6 +454,10 @@ impl TreeSource for Tree {
 #[derive(Debug)]
 pub struct TreeBuilder {
     nodes: Vec<Node>,
+    /// See [`Tree::values`].
+    values: Values,
+    /// See [`Tree::declarations`].
+    declarations: Vec<Vec<Binding>>,
     /// Open document and element nodes.
     open: Vec<u32>,
     /// Last child added to each open node.
@@ -450,6 +497,80 @@ impl Default for TreeBuilder {
     }
 }
 
+fn value_too_large() -> XmlError {
+    XmlError::new(
+        ErrorKind::Limit,
+        "a value of the document is too long for an in-memory tree",
+    )
+}
+
+/// The room the first block of a tree's values starts with: the values
+/// of a small tree, such as an element a query constructs, fit in it, so
+/// that tree has one allocation for all its values.
+const FIRST_BLOCK: usize = 64;
+
+/// The values of a tree's nodes, one after the other in blocks. The
+/// first block lies in the tree itself and the others in a list, so a
+/// tree whose values fit in one block has no list.
+#[derive(Debug, Default)]
+struct Values {
+    first: String,
+    more: Vec<String>,
+}
+
+impl Values {
+    /// Block `block`: 0 is the first.
+    #[inline]
+    fn get(&self, block: u32) -> Option<&str> {
+        match block.checked_sub(1) {
+            None => Some(&self.first),
+            Some(b) => self.more.get(b as usize).map(String::as_str),
+        }
+    }
+
+    /// Writes `value` after the values held: the block it is in, where it
+    /// starts there, and its length.
+    #[inline]
+    fn store(&mut self, value: &str) -> Result<(u32, u32, u32), XmlError> {
+        // Nearly every value fits in the last block as it is.
+        let index = self.more.len();
+        let block = self.more.last_mut().unwrap_or(&mut self.first);
+        if block.capacity() - block.len() >= value.len()
+            && let (Ok(index), Ok(start), Ok(len)) = (
+                u32::try_from(index),
+                u32::try_from(block.len()),
+                u32::try_from(value.len()),
+            )
+        {
+            block.push_str(value);
+            return Ok((index, start, len));
+        }
+        self.store_with_room(value)
+    }
+
+    /// [`Self::store`], when the last block has no room for `value` as it
+    /// is.
+    #[cold]
+    fn store_with_room(&mut self, value: &str) -> Result<(u32, u32, u32), XmlError> {
+        let len = u32::try_from(value.len()).map_err(|_| value_too_large())?;
+        // A block that has reached its size is left as it is. The first
+        // block starts small and grows; a tree that fills it is a large
+        // one, and its later blocks are whole from the start.
+        if self.more.last().unwrap_or(&self.first).capacity() >= BLOCK {
+            self.more
+                .push(String::with_capacity(BLOCK.max(value.len())));
+        }
+        let index = u32::try_from(self.more.len()).map_err(|_| too_large())?;
+        let block = self.more.last_mut().unwrap_or(&mut self.first);
+        if block.capacity() == 0 {
+            block.reserve(FIRST_BLOCK.max(value.len()));
+        }
+        let start = u32::try_from(block.len()).map_err(|_| value_too_large())?;
+        block.push_str(value);
+        Ok((index, start, len))
+    }
+}
+
 fn too_large() -> XmlError {
     XmlError::new(
         ErrorKind::Limit,
@@ -461,23 +582,12 @@ impl TreeBuilder {
     /// A builder for a new document.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            nodes: vec![Node::new(NodeKind::Document, NONE)],
-            open: vec![0],
-            last_child: vec![NONE],
-            text: String::new(),
-            text_unescaped: false,
-            names: HashMap::new(),
-            recent: Vec::new(),
-            document_uri: None,
-            base_uri: None,
-            unparsed: HashMap::new(),
-            fragment: false,
-            entities: Vec::new(),
-            entity_location: None,
-            entity_depths: Vec::new(),
-            entity_bases: HashMap::new(),
-        }
+        let mut builder = Self::fragment();
+        builder.nodes.push(Node::new(NodeKind::Document, NONE));
+        builder.open.push(0);
+        builder.last_child.push(NONE);
+        builder.fragment = false;
+        builder
     }
 
     /// A builder for one constructed node of any kind (XQuery node
@@ -488,14 +598,29 @@ impl TreeBuilder {
     /// [`text`](Self::text), [`comment`](Self::comment),
     /// [`processing_instruction`](Self::processing_instruction),
     /// [`namespace`](Self::namespace) and [`end`](Self::end).
+    ///
+    /// A new builder owns no memory: a small node costs what its own
+    /// nodes and values take.
     #[must_use]
     pub fn fragment() -> Self {
         Self {
             nodes: Vec::new(),
+            values: Values::default(),
+            declarations: Vec::new(),
             open: Vec::new(),
             last_child: Vec::new(),
+            text: String::new(),
+            text_unescaped: false,
+            names: HashMap::new(),
+            recent: Vec::new(),
+            document_uri: None,
+            base_uri: None,
+            unparsed: HashMap::new(),
             fragment: true,
-            ..Self::new()
+            entities: Vec::new(),
+            entity_location: None,
+            entity_depths: Vec::new(),
+            entity_bases: HashMap::new(),
         }
     }
 
@@ -566,7 +691,7 @@ impl TreeBuilder {
         let mut node = Node::new(NodeKind::Element, NONE);
         node.name = Some(name);
         if !namespaces.is_empty() {
-            node.namespaces = Some(namespaces.into_boxed_slice());
+            node.namespaces = self.declare(namespaces)?;
         }
         let index = self.add_child(node)?;
         self.open.push(index);
@@ -602,7 +727,7 @@ impl TreeBuilder {
     ) -> Result<(), XmlError> {
         let mut a = Node::new(NodeKind::Attribute, NONE);
         a.name = Some(name);
-        a.value = Some(Arc::from(value));
+        self.set_value(&mut a, value)?;
         a.declared = declared;
         self.leaf_attribute(a)
     }
@@ -660,17 +785,41 @@ impl TreeBuilder {
         let Some(&element) = self.open.last() else {
             let mut n = Node::new(NodeKind::Namespace, NONE);
             n.name = (!prefix.is_empty()).then(|| QName::local(prefix));
-            n.value = Some(Arc::from(uri));
+            self.set_value(&mut n, uri)?;
             return self.add_child(n).map(|_| ());
         };
         self.check_no_children(element)?;
-        let Some(e) = self.nodes.get_mut(element as usize) else {
-            return Err(too_large());
-        };
-        let mut list: Vec<Binding> = e.namespaces.take().map(Vec::from).unwrap_or_default();
-        list.retain(|(p, _)| &**p != prefix);
-        list.push((Arc::from(prefix), Arc::from(uri)));
-        e.namespaces = Some(list.into_boxed_slice());
+        let binding = (Arc::from(prefix), Arc::from(uri));
+        let declared = self
+            .nodes
+            .get(element as usize)
+            .map_or(NONE, |e| e.namespaces);
+        if let Some(list) = self.declarations.get_mut(declared as usize) {
+            list.retain(|(p, _)| &**p != prefix);
+            list.push(binding);
+            return Ok(());
+        }
+        let declared = self.declare(vec![binding])?;
+        if let Some(e) = self.nodes.get_mut(element as usize) {
+            e.namespaces = declared;
+        }
+        Ok(())
+    }
+
+    /// Keeps the namespace declarations of one element; their place in
+    /// the table.
+    fn declare(&mut self, declarations: Vec<Binding>) -> Result<u32, XmlError> {
+        let index = u32::try_from(self.declarations.len())
+            .ok()
+            .filter(|i| *i != NONE)
+            .ok_or_else(too_large)?;
+        self.declarations.push(declarations);
+        Ok(index)
+    }
+
+    /// Gives `node` the value `value`, written after the values so far.
+    fn set_value(&mut self, node: &mut Node, value: &str) -> Result<(), XmlError> {
+        (node.value_block, node.value_start, node.value_len) = self.values.store(value)?;
         Ok(())
     }
 
@@ -760,7 +909,7 @@ impl TreeBuilder {
 
     fn root_text(&mut self, text: &str, unescaped: bool) -> Result<(), XmlError> {
         let mut node = Node::new(NodeKind::Text, NONE);
-        node.value = Some(Arc::from(text));
+        self.set_value(&mut node, text)?;
         node.unescaped = unescaped;
         self.add_child(node).map(|_| ())
     }
@@ -771,7 +920,11 @@ impl TreeBuilder {
     /// [`ErrorKind::WellFormedness`] for a second root, or
     /// [`ErrorKind::Limit`] for too many nodes.
     pub fn comment(&mut self, text: &str) -> Result<(), XmlError> {
-        self.event(Event::Comment(text.to_owned()))
+        self.flush_text()?;
+        let mut node = Node::new(NodeKind::Comment, NONE);
+        self.set_value(&mut node, text)?;
+        self.add_child(node)?;
+        Ok(())
     }
 
     /// Adds a processing instruction.
@@ -780,10 +933,23 @@ impl TreeBuilder {
     /// [`ErrorKind::WellFormedness`] for a second root, or
     /// [`ErrorKind::Limit`] for too many nodes.
     pub fn processing_instruction(&mut self, target: &str, data: &str) -> Result<(), XmlError> {
-        self.event(Event::ProcessingInstruction {
-            target: target.to_owned(),
-            data: data.to_owned(),
-        })
+        self.flush_text()?;
+        let mut node = Node::new(NodeKind::ProcessingInstruction, NONE);
+        node.name = Some(QName::local(target));
+        self.set_value(&mut node, data)?;
+        let pi = self.add_child(node)?;
+        // A processing instruction has a base URI of its own
+        // (XML Infoset, section 2.4).
+        let outer = self.entity_depths.last().copied().unwrap_or(0);
+        if let Some(location) = self
+            .entities
+            .get(outer..)
+            .and_then(|inner| inner.iter().rev().flatten().next())
+        {
+            self.entity_bases
+                .insert(u64::from(pi), Arc::clone(location));
+        }
+        Ok(())
     }
 
     /// Closes the innermost open element or document node.
@@ -930,8 +1096,8 @@ impl TreeBuilder {
             return Ok(());
         }
         let mut node = Node::new(NodeKind::Text, NONE);
+        (node.value_block, node.value_start, node.value_len) = self.values.store(&self.text)?;
         // The buffer is kept for the next text node.
-        node.value = Some(Arc::from(self.text.as_str()));
         self.text.clear();
         node.unescaped = unescaped;
         self.add_child(node)?;
@@ -964,29 +1130,9 @@ impl TreeBuilder {
                 self.entities.pop();
             }
             Event::SkippedEntity(_) | Event::XmlDeclaration { .. } | Event::Doctype { .. } => {}
-            Event::Comment(c) => {
-                self.flush_text()?;
-                let mut node = Node::new(NodeKind::Comment, NONE);
-                node.value = Some(Arc::from(c));
-                self.add_child(node)?;
-            }
+            Event::Comment(c) => self.comment(&c)?,
             Event::ProcessingInstruction { target, data } => {
-                self.flush_text()?;
-                let mut node = Node::new(NodeKind::ProcessingInstruction, NONE);
-                node.name = Some(QName::local(&target));
-                node.value = Some(Arc::from(data));
-                let pi = self.add_child(node)?;
-                // A processing instruction has a base URI of its own
-                // (XML Infoset, section 2.4).
-                let outer = self.entity_depths.last().copied().unwrap_or(0);
-                if let Some(location) = self
-                    .entities
-                    .get(outer..)
-                    .and_then(|inner| inner.iter().rev().flatten().next())
-                {
-                    self.entity_bases
-                        .insert(u64::from(pi), Arc::clone(location));
-                }
+                self.processing_instruction(&target, &data)?;
             }
             Event::StartElement(start) => self.start(&start)?,
             Event::EndElement(_) => self.end_tag()?,
@@ -1001,18 +1147,17 @@ impl TreeBuilder {
         let mut node = Node::new(NodeKind::Element, NONE);
         node.name = Some(self.qname(&start.name));
         if !start.namespaces.is_empty() {
-            node.namespaces = Some(
-                start
-                    .namespaces
-                    .iter()
-                    .map(|d| {
-                        (
-                            Arc::from(d.prefix.as_deref().unwrap_or("")),
-                            Arc::from(d.uri.as_str()),
-                        )
-                    })
-                    .collect(),
-            );
+            let declarations = start
+                .namespaces
+                .iter()
+                .map(|d| {
+                    (
+                        Arc::from(d.prefix.as_deref().unwrap_or("")),
+                        Arc::from(d.uri.as_str()),
+                    )
+                })
+                .collect();
+            node.namespaces = self.declare(declarations)?;
         }
         let element = self.add_child(node)?;
         let outer = self.entity_depths.last().copied().unwrap_or(0);
@@ -1029,7 +1174,7 @@ impl TreeBuilder {
         for attr in &start.attributes {
             let mut a = Node::new(NodeKind::Attribute, element);
             a.name = Some(self.qname(&attr.name));
-            a.value = Some(Arc::from(attr.value.as_str()));
+            self.set_value(&mut a, &attr.value)?;
             a.declared = attr.declared;
             let index = self.push(a)?;
             if let Some(n) = self.nodes.get_mut(index as usize) {
@@ -1085,12 +1230,13 @@ impl TreeBuilder {
         Ok(Arc::new(Tree {
             id: TreeId::fresh(),
             nodes: self.nodes,
+            values: self.values,
+            declarations: self.declarations,
             document_uri: self.document_uri,
             base_uri: self.base_uri,
             entity_bases: self.entity_bases,
             unparsed: self.unparsed,
             ids: std::sync::OnceLock::new(),
-            xml: (Arc::from("xml"), Arc::from(XML_NS)),
         }))
     }
 }
@@ -1574,6 +1720,96 @@ mod tests {
         b.text("x");
         b.end().unwrap();
         assert_eq!(b.finish().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn values_are_kept_in_one_block() {
+        // Every kind of node with a value reads back what it was given,
+        // empty values and values of several bytes for a character too.
+        let mut b = TreeBuilder::fragment();
+        b.start_element(QName::local("a"), Vec::new()).unwrap();
+        b.namespace("p", "urn:p").unwrap();
+        b.namespace("p", "urn:q").unwrap();
+        b.attribute(QName::local("empty"), "").unwrap();
+        b.attribute(QName::local("x"), "žluť").unwrap();
+        b.text("one ");
+        b.text("text");
+        b.comment("c").unwrap();
+        b.processing_instruction("pi", "data").unwrap();
+        b.text_unescaped("<raw>").unwrap();
+        b.start_element(QName::local("b"), Vec::new()).unwrap();
+        b.end().unwrap();
+        b.text("ő");
+        b.end().unwrap();
+        let t = b.finish().unwrap();
+        let values: Vec<_> = (0..t.len() as u64)
+            .map(|i| (t.kind(NodeKey(i)), t.string_value_ref(NodeKey(i))))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                (NodeKind::Element, None),
+                (NodeKind::Attribute, Some("")),
+                (NodeKind::Attribute, Some("žluť")),
+                (NodeKind::Text, Some("one text")),
+                (NodeKind::Comment, Some("c")),
+                (NodeKind::ProcessingInstruction, Some("data")),
+                (NodeKind::Text, Some("<raw>")),
+                (NodeKind::Element, None),
+                (NodeKind::Text, Some("ő")),
+            ]
+        );
+        assert_eq!(t.string_value(NodeKey(0)), "one text<raw>ő");
+        // The second declaration of a prefix replaces the first.
+        let scope = t.in_scope_namespaces(NodeKey(0));
+        assert_eq!(scope.len(), 2);
+        assert_eq!((&*scope[1].0, &*scope[1].1), ("p", "urn:q"));
+        assert!(t.declares_namespaces(NodeKey(0)));
+        assert!(!t.declares_namespaces(NodeKey(7)));
+
+        // A namespace node and an empty text node as roots.
+        let mut b = TreeBuilder::fragment();
+        b.namespace("p", "urn:p").unwrap();
+        assert_eq!(b.finish().unwrap().string_value(NodeKey(0)), "urn:p");
+        let mut b = TreeBuilder::fragment();
+        b.text_root("").unwrap();
+        assert_eq!(b.finish().unwrap().string_value_ref(NodeKey(0)), Some(""));
+    }
+
+    #[test]
+    fn values_go_on_in_further_blocks() {
+        // More values than one block holds, and one longer than a block:
+        // each node still reads its own.
+        let long = "x".repeat(BLOCK + 1000);
+        let mut xml = String::from("<a>");
+        for i in 0..4000 {
+            xml.push_str(&format!("<b n='{i}'>text number {i} of this document</b>"));
+        }
+        xml.push_str(&format!("<c>{long}</c><d>after</d></a>"));
+        let t = tree(&xml);
+        assert!(!t.values.more.is_empty());
+        let mut texts = 0;
+        for k in 0..t.len() as u64 {
+            let key = NodeKey(k);
+            if t.kind(key) == NodeKind::Text {
+                let v = t.string_value(key);
+                assert!(
+                    v == long
+                        || v == "after"
+                        || v == format!("text number {texts} of this document"),
+                    "{v}"
+                );
+                texts += 1;
+            }
+        }
+        assert_eq!(texts, 4002);
+    }
+
+    #[test]
+    fn a_node_is_small() {
+        // A tree has a node for every node of its document: 48 bytes
+        // each where a pointer takes eight.
+        assert!(std::mem::size_of::<Node>() <= 6 * std::mem::size_of::<u64>());
     }
 
     #[test]
