@@ -466,6 +466,47 @@ fn adaptive_method() {
 }
 
 #[test]
+fn adaptive_method_writes_what_its_encoding_lacks_as_a_reference() {
+    // Serialization 3.1, section 10: what happens when a value would
+    // cause a serialization error is implementation-defined. Urdr writes
+    // the character reference wherever the character stands.
+    let source = doc("<a><!--\u{aa} --><?p \u{aa}?><b>\u{aa}</b></a>");
+    let nodes: Vec<Item> = source
+        .children()
+        .next()
+        .unwrap()
+        .children()
+        .map(Item::Node)
+        .collect();
+    let mut items = vec![Item::from(AtomicValue::string("\u{aa}"))];
+    items.extend(nodes);
+    let seq = Sequence::from(items);
+    let ascii = [
+        ("method", "adaptive"),
+        ("encoding", "us-ascii"),
+        ("omit-xml-declaration", "yes"),
+    ];
+    assert_eq!(
+        with(&seq, &ascii).unwrap(),
+        "\"&#xAA;\"\n<!--&#xAA; -->\n<?p &#xAA;?>\n<b>&#xAA;</b>"
+    );
+    // The XML and text methods still refuse.
+    for method in ["xml", "text"] {
+        let err = with(&seq, &[("method", method), ("encoding", "us-ascii")]).unwrap_err();
+        assert_eq!(err, "SERE0008", "{method}");
+    }
+    // An encoding that has the character writes it.
+    assert_eq!(
+        with(
+            &Sequence::one(AtomicValue::string("\u{aa}")),
+            &[("method", "adaptive")]
+        )
+        .unwrap(),
+        "\"\u{aa}\""
+    );
+}
+
+#[test]
 fn encoded_output() {
     let seq = Sequence::one(AtomicValue::string("é"));
     let latin = params(&[("method", "text"), ("encoding", "ISO-8859-1")]);
