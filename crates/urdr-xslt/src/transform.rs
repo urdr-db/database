@@ -7,7 +7,7 @@ use std::sync::Arc;
 use urdr_xdm::{Item, Sequence};
 use urdr_xq_analyze::{NoModules, StaticContext};
 use urdr_xq_exec::{
-    AvailableDocuments, DynamicContext, Interrupt, VarName, evaluate_to_document,
+    AvailableDocuments, DynamicContext, Interrupt, KeptRun, VarName, evaluate_to_document,
     evaluate_to_sequence,
 };
 use urdr_xq_plan::LowerOptions;
@@ -424,16 +424,37 @@ pub fn run(
     prepared: &Prepared,
     options: TransformOptions,
 ) -> Result<TransformResult> {
-    run_with(stylesheet, prepared, options, Vec::new())
+    run_with(stylesheet, prepared, options, Vec::new(), None)
+}
+
+/// [`run`] for a raw result (`options.raw`) that may hold functions of
+/// the stylesheet: the run is kept, so that they can be called for as
+/// long as the [`KeptRun`] lives, on this thread. The run holds a copy
+/// of the plan and everything it computed, so drop it when the result
+/// holds no function. `None` when the result is not raw.
+///
+/// # Errors
+/// As [`run`].
+pub fn run_kept(
+    stylesheet: &Stylesheet,
+    prepared: &Prepared,
+    options: TransformOptions,
+) -> Result<(TransformResult, Option<KeptRun>)> {
+    let mut kept = None;
+    let result = run_with(stylesheet, prepared, options, Vec::new(), Some(&mut kept))?;
+    Ok((result, kept))
 }
 
 /// [`run`], with the values of more external variables of the generated
 /// module, by local name in its namespace (for the streaming executor).
+/// With `keep`, a raw result is evaluated as a kept run, which is put
+/// there.
 pub(crate) fn run_with(
     stylesheet: &Stylesheet,
     prepared: &Prepared,
     mut options: TransformOptions,
     extra: Vec<(&str, Sequence)>,
+    keep: Option<&mut Option<KeptRun>>,
 ) -> Result<TransformResult> {
     if stylesheet.strip_input_types {
         strip_inputs(&mut options);
@@ -606,6 +627,14 @@ pub(crate) fn run_with(
             .is_ok_and(|s| s.build_tree() && s.item_separator().is_none());
     let raw = if built {
         evaluate_to_document(&prepared.plan, &dc, options.base_output_uri.as_deref())
+    } else if let Some(keep) = keep.filter(|_| options.raw) {
+        // The kept run needs the plan for as long as it lives.
+        urdr_xq_exec::evaluate_kept(Arc::new(prepared.plan.clone()), Arc::new(dc)).map(
+            |(value, run)| {
+                *keep = Some(run);
+                value
+            },
+        )
     } else {
         evaluate_to_sequence(&prepared.plan, &dc)
     }

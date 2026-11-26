@@ -573,7 +573,8 @@ impl Run<'_, '_> {
                 },
             ),
         ];
-        let result = crate::transform::run_with(self.stylesheet, &s.prepared, options, extra)?;
+        let result =
+            crate::transform::run_with(self.stylesheet, &s.prepared, options, extra, None)?;
         Ok(result.principal)
     }
 

@@ -757,3 +757,80 @@ fn a_source_sent_without_a_place_has_the_stylesheets_base_uri() {
     .unwrap_err();
     assert!(e.to_string().contains("XTDE1162"), "{e}");
 }
+
+#[test]
+fn a_static_expression_runs_a_stored_stylesheet() {
+    // Decision `static-expressions-transform`: `fn:transform` in a
+    // `use-when` or a static variable runs for the same user. A
+    // stylesheet that did so is compiled again on the next run, since
+    // the kept form would not notice a change of the stylesheet it ran.
+    let (_dir, engine) = engine();
+    let answer = |n: u32| {
+        format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:template name="n"><xsl:sequence select="{n}"/></xsl:template>
+               </xsl:stylesheet>"#
+        )
+    };
+    store(&engine, "xsl/answer.xsl", &answer(42));
+    store(
+        &engine,
+        "xsl/asks.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:output method="text"/>
+             <xsl:variable name="n" static="yes" select="transform(map {
+                 'stylesheet-location': 'answer.xsl', 'initial-template': QName('', 'n'),
+                 'delivery-format': 'raw' })?output"/>
+             <xsl:template name="main">
+               <xsl:text use-when="$n = 42">forty-two</xsl:text>
+               <xsl:text use-when="$n != 42">something else</xsl:text>
+             </xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let mut r = request("xsl/asks.xsl", None);
+    r.initial_template = Some("main".into());
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "forty-two");
+    store(&engine, "xsl/answer.xsl", &answer(7));
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "something else");
+}
+
+#[test]
+fn a_stored_stylesheet_calls_a_function_of_another() {
+    // Decision `static-expressions-transform`: a static expression can
+    // call a function that a transformation with raw delivery returned
+    // to an earlier one.
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/functions.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+               xmlns:f="f">
+             <xsl:variable name="limit" select="10"/>
+             <xsl:template name="get"><xsl:sequence select="f:below#1"/></xsl:template>
+             <xsl:function name="f:below">
+               <xsl:param name="n"/>
+               <xsl:sequence select="$n lt $limit"/>
+             </xsl:function>
+           </xsl:stylesheet>"#,
+    );
+    const GET: &str = "transform(map { 'stylesheet-location': 'functions.xsl', \
+        'initial-template': QName('', 'get'), 'delivery-format': 'raw' })?output";
+    store(
+        &engine,
+        "xsl/calls.xsl",
+        &format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 <xsl:output method="text"/>
+                 <xsl:variable name="below" static="yes" select="{GET}"/>
+                 <xsl:template name="main">
+                   <xsl:text use-when="$below(4)">below, </xsl:text>
+                   <xsl:text use-when="$below(40)">wrong, </xsl:text>
+                   <xsl:text>done</xsl:text>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+        ),
+    );
+    let mut r = request("xsl/calls.xsl", None);
+    r.initial_template = Some("main".into());
+    assert_eq!(text(&run(&engine, "admin", &r).unwrap()), "below, done");
+}

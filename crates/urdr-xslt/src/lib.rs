@@ -42,7 +42,7 @@ pub mod tree;
 pub mod xpath;
 
 pub use cache::{Compiled, StylesheetCache};
-pub use call::{TransformHost, call_transform};
+pub use call::{TransformHost, call_transform, call_transform_kept};
 pub use compile::{
     CompileOptions, Declaration, FileLoader, Instr, ModuleLoader, Stylesheet, XslElement,
     read_stylesheet,
@@ -54,5 +54,5 @@ pub use rebuilt::rebuild_documents;
 pub use space::{SimpleContent, SpaceRules, parse_source, parse_validated_source};
 pub use transform::{
     Messages, Note, PackageDocuments, Prepared, ResultDocument, TransformOptions, TransformResult,
-    prepare, result_tree, run, transform,
+    prepare, result_tree, run, run_kept, transform,
 };

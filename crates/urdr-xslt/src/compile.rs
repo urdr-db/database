@@ -131,6 +131,10 @@ pub struct CompileOptions<'a> {
     /// `disable-output-escaping="yes"` make text nodes the serializer
     /// writes without escaping (decision `disable-output-escaping`).
     pub ignore_disable_output_escaping: bool,
+    /// What static expressions (`use-when`, static variables and
+    /// parameters, shadow attributes) get from the host: the processor
+    /// that runs `fn:transform` in them, and what stops them.
+    pub static_host: crate::static_eval::StaticHost,
 }
 
 impl std::fmt::Debug for CompileOptions<'_> {
@@ -148,6 +152,7 @@ impl std::fmt::Debug for CompileOptions<'_> {
                 "ignore_disable_output_escaping",
                 &self.ignore_disable_output_escaping,
             )
+            .field("static_host", &self.static_host)
             .finish()
     }
 }
@@ -554,6 +559,10 @@ struct Compiler<'a, 'o> {
     packages: Vec<String>,
     /// Uses of packages so far.
     uses: u32,
+    /// The runs behind the static variables whose values hold function
+    /// items, which later static expressions call. They end with the
+    /// compilation.
+    kept: Vec<urdr_xq_exec::KeptRun>,
 }
 
 fn err(code: &str, message: impl Into<String>) -> XsltError {
@@ -844,6 +853,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             pending_imports: Vec::new(),
             packages,
             uses,
+            kept: Vec::new(),
         };
         c.out.statics.values.clone_from(&options.static_params);
         c.out.ignore_disable_output_escaping = options.ignore_disable_output_escaping;
@@ -1164,6 +1174,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                             &settings.names,
                             &self.out.statics,
                             Some(&settings.base_uri),
+                            &self.options.static_host,
                         )
                         .map_err(|e| self.at(e.0, pos))?;
                         value.push_str(&string_join(&v, " "));
@@ -1208,6 +1219,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             &settings.names,
             &self.out.statics,
             Some(&settings.base_uri),
+            &self.options.static_host,
         )
         .map_err(|e| self.at(e.0, a.pos))?;
         static_eval::ebv(&v).map_err(|e| self.at(e, a.pos))
@@ -1321,13 +1333,16 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     .expr(&text, sel.pos)
                     .map_err(|x| self.at(x.0, sel.pos))?;
                 resolve_names(&mut expr, &settings.names).map_err(|x| self.at(x.0, sel.pos))?;
-                static_eval::evaluate(
+                let (value, run) = static_eval::evaluate_keeping(
                     expr,
                     &settings.names,
                     &self.out.statics,
                     Some(&settings.base_uri),
+                    &self.options.static_host,
                 )
-                .map_err(|x| self.at(typed(x.0), sel.pos))?
+                .map_err(|x| self.at(typed(x.0), sel.pos))?;
+                self.kept.extend(run);
+                value
             }
             // A parameter whose type the empty sequence does not match
             // is implicitly mandatory (section 9.3).

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use urdr_xdm::Sequence;
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext};
-use urdr_xq_exec::{DynamicContext, VarName, evaluate_to_sequence};
+use urdr_xq_exec::{DynamicContext, KeptRun, VarName, evaluate_to_sequence};
 use urdr_xq_plan::LowerOptions;
 use urdr_xq_syntax::ast::{Argument, Expr, ExprKind, Literal, Module};
 use urdr_xq_syntax::{Language, Span, Version};
@@ -26,6 +26,19 @@ pub struct StaticScope {
     /// it is written in. Other documents are not available to static
     /// expressions.
     pub modules: HashMap<String, Arc<[u8]>>,
+}
+
+/// What the static expressions of a stylesheet get from the host that
+/// compiles it.
+#[derive(Debug, Clone, Default)]
+pub struct StaticHost {
+    /// Runs `fn:transform` (decision `static-expressions-transform`).
+    /// `None`, the default, leaves the function without a processor, as
+    /// in a query of a host that offers none (`urdr:NIMP0001`).
+    pub transformer: Option<Arc<dyn urdr_xq_exec::Transformer>>,
+    /// Stops a static expression that runs too long or takes too much
+    /// memory, with what it calls. The default never stops one.
+    pub interrupt: urdr_xq_exec::Interrupt,
 }
 
 /// The namespace of the variables that stand for `doc` calls in a static
@@ -367,19 +380,88 @@ pub(crate) fn substitute_xslt_functions(
     })
 }
 
+/// How many static expressions may be evaluated one inside another: a
+/// static expression that runs a transformation (`fn:transform`) has a
+/// stylesheet compiled, with static expressions of its own. A stylesheet
+/// that transforms itself there would otherwise use up the stack.
+const MAX_NESTED: u32 = 8;
+
+thread_local! {
+    /// The static expressions being evaluated on this thread.
+    static NESTED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// One static expression being evaluated, until dropped.
+struct Nested;
+
+impl Nested {
+    /// `None` when [`MAX_NESTED`] are being evaluated already.
+    fn enter() -> Option<Self> {
+        NESTED.with(|n| {
+            (n.get() < MAX_NESTED).then(|| {
+                n.set(n.get() + 1);
+                Nested
+            })
+        })
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTED.with(|n| n.set(n.get() - 1));
+    }
+}
+
 /// Evaluates a static expression. Its names must already be resolved
 /// ([`crate::xpath::resolve_names`]); `ctx` resolves the QNames passed to
-/// `system-property` and its relatives.
+/// `system-property` and its relatives, and `host` is what the
+/// expression may use of the host.
 ///
 /// # Errors
 /// Static errors of the expression and dynamic errors of its evaluation,
 /// with the span they are about.
 pub fn evaluate(
+    expr: Expr,
+    ctx: &NameContext,
+    scope: &StaticScope,
+    base_uri: Option<&str>,
+    host: &StaticHost,
+) -> Result<Sequence, (XsltError, Span)> {
+    evaluate_with(expr, ctx, scope, base_uri, host, false).map(|(value, _)| value)
+}
+
+/// [`evaluate`] for a value that later static expressions read (a static
+/// variable or parameter). A function item in it can be called only
+/// while its run lives, so with such a value comes the run, to hold
+/// until the stylesheet is compiled. A function `fn:transform` returned
+/// to the expression is kept with it.
+///
+/// The run cannot leave its thread, so a compiled stylesheet does not
+/// hold it: when the transformation runs, a call of such a function is
+/// `XPTY0004`.
+///
+/// # Errors
+/// As [`evaluate`].
+pub fn evaluate_keeping(
+    expr: Expr,
+    ctx: &NameContext,
+    scope: &StaticScope,
+    base_uri: Option<&str>,
+    host: &StaticHost,
+) -> Result<(Sequence, Option<KeptRun>), (XsltError, Span)> {
+    evaluate_with(expr, ctx, scope, base_uri, host, true)
+}
+
+/// [`evaluate`]; with `keep`, as a run that is kept if the value holds a
+/// function item.
+fn evaluate_with(
     mut expr: Expr,
     ctx: &NameContext,
     scope: &StaticScope,
     base_uri: Option<&str>,
-) -> Result<Sequence, (XsltError, Span)> {
+    host: &StaticHost,
+    keep: bool,
+) -> Result<(Sequence, Option<KeptRun>), (XsltError, Span)> {
     crate::generate::static_function_refs(&mut expr);
     substitute_xslt_functions(&mut expr, ctx, true, None)?;
     let documents = module_documents(&mut expr, scope, base_uri);
@@ -416,7 +498,11 @@ pub fn evaluate(
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
-    let mut dc = DynamicContext::default();
+    let mut dc = DynamicContext {
+        transformer: host.transformer.clone(),
+        interrupt: host.interrupt.clone(),
+        ..DynamicContext::default()
+    };
     for ((ns, local), value) in scope
         .values
         .iter()
@@ -430,10 +516,29 @@ pub fn evaluate(
             value.clone(),
         );
     }
-    evaluate_to_sequence(&plan, &dc).map_err(|e| {
+    // A transformation the expression runs compiles a stylesheet, whose
+    // static expressions may run transformations in turn.
+    let _nested = Nested::enter().ok_or_else(|| {
+        (
+            XsltError::new(
+                "LIMT0002",
+                "static expressions run transformations nested too deeply",
+            ),
+            span,
+        )
+    })?;
+    let failed = |e: urdr_xq_exec::DynamicError| {
         let (_, code) = e.code_name();
         (XsltError::new(code.to_owned(), e.message.clone()), e.span)
-    })
+    };
+    if !keep {
+        return evaluate_to_sequence(&plan, &dc)
+            .map(|value| (value, None))
+            .map_err(failed);
+    }
+    let (value, run) = urdr_xq_exec::evaluate_kept(Arc::new(plan), Arc::new(dc)).map_err(failed)?;
+    let run = crate::call::holds_function(&value).then_some(run);
+    Ok((value, run))
 }
 
 /// The effective boolean value of a static expression's result.
@@ -463,7 +568,7 @@ mod tests {
         let mut x = XPathText::default();
         let mut e = x.expr(src, Pos::default()).map_err(|e| e.0)?;
         resolve_names(&mut e, &ctx).map_err(|e| e.0)?;
-        evaluate(e, &ctx, scope, None).map_err(|e| e.0)
+        evaluate(e, &ctx, scope, None, &StaticHost::default()).map_err(|e| e.0)
     }
 
     fn holds(src: &str) -> bool {

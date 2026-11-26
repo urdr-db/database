@@ -72,6 +72,18 @@ impl TransformHost for SuiteTransformer {
         ))
     }
 
+    fn static_transformer(&self) -> Option<Arc<dyn Transformer>> {
+        // The static expressions of a stylesheet that `fn:transform`
+        // runs call it over the suite's files, not the test's sources.
+        Some(Arc::new(SuiteTransformer {
+            available: Arc::new(Available {
+                root: self.available.root.clone(),
+                ..Available::default()
+            }),
+            packages: self.packages.clone(),
+        }))
+    }
+
     fn packages(&self, _base: &str) -> Option<Box<dyn urdr_xslt::PackageLoader + '_>> {
         (!self.packages.is_empty())
             .then(|| Box::new(Packages(&self.packages)) as Box<dyn urdr_xslt::PackageLoader + '_>)
@@ -86,5 +98,14 @@ impl Transformer for SuiteTransformer {
         interrupt: &Interrupt,
     ) -> Result<XdmMap, DynamicError> {
         urdr_xslt::call_transform(options, base_uri, self, interrupt)
+    }
+
+    fn transform_kept(
+        &self,
+        options: &XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<(XdmMap, Vec<urdr_xq_exec::KeptRun>), DynamicError> {
+        urdr_xslt::call_transform_kept(options, base_uri, self, interrupt)
     }
 }

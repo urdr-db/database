@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,792 | 48 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,793 | 47 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -89,8 +89,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 44 visible and 4 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
-  - **`fn:transform` inside a stylesheet** (1): `transform-004` (a static expression calls `fn:transform` and keeps the function it returns for later static expressions; in Urdr a static expression calls nothing of the host, and a function item can be called only in the run that made it).
+- **XSLT:** 43 visible and 4 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
   - **The test's environment, not Urdr** (7): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `docbook-001` (needs EXSLT's `exsl:document`).
   - **Holdout tests** (4), by what they ask for and not by name; their sources are not read:
     - one expects `XQST0059` or `FOQM0006` from `fn:load-xquery-module` for a namespace no module has, where Functions and Operators 3.1 gives `FOQM0002`, which Urdr raises;

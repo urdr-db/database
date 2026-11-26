@@ -432,6 +432,27 @@ stylesheet text
      `doc('')` or `doc('module.xsl')`: they are the modules as compiled,
      found in `StaticScope::modules`. No other document can be read
      while the stylesheet is compiled;
+   - a static expression can call `fn:transform` (decision
+     `static-expressions-transform`): the host's processor runs it
+     (`CompileOptions::static_host`), within the limits the host gives,
+     and a stylesheet that did so is not kept in the compile cache.
+     Without a processor the function has none (`urdr:NIMP0001`). The
+     called stylesheet's static expressions may do the same, eight
+     deep; deeper is `urdr:LIMT0002`, which is what a stylesheet that
+     transforms itself there gets;
+   - a function that a transformation returns with raw delivery can be
+     called while the run that made it is kept (`KeptRun`, see
+     [evaluation](query/evaluation.md)). `run_kept` evaluates a raw
+     result with `evaluate_kept`, and `call_transform_kept`, behind
+     `Transformer::transform_kept`, hands the run to the caller when the
+     result holds a function, in a map or an array too. A query or a
+     stylesheet that called `fn:transform` holds it until it ends. A
+     static variable's value is evaluated the same way
+     (`static_eval::evaluate_keeping`) and the compiler holds the run
+     until the stylesheet is compiled, so later static expressions can
+     call the function. A compiled stylesheet holds no run, since it may
+     run on any thread and a kept run may not leave its own: calling
+     such a function of a static variable at run time is `XPTY0004`;
    - `xsl:evaluate` in a stylesheet that imports a schema evaluates with
      the schema's types when `schema-aware` is true (`xpath:evaluate`
      takes it as the boolean option `schema-aware`);
