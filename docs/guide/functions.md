@@ -302,6 +302,36 @@ urdr:simple-content((text { 'a' }, text { 'b' }, 1), '-')     (: "ab-1" :)
 
 A function item or a map among the items is the error `FOTY0013`.
 
+## Groups by key (`urdr:group-by`, `urdr:group-adjacent`)
+
+`xsl:for-each-group` finds its groups with these two functions when it
+compares keys by codepoints (no `collation`). Both take the items to
+group and, for each item, one array holding its grouping keys. Both give
+one array for each group, in the order of the groups' first items:
+
+- the first member is the group's key, that of its first item;
+- the second member is the group's items, in their order.
+
+`urdr:group-by($items, $keys)` puts an item in the group of each of its
+keys (once, if it has a key twice). Keys are equal as `fn:distinct-values`
+has them: numbers by value whatever their type, `NaN` equal to `NaN`, an
+untyped value as a string.
+
+`urdr:group-adjacent($items, $keys)` puts items that follow one another
+in one group while their keys are `fn:deep-equal`. A key may be several
+values, which are compared as a whole.
+
+```xquery
+urdr:group-by(1 to 6, (1 to 6) ! [. mod 3])
+(: [1, (1, 4)], [2, (2, 5)], [0, (3, 6)] :)
+
+urdr:group-adjacent(('a', 'b', 'c', 'd'), (['x'], ['x'], ['y'], ['x']))
+(: ['x', ('a', 'b')], ['y', 'c'], ['x', 'd'] :)
+```
+
+A different number of items and arrays is the error `XPTY0004`; a
+function item or a map among the keys is `FOTY0013`.
+
 ## Text written without escaping (`urdr:unescaped-text`)
 
 `urdr:unescaped-text($text)` makes a text node that the serializer
