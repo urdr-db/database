@@ -1573,8 +1573,54 @@ call and the answer kept with the item). It then runs in the calling
 program, with that program's static base URI and default collation; a
 variable the host supplies is read by its name in the calling run, and
 an error is placed at the call, since its own place is in another
-query's text. Asking about such an item (`function-arity`,
-`function-name`, `instance of`) is always allowed.
+query's text. What the calling run keeps by the address of an operator
+(whether a predicate reads `last()`, the indexes of its filters) it
+keeps apart for such a call: the function's operators live only as long
+as the item does, and another function's may later lie where they lay.
+Asking about such an item (`function-arity`, `function-name`,
+`instance of`) is always allowed.
+
+A host can keep a run that has ended, and then its function items can be
+called (maintainer's decisions of 26 Nov 2026: `fn:transform` is
+supported in the static expressions of a stylesheet, and the ended run
+is kept in memory instead of being started again for each call).
+`evaluate_kept(plan, context)` gives the result of
+`evaluate_to_sequence` and a `KeptRun`. While that lives, a call of a
+function item of the run, from any run on the same thread, goes into the
+kept run (`eval::in_program`): the function runs with the dynamic
+context the run had (its documents, its permissions, its stop signal and
+limits), reads the global variables as the run left them, each still
+computed once, so a node one of them holds is the same node at every
+call, and its errors are placed at the call. The count of nested calls
+goes on from the caller's, and returns to where the kept run's was when
+the call leaves. The caller's stop signal is looked at before the call
+goes in; inside, the kept run's own applies, so a host that wants one
+limit for both gives both runs the same `Interrupt`.
+
+The kept run holds its plan, its context and everything it computed
+until the `KeptRun` is dropped; then its items are refused again like
+those of any other run. A function item still holds only the numbers of
+its run and program, never the run, so a run that holds its own items
+(in a global variable, say) is not kept alive by them, and no ring can
+form. The thread keeps a table of its kept runs by number, without
+holding them. A `KeptRun` cannot go to another thread, and an item sent
+to one is refused there.
+
+`fn:transform` hands runs over through `Transformer::transform_kept`,
+which the evaluator calls: a processor that evaluated a transformation
+with `evaluate_kept` returns the `KeptRun` beside the result map, and
+the calling run holds it for as long as it lives, and as long as it is
+kept itself. That is the chain of a stylesheet's static expressions: one
+calls `fn:transform` with raw delivery and its value is a function of
+the called stylesheet, a later one calls it, and keeping the first
+expression's run keeps the transformation's. The method's default is
+`transform` with nothing kept, which is what every processor did before.
+
+Not reached this way: a run that was started with `evaluate` or
+`evaluate_to_sequence` and is still running. A declared function of the
+calling query that is passed into a kept run and called there is
+refused (`XPTY0004`); an inline function that needs nothing of its
+program is called.
 
 Errors of `fn:load-xquery-module`: `FOQM0001` for an empty
 URI, `FOQM0002` when no module is found, `FOQM0003` for a static error

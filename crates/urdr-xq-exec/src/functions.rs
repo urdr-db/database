@@ -133,12 +133,14 @@ pub(crate) enum Callable {
     Builtin(&'static BuiltinFunction),
     /// A declared function: the program it belongs to and its index into
     /// that program's functions, and its signature. It can be called in
-    /// its own run only.
+    /// its own run, and from another one while its run is kept
+    /// ([`crate::evaluate_kept`]).
     User(Home, usize, Arc<Signature>),
     /// An inline function, the local variables it closes over, and the
-    /// program it was made in. In another run it can be called if it
-    /// needs nothing of its program ([`needs_program`], found out on the
-    /// first such call and kept here).
+    /// program it was made in. In another run it can be called while its
+    /// own is kept ([`crate::evaluate_kept`]), and otherwise if it needs
+    /// nothing of its program ([`needs_program`], found out on the first
+    /// such call and kept here).
     Closure(Arc<InlineFunction>, Env, Home, std::sync::OnceLock<bool>),
     /// A partial application: the function and its fixed arguments,
     /// `None` where a placeholder takes the next call argument.
@@ -732,7 +734,7 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                     *p,
                     cx,
                     span,
-                    call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span),
+                    call_user(*i, args, &crate::eval::in_program(*p, cx, span)?.cx(), span),
                 ),
                 Some(Callable::Focused(f, focus, scope)) => {
                     let made = Cx {
@@ -774,13 +776,17 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                     apply(base, full, cx, span)
                 }
                 Some(Callable::Closure(inline, env, p, needs)) => {
-                    // An inline function of another run that needs
-                    // nothing of its program runs in the caller's.
-                    let inner = if !p.is_of_run(cx) && !*needs.get_or_init(|| needs_program(inline))
-                    {
-                        cx.clone()
-                    } else {
-                        crate::eval::in_program(*p, cx, span)?
+                    // An inline function of a run that is gone runs in
+                    // the caller's program, if it needs nothing of its
+                    // own.
+                    let inner = match crate::eval::in_program(*p, cx, span) {
+                        Err(_)
+                            if !p.is_of_run(cx)
+                                && !*needs.get_or_init(|| needs_program(inline)) =>
+                        {
+                            crate::eval::Within::Run(cx.apart())
+                        }
+                        inner => inner?,
                     };
                     crate::eval::out_of_program(
                         *p,
@@ -792,7 +798,7 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                             &inline.body,
                             env.clone(),
                             args.into_iter().map(Sequence::from).collect(),
-                            &inner,
+                            &inner.cx(),
                             span,
                         )
                         .map(Returned::into_vec),
@@ -1074,6 +1080,7 @@ pub(crate) fn is_updating(f: &Item, cx: &Cx<'_>, span: Span) -> R<bool> {
     Ok(match func.body().downcast_ref::<Callable>() {
         Some(Callable::Closure(inline, ..)) => inline.updating,
         Some(Callable::User(p, i, _)) => crate::eval::in_program(*p, cx, span)?
+            .cx()
             .q
             .functions
             .get(*i)
@@ -2300,12 +2307,15 @@ fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         ));
     };
     let base = cx.base_uri().map(|b| b.to_string());
-    let result = transformer
-        .transform(options, base.as_deref(), &cx.q.ctx.interrupt)
+    let (result, kept) = transformer
+        .transform_kept(options, base.as_deref(), &cx.q.ctx.interrupt)
         .map_err(|mut e| {
             e.span = span;
             e
         })?;
+    // What the result holds of those runs can be called for as long as
+    // this run's state lives.
+    cx.q.kept.borrow_mut().extend(kept);
     // `post-process` is applied here, where function items can be
     // called: each result goes through it with its key.
     let post = options.get(&urdr_xdm::AtomicValue::string("post-process"));
