@@ -34,7 +34,11 @@ paper format, and the *serialization parameters* are the print settings.
 - **`adaptive`**: every item in a readable form, for debugging: strings in
   quotes (`"a"`), `true()`, `1.5e0` for doubles, `xs:date("2026-11-21")`
   for other types, `map{"k":1}`, `[1,2]`, `name="value"` for attributes and
-  `fn:count#1` for functions. Items are separated by a line feed.
+  `fn:count#1` for functions. Items are separated by a line feed. A
+  document, element, text, comment or processing instruction is written
+  by the XML method with the parameters as they are, so with an XML
+  declaration unless `omit-xml-declaration` is set. Queries and
+  `fn:serialize` set it by default; `xsl:output` does not.
 
 The HTML and XHTML methods write HTML5 (`<!DOCTYPE html>`) unless
 `html-version` (or, for `html`, `version`) says `4.0`. The HTML5 DOCTYPE

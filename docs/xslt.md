@@ -566,6 +566,25 @@ and sequence type. `XTSE0215` reports a `schema-location` together with an
 inline schema or an inline schema of another namespace, `XTSE0220` a
 schema that cannot be read or is not valid.
 
+Which declarations count, and which documents they read (section 3.15):
+
+- Of the declarations for one namespace (or for no namespace), only
+  those in the module with the highest import precedence are used; an
+  imported module's declaration for the same namespace is ignored.
+- A document that two declarations name, or that a declaration names
+  and another imported document includes or imports, is read once, so
+  importing the same schema twice is no conflict. Two different
+  documents that define the same component are `XTSE0220`.
+- The document at `schema-location` must have the declaration's
+  `namespace` as its target namespace, and none when the declaration has
+  no `namespace`: `XTSE0220` otherwise, as for the `xs:import` of the
+  specification's synthetic schema document.
+- `schema-location` is a hint. A host can know schemas by their target
+  namespaces (`ModuleLoader::schema_documents`); a declaration for a
+  namespace the host knows imports the host's documents and does not
+  read its `schema-location`. No host of Urdr's own does this yet: the
+  XSLT test runner uses it for the schemas a test's environment lists.
+
 The `validation` and `type` attributes (and `xsl:validation`, `xsl:type`
 and `default-validation`) become `generate::Validation`:
 

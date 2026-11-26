@@ -117,6 +117,48 @@ impl urdr_xslt::PackageLoader for CatalogPackages {
     }
 }
 
+/// Reads modules and schema documents from files, and knows the schemas
+/// of the test's environment by their target namespaces.
+struct SuiteLoader(Vec<(String, PathBuf)>);
+
+impl urdr_xslt::ModuleLoader for SuiteLoader {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        FileLoader.load(uri)
+    }
+
+    fn schema_documents(&self, namespace: &str) -> Vec<(String, Vec<u8>)> {
+        self.0
+            .iter()
+            .filter(|(target, _)| target == namespace)
+            .filter_map(|(_, file)| Some((file_uri(file), std::fs::read(file).ok()?)))
+            .collect()
+    }
+}
+
+/// The target namespace of the schema document in `file`: empty when it
+/// has none or cannot be read.
+fn target_namespace(file: &Path) -> String {
+    let Ok(bytes) = std::fs::read(file) else {
+        return String::new();
+    };
+    urdr_xml_parse::parse_tree(&bytes[..], urdr_xml_parse::ParseOptions::default())
+        .ok()
+        .and_then(|tree| {
+            let root = tree
+                .root_handle()
+                .children()
+                .find(|c| c.kind() == urdr_xdm::NodeKind::Element)?;
+            root.attributes()
+                .find(|a| {
+                    a.name().is_some_and(|n| {
+                        n.namespace().is_none() && n.local_name() == "targetNamespace"
+                    })
+                })
+                .map(|a| a.string_value().trim().to_owned())
+        })
+        .unwrap_or_default()
+}
+
 /// The `name` and `package-version` of the `xsl:package` in `file`, for
 /// catalog entries that do not give them.
 fn package_header(file: &Path) -> (Option<String>, Option<String>) {
@@ -246,9 +288,22 @@ impl XsltProcessor for UrdrXsltProcessor {
                 Err(e) => return unsupported(&format!("cannot evaluate a static parameter: {e}")),
             }
         }
+        // The schemas of the environment that the stylesheet may import
+        // are known to the processor by their target namespaces: an
+        // `xsl:import-schema` for one of them gets it, wherever its
+        // `schema-location` hint points.
+        let loader = SuiteLoader(
+            request
+                .environment
+                .iter()
+                .flat_map(|e| &e.schemas)
+                .filter(|s| matches!(s.role.as_deref(), None | Some("stylesheet-import")))
+                .map(|s| (target_namespace(&s.file), s.file.clone()))
+                .collect(),
+        );
         let options = CompileOptions {
             static_params,
-            loader: Some(&FileLoader),
+            loader: Some(&loader),
             packages: Some(&library),
             // Tests that need `streaming-fallback` expect constructs written
             // for streaming to run without it, so without the analysis.
@@ -381,8 +436,7 @@ impl XsltProcessor for UrdrXsltProcessor {
                     .map_err(|e| format!("err:{}", e.code()))?;
                 let text = match (expected, file) {
                     (Some(t), _) => t.clone(),
-                    (None, Some(f)) => std::fs::read_to_string(f)
-                        .map_err(|e| format!("cannot read {}: {e}", f.display()))?,
+                    (None, Some(f)) => crate::urdr::available::read_expected(f, None)?,
                     (None, None) => return Err("assert-xml without a value".into()),
                 };
                 if std::env::var_os("URDR_XSLT_SHOW").is_some() {
@@ -404,12 +458,18 @@ impl XsltProcessor for UrdrXsltProcessor {
                     .is_match(&actual)
                     .map_err(|e| format!("regex failed: {}", e.message()))
             }
-            XsltAssertion::AssertSerialization { expected, file, .. } => {
+            XsltAssertion::AssertSerialization {
+                expected,
+                file,
+                encoding,
+                ..
+            } => {
                 let actual = value.serialize()?;
                 let expected = match (expected, file) {
                     (Some(t), _) => t.clone(),
-                    (None, Some(f)) => std::fs::read_to_string(f)
-                        .map_err(|e| format!("cannot read {}: {e}", f.display()))?,
+                    (None, Some(f)) => {
+                        crate::urdr::available::read_expected(f, encoding.as_deref())?
+                    }
                     (None, None) => return Err("assert-serialization without a value".into()),
                 };
                 // Some expected files were written with CRLF line ends;
@@ -511,6 +571,29 @@ fn xpath_text(
     language: Language,
     schema: Option<&Arc<xsd::Schema>>,
 ) -> Result<Sequence, String> {
+    xpath_reading(
+        text,
+        namespaces,
+        variables,
+        context_item,
+        language,
+        schema,
+        None,
+    )
+}
+
+/// Evaluates an expression of the catalog; `reading` gives the static
+/// base URI and the documents `fn:doc` can read, for an expression that
+/// names the files of its test set.
+fn xpath_reading(
+    text: &str,
+    namespaces: &[(String, String)],
+    variables: &[(&str, Sequence)],
+    context_item: Option<Item>,
+    language: Language,
+    schema: Option<&Arc<xsd::Schema>>,
+    reading: Option<(&str, Arc<dyn urdr_xq_exec::AvailableDocuments>)>,
+) -> Result<Sequence, String> {
     let mut sc = StaticContext::new(language, Version::V3_1);
     sc.schema = schema.cloned();
     sc.namespaces
@@ -524,7 +607,7 @@ fn xpath_text(
         &program.main,
         &LowerOptions {
             namespaces: &sc.namespaces,
-            base_uri: None,
+            base_uri: reading.as_ref().map(|(base, _)| *base),
             default_collation: None,
             libraries: &program.libraries,
             places: &[],
@@ -538,6 +621,7 @@ fn xpath_text(
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;
     let mut dc = DynamicContext {
         context_item,
+        documents: reading.map(|(_, documents)| documents),
         ..DynamicContext::default()
     };
     for (name, value) in variables {
@@ -880,6 +964,7 @@ impl UrdrXsltProcessor {
                 .map(|q| (q.uri, q.local))
                 .map_err(|e| Failure::Unsupported(e.to_string()))
         };
+        let available = Arc::new(sources.available);
         let mut select = None;
         let mut template_params = HashMap::new();
         let mut tunnel_params = HashMap::new();
@@ -901,12 +986,22 @@ impl UrdrXsltProcessor {
                         xpath: sel.clone(),
                         namespaces: test.namespaces.clone(),
                     };
+                    // The selection may read the files of its test set
+                    // (`doc('mode-14.xml')//v`): the documents of the
+                    // environment, by their URIs.
+                    let set = file_uri(&request.test_set.file);
                     select = Some(
-                        xpath(
-                            &check,
+                        xpath_reading(
+                            &check.xpath,
+                            &check.namespaces,
                             &[],
                             context_item.clone(),
+                            Language::XPath,
                             stylesheet.schema.as_ref(),
+                            Some((
+                                &set,
+                                Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>,
+                            )),
                         )
                         .map_err(Failure::Unsupported)?,
                     );
@@ -954,7 +1049,6 @@ impl UrdrXsltProcessor {
                 let set = file_uri(&request.test_set.file);
                 urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
             });
-        let available = Arc::new(sources.available);
         let raw = test.output.as_ref().and_then(|o| o.tree) == Some(false);
         // A streamed source in an initial mode, with no selection or
         // parameters of the mode, goes through the streaming executor

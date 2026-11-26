@@ -1018,3 +1018,33 @@ fn lax_validation_knows_the_xml_attributes() {
             .is_none()
     );
 }
+
+#[test]
+fn a_location_hint_for_a_namespace_the_schema_has_is_not_needed() {
+    let s = schema(
+        r###"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:t">
+             <xs:element name="root">
+               <xs:complexType><xs:sequence>
+                 <xs:any namespace="##other" processContents="lax" minOccurs="0"/>
+               </xs:sequence></xs:complexType>
+             </xs:element>
+           </xs:schema>"###,
+    );
+    let instance = |hint: &str| {
+        doc(&format!(
+            r#"<t:root xmlns:t="urn:t" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                 xsi:schemaLocation="{hint}"><o xmlns="urn:o"/></t:root>"#
+        ))
+    };
+    // The schema has `urn:t` already: the element the wildcard matches
+    // has no declaration, and no hinted schema could give it one.
+    assert!(xsd::validate(&s, &instance("urn:t t.xsd")).is_ok());
+    // A schema for `urn:o` might declare it, and hints are not followed.
+    let errors = xsd::validate(&s, &instance("urn:t t.xsd urn:o o.xsd")).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.kind == ValidationErrorKind::Unsupported),
+        "{errors:?}"
+    );
+}
