@@ -327,6 +327,8 @@ pub fn call_transform(
             // `fn:transform` inside the called stylesheet has no XSLT
             // processor: the host is only borrowed for this call.
             transformer: None,
+            // Nor does it load query modules.
+            modules: None,
             xml11: false,
         },
     )

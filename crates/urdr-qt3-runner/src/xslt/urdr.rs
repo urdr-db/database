@@ -117,6 +117,21 @@ impl urdr_xslt::PackageLoader for CatalogPackages {
     }
 }
 
+/// The XQuery library modules a test's environment lists as resources,
+/// by the URI the resource has, which is the module's namespace.
+#[derive(Debug)]
+struct SuiteModules(Vec<(String, PathBuf)>);
+
+impl urdr_xq_exec::ModuleSource for SuiteModules {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(uri, _)| uri == namespace)
+            .filter_map(|(_, file)| std::fs::read_to_string(file).ok())
+            .collect()
+    }
+}
+
 /// Reads modules and schema documents from files, and knows the schemas
 /// of the test's environment by their target namespaces.
 struct SuiteLoader(Vec<(String, PathBuf)>);
@@ -301,6 +316,16 @@ impl XsltProcessor for UrdrXsltProcessor {
                 .map(|s| (target_namespace(&s.file), s.file.clone()))
                 .collect(),
         );
+        // The query modules of the environment, for `fn:load-xquery-module`.
+        let modules: Arc<dyn urdr_xq_exec::ModuleSource> = Arc::new(SuiteModules(
+            request
+                .environment
+                .iter()
+                .flat_map(|e| &e.resources)
+                .filter(|r| r.media_type.as_deref() == Some("application/xquery"))
+                .map(|r| (r.uri.clone(), r.file.clone()))
+                .collect(),
+        ));
         let options = CompileOptions {
             static_params,
             loader: Some(&loader),
@@ -327,7 +352,7 @@ impl XsltProcessor for UrdrXsltProcessor {
         };
         self.schema.clone_from(&stylesheet.schema);
         let messages = Arc::new(urdr_xslt::Messages::default());
-        let mut run = match self.run(&stylesheet, request, &messages, &library.0) {
+        let mut run = match self.run(&stylesheet, request, &messages, &library.0, &modules) {
             Ok((principal, result)) => {
                 let mut run = XsltRun::of(value(principal, result.output));
                 run.result_documents = result
@@ -946,6 +971,7 @@ impl UrdrXsltProcessor {
         request: &XsltRequest<'_>,
         messages: &Arc<urdr_xslt::Messages>,
         packages: &[(String, String, PathBuf)],
+        modules: &Arc<dyn urdr_xq_exec::ModuleSource>,
     ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
@@ -1131,6 +1157,7 @@ impl UrdrXsltProcessor {
                 available: Arc::clone(&available),
                 packages: packages.to_vec(),
             })),
+            modules: Some(Arc::clone(modules)),
             max_call_depth: Some(crate::urdr::CALL_DEPTH),
             // A runaway test stops instead of holding up the run.
             interrupt: urdr_xq_exec::Interrupt::with(

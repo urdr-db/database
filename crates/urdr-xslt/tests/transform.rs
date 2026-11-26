@@ -3352,3 +3352,41 @@ fn a_template_with_a_declared_type_may_write_result_documents() {
         </xsl:template>"#;
     assert_eq!(error(none, ""), "XTTE0505");
 }
+
+/// XQuery library modules by their namespace, for `fn:load-xquery-module`.
+#[derive(Debug)]
+struct QueryModules(Vec<(&'static str, &'static str)>);
+
+impl urdr_xq_exec::ModuleSource for QueryModules {
+    fn resolve(&self, namespace: &str, _locations: &[String]) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(ns, _)| *ns == namespace)
+            .map(|(_, text)| (*text).to_owned())
+            .collect()
+    }
+}
+
+fn query_modules() -> std::sync::Arc<dyn urdr_xq_exec::ModuleSource> {
+    std::sync::Arc::new(QueryModules(vec![(
+        "urn:m",
+        "module namespace m = 'urn:m';
+         declare variable $m:v := 'v';
+         declare function m:twice($n as xs:integer) as xs:integer { 2 * $n };",
+    )]))
+}
+
+#[test]
+fn a_stylesheet_loads_the_query_modules_its_host_offers() {
+    let body = r#"<xsl:template name="xsl:initial-template">
+          <xsl:variable name="m" select="load-xquery-module('urn:m')"/>
+          <out>{$m?functions(QName('urn:m', 'twice'))?1(21)} {$m?variables(QName('urn:m', 'v'))}</out>
+        </xsl:template>"#;
+    let options = TransformOptions {
+        modules: Some(query_modules()),
+        ..TransformOptions::default()
+    };
+    assert_eq!(run_with(body, "", options).unwrap(), "<out>42 v</out>");
+    // For a host that offers no modules the function is switched off.
+    assert_eq!(error(body, ""), "FOQM0006");
+}
