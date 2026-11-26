@@ -162,6 +162,9 @@ What the stages of that work changed, in instructions per item, each measured be
 | 3a: calls of built-in functions | `builtin` | 4,118 | 2,872 |
 | | `xslt-copy` | 21,751 | 21,089 |
 | | `xslt-templates` | 37,112 | 34,720 |
+| 3b: calls of declared functions, and type tests as conditions | `call` | 2,934 | 2,113 |
+| | `xslt-copy` | 21,177 | 17,390 |
+| | `xslt-templates` | 35,057 | 30,495 |
 | Content of constructors built in place | `construct-into` | 18,829 | 8,315 |
 | | `construct` | 9,746 | 9,808 |
 | | `xslt-copy` | 21,198 | 21,144 |
