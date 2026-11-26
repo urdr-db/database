@@ -23,6 +23,7 @@ use urdr_xsd_types::NoPrefixes;
 
 use crate::DynamicError;
 use crate::eval::Focus;
+use crate::eval::Home;
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use crate::eval::{
@@ -129,13 +130,15 @@ pub(crate) fn signature(f: &FunctionItem) -> Signature {
 pub(crate) enum Callable {
     /// A built-in function.
     Builtin(&'static BuiltinFunction),
-    /// A declared function: the program of the run it belongs to (0 for
-    /// the query, then the modules `fn:load-xquery-module` loads) and its
-    /// index into that program's functions, and its signature.
-    User(usize, usize, Arc<Signature>),
+    /// A declared function: the program it belongs to and its index into
+    /// that program's functions, and its signature. It can be called in
+    /// its own run only.
+    User(Home, usize, Arc<Signature>),
     /// An inline function, the local variables it closes over, and the
-    /// program it was made in.
-    Closure(Arc<InlineFunction>, Env, usize),
+    /// program it was made in. In another run it can be called if it
+    /// needs nothing of its program ([`needs_program`], found out on the
+    /// first such call and kept here).
+    Closure(Arc<InlineFunction>, Env, Home, std::sync::OnceLock<bool>),
     /// A partial application: the function and its fixed arguments,
     /// `None` where a placeholder takes the next call argument.
     Partial(Item, Vec<Option<Vec<Item>>>),
@@ -213,7 +216,7 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             let ns = (!f.name.namespace.is_empty()).then_some(&*f.name.namespace);
             (
                 Callable::User(
-                    cx.q.program,
+                    Home::of(cx),
                     i,
                     Arc::new(declared_signature(&f.params, f.ret.as_ref())),
                 ),
@@ -233,7 +236,8 @@ pub(crate) fn closure(f: &Arc<InlineFunction>, cx: &Cx<'_>) -> Item {
         Arc::new(Callable::Closure(
             Arc::clone(f),
             cx.env.clone(),
-            cx.q.program,
+            Home::of(cx),
+            std::sync::OnceLock::new(),
         )),
     ))
 }
@@ -735,21 +739,31 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                         .collect();
                     apply(base, full, cx, span)
                 }
-                Some(Callable::Closure(inline, env, p)) => crate::eval::out_of_program(
-                    *p,
-                    cx,
-                    span,
-                    invoke_body(
-                        &inline.params,
-                        inline.ret.as_ref(),
-                        &inline.body,
-                        env.clone(),
-                        args.into_iter().map(Sequence::from).collect(),
-                        &crate::eval::in_program(*p, cx, span)?,
+                Some(Callable::Closure(inline, env, p, needs)) => {
+                    // An inline function of another run that needs
+                    // nothing of its program runs in the caller's.
+                    let inner = if !p.is_of_run(cx) && !*needs.get_or_init(|| needs_program(inline))
+                    {
+                        cx.clone()
+                    } else {
+                        crate::eval::in_program(*p, cx, span)?
+                    };
+                    crate::eval::out_of_program(
+                        *p,
+                        cx,
                         span,
+                        invoke_body(
+                            &inline.params,
+                            inline.ret.as_ref(),
+                            &inline.body,
+                            env.clone(),
+                            args.into_iter().map(Sequence::from).collect(),
+                            &inner,
+                            span,
+                        )
+                        .map(Returned::into_vec),
                     )
-                    .map(Returned::into_vec),
-                ),
+                }
                 None => Err(type_error("this function item cannot be called", span)),
             }
         }
@@ -984,6 +998,23 @@ pub(crate) fn called(function: &Op, cx: &Cx<'_>, span: Span) -> R<Item> {
     Ok(f)
 }
 
+/// Whether an inline function needs the program it was made in: it calls
+/// or refers to a declared function, which the plan names by its index
+/// into the program's functions, or it reads a global variable that the
+/// program gives a value. A variable the host supplies is the host's,
+/// and is read by its name in whichever run the function is called.
+fn needs_program(f: &InlineFunction) -> bool {
+    use urdr_xq_plan::OpKind;
+    urdr_xq_plan::any_operator(&f.body, &|o| match &o.kind {
+        OpKind::UserCall { .. } | OpKind::FunctionRef(FunctionRef::User(_)) => true,
+        OpKind::Variable { source, .. } => !matches!(
+            source,
+            urdr_xq_plan::VarSource::External { default: None, .. }
+        ),
+        _ => false,
+    })
+}
+
 /// The number of the declared function whose body a call of `f` with
 /// `arity` arguments runs with nothing before or after it, as a call by
 /// name does: `f` is a named reference (`local:f#1`) to a function of
@@ -994,7 +1025,7 @@ pub(crate) fn declared(f: &Item, arity: usize, cx: &Cx<'_>) -> Option<usize> {
         return None;
     };
     match func.body().downcast_ref::<Callable>() {
-        Some(Callable::User(p, i, _)) if *p == cx.q.program && func.arity() == arity => Some(*i),
+        Some(Callable::User(p, i, _)) if p.is(cx) && func.arity() == arity => Some(*i),
         _ => None,
     }
 }
