@@ -195,7 +195,7 @@ pub fn takes_context_item(f: &BuiltinFunction, arity: usize) -> bool {
 /// function that is not implemented yet.
 pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResult<Sequence> {
     let result = match f.namespace {
-        Namespace::Fn => fn_namespace(f.local, args, cx),
+        Namespace::Fn => fn_namespace(f, args, cx),
         Namespace::Math => numeric::math(f.local, args),
         Namespace::Map => maps::call(f.local, args),
         Namespace::Array => arrays::call(f.local, args),
@@ -227,18 +227,107 @@ fn not_implemented(f: &BuiltinFunction, arity: usize) -> XdmError {
     )
 }
 
-fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmResult<Sequence>> {
-    if let Some(result) = datetime::call(local, args, cx) {
-        return Some(result);
+/// The parts of the `fn` namespace, in the order they are asked: each
+/// answers the functions it has and gives `None` for every other name.
+/// The parts after the first two read their first argument, so they are
+/// not asked about a call without arguments.
+const FN_PARTS: u8 = 15;
+
+/// Asks one part of the `fn` namespace ([`FN_PARTS`]).
+fn fn_part(
+    part: u8,
+    local: &str,
+    args: &[Sequence],
+    cx: &dyn Context,
+) -> Option<XdmResult<Sequence>> {
+    match part {
+        0 => datetime::call(local, args, cx),
+        1 => fn_core(local, args, cx),
+        _ if args.is_empty() => None,
+        2 => sequences::call(local, args, cx),
+        3 => strings::call(local, args, cx),
+        4 => numeric::call(local, args),
+        5 => tree::call(local, args),
+        6 => parse::call(local, args, cx),
+        7 => nodes::call(local, args),
+        8 => format_datetime::call(local, args),
+        9 => format_number::call(local, args),
+        10 => ietf_date::call(local, args),
+        11 => json::call(local, args),
+        12 => json_xml::call(local, args, cx),
+        13 => uri::call(local, args),
+        14 => serialize::call(local, args),
+        _ => None,
     }
-    let tz = cx.implicit_timezone();
+}
+
+/// A function of the `fn` namespace: the first part that has it answers.
+///
+/// Asking the parts one after the other compares the name with every
+/// name before the right one, some hundreds of instructions for a
+/// function in a late part. So the part that answered a function called
+/// with a number of arguments is remembered, by the function's position
+/// ([`BuiltinFunction::index`]) and that number, and asked first the next
+/// time.
+///
+/// That gives the answer of asking in order as long as no two parts
+/// answer the same function with the same number of arguments, and as
+/// long as a part decides by the name and that number alone, never by
+/// what the arguments are. The test
+/// `one_part_answers_a_function_whatever_its_arguments_are` checks both
+/// for every function of the namespace. A remembered part that passes
+/// after all only costs the time of asking it: the parts are then asked
+/// in order as before.
+fn fn_namespace(
+    f: &BuiltinFunction,
+    args: &[Sequence],
+    cx: &dyn Context,
+) -> Option<XdmResult<Sequence>> {
+    /// Calls with more arguments than this are not remembered.
+    const KEPT: usize = 8;
+    static PARTS: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU8]>> =
+        std::sync::OnceLock::new();
+    use std::sync::atomic::Ordering::Relaxed;
+
+    let local = f.local;
+    let remembered = match f.index() {
+        Some(i) if args.len() < KEPT => PARTS
+            .get_or_init(|| {
+                (0..crate::signatures::FUNCTIONS.len() * KEPT)
+                    .map(|_| std::sync::atomic::AtomicU8::new(u8::MAX))
+                    .collect()
+            })
+            .get(i * KEPT + args.len()),
+        _ => None,
+    };
+    if let Some(slot) = remembered {
+        let part = slot.load(Relaxed);
+        if part < FN_PARTS {
+            if let Some(result) = fn_part(part, local, args, cx) {
+                return Some(result);
+            }
+        }
+    }
+    for part in 0..FN_PARTS {
+        if let Some(result) = fn_part(part, local, args, cx) {
+            if let Some(slot) = remembered {
+                slot.store(part, Relaxed);
+            }
+            return Some(result);
+        }
+    }
+    None
+}
+
+/// The functions of the `fn` namespace that have no part of their own.
+fn fn_core(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmResult<Sequence>> {
     Some(match local {
         "true" => Ok(boolean(true)),
         "false" => Ok(boolean(false)),
         "not" => ebv(&args[0]).map(|b| boolean(!b)),
         "boolean" => ebv(&args[0]).map(boolean),
         "deep-equal" => collation(args.get(2), cx)
-            .and_then(|c| deep_equal_with(&args[0], &args[1], tz, &c))
+            .and_then(|c| deep_equal_with(&args[0], &args[1], cx.implicit_timezone(), &c))
             .map(boolean),
         "default-collation" if args.is_empty() => Ok(Sequence::one(AtomicValue::string(
             cx.default_collation().uri(),
@@ -262,22 +351,7 @@ fn fn_namespace(local: &str, args: &[Sequence], cx: &dyn Context) -> Option<XdmR
             .map(|n| opt(cx.environment_variable(&n).map(AtomicValue::string))),
         "trace" => trace(args, cx),
         "analyze-string" => analyze::analyze_string(args),
-        _ if args.is_empty() => return None,
-        _ => {
-            return sequences::call(local, args, cx)
-                .or_else(|| strings::call(local, args, cx))
-                .or_else(|| numeric::call(local, args))
-                .or_else(|| tree::call(local, args))
-                .or_else(|| parse::call(local, args, cx))
-                .or_else(|| nodes::call(local, args))
-                .or_else(|| format_datetime::call(local, args))
-                .or_else(|| format_number::call(local, args))
-                .or_else(|| ietf_date::call(local, args))
-                .or_else(|| json::call(local, args))
-                .or_else(|| json_xml::call(local, args, cx))
-                .or_else(|| uri::call(local, args))
-                .or_else(|| serialize::call(local, args));
-        }
+        _ => return None,
     })
 }
 
@@ -566,5 +640,175 @@ pub fn ebv(seq: &Sequence) -> XdmResult<bool> {
             Ok(d != 0.0 && !d.is_nan())
         }
         _ => Err(undefined()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signatures::FUNCTIONS;
+    use urdr_xq_syntax::Version;
+
+    /// A context with the defaults and no clock.
+    struct Plain;
+
+    impl Context for Plain {
+        fn implicit_timezone(&self) -> i16 {
+            0
+        }
+
+        fn current_datetime(&self) -> XdmResult<urdr_xdm::DateTime> {
+            Err(XdmError::new("FOER0000", "this test has no clock"))
+        }
+    }
+
+    /// The parts of the `fn` namespace that answer `local` for `args`.
+    fn answering(local: &str, args: &[Sequence]) -> Vec<u8> {
+        (0..FN_PARTS)
+            .filter(|part| fn_part(*part, local, args, &Plain).is_some())
+            .collect()
+    }
+
+    /// [`fn_namespace`] asks the part it remembers for a function before
+    /// the others. That is the answer of asking in order only if one part
+    /// at most answers a function with a number of arguments, and the
+    /// same part whatever the arguments are.
+    #[test]
+    fn one_part_answers_a_function_whatever_its_arguments_are() {
+        let shapes = [
+            Sequence::empty(),
+            Sequence::one(AtomicValue::string("a")),
+            Sequence::one(AtomicValue::integer(1)),
+            Sequence::from(vec![
+                Item::Atomic(AtomicValue::string("a")),
+                Item::Atomic(AtomicValue::string("b")),
+            ]),
+        ];
+        let mut answered = 0;
+        for f in FUNCTIONS.iter().filter(|f| f.namespace == Namespace::Fn) {
+            let mut arities = f.arities_in(Version::V4_0);
+            if let Some(from) = f.variadic_from() {
+                arities.extend(from..from + 3);
+            }
+            for arity in arities {
+                let mut parts: Option<Vec<u8>> = None;
+                for shape in &shapes {
+                    let args = vec![shape.clone(); arity];
+                    let now = answering(f.local, &args);
+                    assert!(
+                        now.len() <= 1,
+                        "fn:{}#{arity} is answered by the parts {now:?}",
+                        f.local
+                    );
+                    if let Some(before) = &parts {
+                        assert_eq!(
+                            before, &now,
+                            "fn:{}#{arity} is answered by another part for {shape:?}",
+                            f.local
+                        );
+                    }
+                    answered += now.len();
+                    parts = Some(now);
+                }
+            }
+        }
+        // The library has most of the namespace; the evaluator answers
+        // the rest (`fn:doc`, `fn:for-each`).
+        assert!(answered > 4 * 150, "{answered}");
+    }
+
+    /// The evaluator takes a call whose declared result is one item at
+    /// most as a single value, so no function may give more than its
+    /// type allows, whatever it is given.
+    #[test]
+    fn a_function_gives_no_more_than_its_type_allows() {
+        let shapes = [
+            Sequence::empty(),
+            Sequence::one(AtomicValue::string("a")),
+            Sequence::one(AtomicValue::integer(1)),
+            Sequence::from(vec![
+                Item::Atomic(AtomicValue::string("a")),
+                Item::Atomic(AtomicValue::string("b")),
+            ]),
+            Sequence::from(vec![
+                Item::Atomic(AtomicValue::integer(1)),
+                Item::Atomic(AtomicValue::integer(2)),
+            ]),
+        ];
+        let mut answered = 0;
+        for f in FUNCTIONS.iter() {
+            for arity in f.arities_in(Version::V4_0) {
+                let Some((_, result)) = crate::types::types(f, arity) else {
+                    continue;
+                };
+                if result.ends_with(['*', '+']) {
+                    continue;
+                }
+                for shape in &shapes {
+                    if let Ok(given) = call(f, &vec![shape.clone(); arity], &Plain) {
+                        answered += 1;
+                        assert!(
+                            given.len() <= 1,
+                            "{}#{arity} is {result} and gave {} items for {shape:?}",
+                            f.local,
+                            given.len()
+                        );
+                    }
+                }
+            }
+        }
+        assert!(answered > 300, "{answered}");
+    }
+
+    /// What [`fn_namespace`] gives does not depend on what was called
+    /// before: every function is asked for twice over, in two orders, and
+    /// answers as the parts asked in order do.
+    #[test]
+    fn a_remembered_part_gives_what_asking_in_order_gives() {
+        let arg = Sequence::one(AtomicValue::string("a"));
+        let calls: Vec<(&BuiltinFunction, Vec<Sequence>)> = FUNCTIONS
+            .iter()
+            .filter(|f| f.namespace == Namespace::Fn)
+            .flat_map(|f| {
+                f.arities_in(Version::V4_0)
+                    .into_iter()
+                    .map(move |arity| (f, arity))
+            })
+            .map(|(f, arity)| (f, vec![arg.clone(); arity]))
+            .collect();
+        let in_order = |f: &BuiltinFunction, args: &[Sequence]| {
+            (0..FN_PARTS).find_map(|part| fn_part(part, f.local, args, &Plain))
+        };
+        let shown = |r: Option<XdmResult<Sequence>>| match r {
+            None => "none".to_owned(),
+            // A node is a new one each time it is built.
+            Some(Ok(v)) => v
+                .iter()
+                .map(|item| match item {
+                    Item::Atomic(a) => format!("{a:?}"),
+                    Item::Node(_) => "node".to_owned(),
+                    _ => "item".to_owned(),
+                })
+                .collect::<Vec<_>>()
+                .join(" "),
+            Some(Err(e)) => format!("error {e:?}"),
+        };
+        for turn in 0..2 {
+            let forward = calls.iter();
+            let order: Vec<_> = if turn == 0 {
+                forward.collect()
+            } else {
+                forward.rev().collect()
+            };
+            for (f, args) in order {
+                assert_eq!(
+                    shown(fn_namespace(f, args, &Plain)),
+                    shown(in_order(f, args)),
+                    "fn:{}#{}",
+                    f.local,
+                    args.len()
+                );
+            }
+        }
     }
 }
