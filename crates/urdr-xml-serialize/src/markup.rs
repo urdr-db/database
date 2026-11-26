@@ -1,9 +1,10 @@
 //! Sequence normalization (Serialization 3.1, section 2) and the `xml`,
 //! `xhtml`, `html` and `text` output methods (sections 5 to 8).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XdmError, XdmResult};
+use urdr_xdm::{Item, NodeHandle, NodeKind, QName, Sequence, XdmError, XdmResult};
 
 use crate::output::{Escape, Out};
 use crate::params::{ElementName, Method, Params};
@@ -114,7 +115,7 @@ pub(crate) fn text(parts: &[Part], out: &mut Out<'_>) -> XdmResult<()> {
 
 fn text_node(node: &NodeHandle, out: &mut Out<'_>) -> XdmResult<()> {
     match node.kind() {
-        NodeKind::Text => out.text(&node.string_value(), Escape::None),
+        NodeKind::Text => out.text(&node.string_value_cow(), Escape::None),
         NodeKind::Element | NodeKind::Document => {
             for child in node.children() {
                 text_node(&child, out)?;
@@ -132,28 +133,40 @@ pub(crate) type Scope = Vec<(Arc<str>, Arc<str>)>;
 /// `(prefix, uri)` with an empty URI undeclaring the default namespace,
 /// and the scope inside the element.
 pub(crate) fn needed_namespaces(node: &NodeHandle, outer: &Scope) -> (Scope, Scope) {
-    needed(node, outer, None, false, &[])
+    let (decls, inner, _) = needed(node, outer, None, false, &[]);
+    (decls, inner)
 }
+
+/// The binding an element's name is written with: prefix (possibly
+/// empty) and namespace.
+type Own<'a> = (&'a str, &'a str);
 
 /// As [`needed_namespaces`], with the element written as `own` (prefix,
 /// namespace) instead of its own name, and with prefixes undeclared when
-/// `undeclare` is set (XML 1.1).
+/// `undeclare` is set (XML 1.1). The third value says whether another
+/// element with the same in-scope namespaces and the same `own` needs the
+/// same scope: not when a binding is kept or dropped by what the
+/// element's attributes use (`unprefixed`).
 fn needed(
     node: &NodeHandle,
     outer: &Scope,
     own: Option<(&str, &str)>,
     undeclare: bool,
     unprefixed: &[&str],
-) -> (Scope, Scope) {
+) -> (Scope, Scope, bool) {
     // A prefix bound to a namespace whose elements are written unprefixed
     // is still declared where an attribute of the element uses it.
     let attribute_prefix = |p: &str| {
         node.attributes()
             .any(|a| a.name().and_then(|n| n.prefix().map(|q| q == p)) == Some(true))
     };
-    let mut inner: Scope = node
-        .tree()
-        .in_scope_namespaces(node.key())
+    let in_scope = node.tree().in_scope_namespaces(node.key());
+    // Whether the bindings kept are the same for every element with these
+    // in-scope namespaces, whatever its attributes.
+    let plain = !in_scope
+        .iter()
+        .any(|(p, u)| !p.is_empty() && unprefixed.contains(&&**u));
+    let mut inner: Scope = in_scope
         .into_iter()
         .filter(|(p, u)| {
             &**p != "xml" && (p.is_empty() || !unprefixed.contains(&&**u) || attribute_prefix(p))
@@ -188,7 +201,7 @@ fn needed(
         }
     }
     inner.sort();
-    (decls, inner)
+    (decls, inner, plain)
 }
 
 const VOID_HTML4: &[&str] = &[
@@ -241,12 +254,43 @@ pub(crate) struct Markup<'o, 'p> {
 
 /// What the writer knows about the element being written.
 struct ElementInfo {
-    /// The name as written: prefix (possibly empty) and local name.
-    prefix: String,
-    local: String,
-    namespace: String,
+    name: Option<QName>,
+    /// The name is written without its prefix (HTML5 writes the names of
+    /// XHTML, SVG and MathML so).
+    unprefixed: bool,
     /// Whether the method treats it as an HTML element.
     html: bool,
+}
+
+impl ElementInfo {
+    /// The prefix as written, possibly empty.
+    fn prefix(&self) -> &str {
+        if self.unprefixed {
+            return "";
+        }
+        self.name
+            .as_ref()
+            .and_then(QName::prefix)
+            .unwrap_or_default()
+    }
+
+    fn local(&self) -> &str {
+        self.name.as_ref().map_or("", QName::local_name)
+    }
+
+    fn namespace(&self) -> &str {
+        self.name
+            .as_ref()
+            .and_then(QName::namespace)
+            .unwrap_or_default()
+    }
+
+    /// The element's own binding, as its name is written.
+    fn own(&self) -> Option<(&str, &str)> {
+        self.name
+            .as_ref()
+            .map(|_| (self.prefix(), self.namespace()))
+    }
 }
 
 impl<'o, 'p> Markup<'o, 'p> {
@@ -361,7 +405,7 @@ impl<'o, 'p> Markup<'o, 'p> {
                     if self.params.indent && previous_node && n.kind() != NodeKind::Text {
                         self.out.push("\n");
                     }
-                    self.node(n, &scope, 0, self.params.indent, false, false)?;
+                    self.node(n, &scope, None, 0, self.params.indent, false, false)?;
                 }
             }
         }
@@ -378,52 +422,47 @@ impl<'o, 'p> Markup<'o, 'p> {
 
     fn info(&self, node: &NodeHandle) -> ElementInfo {
         let name = node.name();
-        let namespace = name
-            .as_ref()
-            .and_then(|n| n.namespace().map(str::to_owned))
-            .unwrap_or_default();
-        let local = name
-            .as_ref()
-            .map(|n| n.local_name().to_owned())
-            .unwrap_or_default();
-        let mut prefix = name
-            .as_ref()
-            .and_then(|n| n.prefix().map(str::to_owned))
-            .unwrap_or_default();
+        let namespace = name.as_ref().and_then(QName::namespace).unwrap_or_default();
         let html = match self.method {
             Method::Html => namespace.is_empty() || (self.html5 && namespace == XHTML),
             Method::Xhtml => namespace == XHTML || (self.html5 && namespace.is_empty()),
             _ => false,
         };
-        if self.html5
+        let unprefixed = self.html5
             && matches!(self.method, Method::Html | Method::Xhtml)
-            && [XHTML, SVG, MATHML].contains(&namespace.as_str())
-        {
-            prefix.clear();
-        }
+            && [XHTML, SVG, MATHML].contains(&namespace);
         ElementInfo {
-            prefix,
-            local,
-            namespace,
+            name,
+            unprefixed,
             html,
         }
     }
 
     fn lexical(info: &ElementInfo) -> String {
-        if info.prefix.is_empty() {
-            info.local.clone()
+        if info.prefix().is_empty() {
+            info.local().to_owned()
         } else {
-            format!("{}:{}", info.prefix, info.local)
+            format!("{}:{}", info.prefix(), info.local())
         }
+    }
+
+    /// Writes the element's name as [`Markup::lexical`] gives it.
+    fn name(&mut self, info: &ElementInfo) -> XdmResult<()> {
+        let prefix = info.prefix();
+        if !prefix.is_empty() {
+            self.out.raw(prefix)?;
+            self.out.push(":");
+        }
+        self.out.raw(info.local())
     }
 
     fn listed(&self, list: &[ElementName], info: &ElementInfo) -> bool {
         list.iter().any(|n| {
-            (n.namespace == info.namespace && n.local == info.local)
+            (n.namespace == info.namespace() && n.local == info.local())
                 || (info.html
                     && self.method == Method::Html
                     && n.namespace.is_empty()
-                    && n.local.eq_ignore_ascii_case(&info.local))
+                    && n.local.eq_ignore_ascii_case(info.local()))
         })
     }
 
@@ -431,7 +470,7 @@ impl<'o, 'p> Markup<'o, 'p> {
         let public = self.params.doctype_public.as_deref();
         let system = self.params.doctype_system.as_deref();
         let name = Self::lexical(info);
-        let is_html_root = info.html && info.local.eq_ignore_ascii_case("html");
+        let is_html_root = info.html && info.local().eq_ignore_ascii_case("html");
         let (written_name, public, system) = match self.method {
             Method::Xml => match system {
                 Some(_) => (name, public, system),
@@ -486,12 +525,16 @@ impl<'o, 'p> Markup<'o, 'p> {
     /// Writes one node. `indent` says whether indentation is still allowed
     /// here (it is not inside suppressed elements or `xml:space="preserve"`),
     /// `raw` that text is written unescaped (HTML `script` and `style`),
-    /// `cdata` that text children become CDATA sections.
+    /// `cdata` that text children become CDATA sections. `within` is for a
+    /// child of an element being written: the binding of that element's
+    /// name, when `scope` is what any element with the parent's in-scope
+    /// namespaces and that binding has inside (see [`needed`]).
     #[allow(clippy::too_many_arguments)]
     fn node(
         &mut self,
         node: &NodeHandle,
         scope: &Scope,
+        within: Option<Own<'_>>,
         level: usize,
         indent: bool,
         raw: bool,
@@ -500,12 +543,12 @@ impl<'o, 'p> Markup<'o, 'p> {
         match node.kind() {
             NodeKind::Document => {
                 for child in node.children() {
-                    self.node(&child, scope, level, indent, raw, cdata)?;
+                    self.node(&child, scope, None, level, indent, raw, cdata)?;
                 }
             }
-            NodeKind::Element => self.element(node, scope, level, indent, raw)?,
+            NodeKind::Element => self.element(node, scope, within, level, indent, raw)?,
             NodeKind::Text => {
-                let s = node.string_value();
+                let s = node.string_value_cow();
                 // Text marked by `disable-output-escaping` is written as
                 // it is, even in a CDATA section element.
                 if node.escaping_disabled() {
@@ -595,6 +638,7 @@ impl<'o, 'p> Markup<'o, 'p> {
         &mut self,
         node: &NodeHandle,
         scope: &Scope,
+        within: Option<Own<'_>>,
         level: usize,
         indent: bool,
         inherited_raw: bool,
@@ -604,23 +648,33 @@ impl<'o, 'p> Markup<'o, 'p> {
             self.first_element = false;
             self.doctype(&info)?;
         }
-        let own = node
-            .name()
-            .map(|_| (info.prefix.as_str(), info.namespace.as_str()));
-        let undeclare = self.params.undeclare_prefixes
-            && self.params.version.as_deref() == Some("1.1")
-            && self.method != Method::Html;
-        let unprefixed: &[&str] =
-            if self.html5 && matches!(self.method, Method::Html | Method::Xhtml) {
-                &[XHTML, SVG, MATHML]
-            } else {
-                &[]
-            };
-        let (decls, inner) = needed(node, scope, own, undeclare, unprefixed);
-        let name = Self::lexical(&info);
+        let own = info.own();
+        // An element that declares no namespaces and is written with the
+        // binding its parent is written with has the parent's in-scope
+        // namespaces and the parent's scope: it needs no declarations.
+        // Most elements are such, and are spared the walk up the tree
+        // that finds their in-scope namespaces.
+        let (computed, none);
+        let (decls, inner, plain) = if own.is_some() && own == within && !node.declares_namespaces()
+        {
+            none = Scope::new();
+            (&none, scope, true)
+        } else {
+            let undeclare = self.params.undeclare_prefixes
+                && self.params.version.as_deref() == Some("1.1")
+                && self.method != Method::Html;
+            let unprefixed: &[&str] =
+                if self.html5 && matches!(self.method, Method::Html | Method::Xhtml) {
+                    &[XHTML, SVG, MATHML]
+                } else {
+                    &[]
+                };
+            computed = needed(node, scope, own, undeclare, unprefixed);
+            (&computed.0, &computed.1, computed.2)
+        };
         self.out.push("<");
-        self.out.raw(&name)?;
-        for (prefix, uri) in &decls {
+        self.name(&info)?;
+        for (prefix, uri) in decls {
             self.out.push(" xmlns");
             if !prefix.is_empty() {
                 self.out.push(":");
@@ -631,27 +685,24 @@ impl<'o, 'p> Markup<'o, 'p> {
             self.out.push("\"");
         }
         let html_attrs = info.html && self.method == Method::Html;
-        let is_head = info.html && info.local.eq_ignore_ascii_case("head");
+        let is_head = info.html && info.local().eq_ignore_ascii_case("head");
         for attr in node.attributes() {
             let qn = attr.name();
-            let local = qn
-                .as_ref()
-                .map(|n| n.local_name().to_owned())
-                .unwrap_or_default();
-            let attr_name = match qn.as_ref().and_then(|n| n.prefix()) {
-                Some(p) => format!("{p}:{local}"),
-                None => local.clone(),
-            };
+            let local = qn.as_ref().map_or("", QName::local_name);
             let in_no_namespace = qn
                 .as_ref()
                 .is_none_or(|n| n.namespace().is_none_or(str::is_empty));
-            let value = attr.string_value();
+            let value = attr.string_value_cow();
             self.out.push(" ");
-            self.out.raw(&attr_name)?;
+            if let Some(prefix) = qn.as_ref().and_then(QName::prefix) {
+                self.out.raw(prefix)?;
+                self.out.push(":");
+            }
+            self.out.raw(local)?;
             if html_attrs
                 && in_no_namespace
                 && BOOLEAN_ATTRIBUTES.contains(&local.to_ascii_lowercase().as_str())
-                && value.eq_ignore_ascii_case(&local)
+                && value.eq_ignore_ascii_case(local)
             {
                 continue;
             }
@@ -663,13 +714,16 @@ impl<'o, 'p> Markup<'o, 'p> {
                 let value = self.out.normalize(&value);
                 // A URI written from an IRI is in NFC (RFC 3987, section
                 // 3.1), unless another normalization form was asked for.
-                if self.params.normalization_form == crate::params::NormalizationForm::None {
-                    escape_uri(
-                        &icu_normalizer::ComposingNormalizerBorrowed::new_nfc().normalize(&value),
-                    )
-                } else {
-                    escape_uri(&value)
-                }
+                Cow::Owned(
+                    if self.params.normalization_form == crate::params::NormalizationForm::None {
+                        escape_uri(
+                            &icu_normalizer::ComposingNormalizerBorrowed::new_nfc()
+                                .normalize(&value),
+                        )
+                    } else {
+                        escape_uri(&value)
+                    },
+                )
             } else {
                 value
             };
@@ -697,9 +751,9 @@ impl<'o, 'p> Markup<'o, 'p> {
         let void = info.html
             && match self.method {
                 Method::Html | Method::Xhtml if self.html5 => {
-                    VOID_HTML5.contains(&info.local.to_ascii_lowercase().as_str())
+                    VOID_HTML5.contains(&info.local().to_ascii_lowercase().as_str())
                 }
-                _ => VOID_HTML4.contains(&info.local.to_ascii_lowercase().as_str()),
+                _ => VOID_HTML4.contains(&info.local().to_ascii_lowercase().as_str()),
             };
         if children.is_empty() && !content_type {
             match self.method {
@@ -709,41 +763,45 @@ impl<'o, 'p> Markup<'o, 'p> {
                 Method::Html if !info.html => self.out.push("/>"),
                 _ => {
                     self.out.push("></");
-                    self.out.raw(&name)?;
+                    self.name(&info)?;
                     self.out.push(">");
                 }
             }
             return Ok(());
         }
         self.out.push(">");
-        let lower = info.local.to_ascii_lowercase();
-        let preserve = node.attributes().any(|a| {
-            a.name()
-                .is_some_and(|n| n.namespace() == Some(XML) && n.local_name() == "space")
-                && a.string_value().trim() == "preserve"
-        });
+        // The name in lower case, which only HTML elements are known by.
+        let lower = if info.html {
+            info.local().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         let mut indent_inside = indent
-            && !preserve
+            && !node.attributes().any(|a| {
+                a.name()
+                    .is_some_and(|n| n.namespace() == Some(XML) && n.local_name() == "space")
+                    && a.string_value_cow().trim() == "preserve"
+            })
             && !self.listed(&self.params.suppress_indentation, &info)
             && !(info.html && NO_INDENT_HTML.contains(&lower.as_str()));
-        let has_text = children
-            .iter()
-            .any(|c| c.kind() == NodeKind::Text && !c.string_value().trim().is_empty());
-        let has_inline = children.iter().any(|c| {
-            c.kind() == NodeKind::Element && {
-                let ci = self.info(c);
-                ci.html && INLINE_HTML.contains(&ci.local.to_ascii_lowercase().as_str())
-            }
-        });
-        // HTML renders comments and processing instructions inline too.
-        let html_inline = info.html
-            && (has_inline
-                || children.iter().any(|c| {
-                    matches!(
-                        c.kind(),
-                        NodeKind::Comment | NodeKind::ProcessingInstruction
-                    )
-                }));
+        // What the children are matters only where whitespace may be
+        // added.
+        let has_text = indent_inside
+            && children
+                .iter()
+                .any(|c| c.kind() == NodeKind::Text && !c.string_value_cow().trim().is_empty());
+        // HTML renders inline elements, comments and processing
+        // instructions inline.
+        let html_inline = indent_inside
+            && info.html
+            && children.iter().any(|c| match c.kind() {
+                NodeKind::Element => {
+                    let ci = self.info(c);
+                    ci.html && INLINE_HTML.contains(&ci.local().to_ascii_lowercase().as_str())
+                }
+                NodeKind::Comment | NodeKind::ProcessingInstruction => true,
+                _ => false,
+            });
         let indent_here = indent_inside && !has_text && !html_inline;
         if has_text {
             // Mixed content: whitespace is not added inside, but may be
@@ -773,6 +831,9 @@ impl<'o, 'p> Markup<'o, 'p> {
                 "\" />"
             });
         }
+        // The children may take this element's scope as theirs when it
+        // does not depend on this element's attributes.
+        let within = own.filter(|_| plain);
         for child in &children {
             if indent_here {
                 if child.kind() == NodeKind::Text {
@@ -781,13 +842,13 @@ impl<'o, 'p> Markup<'o, 'p> {
                 }
                 self.newline(level + 1);
             }
-            self.node(child, &inner, level + 1, indent_inside, raw, cdata)?;
+            self.node(child, inner, within, level + 1, indent_inside, raw, cdata)?;
         }
         if indent_here {
             self.newline(level);
         }
         self.out.push("</");
-        self.out.raw(&name)?;
+        self.name(&info)?;
         self.out.push(">");
         Ok(())
     }

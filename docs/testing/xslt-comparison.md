@@ -54,20 +54,20 @@ Two outputs match when they are byte for byte the same, or when they are the sam
 
 ## Findings, November 2026
 
-Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 26 November 2026, on `main` after #711: Saxon was measured again with Urðr, since the machine is not the same from day to day (Saxon's own cold times were 10 to 25% lower on the day of the first run).
+Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 26 November 2026, on `main` after #731 with the faster serializer: Saxon was measured again with Urðr, since the machine is not the same from day to day, or from hour to hour (in a run an hour earlier Saxon's cold time was 2.3 s for `odd2odd` and 2.0 s for `identity`, and its other times were within a tenth of these).
 
 | Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold |
 | --- | --- | --- | --- | --- | --- |
-| `odd2odd` | 2.4 s | 0.45 s | 744 s | 1.9 s | 0.79 |
-| `odd2relax` | 2.4 s | 0.44 s | 951 s | 1.2 s | 0.50 |
-| `tei2html` | 5.8 s | 2.4 s | 272 s | 8.7 s | 1.5 |
-| `identity` | 2.0 s | 0.59 s | 7.5 s | 4.2 s | 2.1 |
-| `group` | 2.2 s | 0.41 s | over 15 min | 4.1 s | 1.8 |
-| `sort` | 2.7 s | 0.94 s | 3.7 s | 2.8 s | 1.0 |
-| `keys` | 1.9 s | 0.26 s | 4.0 s | 1.1 s | 0.59 |
-| `number` | 1.8 s | 0.39 s | over 15 min | 1.1 s | 0.62 |
-| `templates` | 1.6 s | 0.28 s | 2.4 s | 0.84 s | 0.51 |
-| `stream` | 1.7 s | 0.19 s | 0.6 s | 0.63 s | 0.37 |
+| `odd2odd` | 3.2 s | 0.37 s | 744 s | 2.0 s | 0.61 |
+| `odd2relax` | 2.5 s | 0.43 s | 951 s | 1.3 s | 0.54 |
+| `tei2html` | 5.6 s | 2.3 s | 272 s | 8.5 s | 1.5 |
+| `identity` | 2.2 s | 0.63 s | 7.5 s | 1.4 s | 0.63 |
+| `group` | 2.5 s | 0.46 s | over 15 min | 2.5 s | 0.99 |
+| `sort` | 2.6 s | 0.79 s | 3.7 s | 2.8 s | 1.1 |
+| `keys` | 1.9 s | 0.23 s | 4.0 s | 1.2 s | 0.65 |
+| `number` | 1.8 s | 0.38 s | over 15 min | 1.1 s | 0.64 |
+| `templates` | 1.7 s | 0.25 s | 2.4 s | 0.77 s | 0.46 |
+| `stream` | 1.6 s | 0.21 s | 0.6 s | 0.70 s | 0.44 |
 
 Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
 
@@ -87,5 +87,6 @@ What made Urðr slow, and what was fixed:
 - `preceding` and `preceding-sibling` read the document from its start on every step. They now step backwards one node at a time.
 - A node a template made was built as a tree of its own and copied into its parent, once for each template and each element on the way up, and the whole result once more into the result tree. A constructor now builds its content in place: through conditions and loops, the calls of the functions templates are compiled to, `xsl:copy` and the document nodes of variables, up to the document node of the result (#689, #692, #696, #699, #700, #705). With the evaluator's own stages ([benchmarks](benchmarks.md)), the identity transformation went from about 7.4 s to 4.2 s and `templates` from 2.1 s to 0.84 s.
 - The markers of `xsl:result-document` kept a stylesheet that has one out of all that: the content of each element was still computed first, to take the markers out. The engine now lets a marker rise out of an element as it builds it (#711): TEI to HTML went from 11.5 s to 9.45 s of transform time.
+- Writing the result took a third of the `identity` run: every text node and attribute value was copied and then written character by character, every element asked the tree for its in-scope namespaces (a walk to the root), and its name and what indentation and HTML need to know about it were worked out whether or not they were used. Values are now written in runs from the tree's own strings, and an element that declares no namespaces and is named like its parent takes the parent's scope: 1.3 thousand million instructions instead of 3.5 for the 20 MB result, and the same output.
 
-Still open: Urðr is ahead of cold Saxon on six of the ten workloads and level on sorting; TEI to HTML (1.5 times cold Saxon), plain copying (2.1) and grouping (1.8) are behind, and warm Saxon is ahead everywhere. What remains there is not a quadratic path but the cost of each step in the evaluator and the allocations it makes, template matching, which is about a quarter of the operators TEI to HTML evaluates, and for plain copying the parsing of the source, which is a quarter of the run.
+Still open: Urðr is ahead of cold Saxon on seven of the ten workloads and level on grouping and sorting; TEI to HTML is behind (1.5 times cold Saxon), and warm Saxon is ahead everywhere. What remains is not a quadratic path. On the 20 MB inputs it is reading the source, which is 5 of the 8.3 thousand million instructions of `identity` and a third or more of `group`, `sort` and `keys`, and the stylesheet's own expressions, at about 2.5 thousand instructions for each call of a built-in function. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes, and template matching, which is about a quarter of the operators it evaluates.

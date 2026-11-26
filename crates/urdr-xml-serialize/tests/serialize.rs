@@ -656,3 +656,133 @@ fn text_with_escaping_disabled_is_written_as_it_is() {
         "<a><![CDATA[<]]><b/>&nbsp;</a>"
     );
 }
+
+#[test]
+fn elements_declare_only_the_namespaces_their_parent_lacks() {
+    // An element with no declarations of its own, written with the
+    // binding of its parent, has the parent's scope; every other one
+    // declares what it needs and undeclares what it must.
+    for source in [
+        r#"<a xmlns="u"><b><c/></b><b xmlns="v"><c/><d xmlns="u"><e/></d></b><p:f xmlns:p="w"><p:g/><h/><i xmlns=""><j/></i></p:f></a>"#,
+        r#"<p:a xmlns:p="u" xmlns:q="v"><p:b q:x="1"><q:c><q:d/><p:e/></q:c></p:b><f><g/></f></p:a>"#,
+        r#"<a><b xmlns="u"><c/></b><d><e xmlns:p="v" p:x="1"><f/></e></d></a>"#,
+    ] {
+        assert_eq!(xml(&Sequence::one(doc(source))), source);
+    }
+    // An element written on its own declares what its ancestors did, and
+    // the elements inside it nothing more.
+    let d = doc(r#"<a xmlns="u" xmlns:p="w"><b><c><p:d/></c><c/></b></a>"#);
+    let b = d.children().next().unwrap().children().next().unwrap();
+    assert_eq!(
+        xml(&Sequence::one(b)),
+        r#"<b xmlns="u" xmlns:p="w"><c><p:d/></c><c/></b>"#
+    );
+    // HTML5 writes SVG names without their prefix, and declares the
+    // prefix only on an element with an attribute that uses it: such a
+    // scope is not passed on to the elements inside.
+    let page = Sequence::one(doc(concat!(
+        r#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg">"#,
+        r#"<body><s:svg><s:g s:x="1"><s:a/><s:a s:y="2"/></s:g><s:g><s:a/></s:g></s:svg><p><b/></p></body></html>"#
+    )));
+    assert_eq!(
+        with(
+            &page,
+            &[
+                ("method", "html"),
+                ("version", "5.0"),
+                ("include-content-type", "no")
+            ]
+        )
+        .unwrap(),
+        "<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><svg xmlns=\"http://www.w3.org/2000/svg\"><g xmlns:s=\"http://www.w3.org/2000/svg\" s:x=\"1\"><a/><a s:y=\"2\"/></g><g><a/></g></svg><p><b></b></p></body></html>"
+    );
+    assert_eq!(
+        with(
+            &page,
+            &[
+                ("method", "xhtml"),
+                ("html-version", "5.0"),
+                ("omit-xml-declaration", "yes"),
+                ("include-content-type", "no")
+            ]
+        )
+        .unwrap(),
+        "<!DOCTYPE html>\n<html xmlns=\"http://www.w3.org/1999/xhtml\"><body><svg xmlns=\"http://www.w3.org/2000/svg\"><g xmlns:s=\"http://www.w3.org/2000/svg\" s:x=\"1\"><a></a><a s:y=\"2\"></a></g><g><a></a></g></svg><p><b></b></p></body></html>"
+    );
+    assert_eq!(
+        with(
+            &page,
+            &[
+                ("method", "xml"),
+                ("omit-xml-declaration", "yes"),
+                ("indent", "yes")
+            ]
+        )
+        .unwrap(),
+        "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:s=\"http://www.w3.org/2000/svg\">\n  <body>\n    <s:svg>\n      <s:g s:x=\"1\">\n        <s:a/>\n        <s:a s:y=\"2\"/>\n      </s:g>\n      <s:g>\n        <s:a/>\n      </s:g>\n    </s:svg>\n    <p>\n      <b/>\n    </p>\n  </body>\n</html>"
+    );
+}
+
+#[test]
+fn text_is_escaped_between_runs_of_plain_characters() {
+    let d = Sequence::one(doc(concat!(
+        "<a x='p&amp;q&lt;r&gt;s&quot;t&#9;u&#10;v&#13;w \u{e9}&amp;{z}'>",
+        "plain &amp;&amp; &lt;x&gt; \"q\" tab\there&#13;\u{e9}&#x85;\u{2028}end&amp;</a>"
+    )));
+    assert_eq!(
+        xml(&d),
+        "<a x=\"p&amp;q&lt;r&gt;s&#34;t&#x9;u&#xA;v&#xD;w é&amp;{z}\">plain &amp;&amp; &lt;x&gt; \"q\" tab\there&#xD;é&#x85;&#x2028;end&amp;</a>"
+    );
+    assert_eq!(
+        with(
+            &d,
+            &[("omit-xml-declaration", "yes"), ("encoding", "US-ASCII")]
+        )
+        .unwrap(),
+        "<a x=\"p&amp;q&lt;r&gt;s&#34;t&#x9;u&#xA;v&#xD;w &#xE9;&amp;{z}\">plain &amp;&amp; &lt;x&gt; \"q\" tab\there&#xD;&#xE9;&#x85;&#x2028;end&amp;</a>"
+    );
+    assert_eq!(
+        with(&d, &[("method", "html"), ("encoding", "ISO-8859-1")]).unwrap(),
+        "<a x=\"p&amp;q<r>s&#34;t\tu&#xA;v&#xD;w é&{z}\">plain &amp;&amp; &lt;x&gt; \"q\" tab\there&#xD;é&#x85;&#x2028;end&amp;</a>"
+    );
+    assert_eq!(
+        with(&d, &[("method", "text")]).unwrap(),
+        "plain && <x> \"q\" tab\there\ré\u{85}\u{2028}end&"
+    );
+    assert_eq!(
+        with(&d, &[("method", "text"), ("encoding", "US-ASCII")]),
+        Err("SERE0008")
+    );
+    // Characters past ASCII are written as they are where the encoding
+    // holds them, whatever the first byte of their UTF-8 form.
+    let wide = "\u{2013}\u{a0}\u{1F600}\u{e9}\u{3b1}";
+    let d = Sequence::one(doc(&format!("<a x='{wide}'>{wide}\n\t{wide}</a>")));
+    assert_eq!(xml(&d), format!("<a x=\"{wide}\">{wide}\n\t{wide}</a>"));
+    let references = "&#x2013;&#xA0;&#x1F600;&#xE9;&#x3B1;";
+    assert_eq!(
+        with(
+            &d,
+            &[("omit-xml-declaration", "yes"), ("encoding", "US-ASCII")]
+        )
+        .unwrap(),
+        format!("<a x=\"{references}\">{references}\n\t{references}</a>")
+    );
+    // A name the encoding lacks is an error; ASCII names are written in
+    // every encoding.
+    let named = Sequence::one(doc("<\u{e9} a='1'><b/></\u{e9}>"));
+    assert_eq!(
+        with(
+            &named,
+            &[("omit-xml-declaration", "yes"), ("encoding", "US-ASCII")]
+        ),
+        Err("SERE0008")
+    );
+    assert_eq!(
+        with(
+            &named,
+            &[("omit-xml-declaration", "yes"), ("encoding", "ISO-8859-1")]
+        )
+        .unwrap(),
+        "<é a=\"1\"><b/></é>"
+    );
+}

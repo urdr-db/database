@@ -233,6 +233,33 @@ document does not first copy every name and string into a list of events
 (performance review of 25 Nov 2026, finding R6). `write_events` is a loop
 over `EventWriter::event`, so the two cannot differ.
 
+## Speed
+
+Writing markup is one pass over the tree, and two things keep the work
+for each node small:
+
+- Text and attribute values are written in runs. Most characters are
+  written as they are (letters, digits, most punctuation, and in content
+  also tabs and line feeds; with a Unicode encoding nearly every
+  character past ASCII too), so the writer looks for the next character
+  that needs an escape or a check and copies everything before it at
+  once. Where the tree lends a value (`TreeSource::string_value_ref`) it
+  is written from the tree, without a copy of its own.
+- An element asks for its in-scope namespaces only when it may need a
+  declaration. An element with no declarations of its own
+  (`TreeSource::declares_namespaces`), written with the same prefix and
+  namespace as its parent, needs none: it has what its parent has. In a
+  document with one namespace, or none, that is every element but the
+  first.
+
+What indentation and the HTML rules need to know about an element (is it
+inline, does it hold text, its name in lower case) is worked out only
+when `indent` is on or the element is an HTML one.
+
+On the identity transformation of the [XSLT comparison](../testing/xslt-comparison.md)
+(20 MB, 1.2 million nodes) writing the result takes 1.3 thousand million
+instructions; it took 3.5 before these shortcuts.
+
 ## Conformance
 
 On the QT3 suite (21 Nov 2026), the six `method-*` test sets pass 331 of
