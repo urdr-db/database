@@ -3328,6 +3328,25 @@ fn element_name(p: &Expr) -> Option<(String, String)> {
     }
 }
 
+/// The namespace URI and local name of the attributes pattern `p` can
+/// only match: its last step is on the attribute axis and names them.
+fn attribute_name(p: &Expr) -> Option<(String, String)> {
+    let ExprKind::Path { steps, .. } = &p.kind else {
+        return None;
+    };
+    match &steps.last()?.kind {
+        StepKind::Axis {
+            axis: urdr_xq_syntax::ast::Axis::Attribute,
+            test: NodeTest::Name(NameTest::Name(n)),
+            ..
+        } => Some((
+            n.uri.as_deref().unwrap_or("").to_owned(),
+            n.local.to_string(),
+        )),
+        _ => None,
+    }
+}
+
 /// Whether pattern `p` can match a text node. `false` only where its last
 /// step plainly cannot: a name test, a kind test for another kind of
 /// node, the attribute or namespace axis, or `/` alone. `true` when in
@@ -7134,9 +7153,11 @@ impl Gen<'_> {
         let mut indexable = true;
         let mut string_keys = None;
         let mut namespaces = false;
-        // The element names every pattern of the key is limited to, if
-        // each alternative of each pattern names one.
-        let mut element_names: Option<Vec<(String, String)>> = Some(Vec::new());
+        // The element names and the attribute names every pattern of the
+        // key is limited to, if each alternative of each pattern names
+        // one.
+        type Names = Vec<(String, String)>;
+        let mut named: Option<(Names, Names)> = Some((Vec::new(), Vec::new()));
         for d in decls {
             self.names = d.settings.names.clone();
             self.package = d.settings.package;
@@ -7149,13 +7170,16 @@ impl Gen<'_> {
             namespaces |= may_match_namespaces(pattern);
             let pattern = self.prepare_pattern(pattern.clone());
             for alt in alternatives(&pattern) {
-                match (&mut element_names, element_name(&alt)) {
-                    (Some(names), Some(n)) => {
+                let name = (element_name(&alt).map(|n| (false, n)))
+                    .or_else(|| attribute_name(&alt).map(|n| (true, n)));
+                match (&mut named, name) {
+                    (Some((elements, attributes)), Some((attribute, n))) => {
+                        let names = if attribute { attributes } else { elements };
                         if !names.contains(&n) {
                             names.push(n);
                         }
                     }
-                    (names, _) => *names = None,
+                    (named, _) => *named = None,
                 }
             }
             let matches = self.matches(&pattern, var(node.clone()));
@@ -7229,19 +7253,19 @@ impl Gen<'_> {
         } else {
             String::new()
         };
-        // When every pattern names the elements it matches, only those
-        // elements are read; each is still tested against the patterns.
-        // (A URI with braces cannot be written in `Q{}`: such keys read
-        // every node.)
+        // When every pattern names the elements or the attributes it
+        // matches, only those nodes are read; each is still tested
+        // against the patterns. (A URI with braces cannot be written in
+        // `Q{}`: such keys read every node.)
         let q = |(uri, local): &(String, String)| format!("Q{{{uri}}}{local}");
-        let names = element_names.filter(|names| {
+        let named = named.filter(|(elements, attributes)| {
             !namespaces
-                && !names.is_empty()
-                && names.iter().all(|(uri, _)| !uri.contains(['{', '}']))
+                && !(elements.is_empty() && attributes.is_empty())
+                && (elements.iter().chain(attributes)).all(|(uri, _)| !uri.contains(['{', '}']))
         });
-        let nodes = match names.as_deref() {
-            Some([one]) => format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(one)),
-            Some(names) => format!(
+        let elements = |names: &[(String, String)]| match names {
+            [one] => format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(one)),
+            names => format!(
                 "$Q{{{GEN_NS}}}top/descendant-or-self::element()[{}]",
                 names
                     .iter()
@@ -7249,7 +7273,24 @@ impl Gen<'_> {
                     .collect::<Vec<_>>()
                     .join(" or ")
             ),
-            _ => format!(
+        };
+        // The attributes of those names under `$top`, and `$top` itself
+        // where it is an attribute.
+        let attributes = |names: &[(String, String)]| {
+            format!(
+                "$Q{{{GEN_NS}}}top/descendant-or-self::element()/({}) | $Q{{{GEN_NS}}}top[. instance of attribute()]",
+                names
+                    .iter()
+                    .map(|n| format!("attribute::{}", q(n)))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            )
+        };
+        let nodes = match &named {
+            Some((e, a)) if a.is_empty() => elements(e),
+            Some((e, a)) if e.is_empty() => format!("({})", attributes(a)),
+            Some((e, a)) => format!("({} | {})", elements(e), attributes(a)),
+            None => format!(
                 "($Q{{{GEN_NS}}}top/descendant-or-self::node() | $Q{{{GEN_NS}}}top/descendant-or-self::element()/attribute::node(){ns_union})"
             ),
         };
