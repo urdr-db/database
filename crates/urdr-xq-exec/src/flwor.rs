@@ -316,20 +316,10 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
             let env = t?;
             let inner = with_env(&cx, env.clone());
             // Counted against the memory limit while it is collected. A
-            // value of at most one item is counted as `collect` counts.
-            let mut held = cx.q.ctx.interrupt.reserve(0, value.span)?;
-            let bound = if let Some(v) = single(value, &inner) {
-                let v = v?;
-                if let Some(item) = &v {
-                    held.grow(crate::item_size(item), value.span)?;
-                }
-                check(v.as_slice(), ty.as_ref(), var, value)?;
-                v.map_or_else(Sequence::empty, Sequence::one)
-            } else {
-                let v = crate::eval::few(value, &inner)?;
-                check(v.as_slice(), ty.as_ref(), var, value)?;
-                Sequence::from(v)
-            };
+            // variable gives the sequence it is bound to, and a value of
+            // at most one item comes without a stream and a list.
+            let bound = crate::eval::argument(value, &inner)?;
+            check(bound.as_slice(), ty.as_ref(), var, value)?;
             Ok(env.bind(var.id, bound))
         })),
         Clause::Where(cond) => Box::new(tuples.filter_map(move |t| {

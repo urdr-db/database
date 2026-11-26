@@ -1857,6 +1857,47 @@ so that it is not on the stack while the operator is evaluated: that is
 where function calls nest, and each local there is paid for at every
 level.
 
+Some operators have no value of their own: they hand on the value of one
+of their parts. A conditional takes a branch, the body of `try` is the
+value unless it fails, and the code of a module runs with that module's
+settings. Asked for a whole value, each of these used to make a stream,
+and the stream of the part was collected through it. `eval::few` now asks
+the part itself: the branch a conditional takes, the body of `try` (and,
+when the body fails, the clause that catches the error, as before), the
+code under its own settings. So the value of
+`if ($n = 0) then () else $n + 1`, which is most of what a stylesheet's
+functions and templates look like, is one item in hand and no stream at
+all.
+
+More operators are single values, computed directly where one is asked
+for: a general, value or node comparison, `and`, `or`, a quantified
+expression and `instance of`, which give one boolean (a value or node
+comparison gives none when an operand is empty); `||`, which always
+gives one string; a map constructor; `position()` and `last()`; a global
+variable bound to one item or none; `fn:not` and `fn:boolean`; and
+`fn:exists`, `fn:empty` and `fn:count` of a local variable, whose value
+says so without being read. `let $ok := $a = $b` and
+`map { 'n': count($v) }` allocate nothing for these values. XPath 1.0
+compatibility mode leaves every call to the general way, as before.
+
+A condition that is a call reads the result where it is. A built-in
+function of one item (`if (contains($a, $b))`,
+`where starts-with($s, 'x')`) is asked for that item, and a call of a
+declared function is asked for what it returned, an item or a list,
+instead of a stream over it. A `let` and a map entry whose value is a
+variable take the variable's sequence itself, as an argument of a
+function does, so its items are not copied. A map constructor takes a
+key that is a literal as it is. In a general comparison a right side
+that is any of the single values is computed as one, and an atomic value
+on the left is compared where it is, with no list for its one atomized
+value. A template of the benchmark's stylesheet costs about 14,220
+instructions where it cost about 14,550, and the TEI stylesheets'
+transformation to HTML takes 7% fewer
+([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)). The
+values, the order in which the parts are computed, the errors and where
+they are placed, and what counts against the memory limit are as they
+were.
+
 Three more conditions answer without a stream, all common in the queries
 the stylesheet compiler writes: `$v instance of T` and
 `. instance of T` look at the variable's value or the context item
