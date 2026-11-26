@@ -1249,6 +1249,27 @@ items after it are computed, so of two errors the first is reported
 (`crates/urdr-xq-exec/tests/result_document.rs` asks each case both
 ways). XSLT builds its principal result tree with it.
 
+One more host option changes what an element constructor gives.
+`LowerOptions::rising_maps` names a key, and a map that has that key,
+found among the items of an element's content, is then not part of the
+content: the constructor gives the element, and after it those maps in
+the order they came. Through nested constructors a map so reaches the
+top of the result. XSLT marks its `xsl:result-document` instructions
+this way, and takes the maps out of the result when the transformation
+ends. The rule is narrow on purpose. Only an item of the content rises:
+the member of an array does not, any other map or a function item is
+`XQTY0105` as always, and a map that would pass a document node on its
+way up is content of that document, which is the same error. Atomic
+values on both sides of a rising map are joined as neighbours, with one
+space. Inside one constructor's walk the maps are kept by the builder
+and given after the outermost element; nodes built apart give them as
+items, which the next constructor passes on in the same way, so the
+order is the same wherever the walk stops
+(`crates/urdr-xq-exec/tests/rising_maps.rs` asks each case against the
+expression an XSLT host wrote around its elements before). Without the
+option, which is every XQuery, the constructor gives one node and no
+list is made.
+
 ### String constructors
 
 A string constructor (``` ``[Hello `{$name}`!]`` ```, XQuery 3.1 section
@@ -1525,6 +1546,16 @@ a text node marked to be serialized without escaping, as XSLT's
 sequence. Element and document constructors keep the mark on the copies
 they make, and the serializer writes such text as it is.
 
+`urdr:result-document($uri, $result)` and `urdr:result-documents()`
+(decision `result-documents-in-try`) keep a list that belongs to the
+run, as the pending updates do, and not to any value: the first notes
+`$result` and takes `$uri`, raising `XTDE1490` at the call for a URI
+that is taken, and the second gives what was noted. A `catch` drops the
+value of its `try` and leaves the list alone. Neither call is ever
+reused, folded or moved by the planner (`urdr:` functions are not pure),
+and a function whose results are kept while nothing observes the
+difference (`memo-unobserved`) is run again when it made such a call.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 
@@ -1620,6 +1651,24 @@ itself one of the single values above: as an operand, a condition or a
 instructions where it took about 2,900. The arguments are still all
 computed, in order, before the body runs, and the nesting limit and the
 check for a cancelled query are where they were.
+
+Where the whole value is needed and the operator is not one of the
+single values (an `if`, a path, a call that may give several items), its
+stream is collected. An argument of a declared function, the value of a
+function body, a `let`, the body of `try` and the value of a map entry
+want that value as a sequence, and a sequence holds no item or one item
+without a list. So the collector for these (`eval::few`) keeps the first
+item in hand and makes a list only when a second one comes. Most values
+a stylesheet's templates pass around are one node or one string, and for
+each of them a list was allocated, filled with the one item and dropped
+again. A function body's one item that already has the declared result
+type is returned as it is, as a single value is. What is evaluated, the
+check against a declared type, the conversions, the errors and what
+counts against the memory limit are as they were. The loop that collects
+is a function of its own (`collect_few`, as `collect` is for `values`),
+so that it is not on the stack while the operator is evaluated: that is
+where function calls nest, and each local there is paid for at every
+level.
 
 Three more conditions answer without a stream, all common in the queries
 the stylesheet compiler writes: `$v instance of T` and

@@ -117,6 +117,13 @@ pub struct LowerOptions<'a> {
     /// In XQuery the copies of `copy … modify` and `transform with` are
     /// untyped (XQuery Update 3.0, section 5.6).
     pub typed_copy_clauses: bool,
+    /// The host is XSLT with `xsl:result-document`: a map that has this
+    /// key, found among the items of an element constructor's content, is
+    /// left out of the content and follows the element in the
+    /// constructor's result, so that it reaches the top of the result
+    /// through any number of elements. Such a map inside an array, or in
+    /// the content of any other node, is the error it is in XQuery.
+    pub rising_maps: Option<&'a str>,
 }
 
 /// Lowers a main module with the host's static context.
@@ -244,6 +251,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             builtin_schemas: !options.no_builtin_schemas,
             strip_keeps_ids: options.strip_keeps_ids,
             typed_copy_clauses: options.typed_copy_clauses,
+            rising_maps: options.rising_maps.map(Arc::from),
             module: places[m].clone(),
             revalidation: module.prolog.iter().find_map(|d| match d {
                 PrologDecl::Revalidation {

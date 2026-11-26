@@ -411,6 +411,7 @@ pub fn evaluate(
             no_builtin_schemas: true,
             strip_keeps_ids: true,
             typed_copy_clauses: true,
+            rising_maps: None,
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
