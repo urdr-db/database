@@ -728,6 +728,11 @@ pub enum OpKind {
         content: Vec<Op>,
         /// The `copy-namespaces` mode for copied nodes.
         copy: CopyNamespaces,
+        /// Gives the node this element is a shallow copy of (the
+        /// `urdr:copy-base-uri` pragma): as the root of a new tree, the
+        /// element takes the base URI of that node rather than the
+        /// static base URI.
+        copy_base: Option<Box<Op>>,
     },
     /// A direct or computed attribute constructor. The value is the
     /// concatenation of the parts, each atomized and joined with spaces.
@@ -743,6 +748,9 @@ pub enum OpKind {
         content: Box<Op>,
         /// The `copy-namespaces` mode for copied nodes.
         copy: CopyNamespaces,
+        /// Gives the node whose base URI the document takes, as for
+        /// [`OpKind::ElementConstructor`].
+        copy_base: Option<Box<Op>>,
     },
     /// `text { e }`.
     TextConstructor(Box<Op>),

@@ -57,12 +57,20 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
     let span = op.span;
     let mut b = Builder::new(cx, span)?;
     match &op.kind {
-        OpKind::ElementConstructor { .. } => b.element(op, cx)?,
-        OpKind::DocumentConstructor { content, copy } => {
+        OpKind::ElementConstructor { copy_base, .. } => {
+            b.element(op, cx)?;
+            b.copied_base(copy_base.as_deref(), cx)?;
+        }
+        OpKind::DocumentConstructor {
+            content,
+            copy,
+            copy_base,
+        } => {
             b.tree.start_document().map_err(|e| xml_error(&e, span))?;
             b.frames.push(Frame::document());
             b.content(content, cx, *copy)?;
             b.end(span)?;
+            b.copied_base(copy_base.as_deref(), cx)?;
         }
         OpKind::AttributeConstructor { name, value } => {
             let mut name = attribute_name(name, cx, span)?;
@@ -663,6 +671,25 @@ impl<'c> Builder<'c> {
             .map_err(|e| xml_error(&e, span))
     }
 
+    /// For the root of a new tree that is a shallow copy of the node
+    /// `source` gives (the `urdr:copy-base-uri` pragma): the base URI of
+    /// that node becomes the root's, and a document keeps the unparsed
+    /// entities of the document it copies.
+    fn copied_base(&mut self, source: Option<&Op>, cx: &Cx<'_>) -> R<()> {
+        let Some(source) = source else {
+            return Ok(());
+        };
+        if let Some(Item::Node(n)) = eval(source, cx.clone()).next().transpose()? {
+            if let Some(base) = n.tree().base_uri(n.key()) {
+                self.tree.copied_base_uri(&base);
+            }
+            if n.kind() == NodeKind::Document {
+                self.tree.unparsed_entities(entities_of(&n));
+            }
+        }
+        Ok(())
+    }
+
     /// Builds an element constructor into the tree.
     fn element(&mut self, op: &Op, cx: &Cx<'_>) -> R<()> {
         let OpKind::ElementConstructor {
@@ -671,6 +698,7 @@ impl<'c> Builder<'c> {
             inherited,
             content,
             copy,
+            ..
         } = &op.kind
         else {
             return Ok(());
@@ -1333,6 +1361,20 @@ pub(crate) fn untyped_copy(
     copy_node(node, copy, false, false, cx, span)
 }
 
+/// The unparsed entities of the document `node`, for a copy of it.
+fn entities_of(node: &NodeHandle) -> Vec<urdr_xml_parse::doctype::UnparsedEntity> {
+    node.unparsed_entities()
+        .into_iter()
+        .map(
+            |(name, (system_id, public_id))| urdr_xml_parse::doctype::UnparsedEntity {
+                name: name.to_string(),
+                system_id: system_id.to_string(),
+                public_id: public_id.map(|p| p.to_string()),
+            },
+        )
+        .collect()
+}
+
 fn copy_node(
     node: &NodeHandle,
     copy: CopyNamespaces,
@@ -1349,18 +1391,7 @@ fn copy_node(
     match node.kind() {
         NodeKind::Document => {
             // The copy keeps the document's unparsed entities.
-            b.tree.unparsed_entities(
-                node.unparsed_entities()
-                    .into_iter()
-                    .map(
-                        |(name, (system_id, public_id))| urdr_xml_parse::doctype::UnparsedEntity {
-                            name: name.to_string(),
-                            system_id: system_id.to_string(),
-                            public_id: public_id.map(|p| p.to_string()),
-                        },
-                    )
-                    .collect(),
-            );
+            b.tree.unparsed_entities(entities_of(node));
             b.tree.start_document().map_err(|e| xml_error(&e, span))?;
             b.frames.push(Frame::document());
             b.copy(tree, key, copy, span)?;
@@ -1397,6 +1428,13 @@ fn copy_node(
             b.tree
                 .namespace(prefix.as_deref().unwrap_or(""), &node.string_value())
                 .map_err(|e| xml_error(&e, span))?;
+        }
+    }
+    // A copied document or element keeps the base URI of the original
+    // (XSLT 3.0, section 11.9.1).
+    if matches!(node.kind(), NodeKind::Document | NodeKind::Element) {
+        if let Some(base) = tree.base_uri(key) {
+            b.tree.copied_base_uri(&base);
         }
     }
     // Under `construction preserve` the copy keeps the types of the
