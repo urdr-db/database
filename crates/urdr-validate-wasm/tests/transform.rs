@@ -249,3 +249,51 @@ fn documents_read_follow_strip_space_as_on_the_server() {
         );
     }
 }
+
+#[test]
+fn a_source_without_an_address_has_the_stylesheets_as_on_the_server() {
+    // Decision `sent-source-base-uri`.
+    let (_dir, e) = engine();
+    let stylesheet = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:output method="text"/>
+             <!-- Named, so that the server reads it for the run. -->
+             <xsl:variable name="read" select="doc('places.xml')"/>
+             <xsl:template match="/">
+               <xsl:value-of select="count(document(link/@href)/places/place intersect $read//place),
+                                     substring-after(base-uri(link), ':/'),
+                                     '[' || document-uri(/) || ']'"/>
+             </xsl:template>
+           </xsl:stylesheet>"#;
+    let source = r#"<link href="places.xml"/>"#;
+    let offline = transform(&Offline {
+        stylesheet: stylesheet.to_owned(),
+        base: format!("{PROJECT}xslt/main.xsl"),
+        source: Some(source.to_owned()),
+        files: project(),
+        ..Offline::default()
+    })
+    .unwrap()
+    .outputs
+    .remove(0)
+    .text;
+    assert_eq!(offline, "2 xslt/main.xsl []");
+    let server = e
+        .session("admin")
+        .transform(
+            &TransformRequest {
+                stylesheet: DocumentRef {
+                    database: "d".into(),
+                    path: "xslt/main.xsl".into(),
+                },
+                stylesheet_text: Some(stylesheet.as_bytes().to_vec()),
+                source_text: Some(source.as_bytes().to_vec()),
+                ..TransformRequest::default()
+            },
+            &CancelToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(server.principal.data).unwrap(),
+        "2 d/xslt/main.xsl []"
+    );
+}

@@ -745,6 +745,18 @@ impl TreeBuilder {
         self
     }
 
+    /// A builder for the document `options` describe: its `base_uri` is
+    /// the base URI, and the document URI too unless the document is
+    /// [`unnamed`](crate::ParseOptions::unnamed).
+    #[must_use]
+    pub fn located(options: &crate::ParseOptions<'_>) -> Self {
+        if options.unnamed {
+            Self::new().with_base_uri(options.base_uri)
+        } else {
+            Self::new().with_document_uri(options.base_uri)
+        }
+    }
+
     fn qname(&mut self, name: &crate::QName) -> QName {
         let key = (name.uri.clone(), name.prefix.clone(), name.local.clone());
         self.names
@@ -956,14 +968,15 @@ impl TreeBuilder {
 }
 
 /// Parses a document into a [`Tree`]. `options.base_uri` becomes the
-/// document URI and base URI.
+/// document URI and base URI (the base URI alone for an
+/// [`unnamed`](crate::ParseOptions::unnamed) document).
 ///
 /// # Errors
 /// The first parse error, or [`ErrorKind::Limit`] for a document too large
 /// for an in-memory tree.
 pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::new(input, options)?;
-    let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
+    let mut builder = TreeBuilder::located(&options);
     while let Some(e) = parser.next_event()? {
         builder.event_of(&parser, e)?;
     }
@@ -982,7 +995,7 @@ pub fn parse_document(
     options: ParseOptions<'_>,
 ) -> Result<(Arc<Tree>, Option<crate::doctype::DocumentType>), XmlError> {
     let mut parser = Parser::new(input, options)?;
-    let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
+    let mut builder = TreeBuilder::located(&options);
     while let Some(e) = parser.next_event()? {
         builder.event_of(&parser, e)?;
     }
@@ -1130,6 +1143,24 @@ mod tests {
             Some("file:///doc.xml")
         );
         assert_eq!(t.document_uri(a.key()), None);
+    }
+
+    #[test]
+    fn an_unnamed_document_has_a_base_uri_and_no_document_uri() {
+        let t = parse_tree(
+            b"<a><b xml:base='e/f.xml'/></a>",
+            ParseOptions {
+                base_uri: Some("file:///s/main.xsl"),
+                unnamed: true,
+                ..ParseOptions::default()
+            },
+        )
+        .unwrap();
+        let a = t.root_handle().children().next().unwrap();
+        let b = a.children().next().unwrap();
+        assert_eq!(t.base_uri(a.key()).as_deref(), Some("file:///s/main.xsl"));
+        assert_eq!(t.base_uri(b.key()).as_deref(), Some("file:///s/e/f.xml"));
+        assert_eq!(t.document_uri(NodeKey(0)), None);
     }
 
     #[test]

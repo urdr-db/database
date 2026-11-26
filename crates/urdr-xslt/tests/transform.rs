@@ -1324,6 +1324,35 @@ fn dynamic_errors_of_keys_groups_and_documents() {
     let base = r#"<xsl:variable name="t" as="text()"><xsl:value-of select="'x'"/></xsl:variable>
         <xsl:template match="/">{count(document('a.xml', $t))}</xsl:template>"#;
     assert_eq!(error(base, "<a/>"), "XTDE1162");
+    // Without a second argument the node that holds the reference gives
+    // the base URI: a text node without a parent has none, and neither
+    // has a source that came without an address. An absolute reference
+    // needs none, and a string has the stylesheet's.
+    let held = r#"<xsl:variable name="t" as="text()"><xsl:value-of select="'a.xml'"/></xsl:variable>
+        <xsl:template match="/">{count(document($t))}</xsl:template>"#;
+    assert_eq!(error(held, "<a/>"), "XTDE1162");
+    let source = r#"<xsl:template match="/">{count(document(a/@href))}</xsl:template>"#;
+    assert_eq!(error(source, r#"<a href="a.xml"/>"#), "XTDE1162");
+    for reference in ["a/@href", "string(a/@rel)"] {
+        let found =
+            format!(r#"<xsl:template match="/">{{count(document({reference}))}}</xsl:template>"#);
+        // Resolved, and then not among the documents of this host.
+        assert_eq!(
+            error(&found, r#"<a href="file:///s/other.xml" rel="other.xml"/>"#),
+            "FODC0002"
+        );
+    }
+    // current() where there is no context item, when it is evaluated.
+    let function = r#"<xsl:function name="f:f" xmlns:f="urn:f"><xsl:param name="p"/><xsl:sequence select="if ($p) then 1 else current()"/></xsl:function>
+        <xsl:template match="/" xmlns:f="urn:f">{f:f(true())},{f:f(false())}</xsl:template>"#;
+    assert_eq!(error(function, "<a/>"), "XTDE1360");
+    let named = r#"<xsl:template name="xsl:initial-template"><xsl:param name="p" select="true()"/><out>{if ($p) then 'no call' else name(current())}</out></xsl:template>"#;
+    assert_eq!(run(named, ""), "<out>no call</out>");
+    let present = r#"<xsl:template match="/"><out>{name(current()/*)}</out></xsl:template>"#;
+    assert_eq!(run(present, "<a/>"), "<out>a</out>");
+    let absent =
+        r#"<xsl:template name="xsl:initial-template"><out>{name(current())}</out></xsl:template>"#;
+    assert_eq!(error(absent, ""), "XTDE1360");
     let namespace = r#"<xsl:template match="/"><out><xsl:namespace name="p">http://www.w3.org/2000/xmlns/</xsl:namespace></out></xsl:template>"#;
     assert_eq!(error(namespace, "<a/>"), "XTDE0905");
     let property = r#"<xsl:param name="p" select="''"/><xsl:template match="/">{system-property($p || ':x')}</xsl:template>"#;

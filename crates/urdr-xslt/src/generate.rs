@@ -1450,16 +1450,18 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
         let replacement = match (name.local.as_str(), args.len()) {
             ("document", 1 | 2) => {
                 let Some(uris) = arg(0) else { return Ok(()) };
-                // The second argument's base URI, else each node's own,
-                // else the stylesheet's. A fragment identifier names the
+                // The second argument's base URI, else each node's own;
+                // a string uses the stylesheet's. A fragment identifier names the
                 // element of the document with that ID (the documents
                 // are XML): `XTDE1160` when it is not a name, and no
                 // node when the document has no such element.
-                // A relative reference resolved against a second argument
-                // that has no base URI is XTDE1162 (section 20.1); a
-                // node without one, such as one of a source given as
-                // text, falls back to the stylesheet's. Spaces, which a
-                // URI cannot hold, are escaped.
+                // A relative reference with no base URI to resolve it
+                // against is XTDE1162 (section 20.1): the second
+                // argument has none, or without one the node that holds
+                // the reference has none, as a parentless text node and
+                // the nodes of a source given without an address. An
+                // atomic value resolves against the stylesheet's.
+                // Spaces, which a URI cannot hold, are escaped.
                 let has_base = arg(1).is_some();
                 let base = arg(1).unwrap_or_else(empty);
                 let fallback = format!("'{}'", base_uri.replace('\'', "''"));
@@ -1468,7 +1470,7 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                      for $Q{{{GEN_NS}}}u in $Q{{{GEN_NS}}}_uris \
                      for $Q{{{GEN_NS}}}s in data($Q{{{GEN_NS}}}u) \
                      let $Q{{{GEN_NS}}}r := if ({has}) then $Q{{{GEN_NS}}}b \
-                       else (if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else (), {fallback})[1] \
+                       else if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else {fallback} \
                      let $Q{{{GEN_NS}}}h := string($Q{{{GEN_NS}}}s) \
                      let $Q{{{GEN_NS}}}f := substring-after($Q{{{GEN_NS}}}h, '#') \
                      let $Q{{{GEN_NS}}}h := replace(if (contains($Q{{{GEN_NS}}}h, '#')) then substring-before($Q{{{GEN_NS}}}h, '#') else $Q{{{GEN_NS}}}h, ' ', '%20') \
@@ -3757,15 +3759,25 @@ fn bind_focus(e: &mut Expr, pos: &Name, last: &Name) {
 }
 
 /// Replaces every `fn:current()` in `e` by a reference to `v`; whether
-/// there was one.
-fn bind_current(e: &mut Expr, v: &Name) -> bool {
+/// there was one. With `absent`, `v` is empty where the expression has no
+/// context item, and a call that is evaluated there is `XTDE1360`
+/// (section 20.4.1); one that is not evaluated raises nothing.
+fn bind_current(e: &mut Expr, v: &Name, absent: bool) -> bool {
     let mut found = false;
     let _ = walk_exprs(e, &mut |x| {
         if let ExprKind::FunctionCall { name, args } = &x.kind
             && args.is_empty()
             && is_fn(name, "current")
         {
-            *x = var(v.clone());
+            *x = if absent {
+                if_(
+                    fn_("exists", vec![var(v.clone())]),
+                    var(v.clone()),
+                    error_call("XTDE1360", "current() is called without a context item"),
+                )
+            } else {
+                var(v.clone())
+            };
             found = true;
         }
         Ok(())
@@ -4037,7 +4049,7 @@ impl<'s> Gen<'s> {
             default_collation(&mut e, &c);
         }
         let v = self.fresh("current");
-        let e = if bind_current(&mut e, &v) {
+        let e = if bind_current(&mut e, &v, true) {
             let_(v, try_(ex(ExprKind::ContextItem), empty()), e)
         } else {
             e
@@ -5040,7 +5052,7 @@ impl Gen<'_> {
         // A pattern has no captured substrings (section 5.5.4).
         bind_regex_group(&mut p, None);
         let current = self.fresh("current");
-        let bound = bind_current(&mut p, &current);
+        let bound = bind_current(&mut p, &current, false);
         let test = self.match_expr(&p, x.clone());
         if bound { let_(current, x, test) } else { test }
     }

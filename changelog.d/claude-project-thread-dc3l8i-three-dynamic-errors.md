@@ -1,0 +1,5 @@
+- `urdr-xslt`: `current()` evaluated where there is no context item raises `XTDE1360`; before, it gave the empty sequence (X-05).
+- `urdr-xslt`: `document()` with a relative reference held in a node that has no base URI raises `XTDE1162`; before, the reference was resolved against the stylesheet (decision `sent-source-base-uri`, X-05).
+- `urdr-engine`, `urdr-validate-wasm`: a source document sent without a place of its own has the stylesheet's base URI, so the relative references it holds still resolve, and no document URI (X-05).
+- `urdr-xml-parse`: `ParseOptions::unnamed` builds a tree whose `base_uri` is its base URI but not its document URI (X-05).
+- `urdr-xml-serialize`: the `html` method asked for a version outside 1.0 to 5.0, and the `xhtml` method with such an `html-version`, raise `SESU0013` (X-05).

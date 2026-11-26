@@ -263,6 +263,29 @@ impl<'o, 'p> Markup<'o, 'p> {
     /// Writes a normalized sequence as a document.
     pub(crate) fn document(&mut self, parts: &[Part], declaration: bool) -> XdmResult<()> {
         let version = self.params.version.as_deref().unwrap_or("1.0");
+        // The HTML versions this serializer writes are those the
+        // Recommendation defines: 1.0 to 5.0 (Serialization 3.1,
+        // sections 6.1.2 and 7.4.1). Another one is not supported.
+        let html_version = match self.method {
+            Method::Html => self
+                .params
+                .html_version
+                .as_ref()
+                .or(self.params.version.as_ref()),
+            Method::Xhtml => self.params.html_version.as_ref(),
+            _ => None,
+        };
+        if let Some(requested) = html_version
+            && !requested
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| (1.0..=5.0).contains(&v))
+        {
+            return Err(XdmError::new(
+                "SESU0013",
+                format!("HTML version {requested} is not supported"),
+            ));
+        }
         if self.method != Method::Html {
             if version != "1.0" && version != "1.1" {
                 return Err(XdmError::new(

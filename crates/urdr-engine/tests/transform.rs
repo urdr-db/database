@@ -693,3 +693,67 @@ fn a_stylesheet_stored_in_latin_1_keeps_its_accents() {
     let out = run(&engine, "admin", &request("xsl/latin.xsl", None)).unwrap();
     assert_eq!(text(&out), "café");
 }
+
+#[test]
+fn a_source_sent_without_a_place_has_the_stylesheets_base_uri() {
+    // Decision `sent-source-base-uri`: `document()` resolves a relative
+    // reference a node holds against the node's base URI. A source that
+    // is sent and names no place has the stylesheet's, and no document
+    // URI.
+    let (_dir, engine) = engine();
+    let links = |declarations: &str| {
+        format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 {declarations}
+                 <xsl:output method="text"/>
+                 <!-- Named, so that the server reads them for the run. -->
+                 <xsl:variable name="read" select="doc('/dict/entries/e1.xml'), doc('/dict/lookup/e1.xml')"/>
+                 <xsl:template match="/">
+                   <xsl:value-of select="exists(document(link/@href)/entry intersect $read/entry), base-uri(link),
+                                         '[' || document-uri(/) || ']'"/>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+        )
+    };
+    store(&engine, "xsl/links.xsl", &links(""));
+    store(
+        &engine,
+        "xsl/streams.xsl",
+        &links(r#"<xsl:mode streamable="yes"/>"#),
+    );
+    store(&engine, "lookup/e1.xml", "<entry/>");
+    for stylesheet in ["xsl/links.xsl", "xsl/streams.xsl"] {
+        // No place: the reference resolves from the stylesheet.
+        let mut r = request(stylesheet, None);
+        r.source_text = Some(br#"<link href="../entries/e1.xml"/>"#.to_vec());
+        assert_eq!(
+            text(&run(&engine, "admin", &r).unwrap()),
+            format!("true urdr:/dict/{stylesheet} []"),
+            "{stylesheet}"
+        );
+        // A place of its own: from there, and that is its document URI.
+        let mut r = request(stylesheet, Some("lookup/unsaved.xml"));
+        r.source_text = Some(br#"<link href="e1.xml"/>"#.to_vec());
+        assert_eq!(
+            text(&run(&engine, "admin", &r).unwrap()),
+            "true urdr:/dict/lookup/unsaved.xml [urdr:/dict/lookup/unsaved.xml]",
+            "{stylesheet}"
+        );
+    }
+    // A node without a base URI has nothing to resolve against.
+    store(
+        &engine,
+        "xsl/parentless.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             <xsl:variable name="t" as="text()"><xsl:value-of select="'../entries/e1.xml'"/></xsl:variable>
+             <xsl:template match="/"><xsl:copy-of select="document($t), doc('/dict/entries/e1.xml')"/></xsl:template>
+           </xsl:stylesheet>"#,
+    );
+    let e = run(
+        &engine,
+        "admin",
+        &request("xsl/parentless.xsl", Some("entries/e1.xml")),
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("XTDE1162"), "{e}");
+}

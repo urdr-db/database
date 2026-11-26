@@ -48,7 +48,8 @@ pub struct TransformRequest {
     /// needs an initial template.
     pub source: Option<String>,
     /// The source document's absolute URI, for its base URI and
-    /// `fn:document-uri`. Empty for none.
+    /// `fn:document-uri`. Empty for none: the source then has the
+    /// stylesheet's base URI and no document URI.
     pub source_base: String,
     /// Modules and documents by absolute URI: every one the caller has
     /// found so far.
@@ -159,11 +160,19 @@ pub fn transform(request: &TransformRequest) -> Result<TransformReport, Transfor
     let space = SpaceRules::of(&stylesheet);
     let context_item = match &request.source {
         Some(text) => {
-            let base = (!request.source_base.is_empty()).then_some(request.source_base.as_str());
+            // A source without an address has the stylesheet's as its base
+            // URI, as on the server (decision `sent-source-base-uri`).
+            let own = !request.source_base.is_empty();
+            let base = if own {
+                &request.source_base
+            } else {
+                &request.base
+            };
             let tree = urdr_xslt::parse_source(
                 text.as_bytes(),
                 ParseOptions {
-                    base_uri: base,
+                    base_uri: (!base.is_empty()).then_some(base.as_str()),
+                    unnamed: !own,
                     ..ParseOptions::default()
                 },
                 &space,
