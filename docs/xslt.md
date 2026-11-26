@@ -273,7 +273,21 @@ stylesheet text
      the transformation ends. Only the same absolute URI counts, and the
      principal result is not checked. The markers are not part of a
      template's result: a template with `as` whose body may hold them
-     checks its type on the other items and passes the markers on;
+     checks its type on the other items and passes the markers on.
+     In a stylesheet that also has an `xsl:try`, a result document that
+     was finished stays when a later error is caught (decision
+     `result-documents-in-try`), though the error drops the value of the
+     `xsl:try` and the markers in it. There each marker goes through
+     `urdr:result-document` with its resolved URI once its content is
+     evaluated: the evaluator notes it for the run and raises `XTDE1490`
+     at that call for a URI that is taken, so an `xsl:catch` sees the
+     error with the place of the instruction. The module ends with one
+     more map, whose `#finished-result-documents` entry is
+     `urdr:result-documents()`; `transform.rs` takes it out of the
+     result and adds the markers the result no longer has. A marker
+     carries its URI under `uri`, which tells those apart. A stylesheet
+     without `xsl:try` is generated as before, and its second result
+     with one URI is found when the transformation ends;
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a

@@ -122,6 +122,13 @@ it hands every result back, and you decide where they go (decision
   with an empty `href`.
 - **Clients:** `transform` returns a list, main result first.
 
+No two results may have the same `href` (`err:XTDE1490`). When an
+`xsl:try` catches an error, what it had written to its own result is
+undone, but a result document it had finished before the error stays,
+and its `href` stays taken: writing it again, in the `xsl:catch` too, is
+`err:XTDE1490`. The document that was being written when the error came
+is dropped, and its `href` is free (decision `result-documents-in-try`).
+
 ## Limits and errors
 
 A transformation runs under the same limits as a query: the server's
