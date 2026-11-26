@@ -37,6 +37,19 @@ const STUDIO_CSP: &str = "default-src 'self'; script-src 'self'; \
      connect-src 'self' wss:; object-src 'none'; base-uri 'none'; \
      form-action 'none'; frame-ancestors 'none'";
 
+/// The page Studio shows a stylesheet's HTML output in (decision
+/// `preview-page`). Studio frames it, sandboxed and without Studio's
+/// origin, and sends it the output.
+const PREVIEW_PAGE: &str = "preview.html";
+
+/// The preview page's policy, the same as its own `<meta>`: the output's
+/// styles, images, fonts and media load from the web, as in a browser,
+/// and no script runs but the page's own. Only Studio may frame it.
+const PREVIEW_CSP: &str = "default-src 'none'; script-src 'self'; \
+     style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; \
+     font-src 'self' data: https: http:; media-src 'self' data: https: http:; \
+     form-action 'none'; frame-ancestors 'self'";
+
 /// The browser-facing settings of a server.
 #[derive(Clone, Default)]
 pub struct Web {
@@ -178,14 +191,20 @@ impl Studio {
         } else {
             "no-cache"
         };
+        // Studio's pages may not be framed; the preview page may, by Studio.
+        let (policy, frames) = if name == PREVIEW_PAGE {
+            (PREVIEW_CSP, "SAMEORIGIN")
+        } else {
+            (STUDIO_CSP, "DENY")
+        };
         Some(Page {
             status: 200,
             headers: vec![
                 ("Content-Type", file.content_type.to_owned()),
                 ("Cache-Control", cache.to_owned()),
-                ("Content-Security-Policy", STUDIO_CSP.to_owned()),
+                ("Content-Security-Policy", policy.to_owned()),
                 ("X-Content-Type-Options", "nosniff".to_owned()),
-                ("X-Frame-Options", "DENY".to_owned()),
+                ("X-Frame-Options", frames.to_owned()),
                 ("Referrer-Policy", "no-referrer".to_owned()),
                 ("Cross-Origin-Opener-Policy", "same-origin".to_owned()),
             ],
@@ -353,6 +372,30 @@ mod tests {
         );
         assert!(script.body.is_empty(), "HEAD has no body");
         assert_eq!(script.length, 3);
+
+        assert_eq!(header(&index, "X-Frame-Options").unwrap(), "DENY");
+
+        // The preview page loads styles from the web and may be framed by
+        // Studio; its script is served as Studio's are.
+        std::fs::write(dir.path().join("preview.html"), "<!doctype html>").unwrap();
+        std::fs::write(dir.path().join("preview.js"), "x()").unwrap();
+        let studio = Studio::load(dir.path()).unwrap();
+        let preview = studio.page("GET", "/studio/preview.html").unwrap();
+        assert_eq!(preview.status, 200);
+        let policy = header(&preview, "Content-Security-Policy").unwrap();
+        assert!(policy.contains("frame-ancestors 'self'"), "{policy}");
+        assert!(
+            policy.contains("style-src 'self' 'unsafe-inline' https:"),
+            "{policy}"
+        );
+        assert!(policy.contains("script-src 'self';"), "{policy}");
+        assert_eq!(header(&preview, "X-Frame-Options").unwrap(), "SAMEORIGIN");
+        let script = studio.page("GET", "/studio/preview.js").unwrap();
+        assert!(
+            header(&script, "Content-Security-Policy")
+                .unwrap()
+                .contains("frame-ancestors 'none'")
+        );
 
         let moved = studio.page("GET", "/studio").unwrap();
         assert_eq!(moved.status, 301);
