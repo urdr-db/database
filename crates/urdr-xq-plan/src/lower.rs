@@ -1579,6 +1579,7 @@ impl<'m> Lower<'m> {
         self.scope.truncate(mark);
         Ok(OpKind::Typeswitch {
             operand,
+            named: crate::NamedCases::of(&out),
             cases: out,
             default_var,
             default,

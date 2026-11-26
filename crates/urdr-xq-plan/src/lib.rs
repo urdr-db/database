@@ -58,6 +58,7 @@ mod typecheck;
 mod types;
 mod visit;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
 
@@ -596,6 +597,9 @@ pub enum OpKind {
         operand: Box<Op>,
         /// The cases, tried in order.
         cases: Vec<TypeCase>,
+        /// The cases the typeswitch begins with, by the element name each
+        /// asks for, where that finds a case faster than trying them.
+        named: Option<Arc<NamedCases>>,
         /// The default case's variable.
         default_var: Option<LocalVar>,
         /// The default result.
@@ -1283,6 +1287,77 @@ pub struct TypeCase {
     pub types: Vec<SeqType>,
     /// The result.
     pub ret: Op,
+}
+
+/// The cases a `typeswitch` begins with that each match exactly one
+/// element of one name and nothing else (`case element(p:name)`: no
+/// occurrence indicator, no type, no wildcard, one type in the case), by
+/// that name. An operand that is one element is looked up here instead
+/// of being tried against each case; whatever the table has no case for
+/// goes on with the cases after these. The table is a hint: the cases
+/// say what the typeswitch means.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NamedCases {
+    /// How many cases the table covers: the first `count`.
+    pub count: usize,
+    /// From a local name to the namespaces (`""` for none) that have a
+    /// case, each with the number of its first case.
+    by_local: HashMap<Arc<str>, Vec<(Arc<str>, usize)>>,
+}
+
+impl NamedCases {
+    /// How many leading cases make a table worth having: fewer are
+    /// tried in order as fast.
+    const MIN: usize = 4;
+
+    /// The table of the cases `cases` begins with, if they are enough.
+    #[must_use]
+    pub fn of(cases: &[TypeCase]) -> Option<Arc<Self>> {
+        let mut table = Self::default();
+        for (number, case) in cases.iter().enumerate() {
+            let Some((namespace, local)) = case.one_named_element() else {
+                break;
+            };
+            let same_local = table.by_local.entry(Arc::clone(local)).or_default();
+            // Of two cases for one name the first is the one that matches.
+            if !same_local.iter().any(|(ns, _)| ns == namespace) {
+                same_local.push((Arc::clone(namespace), number));
+            }
+            table.count = number + 1;
+        }
+        (table.count >= Self::MIN).then(|| Arc::new(table))
+    }
+
+    /// The number of the case that matches an element of this name
+    /// (`namespace` is `""` for none), if the table has one.
+    #[must_use]
+    pub fn case(&self, namespace: &str, local: &str) -> Option<usize> {
+        let same_local = self.by_local.get(local)?;
+        let (_, number) = same_local.iter().find(|(ns, _)| &**ns == namespace)?;
+        Some(*number)
+    }
+}
+
+impl TypeCase {
+    /// The namespace and local name of the element this case asks for,
+    /// when it matches exactly one element of that name and nothing
+    /// else.
+    fn one_named_element(&self) -> Option<(&Arc<str>, &Arc<str>)> {
+        match self.types.as_slice() {
+            [
+                SeqType {
+                    item:
+                        Some(ItemTest::Node(NodeTest::Name {
+                            kind: NodeKind::Element,
+                            namespace: Some(namespace),
+                            local: Some(local),
+                        })),
+                    occurrence: Occurrence::One,
+                },
+            ] => Some((namespace, local)),
+            _ => None,
+        }
+    }
 }
 
 /// A name test on error codes: `(namespace, local)`, `None` matching any.
