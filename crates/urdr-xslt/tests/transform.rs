@@ -1349,6 +1349,52 @@ fn groups_by_key_and_by_adjacent_keys() {
 }
 
 #[test]
+fn shallow_copy_copies_whole_what_no_rule_matches_inside() {
+    // An element in which no rule of a shallow-copy mode can match is
+    // copied in one step. The result is the one the rule gives node by
+    // node, which a rule that names no element (and matches nothing)
+    // brings back.
+    let source = r#"<r xmlns:p="urn:p" xml:base="http://example.com/b/"><a x="1" p:y="2"><p:b xmlns:q="urn:q" xml:base="sub/">t<!--c--><?pi d?><c xmlns="" z="3"><d/>u</c></p:b><c/></a><e xmlns="urn:d"><f/><c xmlns=""><g/></c></e>tail</r>"#;
+    let out = |rules: &str| {
+        let body = format!(
+            r#"<xsl:mode name="m" on-no-match="shallow-copy"/>{rules}
+<xsl:template match="/" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xsl:variable name="t"><xsl:apply-templates select="node()" mode="m"><xsl:with-param name="tp" select="'T'" tunnel="yes"/></xsl:apply-templates></xsl:variable>
+  <out>
+    <final><xsl:apply-templates select="node()" mode="m"/></final>
+    <temp><xsl:copy-of select="$t"/></temp>
+    <facts n="{{count($t//node())}} {{count($t//@*)}}" base="{{distinct-values($t//* ! base-uri(.))}}"
+           untyped="{{distinct-values(($t//* ! (. instance of element(*, xs:untyped)), $t//@* ! (. instance of attribute(*, xs:untypedAtomic))))}}"
+           prefixes="{{$t//* ! string-join(sort(in-scope-prefixes(.)), ',')}}"
+           fresh="{{empty($t//node() intersect //node())}} {{$t/*/.. instance of document-node()}}"/>
+    <leaf><xsl:apply-templates select="//a/@x, //comment(), //d" mode="m"/></leaf>
+  </out>
+</xsl:template>"#
+        );
+        run(&body, source)
+    };
+    let guard = r#"<xsl:template match="text()[false()]" mode="m"/>"#;
+    let named = r#"<xsl:template match="c" mode="m"><xsl:param name="tp" tunnel="yes"/><C p="{position()}/{last()}" t="{$tp}"><xsl:apply-templates select="@*, node()" mode="m"/></C></xsl:template>"#;
+    let absent = r#"<xsl:template match="zzz | p:zzz" mode="m" xmlns:p="urn:p">no</xsl:template>"#;
+    let five = r#"<xsl:template match="c | k1 | k2 | k3 | k4" mode="m"><C/></xsl:template>"#;
+    for rules in ["", named, absent, five] {
+        assert_eq!(out(rules), out(&format!("{rules}{guard}")), "{rules}");
+    }
+    // Nothing matches: every node is copied, none is the source's.
+    let whole = out("");
+    assert!(whole.contains(r#"fresh="true true""#), "{whole}");
+    assert!(whole.contains(r#"<c z="3"><d/>u</c>"#), "{whole}");
+    // A rule for `c` is applied at every depth, with its tunnel
+    // parameter and its position among its siblings.
+    let with_c = out(named);
+    assert_eq!(with_c.matches("<C ").count(), 6, "{with_c}");
+    assert!(
+        with_c.contains(r#"<C p="5/5" t="T" z="3"><d/>u</C>"#),
+        "{with_c}"
+    );
+}
+
+#[test]
 fn xslt_error_codes_for_engine_errors() {
     let doc_attr = r#"<xsl:template match="/"><xsl:document><xsl:attribute name="a"/></xsl:document></xsl:template>"#;
     assert_eq!(error(doc_attr, "<a/>"), "XTDE0420");
