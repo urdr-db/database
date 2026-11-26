@@ -15,8 +15,9 @@
 # nothing runs it automatically.
 #
 # SCALE (0.2 by default) is urdr-evalbench's --scale: the count per item
-# does not depend on it, and a small one keeps the run short. Needs
-# valgrind. Prints a Markdown table.
+# does not depend on it, and a small one keeps the run short. OLD=1 runs
+# the query cases with --old, the way function bodies ran before they
+# were prepared. Needs valgrind. Prints a Markdown table.
 set -euo pipefail
 
 work=${1:-target/evalbench}
@@ -43,7 +44,7 @@ trap 'rm -f "$log"' EXIT
 count() {
     local line collected
     line=$(valgrind --tool=callgrind --callgrind-out-file=/dev/null \
-        "$bin" "$work" --scale "$scale" --case "$1" --untimed "$2" 2>"$log") || {
+        "$bin" "$work" --scale "$scale" --case "$1" --untimed "$2" ${OLD:+--old} 2>"$log") || {
         cat "$log" >&2
         exit 1
     }

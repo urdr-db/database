@@ -457,49 +457,114 @@ fn bind_parameters(
     span: Span,
 ) -> R<Env> {
     for (p, value) in params.iter().zip(args) {
-        let what = || format!("the argument for ${}", p.var.name);
-        let as_it_is = match (&p.ty, value.as_slice()) {
-            // One value of the declared type already, the common case of
-            // a typed parameter: nothing to convert.
-            (Some(ty), [item]) => fits_as_it_is(item, ty),
-            _ => false,
-        };
-        let value = if as_it_is {
-            value
-        } else if keeps_items(p.ty.as_ref()) {
-            // The value is passed as it is: the parameter gets the
-            // caller's sequence itself, not a copy, so a filter over it
-            // in the body sees the same sequence on every call (and can
-            // use a lookup table, `crate::keyed`).
-            if let Some(ty) = &p.ty
-                && !matches_type(value.as_slice(), ty)
-            {
-                return Err(older_conversion_error(
-                    type_error(format!("{} does not match its declared type", what()), span),
-                    cx,
-                ));
-            }
-            value
-        } else {
-            Sequence::from(
-                convert(
-                    value.iter().cloned().collect(),
-                    p.ty.as_ref(),
-                    &what(),
-                    span,
-                )
-                .map_err(|e| older_conversion_error(e, cx))?,
-            )
-        };
-        env = env.bind(p.var.id, value);
+        env = env.bind(p.var.id, parameter(p, value, cx, span)?);
     }
     Ok(env)
+}
+
+/// The argument `value` as the value of parameter `p`: converted to the
+/// declared type by the function conversion rules.
+///
+/// What most calls pass, a value for a parameter without a type or one
+/// value of the declared type already, is decided in the caller's own
+/// code; the rest is [`parameter_converted`].
+#[inline(always)]
+pub(crate) fn parameter(p: &Param, value: Sequence, cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    match (&p.ty, value.as_slice()) {
+        // Nothing to check and nothing to convert.
+        (None, _) => Ok(value),
+        (Some(ty), [item]) if fits_as_it_is(item, ty) => Ok(value),
+        _ => parameter_converted(p, value, cx, span),
+    }
+}
+
+/// [`parameter`] for a value that is not seen at once to be of the
+/// declared type.
+fn parameter_converted(p: &Param, value: Sequence, cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    let what = || format!("the argument for ${}", p.var.name);
+    if keeps_items(p.ty.as_ref()) {
+        // The value is passed as it is: the parameter gets the caller's
+        // sequence itself, not a copy, so a filter over it in the body
+        // sees the same sequence on every call (and can use a lookup
+        // table, `crate::keyed`).
+        if let Some(ty) = &p.ty
+            && !matches_type(value.as_slice(), ty)
+        {
+            return Err(older_conversion_error(
+                type_error(format!("{} does not match its declared type", what()), span),
+                cx,
+            ));
+        }
+        return Ok(value);
+    }
+    Ok(Sequence::from(
+        convert(
+            value.iter().cloned().collect(),
+            p.ty.as_ref(),
+            &what(),
+            span,
+        )
+        .map_err(|e| older_conversion_error(e, cx))?,
+    ))
+}
+
+/// Runs the body of the declared function `f` for a call with `args`.
+/// The body runs from its prepared form ([`crate::prepared`]) unless the
+/// evaluator has no step for its outermost operator, or the run is one
+/// the steps are not made for ([`crate::prepared::runs`]).
+#[inline(always)]
+fn invoke(
+    f: &urdr_xq_plan::UserFunction,
+    body: &Op,
+    args: Vec<Sequence>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Returned> {
+    if crate::prepared::runs(cx.q.ctx)
+        && args.len() == f.params.len()
+        && let Some(prepared) = crate::prepared::body(f, &cx.q.functions)
+        && prepared.runs()
+    {
+        return invoke_prepared(f, prepared, args, cx, span);
+    }
+    invoke_body(
+        &f.params,
+        f.ret.as_ref(),
+        body,
+        Env::default(),
+        args,
+        cx,
+        span,
+    )
+}
+
+/// [`invoke_body`] for a prepared body: the same steps in the same
+/// order, with the arguments as the first places of the call's frame
+/// instead of one binding each.
+fn invoke_prepared(
+    f: &urdr_xq_plan::UserFunction,
+    body: &crate::steps::Body,
+    mut args: Vec<Sequence>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Returned> {
+    let _depth = cx.q.enter(span)?;
+    // Every call is a chance to stop a long-running query.
+    cx.q.ctx.interrupt.check(span)?;
+    for (p, value) in f.params.iter().zip(args.iter_mut()) {
+        *value = parameter(p, std::mem::take(value), cx, span)?;
+    }
+    if args.len() < body.places {
+        args.resize(body.places, Sequence::empty());
+    }
+    let out = crate::prepared::Run::new(body_context(cx, Env::default()), args).body(body)?;
+    returned(out, f.ret.as_ref(), span)
 }
 
 /// The context the body of a function runs in: no focus, the module's
 /// own static context, and `env` for its variables.
 #[inline(always)]
-fn body_context<'q>(cx: &Cx<'q>, env: Env) -> Cx<'q> {
+pub(crate) fn body_context<'q>(cx: &Cx<'q>, env: Env) -> Cx<'q> {
     Cx {
         q: Rc::clone(&cx.q),
         focus: None,
@@ -580,7 +645,7 @@ fn invoke_body(
 /// against the declared result type and converted to it. No item and one
 /// item that the type leaves as it is are returned without a list.
 #[inline(never)]
-fn returned(out: crate::eval::Few, ret: Option<&SeqType>, span: Span) -> R<Returned> {
+pub(crate) fn returned(out: crate::eval::Few, ret: Option<&SeqType>, span: Span) -> R<Returned> {
     use crate::eval::Few;
     match (out, ret) {
         (Few::None, None) => Ok(Returned::Single(None)),
@@ -637,15 +702,7 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
         });
     };
     if f.memo == urdr_xq_plan::Memo::Never {
-        return invoke_body(
-            &f.params,
-            f.ret.as_ref(),
-            body,
-            Env::default(),
-            args,
-            cx,
-            span,
-        );
+        return invoke(f, body, args, cx, span);
     }
     // A memo function called with nodes and atomic values only: the same
     // arguments give the same result for the rest of the run. The key
@@ -684,15 +741,7 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
     // from being kept) and `fn:trace` output.
     let observed = || (urdr_xdm::TreeId::allocated(), cx.q.traces.get());
     let before = observed();
-    let out = invoke_body(
-        &f.params,
-        f.ret.as_ref(),
-        body,
-        Env::default(),
-        args,
-        cx,
-        span,
-    )?;
+    let out = invoke(f, body, args, cx, span)?;
     if let Some(key) = key
         && (f.memo == urdr_xq_plan::Memo::Always || before == observed())
     {
@@ -1331,18 +1380,41 @@ pub(crate) fn library_single(
     Some(match library_call(f, args, cx, span)? {
         Ok(Few::None) => Ok(None),
         Ok(Few::One(item)) => Ok(Some(item)),
-        Ok(Few::Many(_)) => Err(type_error(
-            format!("{} gave more than the one item of its type", f.local),
-            span,
-        )),
+        Ok(Few::Many(_)) => Err(more_than_its_type(f, span)),
         Err(e) => Err(e),
     })
+}
+
+/// Whether a call of `f` with `arity` arguments is one [`library_call`]
+/// answers in the 3.1 language without compatibility mode, and that
+/// [`crate::eval::streamed_call`] never does: the function library is
+/// given the arguments whole. Then the rules for the arguments
+/// ([`library_given`]), and whether the function's type allows one item
+/// at most ([`library_single`]).
+pub(crate) fn library_shape(
+    f: &BuiltinFunction,
+    arity: usize,
+) -> Option<(Option<&'static [ArgumentRule]>, bool)> {
+    let known = Known::of(f)?;
+    if arity >= Known::KEPT || !known.plain || crate::eval::may_stream(f) {
+        return None;
+    }
+    Some((known.rules[arity].as_deref(), known.single[arity]))
+}
+
+/// `XPTY0004` for a built-in function that gave more than the one item
+/// of its type.
+pub(crate) fn more_than_its_type(f: &BuiltinFunction, span: Span) -> DynamicError {
+    type_error(
+        format!("{} gave more than the one item of its type", f.local),
+        span,
+    )
 }
 
 /// [`library_call`] once the arguments are evaluated: they are converted
 /// as [`converted`] converts them in the 3.1 language without
 /// compatibility mode, and handed to the library.
-fn library_given(
+pub(crate) fn library_given(
     f: &BuiltinFunction,
     rules: Option<&[ArgumentRule]>,
     given: &mut [Sequence],
@@ -1570,7 +1642,7 @@ fn cast_untyped(arg: Vec<Item>, target: AtomicType, span: Span) -> R<Vec<Item>> 
 /// function, read from the parameter's type as the specification writes
 /// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArgumentRule {
+pub(crate) enum ArgumentRule {
     /// Passed as it is: the function treats an untyped value as a string
     /// or takes any item.
     Keep,

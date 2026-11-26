@@ -1102,15 +1102,19 @@ and half of a stack that has less than twice that). The reserve is for
 what one function body puts on the stack before it calls again: a body
 nested as deeply as the parser accepts takes up to 1.7 MiB in a release
 build. A query so nests its calls as deeply as the stack allows: on a
-16 MiB stack, in a release build, about 1,200 levels of a function that
-adds one to its own result, about 2,500 of one that builds an element
-around its own call and about 680 of one that calls itself inside a map
+16 MiB stack, in a release build, about 4,000 levels of a function that
+adds one to its own result, about 5,600 of one that builds an element
+around its own call and about 700 of one that calls itself inside a map
 and an array, where the count allows 200 of each. And a function whose
 levels are large stops in time, which a count cannot promise: one level
-takes from 6 to 22 KB in a release build and from 35 to 150 KB in a
+takes from 2.5 to 20 KB in a release build and from 14 to 150 KB in a
 debug build, by what the function does between being called and calling
-again, so 200 levels are anything from 1.2 to 4.4 MiB (7 to 30 MiB in a
-debug build).
+again, so 200 levels are anything from 0.5 to 4 MiB (3 to 30 MiB in a
+debug build). A body that runs from its prepared steps
+([prepared function bodies](#prepared-function-bodies)) takes less stack
+for a level than the same body did before: the first of these functions
+nested about 1,800 levels deep and the second about 2,400.
+The test `prepared_bodies_nest_as_deeply_as_the_old_way` keeps it so.
 
 The statement is the thread's, not the run's or its `DynamicContext`: a
 context is a value that may be used on any thread, and a context that
@@ -1178,6 +1182,90 @@ A call with placeholders (`substring(?, 2)`, `$f(?, 10)`,
 evaluated at once and give a new function item whose parameters are the
 placeholders, in order. Calling it fills them in and calls the original
 function, map or array.
+
+### Prepared function bodies
+
+The evaluator as described so far decides at every operator, on every
+visit, how to run it: it looks at the kind of the operator, asks whether
+it is one of the single values, and finds a local variable by its number
+in a chain of bindings, with one allocation for each binding. For the
+body of a declared function that is now decided once. Function bodies
+are what runs most in a transformation, since a template is a function.
+
+The first time a function is called its body is prepared
+(`urdr_xq_exec::steps`). Each operator becomes a step that knows its
+operands and what was decided about it, and every local variable of the
+body, the parameters first, gets a numbered place. A call has a frame
+with one slot for each place, and a variable is read from its slot. The
+frames of nested calls are one list that grows and shrinks, and the
+focus and the static context are changed where they are and put back, so
+neither a call nor a turn of a loop copies a context. The prepared body
+is kept with the function in the plan (`urdr_xq_plan::Kept`, a slot the
+plan does not look into), so every run of a plan shares it, also a plan
+from the plan cache. A copy of a function, which a rewrite of the plan
+makes before it changes the body, starts without one.
+
+A sequence is not a stream that is pulled here. A step hands its items,
+one at a time, to whoever takes them (`Run::push`), and the taker says
+after each item whether it wants more. `exists(local:f())`, a predicate
+and a general comparison so still stop the body at the item that
+decides, and nothing is computed that the streams would not compute.
+The taker is called in the focus and the static context of the
+expression whose items it takes, not in those of the step that makes
+them. Since items are handed on while the expression that makes them is
+still running, no two variables of a body share a place, also when one
+is out of scope where the other is bound
+(`for $a in (for $b in 1 to 3 return $b) return $a` binds `$a` while
+`$b` is still read).
+
+A body called in the content of a node constructor is built straight
+into the open node (`urdr_xq_exec::building`), as `Builder::walk` builds
+operators ([node constructors](#node-constructors)): sequences,
+conditionals, `let` and `for` clauses, a simple map, the code of a
+library module and calls of declared functions are gone through, and an
+element, attribute or text constructor found there writes into the tree
+that is being built. `urdr:attributes-first` of one argument, which XSLT
+puts around the content of the elements it makes, is gone through under
+its rules too.
+
+These operators have steps: literals, local variables, the context item,
+the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
+`fn:exists`, `fn:empty` and `fn:count` of a local variable, FLWOR
+expressions of `let`, `for` and `where` clauses, arithmetic, general and
+value comparisons, `instance of`, a call of a built-in function that the
+library answers from its arguments, a call of a declared function, the
+simple map, the code of a library module, and element, attribute and
+text constructors whose name is written in the query. Every other
+operator is kept as it is (`StepKind::Old`) with the list of the
+variables it reads, and runs as described above, with those variables
+bound for it from their places. A body is so prepared whatever it holds,
+and operators get steps one kind at a time. A body whose outermost
+operator has no step is not run from steps.
+
+Only function bodies run this way so far; the body of the query itself
+runs as before. And only under the rules of version 3.1 without XPath
+1.0 compatibility mode: the steps do not have the argument and operand
+rules of the older versions. `DynamicContext::old_evaluation` runs every
+body the old way, which is there for as long as both ways are, so that
+one can be checked against the other.
+
+The answers, the order in which the parts are computed, the errors and
+where they are placed (an error that leaves the code of a module is
+still marked with the module), what counts against the memory limit,
+where a query can be cancelled and the count of nested calls are those
+of the old way. `crates/urdr-xq-exec/tests/prepared_steps.rs` puts each
+expression into each place that asks for a value in another way (a
+function body, an argument, an operand, a condition, a `let`, a loop,
+the content of an element, an attribute value, the code of a module) and
+compares the whole answer, or the whole error, with what
+`old_evaluation` gives.
+
+When this came in (26 Nov 2026), a template of a stylesheet cost 29%
+fewer instructions, a call from one function's body to another 32% fewer
+and a call from the body of the query 5% fewer; the TEI transformation
+cost 7.2% fewer and asked the allocator 42 million times instead of 54.
+The cases and the numbers are in
+[benchmarks](../testing/benchmarks.md#evaluator-work-per-item).
 
 ### Maps and arrays
 

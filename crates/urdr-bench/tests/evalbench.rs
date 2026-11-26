@@ -9,10 +9,11 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_urdr-evalbench");
 
-const CASES: [&str; 11] = [
+const CASES: [&str; 12] = [
     "loop",
     "builtin",
     "call",
+    "recursion",
     "construct",
     "construct-into",
     "construct-call",
@@ -57,6 +58,15 @@ fn every_case_runs_at_a_small_scale() {
         let ns: f64 = cells[4].parse().unwrap();
         assert!(items >= 1000, "{row}");
         assert!(ns > 0.0, "{row}");
+    }
+}
+
+#[test]
+fn the_old_way_runs_the_query_cases_too() {
+    for case in ["call", "recursion", "construct-call"] {
+        let new = run(&["--scale", "0.01", "--case", case, "--untimed", "1"]);
+        let old = run(&["--scale", "0.01", "--case", case, "--untimed", "1", "--old"]);
+        assert_eq!(new, old, "{case}");
     }
 }
 
