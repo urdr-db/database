@@ -1,0 +1,2 @@
+- `urdr-xq-exec`: `evaluate_to_document` runs a plan and builds its result into a document node, the one `document { $value }` makes of the result, without building the result's nodes first and copying them (X-02).
+- `urdr-xslt`: the principal result tree is built that way where the whole result is that tree: no `xsl:result-document` in the stylesheet, no raw results asked for, no `item-separator`. The tree is the same; a transformation that mostly makes elements runs about a tenth to a quarter faster (X-02).

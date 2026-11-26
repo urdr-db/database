@@ -31,7 +31,7 @@
 mod axis;
 mod compat;
 mod construct;
-pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT};
+pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
 pub use flwor::ORDER_KEYS;
 mod documents;
 mod eval;
@@ -1097,6 +1097,29 @@ pub fn evaluate_updating(
     let items = eval::run_updating(plan, context, std::rc::Rc::clone(&pending));
     let (items, _held) = eval::collect(items, context, plan.span)?;
     Ok((Sequence::from(items), pending.take()))
+}
+
+/// Runs a plan to completion and builds its result into a new document
+/// node with the base URI `base_uri`: the node that `document { $value }`
+/// makes of the result of [`evaluate_to_sequence`], under
+/// `construction preserve` and `copy-namespaces preserve, inherit`. The
+/// nodes the query constructs for the result are built straight into the
+/// document where they would be built and then copied (see
+/// `docs/query/evaluation.md`, node constructors), so a host that wants a
+/// result tree, as XSLT does, does not pay for that copy.
+///
+/// # Errors
+/// The first dynamic error. An item that cannot be added is found when
+/// it comes, before the items after it are computed. A map or function
+/// item in the result is `SENR0001`; an attribute or namespace node is
+/// `XPTY0004` with a message that starts with [`RESULT_CONTENT`].
+pub fn evaluate_to_document(
+    plan: &Op,
+    context: &DynamicContext,
+    base_uri: Option<&str>,
+) -> Result<Sequence, DynamicError> {
+    let document = eval::run_document(plan, context, base_uri)?;
+    Ok(Sequence::from(vec![document]))
 }
 
 /// Runs a plan to completion and collects the result.

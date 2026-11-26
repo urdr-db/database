@@ -607,7 +607,14 @@ stylesheet text
    raw result becomes a document node as `xsl:document` would make it,
    or, when the output definition sets an `item-separator`, by the
    serializer's sequence normalization: the separator between items,
-   atomic values as text (section 2.3.6).
+   atomic values as text (section 2.3.6). Where the whole result is the
+   principal result and becomes a tree as it is (the stylesheet has no
+   `xsl:result-document`, raw results are not asked for, and there is no
+   `item-separator`), the engine builds the result straight into that
+   document node (`evaluate_to_document`) instead of handing over a
+   sequence whose nodes are then copied into one. The tree is the same.
+   Of two errors, one in an item that cannot be part of a tree and a
+   later one of the stylesheet's, the first is now reported.
 8. **Output definitions** (`output.rs`). `xsl:output` and the attributes
    of `xsl:result-document` become serializer parameters. Without a
    `method`, a result whose first element is an `html` in no namespace

@@ -1232,6 +1232,23 @@ otherwise; there a copy keeps `is-id` and `is-idrefs`, as XSLT requires
 (`LowerOptions::strip_keeps_ids`), while XQuery keeps them only for
 `xml:id`.
 
+A host that wants the whole result of a query as one tree can have it
+built that way: `evaluate_to_document` gives the document node that
+`document { $value }` makes of the result of `evaluate_to_sequence`,
+under `construction preserve` and `copy-namespaces preserve, inherit`,
+with a base URI the host names. The body of the query is then the
+content of that document node, so the walk above starts at the top: the
+nodes the query constructs for its result are built in the document, and
+only nodes that come from elsewhere (a variable, a path) are copied.
+Each node keeps the types its own constructor gives it, whatever the
+construction mode of the code that made it, as its copy would. A map or
+function item in the result is `SENR0001`, the error serialization has
+for a result that cannot become a tree, and an attribute or namespace
+node is `XPTY0004`; such an item is found when it comes, before the
+items after it are computed, so of two errors the first is reported
+(`crates/urdr-xq-exec/tests/result_document.rs` asks each case both
+ways). XSLT builds its principal result tree with it.
+
 ### String constructors
 
 A string constructor (``` ``[Hello `{$name}`!]`` ```, XQuery 3.1 section
