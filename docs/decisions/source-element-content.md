@@ -17,7 +17,9 @@ built from an Infoset, and tests of the XSLT 3.0 suite count on it
 Nothing else changes. Queries (`fn:doc`, `fn:parse-xml`) and stored documents keep
 every character, so stored documents still round-trip exactly
 (invariant 21); a stored document carries no DTD, so a transformation
-that reads one from the database sees the whitespace it was stored with.
+that reads one from the database sees the whitespace it was stored
+with, unless its own `xsl:strip-space` removes it (decision
+[`strip-space-read-documents`](strip-space-read-documents.md)).
 The alternative, dropping the whitespace wherever a document is parsed,
 would have changed what the database stores.
 

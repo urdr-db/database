@@ -89,6 +89,44 @@ fn a_stored_stylesheet_runs_over_a_stored_document() {
 }
 
 #[test]
+fn whitespace_stripping_applies_to_the_documents_the_stylesheet_reads() {
+    // Decision `strip-space-read-documents`: as for the `Transform`
+    // request, stored documents read with `fn:doc` follow the
+    // stylesheet's `xsl:strip-space`.
+    let (_dir, engine) = engine();
+    engine
+        .session("admin")
+        .store_document(
+            "dict",
+            "lookup/spaced.xml",
+            StoreMode::Upsert,
+            b"<labels>\n  <label>a</label>\n  <label>b</label>\n</labels>".to_vec(),
+        )
+        .unwrap();
+    for (declaration, nodes) in [(r#"<xsl:strip-space elements="labels"/>"#, "2"), ("", "5")] {
+        let out = query(
+            &engine,
+            "admin",
+            &format!(
+                r#"fn:transform(map {{
+                     "stylesheet-text": '<xsl:stylesheet version="3.0"
+                         xmlns:xsl="http://www.w3.org/1999/XSL/Transform">{declaration}
+                       <xsl:output method="text"/>
+                       <xsl:template name="xsl:initial-template">
+                         <xsl:value-of select="count(doc(&apos;/dict/lookup/spaced.xml&apos;)/labels/node())"/>
+                       </xsl:template>
+                     </xsl:stylesheet>',
+                     "stylesheet-base-uri": "/dict/xsl/",
+                     "delivery-format": "serialized"
+                   }})?output"#
+            ),
+        )
+        .unwrap();
+        assert_eq!(out, vec![nodes.to_owned()], "{declaration}");
+    }
+}
+
+#[test]
 fn a_stylesheet_text_runs_over_a_constructed_node() {
     let (_dir, engine) = engine();
     let out = query(

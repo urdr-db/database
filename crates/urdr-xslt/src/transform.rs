@@ -1174,6 +1174,7 @@ macro_rules! forward_files {
         }
     };
 }
+pub(crate) use forward_files;
 
 /// The documents of `inner`, with a note of each URI `fn:doc` or
 /// `fn:unparsed-text` read, for `XTDE1500`.
