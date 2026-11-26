@@ -2663,6 +2663,63 @@ fn an_error_in_a_pattern_predicate_is_no_match() {
 }
 
 #[test]
+fn catch_tells_where_the_error_was_raised() {
+    // What the catch reports of an error in `content`, which starts line 3
+    // of the stylesheet; line 5 has a template to call.
+    let caught = |content: &str| {
+        run(
+            &format!(
+                "\n<xsl:template name=\"xsl:initial-template\" xmlns:err=\"http://www.w3.org/2005/xqt-errors\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xsl:try>\n\
+                 {content}\n\
+                 <xsl:catch errors=\"*\" select=\"$err:module, $err:line-number, $err:column-number\"/></xsl:try></xsl:template>\n\
+                 <xsl:template name=\"t\"><xsl:param name=\"p\" as=\"xs:integer\" select=\"'x'\" xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"/><xsl:message terminate=\"yes\"/></xsl:template>"
+            ),
+            "",
+        )
+    };
+    // An expression: where it is written.
+    assert_eq!(caught(r#"<a b="{1 div 0}"/>"#), "file:///s/main.xsl 3 8");
+    assert_eq!(
+        caught(
+            "<xsl:for-each select=\"1 to 2\">\n<xsl:value-of select=\"1,  xs:date(.)\"/></xsl:for-each>"
+        ),
+        "file:///s/main.xsl 4 27"
+    );
+    // An instruction's own error: its start tag.
+    assert_eq!(
+        caught(r#"<e><xsl:message terminate="yes"/></e>"#),
+        "file:///s/main.xsl 3 4"
+    );
+    assert_eq!(
+        caught(
+            r#"<xsl:variable name="v" as="xs:integer" select="'x'"/><xsl:sequence select="$v"/>"#
+        ),
+        "file:///s/main.xsl 3 1"
+    );
+    assert_eq!(
+        caught(r#" <xsl:element name="{'a b'}"/>"#),
+        "file:///s/main.xsl 3 2"
+    );
+    // An engine error raised again under its XSLT code (`XTDE0420`)
+    // keeps its place.
+    assert_eq!(
+        caught(r#"<e/><xsl:document><xsl:attribute name="a"/></xsl:document>"#),
+        "file:///s/main.xsl 3 19"
+    );
+    // In a template that is called: the place in that template.
+    assert_eq!(
+        caught(r#"<xsl:call-template name="t"/>"#),
+        "file:///s/main.xsl 5 24"
+    );
+    assert_eq!(
+        caught(
+            r#"<xsl:call-template name="t"><xsl:with-param name="p" select="1"/></xsl:call-template>"#
+        ),
+        "file:///s/main.xsl 5 118"
+    );
+}
+
+#[test]
 fn catch_names_the_xslt_codes_of_engine_errors() {
     let caught = |content: &str, code: &str| {
         run(

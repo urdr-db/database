@@ -350,6 +350,25 @@ stylesheet text
      circular variable (`XTDE0640`), sort keys that cannot be compared
      (`XTDE1030`). Outside `xsl:try` the transformation maps them when it
      ends, as before;
+   - `xsl:catch` tells where the error was raised: `$err:module` is the
+     URI of the stylesheet module, `$err:line-number` and
+     `$err:column-number` the line and column in it, both from 1. For an
+     error in an expression that is where the failing part of the
+     expression is written. For an error an instruction raises itself (a
+     value that does not match `as`, `xsl:message terminate="yes"`, an
+     invalid name, a failed validation) it is the start tag of the
+     instruction, of the `xsl:variable` or `xsl:param`, or of the
+     `xsl:template` whose result or context item is wrong. A function
+     result or argument of the wrong type is an error of the function
+     call, and an error in the target expression of `xsl:evaluate` one of
+     the `xsl:evaluate`. The three are empty where no place is known, as
+     for an error of a stylesheet that `fn:transform` runs. The evaluator asks
+     `DynamicContext::error_places` with the span of the failing
+     operator: a span inside the expression texts is an expression, and
+     the generator gives the code of each instruction a span past them
+     that numbers the instruction (`Generated::places`). The code that
+     gives an engine error its XSLT code has no place, so the error it
+     raises again keeps the place of the first;
    - `xsl:merge`: a source with `for-each-source` and `streamable="yes"`
      merges snapshots of the selected nodes, whether or not it is
      streamed (section 15.4), so the ancestors of an item are there and

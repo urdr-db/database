@@ -1,0 +1,2 @@
+- `urdr-xslt`: `xsl:catch` tells where the error was raised. `$err:module` is the URI of the stylesheet module, `$err:line-number` and `$err:column-number` the line and column of the failing expression, or of the instruction for an error the instruction raises itself; they were empty before (X-05).
+- `urdr-xq-exec`: `DynamicContext::error_places` lets a host tell `catch` clauses the module, line and column of an expression's span. An error a `catch` clause raises in code the host knows no place for keeps the span of the error it caught (X-05).
