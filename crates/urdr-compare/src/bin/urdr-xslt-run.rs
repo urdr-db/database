@@ -8,7 +8,9 @@
 //!
 //! The transformation runs on a thread with the stack the server gives
 //! queries (`urdr_server::QUERY_THREAD_STACK`, 16 MB), unless `--stack`
-//! says otherwise.
+//! says otherwise. The thread says what it has, as the server's threads
+//! do (`urdr_xq_exec::set_thread_stack`), so templates and functions may
+//! nest as deeply as that stack allows.
 //!
 //! On Linux the program allocates with mimalloc, as the server does
 //! (decision `memory-allocator`), so that a time measured here is the
@@ -37,7 +39,10 @@ fn main() {
         });
     let worker = std::thread::Builder::new()
         .stack_size(stack << 20)
-        .spawn(main_on_thread)
+        .spawn(move || {
+            urdr_xq_exec::set_thread_stack(stack << 20);
+            main_on_thread();
+        })
         .unwrap_or_else(|e| fail(&e.to_string()));
     if worker.join().is_err() {
         fail("the transformation panicked");

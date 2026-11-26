@@ -12,7 +12,7 @@
 //! In a validated document, whitespace in an element with simple content
 //! stays, whatever the stylesheet declares ([`SimpleContent`]).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{ContentVariety, NodeHandle, NodeKind};
@@ -325,6 +325,10 @@ pub fn parse_validated_source(
     // How many start tags came before, which numbers the elements as
     // `keep` does.
     let mut elements = 0;
+    // What `rules` say of each element name met so far, by local name
+    // and then namespace: a stylesheet can have hundreds of rules, each
+    // tried for a name, and a document has few names.
+    let mut by_name: HashMap<String, Vec<(String, bool)>> = HashMap::new();
     let flush = |builder: &mut TreeBuilder,
                  pending: &mut Vec<Event>,
                  text: &mut String,
@@ -365,7 +369,21 @@ pub fn parse_validated_source(
                 let uri = s.name.uri.as_deref().unwrap_or("");
                 let declared = element_content
                     .get_or_insert_with(|| ElementContent::of(parser.document_type()));
-                let named = rules.strips(uri, &s.name.local) && !keep.0.contains(&elements);
+                let known = by_name
+                    .get(&*s.name.local)
+                    .and_then(|names| names.iter().find(|(u, _)| u == uri));
+                let by_rule = match known {
+                    Some(&(_, strips)) => strips,
+                    None => {
+                        let strips = rules.strips(uri, &s.name.local);
+                        by_name
+                            .entry(s.name.local.to_string())
+                            .or_default()
+                            .push((uri.to_owned(), strips));
+                        strips
+                    }
+                };
+                let named = by_rule && !keep.0.contains(&elements);
                 elements += 1;
                 open.push((named || declared.holds(&s.name), preserve));
             }
@@ -431,6 +449,17 @@ mod tests {
             "[ ][ ][ ][ ][x ]"
         );
         assert_eq!(strip("", xml), "[ ][ ][ ][ ][ ][x ]");
+        // A name met again gets the answer it got, and a name is its
+        // namespace too.
+        let xml = "<a xmlns:p='urn:p'><b> </b><p:b> </p:b><b>  </b><p:b>  </p:b><b xmlns='urn:p'> </b></a>";
+        assert_eq!(
+            strip(r#"<xsl:strip-space elements="p:b"/>"#, xml),
+            "[ ][  ]"
+        );
+        assert_eq!(
+            strip(r#"<xsl:strip-space elements="b"/>"#, xml),
+            "[ ][  ][ ]"
+        );
     }
 
     #[test]

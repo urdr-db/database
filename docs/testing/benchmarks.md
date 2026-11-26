@@ -190,6 +190,10 @@ What the stages of that work changed, in instructions per item, each measured be
 | 5, part 1: a value of one item without a list | `xslt-copy` | 10,330 | 10,190 |
 | | `xslt-templates` | 16,569 | 16,316 |
 | | `call` | 2,111 | 2,111 |
+| The nested call limit measured on the bench's thread | `call` | 2,110 | 2,133 |
+| | `construct-call` | 9,414 | 9,437 |
+| | `xslt-copy` | 10,198 | 10,207 |
+| | `xslt-templates` | 16,339 | 16,368 |
 
 Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result was still copied at each template then, because a template is a function call; stage 4 takes the walk through those.
 
@@ -200,6 +204,8 @@ After stage 4 one copy of a transformation's whole result was left: the result c
 None of this reached a stylesheet with an `xsl:result-document`: its generated code computed the content of every element that applies or calls templates first, to take the markers of result documents out of it, and copied the nodes into the element. The engine now lets those markers rise out of an element as it builds it ([evaluation](../query/evaluation.md#node-constructors)), and the generated code no longer does. None of the cases here has an `xsl:result-document`, so the rows above only show what the option costs where it is not set: about 75 instructions for an element that is built by a constructor call of its own (`construct`), and next to nothing for one built inside another. The gain is in the `tei2html` workload of the [Saxon comparison](xslt-comparison.md), the TEI stylesheets' HTML transformation: 11.5 s to 9.45 s, the fastest of three runs each, with the same output.
 
 Stage 5 takes out allocations rather than work: a third of a large transformation's instructions are spent in the allocator. Its first part is `eval::few`: where the evaluator wants the whole value of an operator as a sequence (an argument of a declared function, the value of a function body, a `let`, the body of `try`, the value of a map entry), a value of no item or one is no longer put into a list first. The benchmark cases show little of it, since their functions mostly give one item directly already. The transformation of the TEI Lite documentation (2.6 MB) to HTML with the TEI stylesheets, run by hand under `callgrind` with `urdr-xslt-run`, went from 54.36 to 52.92 thousand million instructions (2.6% fewer) and from 108.6 to 102.4 million allocations.
+
+The limit on nested function calls is not a stage either. The bench's thread says what stack it has, as the server's query threads do, so each call of a declared function reads where the stack is and compares it with where it began ([evaluation](../query/evaluation.md)): about 23 instructions for a call, 1% of a call that does nothing else and 0.2% of a template.
 
 A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112. Between stages 3b and 4 copies began to keep their base URI (#691), which took `xslt-copy` from 17,390 to 19,217.
 

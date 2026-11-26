@@ -447,10 +447,13 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     // Deep documents recurse in the evaluator, so the work runs on a
-    // thread with the stack the server gives its query threads.
+    // thread with the stack the server gives its query threads, and
+    // which says what it has as they do: the limit on nested function
+    // calls is then measured, at the cost the server pays for it.
     let worker = std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
+            urdr_xq_exec::set_thread_stack(STACK);
             let results = measure(&args)?;
             if args.untimed.is_some() {
                 Ok(())

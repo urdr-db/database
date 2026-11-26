@@ -55,7 +55,7 @@ The codes an application meets most often:
 | `urdr:TXN0003` | The transaction is over (committed, rolled back, or idle for 5 minutes). | Begin a new one. |
 | `urdr:TIME0001` | Over the time limit. | Make the query cheaper, or raise `timeoutMs`. |
 | `urdr:CANC0001` | Cancelled by your `AbortSignal`. | Nothing; you asked for it. |
-| `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default). | Return less, or page through it. |
+| `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default), or function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `urdr:LIMT0003` | Too many requests running on this connection (64 by default). Nothing was done. | Wait for some to finish, then send again. |
 | `err:XPST0003` | The query is not valid XQuery. | Fix the query; `span` points at the place. |
 | `err:XPDY0002` | A path has nothing to start from, or an external variable was not passed. | Pass `context`, or the variable. |
