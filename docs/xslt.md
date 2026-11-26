@@ -651,7 +651,28 @@ stylesheet text
    `xsl:output` declares is `XTDE1460` when the instruction runs, whether
    or not its result is serialized, and when the stylesheet is compiled
    if the format is fixed. Named output definitions are local to their
-   package: a used package keeps its own under hidden names. Decimal
+   package: a used package keeps its own under hidden names. The
+   whitespace rules are local to their package as well (section 4.3):
+   `xsl:strip-space` and `xsl:preserve-space` of a used package decide
+   the stripping of the documents that `doc`, `document`, `collection`,
+   `xsl:source-document` and `xsl:merge-source` read from the code of
+   that package, and of no others, so one URI can name two document
+   nodes in one transformation. `SpaceRules::of` gives the top-level
+   package's rules, which the source documents also follow, and
+   `SpaceRules::of_package` those of a used package. Only where a used
+   package's rules differ from the top-level ones (`SpaceRules::same_as`)
+   does anything change: the generator then puts every expression that
+   may read a document by URI, and those instructions, in the pragma
+   `urdr:documents N` (`Gen::with_documents`), 0 for the code of the
+   top-level package; `run` asks the host for the documents of each
+   such set (`TransformOptions::package_documents`, a
+   `PackageDocuments`) and hands them to the evaluator
+   (`DynamicContext::document_sets`). A function item keeps the set of
+   the package that made it, and an `xsl:evaluate` compiles its
+   expression for the set of its instruction. A host that offers no
+   `PackageDocuments` gives a used package the documents of the
+   top-level one. The predicates of a pattern are not wrapped: a
+   `doc()` there reads the top-level package's documents. Decimal
    formats and namespace aliases are local to their package too: the
    unnamed decimal format of a used package is a hidden named one
    (`package::unnamed_format`) that its two-argument `format-number`

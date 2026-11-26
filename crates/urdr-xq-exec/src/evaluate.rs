@@ -308,6 +308,9 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
             strip_keeps_ids: cx.q.scope.strip_keeps_ids,
             typed_copy_clauses: cx.q.scope.typed_copy_clauses,
             rising_maps: cx.q.scope.rising_maps.as_deref(),
+            // The expression reads the documents the code that compiles
+            // it reads.
+            documents: cx.scope().documents,
         },
     )
     .map_err(|e| {

@@ -20,6 +20,7 @@ mod datetime;
 mod declared_calls;
 mod default_collation_pragma;
 mod division_and_number_words;
+mod document_sets;
 mod eval;
 mod evaluate_once;
 mod finished_result_documents;

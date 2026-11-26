@@ -300,6 +300,23 @@ A function called in the body keeps the base URI of its own module. XSLT
 uses it for an `xml:base` on a stylesheet element (XSLT 3.0, section
 5.1.1).
 
+The pragma `urdr:documents N` makes `fn:doc`, `fn:doc-available`,
+`fn:collection` and `fn:uri-collection` in its body read another set of
+documents than the available documents of the dynamic context: the
+host's set `N`, entry `N - 1` of `DynamicContext::document_sets`.
+`(# urdr:documents 1 #) { doc('a.xml') }` and `doc('a.xml')` may then be
+two different nodes; within a set a URI names the same node every time.
+`0` names the context's own documents again, which a set the host did
+not give falls back to as well. The number is part of the static context
+of the code (`StaticScope::documents`), like the base URI: a function
+called in the body reads what its own body says, a function item made in
+the body (`doc#1`, an inline function, what `fn:function-lookup` finds)
+reads set `N` wherever it is called, a document bound outside the body
+is not read again, and an expression compiled at run time reads the set
+of the code that compiles it (`LowerOptions::documents`). XQuery never
+sets it. XSLT uses it for the code of a package whose `xsl:strip-space`
+rules differ from the top-level package's (XSLT 3.0, section 4.3).
+
 ### Top-N lookups
 
 A query that sorts an index scan's hits and keeps the first few,

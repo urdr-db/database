@@ -81,11 +81,31 @@ impl std::fmt::Debug for SpaceRules {
 
 impl SpaceRules {
     /// The rules of the `xsl:strip-space` and `xsl:preserve-space`
-    /// declarations of `stylesheet`.
+    /// declarations of `stylesheet`'s top-level package. They apply to
+    /// the source documents and to the documents the code of that
+    /// package reads; a package it uses has rules of its own
+    /// ([`SpaceRules::of_package`]).
     #[must_use]
     pub fn of(stylesheet: &Stylesheet) -> Self {
+        Self::of_package(stylesheet, 0)
+    }
+
+    /// The rules of the `xsl:strip-space` and `xsl:preserve-space`
+    /// declarations of one package of `stylesheet`: 0 for the top-level
+    /// package, otherwise the use of a package as
+    /// [`crate::compile::Declaration::package`] numbers it. The
+    /// declarations of a package are local to it (section 4.3): they
+    /// decide the stripping of the documents that `doc`, `document`,
+    /// `collection` and `xsl:source-document` read from the code of that
+    /// package, and of no others.
+    #[must_use]
+    pub fn of_package(stylesheet: &Stylesheet, package: u32) -> Self {
         let mut rules = Vec::new();
-        for d in &stylesheet.declarations {
+        for d in stylesheet
+            .declarations
+            .iter()
+            .filter(|d| d.package == package)
+        {
             let strip = match d.element.name {
                 "strip-space" => true,
                 "preserve-space" => false,
@@ -123,6 +143,34 @@ impl SpaceRules {
             }
         }
         SpaceRules { rules }
+    }
+
+    /// Whether these rules and `other` strip the same elements: the
+    /// same name tests, each stripping or preserving, in the same order
+    /// of import precedence and declaration; or no stripping at all in
+    /// either. Rules that differ only in how they are written may count
+    /// as different, which costs a second copy of a document and nothing
+    /// else.
+    #[must_use]
+    pub fn same_as(&self, other: &Self) -> bool {
+        if self.is_empty() && other.is_empty() {
+            return true;
+        }
+        // Import precedences are counted across the packages of a
+        // stylesheet, so only their order within a package compares.
+        fn shape(rules: &[Rule]) -> Vec<(&NameTest, bool, usize)> {
+            let mut precedences: Vec<u32> = rules.iter().map(|r| r.precedence).collect();
+            precedences.sort_unstable();
+            precedences.dedup();
+            rules
+                .iter()
+                .map(|r| {
+                    let rank = precedences.binary_search(&r.precedence).unwrap_or(0);
+                    (&r.test, r.strip, rank)
+                })
+                .collect()
+        }
+        shape(&self.rules) == shape(&other.rules)
     }
 
     /// Whether there are no rules, so nothing is stripped.

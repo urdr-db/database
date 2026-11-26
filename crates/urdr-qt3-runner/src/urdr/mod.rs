@@ -509,6 +509,7 @@ impl UrdrProcessor {
                     strip_keeps_ids: false,
                     typed_copy_clauses: false,
                     rising_maps: None,
+                    documents: 0,
                 },
             )
             .map_err(plan_error)?,

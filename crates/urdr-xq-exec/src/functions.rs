@@ -181,6 +181,25 @@ fn namespace_uri(ns: Namespace) -> &'static str {
 /// The function item a named function reference gives.
 pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
     let (callable, name, arity) = match r {
+        // Where the host has more than one set of documents
+        // (`DynamicContext::document_sets`), a function that reads one
+        // by URI reads the set of the code that made the function item,
+        // wherever it is called: the item keeps that static context.
+        FunctionRef::Builtin(f, arity)
+            if !cx.q.ctx.document_sets.is_empty()
+                && cx.scope.is_some()
+                && f.namespace == Namespace::Fn
+                && matches!(
+                    f.local,
+                    "doc" | "doc-available" | "collection" | "uri-collection"
+                ) =>
+        {
+            (
+                Callable::Focused(f, cx.focus.clone(), cx.scope.clone()),
+                QName::new(Some(namespace_uri(f.namespace)), None, f.local),
+                arity,
+            )
+        }
         FunctionRef::Builtin(f, arity) => (
             Callable::Builtin(f),
             QName::new(Some(namespace_uri(f.namespace)), None, f.local),

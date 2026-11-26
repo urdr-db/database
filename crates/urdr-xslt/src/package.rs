@@ -2093,14 +2093,14 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             "a used package cannot require a global context item, which is absent in a library package",
         ));
     }
-    // The unnamed output definition and the whitespace rules are the
-    // top-level package's; named output definitions stay, under hidden
-    // names, for the package's own `xsl:result-document`s.
+    // The unnamed output definition is the top-level package's; named
+    // output definitions stay, under hidden names, for the package's own
+    // `xsl:result-document`s. The whitespace rules stay too: they are
+    // the package's own, for the documents its code reads
+    // (`SpaceRules::of_package`).
     q.declarations.retain(|d| {
-        !(matches!(
-            d.element.name,
-            "strip-space" | "preserve-space" | "global-context-item" | "expose"
-        ) || (d.element.name == "output" && d.element.attr("name").is_none()))
+        !(matches!(d.element.name, "global-context-item" | "expose")
+            || (d.element.name == "output" && d.element.attr("name").is_none()))
     });
     // `function-lookup` in the package finds the package's own functions
     // as it declares them: private ones under their hidden names,

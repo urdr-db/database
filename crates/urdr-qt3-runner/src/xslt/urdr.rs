@@ -663,6 +663,7 @@ fn xpath_reading(
             strip_keeps_ids: false,
             typed_copy_clauses: false,
             rising_maps: None,
+            documents: 0,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;
@@ -1196,6 +1197,11 @@ impl UrdrXsltProcessor {
             select,
             params,
             documents: Some(Arc::clone(&available) as Arc<dyn urdr_xq_exec::AvailableDocuments>),
+            // A used package with whitespace rules of its own reads the
+            // suite's files with them.
+            package_documents: Some(Arc::new(crate::urdr::available::WithRules(Arc::clone(
+                &available,
+            )))),
             // `fn:transform` in the stylesheet runs on the same
             // processor, over the same files.
             transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {

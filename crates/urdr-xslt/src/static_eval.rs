@@ -412,6 +412,7 @@ pub fn evaluate(
             strip_keeps_ids: true,
             typed_copy_clauses: true,
             rising_maps: None,
+            documents: 0,
         },
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;

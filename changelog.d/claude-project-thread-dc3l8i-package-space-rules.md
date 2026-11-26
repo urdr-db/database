@@ -1,0 +1,2 @@
+- `urdr-xslt`: `xsl:strip-space` and `xsl:preserve-space` of a used package decide the stripping of the documents that `doc`, `document`, `collection`, `xsl:source-document` and `xsl:merge-source` read from the code of that package, as XSLT 3.0 section 4.3 says. A host offers the documents for those rules through `TransformOptions::package_documents`. XSLT 3.0: 11,788 of 11,840 (X-05).
+- `urdr-xq-exec`, `urdr-xq-plan`: the pragma `urdr:documents N` makes the code in its body read the host's document set `N` (`DynamicContext::document_sets`) (X-05).
