@@ -3252,7 +3252,7 @@ impl Right {
 /// literal or a variable of one atomic value, the commonest right side,
 /// is taken as it is. `None` for a right side that [`single`] gives no
 /// item for: the comparison is false.
-#[inline]
+#[inline(always)]
 pub(crate) fn comparison_right(rhs: &Op, cx: &Cx<'_>) -> R<Option<(Right, crate::Reservation)>> {
     let ctx = cx.ctx();
     if let Some(a) = atom_at_hand(rhs, cx) {

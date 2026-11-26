@@ -403,10 +403,7 @@ impl<'a> Run<'a> {
                     crate::eval::atomize(item, &mut atoms, span)?;
                     Ok(Flow::More)
                 })?;
-                Ok(match atoms.as_slice() {
-                    [one] => Some(atomic_string(one)),
-                    atoms => joined_atoms(atoms),
-                })
+                Ok(joined_atoms(&atoms))
             }
         }
     }

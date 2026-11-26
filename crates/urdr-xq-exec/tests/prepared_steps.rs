@@ -11,10 +11,14 @@
 //! every place a value can go.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use urdr_xdm::{AtomicValue, Item, Sequence};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ModuleResolver, StaticContext, analyze_program};
-use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, evaluate_to_sequence};
-use urdr_xq_plan::{LowerOptions, ModulePlace, Op, lower_with};
+use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, TraceSink, evaluate_to_sequence};
+use urdr_xq_plan::{LowerOptions, ModulePlace, Op, OpKind, UserFunction, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
 /// Library modules by namespace.
@@ -33,6 +37,12 @@ impl ModuleResolver for Libraries {
 const NO_LIBRARIES: Libraries = Libraries(&[]);
 
 fn plan(q: &str, libraries: &Libraries) -> Op {
+    plan_with(q, libraries, None)
+}
+
+/// The plan of `q`; with `rising`, maps that have that key rise out of
+/// the content of an element, as an XSLT host has them.
+fn plan_with(q: &str, libraries: &Libraries, rising: Option<&str>) -> Op {
     let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
     let program = analyze_program(q, &ctx, libraries).unwrap_or_else(|e| panic!("{q}: {e:?}"));
     // Every library has a place, so an error says which module's code it
@@ -55,6 +65,7 @@ fn plan(q: &str, libraries: &Libraries) -> Op {
             libraries: &program.libraries,
             places: &places,
             schemas: &program.schemas,
+            rising_maps: rising,
             ..LowerOptions::default()
         },
     )
@@ -77,10 +88,13 @@ fn evaluate(plan: &Op, dc: &DynamicContext) -> Outcome {
 /// The outcome of `q` run from prepared steps, which must be the
 /// outcome of the old way under the same context.
 fn both_with(q: &str, libraries: &Libraries, dc: impl Fn() -> DynamicContext) -> Outcome {
-    let plan = plan(q, libraries);
-    let new = evaluate(&plan, &dc());
+    both_ways(&plan(q, libraries), q, dc)
+}
+
+fn both_ways(plan: &Op, q: &str, dc: impl Fn() -> DynamicContext) -> Outcome {
+    let new = evaluate(plan, &dc());
     let old = evaluate(
-        &plan,
+        plan,
         &DynamicContext {
             old_evaluation: true,
             ..dc()
@@ -121,6 +135,8 @@ const CALLED: &str = "declare function local:none() { () }; \
        if ($n le 1) then 1 else $n * local:fact($n - 1) }; \
      declare function local:double($x as xs:double) as xs:double { $x * 2 }; \
      declare function local:strings($x) as xs:string* { $x ! string(.) }; \
+     declare function local:str($x) as xs:string { $x }; \
+     declare function local:dbl($x) as xs:double { $x }; \
      declare function local:item($x) { <i n='{$x}'>{$x}</i> }; \
      declare function local:items($x) { for $i in $x return local:item($i) }; \
      declare function local:attr($x) { attribute k { $x } }; \
@@ -294,6 +310,29 @@ const VALUES: &[&str] = &[
     "typeswitch ($o) case xs:integer return 'i' default return 'd'",
     "$m ! (let $x := . return $n/b[$x])",
     "for $x in $m return $ns[$x]",
+    // Nodes between atomic values, which are joined by a space only
+    // where they follow one another.
+    "$o, <a/>, $o",
+    "$s, text { $s }, $s",
+    "$o, $o, text { $e }, $o",
+    "'', attribute a { 1 }, $o",
+    // An attribute made on its own has a prefix for its namespace.
+    "attribute Q{urn:x}a { $o }",
+    "<e>{attribute Q{urn:x}a { $o }}</e>",
+    "<e>{$e, attribute Q{urn:x}a { $o }}</e>",
+    "let $a := attribute Q{urn:x}a { $o } return name($a)",
+    // The namespaces an element has from the constructor around it.
+    "let $x := <p:e>{if ($o) then <c/> else ()}</p:e> return $x/c ! in-scope-prefixes(.)",
+    "let $x := <p:e>{<c/>}</p:e> return $x/c ! in-scope-prefixes(.)",
+    "let $x := <p:e><c/></p:e> return $x/c ! in-scope-prefixes(.)",
+    "let $x := <e xmlns:u='urn:u'>{$ns ! <c>{.}</c>}</e> return $x//* ! in-scope-prefixes(.)",
+    // A result converted to the declared type.
+    "local:str($s)",
+    "local:dbl($o)",
+    "local:dbl($n/b[1])",
+    // A range is compared by its bounds.
+    "$o = (1 to 100000000000)",
+    "(1 to 100000000000) = $m",
 ];
 
 /// Expressions that raise an error, in the same kinds of step.
@@ -323,6 +362,9 @@ const ERRORS: &[&str] = &[
     "local:double($s)",
     "local:fact($m)",
     "local:strings(local:fails(2))",
+    "local:str($o)",
+    "local:dbl($s)",
+    "($o, $o, error()) + 1",
     ".",
     "$m ! error()",
     "$m ! (1 idiv (. - 2))",
@@ -454,6 +496,28 @@ fn the_answers_are_what_they_were() {
         ("<e xml:id=' a  b '/>", "<e xml:id=\"a b\"/>"),
         ("<r>{text { $s }, text { $e }, $o, $o}</r>", "<r>abc5 5</r>"),
         ("<p:e p:a='{$s}'/>", "<p:e xmlns:p=\"urn:p\" p:a=\"abc\"/>"),
+        ("<r>{$o, <a/>, $o}</r>", "<r>5<a/>5</r>"),
+        ("<r>{$s, text { $s }, $s}</r>", "<r>abcabcabc</r>"),
+        ("<r>{$o, $o, text { $e }, $o}</r>", "<r>5 5 5</r>"),
+        ("local:dbl($o)", "5.0e0"),
+        ("local:dbl($n/b[1])", "1.0e0"),
+        ("local:str($s)", "\"abc\""),
+        (
+            "let $a := attribute Q{urn:x}a { $o } return name($a)",
+            "\"ns0:a\"",
+        ),
+        (
+            "let $x := <p:e>{if ($o) then <c/> else ()}</p:e> return $x/c ! in-scope-prefixes(.)",
+            "\"xml\"\n\"p\"",
+        ),
+        // A shallow copy, as an XSLT host makes it, has the base URI of
+        // its original.
+        (
+            "let $b := <a xml:base='http://example.org/x/'><b/></a>/b \
+             let $c := (# urdr:copy-base-uri #) { ($b, element c { <d/> }) } \
+             return string(base-uri($c))",
+            "\"http://example.org/x/\"",
+        ),
     ] {
         assert_eq!(value(&framed(body)), expected, "{body}");
     }
@@ -463,6 +527,7 @@ fn the_answers_are_what_they_were() {
         ("if ($m) then 1 else 2", "err:FORG0006"),
         ("let $x as xs:string := $o return $x", "err:XPTY0004"),
         ("local:one($m)", "err:XPTY0004"),
+        ("local:str($o)", "err:XPTY0004"),
         ("<e>{$n/@x, $n/@x}</e>", "err:XQDY0025"),
         ("<e>{'x', $n/@x}</e>", "err:XQTY0024"),
         ("<e>{map { 'a': 1 }}</e>", "err:XQTY0105"),
@@ -493,6 +558,21 @@ fn nothing_is_computed_that_was_not_computed_before() {
         ),
         ("(($m, error()) ! (. * 2)) = 2", "true()"),
         ("some $x in ($m, error()) satisfies $x = 1", "true()"),
+        // A mapping that reads the size, whose input is collected first.
+        (
+            "boolean($ns ! (if (position() = last()) then error() else .))",
+            "true()",
+        ),
+        ("($m ! (if (. = last()) then error() else .)) = 1", "true()"),
+        // What a call returned, handed on one item at a time.
+        (
+            "(for $x in local:many($m) return if ($x = 3) then error() else $x) = 1",
+            "true()",
+        ),
+        // No value on the right: the left side is not computed.
+        ("error() = $n/zzz", "false()"),
+        ("error() = (for $x in $e return $x)", "false()"),
+        ("error() = $e", "false()"),
         ("$m = (2, error())", "err"),
         ("if (($o, error())) then 'T' else 'F'", "err"),
         ("(error(), $m) = 1", "err"),
@@ -548,6 +628,9 @@ fn the_first_error_is_the_one_raised() {
              if ($x = 2) then error(xs:QName('local:b')) else $x",
             "b",
         ),
+        // An operand is read as far as its second value, which is the
+        // error.
+        ("($o, $o, error(xs:QName('local:a'))) + 1", "err:XPTY0004"),
         // The right side of a general comparison is read first.
         (
             "error(xs:QName('local:a')) = error(xs:QName('local:b'))",
@@ -582,8 +665,17 @@ fn the_first_error_is_the_one_raised() {
     }
 }
 
+const CASELESS: &str =
+    "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
+
+/// A library module whose static context is not the main module's: a
+/// namespace, a default collation and a decimal format of its own, and
+/// the construction mode `{C}`.
 const LIBRARY: &str = "module namespace m = 'urn:m'; \
-     declare construction strip; \
+     declare namespace only = 'urn:only'; \
+     declare default collation '{COLLATION}'; \
+     declare construction {C}; \
+     declare decimal-format m:de decimal-separator = ',' grouping-separator = '.'; \
      declare function m:f($e, $o, $m, $s, $n, $ns) { {B} }; \
      declare function m:none() { () }; \
      declare function m:one($x) as xs:integer { $x + 1 }; \
@@ -617,6 +709,21 @@ const IN_A_MODULE: &[&str] = &[
     "<e>{<f/>}</e>/f/namespace-uri()",
     "$n/b ! (. + 1)",
     "let $x := m:none() return count($x)",
+    // What only the module's static context says.
+    "namespace-uri-from-QName(xs:QName(concat('only:', $s)))",
+    "element { concat('only:', $s) } { $o }",
+    "format-number(1234.5, '#.##0,0', 'm:de')",
+    "$s = 'ABC'",
+    "$s eq 'ABC'",
+    "if ($s = 'ABC') then <same/> else <other/>",
+    "compare($s, 'ABC')",
+    "$m ! ($s = 'ABC')",
+    // Nodes that cannot be added to every element.
+    "$n/@x",
+    "let $a := $n/@x return <e>{'x', $a}</e>",
+    "let $a := map { 1: 1 } return <e>{$a}</e>",
+    "<e>{$o}</e>",
+    "<e>{$m ! <i>{.}</i>}</e>",
 ];
 
 /// Where the main module puts the value `{V}` of the call.
@@ -635,38 +742,116 @@ const FROM_THE_MAIN_MODULE: &[&str] = &[
     "declare function local:w() { if ({V}) then 'T' else 'F' }; local:w()",
     "declare function local:w() { try { {V} } catch * { $err:code } }; local:w()",
     "try { {V} } catch * { $err:code, $err:description, $err:line-number }",
+    // The nodes the module's code makes, added by the main module's.
+    "declare function local:w() { <w>{'x', {V}}</w> }; local:w()",
+    "declare function local:w() { <w>{{V}, {V}}</w> }; local:w()",
+    "declare function local:w($a) { <w>{'x', $a}</w> }; local:w({V})",
+    "declare function local:w() { <w>{{V}}</w> }; \
+     local:w()//* ! (. instance of element(*, xs:untyped))",
+    "declare function local:w() { <w>{for $i in (1, 2) return {V}}</w> }; \
+     local:w()//* ! (. instance of element(*, xs:untyped))",
 ];
 
 #[test]
 fn the_code_of_a_library_module_runs_in_its_own_context() {
     const CALL: &str = "m:f((), 5, (1, 2, 3), 'abc', <a x='1'><b>1</b><b>2</b></a>, (<p/>, <q/>))";
-    for body in IN_A_MODULE {
-        let library: &'static str = Box::leak(LIBRARY.replace("{B}", body).into_boxed_str());
-        let libraries: &'static [(&'static str, &'static str)] =
-            Box::leak(Box::new([("urn:m", library)]));
-        for from in FROM_THE_MAIN_MODULE {
-            let q = format!(
-                "import module namespace m = 'urn:m'; {}",
-                from.replace("{V}", CALL)
-            );
-            let _ = both_with(&q, &Libraries(libraries), DynamicContext::default);
+    let library = |body: &str, construction: &str| -> Libraries {
+        let text: &'static str = Box::leak(
+            LIBRARY
+                .replace("{COLLATION}", CASELESS)
+                .replace("{C}", construction)
+                .replace("{B}", body)
+                .into_boxed_str(),
+        );
+        Libraries(Box::leak(Box::new([("urn:m", text)])))
+    };
+    // The module strips types where the main module keeps them, and the
+    // other way round: under the second, what the module's code makes
+    // is not built into an element of the main module but copied there.
+    for (main, module) in [("", "strip"), ("declare construction strip; ", "preserve")] {
+        for body in IN_A_MODULE {
+            let libraries = library(body, module);
+            for from in FROM_THE_MAIN_MODULE {
+                let q = format!(
+                    "{main}import module namespace m = 'urn:m'; {}",
+                    from.replace("{V}", CALL)
+                );
+                let _ = both_with(&q, &libraries, DynamicContext::default);
+            }
         }
     }
+    // The module's own namespace, decimal format and construction mode
+    // are the ones its code runs under. (Its default collation is in the
+    // bodies above, where the two ways agree on it.)
+    for (body, expected) in [
+        (
+            "namespace-uri-from-QName(xs:QName(concat('only:', $s)))",
+            "\"urn:only\"",
+        ),
+        ("format-number(1234.5, '#.##0,0', 'm:de')", "\"1.234,5\""),
+        ("<e>{$o}</e> instance of element(*, xs:untyped)", "true()"),
+        (
+            "let $x := <e>{$o}</e> return $x instance of element(*, xs:untyped)",
+            "true()",
+        ),
+    ] {
+        let q = format!("import module namespace m = 'urn:m'; {CALL}");
+        assert_eq!(
+            both_with(&q, &library(body, "strip"), DynamicContext::default).unwrap(),
+            expected,
+            "{body}"
+        );
+    }
+    assert_eq!(
+        both(&framed(
+            "let $x := <e>{$o}</e> return $x instance of element(*, xs:untyped)"
+        ))
+        .unwrap(),
+        "false()"
+    );
     // An error is marked with the module it left, and one of the main
     // module's own code is not.
-    let library: &'static str = Box::leak(LIBRARY.replace("{B}", "$m + 1").into_boxed_str());
-    let libraries: &'static [(&'static str, &'static str)] =
-        Box::leak(Box::new([("urn:m", library)]));
+    let libraries = library("$m + 1", "strip");
+    let libraries = &libraries;
+    // An error of adding the module's nodes to an element of the main
+    // module is the main module's, whichever way the nodes get there.
+    for (main, module) in [("", "strip"), ("declare construction strip; ", "preserve")] {
+        let e = both_with(
+            &format!(
+                "{main}import module namespace m = 'urn:m'; \
+                 declare function local:w() {{ <w>{{'x', {CALL}}}</w> }}; local:w()"
+            ),
+            &library("$n/@x", module),
+            DynamicContext::default,
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "XQTY0024");
+        assert_eq!(e.module(), None, "{main}");
+        let e = both_with(
+            &format!(
+                "{main}import module namespace m = 'urn:m'; \
+                 declare function local:w() {{ <w>{{{CALL}}}</w> }}; local:w()"
+            ),
+            &library("$m ! m:fails(.)", module),
+            DynamicContext::default,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e.module().map(|place| &*place.name),
+            Some("urn:m"),
+            "{main}"
+        );
+    }
     let inside = both_with(
         &format!("import module namespace m = 'urn:m'; {CALL}"),
-        &Libraries(libraries),
+        libraries,
         DynamicContext::default,
     )
     .unwrap_err();
     let outside = both_with(
         "import module namespace m = 'urn:m'; \
          declare function local:w() { (1, 2) + count(m:none()) }; local:w()",
-        &Libraries(libraries),
+        libraries,
         DynamicContext::default,
     )
     .unwrap_err();
@@ -679,7 +864,7 @@ fn the_code_of_a_library_module_runs_in_its_own_context() {
     let q = "import module namespace m = 'urn:m'; \
              declare function local:w($x) { count(m:items($x)) + m:one($x) }; local:w(4)";
     assert_eq!(
-        both_with(q, &Libraries(libraries), DynamicContext::default).unwrap(),
+        both_with(q, libraries, DynamicContext::default).unwrap(),
         "6"
     );
 }
@@ -725,6 +910,44 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         .unwrap(),
         "1000"
     );
+    // A range is compared by its bounds, not item by item.
+    for body in ["$o = (1 to 100000000000)", "(1 to 100000000000) = $m"] {
+        assert_eq!(
+            both_with(&framed(body), &NO_LIBRARIES, limited).unwrap(),
+            "true()",
+            "{body}"
+        );
+    }
+    // A value that a call makes too large out of arguments that are
+    // not: 800,000 characters in 200,000 words are under the limit, and
+    // twice the text, or the words as items of their own, are over it.
+    let words = "aaa,".repeat(200_000);
+    let given = || DynamicContext {
+        context_item: Some(Item::Atomic(AtomicValue::string(words.as_str()))),
+        ..limited()
+    };
+    for (body, expected) in [
+        ("string-length($h)", "800000"),
+        ("string-length(concat($h, $h))", "err"),
+        ("let $x := concat($h, $h) return 1", "err"),
+        ("if (concat($h, $h)) then 1 else 2", "1"),
+        // `fn:count` reads its argument as a stream.
+        ("count(tokenize($h, ','))", "200001"),
+        ("string-join(tokenize($h, ','))", "err"),
+        ("let $x := tokenize($h, ',') return 1", "err"),
+        ("'zzz' = tokenize($h, ',')", "err"),
+        ("tokenize($h, ',') = 'zzz'", "false()"),
+        ("for $x in tokenize($h, ',') return ()", ""),
+    ] {
+        let q = format!("declare function local:f($h) {{ {body} }}; local:f(.)");
+        match both_with(&q, &NO_LIBRARIES, given) {
+            Ok(v) => assert_eq!(v, expected, "{body}"),
+            Err(e) => {
+                assert_eq!("err", expected, "{body}: {e:?}");
+                assert_eq!(e.prefixed_code(), "urdr:LIMT0001", "{body}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -750,6 +973,13 @@ fn calls_are_counted_against_the_nesting_limit_as_before() {
            string(<a x='{local:f($n - 1)}'/>/@x) }; string-length(local:f(N))",
         "declare function local:f($n) { if ($n = 0) then 0 else \
            if (local:f($n - 1) = 0) then 0 else 1 }; local:f(N)",
+        // An argument is computed before the call it is for is counted.
+        "declare function local:g($x) { $x }; \
+         declare function local:f($n) { if ($n = 0) then 0 else local:g(local:f($n - 1)) }; \
+         local:f(N)",
+        "declare function local:g($x) { <g>{$x}</g> }; \
+         declare function local:f($n) { if ($n = 0) then () else <f>{local:g(local:f($n - 1))}</f> }; \
+         count(local:f(N)//g)",
     ];
     // Forty calls, one in another, need more stack than a test thread
     // has in a build without optimization.
@@ -884,6 +1114,16 @@ fn the_focus_is_the_one_of_the_step() {
             "1\n1\n2\n3",
         ),
         ("($m ! .) = 2 and (($m ! (. * 2)) = 6)", "true()"),
+        // In the content of an element too.
+        ("<e>{$m ! <i/>, .}</e>", "err"),
+        (
+            "<e>{$m ! ($ns ! <i/>, .)}</e>",
+            "<e><i/><i/>1<i/><i/>2<i/><i/>3</e>",
+        ),
+        (
+            "<e>{$m ! <i p='{position()}' l='{last()}'/>}</e>",
+            "<e><i p=\"1\" l=\"3\"/><i p=\"2\" l=\"3\"/><i p=\"3\" l=\"3\"/></e>",
+        ),
     ] {
         let q = FRAME
             .replace(
@@ -952,10 +1192,282 @@ fn attributes_come_first_as_xslt_has_them() {
             "2",
         ),
         (format!("document {{ {} }}", first("<a/>, 'x'")), "<a/>x"),
+        // A text node ends the attributes as any other content does.
+        (
+            format!("<e>{{{}}}</e>", first("text { 'x' }, attribute a { 1 }")),
+            "err:XTDE0410",
+        ),
+        (
+            format!("<e>{{{}}}</e>", first("<f/>, attribute a { 1 }")),
+            "err:XTDE0410",
+        ),
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first("attribute a { 1 }, text { $e }, attribute b { 2 }, text { $s }")
+            ),
+            "<e a=\"1\" b=\"2\">abc</e>",
+        ),
     ] {
         match both(&framed(&body)) {
             Ok(v) => assert_eq!(v, expected, "{body}"),
             Err(e) => assert_eq!(e.prefixed_code(), expected, "{body}: {e:?}"),
         }
     }
+}
+
+/// The declared functions of a plan.
+fn functions(plan: &Op) -> Arc<[UserFunction]> {
+    match &plan.kind {
+        OpKind::Program { functions, .. } => Arc::clone(functions),
+        other => panic!("no program: {other:?}"),
+    }
+}
+
+/// How many functions of `plan` have a prepared body. It can be asked
+/// once of a plan: a function without one has this mark instead after.
+fn prepared(plan: &Op) -> usize {
+    struct Mark;
+    functions(plan)
+        .iter()
+        .filter(|f| f.kept.get_or_make(|| Mark).is_none())
+        .count()
+}
+
+#[test]
+fn only_a_run_under_the_3_1_rules_prepares_bodies() {
+    let q = framed("local:item($s), <e>{local:items($m)}</e>");
+    // `local:f`, `local:items` and `local:item`.
+    let run = |dc: DynamicContext| {
+        let plan = plan(&q, &NO_LIBRARIES);
+        evaluate(&plan, &dc).unwrap_or_else(|e| panic!("{e:?}"));
+        prepared(&plan)
+    };
+    assert_eq!(run(DynamicContext::default()), 3);
+    // The old way prepares nothing.
+    assert_eq!(
+        run(DynamicContext {
+            old_evaluation: true,
+            ..DynamicContext::default()
+        }),
+        0
+    );
+    // Neither does XPath 1.0 compatibility mode or an older version of
+    // the language, whose rules the steps do not have.
+    assert_eq!(
+        run(DynamicContext {
+            xpath1_compatibility: true,
+            ..DynamicContext::default()
+        }),
+        0
+    );
+    for version in [Version::V1_0, Version::V3_0] {
+        assert_eq!(
+            run(DynamicContext {
+                version,
+                ..DynamicContext::default()
+            }),
+            0,
+            "{version:?}"
+        );
+    }
+    assert_eq!(
+        run(DynamicContext {
+            version: Version::V4_0,
+            ..DynamicContext::default()
+        }),
+        3
+    );
+}
+
+#[test]
+fn compatibility_mode_and_older_versions_keep_their_rules() {
+    let compatible = || DynamicContext {
+        xpath1_compatibility: true,
+        ..DynamicContext::default()
+    };
+    for (q, expected) in [
+        // Arithmetic on what `fn:number` makes of the operands.
+        (
+            "declare function local:f($s) { $s + 1 }; local:f('2')",
+            "3.0e0",
+        ),
+        // A built-in takes the first of several items.
+        (
+            "declare function local:f($s) { string-length($s) }; local:f(('ab', 'c'))",
+            "2",
+        ),
+        // A number and a string are compared as numbers.
+        (
+            "declare function local:f($s) { $s = 1 }; local:f('1')",
+            "true()",
+        ),
+    ] {
+        assert_eq!(
+            both_with(q, &NO_LIBRARIES, compatible).unwrap(),
+            expected,
+            "{q}"
+        );
+    }
+    // Before version 3.1 `fn:string-join` joined strings only.
+    let q = "declare function local:f($x) { string-join($x, '-') }; local:f((1, 2))";
+    assert_eq!(both(q).unwrap(), "\"1-2\"");
+    let older = both_with(q, &NO_LIBRARIES, || DynamicContext {
+        version: Version::V3_0,
+        ..DynamicContext::default()
+    });
+    assert_eq!(older.unwrap_err().prefixed_code(), "err:XPTY0004");
+}
+
+#[test]
+fn a_function_that_keeps_its_results_gives_the_same_nodes_again() {
+    // Its calls from a prepared body go through the kept results too.
+    let q = FRAME
+        .replace(
+            "{D}",
+            "declare %Q{urn:urdr:internal}memo function local:kept($x) { <k>{$x}</k> }; \
+             declare function local:made($x) { <k>{$x}</k> };",
+        )
+        .replace(
+            "{B}",
+            "local:kept($o) is local:kept($o), local:made($o) is local:made($o), \
+             <e>{local:kept($o), local:kept($o)}</e>, count((local:kept($s), local:kept($s))/.)",
+        );
+    assert_eq!(value(&q), "true()\nfalse()\n<e><k>5</k><k>5</k></e>\n1");
+}
+
+/// Cancels the query at the first `fn:trace`.
+#[derive(Debug)]
+struct Cancels(Arc<AtomicBool>);
+
+impl TraceSink for Cancels {
+    fn trace(&self, _label: &str, _value: &Sequence) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn a_cancelled_query_stops_at_the_next_call() {
+    // The host cancels while the body of `local:f` runs: the call that
+    // comes next finds out, also a call from one prepared body to
+    // another.
+    let cancelling = || {
+        let cancelled = Arc::new(AtomicBool::new(false));
+        DynamicContext {
+            interrupt: Interrupt::with(None, Some(Arc::clone(&cancelled))),
+            trace: Some(Arc::new(Cancels(cancelled))),
+            ..DynamicContext::default()
+        }
+    };
+    // The host's flag is read at every 256th chance to stop, so a
+    // thousand calls follow, in a simple map, which gives no chance of
+    // its own.
+    for body in [
+        "trace(0, 'now'), $k ! local:one(.)",
+        "<e>{trace(0, 'now'), $k ! local:item(.)}</e>",
+        "let $x := trace(0, 'now') return $k ! (local:one(.) + $x)",
+    ] {
+        let q = format!(
+            "declare function local:one($x) {{ $x + 1 }}; \
+             declare function local:item($x) {{ <i>{{$x}}</i> }}; \
+             declare function local:f($k) {{ {body} }}; count(local:f(1 to 1000))"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+    }
+}
+
+#[test]
+fn maps_rise_out_of_an_element_as_an_xslt_host_has_them() {
+    // Under `LowerOptions::rising_maps` a map with the host's key is not
+    // content: it comes after the element its constructor makes.
+    const RISING: &[&str] = &[
+        "<e>{map { '#rise': 1 }, $o}</e>",
+        "<e>{$o}<f>{map { '#rise': 1 }}</f></e>",
+        "<e>{local:rises($m)}</e>",
+        "<e>{for $x in $m return (map { '#rise': $x }, <i>{$x}</i>)}</e>",
+        "<e>{map { 'other': 1 }}</e>",
+    ];
+    let declared =
+        format!("{CALLED} declare function local:rises($x) {{ $x ! map {{ '#rise': . }} }};");
+    for rising in RISING {
+        for place in PLACES {
+            let q = FRAME
+                .replace("{D}", &declared)
+                .replace("{B}", &place.replace("{V}", rising));
+            let plan = plan_with(&q, &NO_LIBRARIES, Some("#rise"));
+            let _ = both_ways(&plan, &q, DynamicContext::default);
+        }
+    }
+    for (body, expected) in [
+        ("count(<e>{map { '#rise': 1 }, $o}</e>)", "2"),
+        ("count(<e>{$o}<f>{local:rises($m)}</f></e>)", "4"),
+        (
+            "let $x := <e>{local:rises($o), $s}</e> return ($x[1], count($x))",
+            "<e>abc</e>\n2",
+        ),
+        (
+            "for $x in <e>{$o}{map { '#rise': 1 }}</e> return $x instance of map(*)",
+            "false()\ntrue()",
+        ),
+    ] {
+        let q = FRAME.replace("{D}", &declared).replace("{B}", body);
+        let plan = plan_with(&q, &NO_LIBRARIES, Some("#rise"));
+        assert_eq!(
+            both_ways(&plan, &q, DynamicContext::default).unwrap(),
+            expected,
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn copied_nodes_keep_the_namespaces_the_prolog_says() {
+    // A node built straight into an element is the node its copy would
+    // be only where a copy keeps and inherits namespaces; under every
+    // other mode it is built apart and copied, as before.
+    const BODIES: &[&str] = &[
+        "let $x := <e xmlns:u='urn:u'>{if ($o) then <c/> else ()}</e> \
+         return $x/c ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{for $i in $m return <c>{$i}</c>}</e> \
+         return $x/c[1] ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{$m ! <c>{.}</c>}</e> \
+         return $x/c[1] ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{local:item($o)}</e> return $x/i ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{local:items($m)}</e> \
+         return $x/i[1] ! in-scope-prefixes(.)",
+        "let $y := <y xmlns:v='urn:v'><z/></y> \
+         let $x := <e xmlns:u='urn:u'>{$y/z}</e> return $x/z ! in-scope-prefixes(.)",
+        "let $x := <p:e>{($o, <c/>)}</p:e> return $x/c ! in-scope-prefixes(.)",
+    ];
+    let mut seen = std::collections::BTreeSet::new();
+    for mode in [
+        "preserve, inherit",
+        "preserve, no-inherit",
+        "no-preserve, inherit",
+        "no-preserve, no-inherit",
+    ] {
+        for body in BODIES {
+            let q = FRAME
+                .replace("{D}", &format!("declare copy-namespaces {mode}; {CALLED}"))
+                .replace("{B}", body);
+            seen.insert((*body, value(&q)));
+        }
+        let q = FRAME
+            .replace("{D}", &format!("declare copy-namespaces {mode}; {CALLED}"))
+            .replace("{B}", BODIES[0]);
+        // The inner element has the namespace from the constructor
+        // around it, by its own right or handed down, unless a copy
+        // neither keeps nor inherits.
+        let expected = if mode == "no-preserve, no-inherit" {
+            "\"xml\""
+        } else {
+            "\"u\"\n\"xml\""
+        };
+        let mut prefixes: Vec<String> = value(&q).lines().map(str::to_owned).collect();
+        prefixes.sort();
+        assert_eq!(prefixes.join("\n"), expected, "{mode}");
+    }
+    // The modes are told apart by these bodies.
+    assert!(seen.len() > BODIES.len(), "{seen:?}");
 }

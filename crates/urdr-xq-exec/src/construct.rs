@@ -128,6 +128,7 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>, risen: &mut Vec<Item>) -> R<Option
 
 /// The root of `tree` as the node its constructor gives: with `types`,
 /// if any node of the tree has a type or a property to keep.
+#[inline(always)]
 fn rooted(tree: Arc<urdr_xml_parse::Tree>, types: Types) -> Item {
     if types.constructed.is_empty() && types.copied.is_empty() {
         return Item::Node(tree.root_handle());
@@ -2105,17 +2106,20 @@ pub(crate) fn joined(op: &Op, cx: &Cx<'_>) -> R<Option<String>> {
 
 /// The atomic values `atoms` as text, joined by spaces; `None` for no
 /// value.
+#[inline]
 pub(crate) fn joined_atoms(atoms: &[AtomicValue]) -> Option<String> {
-    if atoms.is_empty() {
-        return None;
+    match atoms {
+        [] => None,
+        // The commonest value by far: nothing to join.
+        [one] => Some(atomic_string(one)),
+        _ => Some(
+            atoms
+                .iter()
+                .map(atomic_string)
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
     }
-    Some(
-        atoms
-            .iter()
-            .map(atomic_string)
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
 }
 
 /// An attribute value: the parts concatenated.
