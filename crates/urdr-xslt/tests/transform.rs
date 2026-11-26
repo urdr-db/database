@@ -1741,6 +1741,43 @@ fn pattern_errors_and_namespace_patterns() {
 }
 
 #[test]
+fn a_key_of_several_element_names_finds_them_in_document_order() {
+    // The index of a key whose patterns name a few elements is built
+    // from one step for each name: the nodes of all names come out in
+    // document order, once each, also where one is inside another, and
+    // the third argument keeps the search below a node, itself included.
+    let body = r#"
+        <xsl:key name="k" match="a | b | p:c | d[@k]" use="@k" xmlns:p="urn:p"/>
+        <xsl:key name="k" match="b" use="@l"/>
+        <xsl:template match="/">
+            <out>{key('k', 'x') ! @id};{key('k', 'y') ! @id};{key('k', 'x', //b[@id = '2']) ! @id};{key('k', 'x', //e) ! @id};{key('k', 'z') ! @id}</out>
+        </xsl:template>
+    "#;
+    let source = r#"<r xmlns:p="urn:p"><b id="1" k="x"><a id="1a" k="x"><c id="no" k="x"/><p:c id="1c" k="x"/></a></b>
+        <d id="3" k="x"/><d id="no2"/><e k="x"><b id="2" k="y" l="x"><a id="2a" k="x"/></b></e><p:c id="4" k="y"/><a id="5" k="z" l="x"/></r>"#;
+    assert_eq!(
+        run(body, source),
+        "<out>1 1a 1c 3 2 2a;2 4;2 2a;2 2a;5</out>"
+    );
+    // More names than are read one by one: every element is tested.
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"];
+    let body = format!(
+        r#"<xsl:key name="k" match="{}" use="@k"/>
+           <xsl:template match="/"><out>{{key('k', 'x') ! name()}}</out></xsl:template>"#,
+        names.join(" | ")
+    );
+    let source = format!(
+        "<r>{}<z k='x'/></r>",
+        names
+            .iter()
+            .rev()
+            .map(|n| format!("<{n} k='x'><{n} k='y'/></{n}>"))
+            .collect::<String>()
+    );
+    assert_eq!(run(&body, &source), "<out>j i h g f e d c b a</out>");
+}
+
+#[test]
 fn indexed_keys_find_what_the_tree_walk_finds() {
     // Numbers of different types compare as `eq` does, not as map keys.
     let body = r#"

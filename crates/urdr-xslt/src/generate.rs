@@ -3223,6 +3223,12 @@ const KEY_BUCKET: &str = "(if (. instance of xs:numeric) then xs:double(.) else 
 /// left out.)
 const KEY_EXACT: &str = "($Q{urn:urdr:xslt}b instance of xs:string or $Q{urn:urdr:xslt}b instance of xs:untypedAtomic or $Q{urn:urdr:xslt}b instance of xs:anyURI) and string($Q{urn:urdr:xslt}b) ne 'Q{urn:urdr:xslt}other'";
 
+/// Up to how many element names a key's patterns may name for its index
+/// to be built from one reading of the tree for each name. With more
+/// names the tree is read once and each element is tested against all of
+/// them.
+const KEY_NAME_WALKS: usize = 8;
+
 const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// Gives the functions in `e` that compare strings and are called
@@ -7390,6 +7396,17 @@ impl Gen<'_> {
         });
         let elements = |names: &[(String, String)]| match names {
             [one] => format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(one)),
+            // A few names: the elements of each are found by name, which
+            // reads the tree once for each name without evaluating
+            // anything for the elements of other names.
+            names if names.len() <= KEY_NAME_WALKS => format!(
+                "({})",
+                names
+                    .iter()
+                    .map(|n| format!("$Q{{{GEN_NS}}}top/descendant-or-self::{}", q(n)))
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+            ),
             names => format!(
                 "$Q{{{GEN_NS}}}top/descendant-or-self::element()[{}]",
                 names
