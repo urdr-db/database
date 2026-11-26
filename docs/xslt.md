@@ -545,7 +545,18 @@ stylesheet text
    an element whose type the document's DTD declares with element
    content (`<!ELEMENT list (item*)>`) is left out too, whatever the
    stylesheet declares, unless `xml:space="preserve"` is in force
-   (decision `source-element-content`); documents a query reads and
+   (decision `source-element-content`). In a validated source,
+   whitespace stays in an element whose type annotation is a simple type
+   or a complex type with simple content, whatever the stylesheet
+   declares (section 4.4.2): stripping it could make the element
+   invalid. Stripping happens while parsing and validation needs the
+   whole document, so a host that validates a source reads it twice:
+   once with no rules, to validate it and take `SimpleContent::of` the
+   result, then with `parse_validated_source`, which strips by the rules
+   but for those elements, and it validates that tree for the
+   annotations. The suite runner does so. Sources the engine parses for
+   a transformation are not validated, and `xsl:source-document` with
+   `validation` validates the document after stripping; documents a query reads and
    stored documents keep it. With `build-tree`, the
    raw result becomes a document node as `xsl:document` would make it,
    or, when the output definition sets an `item-separator`, by the
