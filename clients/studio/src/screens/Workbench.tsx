@@ -1812,6 +1812,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     </MoreButton>
   );
 
+  /** Copies the path of elements to the cursor in the active document tab. */
+  const copyXPath = () => {
+    const state = view.current?.state;
+    const path = state && caretPath(state);
+    if (!path) return onStatus("Put the cursor inside an element to copy its XPath");
+    void navigator.clipboard?.writeText(path);
+    onStatus(`Copied ${path}`);
+  };
+
   return (
     <>
       <div className="panel explorer sectioned" style={{ flexBasis: explorerWidth }}>
@@ -2438,15 +2447,6 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     </>
   );
 
-  /** Copies the path of elements to `pos` in the active document tab. */
-  const copyXPath = (pos?: number) => {
-    const state = view.current?.state;
-    const path = state && caretPath(pos === undefined ? state : state.update({ selection: { anchor: pos } }).state);
-    if (!path) return onStatus("Put the cursor inside an element to copy its XPath");
-    void navigator.clipboard?.writeText(path);
-    onStatus(`Copied ${path}`);
-  };
-
   /** The editor's right-click menu: the text actions, then what the tab
    * does, then editing helpers, and for a path in collection("…") or
    * doc("…") under the pointer, where it leads. */
@@ -2478,7 +2478,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Comment line", hint: actionKey("toggleComment"), onSelect: command(toggleComment) },
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
       { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
-      xml && { label: "Copy XPath", onSelect: () => copyXPath(at ?? v.state.selection.main.head) },
+      xml && { label: "Copy XPath", onSelect: () => copyXPath() },
       ...(xml
         ? [
             "-" as const,

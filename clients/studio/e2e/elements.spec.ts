@@ -202,6 +202,12 @@ test("the caret's path, Copy XPath, Select Element, Go to Matching Tag, schema-a
   await expect(path).toHaveText("/p/name[2]");
   await path.click();
   await expect(status).toContainText("Copied /p/name[2]");
+  // So does Copy XPath in the right-click menu.
+  await setDoc(page, two, "<name>A");
+  await page.getByRole("textbox", { name: "Document" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy XPath" }).click({ timeout: 5000 });
+  await expect(status).toContainText("Copied /p/name[1]");
+  await setDoc(page, two, "<name>B");
 
   // Select Element, from the menu, selects <name>Bo</name>; again, <p>.
   const editor = page.getByRole("textbox", { name: "Document" });
