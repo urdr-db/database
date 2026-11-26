@@ -1,0 +1,1 @@
+- `urdr-xq-functions`, `urdr-xslt`: `xsl:value-of`, `xsl:attribute`, comments and processing instructions make their string with one built-in function, `urdr:simple-content`, instead of generated XQuery, and content of text only is joined without its text nodes being made (X-02).

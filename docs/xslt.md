@@ -389,7 +389,13 @@ stylesheet text
      knows the functions XSLT adds (`current`, `key` and the rest);
    - simple content (attribute values, text value templates, comments,
      processing instructions) merges adjacent text nodes before joining
-     the items with the separator (section 5.7.2);
+     the items with the separator (section 5.7.2). One built-in function,
+     `urdr:simple-content`, does it for each `xsl:value-of`,
+     `xsl:attribute`, comment and processing instruction. Content that
+     can only be text nodes made from one string each (literal text,
+     `xsl:text` and `xsl:value-of`, in sequence or under `xsl:if` and
+     `xsl:choose`) is not built as nodes at all: the instruction takes
+     the strings joined, as the merged text node would hold them;
    - `xsl:for-each-group group-by` with the codepoint collation and
      without `composite` builds a map from each key to the positions of
      its items in one pass, so grouping is linear in the population;
