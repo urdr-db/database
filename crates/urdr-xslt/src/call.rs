@@ -34,6 +34,19 @@ pub trait TransformHost: ModuleLoader {
         base: &str,
     ) -> Result<Option<Arc<dyn AvailableDocuments>>, DynamicError>;
 
+    /// The same documents read with the whitespace rules of a package
+    /// the stylesheet uses, for the code of that package
+    /// ([`TransformOptions::package_documents`]); `None`, the default,
+    /// lets that code read what [`TransformHost::documents`] gives.
+    fn package_documents(
+        &self,
+        prepared: &Prepared,
+        base: &str,
+    ) -> Option<Arc<dyn crate::PackageDocuments>> {
+        let _ = (prepared, base);
+        None
+    }
+
     /// Where compiled stylesheets are kept between calls; `None`, the
     /// default, compiles the stylesheet on every call.
     fn stylesheets(&self) -> Option<&StylesheetCache> {
@@ -256,6 +269,7 @@ pub fn call_transform(
     let tunnel_params = qname_map(get("tunnel-params"), "tunnel-params")?;
     let prepared = compiled.prepare(entry.as_ref()).map_err(xslt_error)?;
     let documents = host.documents(&prepared, &stylesheet.settings.base_uri)?;
+    let package_documents = host.package_documents(&prepared, &stylesheet.settings.base_uri);
 
     // The source: `source-node` is the global context item and the
     // initial match selection, with the stylesheet's whitespace rules.
@@ -328,6 +342,7 @@ pub fn call_transform(
             function_params,
             raw: delivery == Delivery::Raw,
             documents,
+            package_documents,
             max_call_depth: None,
             interrupt: interrupt.clone(),
             current_datetime: None,

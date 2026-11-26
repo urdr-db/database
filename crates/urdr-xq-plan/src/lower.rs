@@ -124,6 +124,11 @@ pub struct LowerOptions<'a> {
     /// through any number of elements. Such a map inside an array, or in
     /// the content of any other node, is the error it is in XQuery.
     pub rising_maps: Option<&'a str>,
+    /// The host's document set the module's code reads
+    /// ([`StaticScope::documents`]); 0 for the context's own. An
+    /// expression compiled at run time takes it from the code that
+    /// compiles it.
+    pub documents: u32,
 }
 
 /// Lowers a main module with the host's static context.
@@ -252,6 +257,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
             strip_keeps_ids: options.strip_keeps_ids,
             typed_copy_clauses: options.typed_copy_clauses,
             rising_maps: options.rising_maps.map(Arc::from),
+            documents: options.documents,
             module: places[m].clone(),
             revalidation: module.prolog.iter().find_map(|d| match d {
                 PrologDecl::Revalidation {
@@ -385,6 +391,9 @@ struct Lower<'m> {
     /// The construction mode an enclosing `urdr:construction` pragma
     /// sets, `true` for `strip`.
     construction: Option<bool>,
+    /// The document set an enclosing `urdr:documents` pragma names
+    /// ([`StaticScope::documents`]).
+    documents: Option<u32>,
 }
 
 /// The prolog settings that differ between modules.
@@ -689,6 +698,26 @@ impl<'m> Lower<'m> {
         )
     }
 
+    /// The static context of the code being lowered: the module's, with
+    /// what the enclosing `urdr:static-base-uri`, `urdr:construction`
+    /// and `urdr:documents` pragmas set.
+    fn scope_here(&self) -> StaticScope {
+        let mut scope = StaticScope {
+            base_uri: self.base_uri.clone(),
+            ..self
+                .scopes
+                .get(self.module)
+                .map_or_else(StaticScope::predeclared, |s| (**s).clone())
+        };
+        if let Some(strip) = self.construction {
+            scope.construction_strip = strip;
+        }
+        if let Some(set) = self.documents {
+            scope.documents = set;
+        }
+        scope
+    }
+
     /// Runs `f` with the prolog settings of module `m`.
     fn in_module<T>(&mut self, m: usize, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
         if m == self.module {
@@ -871,10 +900,24 @@ impl<'m> Lower<'m> {
                 Some(b) => self.expr(b)?,
                 None => Op::new(OpKind::Empty, span),
             };
+            // Inside `urdr:documents`, the function reads the documents
+            // of the code it is written in, wherever it is called.
+            let body = if self.documents.is_some() {
+                let span = body.span;
+                Op::new(
+                    OpKind::Scope {
+                        scope: Arc::new(self.scope_here()),
+                        body: Box::new(body),
+                    },
+                    span,
+                )
+            } else {
+                self.scoped(body)
+            };
             Ok(OpKind::InlineFunction(Arc::new(InlineFunction {
                 params,
                 ret,
-                body: Arc::new(self.scoped(body)),
+                body: Arc::new(body),
                 updating,
             })))
         });
@@ -1830,13 +1873,14 @@ impl<'m> Lower<'m> {
     #[inline(never)]
     fn extension(&mut self, pragmas: &[ast::Pragma], body: Option<&Expr>, e: &Expr) -> R {
         type Apply<'m> = fn(&mut Lower<'m>, &ast::Pragma, &Expr) -> R;
-        let known: [(&str, Apply<'m>); 6] = [
+        let known: [(&str, Apply<'m>); 7] = [
             ("default-collation", Self::pragma_default_collation),
             ("copy-namespaces", Self::pragma_copy_namespaces),
             ("copy-base-uri", Self::pragma_copy_base_uri),
             ("static-base-uri", Self::pragma_static_base_uri),
             ("namespaces", Self::pragma_namespaces),
             ("construction", Self::pragma_construction),
+            ("documents", Self::pragma_documents),
         ];
         for (name, apply) in known {
             if let Some(p) = urdr_pragma(pragmas, name) {
@@ -1984,6 +2028,9 @@ impl<'m> Lower<'m> {
         if let Some(strip) = self.construction {
             scope.construction_strip = strip;
         }
+        if let Some(set) = self.documents {
+            scope.documents = set;
+        }
         Ok(Op::new(
             OpKind::Scope {
                 scope: Arc::new(scope),
@@ -2037,7 +2084,7 @@ impl<'m> Lower<'m> {
         let outer = self.construction.replace(strip);
         let body = self.expr(inner);
         self.construction = outer;
-        let scope = StaticScope {
+        let mut scope = StaticScope {
             base_uri: self.base_uri.clone(),
             construction_strip: strip,
             ..self
@@ -2045,6 +2092,40 @@ impl<'m> Lower<'m> {
                 .get(self.module)
                 .map_or_else(StaticScope::predeclared, |s| (**s).clone())
         };
+        if let Some(set) = self.documents {
+            scope.documents = set;
+        }
+        Ok(Op::new(
+            OpKind::Scope {
+                scope: Arc::new(scope),
+                body: Box::new(body?),
+            },
+            inner.span,
+        ))
+    }
+
+    /// `urdr:documents N` evaluates its body with the host's document
+    /// set `N` in place of the available documents of the dynamic
+    /// context ([`StaticScope::documents`]): `fn:doc`,
+    /// `fn:doc-available` and `fn:collection` called in the body, and
+    /// function items made there, read that set. `0` names the
+    /// context's own documents again.
+    #[inline(never)]
+    fn pragma_documents(&mut self, p: &ast::Pragma, inner: &Expr) -> R {
+        let Ok(set) = p.contents.trim().parse::<u32>() else {
+            return Err(PlanError::w3c(
+                "XQST0013",
+                format!(
+                    "urdr:documents takes the number of a document set, not '{}'",
+                    p.contents.trim()
+                ),
+                inner.span,
+            ));
+        };
+        let outer = self.documents.replace(set);
+        let body = self.expr(inner);
+        let scope = self.scope_here();
+        self.documents = outer;
         Ok(Op::new(
             OpKind::Scope {
                 scope: Arc::new(scope),

@@ -134,6 +134,30 @@ pub(super) fn percent_decode(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// For XSLT: what a test can read, for the code of a used package whose
+/// `xsl:strip-space` and `xsl:preserve-space` are not the top-level
+/// package's.
+#[derive(Debug)]
+pub struct WithRules(pub Arc<Available>);
+
+impl urdr_xslt::PackageDocuments for WithRules {
+    /// The suite's files, each read again with `rules` when `fn:doc`
+    /// names it. The collections of the environment are the ones the
+    /// test already read.
+    fn with_rules(&self, rules: &Arc<urdr_xslt::SpaceRules>) -> Arc<dyn AvailableDocuments> {
+        let a = &self.0;
+        Arc::new(Available {
+            root: a.root.clone(),
+            collections: a.collections.clone(),
+            resources: a.resources.clone(),
+            space: Some(Arc::clone(rules)),
+            files: a.files.clone(),
+            invalid: a.invalid.clone(),
+            ..Available::default()
+        })
+    }
+}
+
 impl AvailableDocuments for Available {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         if let Some(d) = self.documents.get(uri) {
@@ -154,7 +178,12 @@ impl AvailableDocuments for Available {
             return Ok(d);
         }
         let not_found = || error("FODC0002", format!("there is no document '{uri}'"));
-        let file = self.suite_file(uri).ok_or_else(not_found)?;
+        let file = self
+            .files
+            .get(uri)
+            .cloned()
+            .or_else(|| self.suite_file(uri))
+            .ok_or_else(not_found)?;
         let mut parsed = self
             .parsed
             .lock()

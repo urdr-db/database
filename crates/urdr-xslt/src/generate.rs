@@ -82,6 +82,13 @@ pub struct Generated {
     /// The namespaces of each `xsl:result-document`, by the index its
     /// marker carries, for the names in its `format` and settings.
     pub result_document_names: Vec<crate::xpath::NameContext>,
+    /// A used package for each document set the module's code names with
+    /// the `urdr:documents` pragma, set 1 first: the documents of the
+    /// set are read with that package's whitespace rules
+    /// ([`crate::SpaceRules::of_package`]), which differ from the
+    /// top-level package's (section 4.3). Empty for nearly every
+    /// stylesheet.
+    pub document_packages: Vec<u32>,
     /// Where the instructions are whose generated code carries a span
     /// past the expression texts ([`XPathText::past`]): the span that
     /// starts `i` past them belongs to the instruction at `places[i]`.
@@ -1679,6 +1686,63 @@ fn uses_result_documents(s: &Stylesheet) -> bool {
     s.declarations.iter().any(|d| any(&d.element.children))
 }
 
+/// Whether `e` may read a document by its URI: it calls or names
+/// `fn:doc`, `fn:doc-available`, `fn:collection` or `fn:uri-collection`
+/// (`document()` is a call of `fn:doc` by now), or finds a function by
+/// name at run time.
+fn reads_documents(e: &Expr) -> bool {
+    let mut e = e.clone();
+    let mut found = false;
+    let _ = walk_exprs(&mut e, &mut |x| {
+        let name = match &x.kind {
+            ExprKind::FunctionCall { name, .. } | ExprKind::NamedFunctionRef { name, .. } => name,
+            _ => return Ok(()),
+        };
+        let builtin =
+            name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none();
+        found |= builtin
+            && matches!(
+                name.local.as_str(),
+                "doc" | "doc-available" | "collection" | "uri-collection" | "function-lookup"
+            );
+        Ok(())
+    });
+    found
+}
+
+/// The used packages whose whitespace rules differ from the top-level
+/// package's, each with the number of its document set, and for each
+/// set, from 1, a package that has its rules. Packages with the same
+/// rules share a set.
+fn document_sets(s: &Stylesheet) -> (Vec<(u32, u32)>, Vec<u32>) {
+    let top = crate::space::SpaceRules::of(s);
+    let mut packages: Vec<u32> = s
+        .declarations
+        .iter()
+        .map(|d| d.package)
+        .filter(|p| *p != 0)
+        .collect();
+    packages.sort_unstable();
+    packages.dedup();
+    let mut sets: Vec<(u32, crate::space::SpaceRules)> = Vec::new();
+    let mut of = Vec::new();
+    for p in packages {
+        let rules = crate::space::SpaceRules::of_package(s, p);
+        if rules.same_as(&top) {
+            continue;
+        }
+        let set = match sets.iter().position(|(_, r)| r.same_as(&rules)) {
+            Some(i) => i,
+            None => {
+                sets.push((p, rules));
+                sets.len() - 1
+            }
+        };
+        of.push((p, u32::try_from(set + 1).unwrap_or(u32::MAX)));
+    }
+    (of, sets.into_iter().map(|(p, _)| p).collect())
+}
+
 /// Whether any template or function of the stylesheet has an `xsl:try`.
 fn uses_try(s: &Stylesheet) -> bool {
     fn any(instrs: &[Instr]) -> bool {
@@ -2310,6 +2374,14 @@ struct Gen<'s> {
     /// taken where the instruction stands, and the module ends by handing
     /// over what was noted ([`FINISHED_KEY`]).
     keep_finished: bool,
+    /// The package of the element whose code is being generated
+    /// (`Settings::package`), which goes with [`Gen::names`].
+    package: u32,
+    /// The packages whose whitespace rules differ from the top-level
+    /// package's, each with the number of the document set its code
+    /// reads ([`Generated::document_packages`]). Empty in nearly every
+    /// stylesheet, and then nothing is generated for it.
+    document_sets: HashMap<u32, u32>,
     /// The content of the instruction being generated, bound to a
     /// variable whose `xsl:result-document` markers [`Gen::xsl`] puts
     /// beside the node it makes.
@@ -2393,6 +2465,7 @@ pub fn generate_with(
     entry: &Entry,
     stream: Option<&StreamGen>,
 ) -> Result<Generated> {
+    let (document_sets, document_packages) = document_sets(s);
     let mut g = Gen {
         s,
         accumulators: Vec::new(),
@@ -2403,6 +2476,8 @@ pub fn generate_with(
         in_template: false,
         lift: uses_result_documents(s),
         keep_finished: uses_result_documents(s) && uses_try(s),
+        package: 0,
+        document_sets: document_sets.iter().copied().collect(),
         pending_lift: None,
         temporary: false,
         raw_result: false,
@@ -2902,6 +2977,7 @@ pub fn generate_with(
         },
         params,
         result_document_names: g.result_document_names,
+        document_packages,
         places: g.places,
         mode_names: g.modes.iter().map(|(n, _)| n.clone()).collect(),
         mode_on_no_match: g.modes.iter().map(|(_, m)| m.on_no_match.clone()).collect(),
@@ -3339,6 +3415,7 @@ impl<'s> Gen<'s> {
             for r in 0..self.modes[m].1.rules.len() {
                 let t = self.templates[self.modes[m].1.rules[r].template];
                 self.names = t.settings.names.clone();
+                self.package = t.settings.package;
                 self.compat = t.settings.backwards_compatible() || t.settings.forwards_compatible();
                 self.collation = t.settings.default_collation.clone();
                 self.base_uri.clone_from(&t.settings.base_uri);
@@ -3908,9 +3985,11 @@ impl<'s> Gen<'s> {
             // With the namespaces and the base URI of the variable's own
             // element.
             let names = std::mem::replace(&mut self.names, e.settings.names.clone());
+            let package = std::mem::replace(&mut self.package, e.settings.package);
             self.base_uri.clone_from(&e.settings.base_uri);
             let prepared = self.prepare(x);
             self.names = names;
+            self.package = package;
             return Ok(self.compat(&e.settings, prepared));
         }
         let content = body(e);
@@ -3963,7 +4042,32 @@ impl<'s> Gen<'s> {
         } else {
             e
         };
+        let e = if !self.document_sets.is_empty() && reads_documents(&e) {
+            self.with_documents(e)
+        } else {
+            e
+        };
         self.with_collation(e)
+    }
+
+    /// `e`, reading the documents of the package whose code is being
+    /// generated, in a stylesheet where a package's `xsl:strip-space`
+    /// and `xsl:preserve-space` differ from the top-level package's
+    /// (section 4.3): the `urdr:documents` pragma names the set of the
+    /// package, 0 for the top-level package's own. Elsewhere `e` as it
+    /// is.
+    fn with_documents(&self, e: Expr) -> Expr {
+        if self.document_sets.is_empty() {
+            return e;
+        }
+        let set = self.document_sets.get(&self.package).copied().unwrap_or(0);
+        ex(ExprKind::Extension {
+            pragmas: vec![urdr_xq_syntax::ast::Pragma {
+                name: name(urdr_xq_functions::URDR_NAMESPACE, "documents"),
+                contents: set.to_string(),
+            }],
+            body: Some(Box::new(e)),
+        })
     }
 
     /// `e` with the `[xsl:]default-collation` in effect (section 3.7.2),
@@ -5408,6 +5512,7 @@ impl Gen<'_> {
     /// An attribute holding an expression, prepared to run.
     fn x(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         self.names = e.settings.names.clone();
+        self.package = e.settings.package;
         self.compat = e.settings.backwards_compatible() || e.settings.forwards_compatible();
         self.collation = e.settings.default_collation.clone();
         self.base_uri.clone_from(&e.settings.base_uri);
@@ -5819,6 +5924,7 @@ impl Gen<'_> {
 
     fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
         self.names = l.settings.names.clone();
+        self.package = l.settings.package;
         self.compat = l.settings.backwards_compatible() || l.settings.forwards_compatible();
         self.collation = l.settings.default_collation.clone();
         self.base_uri.clone_from(&l.settings.base_uri);
@@ -6729,6 +6835,7 @@ impl Gen<'_> {
         let mut failed = None;
         for d in decls {
             self.names = d.settings.names.clone();
+            self.package = d.settings.package;
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
             self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
@@ -7022,6 +7129,7 @@ impl Gen<'_> {
         let mut element_names: Option<Vec<(String, String)>> = Some(Vec::new());
         for d in decls {
             self.names = d.settings.names.clone();
+            self.package = d.settings.package;
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
             self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
@@ -7412,6 +7520,7 @@ impl Gen<'_> {
 
     fn xsl_instruction(&mut self, x: &XslElement) -> Result<Expr> {
         self.names = x.settings.names.clone();
+        self.package = x.settings.package;
         self.compat = x.settings.backwards_compatible() || x.settings.forwards_compatible();
         self.collation = x.settings.default_collation.clone();
         self.base_uri.clone_from(&x.settings.base_uri);
@@ -7500,7 +7609,11 @@ impl Gen<'_> {
                     .into_iter()
                     .filter(|c| !matches!(c, Instr::Xsl(f) if f.name == "fallback"))
                     .collect();
-                let doc = self.validate_sources(x, fn_("doc", vec![href]))?;
+                // Read with the whitespace rules of the package the
+                // instruction is in.
+                self.package = x.settings.package;
+                let read = self.with_documents(fn_("doc", vec![href]));
+                let doc = self.validate_sources(x, read)?;
                 let doc = self.use_accumulators(doc, Some(x));
                 let doc = match fragment {
                     Some(f) => {
@@ -8006,7 +8119,13 @@ impl Gen<'_> {
                 }
             }
             "iterate" => self.iterate(x)?,
-            "evaluate" => self.evaluate(x)?,
+            // The expression is compiled when the instruction runs, and
+            // reads the documents of the package the instruction is in.
+            "evaluate" => {
+                let e = self.evaluate(x)?;
+                self.package = x.settings.package;
+                self.with_documents(e)
+            }
             "analyze-string" => self.analyze_string(x)?,
             "next-iteration" | "break" => {
                 let Some(key) = self.iterations.last().cloned() else {
@@ -8490,6 +8609,7 @@ impl Gen<'_> {
             let mut chain = gvar("v");
             for (_, _, pattern, r) in rules.into_iter().rev() {
                 self.names = r.settings.names.clone();
+                self.package = r.settings.package;
                 self.compat = r.settings.backwards_compatible() || r.settings.forwards_compatible();
                 self.collation = r.settings.default_collation.clone();
                 self.base_uri.clone_from(&r.settings.base_uri);
@@ -8576,6 +8696,7 @@ impl Gen<'_> {
             span: sp(),
         });
         self.names = a.settings.names.clone();
+        self.package = a.settings.package;
         self.compat = a.settings.backwards_compatible() || a.settings.forwards_compatible();
         self.collation = a.settings.default_collation.clone();
         self.base_uri.clone_from(&a.settings.base_uri);
@@ -8944,6 +9065,10 @@ impl Gen<'_> {
                     "for $u in (function($s as xs:string*) as xs:string* { $s })($Q{urn:urdr:xslt}_u) return doc(resolve-uri($u, $Q{urn:urdr:xslt}_b))",
                     vec![("_u", uris), ("_b", string(&base))],
                 )?;
+                // Read with the whitespace rules of the package the
+                // `xsl:merge-source` is in.
+                self.package = src.settings.package;
+                let docs = self.with_documents(docs);
                 let docs = self.validate_sources(src, docs)?;
                 let docs = self.use_accumulators(docs, Some(src));
                 map_op(docs, arr(sel))

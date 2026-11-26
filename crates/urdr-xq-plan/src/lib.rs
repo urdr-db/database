@@ -992,6 +992,14 @@ pub struct StaticScope {
     /// place ([`LowerOptions::places`]); the evaluator marks errors
     /// leaving its code with it.
     pub module: Option<Arc<ModulePlace>>,
+    /// Which of the host's document sets `fn:doc`, `fn:doc-available`
+    /// and `fn:collection` read in this code: 0 for the available
+    /// documents of the dynamic context, as everywhere in XQuery; `n`
+    /// for the host's set `n` (counted from 1), which an enclosing
+    /// `urdr:documents n` pragma or [`LowerOptions::documents`] names.
+    /// XSLT uses it for the code of a package whose `xsl:strip-space`
+    /// rules differ from the top-level package's (XSLT 3.0, section 4.3).
+    pub documents: u32,
 }
 
 /// Where a library module came from: its static base URI, and what names
@@ -1049,6 +1057,7 @@ impl StaticScope {
             rising_maps: None,
             builtin_schemas: true,
             module: None,
+            documents: 0,
         }
     }
 }

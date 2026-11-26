@@ -277,6 +277,17 @@ pub struct DynamicContext {
     /// `fn:collection` and their relatives return, read by the host before
     /// the query runs; `None` makes every such call fail with `FODC0002`.
     pub documents: Option<Arc<dyn AvailableDocuments>>,
+    /// More sets of available documents, for code that an
+    /// `urdr:documents N` pragma marks (`urdr_xq_plan::StaticScope::documents`):
+    /// there `fn:doc`, `fn:doc-available`, `fn:collection` and
+    /// `fn:uri-collection` read set `N`, the entry `N - 1` here, in place
+    /// of [`DynamicContext::documents`], which they also read when the
+    /// host gave no such entry. One URI may name a different document
+    /// node in each set; within a set it names the same node every time.
+    /// XSLT gives a set for each package whose whitespace rules differ
+    /// from the top-level package's (XSLT 3.0, section 4.3). Empty in
+    /// XQuery.
+    pub document_sets: Vec<Arc<dyn AvailableDocuments>>,
     /// Lets another thread stop the query, or stops it at a deadline. The
     /// time it takes to pull result items out of [`evaluate`] counts, so a
     /// caller that waits between items should not use a deadline here.

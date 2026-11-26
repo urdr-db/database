@@ -38,11 +38,7 @@ pub(crate) fn collection_size(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<
         e.span = span;
         e
     };
-    let d =
-        cx.q.ctx
-            .documents
-            .as_deref()
-            .ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
+    let d = available(cx).ok_or_else(|| unavailable(&what(uri.as_deref()), span))?;
     match d.collection_count(uri.as_deref()) {
         Some(n) => n.map_err(with_span),
         None => d
@@ -100,7 +96,7 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
         e.span = span;
         e
     };
-    let documents = cx.q.ctx.documents.as_deref();
+    let documents = available(cx);
     match local {
         "doc-available" => Ok(vec![Item::Atomic(AtomicValue::boolean(
             uri.is_some_and(|u| documents.is_some_and(|d| d.doc_available(&u))),
@@ -127,6 +123,20 @@ fn run(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>>
                 .collect())
         }
     }
+}
+
+/// The available documents for the code `cx` runs: the host's set that
+/// the static scope of the code names
+/// ([`DynamicContext::document_sets`](crate::DynamicContext::document_sets)),
+/// else the documents of the dynamic context.
+fn available<'a>(cx: &Cx<'a>) -> Option<&'a dyn crate::AvailableDocuments> {
+    let ctx = cx.q.ctx;
+    usize::try_from(cx.scope().documents)
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|n| ctx.document_sets.get(n))
+        .or(ctx.documents.as_ref())
+        .map(|d| &**d)
 }
 
 fn what(uri: Option<&str>) -> String {

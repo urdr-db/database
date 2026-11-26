@@ -43,6 +43,14 @@ pub struct TransformOptions {
     pub raw: bool,
     /// Documents `fn:doc` and `fn:collection` may read.
     pub documents: Option<Arc<dyn AvailableDocuments>>,
+    /// The same documents read with other whitespace rules, for the code
+    /// of a used package whose `xsl:strip-space` and `xsl:preserve-space`
+    /// differ from the top-level package's: those declarations are local
+    /// to their package (section 4.3). `None` lets such code read
+    /// [`TransformOptions::documents`], stripped by the top-level
+    /// package's rules. It is asked only for a stylesheet that has such a
+    /// package.
+    pub package_documents: Option<Arc<dyn PackageDocuments>>,
     /// How deeply template and function calls may nest before the
     /// transformation stops with `urdr:LIMT0002`; `None` uses the
     /// engine's default. Each level takes stack space, so a deep limit
@@ -90,6 +98,18 @@ pub struct TransformOptions {
     /// `fn:parse-xml` reads documents that declare XML 1.1 by its rules.
     /// Pair it with [`crate::CompileOptions::xml11`].
     pub xml11: bool,
+}
+
+/// A host's documents for the code of a used package: what
+/// [`TransformOptions::documents`] gives, read with the whitespace rules
+/// of that package in place of the top-level package's
+/// ([`SpaceRules::of`](crate::SpaceRules::of) and
+/// [`SpaceRules::of_package`](crate::SpaceRules::of_package)).
+pub trait PackageDocuments: std::fmt::Debug + Send + Sync {
+    /// The documents and collections, each built with `rules`. One URI
+    /// names the same node every time in what one call returns; it need
+    /// not be the node another set of rules gives.
+    fn with_rules(&self, rules: &Arc<crate::SpaceRules>) -> Arc<dyn AvailableDocuments>;
 }
 
 /// Collects the messages of a transformation (`xsl:message`), each a
@@ -220,6 +240,9 @@ pub struct Prepared {
     params: Vec<(QName, bool)>,
     /// The namespace contexts of the `xsl:result-document` instructions.
     result_document_names: Vec<crate::xpath::NameContext>,
+    /// A used package for each document set the plan names
+    /// ([`crate::generate::Generated::document_packages`]).
+    document_packages: Vec<u32>,
     /// Where the transformation starts.
     entry: Entry,
     /// The name of each mode, by its index in the generated module.
@@ -363,6 +386,7 @@ pub(crate) fn prepare_with(
             typed_copy_clauses: true,
             rising_maps: (!generated.result_document_names.is_empty())
                 .then_some(RESULT_DOCUMENT_KEY),
+            documents: 0,
         },
     )
     .map_err(|e| {
@@ -378,6 +402,7 @@ pub(crate) fn prepare_with(
         plan,
         params: generated.params.into_iter().collect(),
         result_document_names: generated.result_document_names,
+        document_packages: generated.document_packages,
         entry,
         mode_names,
         mode_on_no_match,
@@ -502,10 +527,31 @@ pub(crate) fn run_with(
         Some(inner) if !prepared.result_document_names.is_empty() => {
             Some(Arc::new(ReadDocuments {
                 inner: Arc::clone(inner),
-                read: std::sync::Mutex::default(),
+                read: Arc::default(),
             }))
         }
         _ => None,
+    };
+    // The documents for the code of each package whose whitespace rules
+    // are not the top-level package's, as the host reads them with those
+    // rules; a host that cannot reads them as it reads the others.
+    let document_sets = match (&options.documents, &options.package_documents) {
+        (Some(_), Some(host)) => prepared
+            .document_packages
+            .iter()
+            .map(|p| {
+                let rules = Arc::new(crate::SpaceRules::of_package(stylesheet, *p));
+                let inner = host.with_rules(&rules);
+                match &read {
+                    Some(r) => Arc::new(ReadDocuments {
+                        inner,
+                        read: Arc::clone(&r.read),
+                    }) as Arc<dyn AvailableDocuments>,
+                    None => inner,
+                }
+            })
+            .collect(),
+        _ => Vec::new(),
     };
     let dc = DynamicContext {
         context_item: options.context_item.clone(),
@@ -514,6 +560,7 @@ pub(crate) fn run_with(
             Some(r) => Some(Arc::clone(r) as Arc<dyn AvailableDocuments>),
             None => options.documents.clone(),
         },
+        document_sets,
         max_call_depth: options.max_call_depth,
         interrupt: options.interrupt.clone(),
         // A 1.0 stylesheet runs its expressions with XPath 1.0
@@ -855,6 +902,7 @@ pub fn result_tree(
             strip_keeps_ids: false,
             typed_copy_clauses: false,
             rising_maps: None,
+            documents: 0,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;
@@ -1004,6 +1052,26 @@ fn strip_inputs(options: &mut TransformOptions) {
             stripper: Arc::clone(&stripper),
         }));
     }
+    if let Some(inner) = options.package_documents.take() {
+        options.package_documents = Some(Arc::new(StrippedPackageDocuments { inner, stripper }));
+    }
+}
+
+/// The documents of `inner` for each set of whitespace rules, without
+/// type annotations.
+#[derive(Debug)]
+struct StrippedPackageDocuments {
+    inner: Arc<dyn PackageDocuments>,
+    stripper: Arc<Stripper>,
+}
+
+impl PackageDocuments for StrippedPackageDocuments {
+    fn with_rules(&self, rules: &Arc<crate::SpaceRules>) -> Arc<dyn AvailableDocuments> {
+        Arc::new(StrippedDocuments {
+            inner: self.inner.with_rules(rules),
+            stripper: Arc::clone(&self.stripper),
+        })
+    }
 }
 
 /// Untyped copies of trees, one for each tree, so that nodes of one tree
@@ -1100,7 +1168,8 @@ macro_rules! forward_files {
 #[derive(Debug)]
 struct ReadDocuments {
     inner: Arc<dyn AvailableDocuments>,
-    read: std::sync::Mutex<HashSet<String>>,
+    /// Shared by the document sets of one transformation.
+    read: Arc<std::sync::Mutex<HashSet<String>>>,
 }
 
 impl ReadDocuments {

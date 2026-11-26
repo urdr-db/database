@@ -372,3 +372,181 @@ fn each_package_has_its_own_decimal_formats_and_namespace_aliases() {
     );
     assert_eq!(run(&library, &body).unwrap_err(), "FODF1280");
 }
+
+/// Documents in memory, built with whitespace rules as a host builds
+/// them.
+#[derive(Debug)]
+struct Docs {
+    rules: std::sync::Arc<urdr_xslt::SpaceRules>,
+    parsed: std::sync::Mutex<std::collections::HashMap<String, urdr_xdm::NodeHandle>>,
+}
+
+/// The one document there is: three whitespace text nodes in `r`.
+const SPACED: &str = "<r> <a/> <a/> </r>";
+
+impl urdr_xq_exec::AvailableDocuments for Docs {
+    fn doc(&self, uri: &str) -> Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
+        let mut parsed = self.parsed.lock().unwrap();
+        if let Some(n) = parsed.get(uri) {
+            return Ok(n.clone());
+        }
+        let options = urdr_xml_parse::ParseOptions {
+            base_uri: Some(uri),
+            ..urdr_xml_parse::ParseOptions::default()
+        };
+        let n = urdr_xslt::parse_source(SPACED.as_bytes(), options, &self.rules)
+            .unwrap()
+            .root_handle();
+        parsed.insert(uri.to_owned(), n.clone());
+        Ok(n)
+    }
+
+    fn collection(
+        &self,
+        _uri: Option<&str>,
+    ) -> Result<Vec<urdr_xdm::NodeHandle>, urdr_xq_exec::DynamicError> {
+        Ok(vec![self.doc("file:///in-collection.xml")?])
+    }
+
+    fn uri_collection(
+        &self,
+        _uri: Option<&str>,
+    ) -> Result<Vec<String>, urdr_xq_exec::DynamicError> {
+        Ok(vec!["file:///in-collection.xml".to_owned()])
+    }
+}
+
+/// The same documents for the rules of a used package.
+#[derive(Debug)]
+struct DocsByRules;
+
+impl urdr_xslt::PackageDocuments for DocsByRules {
+    fn with_rules(
+        &self,
+        rules: &std::sync::Arc<urdr_xslt::SpaceRules>,
+    ) -> std::sync::Arc<dyn urdr_xq_exec::AvailableDocuments> {
+        std::sync::Arc::new(Docs {
+            rules: std::sync::Arc::clone(rules),
+            parsed: std::sync::Mutex::default(),
+        })
+    }
+}
+
+/// [`run`] with [`Docs`] to read, built with the top-level package's
+/// rules; `by_package` says whether the host also offers them for the
+/// rules of used packages.
+fn run_reading(library: &Library, body: &str, by_package: bool) -> String {
+    let text = format!(
+        r#"<xsl:package {XSL} xmlns:l="urn:l" name="urn:main" version="3.0">{body}
+             </xsl:package>"#
+    );
+    let options = CompileOptions {
+        packages: Some(library),
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(text.as_bytes(), "file:///main.xsl", &options).unwrap();
+    let documents = std::sync::Arc::new(Docs {
+        rules: std::sync::Arc::new(urdr_xslt::SpaceRules::of(&s)),
+        parsed: std::sync::Mutex::default(),
+    });
+    let result = transform(
+        &s,
+        TransformOptions {
+            entry: Some(Entry::Template((
+                "http://www.w3.org/1999/XSL/Transform".into(),
+                "initial-template".into(),
+            ))),
+            documents: Some(documents),
+            package_documents: by_package
+                .then(|| std::sync::Arc::new(DocsByRules) as std::sync::Arc<_>),
+            ..TransformOptions::default()
+        },
+    )
+    .unwrap()
+    .principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    urdr_xml_serialize::serialize(&result, &params).unwrap()
+}
+
+/// What a library that reads `file:///d.xml` in every way declares.
+const READERS: &str = r#"
+    <xsl:function name="l:texts" visibility="public"><xsl:sequence select="count(doc('file:///d.xml')/*/text())"/></xsl:function>
+    <xsl:function name="l:doc" visibility="public"><xsl:sequence select="doc('file:///d.xml')"/></xsl:function>
+    <xsl:function name="l:reader" visibility="public"><xsl:sequence select="doc#1"/></xsl:function>
+    <xsl:function name="l:inline" visibility="public"><xsl:sequence select="function($u) {{ document($u) }}"/></xsl:function>
+    <xsl:function name="l:call" visibility="public"><xsl:param name="f"/><xsl:sequence select="count($f('file:///d.xml')/*/text())"/></xsl:function>
+    <xsl:function name="l:collection" visibility="public"><xsl:sequence select="count(collection()/*/text())"/></xsl:function>
+    <xsl:template name="l:source" visibility="public"><xsl:source-document href="file:///d.xml"><xsl:sequence select="count(*/text())"/></xsl:source-document></xsl:template>
+    <xsl:template name="l:evaluate" visibility="public"><xsl:evaluate xpath="'count(doc(''file:///d.xml'')/*/text())'"/></xsl:template>
+"#;
+
+/// A template of the using package that reads the document itself and
+/// through everything [`READERS`] declares.
+const READING: &str = r#"<xsl:template name="xsl:initial-template" visibility="public" exclude-result-prefixes="l">
+      <out>
+        <own><xsl:value-of select="count(doc('file:///d.xml')/*/text())"/></own>
+        <used><xsl:value-of select="l:texts(), count(l:doc()/*/text()), l:collection()"/></used>
+        <source><xsl:call-template name="l:source"/></source>
+        <evaluate><xsl:call-template name="l:evaluate"/></evaluate>
+        <!-- A function item reads what the package that made it reads,
+             wherever it is called. -->
+        <items><xsl:value-of select="count(l:reader()('file:///d.xml')/*/text()), count(l:inline()('file:///d.xml')/*/text()), l:call(doc#1)"/></items>
+        <same><xsl:value-of select="l:doc() is doc('file:///d.xml'), l:doc() is l:doc()"/></same>
+      </out>
+    </xsl:template>"#;
+
+#[test]
+fn a_used_package_reads_documents_with_its_own_space_rules() {
+    // Section 4.3: `xsl:strip-space` is local to its package. The library
+    // declares none and the package that uses it strips everything, so
+    // one URI names two documents.
+    let readers = READERS.replace("{{", "{").replace("}}", "}");
+    let library = Library(vec![lib("1.0", &readers)]);
+    let using =
+        format!(r#"<xsl:strip-space elements="*"/><xsl:use-package name="urn:lib"/>{READING}"#);
+    assert_eq!(
+        run_reading(&library, &using, true),
+        "<out><own>0</own><used>3 3 3</used><source>3</source><evaluate>3</evaluate>\
+         <items>3 3 0</items><same>false true</same></out>"
+    );
+    // The other way round: the library strips, the package using it
+    // does not.
+    let library = Library(vec![lib(
+        "1.0",
+        &format!(r#"<xsl:strip-space elements="r"/>{readers}"#),
+    )]);
+    let using = format!(r#"<xsl:use-package name="urn:lib"/>{READING}"#);
+    assert_eq!(
+        run_reading(&library, &using, true),
+        "<out><own>3</own><used>0 0 0</used><source>0</source><evaluate>0</evaluate>\
+         <items>0 0 3</items><same>false true</same></out>"
+    );
+    // A host that has the documents only as the top-level package reads
+    // them gives those to the library too.
+    assert_eq!(
+        run_reading(&library, &using, false),
+        "<out><own>3</own><used>3 3 3</used><source>3</source><evaluate>3</evaluate>\
+         <items>3 3 3</items><same>true true</same></out>"
+    );
+}
+
+#[test]
+fn packages_with_the_same_space_rules_read_the_same_documents() {
+    // Nothing differs, so nothing is read twice: one URI, one node.
+    let readers = READERS.replace("{{", "{").replace("}}", "}");
+    for rules in ["", r#"<xsl:strip-space elements="*"/>"#] {
+        let library = Library(vec![lib("1.0", &format!("{rules}{readers}"))]);
+        let using = format!(r#"{rules}<xsl:use-package name="urn:lib"/>{READING}"#);
+        let n = if rules.is_empty() { 3 } else { 0 };
+        assert_eq!(
+            run_reading(&library, &using, true),
+            format!(
+                "<out><own>{n}</own><used>{n} {n} {n}</used><source>{n}</source>\
+                 <evaluate>{n}</evaluate><items>{n} {n} {n}</items><same>true true</same></out>"
+            )
+        );
+    }
+}
