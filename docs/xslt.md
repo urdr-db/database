@@ -225,7 +225,15 @@ stylesheet text
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested
-     `xsl:result-document`) becomes a result document of its own.
+     `xsl:result-document`) becomes a result document of its own. Only a
+     stylesheet with an `xsl:result-document` pays for this, and only
+     where a marker can be: an element whose content is plainly nodes
+     and strings made on the spot (text, attributes, `xsl:value-of`,
+     other such elements, under conditions and loops) is built as it is.
+     Around any other element (one that applies or calls templates, or
+     has `xsl:sequence`), the content is bound once, and if it is nodes
+     only (`instance of node()*`) it goes into the element directly;
+     the markers are sorted out item by item only otherwise.
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
