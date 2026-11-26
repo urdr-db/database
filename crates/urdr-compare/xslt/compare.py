@@ -2,14 +2,17 @@
 """Compares Urdr's XSLT engine with Saxon-HE on DH workloads.
 
 Usage: compare.py --saxon-cp CP --urdr BIN --root DIR [--only NAME,...] [--repeat N]
-                  [--timeout S] [--json OUT] [--markdown OUT]
+                  [--again N] [--timeout S] [--json OUT] [--markdown OUT]
 
 Each workload runs once cold on Saxon (a fresh JVM: wall clock, and Saxon's own
 compile and execution times), N times in one JVM on Saxon (-repeat; the fastest
 execution is "warm"), and N times on Urdr (a fresh process each time, with the
-phases urdr-xslt-run reports). Outputs are compared after canonicalization: one
-line per tag, indentation and timestamps ignored. setup.sh prepares DIR; see
-docs/testing/xslt-comparison.md.
+phases urdr-xslt-run reports). With --again N each side also runs N times in one
+process, as a server asked for the same transformation again and again: Saxon
+with -repeat:N, Urdr with --repeat N, which keeps the compiled stylesheet as the
+server does. The fastest run after the first is "again". Outputs are compared
+after canonicalization: one line per tag, indentation and timestamps ignored.
+setup.sh prepares DIR; see docs/testing/xslt-comparison.md.
 """
 import argparse, json, os, re, subprocess, sys, time, difflib
 from pathlib import Path
@@ -63,8 +66,12 @@ def saxon(cp, xsl, src, params, out, repeat, timeout):
     return r
 
 
-def urdr(binary, root, xsl, src, params, out, timeout):
+def urdr(binary, root, xsl, src, params, out, timeout, repeat=1):
+    """One process. With repeat > 1: the runs after the first, which had the
+    compiled stylesheet at hand."""
     cmd = [binary, "--root", root, "--xsl", xsl, "--source", src, "--out", out]
+    if repeat > 1:
+        cmd += ["--repeat", str(repeat)]
     cmd += [f"{k}={v}" for k, v in params.items()]
     t = time.perf_counter()
     try:
@@ -74,8 +81,10 @@ def urdr(binary, root, xsl, src, params, out, timeout):
     wall = (time.perf_counter() - t) * 1000
     if p.returncode != 0:
         return {"error": p.stderr.strip().splitlines()[-3:]}
-    line = [l for l in p.stderr.splitlines() if l.startswith("{")][-1]
-    r = json.loads(line)
+    lines = [json.loads(l) for l in p.stderr.splitlines() if l.startswith("{")]
+    if repeat > 1:
+        return {"runs": lines[1:], "wall_ms": wall}
+    r = lines[-1]
     r["wall_ms"] = wall
     return r
 
@@ -129,6 +138,8 @@ def main():
     ap.add_argument("--root", required=True)
     ap.add_argument("--only")
     ap.add_argument("--repeat", type=int, default=3)
+    ap.add_argument("--again", type=int, default=0,
+                    help="also run each side N times in one process (N >= 2)")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--skip-saxon", action="store_true")
     ap.add_argument("--json")
@@ -163,6 +174,10 @@ def main():
                 break
         r["urdr"] = runs
         r["match"] = compare(s_out, u_out, method, str(outdir / f"{name}.diff"))
+        if a.again > 1 and "error" not in runs[-1]:
+            if not a.skip_saxon:
+                r["saxon_again"] = saxon(a.saxon_cp, xsl_p, src_p, params, s_out, a.again, a.timeout)
+            r["urdr_again"] = urdr(a.urdr, root, xsl_p, src_p, params, u_out, a.timeout, a.again)
         results[name] = r
         ok = [u for u in runs if "error" not in u]
         ub = min((u["total_ms"] for u in ok), default=None)
@@ -174,17 +189,31 @@ def main():
               f" | urdr best {'-' if ub is None else round(ub):>8} ms"
               + (f" (compile {ok[0]['compile_ms']:.0f}, prepare {ok[0]['prepare_ms']:.0f}, parse {ok[0]['parse_ms']:.0f},"
                  f" transform {min(u['transform_ms'] for u in ok):.0f}, serialize {ok[0]['serialize_ms']:.0f})" if ok else f" {runs[-1].get('error')}")
-              + f" | {r['match']}", flush=True)
+              + f" | {r['match']}"
+              + (f" | again: saxon {again(r.get('saxon_again')) or 0:.0f} ms, urdr {again(r['urdr_again']) or 0:.0f} ms"
+                 if "urdr_again" in r else ""), flush=True)
     if a.json:
         Path(a.json).write_text(json.dumps(results, indent=1))
     if a.markdown:
         Path(a.markdown).write_text(markdown(results))
 
 
+def again(r):
+    """The fastest run after the first of a process that ran several, in ms."""
+    if not r or "error" in r:
+        return None
+    if "runs" in r:  # Urdr
+        return min((u["total_ms"] for u in r["runs"]), default=None)
+    return min(r.get("exec_ms", [0])[1:], default=None)
+
+
 def markdown(results):
     """A table of the results: seconds, and Urdr's time against Saxon's."""
+    more = any("urdr_again" in r for r in results.values())
     rows = ["| Workload | Saxon cold (s) | Saxon warm (s) | Urdr (s) | Urdr / cold | Urdr / warm | Output |",
             "| --- | --- | --- | --- | --- | --- | --- |"]
+    if more:
+        rows = [rows[0] + " Saxon again (s) | Urdr again (s) | Urdr / Saxon again |", rows[1] + " --- | --- | --- |"]
     for name, r in results.items():
         ok = [u for u in r["urdr"] if "error" not in u]
         cold = r.get("saxon_cold", {}).get("wall_ms")
@@ -195,6 +224,9 @@ def markdown(results):
         rows.append(f"| {name} | {fmt(cold)} | {fmt(warm)} | "
                     f"{fmt(urdr) if ok else r['urdr'][-1].get('error')} | "
                     f"{ratio(urdr, cold)} | {ratio(urdr, warm)} | {r['match']} |")
+        if more:
+            sa, ua = again(r.get("saxon_again")), again(r.get("urdr_again"))
+            rows[-1] += f" {fmt(sa)} | {fmt(ua)} | {ratio(ua, sa)} |"
     return "\n".join(rows) + "\n"
 
 
