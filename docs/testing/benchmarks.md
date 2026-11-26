@@ -113,6 +113,7 @@ Hosted runners are noisy, so treat changes under about 5% as noise.
 | `loop` | a `for` turn with an addition | `for $i in 1 to N return $i + 1` |
 | `builtin` | a `for` turn that calls a built-in function | `for $i in 1 to N return abs($i)` |
 | `call` | a `for` turn that calls a declared function | `local:f($i)`, where `local:f($x)` is `$x + 1` |
+| `recursion` | a call of a declared function that calls itself twice | `local:fib(15)`, where `local:fib($n)` is `if ($n < 2) then $n else local:fib($n - 1) + local:fib($n - 2)` |
 | `construct` | an element with an attribute and a child, constructed | `for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a>` |
 | `construct-into` | the same element, constructed in a loop inside its parent | `<r>{ for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a> }</r>/a` |
 | `construct-call` | the same element, made by a declared function called inside the parent | `<r>{ for $i in 1 to N return local:a($i) }</r>/a`, where `local:a($i)` is `<a b="{$i}"><c>{$i}</c></a>` |
@@ -122,7 +123,7 @@ Hosted runners are noisy, so treat changes under about 5% as noise.
 | `xslt-copy` | a node copied by the identity stylesheet | `<xsl:mode on-no-match="shallow-copy"/>` |
 | `xslt-templates` | a node given to a template that makes an element | a template for `*` that makes `<e n="{local-name()}">`, and one for `text()` |
 
-The loop cases take a million turns (200,000 for `construct`, `construct-into` and `construct-call`). The others read an XMark document of about 10 MB (173,059 elements, 488,060 nodes with text and attributes), generated under the work directory on first use and parsed into memory; no database is involved. Parsing the document and compiling the query or stylesheet are not measured, and neither is serializing the result. Each case runs once to fill caches and then `--runs` times (5 by default).
+The loop cases take a million turns (200,000 for `construct`, `construct-into` and `construct-call`; `recursion` takes a thousand, each of them the 1,973 calls of `local:fib(15)`, and is counted per call). The others read an XMark document of about 10 MB (173,059 elements, 488,060 nodes with text and attributes), generated under the work directory on first use and parsed into memory; no database is involved. Parsing the document and compiling the query or stylesheet are not measured, and neither is serializing the result. Each case runs once to fill caches and then `--runs` times (5 by default).
 
 **It is run by hand**, before and after a change to the evaluator. Nothing runs it automatically: not CI, not the nightly job. Its test (`crates/urdr-bench/tests/evalbench.rs`) only checks that every case still runs, at a hundredth of the size.
 
@@ -131,7 +132,11 @@ cargo run --release -p urdr-bench --bin urdr-evalbench -- target/evalbench
 cargo run --release -p urdr-bench --bin urdr-evalbench -- target/evalbench --case loop --runs 9 --out eval.json
 scripts/evalbench-instructions.sh target/evalbench            # needs valgrind
 scripts/evalbench-instructions.sh target/evalbench loop call  # only these cases
+cargo run --release -p urdr-bench --bin urdr-evalbench -- target/evalbench --case recursion --old
+OLD=1 scripts/evalbench-instructions.sh target/evalbench call recursion
 ```
+
+`--old` (`OLD=1` for the script) runs the query cases the way function bodies ran before they were prepared (`DynamicContext::old_evaluation`, [evaluation](../query/evaluation.md#prepared-function-bodies)), so the two ways can be compared in one build; the stylesheet cases take no notice of it.
 
 The first prints the time per item, as the median and the fastest of the runs. Times wobble by a few percent from run to run and more from machine to machine. `scripts/evalbench-instructions.sh` counts CPU instructions per item instead. It runs each case twice under valgrind's callgrind, once with only the warm-up run (`--untimed 0`) and once with one more run (`--untimed 1`), and divides the difference by the number of items. The count is the same on every run and does not depend on the machine's load, so it shows a change of one percent. It does not depend on the profiler finding a function by name either: valgrind cannot read the function names of some builds of the program (a first version of the script counted inside one named function and printed 0 for such a build). It is about 50 times slower than a plain run, so the script uses a fifth of the size (`SCALE=0.2`). The count per item hardly depends on the size (`walk` gives 769 at a fifth and at full size), but compare two runs at the same size. Like `urdr-readbench`, the program uses mimalloc on Linux, as the server does; with the system allocator a quarter of the instructions of `loop` were allocation.
 
@@ -204,6 +209,13 @@ What the stages of that work changed, in instructions per item, each measured be
 | 5, part 4: single values passed on without a stream | `xslt-templates` | 14,554 | 14,222 |
 | | `compare` | 1,589 | 1,593 |
 | | `call` | 2,136 | 2,137 |
+| 6, step 1: function bodies run from prepared steps | `xslt-templates` | 13,939 | @@T@@ |
+| | `construct-call` | 9,029 | @@CC@@ |
+| | `call` | 2,137 | @@CALL@@ |
+| | `construct` | 9,943 | @@C@@ |
+| | `construct-into` | 8,050 | @@CI@@ |
+| | `compare` | 1,608 | @@CMP@@ |
+| | `recursion`, the old way and from steps in one build | @@ROLD@@ | @@RNEW@@ |
 
 Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result was still copied at each template then, because a template is a function call; stage 4 takes the walk through those.
 
@@ -220,6 +232,8 @@ Its second part is the call of a built-in function. A call that the function lib
 Its third part is the copy of a subtree, which is most of what an identity transformation does. Below the copied element, an element that declares no namespace of its own is no longer asked for its in-scope namespaces, the value of a text node or an attribute is read where the tree keeps it instead of being made into a string first, and under `construction preserve` the typed value of a node is read only when the node is typed ([evaluation](../query/evaluation.md#node-constructors)). A node copied by the identity stylesheet costs 34% fewer instructions. The identity transformation of a 10 MB XMark document, parsing and serializing included, went from 1.98 to 1.81 thousand million instructions (8.9% fewer), and its transformation step from about 91 ms to about 71 ms (the fastest of three runs). The TEI transformation copies little: 33.50 to 33.38 thousand million instructions (0.4% fewer), and no difference in time that can be told from the noise. (`xslt-copy` went from 1,139 to 1,049 before this part, when the parser began to read a document held in memory in place.)
 
 Its fourth part hands a single value on where an operator has none of its own. A conditional, the body of `try` and the code of a module pass on the value of their part without a stream for it; more operators are single values (comparisons, `and`, `or`, quantified expressions, `instance of`, `||`, a map constructor, `position()`, `last()`); and a condition reads the result of a call where it is ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)). The cases here show little of it, because each of their turns was one single value already: a template costs 2.3% fewer instructions, and a general comparison four more (0.3%), which is the question whether its right side is one value. The gain is in the functions and templates of a real stylesheet, which are conditionals around calls. The TEI transformation went from 32.24 to 29.88 thousand million instructions (7.3% fewer), from 66.6 to 58.1 million calls of the allocator, and in time (the fastest of three runs) from 7.53 s to 7.11 s. The identity transformation does not change (1.608 thousand million instructions before and after). (The TEI "before" is lower than the "after" of the third part because other work landed in between.)
+
+Stage 6 changes how the evaluator runs rather than trimming it. Its first step prepares the body of a declared function once, the first time it is called, into steps that know their operands and into a frame with a numbered place for every local variable; the items of a sequence are handed on instead of pulled through a stream, and a body called in the content of a constructor builds straight into the open node ([evaluation](../query/evaluation.md#prepared-function-bodies)). Only function bodies run that way so far, which is why the cases that are a loop in the body of the query (`loop`, `builtin`, `predicate`, `walk`, `xslt-copy`) do not move. A template of a stylesheet is a function: `xslt-templates` costs @@TP@@% fewer instructions. A call of a declared function costs @@CALLP@@% fewer from the body of the query and @@RP@@% fewer from another function's body (`recursion`, which was added with this step and is measured the old way with `--old`). `construct` and `construct-into` call no function; they gain from one thing that the two ways share, a value of one atomic value that becomes text without a list to join. The TEI transformation went from @@TEIB@@ to @@TEIA@@ thousand million instructions (@@TEIP@@% fewer), from @@ALB@@ to @@ALA@@ million calls of the allocator, and in time (the fastest of three runs) from @@TB@@ s to @@TA@@ s. The identity transformation does not change (@@IDB@@ thousand million instructions before, @@IDA@@ after).
 
 The limit on nested function calls is not a stage either. The bench's thread says what stack it has, as the server's query threads do, so each call of a declared function reads where the stack is and compares it with where it began ([evaluation](../query/evaluation.md)): about 23 instructions for a call, 1% of a call that does nothing else and 0.2% of a template.
 

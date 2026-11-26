@@ -66,8 +66,13 @@ const XMARK: f64 = 0.1;
 #[derive(Clone, Copy)]
 enum Work {
     /// A query with no input. `TURNS` in its text stands for the number
-    /// of items, and `per_turn` scales it for the slower cases.
-    Loop { query: &'static str, per_turn: f64 },
+    /// of turns, and `per_turn` scales it for the slower cases. A turn is
+    /// `each` items: 1 but where a turn does the same thing many times.
+    Loop {
+        query: &'static str,
+        per_turn: f64,
+        each: usize,
+    },
     /// A query over the document; `items` selects what it is counted per.
     Document {
         query: &'static str,
@@ -93,6 +98,7 @@ const CASES: &[Case] = &[
         work: Work::Loop {
             query: "for $i in 1 to TURNS return $i + 1",
             per_turn: 1.0,
+            each: 1,
         },
     },
     Case {
@@ -101,6 +107,7 @@ const CASES: &[Case] = &[
         work: Work::Loop {
             query: "for $i in 1 to TURNS return abs($i)",
             per_turn: 1.0,
+            each: 1,
         },
     },
     Case {
@@ -110,16 +117,19 @@ const CASES: &[Case] = &[
             query: "declare function local:f($x) { $x + 1 }; \
                     for $i in 1 to TURNS return local:f($i)",
             per_turn: 1.0,
+            each: 1,
         },
     },
     Case {
         name: "recursion",
-        what: "a turn of 1,973 calls of a declared function that calls itself",
+        what: "a call of a declared function that calls itself twice",
         work: Work::Loop {
             query: "declare function local:fib($n) { \
                     if ($n < 2) then $n else local:fib($n - 1) + local:fib($n - 2) }; \
                     for $i in 1 to TURNS return local:fib(15 + $i * 0)",
             per_turn: 0.001,
+            // `local:fib(15)` is 1,973 calls.
+            each: 1973,
         },
     },
     Case {
@@ -128,6 +138,7 @@ const CASES: &[Case] = &[
         work: Work::Loop {
             query: "for $i in 1 to TURNS return <a b=\"{$i}\"><c>{$i}</c></a>",
             per_turn: 0.2,
+            each: 1,
         },
     },
     Case {
@@ -136,6 +147,7 @@ const CASES: &[Case] = &[
         work: Work::Loop {
             query: "<r>{ for $i in 1 to TURNS return <a b=\"{$i}\"><c>{$i}</c></a> }</r>/a",
             per_turn: 0.2,
+            each: 1,
         },
     },
     Case {
@@ -145,6 +157,7 @@ const CASES: &[Case] = &[
             query: "declare function local:a($i) { <a b=\"{$i}\"><c>{$i}</c></a> }; \
                     <r>{ for $i in 1 to TURNS return local:a($i) }</r>/a",
             per_turn: 0.2,
+            each: 1,
         },
     },
     Case {
@@ -310,20 +323,24 @@ fn ready<'a>(
 ) -> Result<Ready<'a>, String> {
     let document = || doc.ok_or_else(|| "no document".to_owned());
     match case.work {
-        Work::Loop { query, per_turn } => {
+        Work::Loop {
+            query,
+            per_turn,
+            each,
+        } => {
             // More than 0 and far below 2^53, so the conversion is exact.
             #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let items = (TURNS * per_turn * scale).round().max(1.0) as usize;
-            let plan = plan(&query.replace("TURNS", &items.to_string()))?;
+            let turns = (TURNS * per_turn * scale).round().max(1.0) as usize;
+            let plan = plan(&query.replace("TURNS", &turns.to_string()))?;
             Ok(Ready {
-                items,
+                items: turns * each,
                 run: Box::new(move || {
                     let seq = evaluate_to_sequence(&plan, &context(None, old))
                         .map_err(|e| e.to_string())?;
-                    if seq.len() == items {
+                    if seq.len() == turns {
                         Ok(())
                     } else {
-                        Err(format!("{} items, not {items}", seq.len()))
+                        Err(format!("{} items, not {turns}", seq.len()))
                     }
                 }),
             })

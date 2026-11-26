@@ -161,8 +161,13 @@ fn recursion(query: &str, n: usize) -> String {
 /// The deepest `N` of `RECURSIONS[which]` that runs on this thread,
 /// searched between 1 and a million.
 fn deepest(which: usize) -> usize {
+    deepest_under(which, &DynamicContext::default())
+}
+
+/// [`deepest`] for a run under `dc`.
+fn deepest_under(which: usize, dc: &DynamicContext) -> usize {
     let (name, query, gives) = RECURSIONS[which];
-    let runs = |n: usize| match run(&recursion(query, n)) {
+    let runs = |n: usize| match run_with(&recursion(query, n), dc) {
         Ok(v) => {
             assert_eq!(v, gives.replace('N', &n.to_string()), "{name} at {n}");
             true
@@ -216,6 +221,41 @@ fn calls_nest_as_deeply_as_the_stack_allows() {
         large > small + small / 2,
         "{small} levels in 16 MiB, {large} in 32 MiB"
     );
+}
+
+#[test]
+fn prepared_bodies_nest_as_deeply_as_the_old_way() {
+    // A function body run from its prepared steps hands the items of a
+    // sequence on, so every step around the one that runs is on the
+    // stack. That must not cost levels: each of these kinds of recursion
+    // nests as deep as it did the old way, give or take a twentieth.
+    for name in [
+        "plain",
+        "typed",
+        "in the content of a constructor",
+        "in a FLWOR expression",
+        "in a simple map",
+        "in try",
+    ] {
+        let which = RECURSIONS
+            .iter()
+            .position(|(n, ..)| *n == name)
+            .unwrap_or_else(|| panic!("no recursion {name}"));
+        let old = on_stated_thread(16 * MIB, move || {
+            deepest_under(
+                which,
+                &DynamicContext {
+                    old_evaluation: true,
+                    ..DynamicContext::default()
+                },
+            )
+        });
+        let new = on_stated_thread(16 * MIB, move || deepest(which));
+        assert!(
+            new * 20 >= old * 19,
+            "{name}: {new} levels from prepared steps, {old} the old way"
+        );
+    }
 }
 
 #[test]

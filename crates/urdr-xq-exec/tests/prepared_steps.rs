@@ -330,6 +330,9 @@ const VALUES: &[&str] = &[
     "local:str($s)",
     "local:dbl($o)",
     "local:dbl($n/b[1])",
+    // A `for` clause with a score variable, which has no step.
+    "for $x score $sc in $ns return ($sc, name($x))",
+    "for $x score $sc in $ns let $y := $sc where $y ge 0 return $y",
     // A range is compared by its bounds.
     "$o = (1 to 100000000000)",
     "(1 to 100000000000) = $m",
@@ -721,6 +724,9 @@ const IN_A_MODULE: &[&str] = &[
     // Nodes that cannot be added to every element.
     "$n/@x",
     "let $a := $n/@x return <e>{'x', $a}</e>",
+    "let $a := $n/@x return $a",
+    "for $a in ($n/@x, $n/@x) return $a",
+    "$o ! (let $a := $n/@x return ($a, $a))",
     "let $a := map { 1: 1 } return <e>{$a}</e>",
     "<e>{$o}</e>",
     "<e>{$m ! <i>{.}</i>}</e>",
@@ -816,17 +822,21 @@ fn the_code_of_a_library_module_runs_in_its_own_context() {
     // An error of adding the module's nodes to an element of the main
     // module is the main module's, whichever way the nodes get there.
     for (main, module) in [("", "strip"), ("declare construction strip; ", "preserve")] {
-        let e = both_with(
-            &format!(
-                "{main}import module namespace m = 'urn:m'; \
-                 declare function local:w() {{ <w>{{'x', {CALL}}}</w> }}; local:w()"
-            ),
-            &library("$n/@x", module),
-            DynamicContext::default,
-        )
-        .unwrap_err();
-        assert_eq!(e.code, "XQTY0024");
-        assert_eq!(e.module(), None, "{main}");
+        // The attribute comes from an operator run the old way, and
+        // from a variable of the module's code.
+        for body in ["$n/@x", "let $a := $n/@x return $a"] {
+            let e = both_with(
+                &format!(
+                    "{main}import module namespace m = 'urn:m'; \
+                     declare function local:w() {{ <w>{{'x', {CALL}}}</w> }}; local:w()"
+                ),
+                &library(body, module),
+                DynamicContext::default,
+            )
+            .unwrap_err();
+            assert_eq!(e.code, "XQTY0024");
+            assert_eq!(e.module(), None, "{main}{body}");
+        }
         let e = both_with(
             &format!(
                 "{main}import module namespace m = 'urn:m'; \
@@ -1331,9 +1341,14 @@ fn a_function_that_keeps_its_results_gives_the_same_nodes_again() {
         .replace(
             "{B}",
             "local:kept($o) is local:kept($o), local:made($o) is local:made($o), \
-             <e>{local:kept($o), local:kept($o)}</e>, count((local:kept($s), local:kept($s))/.)",
+             <e>{local:kept($o), local:kept($o)}</e>, count((local:kept($s), local:kept($s))/.), \
+             (let $a := local:kept($m) let $b := local:kept($m) return $a is $b), \
+             (let $a := local:made($m) let $b := local:made($m) return $a is $b)",
         );
-    assert_eq!(value(&q), "true()\nfalse()\n<e><k>5</k><k>5</k></e>\n1");
+    assert_eq!(
+        value(&q),
+        "true()\nfalse()\n<e><k>5</k><k>5</k></e>\n1\ntrue()\nfalse()"
+    );
 }
 
 /// Cancels the query at the first `fn:trace`.
