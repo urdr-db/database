@@ -211,7 +211,12 @@ stylesheet text
      constructor picks another. A name written without a value template
      (`<xsl:attribute name="class">`), with a fixed `namespace` or none,
      is resolved when the stylesheet is compiled; a wrong one is still
-     checked, and reported, when its instruction runs;
+     checked, and reported, when its instruction runs. A name worked out
+     at run time that has no prefix, the usual case, is checked as an
+     `xs:NCName` and made in the namespace given, the default namespace
+     (elements) or none (attributes), all known when the stylesheet is
+     compiled; only a name with a prefix, or a wrong one, is taken apart
+     and looked up in the namespaces in scope;
    - the content of an element that may hold attributes made by
      instructions goes through `urdr:attributes-first`, which applies
      XSLT's rules for them (section 11.1.3): a later attribute replaces

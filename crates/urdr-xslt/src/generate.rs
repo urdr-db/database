@@ -5500,8 +5500,40 @@ impl Gen<'_> {
             undeclared,
             &format!("'the prefix ''' || {p} || ''' is not declared'"),
         );
+        // A name with no prefix, the usual case, is checked and made in
+        // one step each. Without a `namespace` its namespace is known
+        // here: the default namespace for an element, none for an
+        // attribute.
+        let reserved_err = err(reserved, "'the xmlns namespace cannot hold names'");
+        let unprefixed = if given {
+            Some(format!(
+                "let {u} := {uri} return \
+                 if ({u} eq 'http://www.w3.org/2000/xmlns/') then {reserved_err} \
+                 else QName({u}, {l})"
+            ))
+        } else {
+            let default = e
+                .settings
+                .names
+                .namespaces
+                .iter()
+                .find(|(q, _)| use_default && q.is_empty())
+                .map(|(_, u)| u.to_string());
+            match default.as_deref() {
+                Some("http://www.w3.org/2000/xmlns/") => None,
+                Some(u) => Some(format!("QName({}, {l})", quote(u))),
+                None if use_default => Some(format!("QName((), {l})")),
+                None => Some(format!(
+                    "if ({l} eq 'xmlns') then {} else QName((), {l})",
+                    err("XTDE0855", "'xmlns cannot name an attribute'")
+                )),
+            }
+        };
+        let short = unprefixed.map_or_else(String::new, |q| {
+            format!("if ({l} castable as Q{{{xs}}}NCName) then {q} else ")
+        });
         let text = format!(
-            "let {l} := normalize-space({lex}) \
+            "let {l} := normalize-space({lex}) return {short}\
              let {p} := if (contains({l}, ':')) then substring-before({l}, ':') else '' \
              let {n} := if (contains({l}, ':')) then substring-after({l}, ':') else {l} \
              return if (not({n} castable as Q{{{xs}}}NCName) \
@@ -5513,7 +5545,6 @@ impl Gen<'_> {
                       else if ({u} eq 'http://www.w3.org/2000/xmlns/') then {reserved_err} \
                       else QName({u}, if (string({u}) eq '' or {p} eq 'xmlns') then {n} else {l})",
             lex = g("_lex"),
-            reserved_err = err(reserved, "'the xmlns namespace cannot hold names'"),
         );
         let mut holes = vec![("_lex", lexical), ("_map", ex(ExprKind::Map(entries)))];
         if let Some(ns) = namespace {
