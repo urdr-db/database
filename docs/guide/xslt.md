@@ -185,9 +185,9 @@ imports other modules by relative address. A package runs directly
 with `"package-name"` (see [Packages](#packages-xsluse-package)); a
 requested property Urdr does not have fails with `err:FOXT0001`. A
 failure inside the stylesheet raises the stylesheet's own error code,
-such as `err:XTDE0700`, with its place in the message, and a document it
-may not read is `err:FOXT0003`; a query can catch either with
-`try`/`catch`.
+such as `err:XTDE0700`, with its place in the message, and a stylesheet
+that is not stored or that you may not read is `err:FOXT0002`; a query
+can catch either with `try`/`catch`.
 
 ## Packages (`xsl:use-package`)
 
@@ -233,7 +233,7 @@ fn:transform(map {
 Without `"package-version"` the highest stored version runs. Only what
 the package declares `visibility="public"` (or `final`) can start the
 transformation: another template fails with `err:XTDE0040`. A package
-or version that is not stored fails with `err:FOXT0003`.
+or version that is not stored fails with `err:FOXT0002`.
 
 ## Messages and assertions
 

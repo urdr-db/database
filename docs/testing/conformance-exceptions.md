@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,777 | 63 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,778 | 62 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -42,7 +42,7 @@ These are choices, so their tests stay failing or do not apply.
 - **`xsl:evaluate` reports `XTDE3160`** for a target expression with a static error, as the specification says. `evaluate-042` expects the expression's own `XPST0008`.
 - **`xsl:use-package` picks the highest matching version.** The runner answers `package_version_resolution` accordingly, so the tests written for the lowest version do not apply.
 - **`validate` also uses the schemas the host has loaded** (maintainer, 25 Nov 2026). The specification validates against the in-scope schema definitions only. Urdr looks in the host's schemas too when none of those declares the node, so `validate-as-107` passes without `import schema`. Names in the query still need the import. See decision [`validate-host-schemas`](../decisions/validate-host-schemas.md). Validation in a stylesheet searches the same schemas, which XSLT 3.0 allows (section 25.4), so that is no departure.
-- **`xsl:number` keeps the digits of large integers** (put to the maintainer on 26 Nov 2026; this is the choice until he answers). Section 12.1 converts each value with `xs:integer(round(number($V)))`, and `fn:number` gives a double, which changes the digits of an integer past 2^53. Urdr takes an `xs:integer` as it is and rounds an `xs:decimal` as a decimal, as `number-0111` expects.
+- **`xsl:number` keeps the digits of large integers** (maintainer, 26 Nov 2026; decision [`xsl-number-exact-integers`](../decisions/xsl-number-exact-integers.md)). Section 12.1 converts each value with `xs:integer(round(number($V)))`, and `fn:number` gives a double, which changes the digits of an integer past 2^53. Urdr takes an `xs:integer` as it is and rounds an `xs:decimal` as a decimal, as `number-0111` expects.
 - **Greek letters number with the 24 letters of the alphabet.** The numbering sequences beyond the required ones are implementation-defined (XSLT 3.0, section 12.4). For the format token `α` Urdr counts α to ω without the final sigma `ς`, which is a form of σ and not a letter of its own. `number-0901` and `-0902` expect the run of code points U+03B1 to U+03C9, with `ς` as an 18th letter, and fail. `number-0901` also asks for `letter-value="traditional"` and expects the alphabetic sequence; Urdr has no traditional Greek numerals (αʹ, βʹ, ... ιʹ, ιαʹ) yet and writes the alphabetic sequence too.
 - **`fn:put` stores documents and elements only.** The XQUTS groups for comments, text, attributes and processing instructions do not apply. See [XQUTS](xquts.md).
 
@@ -89,9 +89,9 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 55 visible and 8 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
+- **XSLT:** 54 visible and 8 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
   - **`xsl:try`** (2): both have `xsl:result-document` inside `xsl:try`, and Urdr collects result documents when the transformation ends. `try-021` expects the second document with the same URI to fail where its instruction stands, so that `xsl:catch` sees `XTDE1490`; `try-022` expects a document that was finished before the error to stay when the `xsl:try` is rolled back.
-  - **`fn:transform` inside a stylesheet** (2): `transform-001` (expects `FOXT0002` for a stylesheet that cannot be read, where Urdr answers `FOXT0003`), `-004` (a static expression calls `fn:transform` and keeps the function it returns for later static expressions; in Urdr a static expression calls nothing of the host, and a function item can be called only in the run that made it).
+  - **`fn:transform` inside a stylesheet** (1): `transform-004` (a static expression calls `fn:transform` and keeps the function it returns for later static expressions; in Urdr a static expression calls nothing of the host, and a function item can be called only in the run that made it).
   - **Serialization** (2): `output-0707` and `result-document-1407` expect the adaptive method to write a comment with a character its encoding does not have, which is `SERE0008`.
   - **Strip-space rules of a used package** (2): `document-2401`, `-2402` expect a document read by `document()` or `doc()` in a used package to be stripped by that package's `xsl:strip-space`; Urdr strips every document by the rules of the top-level package.
   - **The test's environment, not Urdr** (11): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `catalog-001`, `-005`, `-005b`, `-009` (need `admin/catalog-schema.xsd`, which the fetch script does not check out), `docbook-001` (needs EXSLT's `exsl:document`).

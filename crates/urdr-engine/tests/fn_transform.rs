@@ -145,7 +145,7 @@ fn errors_have_the_fn_transform_codes() {
     assert_eq!(code(r#"fn:transform(map {})"#), "err:FOXT0002");
     assert_eq!(
         code(r#"fn:transform(map { "stylesheet-location": "/dict/xsl/none.xsl" })"#),
-        "err:FOXT0003"
+        "err:FOXT0002"
     );
     assert_eq!(
         code(
@@ -222,7 +222,7 @@ fn errors_have_the_fn_transform_codes() {
         &engine,
         "admin",
         r#"try { fn:transform(map { "stylesheet-location": "/dict/xsl/none.xsl" }) }
-           catch err:FOXT0003 { "caught" }"#,
+           catch err:FOXT0002 { "caught" }"#,
     )
     .unwrap();
     assert_eq!(out, vec!["caught".to_owned()]);
@@ -346,7 +346,7 @@ fn reading_needs_read_on_the_stylesheet() {
                  "source-node": doc("/dict/entries/e1.xml"),
                  "delivery-format": "serialized" })?output"#;
     let e = query(&engine, "u", q).unwrap_err();
-    assert_eq!(e.code.to_string(), "err:FOXT0003", "{e}");
+    assert_eq!(e.code.to_string(), "err:FOXT0002", "{e}");
     assert!(e.message.contains("PERM0001"), "{e}");
     a.grant(
         "r",
@@ -495,7 +495,7 @@ fn a_package_runs_by_its_name() {
     let code = |r: Result<Vec<String>, EngineError>| r.unwrap_err().code.to_string();
     assert_eq!(
         code(run(&format!(r#"{label}, "package-version": "3.*""#))),
-        "err:FOXT0003"
+        "err:FOXT0002"
     );
     assert_eq!(
         code(query(
@@ -504,7 +504,7 @@ fn a_package_runs_by_its_name() {
             r#"fn:transform(map { "package-name": "urn:labels",
                  "initial-template": QName("", "label") })"#
         )),
-        "err:FOXT0003"
+        "err:FOXT0002"
     );
     assert_eq!(
         code(run(&format!(r#"{label}, "package-version": "one""#))),
