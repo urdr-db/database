@@ -21,6 +21,7 @@ mod fulltext;
 mod import;
 mod index_list;
 mod joins;
+mod late_reads;
 mod lemma;
 mod limits;
 mod nesting_stack;

@@ -1369,6 +1369,40 @@ pub(crate) fn static_function_refs(e: &mut Expr) {
     });
 }
 
+/// `fn:doc` with the address a call of `document()` names, when the
+/// compiler can tell it: its first argument is a string literal without a
+/// fragment identifier, and it resolves against the base URI of the
+/// module, `base_uri`, because there is no second argument or the second
+/// is `document('')`, the module itself (`document('')` alone is the
+/// module too). `None` otherwise, and when the address does not resolve.
+fn literal_document(uris: &Expr, base: Option<&Expr>, base_uri: &str) -> Option<Expr> {
+    let ExprKind::Literal(Literal::String(href)) = &uris.kind else {
+        return None;
+    };
+    if href.contains('#') || base_uri.is_empty() {
+        return None;
+    }
+    if let Some(b) = base {
+        let ExprKind::FunctionCall { name, args } = &b.kind else {
+            return None;
+        };
+        let is_fn =
+            name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none();
+        let module = matches!(
+            args.as_slice(),
+            [Argument::Expr(Expr { kind: ExprKind::Literal(Literal::String(s)), .. })] if s.is_empty()
+        );
+        if !(is_fn && name.local == "document" && module) {
+            return None;
+        }
+    }
+    // As the call would at run time: spaces, which a URI cannot hold,
+    // are escaped.
+    let href = href.replace(' ', "%20");
+    let uri = urdr_xml_parse::uri::resolve_reference(&href, base_uri)?;
+    Some(call(FN_NS, "doc", vec![string(&uri)]))
+}
+
 /// Replaces calls to the XSLT functions the engine does not have by
 /// their definitions.
 fn xslt_functions(e: &mut Expr, base_uri: &str) {
@@ -1451,6 +1485,15 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
         let replacement = match (name.local.as_str(), args.len()) {
             ("document", 1 | 2) => {
                 let Some(uris) = arg(0) else { return Ok(()) };
+                // A literal address, against the module's own base URI
+                // (no second argument, or `document('')`, the module
+                // itself), is resolved now: the call becomes `fn:doc`
+                // with a literal, which a host can read before the
+                // transformation starts (decision `late-reads`).
+                if let Some(t) = literal_document(&uris, arg(1).as_ref(), base_uri) {
+                    *x = t;
+                    return Ok(());
+                }
                 // The second argument's base URI, else each node's own;
                 // a string uses the stylesheet's. A fragment identifier names the
                 // element of the document with that ID (the documents

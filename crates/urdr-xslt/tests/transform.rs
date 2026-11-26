@@ -4077,3 +4077,46 @@ fn a_raw_result_holds_copies_where_the_stylesheet_copies() {
         [("t".to_owned(), true)]
     );
 }
+
+/// The literal addresses of `document()`, alone or against the module
+/// itself, are `fn:doc` calls with a literal in the plan, so a host can
+/// read them before the run (decision `late-reads`).
+#[test]
+fn literal_document_addresses_are_resolved_when_compiling() {
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+          <xsl:template match="/">
+            <xsl:sequence select="document('../i18n.xml', document('')), document('a b.xml'),
+              document(string(.))"/>
+          </xsl:template>
+        </xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "urdr:/db/xsl/common/f.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let prepared = urdr_xslt::prepare(&s, None).unwrap();
+    let literal = |op: &urdr_xq_plan::Op| match &op.kind {
+        urdr_xq_plan::OpKind::Literal(v) => v.as_str().map(str::to_owned),
+        _ => None,
+    };
+    let mut named: Vec<Option<String>> = urdr_xq_plan::document_calls(&prepared.plan)
+        .into_iter()
+        .filter(|c| c.function == "doc")
+        .map(|c| c.uri.and_then(literal))
+        .collect();
+    named.sort();
+    named.dedup();
+    // The computed one stays a computed call, which the host reads when
+    // the run asks for it.
+    assert_eq!(
+        named,
+        [
+            None,
+            Some("urdr:/db/xsl/common/a%20b.xml".to_owned()),
+            Some("urdr:/db/xsl/i18n.xml".to_owned()),
+        ]
+    );
+}

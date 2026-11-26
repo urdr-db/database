@@ -309,7 +309,7 @@ pub(crate) fn exists(what: &str, name: &str) -> EngineError {
 /// Fetches the first chunks of the XML document with node store ID
 /// `id`, called `path`, as stored. Runs on the database's thread;
 /// [`decoded_xml`] makes the document of them on the caller's.
-async fn fetch_xml(
+pub(crate) async fn fetch_xml(
     ctx: &Ctx,
     snapshot: urdr_txn::Snapshot,
     scope: Scope,
@@ -326,7 +326,7 @@ async fn fetch_xml(
 
 /// The document [`fetch_xml`] began to fetch, with document URI `uri`:
 /// decodes its chunks and fetches the rest, on the caller's thread.
-fn decoded_xml(
+pub(crate) fn decoded_xml(
     worker: &Worker,
     first: crate::doc_reads::Batch,
     uri: String,
@@ -1499,7 +1499,7 @@ impl Resources {
     /// static base URI, when there is one (a stylesheet's).
     #[allow(clippy::too_many_arguments)] // Two call sites, each with its own settings.
     pub(crate) fn prepare(
-        &self,
+        self: &Arc<Self>,
         user: &str,
         context: Option<&crate::DocumentRef>,
         plan: Op,
@@ -1525,6 +1525,11 @@ impl Resources {
             None => None,
         };
         let wanted = available::Plan::of(&plan, context.as_ref(), &values, best_first, base);
+        // Made first, so the snapshots pinned for it are released however
+        // the reads below end (decision `late-reads`).
+        let late = wanted
+            .computed
+            .then(|| crate::late::LateReads::new(self, user, txn));
         let mut out = Available {
             default: wanted.default.clone(),
             outside: Some(crate::outside::Outside::new(
@@ -1589,7 +1594,12 @@ impl Resources {
                         .insert(db.clone(), available::database_error(&db, &e));
                     continue;
                 }
-                Ok(Ok(read)) => Ok(read),
+                Ok(Ok(mut read)) => {
+                    if let (Some(late), Some(pin)) = (&late, read.0.pin.take()) {
+                        late.adopt(&db, pin);
+                    }
+                    Ok(read)
+                }
                 Err(e) => Err(e),
             };
             // The database's thread fetched the documents' chunks; they
@@ -1613,6 +1623,7 @@ impl Resources {
             }
         }
         let plan = plan.ok_or_else(|| storage_error("the query plan was lost"))?;
+        out.late = late;
         Ok((plan, out))
     }
 
