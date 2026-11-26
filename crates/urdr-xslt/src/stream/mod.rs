@@ -67,6 +67,7 @@ fn node_options(o: &TransformOptions, node: NodeHandle) -> TransformOptions {
         params: o.params.clone(),
         raw: o.raw,
         documents: o.documents.clone(),
+        package_documents: o.package_documents.clone(),
         max_call_depth: o.max_call_depth,
         interrupt: o.interrupt.clone(),
         current_datetime: o.current_datetime,

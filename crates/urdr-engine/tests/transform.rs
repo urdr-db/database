@@ -220,6 +220,91 @@ fn whitespace_stripping_applies_to_stored_sources() {
     assert_eq!(text(&out), "2");
 }
 
+/// A stylesheet that counts the children of the stored entry as it
+/// reads it in each way, and says whether one URI names one node.
+fn reads_the_entry(declarations: &str) -> String {
+    format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+             {declarations}
+             <xsl:output method="text"/>
+             <xsl:template name="read" match="/">
+               <xsl:value-of select="count(doc('/dict/entries/e1.xml')/entry/node()),
+                                     count(document('../entries/e1.xml')/entry/node()),
+                                     count(collection('/dict/entries')/entry/node()),
+                                     doc('/dict/entries/e1.xml') is collection('/dict/entries')"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    )
+}
+
+#[test]
+fn whitespace_stripping_applies_to_the_documents_a_stylesheet_reads() {
+    // Decision `strip-space-read-documents`: `xsl:strip-space` holds for
+    // every document the stylesheet reads, not only for the source.
+    let (_dir, engine) = engine();
+    store(
+        &engine,
+        "xsl/strips.xsl",
+        &reads_the_entry(r#"<xsl:strip-space elements="*"/>"#),
+    );
+    store(&engine, "xsl/keeps.xsl", &reads_the_entry(""));
+    store(
+        &engine,
+        "xsl/streams.xsl",
+        &reads_the_entry(r#"<xsl:strip-space elements="entry"/><xsl:mode streamable="yes"/>"#),
+    );
+    let read = |stylesheet: &str, source: Option<&str>| {
+        let mut r = request(stylesheet, source);
+        if source.is_none() {
+            r.initial_template = Some("read".into());
+        }
+        text(&run(&engine, "admin", &r).unwrap())
+    };
+    assert_eq!(read("xsl/strips.xsl", None), "2 2 2 true");
+    assert_eq!(read("xsl/strips.xsl", Some("entries/e1.xml")), "2 2 2 true");
+    // Without the declaration, stored documents are read as they are.
+    assert_eq!(read("xsl/keeps.xsl", None), "5 5 5 true");
+    // A streamed source changes nothing for the documents read beside it.
+    assert_eq!(
+        read("xsl/streams.xsl", Some("entries/e1.xml")),
+        "2 2 2 true"
+    );
+}
+
+#[test]
+fn a_used_package_strips_the_documents_it_reads_by_its_own_rules() {
+    let (_dir, engine) = engine();
+    engine
+        .session("admin")
+        .create_collection("dict", "packages")
+        .unwrap();
+    store(
+        &engine,
+        "packages/reader.xsl",
+        r#"<xsl:package name="http://example.org/reader" package-version="1.0" version="3.0"
+             xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:r="http://example.org/reader">
+           <xsl:strip-space elements="*"/>
+           <xsl:function name="r:children" visibility="public">
+             <xsl:sequence select="count(doc('/dict/entries/e1.xml')/entry/node())"/>
+           </xsl:function>
+         </xsl:package>"#,
+    );
+    store(
+        &engine,
+        "xsl/uses-reader.xsl",
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+             xmlns:r="http://example.org/reader">
+           <xsl:output method="text"/>
+           <xsl:use-package name="http://example.org/reader"/>
+           <xsl:template name="xsl:initial-template">
+             <xsl:value-of select="r:children(), count(doc('/dict/entries/e1.xml')/entry/node())"/>
+           </xsl:template>
+         </xsl:stylesheet>"#,
+    );
+    let out = run(&engine, "admin", &request("xsl/uses-reader.xsl", None)).unwrap();
+    assert_eq!(text(&out), "2 5");
+}
+
 #[test]
 fn an_initial_template_runs_without_a_source() {
     let (_dir, engine) = engine();

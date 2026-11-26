@@ -31,6 +31,7 @@ pub mod names;
 pub mod output;
 pub mod package;
 pub mod pattern;
+pub mod rebuilt;
 mod schema;
 pub mod space;
 pub mod static_eval;
@@ -49,6 +50,7 @@ pub use compile::{
 pub use error::{Location, XsltError};
 pub use generate::Entry;
 pub use package::{Component, ComponentId, ComponentKind, PackageLoader, Visibility};
+pub use rebuilt::rebuild_documents;
 pub use space::{SimpleContent, SpaceRules, parse_source, parse_validated_source};
 pub use transform::{
     Messages, Note, PackageDocuments, Prepared, ResultDocument, TransformOptions, TransformResult,

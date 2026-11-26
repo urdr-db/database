@@ -16,6 +16,11 @@
 //! the stylesheet names with `fn:doc`, `fn:collection` and
 //! `fn:uri-collection` (literal arguments) are read before it runs, in one
 //! snapshot per database.
+//!
+//! `xsl:strip-space` holds for the source and for every stored document
+//! the stylesheet reads: the stored documents stay as they are, and a
+//! stylesheet that declares stripping gets a copy of each one it reads,
+//! built with its rules (decision `strip-space-read-documents`).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -194,7 +199,7 @@ pub(crate) fn transform(
         let sink = Arc::new(Messages::default());
         let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
         available.count_memory_in(&interrupt);
-        let options = TransformOptions {
+        let mut options = TransformOptions {
             params,
             documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
             interrupt,
@@ -203,6 +208,10 @@ pub(crate) fn transform(
             modules: Some(stored_modules(resources, user, &base)),
             ..TransformOptions::default()
         };
+        // Stored documents keep their whitespace: what the stylesheet
+        // reads is built again with its `xsl:strip-space` rules
+        // (decision `strip-space-read-documents`).
+        urdr_xslt::rebuild_documents(stylesheet, &mut options);
         let mut out = Limited {
             data: Vec::new(),
             max: limits.result_size,
@@ -273,20 +282,20 @@ pub(crate) fn transform(
     let sink = Arc::new(Messages::default());
     let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
     available.count_memory_in(&interrupt);
-    let result = urdr_xslt::run(
-        stylesheet,
-        &prepared,
-        TransformOptions {
-            context_item,
-            params,
-            documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
-            interrupt,
-            messages: Some(Arc::clone(&sink)),
-            assertions: request.assertions,
-            modules: Some(stored_modules(resources, user, &base)),
-            ..TransformOptions::default()
-        },
-    );
+    let mut options = TransformOptions {
+        context_item,
+        params,
+        documents: Some(Arc::new(available) as Arc<dyn AvailableDocuments>),
+        interrupt,
+        messages: Some(Arc::clone(&sink)),
+        assertions: request.assertions,
+        modules: Some(stored_modules(resources, user, &base)),
+        ..TransformOptions::default()
+    };
+    // As for the source above, for the documents the stylesheet reads
+    // (decision `strip-space-read-documents`).
+    urdr_xslt::rebuild_documents(stylesheet, &mut options);
+    let result = urdr_xslt::run(stylesheet, &prepared, options);
     let mut returned = take_messages(&sink, limits, messages);
     let result = result.map_err(xslt_error)?;
     let mut write = |href: String,
@@ -721,6 +730,11 @@ impl urdr_xslt::TransformHost for QueryTransformer {
                 d
             })?;
         Ok(Some(Arc::new(available) as Arc<dyn AvailableDocuments>))
+    }
+
+    /// Stored documents are trees already, with all their whitespace.
+    fn documents_keep_whitespace(&self) -> bool {
+        true
     }
 }
 

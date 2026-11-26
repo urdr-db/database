@@ -672,7 +672,17 @@ stylesheet text
    expression for the set of its instruction. A host that offers no
    `PackageDocuments` gives a used package the documents of the
    top-level one. The predicates of a pattern are not wrapped: a
-   `doc()` there reads the top-level package's documents. Decimal
+   `doc()` there reads the top-level package's documents. A host
+   whose documents are trees already, built without regard for the
+   rules, calls `rebuild_documents` on its options (`rebuilt.rs`,
+   decision `strip-space-read-documents`): each document node read is
+   then serialized and parsed again with the rules of the code that
+   reads it, once for each set of rules, kept for the transformation
+   and counted toward its memory limit; rules that strip nothing give
+   the host's own trees. The engine does so for the `Transform` request
+   and for `fn:transform` (`TransformHost::documents_keep_whitespace`).
+   The offline transformer has its documents as text and parses them
+   with `parse_source`. Decimal
    formats and namespace aliases are local to their package too: the
    unnamed decimal format of a used package is a hidden named one
    (`package::unnamed_format`) that its two-argument `format-number`

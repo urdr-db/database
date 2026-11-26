@@ -79,6 +79,18 @@ references resolve from there, like links between web pages: in
 `/dict/lookup/labels.xml`. `/otherdb/path` names a document in another
 database. Files on disk and web addresses are never read.
 
+`xsl:strip-space` and `xsl:preserve-space` hold for every document the
+stylesheet reads, not only for the source: with
+`<xsl:strip-space elements="*"/>`, a document read with `doc()`,
+`document()` or `collection()` comes without its whitespace-only text
+nodes too, so `position()` and `count(node())` give what they give in
+other XSLT processors. The stored documents do not change. The server
+builds a stripped copy of each document such a stylesheet reads, which
+takes time and counts toward the memory limit of the request, so
+declare stripping only where the stylesheet needs it. The copy is a
+tree of its own: a node from it is never the same node as one your
+stylesheet got another way, such as a parameter.
+
 A stylesheet reads only what its user may read: running it needs `read`
 on the stylesheet, its imported modules and the source document. A
 document named in `doc()` that you may not read is simply not there

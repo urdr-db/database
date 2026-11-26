@@ -47,6 +47,16 @@ pub trait TransformHost: ModuleLoader {
         None
     }
 
+    /// Whether what [`TransformHost::documents`] gives was built without
+    /// regard for `xsl:strip-space`, as a database's stored documents
+    /// are: the call then builds each document the stylesheet reads
+    /// again with its whitespace rules ([`crate::rebuild_documents`],
+    /// decision `strip-space-read-documents`). `false`, the default, is
+    /// for a host that applies the rules itself or has no documents.
+    fn documents_keep_whitespace(&self) -> bool {
+        false
+    }
+
     /// Where compiled stylesheets are kept between calls; `None`, the
     /// default, compiles the stylesheet on every call.
     fn stylesheets(&self) -> Option<&StylesheetCache> {
@@ -329,35 +339,34 @@ pub fn call_transform(
         params.entry(k).or_insert(v);
     }
 
-    let result = run(
-        stylesheet,
-        &prepared,
-        TransformOptions {
-            entry: None,
-            context_item,
-            select,
-            params,
-            template_params,
-            tunnel_params,
-            function_params,
-            raw: delivery == Delivery::Raw,
-            documents,
-            package_documents,
-            max_call_depth: None,
-            interrupt: interrupt.clone(),
-            current_datetime: None,
-            messages: None,
-            assertions: false,
-            base_output_uri: base_output.clone(),
-            // `fn:transform` inside the called stylesheet has no XSLT
-            // processor: the host is only borrowed for this call.
-            transformer: None,
-            modules: host.modules(&stylesheet.settings.base_uri),
-            validation_schemas: Vec::new(),
-            xml11: false,
-        },
-    )
-    .map_err(|e| match interrupt.reason() {
+    let mut options = TransformOptions {
+        entry: None,
+        context_item,
+        select,
+        params,
+        template_params,
+        tunnel_params,
+        function_params,
+        raw: delivery == Delivery::Raw,
+        documents,
+        package_documents,
+        max_call_depth: None,
+        interrupt: interrupt.clone(),
+        current_datetime: None,
+        messages: None,
+        assertions: false,
+        base_output_uri: base_output.clone(),
+        // `fn:transform` inside the called stylesheet has no XSLT
+        // processor: the host is only borrowed for this call.
+        transformer: None,
+        modules: host.modules(&stylesheet.settings.base_uri),
+        validation_schemas: Vec::new(),
+        xml11: false,
+    };
+    if host.documents_keep_whitespace() {
+        crate::rebuild_documents(stylesheet, &mut options);
+    }
+    let result = run(stylesheet, &prepared, options).map_err(|e| match interrupt.reason() {
         Some(r) => DynamicError::stopped(r, Span::default()),
         None => xslt_error(e),
     })?;
