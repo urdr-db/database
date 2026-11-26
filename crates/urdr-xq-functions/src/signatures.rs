@@ -455,6 +455,8 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Urdr, "format-numbers", 0b100_0000, None),
     sig(Namespace::Urdr, "guard", 0b1000, None),
     sig(Namespace::Urdr, "in-scope-namespaces", 0b10, None),
+    sig(Namespace::Urdr, "result-document", 0b100, None),
+    sig(Namespace::Urdr, "result-documents", 0b1, None),
     sig(Namespace::Urdr, "simple-content", 0b100, None),
     sig(Namespace::Urdr, "unescaped-text", 0b10, None),
     sig(Namespace::Urdr, "unparsed-entity-public-id", 0b100, None),

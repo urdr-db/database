@@ -123,8 +123,12 @@ pub(crate) struct Query<'a> {
     /// arguments.
     pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
     /// How many times `fn:trace` has written so far in this run, for
-    /// [`urdr_xq_plan::Memo::Unobserved`].
+    /// [`urdr_xq_plan::Memo::Unobserved`]. A call of
+    /// `urdr:result-document` counts too.
     pub(crate) traces: Rc<std::cell::Cell<u64>>,
+    /// The result documents finished so far in this run
+    /// (`urdr:result-document`), shared by every program of the run.
+    pub(crate) result_documents: Rc<RefCell<ResultDocuments>>,
     /// Whether each operator a focus is made for reads the context size,
     /// by the operator's address: finding out walks the operator's whole
     /// tree, and a predicate or a path step is given a focus each time it
@@ -165,6 +169,18 @@ pub(crate) struct Query<'a> {
     /// Thesauri and stop-word lists read by `contains text`, shared by
     /// every program of the run.
     pub(crate) ft: crate::xqft::FtCache,
+}
+
+/// The result documents a run has finished: what `urdr:result-document`
+/// was given, in the order of the calls. A caught error does not take
+/// an entry away, so a result document that was finished inside a
+/// `try` stays known after its `catch`.
+#[derive(Default)]
+pub(crate) struct ResultDocuments {
+    /// The URIs that are taken.
+    pub(crate) uris: HashSet<String>,
+    /// What each call was given.
+    pub(crate) finished: Vec<Item>,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -226,6 +242,7 @@ impl<'a> Query<'a> {
             guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
             traces: Rc::clone(&self.traces),
+            result_documents: Rc::clone(&self.result_documents),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
             evaluating: program.evaluating,
@@ -725,6 +742,7 @@ fn start<'a>(
         guards: Rc::default(),
         memo: Rc::default(),
         traces: Rc::default(),
+        result_documents: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
