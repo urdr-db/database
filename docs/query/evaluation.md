@@ -1413,8 +1413,8 @@ the `return` or a `let` of a FLWOR, the evaluator computes the item
 directly (`eval::single`) instead of making a stream that holds it: the
 person hands over the one bucket instead of joining the row. In
 `for $i in 1 to 1000000 return $i + 1` that leaves one allocation per
-turn (the variable's binding) where there were twelve, and the turn takes
-1,109 CPU instructions instead of 3,026. Two integers are added,
+turn (the variable's binding) where there were six, and the turn takes
+about 1,100 CPU instructions instead of about 3,000. Two integers are added,
 subtracted, multiplied or divided without the general steps of converting
 untyped values and promoting numbers. What is computed, in which order,
 and which errors are raised do not change: the direct path and the stream
