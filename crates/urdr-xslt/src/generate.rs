@@ -9010,57 +9010,45 @@ impl Gen<'_> {
         holes.push(("_gsep", gsep));
         let gsize = self.avt_attr(x, "grouping-size")?.unwrap_or_else(empty);
         holes.push(("_gsize", gsize));
-        let (parts, toks, seps, prefix, suffix, nums, num, pos, tok, pic, ord, w, i, sep, size) = (
-            g("fp"),
-            g("ft"),
-            g("fs"),
-            g("fpre"),
-            g("fsuf"),
-            g("fnums"),
-            g("fn"),
-            g("fpos"),
-            g("ftok"),
-            g("fpic"),
-            g("ford"),
-            g("fw"),
-            g("fi"),
-            g("fsep"),
-            g("fsize"),
-        );
+        // The numbers are written by `urdr:format-numbers` (section
+        // 12.4), which reads the format on each call. A `grouping-size`
+        // or `lang` that is not valid is an error before the numbers are
+        // worked out, so it is the error reported when they fail too.
+        let mut checks = String::new();
+        let size = if x.attr("grouping-size").is_some() {
+            let v = g("fsize");
+            checks.push_str(&format!(
+                "let {v} := normalize-space(string({gsize})) \
+                 let {v} := if ({v} eq '') then '' else string(xs:integer({v})) ",
+                gsize = g("_gsize")
+            ));
+            v
+        } else {
+            "()".to_owned()
+        };
+        let lang = if x.attr("lang").is_some() {
+            let v = g("flang");
+            checks.push_str(&format!(
+                "let {v} := string({lang}) \
+                 let {v} := if ({v} eq '' or {v} castable as xs:language) then {v} \
+                   else error(QName('{err}', 'err:XTDE0030'), 'xsl:number lang ' || {v} || ' is not a language code') ",
+                lang = g("_lang"),
+                err = crate::names::ERR_NS
+            ));
+            v
+        } else {
+            "()".to_owned()
+        };
+        if !checks.is_empty() {
+            checks.push_str("return ");
+        }
         let text = format!(
-            "let {parts} := analyze-string(string({format}), '[\\p{{Nd}}\\p{{Nl}}\\p{{No}}\\p{{L}}]+')/* \
-             let {toks} := ($parts_m ! string(.), '1')[position() le max((1, count($parts_m)))] \
-             let {prefix} := if ({parts}[1] instance of element(fn:non-match) and exists($parts_m)) then string({parts}[1]) else if (empty($parts_m)) then string({format}) else '' \
-             let {suffix} := if (empty($parts_m)) then string({format}) else if ({parts}[last()] instance of element(fn:non-match) and count({parts}) gt 1) then string({parts}[last()]) else '' \
-             let {seps} := for {i} in $parts_m[position() gt 1] return string({i}/preceding-sibling::*[1]) \
-             let {ord} := string({ordinal}) \
-             let {ord} := if ({ord} = ('', 'no', 'false', '0')) then '' else if ({ord} = ('yes', 'true', '1')) then ';o' else ';o(' || {ord} || ')' \
-             let {sep} := string({gsep}), {size} := normalize-space(string({gsize})) \
-             let {size} := if ({size} eq '') then 0 else xs:integer({size}) \
-             let {lg} := string({lang}) \
-             let {lg} := if ({lg} eq '') then () else if ({lg} castable as xs:language) then {lg} \
-               else error(QName('{err}', 'err:XTDE0030'), 'xsl:number lang ' || {lg} || ' is not a language code') \
-             let {nums} := ({raw}) \
-             return text {{ {prefix} || string-join(for {num} at {pos} in {nums} return \
-               let {tok} := ({toks}[{pos}], {toks}[last()])[1] \
-               let {w} := max((string-length({tok}), {size} + 1)) \
-               let {pic} := if ({size} gt 0 and {sep} ne '' and matches({tok}, '^\\p{{Nd}}+$')) \
-                 then string-join(for {i} in reverse(1 to {w}) return \
-                   (if ({i} le string-length({tok})) then substring({tok}, string-length({tok}) - {i} + 1, 1) else '#') \
-                   || (if ({i} gt 1 and ({i} - 1) mod {size} eq 0) then {sep} else ''), '') \
-                 else {tok} \
-               return (if ({pos} eq 1) then '' else ({seps}[{pos} - 1], {seps}[last()], '.')[1]) \
-                 || (try {{ format-integer({num}, {pic} || {ord}, {lg}) }} catch * {{ format-integer({num}, '1') }}), '') || {suffix} }}",
-            lg = g("flang"),
-            err = crate::names::ERR_NS,
+            "{checks}text {{ Q{{{urdr}}}format-numbers(({raw}), {format}, {lang}, {ordinal}, {gsep}, {size}) }}",
+            urdr = urdr_xq_functions::URDR_NAMESPACE,
             format = g("_format"),
             ordinal = g("_ordinal"),
             gsep = g("_gsep"),
-            gsize = g("_gsize"),
-            lang = g("_lang"),
-        )
-        .replace("$parts_m", &format!("{parts}[. instance of element(fn:match)]"));
-        let text = self.hoist_number_format(text, &holes, &nums)?;
+        );
         let text = if compat_value {
             format!(
                 "let {d} := number(data({value})[1]) return \
@@ -9074,72 +9062,6 @@ impl Gen<'_> {
         let mut all = holes;
         all.push(("_unused", empty()));
         parse_template(&text, all)
-    }
-
-    /// When `format`, `lang`, `ordinal`, `grouping-separator` and
-    /// `grouping-size` of an `xsl:number` are all constant, the reading of
-    /// them (the `let` clauses of `text` before `$nums`) is done once, in a
-    /// global variable (`nfmt{i}`) holding the results in a map, instead
-    /// of parsing the format picture on every call.
-    fn hoist_number_format(
-        &mut self,
-        text: String,
-        holes: &[(&str, Expr)],
-        nums: &str,
-    ) -> Result<String> {
-        let names = ["_format", "_lang", "_ordinal", "_gsep", "_gsize"];
-        let constant = |e: &Expr| match &e.kind {
-            ExprKind::Literal(_) => true,
-            ExprKind::Sequence(items) => items.is_empty(),
-            _ => false,
-        };
-        let settings: Vec<(&str, Expr)> = holes
-            .iter()
-            .filter(|(k, _)| names.contains(k))
-            .cloned()
-            .collect();
-        if settings.len() != names.len() || !settings.iter().all(|(_, e)| constant(e)) {
-            return Ok(text);
-        }
-        let Some((head, tail)) = text.split_once(&format!("let {nums} := ")) else {
-            return Ok(text);
-        };
-        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
-        let read = [
-            ("t", "ft"),
-            ("s", "fs"),
-            ("pre", "fpre"),
-            ("suf", "fsuf"),
-            ("o", "ford"),
-            ("sep", "fsep"),
-            ("size", "fsize"),
-            ("lg", "flang"),
-        ];
-        let entries = read
-            .iter()
-            .map(|(k, v)| format!("'{k}': {}", g(v)))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let value = parse_template(&format!("{head} return map {{ {entries} }}"), settings)?;
-        let name = format!("nfmt{}", self.number_indexes.len());
-        self.number_indexes.push(PrologDecl::Variable {
-            annotations: Vec::new(),
-            name: gname(&name),
-            ty: None,
-            external: false,
-            value: Some(value),
-            span: sp(),
-        });
-        let f = g("fmap");
-        let lets = read
-            .iter()
-            .map(|(k, v)| format!("let {} := {f}('{k}')", g(v)))
-            .collect::<Vec<_>>()
-            .join(" ");
-        Ok(format!(
-            "let {f} := {} {lets} let {nums} := {tail}",
-            g(&name)
-        ))
     }
 
     /// The string value of an instruction's `select` or content as simple

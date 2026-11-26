@@ -191,10 +191,11 @@ stylesheet text
      (`ns{i}`), so the place of a node among its siblings is a lookup
      instead of a count of the siblings before it. An attribute or namespace node, a `from`
      pattern with `level="any"`, or a pattern with variables counts the
-     nodes before it, as before. When the `format`, `lang`, `ordinal`,
-     `grouping-separator` and `grouping-size` of an `xsl:number` are all
-     constant, the format is parsed once into a global map (`nfmt{i}`)
-     instead of on every call;
+     nodes before it, as before. The numbers are written by one call of
+     `urdr:format-numbers`, which reads the format tokens, the
+     separators, `lang`, `ordinal` and the grouping attributes natively
+     instead of in generated XQuery (about 40 µs for each `xsl:number`
+     before);
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another. A name written without a value template
