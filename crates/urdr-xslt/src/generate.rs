@@ -8786,17 +8786,77 @@ impl Gen<'_> {
         Ok(())
     }
 
+    /// Declares the function that gives the numbers of node `$nroot`
+    /// for an `xsl:number` with a count pattern and no `from`, and gives
+    /// its name. `place` is the text for the place of `$na` among its
+    /// counted siblings ([`Gen::sibling_index`]).
+    ///
+    /// - For `level="multiple"`: the numbers of the parent, then the
+    ///   place of the node if the pattern matches it. The evaluator keeps
+    ///   each node's numbers (`memo`), so the ancestors of the nodes
+    ///   numbered are tested once, not once for each node below them.
+    /// - For `level="single"`: the place of the node if the pattern
+    ///   matches it, otherwise the number of its parent. So the nearest
+    ///   counted ancestor is found from the node upwards, and the
+    ///   ancestors above it are not tested.
+    fn number_climb(
+        &mut self,
+        multiple: bool,
+        place: &str,
+        holes: &[(&str, Expr)],
+    ) -> Result<String> {
+        let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
+        let (r, a, c, up) = (g("nroot"), g("na"), g("nc"), g("np"));
+        let count = holes
+            .iter()
+            .find(|(k, _)| *k == "_count")
+            .map_or_else(false_, |(_, e)| e.clone());
+        let counted = format!("let {c} := {r} return $Q{{{GEN_NS}}}_count");
+        let function = format!("nm{}", self.number_indexes.len());
+        let text = if multiple {
+            format!(
+                "(for {up} in {r}/.. return Q{{{GEN_NS}}}{function}({up})), \
+                 (if ({counted}) then (let {a} := {r} return {place}) else ())"
+            )
+        } else {
+            format!(
+                "if ({counted}) then (let {a} := {r} return {place}) \
+                 else for {up} in {r}/.. return Q{{{GEN_NS}}}{function}({up})"
+            )
+        };
+        let body = parse_template(&text, vec![("_count", count)])?;
+        if multiple {
+            self.memo_function(&function, "nroot", body);
+        } else {
+            self.number_function(Vec::new(), &function, "nroot", body);
+        }
+        Ok(function)
+    }
+
     /// Declares `name($param)` with `body`, a function the evaluator
     /// keeps the results of (`%Q{urn:urdr:internal}memo`).
     fn memo_function(&mut self, function: &str, param: &str, body: Expr) {
+        let memo = urdr_xq_syntax::ast::Annotation {
+            name: name(
+                urdr_xq_plan::MEMO_ANNOTATION.0,
+                urdr_xq_plan::MEMO_ANNOTATION.1,
+            ),
+            values: Vec::new(),
+        };
+        self.number_function(vec![memo], function, param, body);
+    }
+
+    /// Declares `name($param)` with `body` among the functions of the
+    /// `xsl:number` instructions.
+    fn number_function(
+        &mut self,
+        annotations: Vec<urdr_xq_syntax::ast::Annotation>,
+        function: &str,
+        param: &str,
+        body: Expr,
+    ) {
         self.number_indexes.push(PrologDecl::Function {
-            annotations: vec![urdr_xq_syntax::ast::Annotation {
-                name: name(
-                    urdr_xq_plan::MEMO_ANNOTATION.0,
-                    urdr_xq_plan::MEMO_ANNOTATION.1,
-                ),
-                values: Vec::new(),
-            }],
+            annotations,
             name: gname(function),
             params: vec![Param {
                 name: gname(param),
@@ -8934,45 +8994,89 @@ impl Gen<'_> {
             holes.push(("_from", from));
             let (f, a) = (g("nf"), g("na"));
             let counted = format!("[let {c} := . return {cnt}]", cnt = g("_count"));
-            let from_test = format!("[let {c} := . return {fr}]", fr = g("_from"));
-            let within = format!("[empty({f}) or . is {f} or . >> {f}]");
+            // Without `from` every node is in the range that is numbered:
+            // no start of the range is looked for, and no node is tested
+            // against it.
+            let has_from = pattern_attr(x, "from").is_some();
+            let default_count = pattern_attr(x, "count").is_none();
+            let start = |nodes: &str| {
+                if has_from {
+                    format!(
+                        "let {f} := ({n}/{nodes}[let {c} := . return {fr}])[last()] ",
+                        fr = g("_from")
+                    )
+                } else {
+                    String::new()
+                }
+            };
+            let within = if has_from {
+                format!("[empty({f}) or . is {f} or . >> {f}]")
+            } else {
+                String::new()
+            };
             let level = x.text("level").unwrap_or("single");
-            let indexed_any = if level == "any" && pattern_attr(x, "from").is_none() {
-                self.number_index(pattern_attr(x, "count").is_some(), &holes)?
+            let indexed_any = if level == "any" && !has_from {
+                self.number_index(!default_count, &holes)?
             } else {
                 None
             };
             // The place of `$na` among its counted siblings.
-            let place = match level {
+            let indexed_place = match level {
                 "any" => None,
-                _ => self.sibling_index(pattern_attr(x, "count").is_some(), &holes, &a)?,
-            }
-            .unwrap_or_else(|| format!("1 + count({a}/preceding-sibling::node(){counted})"));
-            let numbers = match (level, indexed_any) {
-                ("any", Some((lookup, index))) => {
+                _ => self.sibling_index(!default_count, &holes, &a)?,
+            };
+            // With a count pattern that can be indexed and no `from`,
+            // the numbers come from a function over the ancestors.
+            let climbed = match &indexed_place {
+                Some(place) if level != "any" && !default_count && !has_from => {
+                    Some(self.number_climb(level == "multiple", place, &holes)?)
+                }
+                _ => None,
+            };
+            let place = indexed_place
+                .unwrap_or_else(|| format!("1 + count({a}/preceding-sibling::node(){counted})"));
+            let before = "(preceding::node() | ancestor-or-self::node())";
+            let up = "ancestor-or-self::node()";
+            let numbers = match (level, indexed_any, climbed) {
+                (_, _, Some(function)) => format!("Q{{{GEN_NS}}}{function}({n})"),
+                ("any", Some((lookup, index)), _) => {
                     holes.push(("_nindex", index));
                     format!(
                         "if ({n} instance of attribute() or {n} instance of namespace-node()) then (\
-                         let {f} := ({n}/(preceding::node() | ancestor-or-self::node()){from_test})[last()] \
-                         let {a} := count({n}/(preceding::node() | ancestor-or-self::node()){counted}{within}) \
+                         {start}let {a} := count({n}/{before}{counted}{within}) \
                          return if ({a} eq 0) then () else {a}) \
-                         else let {a} := {lookup} return if ({a} eq 0) then () else {a}"
+                         else let {a} := {lookup} return if ({a} eq 0) then () else {a}",
+                        start = start(before)
                     )
                 }
-                ("any", None) => format!(
-                    "let {f} := ({n}/(preceding::node() | ancestor-or-self::node()){from_test})[last()] \
-                     let {a} := count({n}/(preceding::node() | ancestor-or-self::node()){counted}{within}) \
-                     return if ({a} eq 0) then () else {a}"
+                ("any", None, _) => format!(
+                    "{start}let {a} := count({n}/{before}{counted}{within}) \
+                     return if ({a} eq 0) then () else {a}",
+                    start = start(before)
                 ),
-                ("multiple", _) => format!(
-                    "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
-                     for {a} in {n}/ancestor-or-self::node(){counted}{within} \
-                     return {place}"
+                // With the default count and no `from`, the nodes counted
+                // are known without testing each ancestor: the ancestors
+                // of an element with its name and the element itself,
+                // and any other node alone, as no ancestor is of its
+                // kind.
+                ("multiple", _, _) if default_count && !has_from => format!(
+                    "if ({n} instance of element()) \
+                     then (let {q} := node-name({n}) \
+                       for {a} in {n}/ancestor-or-self::*[node-name(.) eq {q}] return {place}) \
+                     else (let {a} := {n} return {place})",
+                    q = g("nq")
                 ),
+                ("multiple", _, _) => format!(
+                    "{start}for {a} in {n}/{up}{counted}{within} return {place}",
+                    start = start(up)
+                ),
+                // The node itself is the nearest node of its kind and
+                // name.
+                _ if default_count && !has_from => format!("let {a} := {n} return {place}"),
                 _ => format!(
-                    "let {f} := ({n}/ancestor-or-self::node(){from_test})[last()] \
-                     let {a} := ({n}/ancestor-or-self::node(){counted}{within})[last()] \
-                     return if (exists({a})) then {place} else ()"
+                    "{start}let {a} := ({n}/{up}{counted}{within})[last()] \
+                     return if (exists({a})) then {place} else ()",
+                    start = start(up)
                 ),
             };
             format!(
