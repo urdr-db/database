@@ -1,0 +1,1 @@
+- `urdr-compare`: the XSLT comparison with Saxon also measures the same transformation run again in one process, as a server runs it (`compare.py --again N`). `urdr-xslt-run --repeat N` keeps the compiled stylesheet between its runs, as the server does, through the new `xslt::run_kept` (X-02).
