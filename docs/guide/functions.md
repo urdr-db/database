@@ -203,6 +203,29 @@ other one be reported, the one whose item comes first.
 (: <e b="2" a="3">x</e> :)
 ```
 
+## Result documents that outlive a caught error (`urdr:result-document`)
+
+`urdr:result-document($uri, $result)` returns `$result`, one item, after
+noting for the rest of the query or transformation that the result
+document `$uri` is finished. A second call with the same `$uri` raises
+`err:XTDE1490` where it stands. `urdr:result-documents()` returns every
+`$result` noted so far, in the order of the calls.
+
+The note is kept beside the values, not in them. When `catch` takes an
+error, everything its `try` had evaluated is gone, but what was noted
+stays:
+
+```xquery
+(try { (urdr:result-document('a.xml', <a/>), error()) } catch * { 'caught' },
+ urdr:result-documents())
+(: "caught", <a/> :)
+```
+
+XSLT's `xsl:result-document` runs on it, so that a result document
+finished inside `xsl:try` stays when a later error is caught, and a
+second one with the same URI fails where its instruction is (decision
+`result-documents-in-try`).
+
 ## An element's namespaces as declared (`urdr:in-scope-namespaces`)
 
 `urdr:in-scope-namespaces($element)` returns a namespace node for each

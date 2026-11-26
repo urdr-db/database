@@ -61,8 +61,11 @@ const NODE_BYTES: usize = 64;
 type Binding = (Arc<str>, Arc<str>);
 
 /// Evaluates a constructor operator to the node it makes, or to nothing
-/// (`text { () }`).
-pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
+/// (`text { () }`). The maps that rose out of an element's content
+/// ([`urdr_xq_plan::StaticScope::rising_maps`]) are left in `risen`, in
+/// the order they were met: the items that follow the node in the
+/// constructor's result.
+pub(crate) fn construct(op: &Op, cx: &Cx<'_>, risen: &mut Vec<Item>) -> R<Option<Item>> {
     let span = op.span;
     let mut b = Builder::new(cx, span)?;
     match &op.kind {
@@ -114,6 +117,9 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
         _ => return Ok(None),
     }
     let types = std::mem::take(&mut b.types);
+    if !b.risen.is_empty() {
+        *risen = std::mem::take(&mut b.risen);
+    }
     let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
     if types.constructed.is_empty() && types.copied.is_empty() {
         return Ok(Some(Item::Node(tree.root_handle())));
@@ -635,6 +641,10 @@ struct Builder<'c> {
     /// How many open elements are under a [`Lead`]: none, nearly always,
     /// and then no item is looked at for one.
     leads: usize,
+    /// The key of the maps that rise out of element content
+    /// ([`urdr_xq_plan::StaticScope::rising_maps`]), and those met so far.
+    rising: Option<Arc<str>>,
+    risen: Vec<Item>,
     types: Types,
 }
 
@@ -651,6 +661,8 @@ impl<'c> Builder<'c> {
             keep_ids: cx.scope().strip_keeps_ids,
             result: false,
             leads: 0,
+            rising: cx.scope().rising_maps.clone(),
+            risen: Vec::new(),
             types: Types::default(),
         })
     }
@@ -1201,8 +1213,10 @@ impl<'c> Builder<'c> {
     /// the same construction mode, or it has `preserve`, under which a
     /// copy keeps every type and property the node was built with.
     fn builds_as(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
-        self.preserve
-            || (scope.construction_strip != self.preserve && scope.strip_keeps_ids == self.keep_ids)
+        scope.rising_maps == self.rising
+            && (self.preserve
+                || (scope.construction_strip != self.preserve
+                    && scope.strip_keeps_ids == self.keep_ids))
     }
 
     /// Makes the construction mode of the code `cx` runs the builder's,
@@ -1631,6 +1645,17 @@ impl<'c> Builder<'c> {
                 }
                 _ => self.leading_ends(copy, span)?,
             }
+        }
+        // A rising map leaves the content of the elements it is in; one
+        // that would pass a document node on its way is content of that
+        // document, which cannot hold it.
+        if let (Item::Map(m), Some(key)) = (&item, &self.rising)
+            && !self.frames.is_empty()
+            && self.frames.iter().all(|f| !f.document)
+            && m.contains_key(&AtomicValue::string(Arc::clone(key)))
+        {
+            self.risen.push(item);
+            return Ok(());
         }
         self.member(item, previous_atomic, copy, span)
     }
