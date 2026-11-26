@@ -176,15 +176,20 @@ stylesheet text
      from every node and attribute of the tree. Other keys walk the tree
      on each call. `xsl:number
      level="any"` without `from` indexes the nodes it may count once per
-     tree in the same way (`nx{i}`, kept with `memo`): a map from each
-     counted node's `generate-id` to its number, counting with the
-     default `count` only nodes of its kind and name, and with a `count`
-     pattern that refers to no variable, the nodes it matches. A node the
-     pattern does not match is found by a binary search (`nbefore`) in
-     the array of the counted nodes. `level="single"` and `"multiple"`
-     index each parent's counted children the same way (`ns{i}`), so the
-     place of a node among its siblings is a lookup instead of a count of
-     the siblings before it. An attribute or namespace node, a `from`
+     tree in the same way (`nx{i}`, kept with `memo`). With a `count`
+     pattern that refers to no variable, the index is a map from the
+     `generate-id` of each node the pattern matches to its number; a
+     node the pattern does not match is found by a binary search
+     (`nbefore`) in the array of the counted nodes. With the default
+     `count` (nodes of the kind and name of the node numbered), one pass
+     lists the tree's elements by name (`nx{i}e`; `nx{i}o` lists the
+     other nodes by kind, when one of them is numbered), and the map
+     from `generate-id` to number is made per name, the first time a node
+     of that name is numbered (`nx{i}p`), so numbering one kind of
+     element does not number every node of the tree. `level="single"` and
+     `"multiple"` index each parent's counted children the same way
+     (`ns{i}`), so the place of a node among its siblings is a lookup
+     instead of a count of the siblings before it. An attribute or namespace node, a `from`
      pattern with `level="any"`, or a pattern with variables counts the
      nodes before it, as before. When the `format`, `lang`, `ordinal`,
      `grouping-separator` and `grouping-size` of an `xsl:number` are all
