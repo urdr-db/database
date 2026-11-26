@@ -2267,6 +2267,23 @@ fn function_lookup(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> 
     }
     let found = urdr_xq_functions::lookup(ns, name.local_name(), urdr_xq_syntax::Version::V4_0)
         .filter(|f| f.accepts(arity));
+    // An expression `xpath:evaluate` compiled asks its caller for the
+    // functions the engine does not have (the `function-lookup` option).
+    let more = if found.is_none() {
+        cx.q.lookup.borrow().clone()
+    } else {
+        None
+    };
+    if let Some(more) = more {
+        let asked = apply(&more, vec![args[0].clone(), args[1].clone()], cx, span)?;
+        return match asked.as_slice() {
+            [] | [Item::Function(_)] => Ok(asked),
+            _ => Err(type_error(
+                "the function-lookup option of xpath:evaluate must give one function or nothing",
+                span,
+            )),
+        };
+    }
     Ok(found
         .map(|f| {
             let r = if urdr_xq_functions::builtins::keeps_context(f, arity) {
