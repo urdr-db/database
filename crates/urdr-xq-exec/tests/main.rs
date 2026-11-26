@@ -51,6 +51,7 @@ mod unescaped_text;
 mod unparsed_entities;
 mod update;
 mod validation;
+mod values_of_few_items;
 mod versions;
 mod xpath1_compatibility;
 mod xpath_evaluate;
