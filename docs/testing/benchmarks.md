@@ -158,6 +158,11 @@ What the stages of that work changed, in instructions per item, each measured be
 | 2: truth values of predicates and comparisons | `predicate` | 6,092 | 1,171 |
 | | `compare` | 3,781 | 1,588 |
 | | `xslt-templates` | 59,619 | 55,282 |
+| 3a: calls of built-in functions | `builtin` | 4,118 | 2,872 |
+| | `xslt-copy` | 21,751 | 21,089 |
+| | `xslt-templates` | 37,112 | 34,720 |
+
+A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112.
 
 ## Live charts
 

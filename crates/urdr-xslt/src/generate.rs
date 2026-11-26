@@ -3182,6 +3182,42 @@ fn element_name(p: &Expr) -> Option<(String, String)> {
     }
 }
 
+/// Whether pattern `p` can match a text node. `false` only where its last
+/// step plainly cannot: a name test, a kind test for another kind of
+/// node, the attribute or namespace axis, or `/` alone. `true` when in
+/// doubt (a predicate pattern, a variable, a call).
+fn may_match_text(p: &Expr) -> bool {
+    use urdr_xq_syntax::ast::Axis;
+    match &p.kind {
+        ExprKind::Binary {
+            op: BinaryOp::Union,
+            lhs,
+            rhs,
+        } => may_match_text(lhs) || may_match_text(rhs),
+        ExprKind::Path { root, steps } => match steps.last().map(|s| &s.kind) {
+            None => *root != PathRoot::Root,
+            Some(StepKind::Axis { axis, test, .. }) => match test {
+                NodeTest::Name(_) => false,
+                NodeTest::Kind(KindTest::Text | KindTest::AnyKind) => {
+                    !matches!(axis, Axis::Attribute | Axis::Namespace)
+                }
+                NodeTest::Kind(
+                    KindTest::Document(_)
+                    | KindTest::Element { .. }
+                    | KindTest::Attribute { .. }
+                    | KindTest::SchemaElement(_)
+                    | KindTest::SchemaAttribute(_)
+                    | KindTest::Pi(_)
+                    | KindTest::Comment
+                    | KindTest::NamespaceNode,
+                ) => false,
+            },
+            Some(StepKind::Expr(_)) => true,
+        },
+        _ => true,
+    }
+}
+
 /// `e[p1][p2]...`: the expression under the filters, and the predicates
 /// in order.
 fn peel_filters(e: &Expr) -> (&Expr, Vec<Expr>) {
@@ -4276,7 +4312,8 @@ impl<'s> Gen<'s> {
     /// (`mx{i}_{k}`) from each element name some rule names to a function
     /// (`mc{i}_{k}_{n}`) testing only the rules that can match an element
     /// of that name, in their order; other nodes and other names test the
-    /// rules that name no element.
+    /// rules that name no element, and a text node only those of them
+    /// that can match one ([`may_match_text`]).
     ///
     /// The rules that name no element ("generic") are tested in segments
     /// (`mg{i}_{k}_{s}`), each ending in a call of the next: a name's
@@ -4401,8 +4438,33 @@ impl<'s> Gen<'s> {
             let body = self.chain_of(i, chain, segment(s), &shared);
             let f = format!("mc{i}_{k}_{n}");
             push_fn(self, &f, body);
-            entries.push(format!("'{}': Q{{{GEN_NS}}}{f}#5", key.replace('\'', "''")));
+            // The key is the name itself, so a node's name finds its
+            // function without a string made for each node.
+            let (uri, local) = own
+                .first()
+                .and_then(|&r| element_name(&rules[r].0))
+                .unwrap_or_default();
+            let literal = |t: &str| quote(&t.replace('&', "&amp;"));
+            entries.push(format!(
+                "QName({}, {}): Q{{{GEN_NS}}}{f}#5",
+                literal(&uri),
+                literal(&local)
+            ));
         }
+        // A text node can match only the generic rules whose patterns can
+        // match one: it tries those, in their order, and then does what
+        // the built-in rule does with text, without a call for each
+        // segment of the generic rules.
+        let text_rules: Vec<_> = generic_rules
+            .iter()
+            .filter(|(p, ..)| may_match_text(p))
+            .cloned()
+            .collect();
+        let text_rule = self.builtin_text_rule(i);
+        let text = (text_rules.len() < generic_rules.len() || text_rule.is_some()).then(|| {
+            let fallback = text_rule.unwrap_or_else(|| call(GEN_NS, &fallback_fn, args()));
+            self.chain_of(i, text_rules, fallback, &HashMap::new())
+        });
         let table = format!("mx{i}_{k}");
         let map = parse_template(&format!("map {{ {} }}", entries.join(", ")), Vec::new())
             .unwrap_or_else(|e| error_call(e.code(), e.message()));
@@ -4416,17 +4478,49 @@ impl<'s> Gen<'s> {
         });
         let node = format!("$Q{{{GEN_NS}}}node");
         let fv = format!("$Q{{{GEN_NS}}}chain");
+        let mut holes = vec![("_otherwise", segment(0))];
+        let others = match text {
+            Some(text) => {
+                holes.push(("_text", text));
+                format!(
+                    "if ({node} instance of text()) then $Q{{{GEN_NS}}}_text else $Q{{{GEN_NS}}}_otherwise"
+                )
+            }
+            None => format!("$Q{{{GEN_NS}}}_otherwise"),
+        };
         parse_template(
             &format!(
-                "let {fv} := if ({node} instance of element()) \
-                   then $Q{{{GEN_NS}}}{table}(namespace-uri({node}) || '|' || local-name({node})) else () \
-                 return if (exists({fv})) \
-                   then {fv}({node}, $Q{{{GEN_NS}}}pos, $Q{{{GEN_NS}}}last, $Q{{{GEN_NS}}}params, $Q{{{GEN_NS}}}tunnel) \
-                   else $Q{{{GEN_NS}}}_otherwise"
+                "if ({node} instance of element()) \
+                 then (let {fv} := $Q{{{GEN_NS}}}{table}(node-name({node})) \
+                   return if (exists({fv})) \
+                     then {fv}({node}, $Q{{{GEN_NS}}}pos, $Q{{{GEN_NS}}}last, $Q{{{GEN_NS}}}params, $Q{{{GEN_NS}}}tunnel) \
+                     else $Q{{{GEN_NS}}}_otherwise) \
+                 else {others}"
             ),
-            vec![("_otherwise", segment(0))],
+            holes,
         )
         .unwrap_or_else(|e| error_call(e.code(), e.message()))
+    }
+
+    /// What the built-in rule of mode `i` does with a text node, where
+    /// that is one expression for every text node: `None` for a streamed
+    /// mode, a mode that warns when no rule matches, and
+    /// `on-no-match="fail"`, which keep the whole rule
+    /// ([`Self::builtin_rule`]).
+    fn builtin_text_rule(&self, i: usize) -> Option<Expr> {
+        let mode = &self.modes[i].1;
+        if self.streamed(i) || mode.warn_on_no_match {
+            return None;
+        }
+        match mode.on_no_match.as_str() {
+            "deep-copy" | "shallow-copy" => Some(gvar("node")),
+            "deep-skip" | "shallow-skip" => Some(empty()),
+            "" | "text-only-copy" => Some(ex(ExprKind::CompText(Some(Box::new(fn_(
+                "string",
+                vec![gvar("node")],
+            )))))),
+            _ => None,
+        }
     }
 
     /// The built-in template rule of mode `i` for `$node` (section 6.8).
