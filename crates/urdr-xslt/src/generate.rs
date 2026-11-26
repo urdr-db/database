@@ -3215,6 +3215,14 @@ fn package_aliases(s: &Stylesheet, package: u32) -> Result<Vec<Alias>> {
 /// [`Gen::key_function`].
 const KEY_BUCKET: &str = "(if (. instance of xs:numeric) then xs:double(.) else if (. instance of xs:string or . instance of xs:untypedAtomic or . instance of xs:anyURI) then string(.) else 'Q{urn:urdr:xslt}other')";
 
+/// Whether the value `$b` a key is asked for compares as a string: then
+/// the nodes filed under that string in the index ([`KEY_BUCKET`]) are
+/// exactly the nodes with an equal key value, since a string, an untyped
+/// value and a URI equal each other when their characters do and equal
+/// nothing else. (The one string the index files other types under is
+/// left out.)
+const KEY_EXACT: &str = "($Q{urn:urdr:xslt}b instance of xs:string or $Q{urn:urdr:xslt}b instance of xs:untypedAtomic or $Q{urn:urdr:xslt}b instance of xs:anyURI) and string($Q{urn:urdr:xslt}b) ne 'Q{urn:urdr:xslt}other'";
+
 const CODEPOINT_COLLATION: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
 
 /// Gives the functions in `e` that compare strings and are called
@@ -7253,12 +7261,15 @@ impl Gen<'_> {
     /// composite, the key is indexed (section 20.2.2 leaves how to the
     /// processor): `kt{i}($top)` maps each key value to its nodes, and
     /// is declared `memo` so the map is built once per tree for the whole
-    /// run. A lookup reads the map and then checks the few nodes it finds
-    /// with the same comparison as the walk, so the answer is exactly the
-    /// walk's. The map's keys are coarser than that comparison and never
-    /// finer: numbers as `xs:double` (so `3.7` finds `3.7e0`), strings,
-    /// untyped values and URIs as strings, and every other type under one
-    /// shared key. Other keys walk the tree on each call.
+    /// run. The map's keys are coarser than the walk's comparison and
+    /// never finer: numbers as `xs:double` (so `3.7` finds `3.7e0`),
+    /// strings, untyped values and URIs as strings, and every other type
+    /// under one shared key. So a lookup for a number or another type
+    /// reads the map and then checks the nodes it finds with the same
+    /// comparison as the walk. A lookup for a string, an untyped value or
+    /// a URI needs no check ([`KEY_EXACT`]): those are filed exactly as
+    /// they compare. Either way the answer is the walk's. Other keys walk
+    /// the tree on each call.
     fn key_function(&mut self, i: usize) -> Result<Vec<PrologDecl>> {
         let decls = self.keys[i].1.clone();
         let (values, top, node) = (gname("values"), gname("top"), gname("n"));
@@ -7445,7 +7456,7 @@ impl Gen<'_> {
                 .unwrap_or_else(false_);
             let lookup = parse_template(
                 &format!(
-                    "let $Q{{{GEN_NS}}}m := $Q{{{GEN_NS}}}_table return ((for $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values){as_string} ! {KEY_BUCKET} return $Q{{{GEN_NS}}}m($Q{{{GEN_NS}}}b)) | ())[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]"
+                    "let $Q{{{GEN_NS}}}m := $Q{{{GEN_NS}}}_table return ((for $Q{{{GEN_NS}}}b in data($Q{{{GEN_NS}}}values){as_string} return if ({KEY_EXACT}) then $Q{{{GEN_NS}}}m(string($Q{{{GEN_NS}}}b)) else $Q{{{GEN_NS}}}m($Q{{{GEN_NS}}}b ! {KEY_BUCKET})[let $Q{{{GEN_NS}}}n := . return $Q{{{GEN_NS}}}_test]) | ())"
                 ),
                 vec![
                     (

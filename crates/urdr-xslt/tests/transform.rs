@@ -1783,6 +1783,29 @@ fn indexed_keys_find_what_the_tree_walk_finds() {
         <xsl:template match="/"><out>{key('k', 'x') ! @id} {key('k', 'x', $other) ! @id}</out></xsl:template>
     "#;
     assert_eq!(run(body, r#"<a><i id="m" a="x"/></a>"#), "<out>m o</out>");
+    // A string asked for finds the nodes filed under it without testing
+    // them again: once each, and only those whose value is a string. The
+    // number 2 is not the untyped value "2", and the string the index
+    // files other types under finds a node with that string, not a date.
+    let body = r#"
+        <xsl:key name="k" match="i" use="@a"/>
+        <xsl:key name="k" match="i" use="@b"/>
+        <xsl:key name="k" match="i" use="xs:date(@d)" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:key name="k" match="i" use="xs:integer(@n)" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:variable name="other" select="'Q{urn:urdr:xslt}other'"/>
+        <xsl:template match="/"><out>{key('k', 'x') ! @id};{key('k', ('2', 2)) ! @id};{key('k', 2) ! @id};{key('k', $other) ! @id};{key('k', xs:date('2026-11-25')) ! @id}</out></xsl:template>
+    "#;
+    let source = r#"<a><i id="1" a="x" b="x"/><i id="2" a="2"/><i id="3" n="2"/><i id="4" d="2026-11-25"/><i id="5" a="Q{urn:urdr:xslt}other"/><i id="6" b="x" n="2"/></a>"#;
+    assert_eq!(
+        run(
+            &body.replace(
+                "<xsl:template",
+                r#"<xsl:template exclude-result-prefixes="xs" xmlns:xs="http://www.w3.org/2001/XMLSchema""#
+            ),
+            source
+        ),
+        "<out>1 6;2 3 6;3 6;5;4</out>"
+    );
 }
 
 #[test]
