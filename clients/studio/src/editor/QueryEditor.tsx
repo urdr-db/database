@@ -120,6 +120,9 @@ export interface EditorHandlers {
   checker?(): QueryChecker | undefined;
   /** The language of the tab being edited. */
   language?(): "xquery" | "xpath";
+  /** Go to Definition and Find References in an XQuery tab, across the
+   * modules it imports. */
+  navigate?(view: EditorView, what: "definition" | "references"): boolean;
 }
 
 /** The editor's extensions; handlers come through a ref so states stay valid. */
@@ -148,7 +151,12 @@ export function editorExtensions(handlers: { current: EditorHandlers }): Extensi
     tooltips({ parent: document.body }),
     EditorView.contentAttributes.of({ "aria-label": "Query" }),
     ...editingKeys(),
-    presetKeys({ ...commonActions, run: () => (handlers.current.onRun(), true) }),
+    presetKeys({
+      ...commonActions,
+      run: () => (handlers.current.onRun(), true),
+      goToDefinition: (view) => handlers.current.navigate?.(view, "definition") ?? false,
+      findReferences: (view) => handlers.current.navigate?.(view, "references") ?? false,
+    }),
     keymap.of([
       { key: "Mod-Enter", run: () => (handlers.current.onRun(), true) },
       { key: "Shift-Mod-Enter", run: () => (handlers.current.onExplain(), true) },

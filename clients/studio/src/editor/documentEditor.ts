@@ -52,6 +52,10 @@ export interface DocumentHandlers {
   /** Shows what was found, such as the pointers to an id, in the bottom
    * panel's Found tab. */
   onFound?(found: Found): void;
+  /** Go to Definition and Find References in a stylesheet tab, across its
+   * includes and imports; false where the tab is no stylesheet, so that
+   * the keys go to ids and their pointers instead. */
+  navigate?(tab: number, view: EditorView, what: "definition" | "references"): boolean;
 }
 
 /** The path of elements to the caret in `state`, as the status line shows
@@ -177,10 +181,11 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     presetKeys({
       ...commonActions,
       ...elementCommands(() => handlers.current.outline?.(tab)),
+      goToDefinition: (view) => handlers.current.navigate?.(tab, view, "definition") || goToId(view),
       format: () => (handlers.current.onFormat(), true),
       run: () => (handlers.current.onRun ? (handlers.current.onRun(), true) : false),
       check: (view) => (recheck(view), handlers.current.onShowProblems?.(), true),
-      findReferences: findPointers((found) => handlers.current.onFound?.(found)),
+      findReferences: (view) => handlers.current.navigate?.(tab, view, "references") || findPointers((found) => handlers.current.onFound?.(found))(view),
     }),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },

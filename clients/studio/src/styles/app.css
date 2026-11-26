@@ -1885,6 +1885,24 @@ textarea.input.mono {
   color: var(--accent);
 }
 
+/* A list of references has no XPath bar above its head. */
+.found-head:first-child {
+  padding-top: 8px;
+}
+
+/* The Outline tab of a stylesheet or XQuery tab (ST-12c): each
+   declaration's kind, its name, and a mode or other detail. */
+.message.problem.found.outline .outline-kind {
+  min-width: 84px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.message.problem.found.outline .outline-detail {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
 /* CodeMirror's fold markers and problem marks, in Studio's colours. */
 .code .cm-foldGutter .cm-gutterElement {
   padding: 0 2px;

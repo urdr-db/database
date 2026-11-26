@@ -29,7 +29,7 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { checkOffline, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
+import { checkOffline, find, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -72,6 +72,7 @@ import { parseVariables } from "../lib/variables";
 import type { Found, FoundItem } from "../lib/found";
 import { locatablePath, readablePath, xpathStylesheet } from "../editor/xpath";
 import { pointersTo } from "../editor/idLinks";
+import { findReferences, goToDefinition, KIND_LABEL, outlineOf, storedRef, storedUri, type ModuleLanguage, type OutlineEntry } from "../editor/codeNavigation";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** The languages a tab that is not a file or a document can be. */
@@ -179,7 +180,7 @@ interface Explained {
 interface Tab extends Omit<StoredTab, "text"> {
   run: Run;
   explained: Explained;
-  view: "results" | "plan" | "messages" | "problems" | "found";
+  view: "results" | "plan" | "messages" | "problems" | "found" | "outline";
   messages: Message[];
   /** A document tab's last Found list: an XPath's nodes or an id's
    * pointers (ST-12c). */
@@ -285,6 +286,26 @@ function isXml(t: Pick<StoredTab, "document" | "file" | "stylesheet">): boolean 
 /** Whether a tab edits XML: a document, a stylesheet or an XML file. */
 function editsXml(t: Pick<StoredTab, "document" | "file" | "stylesheet">): boolean {
   return !!t.stylesheet || isXml(t);
+}
+
+/** The language Go to Definition, Find References and the Outline read a
+ * tab's text in: XSLT for a stylesheet, XQuery for a query that is not
+ * XPath; none for XML and XPath. */
+function moduleLanguage(t: Pick<StoredTab, "document" | "file" | "stylesheet" | "xpath">): ModuleLanguage | undefined {
+  if (t.stylesheet) return "xslt";
+  if (isXml(t) || t.xpath) return undefined;
+  const path = t.file?.path ?? t.document?.path;
+  if (path !== undefined) return fileKind(path) === "xquery" ? "xquery" : undefined;
+  return "xquery";
+}
+
+/** Where a tab's module is, for resolving its includes and imports: a
+ * project file at `project:/`, a stored document at `db:/`; other tabs as
+ * a stylesheet run reads them, at the project's top. */
+function moduleUri(t: Pick<StoredTab, "document" | "file" | "title">): string {
+  if (t.file) return projectUri(t.file.path);
+  if (t.document) return storedUri(t.document.database, t.document.path);
+  return `${PROJECT_SCHEME}${encodeURI(t.title)}`;
 }
 
 function sameFile(a: FileRef, b: FileRef): boolean {
@@ -1522,6 +1543,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const tab = tabs.find((t) => t.id === id);
       if (tab?.document && !tab.loading && !!tab.document.dirty !== dirty) patch(id, (t) => ({ document: { ...t.document!, dirty } }));
       if (tab?.file) writeSoon(id);
+      if (tab?.view === "outline") outlineSoon();
       detectSoon(id, text);
       save(tabs);
     },
@@ -1569,6 +1591,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     outline: (id) => outlines.current.get(id)?.outline,
     onShowProblems: () => patch(activeRef.current, () => ({ view: "problems" })),
     onFound: (found) => patch(activeRef.current, () => ({ found, view: "found" })),
+    navigate: (_tab, v, what) => navigate(v, what),
   };
 
   /** Asks the server for the outline of a document tab's schema when there
@@ -1642,6 +1665,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const dirty = text !== saved.current.get(active.id);
       if (active.document && !active.loading && !!active.document.dirty !== dirty) patch(active.id, (t) => ({ document: { ...t.document!, dirty } }));
       detectSoon(active.id, text);
+      if (active.view === "outline") outlineSoon();
       save(tabs);
     },
     onCursor: (line, column) => {
@@ -1650,6 +1674,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     checker: () => currentChecker(checker),
     language: () => (active.xpath || (active.file && fileKind(active.file.path) === "xpath") ? "xpath" : "xquery"),
+    navigate: (v, what) => navigate(v, what),
     lister,
   };
 
@@ -1874,6 +1899,120 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     void navigator.clipboard?.writeText(path);
     onStatus(`Copied ${path}`);
   };
+
+  /** Reads an included or imported module, for code navigation: an open
+   * tab's text as it is now, else the project file, the stored document,
+   * or a download. */
+  const readModule = async (uri: string, projectId: string | undefined): Promise<string | undefined> => {
+    const open = tabsRef.current.find((t) => !t.loading && (t.file || t.document) && moduleUri(t) === uri && (!t.file || t.file.project === projectId));
+    if (open) return tabText(open.id);
+    const stored = storedRef(uri);
+    // A stored module, XML or a binary query file, as stored.
+    if (stored) return client ? (await retrieveText(client, stored)).text : undefined;
+    const found = await find(projectId, uri);
+    return "text" in found ? found.text : undefined;
+  };
+
+  /** A module's name as Found shows it. */
+  const moduleName = (uri: string) => {
+    const stored = storedRef(uri);
+    return stored ? `${stored.database} / ${stored.path}` : projectName(uri);
+  };
+
+  /** Where to select once a tab opened for it has its text. */
+  const revealing = useRef<{ id: number; from: number; to: number } | undefined>(undefined);
+  const reveal = (id: number, from: number, to = from) => {
+    const v = view.current;
+    if (id === activeRef.current && v) {
+      const length = v.state.doc.length;
+      v.dispatch({ selection: { anchor: Math.min(from, length), head: Math.min(to, length) }, scrollIntoView: true });
+      v.focus();
+      return;
+    }
+    revealing.current = { id, from, to };
+    switchTo(id);
+  };
+  useEffect(() => {
+    const r = revealing.current;
+    if (!r || r.id !== activeId || !view.current) return;
+    const loading = tabsRef.current.find((t) => t.id === r.id)?.loading;
+    if (loading === "loading") return;
+    revealing.current = undefined;
+    if (!loading) reveal(r.id, r.from, r.to);
+    // Runs once the tab's text is in the editor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorState, activeId, active.loading]);
+
+  /** Opens the module at `uri` in a tab, or switches to its tab, and
+   * selects `from`..`to` in it. */
+  const openModule = (uri: string, language: ModuleLanguage, from: number, to = from) => {
+    const projectId = active.file?.project ?? project?.id;
+    const tabOf = () => tabsRef.current.find((t) => (t.file || t.document) && moduleUri(t) === uri && (!t.file || t.file.project === projectId));
+    const there = tabOf();
+    if (there) return reveal(there.id, from, to);
+    const stored = storedRef(uri);
+    // A stored XQuery module is not XML: it opens as a stored query does.
+    if (stored) openDocument({ database: stored.database, path: stored.path, binary: language === "xquery" || undefined });
+    else if (uri.startsWith(PROJECT_SCHEME) && projectId !== undefined) openFile({ project: projectId, path: decodeURI(uri.slice(PROJECT_SCHEME.length)) });
+    else return onStatus(`${uri} cannot be opened here`);
+    const opened = tabOf();
+    if (opened) revealing.current = { id: opened.id, from, to };
+  };
+
+  /** Goes to an entry of the Found list: in the tab, or in another module. */
+  const goToItem = (item: FoundItem) => {
+    const language = moduleLanguage(active);
+    if (item.uri && language) return openModule(item.uri, language, item.from ?? 0, item.to);
+    const v = view.current;
+    if (!v) return;
+    const at = item.from ?? (item.line <= v.state.doc.lines ? Math.min(v.state.doc.line(item.line).from + item.column - 1, v.state.doc.length) : 0);
+    reveal(activeRef.current, at, item.to ?? at);
+  };
+
+  /** Go to Definition and Find References in the active stylesheet or
+   * XQuery tab, across the modules it includes or imports (ST-12c);
+   * false in other tabs. */
+  const navigate = (v: EditorView, what: "definition" | "references"): boolean => {
+    const tab = tabsRef.current.find((t) => t.id === activeRef.current);
+    const language = tab && moduleLanguage(tab);
+    if (!tab || !language) return false;
+    const projectId = tab.file?.project ?? project?.id;
+    const read = (uri: string) => readModule(uri, projectId);
+    const args = [moduleUri(tab), v.state.doc.toString(), v.state.selection.main.head, language, read, moduleName] as const;
+    const failed = (e: unknown) => onStatus(e instanceof Error ? e.message : String(e));
+    if (what === "definition") {
+      goToDefinition(...args).then((r) => {
+        if (!r?.go) return onStatus("No declaration found for the name at the cursor");
+        if (r.found) patch(tab.id, () => ({ found: r.found, view: "found" }));
+        if (r.go.uri) openModule(r.go.uri, language, r.go.from ?? 0, r.go.to);
+        else reveal(tab.id, r.go.from ?? 0, r.go.to);
+      }, failed);
+    } else {
+      findReferences(...args).then((found) => {
+        if (!found) return onStatus("Put the cursor on a name to find its references");
+        patch(tab.id, () => ({ found, view: "found" }));
+      }, failed);
+    }
+    return true;
+  };
+
+  // The Outline of a stylesheet or XQuery tab, from its text a moment
+  // after the last change.
+  const [outlineTick, setOutlineTick] = useState(0);
+  const outlineTimer = useRef<number | undefined>(undefined);
+  const outlineSoon = () => {
+    window.clearTimeout(outlineTimer.current);
+    outlineTimer.current = window.setTimeout(() => setOutlineTick((n) => n + 1), 300);
+  };
+  const activeLanguage = moduleLanguage(active);
+  const showOutline = active.view === "outline" && !!activeLanguage;
+  const outline = useMemo(() => {
+    if (!showOutline || !activeLanguage) return [];
+    const text = tabText(active.id);
+    return outlineOf(text, activeLanguage).map((e) => ({ ...e, line: text.slice(0, e.from).split("\n").length }));
+    // outlineTick: the text changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [showOutline, activeLanguage, active.id, outlineTick, editorState]);
 
   return (
     <>
@@ -2230,13 +2369,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
               {(active.stylesheet
-                ? (["results", "problems", "found", "messages"] as const)
+                ? (["results", "problems", "outline", "found", "messages"] as const)
                 : isXml(active)
                   ? (["problems", "found", "messages"] as const)
-                  : (["results", "plan", "messages"] as const)
+                  : activeLanguage
+                    ? (["results", "plan", "outline", "found", "messages"] as const)
+                    : (["results", "plan", "messages"] as const)
               ).map((v) => (
                 <button key={v} type="button" role="tab" className="ptab" aria-selected={active.view === v} onClick={() => patch(active.id, () => ({ view: v }))}>
-                  {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : v === "found" ? "Found" : "Messages"}
+                  {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : v === "found" ? "Found" : v === "outline" ? "Outline" : "Messages"}
                   {v === "problems" && !!active.problems?.length && <span className="count">{active.problems.length}</span>}
                   {v === "found" && !!active.found?.items.length && <span className="count">{active.found.total}</span>}
                   {v === "results" && run.items.length > 0 && <span className="count">{run.items.length}</span>}
@@ -2358,18 +2499,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             {active.view === "found" && (
               <FoundList
                 found={active.found}
+                xpath={editsXml(active)}
+                referencesKey={actionKey("findReferences")}
                 expression={active.xpathExpression ?? ""}
                 onExpression={(xpathExpression) => patch(active.id, () => ({ xpathExpression }))}
                 onEvaluate={(e) => void evaluateXPath(e)}
-                onGo={(item) => {
-                  const v = view.current;
-                  if (!v) return;
-                  const at = item.from ?? (item.line <= v.state.doc.lines ? Math.min(v.state.doc.line(item.line).from + item.column - 1, v.state.doc.length) : 0);
-                  v.dispatch({ selection: { anchor: at }, scrollIntoView: true });
-                  v.focus();
-                }}
+                onGo={goToItem}
               />
             )}
+            {showOutline && <OutlineList entries={outline} onGo={(e) => reveal(active.id, e.from, e.to)} />}
             {active.view === "results" && active.stylesheet && (
               <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || active.sourceTab !== undefined || !!active.initialTemplate?.trim()} />
             )}
@@ -2548,6 +2686,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     const mod = navigator.platform.startsWith("Mac") ? "⌘" : "Ctrl+";
     const text = v.state.doc.toString();
     const xml = editsXml(active);
+    const language = moduleLanguage(active);
     const at = v.posAtCoords({ x: e.clientX, y: e.clientY });
     const path = !xml && at !== null ? pathAt(text, at) : undefined;
     const writable = active.document ? canWrite(active.document.database, active.document.path) : false;
@@ -2572,9 +2711,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
       xml && { label: "Copy XPath", onSelect: () => copyXPath() },
       xml && { label: "Evaluate XPath…", onSelect: () => patch(active.id, () => ({ view: "found", found: undefined })) },
-      xml && "-",
-      xml && { label: "Go to id", hint: actionKey("goToDefinition"), onSelect: command(elementCommands(() => undefined).goToDefinition) },
-      xml && {
+      (xml || !!language) && "-",
+      !!language && { label: "Go to definition", hint: actionKey("goToDefinition"), onSelect: command((view) => navigate(view, "definition")) },
+      !!language && { label: "Find references", hint: actionKey("findReferences"), onSelect: command((view) => navigate(view, "references")) },
+      !!language && { label: "Show outline", onSelect: () => patch(active.id, () => ({ view: "outline" })) },
+      xml && !language && { label: "Go to id", hint: actionKey("goToDefinition"), onSelect: command(elementCommands(() => undefined).goToDefinition) },
+      xml && !language && {
         label: "Find pointers to id",
         hint: actionKey("findReferences"),
         onSelect: () => {
@@ -3225,32 +3367,51 @@ async function retrieveText(client: Client, ref: DocumentRef): Promise<{ text: s
 
 /** The Found tab of a document (ST-12c): an XPath to evaluate on the
  * text, and what it or Find Pointers found, each entry a link to its place. */
-function FoundList({ found, expression, onExpression, onEvaluate, onGo }: { found?: Found; expression: string; onExpression(e: string): void; onEvaluate(e: string): void; onGo(item: FoundItem): void }) {
+function FoundList({
+  found,
+  xpath,
+  referencesKey,
+  expression,
+  onExpression,
+  onEvaluate,
+  onGo,
+}: {
+  found?: Found;
+  /** Whether the tab is XML, which an XPath can be evaluated on. */
+  xpath: boolean;
+  referencesKey?: string;
+  expression: string;
+  onExpression(e: string): void;
+  onEvaluate(e: string): void;
+  onGo(item: FoundItem): void;
+}) {
   return (
     <>
-      <form
-        className="xpath-bar"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onEvaluate(expression);
-        }}
-      >
-        <input
-          className="input small mono"
-          aria-label="XPath expression"
-          placeholder="XPath, such as //persName[@ref]"
-          value={expression}
-          autoFocus={!found}
-          spellCheck={false}
-          onChange={(e) => onExpression(e.target.value)}
-        />
-        <button type="submit" className="btn small" disabled={!expression.trim() || found?.running}>
-          Evaluate
-        </button>
-      </form>
+      {xpath && (
+        <form
+          className="xpath-bar"
+          onSubmit={(e) => {
+            e.preventDefault();
+            onEvaluate(expression);
+          }}
+        >
+          <input
+            className="input small mono"
+            aria-label="XPath expression"
+            placeholder="XPath, such as //persName[@ref]"
+            value={expression}
+            autoFocus={!found}
+            spellCheck={false}
+            onChange={(e) => onExpression(e.target.value)}
+          />
+          <button type="submit" className="btn small" disabled={!expression.trim() || found?.running}>
+            Evaluate
+          </button>
+        </form>
+      )}
       {found && (
         <div className="found-head">
-          {found.kind === "pointers" ? found.title : found.running ? "Evaluating…" : found.error ? "" : `${found.total} ${found.total === 1 ? "result" : "results"}${found.total > found.items.length ? `, the first ${found.items.length} shown` : ""}`}
+          {found.kind !== "xpath" ? found.title : found.running ? "Evaluating…" : found.error ? "" : `${found.total} ${found.total === 1 ? "result" : "results"}${found.total > found.items.length ? `, the first ${found.items.length} shown` : ""}`}
         </div>
       )}
       {found?.error && (
@@ -3258,8 +3419,9 @@ function FoundList({ found, expression, onExpression, onEvaluate, onGo }: { foun
           <pre>{found.error}</pre>
         </div>
       )}
-      {found && !found.running && !found.error && found.items.length === 0 && <div className="placeholder">{found.kind === "pointers" ? "Nothing points to this id." : "The expression found nothing."}</div>}
-      {!found && <div className="placeholder">Type an XPath expression and press Enter. Names without a prefix are in the document's own namespace. A click on a result goes to it.</div>}
+      {found && !found.running && !found.error && found.items.length === 0 && <div className="placeholder">{found.kind === "pointers" ? "Nothing points to this id." : found.kind === "xpath" ? "The expression found nothing." : "Nothing uses this name."}</div>}
+      {!found && xpath && <div className="placeholder">Type an XPath expression and press Enter. Names without a prefix are in the document's own namespace. A click on a result goes to it.</div>}
+      {!found && !xpath && <div className="placeholder">Put the cursor on a function, variable or other name and press {referencesKey ?? "Shift+F12"}: where it is declared and used, in this module and those it imports, is listed here.</div>}
       {found?.items.map((item, i) => (
         <div
           key={i}
@@ -3273,11 +3435,31 @@ function FoundList({ found, expression, onExpression, onEvaluate, onGo }: { foun
           {item.text && <pre>{item.text}</pre>}
           {item.line > 0 && (
             <button type="button" className="where">
-              line {item.line}, column {item.column}
+              {item.where ? `${item.where}, ` : ""}line {item.line}, column {item.column}
             </button>
           )}
         </div>
       ))}
     </>
+  );
+}
+
+/** The Outline tab of a stylesheet or XQuery tab (ST-12c): what the module
+ * declares, in order, each a link to its name. */
+function OutlineList({ entries, onGo }: { entries: Array<OutlineEntry & { line: number }>; onGo(e: OutlineEntry): void }) {
+  if (!entries.length) return <div className="placeholder">Templates, functions, global variables and parameters, modes, keys and attribute sets the module declares are listed here.</div>;
+  return (
+    <div role="list" aria-label="Outline">
+      {entries.map((e, i) => (
+        <div key={i} role="listitem" className="message problem found outline" onClick={() => window.getSelection()?.isCollapsed && onGo(e)}>
+          <span className="outline-kind">{KIND_LABEL[e.kind]}</span>
+          <span className="code-name mono">{e.label}</span>
+          {e.detail && <span className="outline-detail">{e.detail}</span>}
+          <button type="button" className="where">
+            line {e.line}
+          </button>
+        </div>
+      ))}
+    </div>
   );
 }
