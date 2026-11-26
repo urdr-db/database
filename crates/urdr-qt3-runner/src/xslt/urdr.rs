@@ -316,15 +316,27 @@ impl XsltProcessor for UrdrXsltProcessor {
         // are known to the processor by their target namespaces: an
         // `xsl:import-schema` for one of them gets it, wherever its
         // `schema-location` hint points.
-        let loader = SuiteLoader(
-            request
-                .environment
-                .iter()
-                .flat_map(|e| &e.schemas)
-                .filter(|s| matches!(s.role.as_deref(), None | Some("stylesheet-import")))
-                .map(|s| (target_namespace(&s.file), s.file.clone()))
-                .collect(),
-        );
+        let mut known: Vec<(String, PathBuf)> = request
+            .environment
+            .iter()
+            .flat_map(|e| &e.schemas)
+            .filter(|s| matches!(s.role.as_deref(), None | Some("stylesheet-import")))
+            .map(|s| (target_namespace(&s.file), s.file.clone()))
+            .collect();
+        // The schemas for the source documents are schemas of the
+        // processor too: an `xsl:import-schema` for a namespace that no
+        // schema above has finds the one the sources are validated with
+        // (`catalog-001` imports its namespace with no location at all).
+        let for_sources: Vec<(String, PathBuf)> = request
+            .environment
+            .iter()
+            .flat_map(|e| &e.schemas)
+            .filter(|s| !matches!(s.role.as_deref(), None | Some("stylesheet-import")))
+            .map(|s| (target_namespace(&s.file), s.file.clone()))
+            .filter(|(target, _)| known.iter().all(|(k, _)| k != target))
+            .collect();
+        known.extend(for_sources);
+        let loader = SuiteLoader(known);
         // The query modules of the environment, for `fn:load-xquery-module`.
         let modules: Arc<dyn urdr_xq_exec::ModuleSource> = Arc::new(SuiteModules(
             request

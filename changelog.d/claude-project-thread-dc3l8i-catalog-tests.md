@@ -1,0 +1,2 @@
+- `urdr-qt3-runner`: the XSLT suite's tests on its own catalog run. `scripts/fetch-xslt30.sh` also checks out `admin/catalog-schema.xsd` and `admin/xml.xsd`, and the runner offers a schema an environment names for its sources to an `xsl:import-schema` without a location. XSLT 3.0: 11,784 of 11,840 (X-05).
+- `urdr-xq-functions`: the test that counts the built-in functions knows the two `urdr:result-document` functions (X-05).
