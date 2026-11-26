@@ -71,11 +71,13 @@ enum Delivery {
 ///
 /// # Errors
 /// `FOXT0001` for a requested property this processor does not have,
-/// `FOXT0002` for options that are wrong or not supported, `FOXT0003`
-/// when the stylesheet cannot be read or the host has no package of the
-/// name and version asked for, the XSLT error code when the
-/// stylesheet is wrong or the transformation fails, and the query's stop
-/// errors when `interrupt` stops it.
+/// `FOXT0002` for options that are wrong or not supported, and also when
+/// the stylesheet they name cannot be read or the host has no package of
+/// the name and version asked for (decision `fn-transform`), `FOXT0003`
+/// when a source node cannot be read or the transformation fails without
+/// a code of its own, the XSLT error code when the stylesheet is wrong
+/// or the transformation fails, and the query's stop errors when
+/// `interrupt` stops it.
 pub fn call_transform(
     options: &XdmMap,
     caller_base: Option<&str>,
@@ -161,7 +163,7 @@ pub fn call_transform(
                     "the fn:transform option 'package-version' is not a version range: '{range}'"
                 )));
             }
-            let missing = || failed(format!("there is no package {name} with version {range}"));
+            let missing = || invalid(format!("there is no package {name} with version {range}"));
             // The host looks where `stylesheet-base-uri` points, or else
             // where the call is written; the package has its own base.
             let near = given_base.as_deref().or(caller_base).unwrap_or_default();
@@ -169,7 +171,7 @@ pub fn call_transform(
             let chosen = crate::package::choose(&*loader, &name, range).ok_or_else(missing)?;
             let (base, bytes) = loader
                 .load(&name, &chosen)
-                .map_err(|e| failed(format!("cannot read the package {name} {chosen}: {e}")))?;
+                .map_err(|e| invalid(format!("cannot read the package {name} {chosen}: {e}")))?;
             (bytes, base)
         }
         (Some(l), None, None, None) => {
@@ -179,7 +181,7 @@ pub fn call_transform(
             };
             let bytes = host
                 .load(&uri)
-                .map_err(|e| failed(format!("cannot read the stylesheet {uri}: {e}")))?;
+                .map_err(|e| invalid(format!("cannot read the stylesheet {uri}: {e}")))?;
             (bytes, given_base.unwrap_or(uri))
         }
         (None, Some(n), None, None) => {
@@ -191,7 +193,7 @@ pub fn call_transform(
                 &Sequence::one(Item::Node(n)),
                 &Params::default(),
             )
-            .map_err(|e| failed(format!("cannot read the stylesheet node: {}", e.message())))?;
+            .map_err(|e| invalid(format!("cannot read the stylesheet node: {}", e.message())))?;
             (text, base)
         }
         // Text has no base URI of its own, and the call's is not used:
@@ -499,7 +501,8 @@ fn xslt_version(value: Option<&Sequence>) -> Result<(), DynamicError> {
     }
 }
 
-/// `FOXT0002`: an option is wrong or not supported.
+/// `FOXT0002`: an option is wrong or not supported, or names a
+/// stylesheet or package that cannot be read.
 fn invalid(message: impl Into<String>) -> DynamicError {
     DynamicError::w3c("FOXT0002", message, Span::default())
 }

@@ -221,7 +221,9 @@ stylesheet text
      (section 12.1) for strings, untyped values and doubles; an
      `xs:integer` is taken as it is and an `xs:decimal` is rounded as a
      decimal, so a value past 2^53 keeps its digits, which `fn:number`
-     would change. The exceptions page lists this as a departure;
+     would change (decision
+     [`xsl-number-exact-integers`](decisions/xsl-number-exact-integers.md)).
+     The exceptions page lists this as a departure;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another. A name written without a value template
@@ -981,8 +983,9 @@ version in the range `package-version` gives, or the highest of all
 (`package::choose`). `package-location`, `package-node` and
 `package-text` are read as their `stylesheet-` counterparts are, since
 the outermost element says whether the module is a package. A package or
-version the host does not have is `FOXT0003`, as a stylesheet that
-cannot be read is.
+version the host does not have is `FOXT0002`, as a stylesheet that
+cannot be read is (until 26 Nov 2026 both were `FOXT0003`; decision
+[`fn-transform`](decisions/fn-transform.md)).
 
 ## Adding an instruction
 

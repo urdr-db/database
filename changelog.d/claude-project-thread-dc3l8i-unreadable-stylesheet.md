@@ -1,0 +1,2 @@
+- `urdr-xslt`: `fn:transform` answers `FOXT0002` when it cannot read the stylesheet or the package its options name, where it answered `FOXT0003`; `FOXT0003` stays for a transformation that fails (decision `fn-transform`, X-05).
+- docs: decision `xsl-number-exact-integers` records that `xsl:number` keeps the digits of large integers (X-05).

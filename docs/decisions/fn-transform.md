@@ -41,8 +41,16 @@ without it) finds the package where `xsl:use-package` would, in the
 database that `stylesheet-base-uri` or else the query's base URI names,
 and `package-location`, `package-node` and `package-text` are read as
 their `stylesheet-` counterparts are. A package or version the host does
-not have is `FOXT0003`. Until then every package option answered
-`FOXT0002`. A stylesheet given as `stylesheet-text` has the base URI
+not have was `FOXT0003` at first. Until then every package option
+answered `FOXT0002`. Since 26 Nov 2026 (the maintainer's answer on a
+decision card) a stylesheet or package that cannot be read answers
+`FOXT0002`: one that is not stored, one the user may not read or trust,
+a package or version the host does not have, a stylesheet node that
+cannot be written out. Functions and Operators names no code for this
+case; the XSLT 3.0 test suite (`transform-001`) expects `FOXT0002`, and
+the option that names the stylesheet is what is wrong. `FOXT0003` stays
+for a source node that cannot be read and for failures of the
+transformation without a code of their own. A stylesheet given as `stylesheet-text` has the base URI
 `stylesheet-base-uri` gives, resolved against the query's, and none
 without it. A failure inside the transformation raises the XSLT error
 code (Functions and Operators: `FOXT0003` only when there is no more

@@ -649,7 +649,7 @@ fn stylesheets_follow_the_same_rule() {
                                "initial-template": QName("http://www.w3.org/1999/XSL/Transform",
                                                           "initial-template") })?output"#;
     let message = error(run(&a, q));
-    assert!(message.starts_with("err:FOXT0003"), "{message}");
+    assert!(message.starts_with("err:FOXT0002"), "{message}");
     assert!(message.contains("may be changed by user dev"), "{message}");
     // A sent stylesheet text is the caller's own.
     let request = TransformRequest {

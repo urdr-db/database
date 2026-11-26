@@ -143,7 +143,7 @@ err:FOAR0001: in module /edition/modules/util.xqm, line 4, column 3: division by
 A stylesheet that a writer without all of your privileges could change
 is refused with `urdr:PERM0001` when you run it, `err:XTSE0165` when
 another stylesheet imports or includes it, `err:XTSE3000` for a package,
-and `err:FOXT0003` from `fn:transform`; the message says why, as for
+and `err:FOXT0002` from `fn:transform`; the message says why, as for
 modules.
 
 ## Not yet
