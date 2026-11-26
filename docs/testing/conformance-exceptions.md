@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,788 | 52 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,789 | 51 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -89,7 +89,7 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 44 visible and 8 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
+- **XSLT:** 44 visible and 7 holdout tests. Of the visible ones, 36 are listed above as departures or as tests believed wrong. The others:
   - **`fn:transform` inside a stylesheet** (1): `transform-004` (a static expression calls `fn:transform` and keeps the function it returns for later static expressions; in Urdr a static expression calls nothing of the host, and a function item can be called only in the run that made it).
   - **The test's environment, not Urdr** (7): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `docbook-001` (needs EXSLT's `exsl:document`).
 - **XQFTTS:** 7 tests. Two use the suite's default stop-word list, which Urdr does not have. One expects `AIDS` not to stem to `AID`. Two search Chinese text, which Urdr does not cut into words. Two, `xquery-xpath-composability-queries-results-q9` and `q9b`, find a different set of books for a `window` with stemming. See [XQFTTS](xqftts.md).
