@@ -1642,6 +1642,24 @@ instructions where it took about 2,900. The arguments are still all
 computed, in order, before the body runs, and the nesting limit and the
 check for a cancelled query are where they were.
 
+Where the whole value is needed and the operator is not one of the
+single values (an `if`, a path, a call that may give several items), its
+stream is collected. An argument of a declared function, the value of a
+function body, a `let`, the body of `try` and the value of a map entry
+want that value as a sequence, and a sequence holds no item or one item
+without a list. So the collector for these (`eval::few`) keeps the first
+item in hand and makes a list only when a second one comes. Most values
+a stylesheet's templates pass around are one node or one string, and for
+each of them a list was allocated, filled with the one item and dropped
+again. A function body's one item that already has the declared result
+type is returned as it is, as a single value is. What is evaluated, the
+check against a declared type, the conversions, the errors and what
+counts against the memory limit are as they were. The loop that collects
+is a function of its own (`collect_few`, as `collect` is for `values`),
+so that it is not on the stack while the operator is evaluated: that is
+where function calls nest, and each local there is paid for at every
+level.
+
 Three more conditions answer without a stream, all common in the queries
 the stylesheet compiler writes: `$v instance of T` and
 `. instance of T` look at the variable's value or the context item
