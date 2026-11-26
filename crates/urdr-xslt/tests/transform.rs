@@ -2152,6 +2152,58 @@ fn fixed_names_of_computed_elements_and_attributes() {
 }
 
 #[test]
+fn names_computed_at_run_time_with_and_without_a_prefix() {
+    // A name read from the source. Without a prefix it is in the
+    // namespace the `namespace` attribute gives, otherwise for an element
+    // in the default namespace and for an attribute in none; space around
+    // it is dropped. With a prefix it is in the namespace of the prefix,
+    // or in the one given.
+    let body = r##"<xsl:template match="/"><out xmlns="urn:d" xmlns:p="urn:p">
+      <xsl:for-each select="//n">
+        <xsl:element name="{@e}"><xsl:attribute name="{@a}">1</xsl:attribute></xsl:element>
+        <xsl:element name="{@e}" namespace="{@u}"><xsl:attribute name="{@a}" namespace="{@u}">2</xsl:attribute></xsl:element>
+      </xsl:for-each>
+    </out></xsl:template>"##;
+    let source = r#"<r><n e="a" a="b" u="urn:u"/><n e=" c " a=" d " u=""/><n e="p:e" a="p:f" u="urn:v"/><n e="xmlns" a="xml" u="urn:w"/></r>"#;
+    assert_eq!(
+        run(body, source),
+        "<out xmlns=\"urn:d\" xmlns:p=\"urn:p\">\
+         <a b=\"1\"/><a xmlns=\"urn:u\" xmlns:ns0=\"urn:u\" ns0:b=\"2\"/>\
+         <c d=\"1\"/><c xmlns=\"\" d=\"2\"/>\
+         <p:e p:f=\"1\"/><p:e xmlns:p=\"urn:v\" p:f=\"2\"/>\
+         <xmlns xml=\"1\"/><xmlns xmlns=\"urn:w\" xmlns:ns0=\"urn:w\" ns0:xml=\"2\"/></out>"
+    );
+    // The errors of a name that is wrong, by instruction.
+    let wrong = |instruction: &str, n: &str| {
+        let body = format!(
+            r##"<xsl:template match="/"><out xmlns:p="urn:p"><xsl:for-each select="//n">{instruction}</xsl:for-each></out></xsl:template>"##
+        );
+        error(&body, &format!("<r>{n}</r>"))
+    };
+    let element = r#"<xsl:element name="{@e}"/>"#;
+    let attribute = r#"<e><xsl:attribute name="{@e}">1</xsl:attribute></e>"#;
+    let xmlns = r#"<n e="a" u="http://www.w3.org/2000/xmlns/"/>"#;
+    assert_eq!(wrong(element, r#"<n e="1a"/>"#), "XTDE0820");
+    assert_eq!(wrong(element, r#"<n e=""/>"#), "XTDE0820");
+    assert_eq!(wrong(element, r#"<n e=":a"/>"#), "XTDE0820");
+    assert_eq!(wrong(element, r#"<n e="u:a"/>"#), "XTDE0830");
+    assert_eq!(
+        wrong(r#"<xsl:element name="{@e}" namespace="{@u}"/>"#, xmlns),
+        "XTDE0835"
+    );
+    assert_eq!(wrong(attribute, r#"<n e="1a"/>"#), "XTDE0850");
+    assert_eq!(wrong(attribute, r#"<n e="xmlns"/>"#), "XTDE0855");
+    assert_eq!(wrong(attribute, r#"<n e="u:a"/>"#), "XTDE0860");
+    assert_eq!(
+        wrong(
+            r#"<e><xsl:attribute name="{@e}" namespace="{@u}">1</xsl:attribute></e>"#,
+            xmlns
+        ),
+        "XTDE0865"
+    );
+}
+
+#[test]
 fn attributes_in_element_content_follow_the_xslt_rules() {
     // A later attribute of the same name wins; one after other content is
     // an error.
