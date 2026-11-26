@@ -199,16 +199,19 @@ impl Kept {
     }
 
     /// Whether the node is what a tree that was not validated has, so
-    /// that the copy needs no record.
-    fn is_plain(&self, tree: &dyn TreeSource, node: NodeKey) -> bool {
+    /// that the copy needs no record. Asked before [`Kept::of`], which
+    /// reads the typed value: for an untyped element that is the text of
+    /// everything below it.
+    fn is_plain(tree: &dyn TreeSource, node: NodeKey) -> bool {
+        let annotation = tree.type_annotation(node);
         let untyped = match tree.kind(node) {
-            NodeKind::Element => matches!(self.annotation, Some(TypeAnnotation::Untyped)),
+            NodeKind::Element => matches!(annotation, Some(TypeAnnotation::Untyped)),
             _ => matches!(
-                self.annotation,
+                annotation,
                 Some(TypeAnnotation::Atomic(AtomicType::UntypedAtomic))
             ),
         };
-        untyped && self.nilled != Some(true) && !self.is_idrefs && !self.is_id
+        untyped && tree.nilled(node) != Some(true) && !tree.is_idrefs(node) && !tree.is_id(node)
     }
 
     /// Whether the typed value holds a QName or NOTATION, which needs the
@@ -300,8 +303,16 @@ impl TreeSource for PreservedTree {
         self.inner.in_scope_namespaces(node)
     }
 
+    fn declares_namespaces(&self, node: NodeKey) -> bool {
+        self.inner.declares_namespaces(node)
+    }
+
     fn string_value(&self, node: NodeKey) -> String {
         self.inner.string_value(node)
+    }
+
+    fn string_value_ref(&self, node: NodeKey) -> Option<&str> {
+        self.inner.string_value_ref(node)
     }
 
     fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
@@ -703,7 +714,7 @@ impl<'c> Builder<'c> {
     /// A copy of a text node: one marked to be serialized without
     /// escaping keeps its mark.
     fn copy_text(&mut self, tree: &dyn TreeSource, node: NodeKey, span: Span) -> R<()> {
-        let s = tree.string_value(node);
+        let s = value_of(tree, node);
         if !tree.escaping_disabled(node) {
             return self.text(&s, span);
         }
@@ -1123,10 +1134,10 @@ impl<'c> Builder<'c> {
             }
             return Ok(());
         }
-        let kept = Kept::of(tree, node);
-        if kept.is_plain(tree, node) {
+        if Kept::is_plain(tree, node) {
             return Ok(());
         }
+        let kept = Kept::of(tree, node);
         if !keeps_namespaces && kept.namespace_sensitive() {
             return Err(DynamicError::w3c(
                 "XQTY0086",
@@ -1720,18 +1731,14 @@ impl<'c> Builder<'c> {
                 let Some(name) = tree.name(node) else {
                     return Ok(());
                 };
-                self.attribute(name, &tree.string_value(node), span)?;
+                self.attribute(name, &value_of(tree, node), span)?;
                 // An attribute copied on its own has no namespaces with it.
                 let k = self.tree.last_key();
                 self.keep(tree, node, k, false, span)
             }
             NodeKind::Namespace => {
                 let prefix = tree.name(node).map(|n| n.local_name().to_owned());
-                self.namespace(
-                    prefix.as_deref().unwrap_or(""),
-                    &tree.string_value(node),
-                    span,
-                )
+                self.namespace(prefix.as_deref().unwrap_or(""), &value_of(tree, node), span)
             }
             NodeKind::Text => self.copy_text(tree, node, span),
             NodeKind::Comment | NodeKind::ProcessingInstruction => self.leaf(tree, node, span),
@@ -1747,7 +1754,7 @@ impl<'c> Builder<'c> {
                 // source elements being copied.
                 let mut open: Vec<NodeKey> = Vec::new();
                 let mut next = if tree.kind(node) == NodeKind::Element {
-                    self.open_copy(tree, node, copy, None, span)?;
+                    self.open_copy(tree, node, copy, None, false, span)?;
                     open.push(node);
                     tree.first_child(node)
                 } else {
@@ -1757,7 +1764,8 @@ impl<'c> Builder<'c> {
                     match next {
                         Some(k) => match tree.kind(k) {
                             NodeKind::Element => {
-                                self.open_copy(tree, k, copy, Some(&target), span)?;
+                                let below = !open.is_empty();
+                                self.open_copy(tree, k, copy, Some(&target), below, span)?;
                                 open.push(k);
                                 next = tree.first_child(k);
                             }
@@ -1787,7 +1795,7 @@ impl<'c> Builder<'c> {
     }
 
     fn leaf(&mut self, tree: &dyn TreeSource, node: NodeKey, span: Span) -> R<()> {
-        let value = tree.string_value(node);
+        let value = value_of(tree, node);
         self.count(value.len(), span)?;
         self.started();
         let r = if tree.kind(node) == NodeKind::Comment {
@@ -1803,17 +1811,37 @@ impl<'c> Builder<'c> {
     /// Opens a copy of a source element with its attributes. `target` is
     /// `None` for the copied node itself, and for an element below it the
     /// namespaces it may inherit from the new parent of the copied node.
+    /// `below` says that the element's parent is an element being copied
+    /// too, whose copy is the open element.
+    ///
+    /// Such an element that declares no namespace of its own
+    /// ([`TreeSource::declares_namespaces`]) has the namespaces of its
+    /// parent. Under `preserve` the copy of the parent has them all, bound
+    /// as in the source, and none besides that the element would have to
+    /// undeclare: what the parent's copy inherited from the new parent of
+    /// the copied node its children inherit as well, and what they must
+    /// not inherit (`no-inherit`) the parent's copy undeclared already.
+    /// So the element needs no declaration, and its namespaces are not
+    /// asked for: collecting them walks up the source tree and makes a
+    /// list, for every element copied. (This holds for a source whose
+    /// names use only prefixes that are bound where they stand, which
+    /// every tree is.)
     fn open_copy(
         &mut self,
         tree: &dyn TreeSource,
         node: NodeKey,
         copy: CopyNamespaces,
         target: Option<&[Binding]>,
+        below: bool,
         span: Span,
     ) -> R<()> {
         let Some(name) = tree.name(node) else {
             return Ok(());
         };
+        if below && copy.preserve && !tree.declares_namespaces(node) {
+            self.start_element(name, Vec::new(), span)?;
+            return self.copy_attributes(tree, node, copy, span);
+        }
         let mut own = Vec::new();
         let source = if copy.preserve {
             tree.in_scope_namespaces(node)
@@ -1863,18 +1891,40 @@ impl<'c> Builder<'c> {
             );
         }
         self.start_element(name, own, span)?;
+        self.copy_attributes(tree, node, copy, span)
+    }
+
+    /// The second half of [`Self::open_copy`]: the type of the element
+    /// that was opened, and its attributes.
+    fn copy_attributes(
+        &mut self,
+        tree: &dyn TreeSource,
+        node: NodeKey,
+        copy: CopyNamespaces,
+        span: Span,
+    ) -> R<()> {
         let element = self.tree.open_key();
         self.keep(tree, node, element, copy.preserve, span)?;
         let mut a = tree.first_attribute(node);
         while let Some(k) = a {
             if let Some(name) = tree.name(k) {
-                self.attribute(name, &tree.string_value(k), span)?;
+                self.attribute(name, &value_of(tree, k), span)?;
                 let copied = self.tree.last_key();
                 self.keep(tree, k, copied, copy.preserve, span)?;
             }
             a = tree.next_attribute(k);
         }
         Ok(())
+    }
+}
+
+/// The string value of a node, lent by a tree that keeps it as one
+/// string, so that a copy of a text node or an attribute does not make
+/// the string twice.
+fn value_of(tree: &dyn TreeSource, node: NodeKey) -> std::borrow::Cow<'_, str> {
+    match tree.string_value_ref(node) {
+        Some(value) => std::borrow::Cow::Borrowed(value),
+        None => std::borrow::Cow::Owned(tree.string_value(node)),
     }
 }
 
