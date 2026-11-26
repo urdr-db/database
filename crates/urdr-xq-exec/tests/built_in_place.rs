@@ -409,6 +409,120 @@ fn a_failed_constructor_leaves_nothing_behind() {
 }
 
 #[test]
+fn a_document_in_the_content_gives_its_children() {
+    // The content of a document constructor the walk finds is built as
+    // children of the open node. Every kind of content, in every parent.
+    for frame in FRAMES {
+        for content in NAMESPACED {
+            let _ = both(frame, &format!("document {{ {content} }}"));
+            let _ = both(
+                frame,
+                &format!("<w xmlns:w='urn:w2'/>, document {{ 't', document {{ {content} }} }}, 1"),
+            );
+        }
+    }
+    for (content, expected) in [
+        ("document { <e/>, 'x' }", "<a{}><e{}></>[x]</>"),
+        ("document { () }", "<a{}></>"),
+        // Atomic values are joined inside the document and not across
+        // its ends; its text merges with the text beside it.
+        ("1, document { 2, 3 }, 4", "<a{}>[12 34]</>"),
+        ("document { 1 }, document { 2 }", "<a{}>[12]</>"),
+        (
+            "text {'a'}, document { text {'b'}, <e/>, 'c', 'd' }, text {'e'}",
+            "<a{}>[ab]<e{}></>[c de]</>",
+        ),
+        (
+            "document { for $i in 1 to 2 return (<e>{$i}</e>, $i, $i) }",
+            "<a{}><e{}>[1]</>[1 1]<e{}>[2]</>[2 2]</>",
+        ),
+        (
+            "document { document { comment {'c'} }, processing-instruction p {'d'} }",
+            "<a{}><!--c--><?p d?></>",
+        ),
+        // Nodes copied into the document, and its elements, have no
+        // namespaces but their own until they stand in the parent.
+        (
+            "let $s := <s xmlns:q='urn:qq'><k/></s> return document { $s/k, <e xmlns:w='urn:w'><f/></e> }",
+            "<a{}><k{} q=urn:qq></><e{} w=urn:w><f{} w=urn:w></></></>",
+        ),
+        // An attribute may follow a document that gave nothing, and not
+        // one that gave a child.
+        ("document { () }, attribute x {1}", "<a{} @x{}=1></>"),
+        (
+            "attribute x {1}, document { <e/> }",
+            "<a{} @x{}=1><e{}></></>",
+        ),
+        ("document { <e/> }, attribute x {1}", "XQTY0024"),
+        ("document { '' }, attribute x {1}", "<a{} @x{}=1></>"),
+        // A document node takes no attribute and no namespace node,
+        // whatever its children then go into.
+        ("document { attribute x {1} }", "XPTY0004"),
+        ("document { <e/>, namespace p {'urn:p'} }", "XPTY0004"),
+        ("document { $one ! attribute x {1} }", "XPTY0004"),
+        ("attribute x {1}, document { <e x='1'/>/@x }", "XPTY0004"),
+        ("document { map {} }", "XQTY0105"),
+        ("document { <e>{ <f/>, error() }</e> }", "FOER0000"),
+        ("document { <e>{ 1, attribute x {1} }</e> }", "XQTY0024"),
+        // The element after it is in the content of the parent again.
+        (
+            "document { <e/> }, <f>{ attribute x {1} }</f>",
+            "<a{}><e{}></><f{} @x{}=1></></>",
+        ),
+    ] {
+        let answer = both(FRAMES[0], content);
+        let answer = answer.as_deref().unwrap_or_else(|e| e);
+        assert_eq!(answer, expected, "{content}");
+    }
+    // Under XSLT's attribute rules a document is an item like any other:
+    // it ends the leading attributes, the rules do not hold inside it,
+    // and they hold again after it.
+    for (content, expected) in [
+        (
+            "attribute x {1}, attribute x {2}, document { <e/> }",
+            "<a{} @x{}=2><e{}></></>",
+        ),
+        (
+            "attribute x {1}, document { <e/> }, attribute y {2}",
+            "XTDE0410",
+        ),
+        ("document { () }, attribute x {1}", "XTDE0410"),
+        ("attribute x {1}, document { attribute y {2} }", "XPTY0004"),
+        ("document { <e/>, attribute y {2} }", "XPTY0004"),
+        (
+            "attribute x {1}, document { urdr:attributes-first((<e/>, 'x')) }, <f/>",
+            "<a{} @x{}=1><e{}></>[x]<f{}></></>",
+        ),
+        (
+            "document { urdr:attributes-first((attribute x {1}, attribute x {2})) }",
+            "XPTY0004",
+        ),
+        (
+            "document { <e>{ urdr:attributes-first((attribute x {1}, attribute x {2}, <f/>)) }</e> }, \
+             namespace p {'urn:p'}",
+            "XQTY0024",
+        ),
+    ] {
+        let call = format!("urdr:attributes-first(({content}))");
+        let answer = both(FRAMES[0], &call);
+        let answer = answer.as_deref().unwrap_or_else(|e| e);
+        assert_eq!(answer, expected, "{call}");
+    }
+    // A document constructor whose own copy-namespaces mode is another is
+    // built apart, as before.
+    for pragma in [
+        "(# urdr:copy-namespaces no-preserve, inherit #)",
+        "(# urdr:copy-namespaces preserve, no-inherit #)",
+    ] {
+        let source = "let $s := <s:src xmlns:s='urn:s' xmlns:q='urn:qq'><s:k/></s:src> return ";
+        for frame in [FRAMES[1], FRAMES[3], FRAMES[6]] {
+            let content = format!("{source}{pragma} {{ document {{ $s, <e>{{ $s/* }}</e> }} }}");
+            both(frame, &content).unwrap_or_else(|e| panic!("{frame} with {content}: {e}"));
+        }
+    }
+}
+
+#[test]
 fn construction_and_copy_namespaces_modes_decide_as_before() {
     let source = "let $s := <s:src xmlns:s='urn:s' xmlns:q='urn:qq' a='1'><s:k/></s:src> return ";
     // Fewer ways in and fewer parents, for there are many modes.
@@ -628,6 +742,8 @@ fn content_reached_through_a_loop_is_not_built_apart() {
         "(# urdr:construction preserve #) { (# urdr:xpath1-compatibility no #) { ((), <a/>) } }",
         "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) \
          { let $j := $i return <a/> }",
+        "document { <a>{ $i }</a> }",
+        "document { document { $i ! <a/> } }",
     ] {
         let q = format!(
             "declare namespace urdr = 'urn:urdr'; \
