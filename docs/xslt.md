@@ -268,7 +268,9 @@ stylesheet text
      `fn:document` and `fn:unparsed-text` read (`ReadDocuments`, around
      the host's documents) and compares the results' URIs with them when
      the transformation ends. Only the same absolute URI counts, and the
-     principal result is not checked;
+     principal result is not checked. The markers are not part of a
+     template's result: a template with `as` whose body may hold them
+     checks its type on the other items and passes the markers on;
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
@@ -925,6 +927,18 @@ the host is the engine (`urdr-engine`, `transform.rs`; see
 `doc()` resolve inside the database, with the caller's permissions. As
 for queries, every document a stylesheet names with a literal URI is read
 before it runs, in one snapshot per database.
+
+The stylesheet is given by exactly one of `stylesheet-location`,
+`stylesheet-node`, `stylesheet-text` and `package-name`. A package named
+with `package-name` is found by the host's `PackageLoader`, the one
+`xsl:use-package` uses (`TransformHost::packages`, asked with
+`stylesheet-base-uri` or else the base URI of the call): the highest
+version in the range `package-version` gives, or the highest of all
+(`package::choose`). `package-location`, `package-node` and
+`package-text` are read as their `stylesheet-` counterparts are, since
+the outermost element says whether the module is a package. A package or
+version the host does not have is `FOXT0003`, as a stylesheet that
+cannot be read is.
 
 ## Adding an instruction
 

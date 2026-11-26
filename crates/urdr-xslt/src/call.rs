@@ -42,7 +42,8 @@ pub trait TransformHost: ModuleLoader {
 
     /// Finds the packages that `xsl:use-package` names in the stylesheet
     /// whose base URI is `base`; `None`, the default, finds none
-    /// (`XTSE3000`).
+    /// (`XTSE3000`). The `package-name` option of `fn:transform` asks
+    /// with its `stylesheet-base-uri`, or else the base URI of the call.
     fn packages(&self, base: &str) -> Option<Box<dyn PackageLoader + '_>> {
         let _ = base;
         None
@@ -57,24 +58,14 @@ enum Delivery {
     Raw,
 }
 
-/// Options the specification defines that this processor does not
-/// support (packages); asking for one is `FOXT0002`. `post-process` is
-/// applied by the evaluator, which can call function items.
-const UNSUPPORTED: &[&str] = &[
-    "package-name",
-    "package-location",
-    "package-node",
-    "package-text",
-    "package-version",
-];
-
 /// Runs `fn:transform($options)`. `caller_base` is the static base URI of
 /// the call, against which a relative `stylesheet-location` resolves.
 ///
 /// # Errors
 /// `FOXT0001` for a requested property this processor does not have,
 /// `FOXT0002` for options that are wrong or not supported, `FOXT0003`
-/// when the stylesheet cannot be read, the XSLT error code when the
+/// when the stylesheet cannot be read or the host has no package of the
+/// name and version asked for, the XSLT error code when the
 /// stylesheet is wrong or the transformation fails, and the query's stop
 /// errors when `interrupt` stops it.
 pub fn call_transform(
@@ -84,13 +75,6 @@ pub fn call_transform(
     interrupt: &Interrupt,
 ) -> Result<XdmMap, DynamicError> {
     let get = |k: &str| options.get(&AtomicValue::string(k));
-    for name in UNSUPPORTED {
-        if get(name).is_some_and(|v| !v.is_empty()) {
-            return Err(invalid(format!(
-                "the fn:transform option '{name}' is not supported yet"
-            )));
-        }
-    }
     let streaming = requested_properties(get("requested-properties"))?;
     xslt_version(get("xslt-version"))?;
     let delivery = match string(get("delivery-format"), "delivery-format")?.as_deref() {
@@ -123,18 +107,64 @@ pub fn call_transform(
         }
     };
 
-    // The stylesheet: exactly one of location, node and text.
-    let location = string(get("stylesheet-location"), "stylesheet-location")?;
-    let sheet_node = node(get("stylesheet-node"), "stylesheet-node")?;
-    let text = string(get("stylesheet-text"), "stylesheet-text")?;
+    // The stylesheet: exactly one of location, node, text and package
+    // name. A package given by its location, node or text is read as a
+    // stylesheet is: its outermost element says which it is.
+    let either = |stylesheet: Option<String>, package: Option<String>| match (stylesheet, package) {
+        (Some(_), Some(_)) => Err(invalid(
+            "give a stylesheet or a package to fn:transform, not both",
+        )),
+        (s, p) => Ok(s.or(p)),
+    };
+    let location = either(
+        string(get("stylesheet-location"), "stylesheet-location")?,
+        string(get("package-location"), "package-location")?,
+    )?;
+    let sheet_node = match (
+        node(get("stylesheet-node"), "stylesheet-node")?,
+        node(get("package-node"), "package-node")?,
+    ) {
+        (Some(_), Some(_)) => {
+            return Err(invalid(
+                "give a stylesheet or a package to fn:transform, not both",
+            ));
+        }
+        (s, p) => s.or(p),
+    };
+    let text = either(
+        string(get("stylesheet-text"), "stylesheet-text")?,
+        string(get("package-text"), "package-text")?,
+    )?;
+    let package = string(get("package-name"), "package-name")?;
+    let package_version = version(get("package-version"))?;
     // A relative `stylesheet-base-uri` resolves against the call's base.
     let given_base =
         string(get("stylesheet-base-uri"), "stylesheet-base-uri")?.map(|b| match caller_base {
             Some(c) => urdr_xml_parse::uri::resolve_reference(&b, c).unwrap_or(b),
             None => b,
         });
-    let (bytes, base) = match (location, sheet_node, text) {
-        (Some(l), None, None) => {
+    let (bytes, base) = match (location, sheet_node, text, package) {
+        // A package by name: the highest version the host has in the
+        // range `package-version` gives, any version without it.
+        (None, None, None, Some(name)) => {
+            let range = package_version.as_deref().unwrap_or("*");
+            if !crate::package::valid_range(range) {
+                return Err(invalid(format!(
+                    "the fn:transform option 'package-version' is not a version range: '{range}'"
+                )));
+            }
+            let missing = || failed(format!("there is no package {name} with version {range}"));
+            // The host looks where `stylesheet-base-uri` points, or else
+            // where the call is written; the package has its own base.
+            let near = given_base.as_deref().or(caller_base).unwrap_or_default();
+            let loader = host.packages(near).ok_or_else(missing)?;
+            let chosen = crate::package::choose(&*loader, &name, range).ok_or_else(missing)?;
+            let (base, bytes) = loader
+                .load(&name, &chosen)
+                .map_err(|e| failed(format!("cannot read the package {name} {chosen}: {e}")))?;
+            (bytes, base)
+        }
+        (Some(l), None, None, None) => {
             let uri = match caller_base {
                 Some(b) => urdr_xml_parse::uri::resolve_reference(&l, b).unwrap_or(l),
                 None => l,
@@ -144,7 +174,7 @@ pub fn call_transform(
                 .map_err(|e| failed(format!("cannot read the stylesheet {uri}: {e}")))?;
             (bytes, given_base.unwrap_or(uri))
         }
-        (None, Some(n), None) => {
+        (None, Some(n), None, None) => {
             let base = given_base
                 .or_else(|| n.tree().base_uri(n.key()).map(|b| b.to_string()))
                 .or_else(|| caller_base.map(str::to_owned))
@@ -159,10 +189,11 @@ pub fn call_transform(
         // Text has no base URI of its own, and the call's is not used:
         // without `stylesheet-base-uri`, a relative `xsl:include` or
         // `xsl:import` cannot be resolved (XTSE0165).
-        (None, None, Some(t)) => (t.into_bytes(), given_base.unwrap_or_default()),
+        (None, None, Some(t), None) => (t.into_bytes(), given_base.unwrap_or_default()),
         _ => {
             return Err(invalid(
-                "give exactly one of stylesheet-location, stylesheet-node and stylesheet-text",
+                "give exactly one of stylesheet-location, stylesheet-node, stylesheet-text and \
+                 package-name (or package-location, package-node, package-text)",
             ));
         }
     };
@@ -538,6 +569,25 @@ fn node(value: Option<&Sequence>, name: &str) -> Result<Option<NodeHandle>, Dyna
         _ => Err(DynamicError::w3c(
             "XPTY0004",
             format!("the fn:transform option '{name}' must be one node"),
+            Span::default(),
+        )),
+    }
+}
+
+/// The `package-version` option: a version or a range of versions as
+/// `xsl:use-package` writes it (`1.*`), given as a string or a number.
+fn version(value: Option<&Sequence>) -> Result<Option<String>, DynamicError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let mut items = value.iter();
+    match (items.next(), items.next()) {
+        (None, _) => Ok(None),
+        (Some(Item::Atomic(a)), None) => Ok(Some(urdr_xsd_types::to_string(a).trim().to_owned())),
+        (Some(Item::Node(n)), None) => Ok(Some(n.string_value().trim().to_owned())),
+        _ => Err(DynamicError::w3c(
+            "XPTY0004",
+            "the fn:transform option 'package-version' must be one string or number",
             Span::default(),
         )),
     }
