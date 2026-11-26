@@ -88,7 +88,7 @@ The codes a program meets most often:
 | `urdr:TIME0001` | Over the time limit. | Make the query cheaper, or raise `timeout_ms`. |
 | `urdr:CANC0001` | Cancelled. `QueryStream::cancel` reads it for you. | Nothing; you asked for it. |
 | `urdr:LIMT0001` | The query held more items in memory than the server allows (1 GiB by default). | Make the query hold less at once. |
-| `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default). | Return less, or page through it. |
+| `urdr:LIMT0002` | The result is bigger than the server sends (256 MiB by default), or function calls were nested too deeply; the message says which. | Return less, or page through it. Check that a recursive function ends. |
 | `err:XPST0003` | The query is not valid XQuery. | Fix the query; `span` points at the place. |
 | `err:XPDY0002` | A path has nothing to start from, or an external variable was not passed. | Pass `.context(...)`, or the variable. |
 | `err:FODC0002` | `doc()` or `collection()` found nothing there (or you may not read it). | Check the name: database first, `"library/books/catalog.xml"`. |
