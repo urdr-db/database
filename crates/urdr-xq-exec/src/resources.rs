@@ -10,6 +10,14 @@ use urdr_xq_plan::Span;
 use crate::DynamicError;
 use crate::eval::{Cx, R, atomize_all};
 
+/// The functions of the `fn` namespace that [`call`] answers.
+pub(crate) const FUNCTIONS: &[&str] = &[
+    "unparsed-text",
+    "unparsed-text-lines",
+    "unparsed-text-available",
+    "json-doc",
+];
+
 /// Runs one of the text resource functions, or `None` if `local` is not
 /// one.
 pub(crate) fn call(
@@ -18,10 +26,7 @@ pub(crate) fn call(
     cx: &Cx<'_>,
     span: Span,
 ) -> Option<R<Vec<Item>>> {
-    if !matches!(
-        local,
-        "unparsed-text" | "unparsed-text-lines" | "unparsed-text-available" | "json-doc"
-    ) {
+    if !FUNCTIONS.contains(&local) {
         return None;
     }
     Some(run(local, args, cx, span))

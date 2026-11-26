@@ -885,6 +885,39 @@ Some calls are rewritten while planning:
   argument is evaluated as a stream and collected. A call such as
   `abs($i)` takes about 2,900 CPU instructions where it took about
   4,100.
+- Most built-in functions are answered by the function library from
+  their arguments alone. The evaluator answers the others itself: those
+  that need the query's state (`doc`, `format-number` with its declared
+  formats, `load-xquery-module`), those that call a function they are
+  given (`for-each`, `sort`), and those whose result it works on
+  (`analyze-string`); `functions::answered_here` lists every one. A
+  static call of a function that is not in that list goes to the
+  library without a list for each argument (`functions::library_call`):
+  the arguments are evaluated from left to right into a place of the
+  size the call needs, converted there by the rules above, and handed
+  over together. A result of no item or one is not put into a list
+  either. In XPath 1.0 compatibility mode and for a language version
+  before 3.1, which convert the arguments in their own ways, and for a
+  call with eight arguments or more, a call goes the general way.
+- Where one value is asked for (an operand of arithmetic or of a
+  comparison, an argument of another call), a call of such a function is
+  one, if the declared type of its result allows one item at most
+  (`functions::library_single`): `abs($i) + 1` and
+  `string-length(name($n))` build no stream between the two. The
+  functions that read their argument as a stream (`count`, `exists`,
+  `head`; `eval::may_stream` lists them) keep doing that.
+- The library has the functions of the `fn` namespace in fifteen parts
+  (dates, sequences, strings, numbers and so on). A part compares the
+  name with each of its own and passes if it has none of that name, so
+  a call of a function in a late part paid for the names of every part
+  before it: some hundreds of instructions. The library now remembers
+  which part answered a function called with a number of arguments, by
+  the function's position in the list of built-ins and that number, and
+  asks that part first the next time (`builtins::fn_namespace`). That
+  is the answer of asking in order because one part at most has a
+  function with a number of arguments, whatever the arguments are; a
+  test of the library checks that for every function of the namespace.
+  With all of this `abs($i)` takes about 1,750 instructions.
 - `string-length()` and `normalize-space()` without an argument take
   `fn:string(.)`, so `(1 to 100)[string-length() = 3]` works on numbers.
 - An untyped array index (`$array?(<i>2</i>)`) is cast to `xs:integer`.
