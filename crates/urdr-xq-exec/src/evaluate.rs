@@ -18,6 +18,14 @@
 //! module that calls the item, so both `f:name(...)` and `f:name#2`
 //! reach it.
 //!
+//! The `function-lookup` option (decision `evaluate-function-lookup`) is
+//! a function of a name and an arity that `fn:function-lookup` in the
+//! expression asks when it finds no function itself: `xsl:evaluate`
+//! gives the XSLT functions this way, which the engine does not have.
+//! Its value belongs to the call, so each call hands it to the
+//! expression's program ([`crate::eval::set_lookup`]) and it is no part
+//! of the key the compiled expression is kept under.
+//!
 //! Static errors in the expression are raised with their own codes
 //! (`XPST0003`, `XPST0008`, `XPST0017` and so on); dynamic errors come
 //! from running it.
@@ -66,6 +74,9 @@ struct Options {
     /// The expression sees the schema components of the calling module:
     /// its types, element and attribute declarations.
     schema_aware: bool,
+    /// What `fn:function-lookup` in the expression asks when it finds no
+    /// function itself: a function of a name and an arity.
+    lookup: Option<Item>,
 }
 
 /// Runs `xpath:evaluate($expression, $options?)`.
@@ -110,6 +121,14 @@ pub(crate) fn evaluate(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Ite
     if let Some(item) = options.context_item {
         call_args.push(vec![item]);
     }
+    // The value belongs to the call and not to the compiled expression:
+    // the expression's program has it from now on.
+    if let Some(more) = options.lookup
+        && let Item::Function(f) = &compiled
+        && let Some(Callable::Closure(_, _, home, _)) = f.body().downcast_ref::<Callable>()
+    {
+        crate::eval::set_lookup(*home, more, cx);
+    }
     apply(&compiled, call_args, cx, span)
 }
 
@@ -141,6 +160,7 @@ fn cache_key(expression: &str, o: &Options, cx: &Cx<'_>) -> Option<String> {
         let _ = write!(key, "{}:{}:{index} ", home.run, home.program);
     }
     key.push(if o.context_item.is_some() { '1' } else { '0' });
+    key.push(if o.lookup.is_some() { '1' } else { '0' });
     key.push(if o.schema_aware { '1' } else { '0' });
     Some(key)
 }
@@ -405,6 +425,12 @@ fn options(map: &XdmMap, span: Span) -> R<Options> {
             if !out.functions.iter().any(same) {
                 out.functions.push(f.clone());
             }
+        }
+    }
+    if let Some(v) = map.get(&AtomicValue::string("function-lookup")) {
+        match v.iter().collect::<Vec<_>>().as_slice() {
+            [item @ Item::Function(f)] if f.arity() == 2 => out.lookup = Some((*item).clone()),
+            _ => return Err(wrong("function-lookup")),
         }
     }
     if let Some(v) = map.get(&AtomicValue::string("context-item")) {

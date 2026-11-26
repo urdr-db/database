@@ -1681,6 +1681,19 @@ most 256 of them), so evaluating the same expression again with other
 values only calls it. Static errors keep their own codes (`XPST0003`,
 `XPST0008`, `XPST0017`); options of the wrong type are `XPTY0004`.
 
+`function-lookup` (decision `evaluate-function-lookup`) is a function of
+a name and an arity. `fn:function-lookup` called in the expression's
+program asks it when it has found no function itself, and returns the
+one function or nothing it gives (anything else is `XPTY0004`). The
+value belongs to the call and not to the compiled expression: it is not
+part of the key beyond being there or not, and each call puts its value
+into the expression's program (`Program::lookup`, `eval::set_lookup`),
+where `function_lookup` reads it. Only that program has it: a function
+of the caller that looks a name up, called from the expression, runs in
+the caller's program and asks nobody, and an expression evaluated
+inside another has its own. `xsl:evaluate` passes a function that knows
+the XSLT functions.
+
 `urdr:unparsed-entity-uri($name, $node)` and
 `urdr:unparsed-entity-public-id($name, $node)` (decision
 `unparsed-entity-functions`, module `builtins/urdr.rs` of `urdr-xq-functions`)

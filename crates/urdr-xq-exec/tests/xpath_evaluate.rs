@@ -106,6 +106,87 @@ fn function_items_are_called_by_name() {
 }
 
 #[test]
+fn function_lookup_asks_the_caller_for_what_it_does_not_find() {
+    // The `function-lookup` option: a function of a name and an arity
+    // that `fn:function-lookup` in the expression asks last.
+    let more = "function($n, $a) { \
+        if (local-name-from-QName($n) eq 'thrice' and $a eq 1) then function($x) { 3 * $x } \
+        else if (local-name-from-QName($n) eq 'abs') then error(xs:QName('f:asked')) \
+        else if (local-name-from-QName($n) eq 'two') then (abs#1, abs#1) \
+        else () }";
+    let options = format!("map {{ 'function-lookup': {more} }}");
+    let lookup =
+        |name: &str, arity: u32| format!("function-lookup(QName(\"urn:x\", \"{name}\"), {arity})");
+    assert_eq!(
+        value(&format!(
+            "xpath:evaluate('{}(4)', {options})",
+            lookup("thrice", 1)
+        )),
+        "12"
+    );
+    // What the caller does not have either is not found.
+    assert_eq!(
+        value(&format!(
+            "xpath:evaluate('count(({}, {}))', {options})",
+            lookup("thrice", 2),
+            lookup("other", 1)
+        )),
+        "0"
+    );
+    // The functions the expression has are found first, without asking.
+    assert_eq!(
+        value(&format!(
+            "xpath:evaluate('function-lookup(xs:QName(\"fn:abs\"), 1)(-2)', {options})"
+        )),
+        "2"
+    );
+    // Without the option nothing is asked.
+    assert_eq!(
+        value(&format!("xpath:evaluate('count({})')", lookup("thrice", 1))),
+        "0"
+    );
+    // The option is for the expression's own lookups. A function of the
+    // caller that looks a name up, called from the expression, runs in
+    // the caller's program, which has no such option.
+    assert_eq!(
+        value(&format!(
+            "declare function f:looks() {{ count({}) }}; \
+             xpath:evaluate('(g:looks(), count({}))', \
+               map {{ 'namespaces': map {{ 'g': 'urn:f' }}, 'functions': f:looks#0, \
+                      'function-lookup': {more} }})",
+            lookup("thrice", 1),
+            lookup("thrice", 1)
+        )),
+        "0 1"
+    );
+    // An expression evaluated inside another has its own option.
+    assert_eq!(
+        value(&format!(
+            "xpath:evaluate('xpath:evaluate(\"count({inner})\"), count({inner})', \
+               map {{ 'namespaces': map {{ 'xpath': 'urn:urdr:xpath' }}, 'function-lookup': {more} }})",
+            inner = "function-lookup(QName(''urn:x'', ''thrice''), 1)"
+        )),
+        "0 1"
+    );
+    // More than one function, and an option that is not such a function.
+    assert_eq!(
+        error(&format!(
+            "xpath:evaluate('{}', {options})",
+            lookup("two", 1)
+        )),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        error("xpath:evaluate('1', map { 'function-lookup': abs#1 })"),
+        "err:XPTY0004"
+    );
+    assert_eq!(
+        error("xpath:evaluate('1', map { 'function-lookup': 'abs' })"),
+        "err:XPTY0004"
+    );
+}
+
+#[test]
 fn static_errors_keep_their_codes() {
     assert_eq!(error("xpath:evaluate('1 +')"), "err:XPST0003");
     assert_eq!(error("xpath:evaluate('$v')"), "err:XPST0008");
