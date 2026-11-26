@@ -189,7 +189,17 @@ stylesheet text
      element does not number every node of the tree. `level="single"` and
      `"multiple"` index each parent's counted children the same way
      (`ns{i}`), so the place of a node among its siblings is a lookup
-     instead of a count of the siblings before it. An attribute or namespace node, a `from`
+     instead of a count of the siblings before it. Without `from`, no
+     start of the numbered range is looked for and the nodes counted are
+     found from the node numbered upwards, instead of by testing each of
+     its ancestors on each call: with the default `count` they are the
+     node itself (`"single"`) or, for an element, it and its ancestors
+     of the same name (`"multiple"`); with a `count` pattern, a
+     generated function (`nm{i}`) gives the place of the nearest counted
+     node (`"single"`), or the numbers of the node's parent followed by
+     its own place, kept with `memo` so the ancestors shared by many
+     numbered nodes are tested once (`"multiple"`). An attribute or
+     namespace node, a `from`
      pattern with `level="any"`, or a pattern with variables counts the
      nodes before it, as before. The numbers are written by one call of
      `urdr:format-numbers`, which reads the format tokens, the
