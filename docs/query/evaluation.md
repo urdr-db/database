@@ -1525,6 +1525,16 @@ a text node marked to be serialized without escaping, as XSLT's
 sequence. Element and document constructors keep the mark on the copies
 they make, and the serializer writes such text as it is.
 
+`urdr:result-document($uri, $result)` and `urdr:result-documents()`
+(decision `result-documents-in-try`) keep a list that belongs to the
+run, as the pending updates do, and not to any value: the first notes
+`$result` and takes `$uri`, raising `XTDE1490` at the call for a URI
+that is taken, and the second gives what was noted. A `catch` drops the
+value of its `try` and leaves the list alone. Neither call is ever
+reused, folded or moved by the planner (`urdr:` functions are not pure),
+and a function whose results are kept while nothing observes the
+difference (`memo-unobserved`) is run again when it made such a call.
+
 The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 

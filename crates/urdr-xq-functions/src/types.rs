@@ -1122,6 +1122,13 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "result-document",
+        &["xs:string", "item()"],
+        "item()",
+    ),
+    (Namespace::Urdr, "result-documents", &[], "item()*"),
+    (
+        Namespace::Urdr,
         "simple-content",
         &["item()*", "xs:string"],
         "xs:string",

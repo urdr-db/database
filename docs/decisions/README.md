@@ -86,6 +86,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`range-index-removal`](range-index-removal.md) | 2026-11-20 | Range index entries are found again by recomputing, checked by a count and checksum |
 | [`release-versioning`](release-versioning.md) | 2026-11-24 | Releases stay 0.x with no stability promise for the protocol, data format or APIs until 1.0 says what is frozen |
 | [`release-windows-later`](release-windows-later.md) | 2026-11-24 | A Windows build or test failure does not stop a release; the Windows binary is added later with the Release (Windows) workflow |
+| [`result-documents-in-try`](result-documents-in-try.md) | 2026-11-26 | A result document finished inside `xsl:try` stays when a later error is caught; its URI stays taken, and a second one with that URI is `XTDE1490` where its instruction stands |
 | [`rust-toolchain-pin`](rust-toolchain-pin.md) | 2026-11-24 | The Rust release is pinned in `rust-toolchain.toml` and moved on purpose; the minimum supported Rust rises from 1.88 to 1.95, and the MSRV job really builds with it |
 | [`schema-languages`](schema-languages.md) | 2026-11-21 | The schema track covers XSD 1.1, RELAX NG, Schematron and DTD validation, behind one validation entry point |
 | [`schema-sources`](schema-sources.md) | 2026-11-21 | Schemas are stored in a database or fetched over HTTPS from sites an admin lists, and cached there |
