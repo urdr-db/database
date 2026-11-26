@@ -831,7 +831,19 @@ Some calls are rewritten while planning:
   non-string atomic type is expected is cast to it
   (`codepoints-to-string(<a>65</a>)` is `"A"`). Where a string is
   expected, a value of another type, such as an `xs:date` or a number,
-  is `XPTY0004`; `xs:anyURI` is promoted.
+  is `XPTY0004`; `xs:anyURI` is promoted. The catalog of those types is
+  a table of names and type texts, searched by name. Searching it and
+  reading the texts on every call was a sixth of the cost of calling a
+  small function such as `fn:abs`, so what to do with each argument is
+  worked out once for every function, the first time a built-in is
+  called, and kept by the function's position in the list of built-ins
+  (`BuiltinFunction::index`) and the number of arguments.
+- An argument that is one value (a literal, a variable bound to one
+  item, the context item, arithmetic) is given to the function directly
+  ([Evaluation](#evaluation-p1-03-decision-27)), where any other
+  argument is evaluated as a stream and collected. A call such as
+  `abs($i)` takes about 2,900 CPU instructions where it took about
+  4,100.
 - `string-length()` and `normalize-space()` without an argument take
   `fn:string(.)`, so `(1 to 100)[string-length() = 3]` works on numbers.
 - An untyped array index (`$array?(<i>2</i>)`) is cast to `xs:integer`.

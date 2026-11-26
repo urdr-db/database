@@ -3502,6 +3502,26 @@ fn call(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
+    let args = args.iter().map(|a| listed(a, cx)).collect::<R<Vec<_>>>()?;
     crate::functions::builtin(function, args, cx, span)
+}
+
+/// An argument of a built-in function as the list the function is given.
+/// An operator of [`single`] gives its one item directly, counted against
+/// the memory limit as [`values`] counts it.
+fn listed(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
+    if may_be_single(op)
+        && let Some(value) = single(op, cx)
+    {
+        return match value? {
+            None => Ok(Vec::new()),
+            Some(item) => {
+                cx.ctx()
+                    .interrupt
+                    .reserve(crate::item_size(&item), op.span)?;
+                Ok(vec![item])
+            }
+        };
+    }
+    values(op, cx)
 }

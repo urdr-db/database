@@ -173,6 +173,27 @@ impl BuiltinFunction {
                 .is_none_or(|(n, since)| usize::from(n) != arity || version >= since)
     }
 
+    /// The function's position in [`FUNCTIONS`], for a table with one
+    /// entry per function: looking a function up there by its position
+    /// costs nothing, where finding it by name compares strings.
+    ///
+    /// A function found with [`lookup`] is a reference into the table, so
+    /// its position follows from where it lies. A copy is found by name.
+    /// `None` only for a function that is not in the table, which this
+    /// crate never gives out.
+    #[must_use]
+    pub fn index(&self) -> Option<usize> {
+        let size = std::mem::size_of::<BuiltinFunction>();
+        let first = FUNCTIONS.as_ptr().addr();
+        let offset = std::ptr::from_ref(self).addr().wrapping_sub(first);
+        if offset % size == 0 && offset / size < FUNCTIONS.len() {
+            return Some(offset / size);
+        }
+        FUNCTIONS
+            .binary_search_by(|f| (f.namespace, f.local).cmp(&(self.namespace, self.local)))
+            .ok()
+    }
+
     /// The function as first published in `version`.
     const fn from(mut self, version: Version) -> Self {
         self.since = version;
@@ -489,6 +510,18 @@ mod tests {
                 w[1].local
             );
         }
+    }
+
+    #[test]
+    fn every_function_knows_its_position() {
+        for (i, f) in FUNCTIONS.iter().enumerate() {
+            assert_eq!(f.index(), Some(i), "{}", f.local);
+            // A copy lies elsewhere and is found by its name.
+            let copy = *f;
+            assert_eq!(copy.index(), Some(i), "a copy of {}", f.local);
+        }
+        let abs = lookup(Namespace::Fn.uri(), "abs", Version::V3_1).expect("built in");
+        assert_eq!(abs.index(), Some(1));
     }
 
     #[test]
