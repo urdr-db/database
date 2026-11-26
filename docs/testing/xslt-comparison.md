@@ -9,7 +9,7 @@ Saxon runs on the Java virtual machine. Started fresh, it spends about a second 
 - **Saxon cold**: one run in a fresh JVM, timed from start to finish, as a command line, an editor extension or a one-off request would use it.
 - **Saxon warm**: the fastest of `--repeat` runs in one JVM (Saxon's `-repeat`), counting only execution. This is Saxon at its best, as a long-running server would use it.
 
-**Urðr** is a fresh `urdr-xslt-run` process each time, from start to finish (compiling, planning, parsing the source, transforming, serializing), the fastest of `--repeat` runs. `urdr-xslt-run` runs the transformation on a thread with the 16 MB stack the server gives queries.
+**Urðr** is a fresh `urdr-xslt-run` process each time, from start to finish (compiling, planning, parsing the source, transforming, serializing), the fastest of `--repeat` runs. `urdr-xslt-run` runs the transformation on a thread with the 16 MB stack the server gives queries. On Linux it allocates with mimalloc, as the server does (decision [`memory-allocator`](../decisions/memory-allocator.md)), so a time measured here is the time the transformation takes in the server; with the system allocator `tei2html` takes about 6% longer.
 
 ## The workloads
 
@@ -54,20 +54,20 @@ Two outputs match when they are byte for byte the same, or when they are the sam
 
 ## Findings, November 2026
 
-Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597); "now" is after #601, #606 and #611.
+Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 26 November 2026, on `main` after #711: Saxon was measured again with Urðr, since the machine is not the same from day to day (Saxon's own cold times were 10 to 25% lower on the day of the first run).
 
 | Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold |
 | --- | --- | --- | --- | --- | --- |
-| `odd2odd` | 2.1 s | 0.37 s | 744 s | 5.4 s | 2.6 |
-| `odd2relax` | 2.1 s | 0.28 s | 951 s | 3.5 s | 1.7 |
-| `tei2html` | 4.6 s | 1.9 s | 272 s | 22.7 s | 4.9 |
-| `identity` | 2.0 s | 0.41 s | 7.5 s | 7.4 s | 3.7 |
-| `group` | 1.8 s | 0.35 s | over 15 min | 4.0 s | 2.2 |
-| `sort` | 2.4 s | 0.93 s | 3.7 s | 3.5 s | 1.5 |
-| `keys` | 1.5 s | 0.21 s | 4.0 s | 1.4 s | 0.88 |
-| `number` | 1.5 s | 0.37 s | over 15 min | 7.6 s | 5.1 |
-| `templates` | 1.4 s | 0.18 s | 2.4 s | 2.1 s | 1.5 |
-| `stream` | 1.4 s | 0.19 s | 0.6 s | 0.54 s | 0.38 |
+| `odd2odd` | 2.4 s | 0.45 s | 744 s | 1.9 s | 0.79 |
+| `odd2relax` | 2.4 s | 0.44 s | 951 s | 1.2 s | 0.50 |
+| `tei2html` | 5.8 s | 2.4 s | 272 s | 8.7 s | 1.5 |
+| `identity` | 2.0 s | 0.59 s | 7.5 s | 4.2 s | 2.1 |
+| `group` | 2.2 s | 0.41 s | over 15 min | 4.1 s | 1.8 |
+| `sort` | 2.7 s | 0.94 s | 3.7 s | 2.8 s | 1.0 |
+| `keys` | 1.9 s | 0.26 s | 4.0 s | 1.1 s | 0.59 |
+| `number` | 1.8 s | 0.39 s | over 15 min | 1.1 s | 0.62 |
+| `templates` | 1.6 s | 0.28 s | 2.4 s | 0.84 s | 0.51 |
+| `stream` | 1.7 s | 0.19 s | 0.6 s | 0.63 s | 0.37 |
 
 Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
 
@@ -82,5 +82,7 @@ What made Urðr slow, and what was fixed:
 - A pattern such as `(constraintSpec|constraintDecl)[p]//sqf:fixes` was tested by selecting every match in the document, for every node tested. It is now tested per alternative, through the node's ancestors.
 - Template rules were tried one by one for every node. A mode with many rules naming elements now picks them by the element's name. In such a mode a text node still went through every rule that names no element, in three function calls and nine tests before the built-in rule copied it; it now tries only the rules that can match a text node. The `templates` workload, where two nodes in three are text, went from about 1.56 s to 1.04 s of transform time.
 - `preceding` and `preceding-sibling` read the document from its start on every step. They now step backwards one node at a time.
+- A node a template made was built as a tree of its own and copied into its parent, once for each template and each element on the way up, and the whole result once more into the result tree. A constructor now builds its content in place: through conditions and loops, the calls of the functions templates are compiled to, `xsl:copy` and the document nodes of variables, up to the document node of the result (#689, #692, #696, #699, #700, #705). With the evaluator's own stages ([benchmarks](benchmarks.md)), the identity transformation went from about 7.4 s to 4.2 s and `templates` from 2.1 s to 0.84 s.
+- The markers of `xsl:result-document` kept a stylesheet that has one out of all that: the content of each element was still computed first, to take the markers out. The engine now lets a marker rise out of an element as it builds it (#711): TEI to HTML went from 11.5 s to 9.45 s of transform time.
 
-Still open: what remains is the cost of each step in the evaluator (a user function call, a FLWOR clause, a constructed node copied into its parent at each level), not a quadratic path. TEI to HTML, plain copying and numbering spend their time there, and are 4 to 5 times slower than cold Saxon. Urðr beats cold Saxon on keys and streaming, and warm Saxon nowhere yet.
+Still open: Urðr is ahead of cold Saxon on six of the ten workloads and level on sorting; TEI to HTML (1.5 times cold Saxon), plain copying (2.1) and grouping (1.8) are behind, and warm Saxon is ahead everywhere. What remains there is not a quadratic path but the cost of each step in the evaluator and the allocations it makes, template matching, which is about a quarter of the operators TEI to HTML evaluates, and for plain copying the parsing of the source, which is a quarter of the run.

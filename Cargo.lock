@@ -2980,6 +2980,7 @@ dependencies = [
 name = "urdr-compare"
 version = "0.4.0"
 dependencies = [
+ "mimalloc",
  "mysql_async",
  "quick-xml",
  "serde_json",

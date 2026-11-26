@@ -1,0 +1,1 @@
+- `urdr-compare`: `urdr-xslt-run` allocates with mimalloc on Linux, as the server does, so the Saxon comparison measures a transformation as the server runs it. `docs/testing/xslt-comparison.md` has the comparison measured again: Urðr is ahead of cold Saxon on six of ten workloads, level on one and behind on three (X-02).
