@@ -189,6 +189,13 @@ item raises `err:XTDE0410`. Everything else comes back as it is. XQuery's
 own constructors differ: two attributes of one name are `XQDY0025` there.
 XSLT's literal result elements, `xsl:element` and `xsl:copy` run on it.
 
+Where the call is the content of an element constructor, as XSLT writes
+it, the content is not computed whole and handed to the function: its
+nodes are built straight into the element and the same rules are applied
+as the items come ([evaluation](../query/evaluation.md#node-constructors)).
+The element is the same. Only when the content has two errors may the
+other one be reported, the one whose item comes first.
+
 ```xquery
 <e>{ urdr:attributes-first((attribute a { 1 }, attribute b { 2 }, attribute a { 3 }, 'x')) }</e>
 (: <e b="2" a="3">x</e> :)

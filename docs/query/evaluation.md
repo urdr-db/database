@@ -1133,6 +1133,20 @@ Otherwise, and for the nodes of every other expression (a variable, a
 path, a call of any other function), the nodes are copied, a document
 node giving its children.
 
+The walk also goes through `urdr:attributes-first`, which XSLT puts
+around the content of the elements it makes. The function is then not
+called with the whole content: the constructor holds the leading
+attribute and namespace nodes back until another item comes or the
+content ends, drops the attributes a later one replaces, and raises
+`XTDE0410` for an attribute after that (`Lead` in `construct.rs`). The
+element is the same as when the function is given the content. What can
+differ is which error is reported when the content has two: the items
+are no longer all computed before the first is added, so an error of an
+earlier item (a map in the content, `XQTY0105`) comes before `XTDE0410`
+for a later attribute, and `XTDE0410` before an error raised while
+computing an item after that attribute. A document constructor still
+calls the function.
+
 Content follows XQuery 3.1, section 3.9.1.3: atomic values in one
 enclosed expression are joined with spaces, arrays are flattened,
 adjacent text merges and empty text disappears. An attribute after other

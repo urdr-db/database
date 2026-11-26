@@ -8,7 +8,10 @@
 //! conditional, a FLWOR expression, a simple map or a pragma
 //! ([`Builder::walk`]): each node is the one its copy would be, with the
 //! namespaces the copy would have. Every other node that comes from an
-//! enclosed expression is copied.
+//! enclosed expression is copied. The walk also goes through a call of
+//! `urdr:attributes-first`, which XSLT puts around the content of the
+//! elements it makes, and applies the function's rules for attributes
+//! itself as the items come ([`Lead`]).
 //!
 //! Namespaces: an element's declarations are those of its namespace
 //! declaration attributes, plus what *namespace fixup* adds so that the
@@ -353,6 +356,9 @@ struct Frame {
     /// Set for an element built in place of a copy of it
     /// ([`Builder::walk`]), and for the elements built into that one.
     region: Option<Region>,
+    /// Set while the content `urdr:attributes-first` is given is built
+    /// into this element.
+    lead: Option<Box<Lead>>,
 }
 
 impl Frame {
@@ -367,8 +373,52 @@ impl Frame {
             document: true,
             name: None,
             region: None,
+            lead: None,
         }
     }
+}
+
+/// XSLT's rules for the attributes of an element (XSLT 3.0, section
+/// 11.1.3), kept while the argument of `urdr:attributes-first` is built
+/// straight into the element instead of being computed whole and given
+/// to the function: of the attributes among the leading attribute and
+/// namespace nodes, one replaces an earlier one of the same name, and an
+/// attribute after any other item is `XTDE0410`.
+struct Lead {
+    /// The leading attribute and namespace nodes, which are added when
+    /// another item comes or the argument ends; `None` after that.
+    held: Option<Vec<Held>>,
+    /// Where the call is, and the static context it runs in: where an
+    /// error of the function is raised.
+    span: Span,
+    scope: Option<Arc<urdr_xq_plan::StaticScope>>,
+}
+
+/// A leading attribute or namespace node of a [`Lead`].
+enum Held {
+    /// A constructed attribute: its name and value.
+    Attribute(QName, String),
+    /// A constructed namespace node: its prefix and URI.
+    Namespace(String, String),
+    /// An attribute or namespace node to copy.
+    Node(NodeHandle),
+}
+
+impl Held {
+    /// The name, of an attribute.
+    fn attribute(&self) -> Option<QName> {
+        match self {
+            Self::Attribute(name, _) => Some(name.clone()),
+            Self::Namespace(..) => None,
+            Self::Node(n) if n.kind() == NodeKind::Attribute => n.name(),
+            Self::Node(_) => None,
+        }
+    }
+}
+
+/// Whether `function` is `urdr:attributes-first`.
+fn is_attributes_first(function: &urdr_xq_functions::BuiltinFunction) -> bool {
+    function.namespace == urdr_xq_functions::Namespace::Urdr && function.local == "attributes-first"
 }
 
 /// Where an element stands that [`Builder::walk`] builds straight into
@@ -475,7 +525,8 @@ fn walked(op: &Op) -> bool {
             | OpKind::Collation { .. }
             | OpKind::UserCall { .. }
             | OpKind::DynamicCall { .. }
-    )
+    ) || matches!(&op.kind, OpKind::Call { function, args }
+        if args.len() == 1 && is_attributes_first(function))
 }
 
 /// Whether `op` is a node constructor that [`Builder::walk`] builds into
@@ -534,6 +585,9 @@ struct Builder<'c> {
     /// Under `construction strip`, copies still keep `is-id` and
     /// `is-idrefs` (an XSLT host's rule).
     keep_ids: bool,
+    /// How many open elements are under a [`Lead`]: none, nearly always,
+    /// and then no item is looked at for one.
+    leads: usize,
     types: Types,
 }
 
@@ -548,6 +602,7 @@ impl<'c> Builder<'c> {
             since_check: 0,
             preserve: !cx.scope().construction_strip,
             keep_ids: cx.scope().strip_keeps_ids,
+            leads: 0,
             types: Types::default(),
         })
     }
@@ -698,6 +753,7 @@ impl<'c> Builder<'c> {
             document: false,
             name: Some(name),
             region,
+            lead: None,
         });
         Ok(())
     }
@@ -1166,28 +1222,64 @@ impl<'c> Builder<'c> {
                     };
                     self.walk(body, &inner, outer, copy, at, previous_atomic)
                 }
+                OpKind::Call { function, args }
+                    if args.len() == 1
+                        && is_attributes_first(function)
+                        && self
+                            .frames
+                            .last()
+                            .is_some_and(|f| f.lead.is_none() && !f.document) =>
+                {
+                    let open = self.frames.len() - 1;
+                    if let Some(f) = self.frames.last_mut() {
+                        f.lead = Some(Box::new(Lead {
+                            held: Some(Vec::new()),
+                            span,
+                            scope: cx.scope.clone(),
+                        }));
+                    }
+                    self.leads += 1;
+                    self.walk(&args[0], cx, outer, copy, at, previous_atomic)?;
+                    // The argument ends: the leading nodes are all there is.
+                    self.leading_ends(copy, at)
+                        .map_err(|e| placed(e, cx, outer))?;
+                    if let Some(f) = self.frames.get_mut(open) {
+                        f.lead = None;
+                    }
+                    self.leads -= 1;
+                    Ok(())
+                }
                 OpKind::ElementConstructor { .. } => {
                     *previous_atomic = false;
+                    self.leading_ends(copy, at)
+                        .map_err(|e| placed(e, cx, outer))?;
                     self.element(op, cx, true)
                 }
                 OpKind::AttributeConstructor { name, value } => {
                     let name = lone_attribute_name(attribute_name(name, cx, span)?);
                     let value = parts(value, cx)?;
                     *previous_atomic = false;
-                    self.attribute(name, &value, at)
-                        .map_err(|e| placed(e, cx, outer))
+                    match self.leading(Held::Attribute(name, value))? {
+                        Some(Held::Attribute(name, value)) => self
+                            .attribute(name, &value, at)
+                            .map_err(|e| placed(e, cx, outer)),
+                        _ => Ok(()),
+                    }
                 }
                 OpKind::TextConstructor(e) => match joined(e, cx)? {
                     Some(text) => {
                         *previous_atomic = false;
-                        self.text(&text, at).map_err(|e| placed(e, cx, outer))
+                        self.leading_ends(copy, at)
+                            .and_then(|()| self.text(&text, at))
+                            .map_err(|e| placed(e, cx, outer))
                     }
                     None => Ok(()),
                 },
                 OpKind::CommentConstructor(e) => {
                     let text = comment(e, cx)?;
                     *previous_atomic = false;
-                    self.count(text.len(), at)
+                    self.leading_ends(copy, at)
+                        .and_then(|()| self.count(text.len(), at))
                         .and_then(|()| {
                             self.started();
                             self.tree.comment(&text).map_err(|e| xml_error(&e, at))
@@ -1197,7 +1289,8 @@ impl<'c> Builder<'c> {
                 OpKind::PiConstructor { target, value } => {
                     let (target, data) = pi(target, value, cx, span)?;
                     *previous_atomic = false;
-                    self.count(data.len(), at)
+                    self.leading_ends(copy, at)
+                        .and_then(|()| self.count(data.len(), at))
                         .and_then(|()| {
                             self.started();
                             self.tree
@@ -1209,8 +1302,12 @@ impl<'c> Builder<'c> {
                 OpKind::NamespaceConstructor { prefix, uri } => {
                     let (prefix, uri) = namespace(prefix, uri, cx, span)?;
                     *previous_atomic = false;
-                    self.namespace(&prefix, &uri, at)
-                        .map_err(|e| placed(e, cx, outer))
+                    match self.leading(Held::Namespace(prefix, uri))? {
+                        Some(Held::Namespace(prefix, uri)) => self
+                            .namespace(&prefix, &uri, at)
+                            .map_err(|e| placed(e, cx, outer)),
+                        _ => Ok(()),
+                    }
                 }
                 OpKind::UserCall { function, args } if self.walks_into(*function, cx) => self.call(
                     *function,
@@ -1311,9 +1408,109 @@ impl<'c> Builder<'c> {
         Ok(())
     }
 
+    /// Holds `node`, an attribute or namespace node that came as an item
+    /// of the content, if the open element is under a [`Lead`] that has
+    /// seen only such nodes, and gives it back to be added now otherwise.
+    ///
+    /// # Errors
+    /// `XTDE0410` for an attribute after another item under a [`Lead`].
+    #[inline]
+    fn leading(&mut self, node: Held) -> R<Option<Held>> {
+        if self.leads == 0 {
+            return Ok(Some(node));
+        }
+        self.held(node)
+    }
+
+    /// [`Self::leading`] when some open element is under a [`Lead`].
+    #[inline(never)]
+    fn held(&mut self, node: Held) -> R<Option<Held>> {
+        let Some(lead) = self.frames.last_mut().and_then(|f| f.lead.as_mut()) else {
+            return Ok(Some(node));
+        };
+        match &mut lead.held {
+            Some(held) => {
+                held.push(node);
+                Ok(None)
+            }
+            None if matches!(node, Held::Namespace(..))
+                || matches!(&node, Held::Node(n) if n.kind() == NodeKind::Namespace) =>
+            {
+                Ok(Some(node))
+            }
+            None => Err(DynamicError::w3c(
+                "XTDE0410",
+                "an attribute is added to an element after its other content",
+                lead.span,
+            )
+            .raised_in(lead.scope.as_ref().and_then(|s| s.module.as_ref()))),
+        }
+    }
+
+    /// An item other than an attribute or namespace node comes, or the
+    /// content ends: under a [`Lead`], the leading nodes it holds are
+    /// added, without the attributes a later one of them replaces.
+    #[inline]
+    fn leading_ends(&mut self, copy: CopyNamespaces, at: Span) -> R<()> {
+        if self.leads == 0 {
+            return Ok(());
+        }
+        self.release(copy, at)
+    }
+
+    /// [`Self::leading_ends`] when some open element is under a [`Lead`].
+    #[inline(never)]
+    fn release(&mut self, copy: CopyNamespaces, at: Span) -> R<()> {
+        let Some(held) = self
+            .frames
+            .last_mut()
+            .and_then(|f| f.lead.as_mut())
+            .and_then(|l| l.held.take())
+        else {
+            return Ok(());
+        };
+        let names: Vec<Option<QName>> = held.iter().map(Held::attribute).collect();
+        for (p, node) in held.into_iter().enumerate() {
+            if names[p].is_some() && names[p + 1..].contains(&names[p]) {
+                continue;
+            }
+            match node {
+                Held::Attribute(name, value) => self.attribute(name, &value, at)?,
+                Held::Namespace(prefix, uri) => self.namespace(&prefix, &uri, at)?,
+                Held::Node(n) => self.copy(n.tree().as_ref(), n.key(), copy, at)?,
+            }
+        }
+        Ok(())
+    }
+
     /// Adds one item of an enclosed expression's value. Adjacent atomic
     /// values are joined with a space.
+    #[inline]
     fn item(
+        &mut self,
+        item: Item,
+        previous_atomic: &mut bool,
+        copy: CopyNamespaces,
+        span: Span,
+    ) -> R<()> {
+        if self.leads != 0 && self.frames.last().is_some_and(|f| f.lead.is_some()) {
+            match item {
+                Item::Node(n) if matches!(n.kind(), NodeKind::Attribute | NodeKind::Namespace) => {
+                    *previous_atomic = false;
+                    return match self.leading(Held::Node(n))? {
+                        Some(Held::Node(n)) => self.copy(n.tree().as_ref(), n.key(), copy, span),
+                        _ => Ok(()),
+                    };
+                }
+                _ => self.leading_ends(copy, span)?,
+            }
+        }
+        self.member(item, previous_atomic, copy, span)
+    }
+
+    /// [`Self::item`] for an item that is not under a [`Lead`]: the
+    /// member of an array is not an item of the content.
+    fn member(
         &mut self,
         item: Item,
         previous_atomic: &mut bool,
@@ -1331,7 +1528,7 @@ impl<'c> Builder<'c> {
             Item::Array(a) => {
                 for member in a.members() {
                     for i in member.iter() {
-                        self.item(i.clone(), previous_atomic, copy, span)?;
+                        self.member(i.clone(), previous_atomic, copy, span)?;
                     }
                 }
                 Ok(())
