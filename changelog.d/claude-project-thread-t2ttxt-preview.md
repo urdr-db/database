@@ -8,3 +8,5 @@
   follows. **Preview with its stylesheet**, in an XML tab's right-click
   menu, opens the stylesheet the document's `xml-stylesheet` instruction
   names, with the document as its Source, and previews the result.
+- `desktop`: the app serves Studio's preview page on a scheme of its own,
+  `urdr-preview`, so the preview shows web styles in the app too.

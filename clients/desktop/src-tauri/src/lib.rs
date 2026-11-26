@@ -10,6 +10,9 @@
 //!   system dialog shows their fingerprint;
 //! - [`folders`]: projects kept in real folders, on every system.
 //!
+//! It also serves Studio's preview page on a scheme of its own,
+//! `urdr-preview` (see `preview_page`).
+//!
 //! The app changes nothing on the server side and speaks the same protocol
 //! as Studio in a browser.
 
@@ -251,6 +254,30 @@ fn percent_decode(text: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Studio's preview page (decision `preview-page`), where a stylesheet's
+/// HTML output is shown with its styles, images and fonts from the web.
+/// The web view gives every page the app serves itself the app's policy,
+/// which blocks them, so the page is served on its own scheme, under the
+/// policy in its `<meta>`: no script runs but its own. Studio frames it
+/// from `urdr-preview://localhost/preview.html`, or
+/// `http://urdr-preview.localhost/preview.html` on Windows.
+const PREVIEW_PAGE: &[u8] = include_bytes!("../../../studio/public/preview.html");
+
+/// Answers a request on the `urdr-preview` scheme: the preview page, or
+/// 404 for anything else.
+fn preview_page(path: &str) -> tauri::http::Response<Vec<u8>> {
+    let builder = tauri::http::Response::builder();
+    let response = if path == "/preview.html" {
+        builder
+            .header("Content-Type", "text/html; charset=utf-8")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(PREVIEW_PAGE.to_vec())
+    } else {
+        builder.status(404).body(Vec::new())
+    };
+    response.unwrap_or_default()
+}
+
 /// Starts the app.
 ///
 /// # Panics
@@ -258,6 +285,9 @@ fn percent_decode(text: &str) -> Option<String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .register_uri_scheme_protocol("urdr-preview", |_, request| {
+            preview_page(request.uri().path())
+        })
         .setup(|app| {
             let config = app.path().app_config_dir().ok();
             let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -292,6 +322,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn preview_page() {
+        let page = super::preview_page("/preview.html");
+        assert_eq!(page.status(), 200);
+        let kind = page
+            .headers()
+            .get("Content-Type")
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(kind, Some("text/html; charset=utf-8"));
+        let text = String::from_utf8(page.into_body()).unwrap();
+        assert!(text.contains("Content-Security-Policy"), "its own policy");
+        assert_eq!(super::preview_page("/other.html").status(), 404);
+    }
+
     #[test]
     fn percent_decoding() {
         assert_eq!(

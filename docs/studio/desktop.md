@@ -53,6 +53,15 @@ temporary file and renamed into place, so a crash never leaves half a file.
 
 Projects kept in the app, as in the browser, work as before.
 
+## Previews
+
+A stylesheet's HTML output is previewed with its styles, images and fonts
+from the web, as in a browser, and none of its scripts run (decision
+`preview-page`). The web view gives every page the app serves itself the
+app's own policy, which blocks those, so the app serves Studio's preview
+page on a scheme of its own, `urdr-preview`, under the page's own policy,
+and the app's policy lets Studio frame that scheme and nothing else.
+
 ## Building
 
 The app needs Rust, Node.js 22, and on Linux the web view's development
