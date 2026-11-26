@@ -164,6 +164,16 @@ and compiles again when any of those texts changed: storing a new
 version of a stylesheet takes effect on its next run. This works the same
 for stored stylesheets, sent ones and `fn:transform`.
 
+A static expression (`use-when`, a static variable or parameter, a
+shadow attribute) can call `fn:transform` on the server. The stylesheet
+it names is read with your permissions, and the transformation counts
+against the time and memory limits of your request. A stylesheet that
+does this is compiled again on every run, because the server does not
+track what that transformation read. If the transformation returns a
+function (`"delivery-format": "raw"`), the static expressions after it
+can call the function; at run time the function is gone, and calling it
+raises `XPTY0004`.
+
 ## Calling a stylesheet from a query (`fn:transform`)
 
 A query can run a stylesheet with `fn:transform` and keep working with
@@ -190,12 +200,11 @@ variables. `"delivery-format"` says what the values are:
 `"document"` (the default) gives XML trees you can query further,
 `"serialized"` gives text as the output definition says, and `"raw"`
 gives the stylesheet's result as it is.
-A function item in a raw result is the stylesheet's own: the query can
-call an inline function that uses nothing else of the stylesheet
-(`function($x) { $x + 1 }`), while calling one of the stylesheet's
-declared functions through such an item, or an inline function that calls
-one or reads a global variable, raises `XPTY0004`. Call those with
-`"initial-function"` instead.
+A function item in a raw result is the stylesheet's own, and the query
+can call it: one of the stylesheet's declared functions, or an inline
+function that calls one or reads a global variable. It runs in the
+stylesheet, with the values its global variables had. The server keeps
+that transformation in memory until the query ends.
 
 The stylesheet can be stored (`"stylesheet-location"`, a `/database/path`
 address), built in the query (`"stylesheet-node"`) or a string
