@@ -88,6 +88,17 @@ and a name found there is not hashed.
 Reading the 20 MB dictionary into a tree takes 2.65 thousand million
 instructions this way, against 3.5 through events.
 
+Most of a document is plain: text with no carriage return, no `]`, no
+control character and nothing near U+FFFE, and tags that are a name
+alone. The parser sees that in one pass over the bytes of each. Such
+text of an XML 1.0 document goes to the handler as it is, without the
+character check, the search for `]]>` and the line-end normalization
+each reading it once more; such a tag is not split into a name and
+attributes; and a name of ASCII characters is tested byte by byte
+against a table. With that, the dictionary takes 2.34 thousand million
+instructions. A unit test holds the pass to the checks it stands for,
+for every character.
+
 ## Lossless events (invariant 21, decision D16)
 
 The XML standard tells every parser to tidy some things on the way in:

@@ -123,6 +123,10 @@ pub struct Tree {
     /// The ID values of the tree, built the first time `fn:id` or
     /// `fn:element-with-id` asks: the tree never changes.
     ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
+    /// The binding of the `xml` prefix, which every element has in scope:
+    /// made once, so that asking for an element's namespaces makes no
+    /// string.
+    xml: Binding,
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -248,20 +252,24 @@ impl TreeSource for Tree {
     }
 
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
-        let mut out: Vec<(Arc<str>, Arc<str>)> = vec![(Arc::from("xml"), Arc::from(XML_NS))];
         if self.get(node).is_none_or(|n| n.kind != NodeKind::Element) {
             return Vec::new();
         }
-        let mut seen: Vec<Arc<str>> = vec![Arc::from("xml")];
+        let mut out: Vec<Binding> = Vec::with_capacity(4);
+        out.push(self.xml.clone());
+        // Prefixes an element nearer to `node` undeclared: a declaration
+        // further up does not bring them back. Few documents have any.
+        let mut undeclared: Vec<&Arc<str>> = Vec::new();
         let mut current = Some(node);
         while let Some(n) = current.and_then(|k| self.get(k)) {
             for (prefix, uri) in n.namespaces.iter().flat_map(|d| d.iter()) {
-                if seen.contains(prefix) {
+                if out.iter().any(|(p, _)| p == prefix) || undeclared.contains(&prefix) {
                     continue;
                 }
-                seen.push(Arc::clone(prefix));
                 // An empty URI undeclares the default namespace.
-                if !uri.is_empty() {
+                if uri.is_empty() {
+                    undeclared.push(prefix);
+                } else {
                     out.push((Arc::clone(prefix), Arc::clone(uri)));
                 }
             }
@@ -1082,6 +1090,7 @@ impl TreeBuilder {
             entity_bases: self.entity_bases,
             unparsed: self.unparsed,
             ids: std::sync::OnceLock::new(),
+            xml: (Arc::from("xml"), Arc::from(XML_NS)),
         }))
     }
 }
@@ -1244,6 +1253,32 @@ mod tests {
                 ("y".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn in_scope_namespaces_nearest_first() {
+        // The `xml` binding first, then each prefix once, as its nearest
+        // declaration binds it; a default namespace undeclared on the
+        // way is not in scope, whatever an element further up declares.
+        let t =
+            tree("<a xmlns='u' xmlns:p='one' xmlns:q='q'><b xmlns='' xmlns:p='two'><c/></b></a>");
+        let scope = |k: u64| -> Vec<(String, String)> {
+            t.in_scope_namespaces(NodeKey(k))
+                .iter()
+                .map(|(p, u)| (p.to_string(), u.to_string()))
+                .collect()
+        };
+        let pair = |p: &str, u: &str| (p.to_owned(), u.to_owned());
+        let a = scope(1);
+        assert_eq!(a[0], pair("xml", XML_NS));
+        assert_eq!(a.len(), 4);
+        assert!(a.contains(&pair("", "u")) && a.contains(&pair("p", "one")));
+        for k in [2, 3] {
+            let inner = scope(k);
+            assert_eq!(inner[0], pair("xml", XML_NS));
+            assert_eq!(inner.len(), 3, "{inner:?}");
+            assert!(inner.contains(&pair("p", "two")) && inner.contains(&pair("q", "q")));
+        }
     }
 
     #[test]

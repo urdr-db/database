@@ -341,6 +341,18 @@ fn quick<R>(reader: R) -> Reader<R> {
     r
 }
 
+/// Whether `s` is text of an XML 1.0 document that needs no look at its
+/// characters: it has no C0 control but tab and line feed (so no carriage
+/// return to normalize), no byte 0xEF, which starts U+FFFE and U+FFFF,
+/// and no `]`, which could start `]]>`.
+///
+/// The test is written without a branch for each byte, so that it is done
+/// many bytes at a time.
+fn is_plain_text(s: &str) -> bool {
+    let attention = |b: u8| ((b < 0x20) & (b != b'\t') & (b != b'\n')) | (b == 0xEF) | (b == b']');
+    !s.bytes().fold(false, |any, b| any | attention(b))
+}
+
 /// Checks the characters of text. In an XML 1.1 document text may hold C0
 /// controls from character references, but its restricted characters
 /// cannot be written literally (`literal`: the text is in the document
@@ -797,6 +809,17 @@ impl<'a> Parser<'a> {
     }
 
     fn text<S: Sink>(&mut self, raw: &str, sink: &mut S) -> Result<()> {
+        // Most text of an XML 1.0 document has no byte that any of the
+        // checks below looks for, which one pass over it shows.
+        if !self.xml11 && is_plain_text(raw) {
+            if self.elements.is_empty() {
+                if raw.bytes().all(|b| matches!(b, b' ' | b'\t' | b'\n')) {
+                    return Ok(());
+                }
+                return Err(wf("text is not allowed outside the root element"));
+            }
+            return sink.text(Cow::Borrowed(raw));
+        }
         check_chars(raw, self.xml11, self.frames.len() == 1)?;
         if self.elements.is_empty() {
             if raw.chars().all(is_space) {
@@ -1103,6 +1126,10 @@ impl<'a> Parser<'a> {
     /// Splits a start tag (without `<`, `/` and `>`) into its name and its
     /// attributes with their raw values.
     fn split_tag<'t>(&self, raw: &'t str) -> Result<(&'t str, Vec<(&'t str, &'t str)>)> {
+        // Most tags are a name alone.
+        if raw.len() <= self.options.limits.max_name_length && is_name(raw) {
+            return Ok((raw, Vec::new()));
+        }
         let end = raw.find(is_space).unwrap_or(raw.len());
         let name = &raw[..end];
         self.check_name(name)?;
@@ -1196,19 +1223,19 @@ impl<'a> Parser<'a> {
             return Err(ns(format!("'{name}' is not a valid qualified name")));
         }
         let uri = match prefix {
-            Some("xml") => Some(XML_NS.to_owned()),
+            Some("xml") => Some(XML_NS),
             Some("xmlns") => return Err(ns(format!("'{name}' uses the reserved prefix 'xmlns'"))),
             Some(p) => match self.binding(Some(p)) {
-                Some(Some(uri)) => Some(uri.clone()),
+                Some(Some(uri)) => Some(uri.as_str()),
                 _ => return Err(ns(format!("the prefix '{p}' is not declared"))),
             },
-            None if element => self.binding(None).cloned().flatten(),
+            None if element => self.binding(None).and_then(|u| u.as_deref()),
             None => None,
         };
         Ok(QName {
             prefix: prefix.map(str::to_owned),
             local: local.to_owned(),
-            uri,
+            uri: uri.map(str::to_owned),
         })
     }
 
@@ -1251,6 +1278,77 @@ impl<'a> Parser<'a> {
 mod tests {
     use super::*;
     use crate::chars::{is_referable, is_restricted};
+
+    #[test]
+    fn plain_text_needs_none_of_the_checks() {
+        // What the one pass lets through is text that the character
+        // check accepts, that has no `]]>`, and that line-end
+        // normalization leaves as it is: every character alone, and
+        // between others.
+        let all = (0u32..=0xFFFF).chain((0x1_0000..=0x10_FFFF).step_by(257));
+        for c in all.filter_map(char::from_u32) {
+            for s in [c.to_string(), format!("a\n{c}\té")] {
+                if is_plain_text(&s) {
+                    assert!(check_chars(&s, false, true).is_ok(), "{s:?}");
+                    assert!(!s.contains(']'), "{s:?}");
+                    assert!(
+                        matches!(normalize_line_ends(&s, false), Cow::Borrowed(_)),
+                        "{s:?}"
+                    );
+                }
+            }
+        }
+        for s in ["", "a b\tc\n", "é ž ő 語", "\u{10FFFF}"] {
+            assert!(is_plain_text(s), "{s:?}");
+        }
+        // U+FFFD is allowed, but shares its first byte with U+FFFE: it
+        // goes the long way.
+        for s in [
+            "a]b", "]]>", "a\rb", "\r\n", "\u{1}", "\u{FFFE}", "\u{FFFF}", "\u{FFFD}",
+        ] {
+            assert!(!is_plain_text(s), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn plain_text_is_read_as_other_text_is() -> Result<()> {
+        // The same content written plainly and with what the one pass
+        // stops at (a `]`, a carriage return, a CDATA section) gives the
+        // same text, through events and through a handler.
+        let text = |xml: &str| -> Result<String> {
+            let mut parser = Parser::from_bytes(xml.as_bytes(), ParseOptions::default())?;
+            let mut out = String::new();
+            while let Some(e) = parser.next_event()? {
+                if let Event::Text(t) | Event::CData(t) = e {
+                    out.push_str(&t);
+                }
+            }
+            Ok(out)
+        };
+        assert_eq!(text("<a>one\ntwo é</a>")?, "one\ntwo é");
+        assert_eq!(text("<a>one\r\ntwo é</a>")?, "one\ntwo é");
+        assert_eq!(text("<a>one\n<![CDATA[two]]> é</a>")?, "one\ntwo é");
+        assert_eq!(text("<a>a]b</a>")?, "a]b");
+        // Text outside the root element is whitespace or an error.
+        assert_eq!(text("<a>x</a>\n \t\n")?, "x");
+        let outside = |xml: &str| {
+            let mut parser = match Parser::from_bytes(xml.as_bytes(), ParseOptions::default()) {
+                Ok(parser) => parser,
+                Err(e) => return Some(e.to_string()),
+            };
+            loop {
+                match parser.next_event() {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return None,
+                    Err(e) => return Some(e.to_string()),
+                }
+            }
+        };
+        assert!(outside("<a/>x").is_some());
+        assert_eq!(outside("<a/>x"), outside("<a/>x]"));
+        assert!(outside("<a>a]]>b</a>").is_some());
+        Ok(())
+    }
 
     #[test]
     fn character_checks_skip_only_what_every_version_allows() {
