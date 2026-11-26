@@ -63,17 +63,18 @@ thread_local! {
 /// Call it where the thread starts, with the size the thread was given
 /// (`std::thread::Builder::stack_size`, or a runtime's setting for the
 /// threads it starts). The stack is taken to begin where this is called;
-/// what was on it before comes out of the reserve. A size larger than
+/// what was on it before comes out of the reserve. Said again on the same
+/// thread, the size is replaced and the stack still begins at the highest
+/// place the thread was seen. A size larger than
 /// the thread really has takes the protection away, so a thread whose
 /// stack is not known says nothing and keeps the count. So does
 /// WebAssembly: a module can measure the part of its stack that lies in
 /// its own memory, but not the engine's call stack beside it.
 pub fn set_thread_stack(bytes: usize) {
     STACK.with(|stack| {
-        stack.set(Some(Stack {
-            size: bytes,
-            top: address(),
-        }));
+        let here = address();
+        let top = stack.get().map_or(here, |known| known.top.max(here));
+        stack.set(Some(Stack { size: bytes, top }));
     });
 }
 

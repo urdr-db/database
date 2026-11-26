@@ -338,6 +338,34 @@ fn a_thread_that_speaks_late_is_measured_from_where_it_is_seen_highest() {
 }
 
 #[test]
+fn a_thread_that_says_it_again_keeps_where_its_stack_begins() {
+    // Said where the thread starts and again 12 MiB down, as by code
+    // that cannot know the thread has spoken: the 12 MiB stay counted.
+    let stack = 32 * MIB;
+    let from_the_top = on_stated_thread(stack, || deepest(0));
+    let again = on_stated_thread(stack, move || {
+        below(12 * MIB, &|| {
+            set_thread_stack(stack);
+            deepest(0)
+        })
+    });
+    assert!(
+        again < from_the_top - from_the_top / 4,
+        "{from_the_top} levels from the top, {again} after saying it again 12 MiB down"
+    );
+    assert!(again >= 4, "{again} levels after saying it again");
+    // The size said last is the one that holds.
+    let smaller = on_stated_thread(stack, move || {
+        set_thread_stack(stack / 2);
+        deepest(0)
+    });
+    assert!(
+        smaller < from_the_top - from_the_top / 4,
+        "{from_the_top} levels on {stack} bytes, {smaller} after saying half"
+    );
+}
+
+#[test]
 fn what_the_query_itself_nests_counts() {
     // The first call is far down the stack already: 300 conditionals,
     // one in another, take 6 MiB in a debug build.
