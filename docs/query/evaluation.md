@@ -1434,7 +1434,11 @@ the elements made by constructors and what each typed copy keeps. They
 are keyed by node keys, which the tree builder numbers in order and no
 query chooses, so they hash a key with two multiplications and not with
 the keyed hash a table has by default, which cost several hundred
-instructions for each element.
+instructions for each element. A query does choose which of the numbers
+are elements, so the hash starts from a seed drawn once when the process
+starts: which keys share a slot of a table cannot be worked out from the
+query. It is not a hash for keys a query chooses freely; the tables of
+maps, `distinct-values` and grouping keep theirs.
 
 Copying a subtree asks the source tree as little as it can
 (`Builder::copy`). Collecting the in-scope namespaces of an element
