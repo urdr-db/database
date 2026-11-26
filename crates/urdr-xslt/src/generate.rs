@@ -4600,12 +4600,14 @@ impl<'s> Gen<'s> {
         dispatch
     }
 
-    /// Chain `k` of mode `i` dispatched on the node's name: a global map
-    /// (`mx{i}_{k}`) from each element name some rule names to a function
-    /// (`mc{i}_{k}_{n}`) testing only the rules that can match an element
-    /// of that name, in their order; other nodes and other names test the
-    /// rules that name no element, and a text node only those of them
-    /// that can match one ([`may_match_text`]).
+    /// Chain `k` of mode `i` dispatched on the node's name: a `typeswitch`
+    /// with a case for each element name some rule names, calling a
+    /// function (`mc{i}_{k}_{n}`) that tests only the rules that can match
+    /// an element of that name, in their order; other nodes and other
+    /// names test the rules that name no element, and a text node only
+    /// those of them that can match one ([`may_match_text`]). The engine
+    /// finds the case of an element by its name
+    /// (`urdr_xq_plan::NamedCases`).
     ///
     /// The rules that name no element ("generic") are tested in segments
     /// (`mg{i}_{k}_{s}`), each ending in a call of the next: a name's
@@ -4696,7 +4698,8 @@ impl<'s> Gen<'s> {
         // Generic rules ranked among a name's rules are tested by one
         // shared function each (`rt{i}_{k}_{j}`).
         let mut shared = HashMap::new();
-        let mut entries = Vec::new();
+        // Each name's namespace, local name and function.
+        let mut named: Vec<(String, String, String)> = Vec::new();
         for (n, (key, own)) in names.iter().enumerate() {
             let (last, s) = tail(own);
             let mut chain = Vec::new();
@@ -4730,18 +4733,11 @@ impl<'s> Gen<'s> {
             let body = self.chain_of(i, chain, segment(s), &shared);
             let f = format!("mc{i}_{k}_{n}");
             push_fn(self, &f, body);
-            // The key is the name itself, so a node's name finds its
-            // function without a string made for each node.
             let (uri, local) = own
                 .first()
                 .and_then(|&r| element_name(&rules[r].0))
                 .unwrap_or_default();
-            let literal = |t: &str| quote(&t.replace('&', "&amp;"));
-            entries.push(format!(
-                "QName({}, {}): Q{{{GEN_NS}}}{f}#5",
-                literal(&uri),
-                literal(&local)
-            ));
+            named.push((uri, local, f));
         }
         // A text node can match only the generic rules whose patterns can
         // match one: it tries those, in their order, and then does what
@@ -4757,7 +4753,52 @@ impl<'s> Gen<'s> {
             let fallback = text_rule.unwrap_or_else(|| call(GEN_NS, &fallback_fn, args()));
             self.chain_of(i, text_rules, fallback, &HashMap::new())
         });
+        let node = format!("$Q{{{GEN_NS}}}node");
+        let passed = format!(
+            "({node}, $Q{{{GEN_NS}}}pos, $Q{{{GEN_NS}}}last, $Q{{{GEN_NS}}}params, $Q{{{GEN_NS}}}tunnel)"
+        );
+        let mut holes = vec![("_otherwise", segment(0))];
+        if text.is_some() {
+            holes.extend(text.map(|text| ("_text", text)));
+        }
+        let has_text = holes.len() > 1;
+        // A `typeswitch` with a case for each name: the engine looks the
+        // name of an element up among such cases instead of trying them
+        // in order (`urdr_xq_plan::NamedCases`), and each case calls its
+        // function by name. (A URI that cannot be written in `Q{}` as it
+        // is makes the names keys of a map of functions instead.)
+        if named.iter().all(|(uri, ..)| !uri.contains(['{', '}', '&'])) {
+            let cases: String = named
+                .iter()
+                .map(|(uri, local, f)| {
+                    format!(" case element(Q{{{uri}}}{local}) return Q{{{GEN_NS}}}{f}{passed}")
+                })
+                .collect();
+            let text_case = if has_text {
+                format!(" case text() return $Q{{{GEN_NS}}}_text")
+            } else {
+                String::new()
+            };
+            return parse_template(
+                &format!(
+                    "typeswitch ({node}){cases}{text_case} default return $Q{{{GEN_NS}}}_otherwise"
+                ),
+                holes,
+            )
+            .unwrap_or_else(|e| error_call(e.code(), e.message()));
+        }
         let table = format!("mx{i}_{k}");
+        let literal = |t: &str| quote(&t.replace('&', "&amp;"));
+        let entries: Vec<String> = named
+            .iter()
+            .map(|(uri, local, f)| {
+                format!(
+                    "QName({}, {}): Q{{{GEN_NS}}}{f}#5",
+                    literal(uri),
+                    literal(local)
+                )
+            })
+            .collect();
         let map = parse_template(&format!("map {{ {} }}", entries.join(", ")), Vec::new())
             .unwrap_or_else(|e| error_call(e.code(), e.message()));
         self.number_indexes.push(PrologDecl::Variable {
@@ -4768,25 +4809,19 @@ impl<'s> Gen<'s> {
             value: Some(map),
             span: sp(),
         });
-        let node = format!("$Q{{{GEN_NS}}}node");
         let fv = format!("$Q{{{GEN_NS}}}chain");
-        let mut holes = vec![("_otherwise", segment(0))];
-        let others = match text {
-            Some(text) => {
-                holes.push(("_text", text));
-                format!(
-                    "if ({node} instance of text()) then $Q{{{GEN_NS}}}_text else $Q{{{GEN_NS}}}_otherwise"
-                )
-            }
-            None => format!("$Q{{{GEN_NS}}}_otherwise"),
+        let others = if has_text {
+            format!(
+                "if ({node} instance of text()) then $Q{{{GEN_NS}}}_text else $Q{{{GEN_NS}}}_otherwise"
+            )
+        } else {
+            format!("$Q{{{GEN_NS}}}_otherwise")
         };
         parse_template(
             &format!(
                 "if ({node} instance of element()) \
                  then (let {fv} := $Q{{{GEN_NS}}}{table}(node-name({node})) \
-                   return if (exists({fv})) \
-                     then {fv}({node}, $Q{{{GEN_NS}}}pos, $Q{{{GEN_NS}}}last, $Q{{{GEN_NS}}}params, $Q{{{GEN_NS}}}tunnel) \
-                     else $Q{{{GEN_NS}}}_otherwise) \
+                   return if (exists({fv})) then {fv}{passed} else $Q{{{GEN_NS}}}_otherwise) \
                  else {others}"
             ),
             holes,

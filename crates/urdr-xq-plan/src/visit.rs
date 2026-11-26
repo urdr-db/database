@@ -566,10 +566,12 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
         OpKind::Typeswitch {
             operand,
             cases,
+            named,
             default_var,
             default,
         } => OpKind::Typeswitch {
             operand: r!(operand),
+            named,
             cases: cases
                 .into_iter()
                 .map(|c| TypeCase { ret: f(c.ret), ..c })

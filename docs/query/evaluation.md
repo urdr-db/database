@@ -1936,6 +1936,22 @@ atomizing it raises `FOTY0012`. The string functions that take an
 `string-length#0`, `normalize-space#0`) take `fn:string(.)`, the string
 value, which every node has.
 
+A `typeswitch` tries its cases in order, and XQuery that transforms a
+document is often one long `typeswitch` with a case for each element
+name (`case element(tei:p) return ...`). When a typeswitch begins with
+four or more cases that each match exactly one element of one name and
+nothing else (no occurrence indicator, no type, no wildcard, one type in
+the case), the plan keeps a table from those names to their cases
+(`NamedCases`). An operand that is one element is looked up there; an
+element whose name has no case, and any other operand, goes on with the
+cases after those, in order. So the result is what trying every case
+gives: the table is a hint, and of two cases for one name the first is
+the one it holds. The result of the chosen case is built into the node
+under construction like the branch of a conditional
+([node constructors](#node-constructors)). The XSLT engine writes its
+choice of a template rule by element name as such a typeswitch
+([xslt.md](../xslt.md)).
+
 A running query can be stopped from outside through
 `DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
 its time limit passes (`urdr:TIME0001`). Every axis step checks the

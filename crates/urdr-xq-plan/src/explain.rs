@@ -422,6 +422,9 @@ fn label(kind: &OpKind) -> String {
             if *optional { "?" } else { "" }
         ),
         OpKind::Switch { .. } => "Switch".into(),
+        OpKind::Typeswitch {
+            named: Some(named), ..
+        } => format!("Typeswitch (first {} cases by element name)", named.count),
         OpKind::Typeswitch { .. } => "Typeswitch".into(),
         OpKind::TryCatch { .. } => "TryCatch".into(),
         other => format!("{other:?}")
