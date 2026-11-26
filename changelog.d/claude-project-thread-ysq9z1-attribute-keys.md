@@ -1,0 +1,1 @@
+- `urdr-xslt`: an `xsl:key` whose patterns name the attributes they match (`match="@rendition[...]"`, `match="a/@n | b"`) builds its table from those attributes, as a key on named elements does from those elements, instead of reading every node and attribute of the document. For a key on one attribute of a 20 MB document the table takes 0.28 s instead of 0.83 s (X-02).

@@ -2191,6 +2191,26 @@ fn keys_on_named_elements_read_only_those_elements() {
 }
 
 #[test]
+fn keys_on_named_attributes_read_only_those_attributes() {
+    // Keys whose patterns each name their attributes (or elements) index
+    // only those nodes. The patterns still decide (`@r[. != 'x']`,
+    // `a/@n:s`), an attribute in a namespace is told from one in none,
+    // and a top given as the third argument is included when it is such
+    // an attribute itself.
+    let body = r#"<xsl:key name="k" match="@r[. != 'x'] | a/@n:s" use="string(.)" xmlns:n="urn:n"/>
+<xsl:key name="m" match="@r | b" use="string(.)"/>
+<xsl:key name="g" match="@*" use="string(.)"/>
+<xsl:template match="/">
+  <out>{key('k', ('1', '2', 'x', '9'))/concat(name(..), '/', name())} | {key('m', ('1', 'B'))/name()} | {key('g', '1')/name()} | {key('k', '1', (//@r)[1])/name()} | {key('k', '2', //b)/name(..)}</out>
+</xsl:template>"#;
+    let source = r#"<d xmlns:n="urn:n"><a r="1" n:s="2" s="2"><a r="x" n:r="9"/></a><b r="2" n:s="2">B</b><c r="1"/></d>"#;
+    assert_eq!(
+        run(body, source),
+        "<out>a/r a/n:s b/r c/r | r b r | r r | r | b</out>"
+    );
+}
+
+#[test]
 fn named_templates_see_the_callers_mode_through_other_named_templates() {
     // Only templates that read the caller's mode or rule get it passed;
     // `outer` reads neither itself but calls `inner`, which does.
