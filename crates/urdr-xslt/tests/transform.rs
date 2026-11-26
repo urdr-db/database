@@ -2063,6 +2063,57 @@ fn many_rules_by_element_name_keep_their_order() {
 }
 
 #[test]
+fn text_nodes_try_only_the_rules_that_can_match_them() {
+    // In a mode whose rules are picked by element name, a text node tries
+    // the rules whose patterns can match one (`text()`, `node()`, a
+    // predicate pattern, in a path or not), in their order, and then the
+    // built-in rule. Other nodes go the general way.
+    let rules = |mode: &str| {
+        let mut body = String::from(mode);
+        body.push_str(
+            r#"<xsl:template match="/"><out><xsl:apply-templates select="r/@* | r/node()"/></out></xsl:template>
+            <xsl:template match="*[. = 'T']" priority="9">E</xsl:template>
+            <xsl:template match="text()[. = 'T']" priority="5">[T<xsl:next-match/>]</xsl:template>
+            <xsl:template match="node()[. = 'N']" priority="4">[N]</xsl:template>
+            <xsl:template match=".[. instance of text()][. = 'D']" priority="3">[D]</xsl:template>
+            <xsl:template match="r/text()[. = 'P']" priority="2">[P]</xsl:template>
+            <xsl:template match="/r/node()[. = 'Q']" priority="1">[Q]</xsl:template>
+            <xsl:template match="@*">@</xsl:template>
+            <xsl:template match="comment()">!</xsl:template>
+            <xsl:template match="processing-instruction()">?</xsl:template>"#,
+        );
+        for n in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            body.push_str(&format!(r#"<xsl:template match="{n}">{n}</xsl:template>"#));
+        }
+        body
+    };
+    let source = "<r k='1'>T<a/>N<b/>D<c/>P<d/>Q<e/>x<!--c--><?p?><z>T</z><f>N</f></r>";
+    for (mode, unmatched) in [
+        ("", "x"),
+        (r#"<xsl:mode on-no-match="text-only-copy"/>"#, "x"),
+        (r#"<xsl:mode on-no-match="shallow-copy"/>"#, "x"),
+        (r#"<xsl:mode on-no-match="deep-copy"/>"#, "x"),
+        (r#"<xsl:mode on-no-match="shallow-skip"/>"#, ""),
+        (r#"<xsl:mode on-no-match="deep-skip"/>"#, ""),
+        (r#"<xsl:mode warning-on-no-match="yes"/>"#, "x"),
+    ] {
+        // `next-match` from the rule for `T` reaches the built-in rule.
+        assert_eq!(
+            run(&rules(mode), source),
+            format!(
+                "<out>@[T{t}]a[N]b[D]c[P]d[Q]e{unmatched}!?E[N]</out>",
+                t = if unmatched.is_empty() { "" } else { "T" }
+            ),
+            "{mode}"
+        );
+    }
+    assert_eq!(
+        error(&rules(r#"<xsl:mode on-no-match="fail"/>"#), source),
+        "XTDE0555"
+    );
+}
+
+#[test]
 fn numbers_in_a_mode_picked_by_element_name() {
     // `xsl:number` indexes sit beside the name dispatch of many rules.
     let mut body = String::from(
