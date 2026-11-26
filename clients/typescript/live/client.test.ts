@@ -110,9 +110,11 @@ test("passes external variables", async () => {
 });
 
 test("a time limit stops a long query", async () => {
-  // Starts from the context item, so the path index cannot answer it and
-  // the server walks the document.
-  await assert.rejects(db.query(".//*//*//*//*//*//*", { context, timeoutMs: 100 }), (e: unknown) => {
+  // Walks the document again and again until it is stopped, however fast
+  // the server walks: it starts from the context item, so the path index
+  // cannot answer it.
+  const slow = "let $d := . return count((1 to 1000000000000000000) ! count($d//*//*//*))";
+  await assert.rejects(db.query(slow, { context, timeoutMs: 100 }), (e: unknown) => {
     assert.ok(e instanceof UrdrError);
     assert.equal(e.code, "urdr:TIME0001");
     assert.equal(e.fatal, false);
