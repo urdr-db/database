@@ -461,6 +461,16 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
 
+  # Studio's browser tests (decision `studio-e2e-scope`), before shipping
+  # Studio or the TypeScript client.
+  studio-e2e:
+    name: Studio browser tests
+    needs: version
+    if: needs.version.outputs.studio == 'true' || needs.version.outputs.npm == 'true'
+    uses: ./.github/workflows/studio-e2e.yml
+    with:
+      ref: ${{ needs.version.outputs.sha }}
+
   release:
     name: Release
     # Parts that were not asked for are skipped jobs, which would otherwise
@@ -474,7 +484,8 @@ jobs:
       && contains(fromJSON('["success","skipped"]'), needs.docker.result)
       && contains(fromJSON('["success","skipped"]'), needs.npm.result)
       && contains(fromJSON('["success","skipped"]'), needs.studio.result)
-    needs: [version, test, binaries, windows, docker, npm, studio]
+      && contains(fromJSON('["success","skipped"]'), needs.studio-e2e.result)
+    needs: [version, test, binaries, windows, docker, npm, studio, studio-e2e]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

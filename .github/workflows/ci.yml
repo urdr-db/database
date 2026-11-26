@@ -36,8 +36,9 @@ jobs:
   # client and cargo deny jobs run only when files they cover change, or
   # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
   # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`.
-  # Inside the TypeScript job, Studio's browser tests run only when something
-  # Studio shows may have changed (decision `studio-e2e-scope`). Pushes to
+  # Inside the TypeScript job, Studio's browser tests run only on pushes to
+  # main or with a label, never on ordinary pull request pushes (decision
+  # `studio-e2e-scope`; studio-e2e.yml runs them on demand). Pushes to
   # main run everything.
   # On pull requests it also skips what already passed with the same inputs
   # (decision `ci-skip-passed`): the tests of each crate, the QT3 and XSLT

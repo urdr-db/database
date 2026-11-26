@@ -9,3 +9,11 @@ Why: when decision `ci-split` kept the whole TypeScript job for every crate the 
 Options not taken: a smoke subset of browser tests for engine-only changes (tagging tests and keeping the tags up to date); skipping the whole TypeScript job (loses the cheap live tests for about 2 more minutes saved); keeping every test on every such pull request.
 
 This updates decision `ci-split`.
+
+## Update, 26 Nov 2026: not on pull request pushes
+
+Studio's browser tests no longer run on ordinary pull request pushes at all, whatever changed. They run on every push to `main` (each merge, in `ci.yml`'s TypeScript job), in `release.yml` before a release that ships Studio or the npm package, and on demand: the `ci: typescript` or `ci: everything` label on a pull request, or Actions › Studio browser tests › Run workflow (`studio-e2e.yml`) on any branch or commit. The rest of the TypeScript job (unit and live tests, slice 1 scenarios) still runs on pull requests as before.
+
+Why: the maintainer found them too slow for every push; about 10 of the job's 12 minutes go to building Studio, installing Chromium and the browser tests.
+
+Cost: a change that breaks Studio is found after it merges, by the `main` run that follows (about 15 minutes later), not on the pull request. Threads changing Studio, the TypeScript client or the protocol should add `ci: typescript` before merging.

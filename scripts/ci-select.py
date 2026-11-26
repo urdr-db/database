@@ -13,10 +13,10 @@ Prints `key=true|false` lines for GitHub Actions outputs:
   typescript  the TypeScript client, Studio, the user guide Studio shows, the
               protocol spec, the server or a crate it depends on changed:
               the client's unit and live tests and the slice 1 scenarios
-  studio      what Urðr Studio shows could change: Studio, the TypeScript
-              client, the user guide, the protocol spec, or one of the crates
-              in STUDIO_CRATES changed. Builds Studio and runs its browser
-              (end-to-end) tests inside the TypeScript job (decision
+  studio      build Urðr Studio and run its browser (end-to-end) tests
+              inside the TypeScript job: on pushes to main, and on a pull
+              request only with the `ci: typescript` or `ci: everything`
+              label, never for an ordinary pull request push (decision
               `studio-e2e-scope`)
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
   test        the test job has crates left to test (see "Skipping what
@@ -83,24 +83,6 @@ DENY = re.compile(r"^(?!clients/desktop/)(.*/)?Cargo\.(toml|lock)$|^deny\.toml$"
 # Studio builds the user guide (docs/guide) into its Guides page, so a guide
 # change runs the TypeScript job even though it is Markdown.
 TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
-
-# The crates whose own changes reach what Studio shows: the protocol and the
-# servers that speak it, the engine's entry point and permissions, and the
-# serializer, which writes the results Studio displays. A change only inside
-# a deeper crate (the XQuery compiler and evaluator, the XDM, XSLT, storage)
-# keeps the TypeScript client's live tests but not Studio's browser tests;
-# pushes to main run those anyway (decision `studio-e2e-scope`).
-STUDIO_CRATES = {
-    "urdr-engine",
-    "urdr-http-api",
-    "urdr-protocol",
-    "urdr-security",
-    "urdr-server",
-    "urdr-validate-wasm",
-    "urdr-xml-serialize",
-}
-# Files that change Studio itself or what it is built from.
-STUDIO_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|docs/guide/)")
 
 JOBS = ("rust", "qt3", "xslt30", "typescript", "studio", "deny")
 
@@ -279,8 +261,20 @@ def skip_passed(result, units, passed, dirs, libs):
 
 
 def select(event, files, labels, dirs, deps):
+    if event != "pull_request":
+        return {job: True for job in JOBS}
+    result = select_pull_request(files, labels, dirs, deps)
+    # Studio's browser tests take about 10 minutes, so pull requests run them
+    # only when a label asks; pushes to main and releases run them (decision
+    # `studio-e2e-scope`). They run inside the TypeScript job.
+    asked = "ci: typescript" in labels or "ci: everything" in labels
+    result["studio"] = asked and result["typescript"]
+    return result
+
+
+def select_pull_request(files, labels, dirs, deps):
     every = {job: True for job in JOBS}
-    if event != "pull_request" or files is None:
+    if files is None:
         return every
     result = {job: False for job in JOBS}
     code = [f for f in files if not DOCS.search(f)]
@@ -293,18 +287,12 @@ def select(event, files, labels, dirs, deps):
     result["typescript"] = bool(crates & closure("urdr-server", deps)) or any(
         TYPESCRIPT_PATHS.search(f) for f in files
     )
-    result["studio"] = bool(crates & STUDIO_CRATES) or any(STUDIO_PATHS.search(f) for f in files)
     result["deny"] = any(DENY.search(f) for f in code)
     if "ci: everything" in labels:
         return every
     for job in ("qt3", "xslt30", "typescript", "deny"):
         if f"ci: {job}" in labels:
             result[job] = True
-    # The label asks for the whole TypeScript job, browser tests included.
-    if "ci: typescript" in labels:
-        result["studio"] = True
-    # The browser tests run inside the TypeScript job.
-    result["studio"] = result["studio"] and result["typescript"]
     return result
 
 
