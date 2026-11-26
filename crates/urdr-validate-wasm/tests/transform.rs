@@ -42,6 +42,9 @@ const NAMES: &str = r#"<xsl:stylesheet version="3.0"
 
 const PLACES: &str = "<places><place>Bern</place><place>Göttingen</place></places>";
 
+/// A document with whitespace between its elements.
+const SPACED: &str = "<places>\n  <place>Bern</place>\n  <place>Basel</place>\n</places>";
+
 const SOURCE: &str =
     "<letters><letter><to>Haller</to></letter><letter><to>Gessner</to></letter></letters>";
 
@@ -57,7 +60,11 @@ fn engine() -> (tempfile::TempDir, Engine) {
     for c in ["xslt", "xslt/parts"] {
         a.create_collection("d", c).unwrap();
     }
-    for (path, text) in [("xslt/parts/names.xsl", NAMES), ("xslt/places.xml", PLACES)] {
+    for (path, text) in [
+        ("xslt/parts/names.xsl", NAMES),
+        ("xslt/places.xml", PLACES),
+        ("xslt/spaced.xml", SPACED),
+    ] {
         a.store_document("d", path, StoreMode::Upsert, text.as_bytes().to_vec())
             .unwrap();
     }
@@ -65,10 +72,14 @@ fn engine() -> (tempfile::TempDir, Engine) {
 }
 
 fn project() -> HashMap<String, String> {
-    [("xslt/parts/names.xsl", NAMES), ("xslt/places.xml", PLACES)]
-        .iter()
-        .map(|(p, t)| (format!("{PROJECT}{p}"), (*t).to_owned()))
-        .collect()
+    [
+        ("xslt/parts/names.xsl", NAMES),
+        ("xslt/places.xml", PLACES),
+        ("xslt/spaced.xml", SPACED),
+    ]
+    .iter()
+    .map(|(p, t)| (format!("{PROJECT}{p}"), (*t).to_owned()))
+    .collect()
 }
 
 /// Runs `stylesheet` in the browser's way: starting with no files and
@@ -212,4 +223,29 @@ fn a_named_template_without_source_and_the_clock() {
 fn a_source_that_is_not_well_formed() {
     let (report, _) = offline(MAIN, Some("<letters>"), &[]);
     assert_eq!(report.unwrap_err().code, "DOC0001");
+}
+
+#[test]
+fn documents_read_follow_strip_space_as_on_the_server() {
+    // Decision `strip-space-read-documents`.
+    let (_dir, e) = engine();
+    for (declaration, nodes) in [(r#"<xsl:strip-space elements="places"/>"#, "2"), ("", "5")] {
+        let stylesheet = format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                 {declaration}
+                 <xsl:output method="text"/>
+                 <xsl:template match="/">
+                   <xsl:value-of select="count(doc('spaced.xml')/places/node())"/>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+        );
+        let (offline, _) = offline(&stylesheet, Some(SOURCE), &[]);
+        let (server, _) = server(&e, &stylesheet, Some(SOURCE), &[]);
+        let offline = offline.unwrap().outputs.remove(0).text;
+        assert_eq!(offline, nodes, "{declaration}");
+        assert_eq!(
+            offline,
+            String::from_utf8(server.unwrap().principal.data).unwrap()
+        );
+    }
 }

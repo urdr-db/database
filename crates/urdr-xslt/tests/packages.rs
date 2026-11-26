@@ -432,10 +432,13 @@ impl urdr_xslt::PackageDocuments for DocsByRules {
     }
 }
 
-/// [`run`] with [`Docs`] to read, built with the top-level package's
-/// rules; `by_package` says whether the host also offers them for the
-/// rules of used packages.
-fn run_reading(library: &Library, body: &str, by_package: bool) -> String {
+/// Runs the initial template of a package with `body` over the
+/// documents `host` gives for the compiled package.
+fn run_over(
+    library: &Library,
+    body: &str,
+    host: impl FnOnce(&urdr_xslt::Stylesheet, &mut TransformOptions),
+) -> Result<String, urdr_xslt::XsltError> {
     let text = format!(
         r#"<xsl:package {XSL} xmlns:l="urn:l" name="urn:main" version="3.0">{body}
              </xsl:package>"#
@@ -445,30 +448,54 @@ fn run_reading(library: &Library, body: &str, by_package: bool) -> String {
         ..CompileOptions::default()
     };
     let s = read_stylesheet(text.as_bytes(), "file:///main.xsl", &options).unwrap();
-    let documents = std::sync::Arc::new(Docs {
-        rules: std::sync::Arc::new(urdr_xslt::SpaceRules::of(&s)),
-        parsed: std::sync::Mutex::default(),
-    });
-    let result = transform(
-        &s,
-        TransformOptions {
-            entry: Some(Entry::Template((
-                "http://www.w3.org/1999/XSL/Transform".into(),
-                "initial-template".into(),
-            ))),
-            documents: Some(documents),
-            package_documents: by_package
-                .then(|| std::sync::Arc::new(DocsByRules) as std::sync::Arc<_>),
-            ..TransformOptions::default()
-        },
-    )
-    .unwrap()
-    .principal;
+    let mut options = TransformOptions {
+        entry: Some(Entry::Template((
+            "http://www.w3.org/1999/XSL/Transform".into(),
+            "initial-template".into(),
+        ))),
+        ..TransformOptions::default()
+    };
+    host(&s, &mut options);
+    let result = transform(&s, options)?.principal;
     let params = urdr_xml_serialize::Params {
         omit_xml_declaration: true,
         ..urdr_xml_serialize::Params::default()
     };
-    urdr_xml_serialize::serialize(&result, &params).unwrap()
+    Ok(urdr_xml_serialize::serialize(&result, &params).unwrap())
+}
+
+/// [`run_over`] [`Docs`] built with the top-level package's rules;
+/// `by_package` says whether the host also offers them for the rules of
+/// used packages.
+fn run_reading(library: &Library, body: &str, by_package: bool) -> String {
+    run_over(library, body, |s, options| {
+        options.documents = Some(std::sync::Arc::new(Docs {
+            rules: std::sync::Arc::new(urdr_xslt::SpaceRules::of(s)),
+            parsed: std::sync::Mutex::default(),
+        }));
+        options.package_documents =
+            by_package.then(|| std::sync::Arc::new(DocsByRules) as std::sync::Arc<_>);
+    })
+    .unwrap()
+}
+
+/// [`run_over`] the documents of a host that has them as trees with all
+/// their whitespace, such as a database: [`Docs`] built with no rules,
+/// which `rebuild_documents` builds again. `memory` is the limit of the
+/// transformation.
+fn run_rebuilding(
+    library: &Library,
+    body: &str,
+    memory: Option<usize>,
+) -> Result<String, urdr_xslt::XsltError> {
+    run_over(library, body, |s, options| {
+        options.documents = Some(std::sync::Arc::new(Docs {
+            rules: std::sync::Arc::default(),
+            parsed: std::sync::Mutex::default(),
+        }));
+        options.interrupt = urdr_xq_exec::Interrupt::with_memory_limit(None, None, memory);
+        urdr_xslt::rebuild_documents(s, options);
+    })
 }
 
 /// What a library that reads `file:///d.xml` in every way declares.
@@ -549,4 +576,36 @@ fn packages_with_the_same_space_rules_read_the_same_documents() {
             )
         );
     }
+}
+
+#[test]
+fn a_host_with_trees_has_its_documents_built_again_with_the_rules() {
+    // Decision `strip-space-read-documents`: a host that cannot apply
+    // `xsl:strip-space` as it reads gives what a host that can gives,
+    // for the top-level package and for a used one.
+    let readers = READERS.replace("{{", "{").replace("}}", "}");
+    let plain = Library(vec![lib("1.0", &readers)]);
+    let stripping = Library(vec![lib(
+        "1.0",
+        &format!(r#"<xsl:strip-space elements="r"/>{readers}"#),
+    )]);
+    let strips =
+        format!(r#"<xsl:strip-space elements="*"/><xsl:use-package name="urn:lib"/>{READING}"#);
+    let keeps = format!(r#"<xsl:use-package name="urn:lib"/>{READING}"#);
+    for (library, using) in [
+        (&plain, &strips),
+        (&stripping, &keeps),
+        (&stripping, &strips),
+        (&plain, &keeps),
+    ] {
+        assert_eq!(
+            run_rebuilding(library, using, None).unwrap(),
+            run_reading(library, using, true)
+        );
+    }
+    // The copies count toward the memory limit of the transformation;
+    // the host's own trees, read where nothing is stripped, do not.
+    let e = run_rebuilding(&plain, &strips, Some(16)).unwrap_err();
+    assert_eq!(e.code(), "LIMT0001", "{e}");
+    run_rebuilding(&plain, &keeps, Some(1 << 20)).unwrap();
 }

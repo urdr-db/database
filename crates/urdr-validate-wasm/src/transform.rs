@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex};
 use crate::Files;
 use serde_json::{Value, json};
 use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence};
-use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::Params;
 use urdr_xq_exec::{AvailableDocuments, DynamicError};
 use urdr_xslt::{CompileOptions, Messages, SpaceRules, TransformOptions, XsltError};
@@ -210,6 +210,7 @@ pub fn transform(request: &TransformRequest) -> Result<TransformReport, Transfor
         files: request.files.clone(),
         needed: Mutex::default(),
         parsed: Mutex::default(),
+        space,
     });
     let result = urdr_xslt::run(
         &stylesheet,
@@ -255,12 +256,15 @@ pub fn transform(request: &TransformRequest) -> Result<TransformReport, Transfor
     Ok(TransformReport { outputs, messages })
 }
 
-/// The documents `fn:doc` reads: the caller's files, each parsed once.
+/// The documents `fn:doc` reads: the caller's files, each parsed once,
+/// with the stylesheet's `xsl:strip-space` rules as the source is
+/// (decision `strip-space-read-documents`).
 #[derive(Debug)]
 struct Documents {
     files: HashMap<String, String>,
     needed: Mutex<Vec<String>>,
     parsed: Mutex<HashMap<String, NodeHandle>>,
+    space: SpaceRules,
 }
 
 impl Documents {
@@ -293,12 +297,13 @@ impl AvailableDocuments for Documents {
             }
             return Err(unavailable(format!("{uri} was not found")));
         };
-        let tree = parse_tree(
+        let tree = urdr_xslt::parse_source(
             text.as_bytes(),
             ParseOptions {
                 base_uri: Some(uri),
                 ..ParseOptions::default()
             },
+            &self.space,
         )
         .map_err(|e| unavailable(format!("{uri} is not well-formed: {}", e.message())))?;
         let node = tree.root_handle();
