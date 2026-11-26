@@ -60,14 +60,17 @@ pub(crate) fn held<'a>(
 /// State shared by every operator of one query run, as one program of
 /// the run sees it.
 /// A call of a `memo` function: its program, its index there, and the
-/// items of each argument.
-pub(crate) type MemoKey = (usize, usize, Vec<Vec<MemoItem>>);
+/// items of each argument in one list, with [`MemoItem::End`] after
+/// each argument.
+pub(crate) type MemoKey = (usize, usize, Vec<MemoItem>);
 
 /// An item of a `memo` function's argument: a node by identity, or an
 /// atomic value by its type and value (`op:same-key`), so that
 /// `1` and `1.0` stay apart.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub(crate) enum MemoItem {
+    /// The end of one argument's items.
+    End,
     Node(urdr_xdm::NodeHandle),
     Atomic(
         urdr_xdm::AtomicType,
@@ -118,7 +121,7 @@ pub(crate) struct Query<'a> {
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// arguments.
-    pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Vec<Item>>>>,
+    pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
     /// How many times `fn:trace` has written so far in this run, for
     /// [`urdr_xq_plan::Memo::Unobserved`].
     pub(crate) traces: Rc<std::cell::Cell<u64>>,
@@ -905,8 +908,9 @@ pub(crate) fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
 /// costs an allocation each time, and a loop body such as `$i + 1` asks
 /// for three values.
 ///
-/// `None` for every other operator, and for a variable bound to more than
-/// one item; nothing was evaluated then, and the caller asks [`eval`].
+/// `None` for every other operator, for a variable bound to more than
+/// one item, and for a call of a declared function that may give several
+/// items; nothing was evaluated then, and the caller asks [`eval`].
 /// What is computed, in which order, and the errors raised are those of
 /// [`eval`], which shares the code of each operator listed here.
 pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
@@ -930,8 +934,81 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
         OpKind::Unary { negate, operand } => {
             unary(*negate, operand, cx, span).map(|v| v.map(Item::Atomic))
         }
+        OpKind::UserCall { function, args } => return single_call(*function, args, cx, span),
         _ => return None,
     })
+}
+
+/// [`single`] for a call of a declared function: its one item or none,
+/// when the function can give no more. Kept out of `single` itself, whose
+/// other operators are small and run on every turn of a loop: with the
+/// call written there, `for $i in 1 to N return $i + 1` took 8% longer.
+#[inline(never)]
+fn single_call(function: usize, args: &[Op], cx: &Cx<'_>, span: Span) -> Option<R<Option<Item>>> {
+    if !gives_at_most_one(cx.q.functions.get(function)?) {
+        return None;
+    }
+    Some(
+        declared_call(function, args, cx, span).and_then(|returned| {
+            use crate::functions::Returned;
+            match returned {
+                Returned::Single(item) => Ok(item),
+                Returned::List(items) => {
+                    let mut items = items.into_iter();
+                    match (items.next(), items.next()) {
+                        (item, None) => Ok(item),
+                        _ => Err(type_error(
+                            "the function gave more than the one item of its type",
+                            span,
+                        )),
+                    }
+                }
+            }
+        }),
+    )
+}
+
+/// Whether a declared function gives at most one item whatever it is
+/// called with: its declared result type says so, which the call checks,
+/// or its body is an operator that never gives more. A call of such a
+/// function is one of the values [`single`] computes.
+fn gives_at_most_one(f: &urdr_xq_plan::UserFunction) -> bool {
+    if f.updating {
+        return false;
+    }
+    match &f.ret {
+        Some(ty) => {
+            ty.item.is_none()
+                || matches!(
+                    ty.occurrence,
+                    urdr_xq_plan::Occurrence::One | urdr_xq_plan::Occurrence::Optional
+                )
+        }
+        None => f.body.as_ref().is_some_and(|body| {
+            matches!(
+                body.kind,
+                OpKind::Empty
+                    | OpKind::Literal(_)
+                    | OpKind::Arithmetic { .. }
+                    | OpKind::Unary { .. }
+            )
+        }),
+    }
+}
+
+/// Calls the declared function number `function`: the arguments in
+/// order, each computed before the body runs.
+fn declared_call(
+    function: usize,
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<crate::functions::Returned> {
+    let args = args
+        .iter()
+        .map(|a| argument(a, cx))
+        .collect::<R<Vec<_>>>()?;
+    crate::functions::call_declared(function, args, cx, span)
 }
 
 /// The effective boolean value of `op` (XPath 3.1, section 2.4.3),
@@ -960,6 +1037,17 @@ fn truth_at(op: &Op, cx: &Cx<'_>, at: Span) -> R<bool> {
         OpKind::Call { function, args } if asks_truth(function, args, cx) => {
             Ok(truth_at(&args[0], cx, span)? == (function.local == "boolean"))
         }
+        OpKind::Call { function, args } => match holds_items(function, args, cx) {
+            Some(answer) => Ok(answer),
+            None => ebv(eval(op, cx.clone()), at),
+        },
+        OpKind::InstanceOf { input, ty } => instance_of(input, ty, cx),
+        // The value of the branch taken is the value of the whole.
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => truth_at(if truth(cond, cx)? { then } else { otherwise }, cx, at),
         OpKind::AxisStep {
             axis,
             test,
@@ -992,6 +1080,53 @@ fn asks_truth(function: &urdr_xq_functions::BuiltinFunction, args: &[Op], cx: &C
         && args.len() == 1
         && matches!(function.local, "not" | "boolean")
         && !cx.xpath1()
+}
+
+/// `fn:exists($v)` and `fn:empty($v)` of a local variable: its value is
+/// at hand, and says so without a stream. `None` for every other call,
+/// and in XPath 1.0 compatibility mode, which leaves every call to the
+/// general way.
+fn holds_items(
+    function: &urdr_xq_functions::BuiltinFunction,
+    args: &[Op],
+    cx: &Cx<'_>,
+) -> Option<bool> {
+    let [
+        Op {
+            kind: OpKind::LocalVariable(v),
+            ..
+        },
+    ] = args
+    else {
+        return None;
+    };
+    if function.namespace != urdr_xq_functions::Namespace::Fn
+        || !matches!(function.local, "exists" | "empty")
+        || cx.xpath1()
+    {
+        return None;
+    }
+    let value = cx.env.get(v.id)?;
+    Some(value.is_empty() == (function.local == "empty"))
+}
+
+/// `input instance of ty`. The value of a local variable and the context
+/// item are looked at where they are, without a copy in a list.
+fn instance_of(input: &Op, ty: &SeqType, cx: &Cx<'_>) -> R<bool> {
+    match &input.kind {
+        OpKind::LocalVariable(v) => {
+            if let Some(value) = cx.env.get(v.id) {
+                return Ok(matches_type(value.as_slice(), ty));
+            }
+        }
+        OpKind::ContextItem => {
+            if let Some(f) = &cx.focus {
+                return Ok(matches_type(std::slice::from_ref(&f.item), ty));
+            }
+        }
+        _ => {}
+    }
+    values(input, cx).map(|v| matches_type(&v, ty))
 }
 
 /// Whether `op` never gives a number: always one boolean, or only nodes.
@@ -1069,6 +1204,7 @@ pub(crate) fn may_be_single(op: &Op) -> bool {
             | OpKind::ContextItem
             | OpKind::Arithmetic { .. }
             | OpKind::Unary { .. }
+            | OpKind::UserCall { .. }
     )
 }
 
@@ -1194,12 +1330,15 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 },
             )
         }
-        OpKind::UserCall { function, args } => result(
-            args.iter()
-                .map(|a| argument(a, &cx))
-                .collect::<R<Vec<_>>>()
-                .and_then(|args| crate::functions::call_user_with(*function, args, &cx, span)),
-        ),
+        OpKind::UserCall { function, args } => {
+            use crate::functions::Returned;
+            match declared_call(*function, args, &cx, span) {
+                Ok(Returned::Single(None)) => empty(),
+                Ok(Returned::Single(Some(item))) => one(item),
+                Ok(Returned::List(items)) => from_vec(items),
+                Err(e) => fail(e),
+            }
+        }
         OpKind::FunctionRef(r) => one(crate::functions::reference(r.clone(), &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
         OpKind::MapConstructor(entries) => result(crate::functions::map_constructor(entries, &cx)),
@@ -1477,9 +1616,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 Err(e) => fail(e),
             }
         }
-        OpKind::InstanceOf { input, ty } => {
-            boolean(values(input, &cx).map(|v| matches_type(&v, ty)))
-        }
+        OpKind::InstanceOf { input, ty } => boolean(instance_of(input, ty, &cx)),
         OpKind::TreatAs { input, ty } => match values(input, &cx) {
             Ok(v) if matches_type(&v, ty) => from_vec(v),
             Ok(_) => fail(DynamicError::w3c(
@@ -1601,7 +1738,24 @@ fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
             None => values(op, cx).map(Sequence::from),
         },
         OpKind::Variable { name, source } => global_sequence(name, source, cx, op.span),
-        _ => values(op, cx).map(Sequence::from),
+        _ => {
+            // One value, such as `$i + 1`, without a stream and a list.
+            if may_be_single(op)
+                && let Some(value) = single(op, cx)
+            {
+                return Ok(match value? {
+                    None => Sequence::empty(),
+                    Some(item) => {
+                        let _held = cx
+                            .ctx()
+                            .interrupt
+                            .reserve(crate::item_size(&item), op.span)?;
+                        Sequence::one(item)
+                    }
+                });
+            }
+            values(op, cx).map(Sequence::from)
+        }
     }
 }
 

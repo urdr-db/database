@@ -161,6 +161,9 @@ What the stages of that work changed, in instructions per item, each measured be
 | 3a: calls of built-in functions | `builtin` | 4,118 | 2,872 |
 | | `xslt-copy` | 21,751 | 21,089 |
 | | `xslt-templates` | 37,112 | 34,720 |
+| 3b: calls of declared functions, and type tests as conditions | `call` | 2,934 | 2,113 |
+| | `xslt-copy` | 21,177 | 17,390 |
+| | `xslt-templates` | 35,057 | 30,495 |
 
 A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112.
 
