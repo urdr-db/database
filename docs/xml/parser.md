@@ -234,6 +234,13 @@ allocation, and a tree is freed block by block instead of node by
 node. With that the dictionary's tree takes 128 MB instead of 180, and
 building it 2.19 thousand million instructions instead of 2.34.
 
+A small tree, such as an element a query constructs, pays for none of
+this: the first block lies in the tree itself and starts at 64 bytes,
+and a new `TreeBuilder::fragment` owns no memory until it is given a
+node. Constructing a small element takes six allocations fewer than
+before (`construct` in `urdr-evalbench`: 9,940 instructions for each
+element instead of 10,364).
+
 `Parser::entity_location` gives the location of the external entity
 being read, and `TreeBuilder::event_of` notes it for the elements
 written in the entity (a builder used as a `Handler` is told it with

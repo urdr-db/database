@@ -133,7 +133,7 @@ pub struct Tree {
     nodes: Vec<Node>,
     /// The values of all nodes, one after the other in blocks
     /// ([`Node::value_block`]).
-    values: Vec<String>,
+    values: Values,
     /// The namespace declarations of the elements that have any, as
     /// `(prefix, uri)` ([`Node::namespaces`]).
     declarations: Vec<Vec<Binding>>,
@@ -149,10 +149,13 @@ pub struct Tree {
     /// The ID values of the tree, built the first time `fn:id` or
     /// `fn:element-with-id` asks: the tree never changes.
     ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
+}
+
+thread_local! {
     /// The binding of the `xml` prefix, which every element has in scope:
-    /// made once, so that asking for an element's namespaces makes no
-    /// string.
-    xml: Binding,
+    /// made once on each thread, so that asking for an element's
+    /// namespaces makes no string and building a tree makes none either.
+    static XML_BINDING: Binding = (Arc::from("xml"), Arc::from(XML_NS));
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -187,7 +190,7 @@ impl Tree {
     fn value(&self, node: &Node) -> &str {
         let start = node.value_start as usize;
         self.values
-            .get(node.value_block as usize)
+            .get(node.value_block)
             .and_then(|block| block.get(start..start + node.value_len as usize))
             .unwrap_or_default()
     }
@@ -298,7 +301,7 @@ impl TreeSource for Tree {
             return Vec::new();
         }
         let mut out: Vec<Binding> = Vec::with_capacity(4);
-        out.push(self.xml.clone());
+        out.push(XML_BINDING.with(Clone::clone));
         // Prefixes an element nearer to `node` undeclared: a declaration
         // further up does not bring them back. Few documents have any.
         let mut undeclared: Vec<&Arc<str>> = Vec::new();
@@ -452,7 +455,7 @@ impl TreeSource for Tree {
 pub struct TreeBuilder {
     nodes: Vec<Node>,
     /// See [`Tree::values`].
-    values: Vec<String>,
+    values: Values,
     /// See [`Tree::declarations`].
     declarations: Vec<Vec<Binding>>,
     /// Open document and element nodes.
@@ -501,44 +504,71 @@ fn value_too_large() -> XmlError {
     )
 }
 
-/// Writes `value` after the values in `blocks`: the block it is in, where
-/// it starts there, and its length.
-#[inline]
-fn store(blocks: &mut Vec<String>, value: &str) -> Result<(u32, u32, u32), XmlError> {
-    // Nearly every value fits in the last block as it is.
-    let last = blocks.len().wrapping_sub(1);
-    if let Some(block) = blocks.last_mut()
-        && block.capacity() - block.len() >= value.len()
-        && let (Ok(index), Ok(start), Ok(len)) = (
-            u32::try_from(last),
-            u32::try_from(block.len()),
-            u32::try_from(value.len()),
-        )
-    {
-        block.push_str(value);
-        return Ok((index, start, len));
-    }
-    store_with_room(blocks, value)
+/// The room the first block of a tree's values starts with: the values
+/// of a small tree, such as an element a query constructs, fit in it, so
+/// that tree has one allocation for all its values.
+const FIRST_BLOCK: usize = 64;
+
+/// The values of a tree's nodes, one after the other in blocks. The
+/// first block lies in the tree itself and the others in a list, so a
+/// tree whose values fit in one block has no list.
+#[derive(Debug, Default)]
+struct Values {
+    first: String,
+    more: Vec<String>,
 }
 
-/// [`store`], when the last block has no room for `value` as it is.
-#[cold]
-fn store_with_room(blocks: &mut Vec<String>, value: &str) -> Result<(u32, u32, u32), XmlError> {
-    let len = u32::try_from(value.len()).map_err(|_| value_too_large())?;
-    // A block that has reached its size is left as it is.
-    if blocks.last().is_none_or(|b| b.capacity() >= BLOCK) {
-        // The first block starts small and grows; a tree that fills it
-        // is a large one, and its later blocks are whole from the start.
-        let room = if blocks.is_empty() { 0 } else { BLOCK };
-        blocks.push(String::with_capacity(room.max(value.len())));
+impl Values {
+    /// Block `block`: 0 is the first.
+    #[inline]
+    fn get(&self, block: u32) -> Option<&str> {
+        match block.checked_sub(1) {
+            None => Some(&self.first),
+            Some(b) => self.more.get(b as usize).map(String::as_str),
+        }
     }
-    let index = u32::try_from(blocks.len() - 1).map_err(|_| too_large())?;
-    let Some(block) = blocks.last_mut() else {
-        return Err(too_large());
-    };
-    let start = u32::try_from(block.len()).map_err(|_| value_too_large())?;
-    block.push_str(value);
-    Ok((index, start, len))
+
+    /// Writes `value` after the values held: the block it is in, where it
+    /// starts there, and its length.
+    #[inline]
+    fn store(&mut self, value: &str) -> Result<(u32, u32, u32), XmlError> {
+        // Nearly every value fits in the last block as it is.
+        let index = self.more.len();
+        let block = self.more.last_mut().unwrap_or(&mut self.first);
+        if block.capacity() - block.len() >= value.len()
+            && let (Ok(index), Ok(start), Ok(len)) = (
+                u32::try_from(index),
+                u32::try_from(block.len()),
+                u32::try_from(value.len()),
+            )
+        {
+            block.push_str(value);
+            return Ok((index, start, len));
+        }
+        self.store_with_room(value)
+    }
+
+    /// [`Self::store`], when the last block has no room for `value` as it
+    /// is.
+    #[cold]
+    fn store_with_room(&mut self, value: &str) -> Result<(u32, u32, u32), XmlError> {
+        let len = u32::try_from(value.len()).map_err(|_| value_too_large())?;
+        // A block that has reached its size is left as it is. The first
+        // block starts small and grows; a tree that fills it is a large
+        // one, and its later blocks are whole from the start.
+        if self.more.last().unwrap_or(&self.first).capacity() >= BLOCK {
+            self.more
+                .push(String::with_capacity(BLOCK.max(value.len())));
+        }
+        let index = u32::try_from(self.more.len()).map_err(|_| too_large())?;
+        let block = self.more.last_mut().unwrap_or(&mut self.first);
+        if block.capacity() == 0 {
+            block.reserve(FIRST_BLOCK.max(value.len()));
+        }
+        let start = u32::try_from(block.len()).map_err(|_| value_too_large())?;
+        block.push_str(value);
+        Ok((index, start, len))
+    }
 }
 
 fn too_large() -> XmlError {
@@ -552,25 +582,12 @@ impl TreeBuilder {
     /// A builder for a new document.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            nodes: vec![Node::new(NodeKind::Document, NONE)],
-            values: Vec::new(),
-            declarations: Vec::new(),
-            open: vec![0],
-            last_child: vec![NONE],
-            text: String::new(),
-            text_unescaped: false,
-            names: HashMap::new(),
-            recent: Vec::new(),
-            document_uri: None,
-            base_uri: None,
-            unparsed: HashMap::new(),
-            fragment: false,
-            entities: Vec::new(),
-            entity_location: None,
-            entity_depths: Vec::new(),
-            entity_bases: HashMap::new(),
-        }
+        let mut builder = Self::fragment();
+        builder.nodes.push(Node::new(NodeKind::Document, NONE));
+        builder.open.push(0);
+        builder.last_child.push(NONE);
+        builder.fragment = false;
+        builder
     }
 
     /// A builder for one constructed node of any kind (XQuery node
@@ -581,14 +598,29 @@ impl TreeBuilder {
     /// [`text`](Self::text), [`comment`](Self::comment),
     /// [`processing_instruction`](Self::processing_instruction),
     /// [`namespace`](Self::namespace) and [`end`](Self::end).
+    ///
+    /// A new builder owns no memory: a small node costs what its own
+    /// nodes and values take.
     #[must_use]
     pub fn fragment() -> Self {
         Self {
             nodes: Vec::new(),
+            values: Values::default(),
+            declarations: Vec::new(),
             open: Vec::new(),
             last_child: Vec::new(),
+            text: String::new(),
+            text_unescaped: false,
+            names: HashMap::new(),
+            recent: Vec::new(),
+            document_uri: None,
+            base_uri: None,
+            unparsed: HashMap::new(),
             fragment: true,
-            ..Self::new()
+            entities: Vec::new(),
+            entity_location: None,
+            entity_depths: Vec::new(),
+            entity_bases: HashMap::new(),
         }
     }
 
@@ -787,7 +819,7 @@ impl TreeBuilder {
 
     /// Gives `node` the value `value`, written after the values so far.
     fn set_value(&mut self, node: &mut Node, value: &str) -> Result<(), XmlError> {
-        (node.value_block, node.value_start, node.value_len) = store(&mut self.values, value)?;
+        (node.value_block, node.value_start, node.value_len) = self.values.store(value)?;
         Ok(())
     }
 
@@ -1064,7 +1096,7 @@ impl TreeBuilder {
             return Ok(());
         }
         let mut node = Node::new(NodeKind::Text, NONE);
-        (node.value_block, node.value_start, node.value_len) = store(&mut self.values, &self.text)?;
+        (node.value_block, node.value_start, node.value_len) = self.values.store(&self.text)?;
         // The buffer is kept for the next text node.
         self.text.clear();
         node.unescaped = unescaped;
@@ -1205,7 +1237,6 @@ impl TreeBuilder {
             entity_bases: self.entity_bases,
             unparsed: self.unparsed,
             ids: std::sync::OnceLock::new(),
-            xml: (Arc::from("xml"), Arc::from(XML_NS)),
         }))
     }
 }
@@ -1743,6 +1774,35 @@ mod tests {
         let mut b = TreeBuilder::fragment();
         b.text_root("").unwrap();
         assert_eq!(b.finish().unwrap().string_value_ref(NodeKey(0)), Some(""));
+    }
+
+    #[test]
+    fn values_go_on_in_further_blocks() {
+        // More values than one block holds, and one longer than a block:
+        // each node still reads its own.
+        let long = "x".repeat(BLOCK + 1000);
+        let mut xml = String::from("<a>");
+        for i in 0..4000 {
+            xml.push_str(&format!("<b n='{i}'>text number {i} of this document</b>"));
+        }
+        xml.push_str(&format!("<c>{long}</c><d>after</d></a>"));
+        let t = tree(&xml);
+        assert!(!t.values.more.is_empty());
+        let mut texts = 0;
+        for k in 0..t.len() as u64 {
+            let key = NodeKey(k);
+            if t.kind(key) == NodeKind::Text {
+                let v = t.string_value(key);
+                assert!(
+                    v == long
+                        || v == "after"
+                        || v == format!("text number {texts} of this document"),
+                    "{v}"
+                );
+                texts += 1;
+            }
+        }
+        assert_eq!(texts, 4002);
     }
 
     #[test]
