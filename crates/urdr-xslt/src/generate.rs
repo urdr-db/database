@@ -4941,19 +4941,14 @@ impl<'s> Gen<'s> {
 /// `xsl:copy-of` makes with `validation="preserve"`, so type annotations
 /// are kept (section 6.7). In final output state the node goes into the
 /// result tree, whose constructor copies it; in temporary output state
-/// (the tunnel's `#temporary` entry) it may be delivered as it is, so
-/// the copy is made here.
+/// and for a raw result (the tunnel's `#copies` entry) it may be
+/// delivered as it is, so the copy is made here.
 fn builtin_copy(node: Expr) -> Expr {
     let copy = construction(
         false,
         copy_nodes(node.clone(), true).unwrap_or_else(|_| node.clone()),
     );
-    let temporary = call(
-        MAP_NS,
-        "contains",
-        vec![gvar("tunnel"), string(TEMPORARY_KEY)],
-    );
-    if_(temporary, copy, node)
+    if_(delivers_nodes(), copy, node)
 }
 
 /// Whether `x` is the node being streamed (`$gen:spine`), for the
@@ -5899,8 +5894,8 @@ impl Gen<'_> {
     /// when it is an atomic value or a function. Where the node goes
     /// straight into a node being constructed, that constructor makes
     /// the copy, as for `xsl:copy-of`; where it may be delivered as it
-    /// is (see `raw_result`, and temporary output state at run time),
-    /// the copy is made here.
+    /// is (see `raw_result`, and [`COPIES_KEY`] at run time), the copy
+    /// is made here.
     fn copied_item(&self, x: &XslElement, validation: &Validation) -> Result<Expr> {
         let dot = || ex(ExprKind::ContextItem);
         let copy = copy_nodes(dot(), true)?;
@@ -5913,12 +5908,7 @@ impl Gen<'_> {
         } else if self.raw_result || !self.in_template {
             copy
         } else {
-            let temporary = call(
-                MAP_NS,
-                "contains",
-                vec![gvar("tunnel"), string(TEMPORARY_KEY)],
-            );
-            if_(temporary, copy, dot())
+            if_(delivers_nodes(), copy, dot())
         })
     }
 
@@ -6266,7 +6256,7 @@ impl Gen<'_> {
         Ok(if tunnel {
             // Templates called in temporary output state (from the
             // content of a variable, a function, a key...) run in it too.
-            let temporary = map_of(vec![(TEMPORARY_KEY.into(), fn_("true", Vec::new()))]);
+            let temporary = map_of(temporary_state());
             let inherited = if self.in_template && self.temporary {
                 call(
                     MAP_NS,
@@ -6783,6 +6773,26 @@ pub const OUTPUT_KEY: &str = "#output";
 /// The hidden tunnel entry that says templates run in temporary output
 /// state, where `xsl:result-document` is `XTDE1480`.
 pub const TEMPORARY_KEY: &str = "#temporary";
+/// The hidden tunnel entry that says a node a template delivers may be
+/// kept as it is, so an instruction that copies makes the copy itself
+/// instead of leaving it to the constructor the node goes into: set in
+/// temporary output state, and for the initial template or mode when
+/// the result is raw (no result tree is built).
+pub const COPIES_KEY: &str = "#copies";
+
+/// The tunnel entries of temporary output state.
+fn temporary_state() -> Vec<(String, Expr)> {
+    [TEMPORARY_KEY, COPIES_KEY]
+        .into_iter()
+        .map(|key| (key.to_owned(), fn_("true", Vec::new())))
+        .collect()
+}
+
+/// Whether the template runs where a node it delivers may be kept as it
+/// is ([`COPIES_KEY`]).
+fn delivers_nodes() -> Expr {
+    call(MAP_NS, "contains", vec![gvar("tunnel"), string(COPIES_KEY)])
+}
 
 /// The tunnel map entry that holds the `fn:match` element of the
 /// enclosing `xsl:matching-substring` for the templates it calls.
@@ -6970,11 +6980,11 @@ impl Gen<'_> {
             };
             // The set runs in temporary output state, as attribute
             // content does, without tunnel parameters.
-            let temporary = (TEMPORARY_KEY.to_owned(), fn_("true", Vec::new()));
+            let temporary = temporary_state();
             let state = if !self.set_reads_caller_state(i) {
-                map_of(vec![temporary])
+                map_of(temporary)
             } else if self.in_named_template() {
-                let mut entries = vec![temporary];
+                let mut entries = temporary;
                 for key in [MODE_KEY, NEXT_KEY, IMPORTS_KEY] {
                     entries.push((
                         key.to_owned(),
@@ -6983,7 +6993,7 @@ impl Gen<'_> {
                 }
                 map_of(entries)
             } else {
-                self.with_caller_state(map_of(vec![temporary]))
+                self.with_caller_state(map_of(temporary))
             };
             calls.push(call(
                 GEN_NS,
@@ -7712,6 +7722,11 @@ impl Gen<'_> {
                     // Delivered as they are, the nodes must be copies:
                     // new nodes without a parent (section 11.9.1).
                     copy_nodes(items, true)?
+                } else if self.in_template {
+                    // The constructor the nodes go into copies them,
+                    // unless the template was called where its result
+                    // is kept as it is.
+                    if_(delivers_nodes(), copy_nodes(items.clone(), true)?, items)
                 } else {
                     items
                 }

@@ -87,10 +87,12 @@ stylesheet text
      and `shallow-skip` applies templates to its members. The built-in
      rules of `shallow-copy` and `deep-copy` make copies, with the type
      annotations kept. An element or document node is always a new node;
-     a text node, attribute or other node is copied in temporary output
-     state (the `#temporary` entry of the tunnel map), where it may be
-     delivered as it is, and left to the constructor of the result tree
-     otherwise, which copies it anyway;
+     a text node, attribute or other node is copied where it may be
+     delivered as it is (the `#copies` entry of the tunnel map: in
+     temporary output state, and for the initial template or mode when
+     the result is raw, by `TransformOptions::raw` or an output
+     definition with `build-tree="no"`), and left to the constructor of
+     the result tree otherwise, which copies it anyway;
      A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
      element and attribute, which are all untyped here;
    - a pattern step whose predicates do not depend on position (no
@@ -292,8 +294,8 @@ stylesheet text
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
      variable or parameter, a sort key or a merge key passes the tunnel
-     on without it and with a `#temporary` entry (temporary output
-     state); in functions, global variables, keys and patterns the call
+     on without it and with a `#temporary` and a `#copies` entry
+     (temporary output state); in functions, global variables, keys and patterns the call
      is simply `()`. `xsl:result-document` in temporary output state is
      `XTDE1480`, known statically in variables and functions and from
      the `#temporary` entry in a template. Its markers also rise out of
@@ -459,8 +461,9 @@ stylesheet text
      element with an `xml:base` attribute of its own resolves it against
      the base URI of the instruction. `xsl:copy` of a text node,
      attribute or other node copies it where the result may be delivered
-     as it is (a variable or template with `as`, a function, temporary
-     output state), as `xsl:copy-of` does;
+     as it is (a variable or template with `as`, a function, and at
+     run time the `#copies` entry of the tunnel map), as `xsl:copy-of`
+     does;
    - a literal result element carries the stylesheet's namespaces as
      namespace nodes, the default namespace included when its own name
      has a prefix. `inherit-namespaces="no"` on it, `xsl:element` or
@@ -478,7 +481,14 @@ stylesheet text
      Where the result of `xsl:copy-of` is kept as it is (a variable,
      template or function with an `as` type), it is copied with
      `transform with {}` too, so that the copies are new nodes; a copied
-     document node keeps its unparsed entities;
+     document node keeps its unparsed entities. In a template without
+     `as` that is known only when it runs: the template may be called
+     for the content of a variable or function with `as`, or for a raw
+     result, so there `xsl:copy-of` copies when the tunnel map has the
+     `#copies` entry and hands over the nodes themselves when a
+     constructor is about to copy them. The content of an
+     `xsl:result-document` that sets `build-tree="no"` itself is not
+     told so: its copies are made only when the whole result is raw;
    - `xsl:evaluate` calls the engine function `xpath:evaluate` (decision
      `xsl-evaluate`) with the element's namespaces and
      `xpath-default-namespace`, or the in-scope namespaces of the

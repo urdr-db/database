@@ -516,3 +516,27 @@ fn a_package_runs_by_its_name() {
         "err:XTDE0040"
     );
 }
+
+#[test]
+fn a_raw_result_holds_the_copies_the_stylesheet_makes() {
+    // `xsl:copy-of` makes new nodes; with `"delivery-format": "raw"` no
+    // result tree copies them, so the stylesheet's own copy is what the
+    // query gets, not a node of the stored document.
+    let (_dir, engine) = engine();
+    let out = query(
+        &engine,
+        "admin",
+        r#"let $entry := doc("/dict/entries/e1.xml")
+           let $result := fn:transform(map {
+             "stylesheet-text": '<xsl:stylesheet version="3.0"
+                 xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+               <xsl:template match="/"><xsl:copy-of select="entry/form"/></xsl:template>
+             </xsl:stylesheet>',
+             "source-node": $entry,
+             "delivery-format": "raw"
+           })?output
+           return (string($result), exists($result/..), $result is $entry/entry/form)"#,
+    )
+    .unwrap();
+    assert_eq!(out, ["water", "false", "false"]);
+}

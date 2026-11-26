@@ -513,6 +513,18 @@ pub(crate) fn run_with(
             tunnel = Sequence::one(Item::Map(m));
         }
     }
+    // A raw result keeps the nodes the initial template or mode delivers
+    // as they are, so the instructions that copy must make their copies
+    // themselves: no result tree will.
+    let raw = options.raw || output_settings(stylesheet, None).is_ok_and(|s| !s.build_tree());
+    if raw && let Some(Item::Map(m)) = tunnel.get(0) {
+        let mut m = m.clone();
+        m.insert(
+            urdr_xdm::AtomicValue::string(crate::generate::COPIES_KEY),
+            Sequence::one(urdr_xdm::AtomicValue::boolean(true)),
+        );
+        tunnel = Sequence::one(Item::Map(m));
+    }
     variables.insert(var_name(GEN_NS, "entry-tunnel"), tunnel);
     for (i, arg) in options.function_params.iter().enumerate() {
         variables.insert(var_name(GEN_NS, &format!("arg{}", i + 1)), arg.clone());
