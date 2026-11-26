@@ -7,17 +7,19 @@ styles, images and fonts load, and none of its scripts run. Until now the
 output was framed as inline text, which inherits Studio's own policy, so
 a TEI page's stylesheet from the web never loaded.
 
-- **A page of its own.** Studio ships `preview.html` and `preview.js`. The
-  page's policy lets styles, images, fonts and media load from `https:`
-  and `http:`, and lets scripts run only from `preview.js`. Studio frames
+- **A page of its own.** Studio ships `preview.html`. The page's policy
+  lets styles, images, fonts and media load from `https:` and `http:`,
+  and runs no script but its own, named by its hash, which works in a
+  sandboxed frame on every browser engine. Studio frames
   it with `sandbox="allow-scripts"`, so the output has no origin and
   reaches neither Studio's storage nor its connection, and sends it the
   HTML by message; the page swaps it in, keeping its scroll, and keeps
   links and refresh tags from taking the frame elsewhere.
 - **Studio keeps its policy.** Only the preview page is looser. Each host
-  serves it with the preview's policy, letting Studio frame it: the
-  server (`frame-ancestors 'self'`, a core change for the maintainer's
-  review) and the desktop app.
+  lets Studio frame it: the server sends it with `frame-ancestors 'self'`
+  (a core change for the maintainer's review), and the desktop app serves
+  it on a scheme of its own, `urdr-preview`, since its web view gives the
+  app's policy to every page it serves itself.
 - **Old hosts still work.** Where the page cannot be framed, as from a
   server that sends it with Studio's policy, Studio shows the output
   inline as before, without what that policy blocks.

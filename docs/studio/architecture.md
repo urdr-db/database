@@ -224,8 +224,9 @@ Outputs and messages fill the tab as a server run's do.
 `public/preview.html`, decision `preview-page`). An HTML output is shown
 in `preview.html`, framed with `sandbox="allow-scripts"`: the page's own
 policy loads the output's web styles, images and fonts and runs only
-`preview.js`, which waits for the HTML by message, swaps it in and keeps
-the scroll. A frame of inline text would inherit Studio's policy, which
+its own script, named by its hash, which waits for the HTML by message,
+swaps it in and keeps the scroll. The desktop app serves the page on its
+`urdr-preview` scheme. A frame of inline text would inherit Studio's policy, which
 blocks them. If the page does not say it is ready within three seconds
 (a host that will not let it be framed), `HtmlPreview` falls back to an
 inline `srcdoc` frame with no sandbox rights. A stylesheet tab keeps the
