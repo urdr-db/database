@@ -290,8 +290,8 @@ pub struct DynamicContext {
     /// Decimal formats of the static context supplied by the host, for
     /// `fn:format-number`. Formats the query declares take precedence.
     pub decimal_formats: Vec<urdr_xq_plan::DecimalFormatDecl>,
-    /// The library modules `fn:load-xquery-module` may load; `None` makes
-    /// every such call fail with `FOQM0002`.
+    /// The library modules `fn:load-xquery-module` may load; `None`
+    /// switches the function off, and every call fails with `FOQM0006`.
     pub modules: Option<Arc<dyn ModuleSource>>,
     /// Runs XSLT stylesheets for `fn:transform`; `None` makes every such
     /// call fail with `urdr:NIMP0001`, which no `catch` sees.

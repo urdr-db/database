@@ -1,0 +1,2 @@
+- `urdr-xslt`: a stylesheet can call `fn:load-xquery-module`. The host offers the XQuery library modules in the new `TransformOptions::modules`; without them the function is switched off (X-05).
+- `urdr-xq-exec`: `fn:load-xquery-module` answers `FOQM0006` instead of `FOQM0002` when the host offers no module source, the code Functions and Operators gives for a function that is switched off. A source that has no module of the namespace still answers `FOQM0002` (X-05).

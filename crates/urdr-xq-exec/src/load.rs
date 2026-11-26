@@ -3,8 +3,9 @@
 //! variables and functions in a map.
 //!
 //! The module comes from the host's [`ModuleSource`]
-//! (`DynamicContext::modules`); without one every call fails with
-//! `FOQM0002`, so a query cannot make the server read files. The module is
+//! (`DynamicContext::modules`); without one the function is switched off
+//! and every call fails with `FOQM0006`, so a query cannot make the server
+//! read files. The module is
 //! analyzed and planned like an `import module`, then runs as a program of
 //! its own within the query: its functions keep their own prolog, global
 //! variables and context item, and its function items may be called from
@@ -58,9 +59,11 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
         Some(_) => return Err(error("XPTY0004", "the options must be one map", span)),
     };
     let Some(source) = cx.q.ctx.modules.clone() else {
+        // Functions and Operators 3.1, section 16.3.2: `FOQM0006` when
+        // "use of the function has been disabled".
         return Err(error(
-            "FOQM0002",
-            format!("no module with namespace '{uri}' is available"),
+            "FOQM0006",
+            "fn:load-xquery-module is not available here: this host offers no XQuery modules",
             span,
         ));
     };
