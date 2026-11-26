@@ -327,7 +327,7 @@ impl XsltProcessor for UrdrXsltProcessor {
         };
         self.schema.clone_from(&stylesheet.schema);
         let messages = Arc::new(urdr_xslt::Messages::default());
-        let mut run = match self.run(&stylesheet, request, &messages) {
+        let mut run = match self.run(&stylesheet, request, &messages, &library.0) {
             Ok((principal, result)) => {
                 let mut run = XsltRun::of(value(principal, result.output));
                 run.result_documents = result
@@ -945,6 +945,7 @@ impl UrdrXsltProcessor {
         stylesheet: &urdr_xslt::compile::Stylesheet,
         request: &XsltRequest<'_>,
         messages: &Arc<urdr_xslt::Messages>,
+        packages: &[(String, String, PathBuf)],
     ) -> Result<(Sequence, urdr_xslt::TransformResult), Failure> {
         let test = &request.test_case.test;
         let space = Arc::new(urdr_xslt::SpaceRules::of(stylesheet));
@@ -1128,6 +1129,7 @@ impl UrdrXsltProcessor {
             // processor, over the same files.
             transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
                 available: Arc::clone(&available),
+                packages: packages.to_vec(),
             })),
             max_call_depth: Some(crate::urdr::CALL_DEPTH),
             // A runaway test stops instead of holding up the run.

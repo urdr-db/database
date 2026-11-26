@@ -17,6 +17,33 @@ use super::available::Available;
 pub(crate) struct SuiteTransformer {
     /// The test's documents, collections and resources.
     pub(crate) available: Arc<Available>,
+    /// The packages the test offers, as name, version and file: those
+    /// `xsl:use-package` and the `package-name` option find.
+    pub(crate) packages: Vec<(String, String, std::path::PathBuf)>,
+}
+
+/// The packages of a [`SuiteTransformer`].
+struct Packages<'a>(&'a [(String, String, std::path::PathBuf)]);
+
+impl urdr_xslt::PackageLoader for Packages<'_> {
+    fn versions(&self, name: &str) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(n, _, _)| n == name)
+            .map(|(_, v, _)| v.clone())
+            .collect()
+    }
+
+    fn load(&self, name: &str, version: &str) -> Result<(String, Vec<u8>), String> {
+        let (_, _, file) = self
+            .0
+            .iter()
+            .find(|(n, v, _)| n == name && v == version)
+            .ok_or_else(|| format!("no package {name} {version}"))?;
+        let text =
+            std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+        Ok((super::available::file_uri(file), text))
+    }
 }
 
 impl ModuleLoader for SuiteTransformer {
@@ -43,6 +70,11 @@ impl TransformHost for SuiteTransformer {
         Ok(Some(
             Arc::clone(&self.available) as Arc<dyn AvailableDocuments>
         ))
+    }
+
+    fn packages(&self, _base: &str) -> Option<Box<dyn urdr_xslt::PackageLoader + '_>> {
+        (!self.packages.is_empty())
+            .then(|| Box::new(Packages(&self.packages)) as Box<dyn urdr_xslt::PackageLoader + '_>)
     }
 }
 

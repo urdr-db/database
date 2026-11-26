@@ -3315,3 +3315,40 @@ fn a_result_document_written_to_a_document_read_is_an_error() {
         Ok("<out><a/>false</out>".into())
     );
 }
+
+#[test]
+fn a_template_with_a_declared_type_may_write_result_documents() {
+    // The result documents written in the body are not part of the
+    // template's result, which alone has to match `as`.
+    let r = result(
+        r#"
+        <xsl:template name="xsl:initial-template" as="element(a)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document>
+          <xsl:call-template name="inner"/>
+        </xsl:template>
+        <xsl:template name="inner" as="element()+">
+          <a><xsl:result-document href="two.xml"><two/></xsl:result-document>892</a>
+        </xsl:template>
+    "#,
+    );
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap(),
+        "<a>892</a>"
+    );
+    let mut written: Vec<&str> = r.result_documents.iter().map(|d| d.href.as_str()).collect();
+    written.sort_unstable();
+    assert_eq!(written, ["one.xml", "two.xml"]);
+    // The type is still checked, on what is left.
+    let wrong = r#"<xsl:template name="xsl:initial-template" as="element(b)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document><a/>
+        </xsl:template>"#;
+    assert_eq!(error(wrong, ""), "XTTE0505");
+    let none = r#"<xsl:template name="xsl:initial-template" as="element(a)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document>
+        </xsl:template>"#;
+    assert_eq!(error(none, ""), "XTTE0505");
+}
