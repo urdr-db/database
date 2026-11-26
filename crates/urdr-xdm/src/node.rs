@@ -71,6 +71,18 @@ impl TreeId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeKey(pub u64);
 
+/// How [`TreeSource::next_below`] ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scan {
+    /// The next node asked for.
+    Found(NodeKey),
+    /// The scan read as many nodes as it was allowed and none was asked
+    /// for: it goes on when asked again from this key.
+    Paused(NodeKey),
+    /// Nothing more below the origin is asked for.
+    End,
+}
+
 /// A tree of nodes that XDM can navigate: the interface every node backend implements.
 ///
 /// Methods take a [`NodeKey`] that the same source handed out; passing a key from
@@ -139,6 +151,76 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
             last = c;
         }
         Some(last)
+    }
+
+    /// Whether [`next_below`](Self::next_below) reads this tree's nodes
+    /// in the order it keeps them, far faster than a step for each link,
+    /// so that the `descendant` axes ask it for the next node instead of
+    /// walking.
+    fn scans(&self) -> bool {
+        false
+    }
+
+    /// The next node after `after` in document order inside the subtree
+    /// of `origin`, leaving out attribute and namespace nodes: with
+    /// `kind`, the next of that kind; with `namespace` (`""` for none) or
+    /// `local`, the next whose name has that part. `after` is `origin`,
+    /// or a key this method gave for the same `origin`, so the
+    /// descendants of a node are found by asking from the node itself
+    /// and then from each answer. The origin itself is never an answer,
+    /// and an attribute or a text node has nothing below it.
+    ///
+    /// No more than `limit` nodes are read (at least one): when none of
+    /// them is an answer the scan stops with [`Scan::Paused`], so that
+    /// the caller can see whether its query was cancelled before it asks
+    /// again.
+    ///
+    /// The default goes from node to node through
+    /// [`first_child`](Self::first_child),
+    /// [`next_sibling`](Self::next_sibling) and
+    /// [`parent`](Self::parent). A tree that keeps its nodes in document
+    /// order reads through them instead and says so with
+    /// [`scans`](Self::scans).
+    fn next_below(
+        &self,
+        origin: NodeKey,
+        after: NodeKey,
+        kind: Option<NodeKind>,
+        namespace: Option<&str>,
+        local: Option<&str>,
+        limit: usize,
+    ) -> Scan {
+        let mut current = after;
+        for _ in 0..limit.max(1) {
+            current = match self.first_child(current) {
+                Some(child) => child,
+                None => {
+                    let mut n = current;
+                    loop {
+                        if n == origin {
+                            return Scan::End;
+                        }
+                        if let Some(sibling) = self.next_sibling(n) {
+                            break sibling;
+                        }
+                        let Some(parent) = self.parent(n) else {
+                            return Scan::End;
+                        };
+                        n = parent;
+                    }
+                }
+            };
+            if kind.is_none_or(|k| self.kind(current) == k)
+                && ((namespace.is_none() && local.is_none())
+                    || self.name(current).is_some_and(|q| {
+                        local.is_none_or(|l| l == q.local_name())
+                            && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                    }))
+            {
+                return Scan::Found(current);
+            }
+        }
+        Scan::Paused(current)
     }
 
     /// The first attribute of an element node.

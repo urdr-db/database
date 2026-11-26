@@ -52,7 +52,9 @@ pub use function::FunctionItem;
 pub use ids::IdIndex;
 pub use item::Item;
 pub use map::{MapKey, XdmMap};
-pub use node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource, UnparsedEntity, XML_NAMESPACE};
+pub use node::{
+    NodeHandle, NodeKey, NodeKind, Scan, TreeId, TreeSource, UnparsedEntity, XML_NAMESPACE,
+};
 pub use numeric::{Decimal, Integer};
 pub use qname::QName;
 pub use sequence::{Sequence, SequenceBuilder, SequenceIdentity};
