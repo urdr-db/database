@@ -3154,3 +3154,35 @@ fn a_result_document_has_its_uri_as_base_uri() {
         Some("sub/two.xml")
     );
 }
+
+#[test]
+fn an_untyped_value_compared_with_a_qname_uses_the_namespaces_of_its_expression() {
+    // The same comparison under the namespaces of each element it is
+    // written on (XPath 3.1, section 3.7.2: the untyped operand is cast to
+    // the type of the other, here with the expression's namespaces).
+    let body = r#"
+        <xsl:param name="u" select="xs:untypedAtomic('my:n')" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:param name="plain" select="xs:untypedAtomic('n')" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:param name="q" select="QName('urn:two', 'n')"/>
+        <xsl:template name="xsl:initial-template" xmlns:err="http://www.w3.org/2005/xqt-errors">
+            <xsl:value-of select="$u = $q" xmlns:my="urn:one"/>
+            <xsl:value-of select="'', $u = $q" xmlns:my="urn:two"/>
+            <xsl:if test="$u = $q" xmlns:my="urn:two"> if</xsl:if>
+            <xsl:if test="$u = $q" xmlns:my="urn:one"> not</xsl:if>
+            <xsl:for-each select="1 to 3" xmlns:my="urn:two">
+                <xsl:text expand-text="yes" xmlns:my="urn:one"> {$u != $q}</xsl:text>
+            </xsl:for-each>
+            <xsl:value-of select="'', $plain = $q, $plain = QName('', 'n')" xpath-default-namespace="urn:two"/>
+            <xsl:text> </xsl:text>
+            <xsl:value-of select="$u = $q" xmlns:my="urn:two" version="1.0"/>
+            <xsl:try>
+                <xsl:value-of select="$u = $q"/>
+                <xsl:catch errors="*" select="'', local-name-from-QName($err:code)"/>
+            </xsl:try>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, ""),
+        "false true if true true true true false true FONS0004"
+    );
+}

@@ -1869,6 +1869,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             };
             self.at_span((e, span), pos)
         })?;
+        self.out.xpath.named(&settings.names);
         resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
         crate::pattern::check(&e, value).map_err(|x| self.at_span(x, pos))?;
         // current-group(), current-grouping-key(), current-merge-group()
@@ -1983,6 +1984,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     .xpath
                     .expr(&a.value, pos)
                     .map_err(|x| self.at_span(x, pos))?;
+                self.out.xpath.named(&settings.names);
                 resolve_names(&mut e, &settings.names).map_err(|x| self.at_span(x, pos))?;
                 Value::Expr(e)
             }
@@ -2134,6 +2136,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
     fn avt(&mut self, value: &str, pos: Pos, settings: &Settings) -> Result<Vec<AvtPart>> {
         let mut parts =
             parse_avt(&mut self.out.xpath, value, pos).map_err(|x| self.at_span(x, pos))?;
+        self.out.xpath.named(&settings.names);
         for p in &mut parts {
             if let AvtPart::Expr(e) = p {
                 resolve_names(e, &settings.names).map_err(|x| self.at_span(x, pos))?;
