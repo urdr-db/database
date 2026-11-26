@@ -525,9 +525,14 @@ stylesheet text
      `xpath-default-namespace`, or the in-scope namespaces of the
      `namespace-context` node; its base URI and default collation; the
      parameters as variables, a `with-params` entry winning over an
-     `xsl:with-param` of the same name; the context item; and the
+     `xsl:with-param` of the same name; the context item; the
      stylesheet functions with public or final visibility as function
-     items. It checks the attributes first (`XTTE3210`, `XTTE3170`,
+     items; and, as the `function-lookup` option, a function that gives
+     the XSLT functions by name and arity, which `fn:function-lookup`
+     in the target expression asks for what the engine does not have
+     (decision `evaluate-function-lookup`). The target expression cannot
+     call those by name (section 10.4.1), and a private function of the
+     stylesheet is found neither way. It checks the attributes first (`XTTE3210`, `XTTE3170`,
      `XTTE3165`, `XTDE0030`), turns a static error of the target
      expression into `XTDE3160` and converts the result to the `as`
      type;
@@ -584,8 +589,10 @@ stylesheet text
      `XTDE1380`). A reference such as `unparsed-entity-uri#1` becomes an
      inline function that keeps the context node of the reference;
    - references to the XSLT functions (`copy-of#1`, `current#0`,
-     `system-property#1` and the rest) become inline functions that call
-     them, capturing the context item where the function reads it.
+     `system-property#1`, `key#2` and the rest) become inline functions
+     that call them, capturing the context item where the function reads
+     it (`key#2` searches the document of the context item the reference
+     was made with).
      Those whose focus does not exist inside a function item
      (`current#0`, `current-group#0` and the merge functions) raise
      their dynamic error when called. `fn:function-lookup` looks up the

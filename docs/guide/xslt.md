@@ -342,8 +342,10 @@ The expression sees the namespaces declared on the `xsl:evaluate`
 element (or those of the `namespace-context` node), its parameters as
 variables, and the stylesheet's functions marked
 `visibility="public"` or `"final"`. XSLT's own functions such as `key()`,
-`current()` and `document()` are not available in it. An expression that
-is not valid XPath fails with `err:XTDE3160`. Each different expression
+`current()` and `document()` cannot be called by name in it, as the
+standard says. It can look one up and call the result:
+`function-lookup(xs:QName('fn:key'), 3)('by-id', 'x', /)`. An expression
+that is not valid XPath fails with `err:XTDE3160`. Each different expression
 is compiled once per run, so evaluating one expression for many nodes
 stays fast.
 

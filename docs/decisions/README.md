@@ -38,6 +38,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
 | [`english-stemming`](english-stemming.md) | 2026-11-24 | `using stemming` on English text uses the Snowball stemmer of `rust-stemmers`; a configured word list wins |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
+| [`evaluate-function-lookup`](evaluate-function-lookup.md) | 2026-11-26 | `fn:function-lookup` inside `xsl:evaluate` finds the XSLT functions (`document`, `key` and the rest), through a `function-lookup` option of `xpath:evaluate`; calling them by name there stays `XTDE3160` |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
 | [`folder-import`](folder-import.md) | 2026-11-23 | A folder import stores the folder's contents in the given collection, sub-folders as sub-collections, and takes XML, schemas, stylesheets and query files; Studio's Upload folder does the same in the open collection |

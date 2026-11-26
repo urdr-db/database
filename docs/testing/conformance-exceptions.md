@@ -94,8 +94,8 @@ Their tests do not apply. Each feature could be added later to bring its tests i
   - **Holdout tests** (4), by what they ask for and not by name; their sources are not read:
     - one expects `XQST0059` or `FOQM0006` from `fn:load-xquery-module` for a namespace no module has, where Functions and Operators 3.1 gives `FOQM0002`, which Urdr raises;
     - one expects `XTDE3530` from an `xsl:try` with `rollback-output="no"`, where XSLT 3.0 (section 8.3.1) leaves it to the implementation whether the error can be caught, and Urdr catches it;
-    - one, about `xsl:evaluate`, gets `XPTY0004` for a dynamic function call where `XTDE3160` is among the errors it accepts;
+    - one, about `xsl:evaluate`, looks up `document()` with `fn:function-lookup` and reads a document from a web server, which the runner does not do (it needs the network, like the two `unparsed-text` tests above). The lookup itself works (decision `evaluate-function-lookup`); the test also accepts `XTDE3160`, which a lookup may not raise;
     - one, about `xsl:result-document`, gets a serialized result that differs from the expected one.
 
-    The first two ask for more than the specifications say. The causes of the other two are not known.
+    The first two ask for more than the specifications say, the third needs the network, and the cause of the fourth is not known.
 - **XQFTTS:** 7 tests. Two use the suite's default stop-word list, which Urdr does not have. One expects `AIDS` not to stem to `AID`. Two search Chinese text, which Urdr does not cut into words. Two, `xquery-xpath-composability-queries-results-q9` and `q9b`, find a different set of books for a `window` with stemming. See [XQFTTS](xqftts.md).
