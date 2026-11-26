@@ -276,6 +276,16 @@ and then its children. A node's key is its place in that list, so
 "comes earlier in the document" is simply "has a smaller key", and every
 node below an element sits between the element and its last descendant.
 
+That is also how the tree finds the nodes below a node for the
+`descendant` axes (`TreeSource::next_below`): it reads the list from the
+node to its last descendant and gives the next node of the kind or the
+name asked for, instead of going from each node to its first child, its
+next sibling or back to its parent
+([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)). It
+reads a limited number of nodes for one question and says where it
+stopped, so that a query looking for something rare in a large document
+can still be cancelled.
+
 The tree keeps what the XPath data model sees, not what the author typed:
 entity references are expanded, CDATA sections become plain text,
 neighbouring pieces of text are merged into one text node, and whitespace

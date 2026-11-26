@@ -6,11 +6,16 @@
 //! step backwards one node at a time on trees that link backward
 //! ([`TreeSource::links_backward`]); on others they collect a parent's
 //! children, and `preceding` each subtree, when it gets to them.
+//!
+//! On a tree that keeps its nodes in document order
+//! ([`TreeSource::scans`]) the `descendant` axes do not walk at all for
+//! a test of a kind or a name: [`scan`] asks the tree for the next node
+//! that passes it.
 
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, TreeSource};
-use urdr_xq_plan::Axis;
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, Scan, TreeSource};
+use urdr_xq_plan::{Axis, NodeTest};
 
 type Tree = Arc<dyn TreeSource>;
 
@@ -185,6 +190,108 @@ fn siblings(tree: Tree, first: Option<NodeKey>) -> impl Iterator<Item = (Tree, N
     })
 }
 
+/// How many nodes a tree reads for [`Scanned`] before it stops to say
+/// that it has found nothing yet. The reader checks there whether the
+/// query was stopped, so a step that finds nothing in a large document
+/// is cancelled as soon as one that finds a node every time.
+pub(crate) const SCAN: usize = 1024;
+
+/// The nodes `test` selects on `axis` from `node`, found by the tree
+/// itself ([`TreeSource::next_below`]): for the `descendant` and
+/// `descendant-or-self` axes, a test of a kind or of a name, and a tree
+/// that says it [`scans`](TreeSource::scans). `None` for every other
+/// step, which is walked ([`axis`]).
+pub(crate) fn scan<'a>(node: &NodeHandle, axis: Axis, test: &'a NodeTest) -> Option<Scanned<'a>> {
+    let or_self = match axis {
+        Axis::Descendant => false,
+        Axis::DescendantOrSelf => true,
+        _ => return None,
+    };
+    let (kind, namespace, local) = match test {
+        NodeTest::AnyKind => (None, None, None),
+        NodeTest::Kind(
+            kind @ (NodeKind::Element
+            | NodeKind::Text
+            | NodeKind::Comment
+            | NodeKind::ProcessingInstruction),
+        ) => (Some(*kind), None, None),
+        NodeTest::Pi(target) => (Some(NodeKind::ProcessingInstruction), None, Some(&**target)),
+        NodeTest::Name {
+            kind: NodeKind::Element,
+            namespace,
+            local,
+        } => (
+            Some(NodeKind::Element),
+            namespace.as_deref(),
+            local.as_deref(),
+        ),
+        _ => return None,
+    };
+    if !node.tree().scans() || node.namespace_owner().is_some() {
+        return None;
+    }
+    // The node itself, for `descendant-or-self`, is tested here: the
+    // tree finds only what is below it.
+    let own = or_self
+        && kind.is_none_or(|k| node.kind() == k)
+        && ((namespace.is_none() && local.is_none())
+            || node.name().is_some_and(|q| {
+                local.is_none_or(|l| l == q.local_name())
+                    && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+            }));
+    Some(Scanned {
+        tree: Arc::clone(node.tree()),
+        origin: node.key(),
+        own,
+        after: Some(node.key()),
+        kind,
+        namespace,
+        local,
+    })
+}
+
+/// The nodes of [`scan`], in document order. An item is `None` where the
+/// tree stopped without a node ([`SCAN`]): whoever reads it sees there
+/// whether the query goes on, as it does at every node.
+pub(crate) struct Scanned<'a> {
+    tree: Tree,
+    origin: NodeKey,
+    /// Whether the origin itself is still to be given.
+    own: bool,
+    /// Where the tree is asked from next; `None` after the last node.
+    after: Option<NodeKey>,
+    kind: Option<NodeKind>,
+    namespace: Option<&'a str>,
+    local: Option<&'a str>,
+}
+
+impl Iterator for Scanned<'_> {
+    type Item = Option<NodeHandle>;
+
+    fn next(&mut self) -> Option<Option<NodeHandle>> {
+        if self.own {
+            self.own = false;
+            return Some(Some(NodeHandle::new(Arc::clone(&self.tree), self.origin)));
+        }
+        let after = self.after?;
+        let (kind, namespace, local) = (self.kind, self.namespace, self.local);
+        match (self.tree).next_below(self.origin, after, kind, namespace, local, SCAN) {
+            Scan::Found(key) => {
+                self.after = Some(key);
+                Some(Some(NodeHandle::new(Arc::clone(&self.tree), key)))
+            }
+            Scan::Paused(key) => {
+                self.after = Some(key);
+                Some(None)
+            }
+            Scan::End => {
+                self.after = None;
+                None
+            }
+        }
+    }
+}
+
 /// Pre-order walk of the subtree below `origin`, starting at `next`.
 struct Descendants {
     tree: Tree,
@@ -305,4 +412,68 @@ fn preceding(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
             })
         })
         .map(move |k| (Arc::clone(&tree), k))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+    use urdr_xml_parse::{ParseOptions, parse_tree};
+
+    use super::*;
+
+    fn named(local: &str) -> NodeTest {
+        NodeTest::Name {
+            kind: NodeKind::Element,
+            namespace: Some(Arc::from("")),
+            local: Some(Arc::from(local)),
+        }
+    }
+
+    #[test]
+    fn a_scan_stops_between_nodes_that_are_far_apart() {
+        // 5,000 elements `a`, each with a text, then one `b`: some
+        // 10,000 nodes lie before the only node the step selects.
+        let mut xml = String::from("<r>");
+        for _ in 0..5000 {
+            xml.push_str("<a>t</a>");
+        }
+        xml.push_str("<b/></r>");
+        let tree = parse_tree(xml.as_bytes(), ParseOptions::default()).unwrap();
+        let root = tree.root_handle();
+        let b = named("b");
+        let items: Vec<Option<NodeHandle>> = scan(&root, Axis::Descendant, &b).unwrap().collect();
+        // The reader was given a chance to stop about every `SCAN` nodes.
+        let pauses = items.iter().filter(|i| i.is_none()).count();
+        assert!((9..=10).contains(&pauses), "{pauses} pauses");
+        let found: Vec<&NodeHandle> = items.iter().flatten().collect();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name().unwrap().local_name(), "b");
+        // Each node is found when it is asked for, not before.
+        let a = named("a");
+        let mut first = scan(&root, Axis::Descendant, &a).unwrap();
+        assert!(first.next().unwrap().is_some());
+        assert!(first.next().unwrap().is_some());
+        // The node itself is given by `descendant-or-self` alone, and
+        // only when it passes the test.
+        let r = root.children().next().unwrap();
+        let own = |axis, test: &NodeTest| {
+            let first = scan(&r, axis, test).unwrap().next().unwrap().unwrap();
+            first.name().unwrap().local_name().to_owned()
+        };
+        assert_eq!(own(Axis::DescendantOrSelf, &named("r")), "r");
+        assert_eq!(own(Axis::DescendantOrSelf, &named("a")), "a");
+        assert!(
+            scan(&r, Axis::Descendant, &named("r"))
+                .unwrap()
+                .all(|i| i.is_none())
+        );
+        // Other axes and other tests are walked.
+        assert!(scan(&r, Axis::Child, &a).is_none());
+        assert!(scan(&r, Axis::Following, &a).is_none());
+        let attribute = NodeTest::Kind(NodeKind::Attribute);
+        assert!(scan(&r, Axis::Descendant, &attribute).is_none());
+        let document = NodeTest::Kind(NodeKind::Document);
+        assert!(scan(&root, Axis::DescendantOrSelf, &document).is_none());
+    }
 }

@@ -1941,7 +1941,10 @@ A running query can be stopped from outside through
 its time limit passes (`urdr:TIME0001`). Every axis step checks the
 interrupt at each node it visits, so even a query that has not produced a
 result yet stops within a few hundred nodes. The check is one atomic
-read; the clock is read once every 256 checks.
+read; the clock is read once every 256 checks. A step whose nodes the
+tree finds itself (the `descendant` axes of a parsed tree, below) checks
+at each node found, and each time the tree has read 1,024 nodes without
+finding one.
 
 Every value the evaluator collects (a `let` binding, function arguments,
 the right side of a general comparison, the input of `last()`) counts
@@ -2133,6 +2136,26 @@ order, so it can step back to the node before
 document. A tree without backward links reads a parent's children from
 the first to find the siblings before a node, and `preceding` reads each
 earlier sibling's subtree only when the axis reaches it.
+
+The `descendant` and `descendant-or-self` axes do not walk a parsed or
+constructed tree either. Its nodes are one table in document order
+([parser](../xml/parser.md#in-memory-trees-tree-module-p1-01)), so what
+lies below a node is the table from that node to its last descendant,
+and the tree reads through it for the next node the step selects
+(`TreeSource::next_below`, with `scans` true): a node of one kind (`*`,
+`text()`, `comment()`, `processing-instruction()`, `node()`), a
+processing instruction by its target, or an element by its name, its
+namespace or its local name. Going from node to node instead takes a
+call for the first child, the next sibling or the parent of each node,
+and two more for its kind and its name, whether or not the step selects
+it. The evaluator asks for one node at a time, so `(//v)[2]` and
+`exists(//v)` still stop at the node that decides, and predicates count
+as before. The tree reads at most 1,024 nodes for one question and says
+where it stopped, which is where the step checks the interrupt between
+two nodes that are far apart. Every other test (an attribute, a schema
+type, `document-node()`), every other axis and every other tree is
+walked from node to node: a stored document, which answers `//name`
+from its path index where it has one, and a typed or validated tree.
 
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the

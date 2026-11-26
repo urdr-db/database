@@ -24,7 +24,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId, TreeSource, XML_NAMESPACE};
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, Scan, TreeId, TreeSource, XML_NAMESPACE};
 
 use crate::error::{ErrorKind, XmlError};
 use crate::{AttributeType, Event, ParseOptions, Parser};
@@ -284,6 +284,65 @@ impl TreeSource for Tree {
             i = i.checked_sub(1)?;
         }
         Some(NodeKey(i as u64))
+    }
+
+    fn scans(&self) -> bool {
+        true
+    }
+
+    /// The nodes are in document order, an element's attributes just
+    /// after it, so what lies below `origin` is the table from the node
+    /// after it up to its last descendant: the scan reads that, with no
+    /// step from one node's links to the next.
+    fn next_below(
+        &self,
+        origin: NodeKey,
+        after: NodeKey,
+        kind: Option<NodeKind>,
+        namespace: Option<&str>,
+        local: Option<&str>,
+        limit: usize,
+    ) -> Scan {
+        if matches!(kind, Some(NodeKind::Attribute | NodeKind::Namespace)) {
+            return Scan::End;
+        }
+        let (Ok(first), Ok(after)) = (usize::try_from(origin.0), usize::try_from(after.0)) else {
+            return Scan::End;
+        };
+        // An attribute's last descendant is no node, and so no index.
+        let Some(last) = (self.nodes.get(first))
+            .map(|n| n.last_descendant as usize)
+            .filter(|&last| last < self.nodes.len())
+        else {
+            return Scan::End;
+        };
+        let start = after.max(first).saturating_add(1);
+        if start > last {
+            return Scan::End;
+        }
+        let end = last.min(start.saturating_add(limit.max(1) - 1));
+        let Some(nodes) = self.nodes.get(start..=end) else {
+            return Scan::End;
+        };
+        let found = if namespace.is_none() && local.is_none() {
+            match kind {
+                Some(kind) => nodes.iter().position(|n| n.kind == kind),
+                None => nodes.iter().position(|n| n.kind != NodeKind::Attribute),
+            }
+        } else {
+            nodes.iter().position(|n| {
+                kind.map_or(n.kind != NodeKind::Attribute, |kind| n.kind == kind)
+                    && n.name.as_ref().is_some_and(|q| {
+                        local.is_none_or(|l| l == q.local_name())
+                            && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                    })
+            })
+        };
+        match found {
+            Some(i) => Scan::Found(NodeKey((start + i) as u64)),
+            None if end == last => Scan::End,
+            None => Scan::Paused(NodeKey(end as u64)),
+        }
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
@@ -1803,6 +1862,166 @@ mod tests {
             }
         }
         assert_eq!(texts, 4002);
+    }
+
+    /// The nodes below `origin` that are no attributes, found link by
+    /// link.
+    fn nodes_below(t: &Tree, origin: NodeKey, out: &mut Vec<NodeKey>) {
+        let mut child = t.first_child(origin);
+        while let Some(c) = child {
+            out.push(c);
+            nodes_below(t, c, out);
+            child = t.next_sibling(c);
+        }
+    }
+
+    /// What `next_below` finds below `origin`, asked again from each
+    /// answer and each pause, reading `limit` nodes at a time.
+    fn scanned(
+        t: &dyn TreeSource,
+        origin: NodeKey,
+        kind: Option<NodeKind>,
+        name: (Option<&str>, Option<&str>),
+        limit: usize,
+    ) -> Vec<NodeKey> {
+        let mut found = Vec::new();
+        let mut after = origin;
+        loop {
+            match t.next_below(origin, after, kind, name.0, name.1, limit) {
+                Scan::Found(next) => {
+                    found.push(next);
+                    after = next;
+                }
+                Scan::Paused(at) => {
+                    assert_ne!(at, after, "a pause goes forward");
+                    after = at;
+                }
+                Scan::End => return found,
+            }
+        }
+    }
+
+    /// A tree that answers `next_below` as a source does that has only
+    /// its links: with the default of [`TreeSource`].
+    #[derive(Debug)]
+    struct Linked(Arc<Tree>);
+
+    impl TreeSource for Linked {
+        fn tree_id(&self) -> TreeId {
+            self.0.tree_id()
+        }
+        fn kind(&self, node: NodeKey) -> NodeKind {
+            self.0.kind(node)
+        }
+        fn name(&self, node: NodeKey) -> Option<QName> {
+            self.0.name(node)
+        }
+        fn string_value(&self, node: NodeKey) -> String {
+            self.0.string_value(node)
+        }
+        fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+            self.0.parent(node)
+        }
+        fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+            self.0.first_child(node)
+        }
+        fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+            self.0.next_sibling(node)
+        }
+        fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+            self.0.first_attribute(node)
+        }
+        fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
+            self.0.next_attribute(node)
+        }
+        fn root(&self) -> NodeKey {
+            self.0.root()
+        }
+        fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+            self.0.in_scope_namespaces(node)
+        }
+        fn base_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+            self.0.base_uri(node)
+        }
+        fn document_uri(&self, node: NodeKey) -> Option<Arc<str>> {
+            self.0.document_uri(node)
+        }
+        fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+            self.0.compare(a, b)
+        }
+    }
+
+    #[test]
+    fn the_next_node_below_is_found_in_the_table() {
+        // Attributes, text, comments and elements of other names lie
+        // between; names differ by prefix, by namespace and by local name.
+        let t = tree(
+            "<a xmlns:p='u' xmlns:q='u' x='1'>t<b y='2'><p:b/><!--c--><b>u<q:b z='3'/></b></b>\
+             <c><b/><?b d?></c><p:b>v</p:b><b/></a>",
+        );
+        assert!(t.scans());
+        let linked = Linked(tree(
+            "<a xmlns:p='u' xmlns:q='u' x='1'>t<b y='2'><p:b/><!--c--><b>u<q:b z='3'/></b></b>\
+             <c><b/><?b d?></c><p:b>v</p:b><b/></a>",
+        ));
+        assert!(!linked.scans());
+        let kinds = [
+            None,
+            Some(NodeKind::Element),
+            Some(NodeKind::Text),
+            Some(NodeKind::Comment),
+            Some(NodeKind::ProcessingInstruction),
+            Some(NodeKind::Attribute),
+        ];
+        let names = [
+            (None, None),
+            (Some(""), Some("b")),
+            (Some("u"), Some("b")),
+            (None, Some("b")),
+            (Some("u"), None),
+            (Some(""), None),
+            (Some("u"), Some("c")),
+        ];
+        for origin in 0..t.len() as u64 {
+            let origin = NodeKey(origin);
+            let mut all = Vec::new();
+            if !matches!(t.kind(origin), NodeKind::Attribute) {
+                nodes_below(&t, origin, &mut all);
+            }
+            for kind in kinds {
+                for name in names {
+                    let expected: Vec<NodeKey> = all
+                        .iter()
+                        .copied()
+                        .filter(|&k| kind.is_none_or(|kind| t.kind(k) == kind))
+                        .filter(|&k| {
+                            name == (None, None)
+                                || t.name(k).is_some_and(|q| {
+                                    name.0.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                                        && name.1.is_none_or(|l| l == q.local_name())
+                                })
+                        })
+                        .collect();
+                    for limit in [0, 1, 2, 3, 1000] {
+                        let says = format!("{origin:?} {kind:?} {name:?} {limit}");
+                        assert_eq!(scanned(&*t, origin, kind, name, limit), expected, "{says}");
+                        if t.kind(origin) != NodeKind::Attribute {
+                            assert_eq!(
+                                scanned(&linked, origin, kind, name, limit),
+                                expected,
+                                "linked {says}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // A key of no node finds nothing.
+        let none =
+            |origin, after| t.next_below(NodeKey(origin), NodeKey(after), None, None, None, 9);
+        assert_eq!(none(999, 999), Scan::End);
+        assert_eq!(none(0, 999), Scan::End);
+        assert_eq!(none(u64::MAX, 0), Scan::End);
     }
 
     #[test]
