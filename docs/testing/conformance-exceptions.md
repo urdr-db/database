@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,755 | 85 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,756 | 84 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -82,13 +82,13 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 76 visible and 9 holdout tests. Of the visible ones, 31 are listed above as departures or as tests believed wrong. The others:
+- **XSLT:** 75 visible and 9 holdout tests. Of the visible ones, 31 are listed above as departures or as tests believed wrong. The others:
   - **Schemas the validator does not read yet, or validation Urdr does differently** (8): `catalog-009` (imports the schema for schemas, whose built-in types are defined twice then), `import-schema-164` (a defaulted attribute in a namespace that has no prefix on the element), `validation-0108` (an element validated against `xs:untypedAtomic` is not annotated with it), `streamable-021`, `-042`, `-043` (`xsl:source-document` validates against a schema the stylesheet does not import), `-147`, `-149`.
   - **Streamability the analysis decides differently** (7): `si-fork-953`, `streamable-141`, `su-ascent-903` and `su-shallow-descent-903` expect `XTSE3430` that is not raised; `streamable-100` to `-102` are rejected though they are streamable.
   - **`xsl:try`** (2): both have `xsl:result-document` inside `xsl:try`, and Urdr collects result documents when the transformation ends. `try-021` expects the second document with the same URI to fail where its instruction stands, so that `xsl:catch` sees `XTDE1490`; `try-022` expects a document that was finished before the error to stay when the `xsl:try` is rolled back.
   - **`fn:transform` and `fn:load-xquery-module` inside a stylesheet** (8): `transform-001` (expects `FOXT0002` for a stylesheet that cannot be read, where Urdr answers `FOXT0003`), `-004`, `-006`, `-007`, `-008` (packages, a static expression, error codes), `load-xquery-module-002` to `-004` (the runner supplies no query modules).
   - **Serialization** (2): `output-0707` and `result-document-1407` expect the adaptive method to write a comment with a character its encoding does not have, which is `SERE0008`.
   - **Numbering** (3): `number-0111`, `-0901`, `-0902`.
-  - **Single cases** (5): `choose-0106` (an untyped value compared with a QName needs the namespaces of the expression), `document-2401`, `-2402` (`xsl:strip-space` of the package that calls `document()`), `error-1500a` (`XTDE1500` needs a record of the documents read), `error-3410a` (an accumulator that depends on itself is found only when its value is asked for).
+  - **Single cases** (4): `document-2401`, `-2402` (`xsl:strip-space` of the package that calls `document()`), `error-1500a` (`XTDE1500` needs a record of the documents read), `error-3410a` (an accumulator that depends on itself is found only when its value is asked for).
   - **The test's environment, not Urdr** (10): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `catalog-001`, `-005`, `-005b` (need `admin/catalog-schema.xsd`, which the fetch script does not check out), `docbook-001` (needs EXSLT's `exsl:document`).
 - **XQFTTS:** 7 tests. Two use the suite's default stop-word list, which Urdr does not have. One expects `AIDS` not to stem to `AID`. Two search Chinese text, which Urdr does not cut into words. Two, `xquery-xpath-composability-queries-results-q9` and `q9b`, find a different set of books for a `window` with stemming. See [XQFTTS](xqftts.md).

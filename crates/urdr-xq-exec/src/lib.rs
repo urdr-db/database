@@ -335,6 +335,13 @@ pub struct DynamicContext {
     /// the host generates can raise an error again under another code
     /// and keep where it came from.
     pub error_places: Option<Arc<dyn ErrorPlaces>>,
+    /// Gives the namespaces of the place an expression is written at,
+    /// where they differ from one expression of the main module to the
+    /// next. `None` uses the module's statically known namespaces. The
+    /// XSLT processor uses it: each element of a stylesheet has its own
+    /// namespaces. It is asked only when a general comparison casts an
+    /// `xs:untypedAtomic` value to `xs:QName`.
+    pub expression_namespaces: Option<Arc<dyn ExpressionNamespaces>>,
 }
 
 /// Where in the source an error was raised: the values a `catch` clause
@@ -356,6 +363,17 @@ pub trait ErrorPlaces: fmt::Debug + Send + Sync {
     /// for an expression that is not written in the host's source, such
     /// as code the host generated.
     fn place(&self, span: Span) -> Option<ErrorPlace>;
+}
+
+/// The namespaces in scope where an expression of the main module is
+/// written ([`DynamicContext::expression_namespaces`]).
+pub trait ExpressionNamespaces: fmt::Debug + Send + Sync {
+    /// The namespace `prefix` is bound to for the expression at `span`:
+    /// `Some(None)` when it is not bound there. The empty prefix asks for
+    /// the default namespace of element and type names. `None` for an
+    /// expression that is not written in the host's source, such as code
+    /// the host generated: the module's namespaces apply to it.
+    fn namespace(&self, span: Span, prefix: &str) -> Option<Option<String>>;
 }
 
 /// Where `fn:trace` output goes ([`DynamicContext::trace`]).

@@ -144,12 +144,15 @@ pub(crate) fn arithmetic_operand(items: Items<'_>, span: Span) -> R<Option<Atomi
 }
 
 /// A general comparison by the XPath 1.0 rules. `compare` is the value
-/// comparison the general comparison applies to each pair of values.
+/// comparison the general comparison applies to each pair of values, and
+/// `prefixes` the namespaces an untyped value compared with an `xs:QName`
+/// is cast with.
 pub(crate) fn general_comparison(
     c: Comparison,
     left: Vec<Item>,
     right: Vec<Item>,
     span: Span,
+    prefixes: &dyn urdr_xsd_types::PrefixResolver,
     compare: impl Fn(&AtomicValue, &AtomicValue) -> R<bool>,
 ) -> R<bool> {
     let single_boolean =
@@ -177,7 +180,7 @@ pub(crate) fn general_comparison(
     );
     for l in &left {
         for r in &right {
-            let (a, b) = pair(l, r, ordering, span)?;
+            let (a, b) = pair(l, r, ordering, prefixes, span)?;
             if compare(&a, &b)? {
                 return Ok(true);
             }
@@ -192,6 +195,7 @@ fn pair(
     l: &AtomicValue,
     r: &AtomicValue,
     ordering: bool,
+    prefixes: &dyn urdr_xsd_types::PrefixResolver,
     span: Span,
 ) -> R<(AtomicValue, AtomicValue)> {
     let untyped = |a: &AtomicValue| a.type_annotation() == AtomicType::UntypedAtomic;
@@ -204,7 +208,7 @@ fn pair(
         return Ok((s(l), s(r)));
     }
     let cast = |a: &AtomicValue, other: &AtomicValue| -> R<AtomicValue> {
-        urdr_xsd_types::cast(a, other.type_annotation().primitive(), &NoPrefixes)
+        urdr_xsd_types::cast(a, other.type_annotation().primitive(), prefixes)
             .map_err(|e| DynamicError::from_xdm(&e, span))
     };
     match (untyped(l), untyped(r)) {

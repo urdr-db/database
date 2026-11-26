@@ -716,6 +716,12 @@ as`, `castable as` or the constructor function) runs inside the pragma
 `urdr:namespaces`, which gives it the namespaces of the stylesheet element
 (see [evaluation](query/evaluation.md)). `xs:QName` and `xs:NOTATION`
 values cast to such types as they are, and a NOTATION casts to `xs:QName`.
+An untyped value that a general comparison compares with an `xs:QName`
+(`@ref = node-name(.)`) is cast with the namespaces of the element the
+expression is written on, and an unprefixed one is in the
+`xpath-default-namespace`: the transformer gives the evaluator the
+namespaces of each expression (`DynamicContext::expression_namespaces`),
+which `XPathText` records as the stylesheet is compiled.
 `system-property('xsl:is-schema-aware')` is `yes`.
 
 ## Streamability
