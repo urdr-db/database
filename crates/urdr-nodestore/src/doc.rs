@@ -309,15 +309,17 @@ impl Builder {
             .collect();
         Ok(StoredDocument {
             tree_id: TreeId::fresh(),
-            doc,
-            data,
-            nodes: self.nodes,
-            labels: if built { Vec::new() } else { self.labels },
-            markers: self.markers,
-            built,
-            records: records.map(OnceLock::from).unwrap_or_default(),
-            names,
-            used,
+            read: Arc::new(Read {
+                doc,
+                data,
+                nodes: self.nodes,
+                labels: if built { Vec::new() } else { self.labels },
+                markers: self.markers,
+                built,
+                records: records.map(OnceLock::from).unwrap_or_default(),
+                names,
+                used,
+            }),
             document_uri: None,
             partial: false,
         })
@@ -353,9 +355,23 @@ enum RecordRef<'a> {
 }
 
 /// A stored document, decoded. Node keys are positions in document order.
+///
+/// What was read is shared: [`again`](Self::again) gives the same document
+/// as another tree, with an identity of its own, without reading or
+/// copying it.
 #[derive(Debug)]
 pub struct StoredDocument {
     tree_id: TreeId,
+    read: Arc<Read>,
+    document_uri: Option<Arc<str>>,
+    partial: bool,
+}
+
+/// What a read gave of a document. Nothing in it changes once it is
+/// built, apart from the records, which are made once when they are
+/// asked for.
+#[derive(Debug)]
+struct Read {
     doc: u64,
     /// The bodies of the records as they are stored, at the offsets the
     /// nodes and markers give. What lies between them is not read. Empty
@@ -381,8 +397,6 @@ pub struct StoredDocument {
     /// tests, and building the name each time made up to four
     /// allocations. `None` for a name that is not in `names`.
     used: Vec<Option<(Arc<Name>, XQName)>>,
-    document_uri: Option<Arc<str>>,
-    partial: bool,
 }
 
 impl StoredDocument {
@@ -429,22 +443,40 @@ impl StoredDocument {
         self
     }
 
+    /// The same document as a tree of its own: its nodes are other nodes
+    /// than this document's (`is` is false between the two), and come
+    /// after the nodes of every tree made before. Nothing is read or
+    /// copied, the two share what was read.
+    ///
+    /// For a document kept between queries: each query gets its own
+    /// document node, as if it had read the document itself, so the
+    /// documents of one query stand in the order they were asked for.
+    #[must_use]
+    pub fn again(&self) -> Self {
+        StoredDocument {
+            tree_id: TreeId::fresh(),
+            read: Arc::clone(&self.read),
+            document_uri: self.document_uri.clone(),
+            partial: self.partial,
+        }
+    }
+
     /// The document ID in the node store.
     pub fn doc_id(&self) -> u64 {
-        self.doc
+        self.read.doc
     }
 
     /// Number of XDM nodes (attributes included).
     pub fn node_count(&self) -> usize {
-        self.nodes.len()
+        self.read.nodes.len()
     }
 
     /// The records the nodes are read from, for a document built from
     /// its records; `None` for one whose nodes are read from its bytes,
     /// also once it has built its records.
     fn source(&self) -> Option<&[Record]> {
-        if self.built {
-            self.records.get().map(Vec::as_slice)
+        if self.read.built {
+            self.read.records.get().map(Vec::as_slice)
         } else {
             None
         }
@@ -456,21 +488,21 @@ impl StoredDocument {
             Some(records) => records
                 .get(at)
                 .map_or(BodyRef::Document, |r| BodyRef::of(&r.body)),
-            None => BodyRef::read(kind, self.data.get(at..).unwrap_or_default()),
+            None => BodyRef::read(kind, self.read.data.get(at..).unwrap_or_default()),
         }
     }
 
     /// The label of the node at place `n` in document order.
     fn label_at(&self, n: usize) -> Option<&OrdPath> {
         match self.source() {
-            Some(records) => records.get(self.nodes.get(n)?.at())?.label.as_ref(),
-            None => self.labels.get(n),
+            Some(records) => records.get(self.read.nodes.get(n)?.at())?.label.as_ref(),
+            None => self.read.labels.get(n),
         }
     }
 
     /// The place in document order of the node labeled `label`.
     fn place_of(&self, label: &OrdPath) -> Option<usize> {
-        let (mut from, mut to) = (0, self.nodes.len());
+        let (mut from, mut to) = (0, self.read.nodes.len());
         while from < to {
             let mid = from + (to - from) / 2;
             match self.label_at(mid)?.cmp(label) {
@@ -484,13 +516,13 @@ impl StoredDocument {
 
     /// The records in document order, each read in place.
     fn record_refs(&self) -> impl Iterator<Item = RecordRef<'_>> {
-        let mut markers = self.markers.iter().peekable();
+        let mut markers = self.read.markers.iter().peekable();
         let mut node = 0usize;
         std::iter::from_fn(move || {
             if let Some(m) = markers.next_if(|m| m.before as usize <= node) {
                 return Some(RecordRef::Marker(self.body_at(K_MARKER, m.at)));
             }
-            let n = self.nodes.get(node)?;
+            let n = self.read.nodes.get(node)?;
             node += 1;
             Some(RecordRef::Node(node - 1, self.body_at(n.kind(), n.at())))
         })
@@ -500,11 +532,11 @@ impl StoredDocument {
     /// document read from the store builds them the first time they are
     /// asked for, and keeps them.
     pub fn records(&self) -> &[Record] {
-        self.records.get_or_init(|| {
+        self.read.records.get_or_init(|| {
             self.record_refs()
                 .map(|r| match r {
                     RecordRef::Node(i, body) => Record {
-                        label: self.labels.get(i).cloned(),
+                        label: self.read.labels.get(i).cloned(),
                         body: body.to_body(),
                     },
                     RecordRef::Marker(body) => Record {
@@ -530,15 +562,18 @@ impl StoredDocument {
     pub(crate) fn record(&self, label: &OrdPath) -> Option<&Record> {
         let n = self.place_of(label)?;
         if let Some(records) = self.source() {
-            return records.get(self.nodes.get(n)?.at());
+            return records.get(self.read.nodes.get(n)?.at());
         }
         // The markers before the node come before its record.
-        let markers = self.markers.partition_point(|m| m.before as usize <= n);
+        let markers = self
+            .read
+            .markers
+            .partition_point(|m| m.before as usize <= n);
         self.records().get(n + markers)
     }
 
     fn node(&self, node: NodeKey) -> Option<&Node> {
-        self.nodes.get(usize::try_from(node.0).ok()?)
+        self.read.nodes.get(usize::try_from(node.0).ok()?)
     }
 
     fn body(&self, node: NodeKey) -> Option<BodyRef<'_>> {
@@ -551,7 +586,7 @@ impl StoredDocument {
     }
 
     fn name_parts(&self, id: u32) -> Option<&Name> {
-        self.names.get(&id).map(|n| &**n)
+        self.read.names.get(&id).map(|n| &**n)
     }
 
     fn parse_qname(&self, id: u32) -> QName {
@@ -589,7 +624,7 @@ impl StoredDocument {
     pub fn to_xml(&self) -> String {
         // Markup takes more room than its records, which seldom take
         // less than a dozen bytes each.
-        let stored = self.data.len().max(self.nodes.len() * 12);
+        let stored = self.read.data.len().max(self.read.nodes.len() * 12);
         let mut w = EventWriter::with_capacity(stored + stored / 2);
         // The open elements, by node and name (the place of the name in
         // `used`), and the element whose start tag is still open for its
@@ -630,7 +665,7 @@ impl StoredDocument {
                 RecordRef::Node(i, body) => {
                     // The elements open inside the node's parent end
                     // before it; with no open parent, all of them do.
-                    let parent = self.nodes.get(i).and_then(|n| n.parent.get());
+                    let parent = self.read.nodes.get(i).and_then(|n| n.parent.get());
                     let inside = open
                         .iter()
                         .rposition(|(n, _)| parent.is_some_and(|p| p.0 == *n as u64));
@@ -676,13 +711,13 @@ impl StoredDocument {
 
     /// Which of the names in `used` node `i` has.
     fn name_of(&self, i: usize) -> u32 {
-        self.nodes.get(i).map_or(u32::MAX, |n| n.name)
+        self.read.nodes.get(i).map_or(u32::MAX, |n| n.name)
     }
 
     /// The prefix and local part of the name at `place` in `used`, as a
     /// tag is written with them.
     fn written_name(&self, place: u32) -> (Option<&str>, &str) {
-        match self.used.get(place as usize) {
+        match self.read.used.get(place as usize) {
             Some(Some((n, _))) => (n.prefix.as_deref(), &n.local),
             _ => (None, ""),
         }
@@ -878,7 +913,7 @@ impl TreeSource for StoredDocument {
     fn name(&self, node: NodeKey) -> Option<XQName> {
         let n = self.node(node)?;
         match n.kind() {
-            K_ELEMENT | K_ATTRIBUTE => match self.used.get(n.name as usize) {
+            K_ELEMENT | K_ATTRIBUTE => match self.read.used.get(n.name as usize) {
                 Some(Some((_, q))) => Some(q.clone()),
                 _ => None,
             },
@@ -950,7 +985,7 @@ impl TreeSource for StoredDocument {
                 };
                 let after = usize::try_from(node.0).map_or(usize::MAX, |n| n.saturating_add(1));
                 let mut out = String::new();
-                for (at, n) in self.nodes.iter().enumerate().skip(after) {
+                for (at, n) in self.read.nodes.iter().enumerate().skip(after) {
                     if !self.label_at(at).is_some_and(|l| label.is_ancestor_of(l)) {
                         break;
                     }
