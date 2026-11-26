@@ -844,14 +844,41 @@ impl UrdrXsltProcessor {
                     Some(s) => Arc::clone(s),
                     None => source_schema(env, &request.catalog.root)?,
                 };
-                node = xsd::validate_with(&schema, &node, mode).map_err(|errors| {
-                    let messages: Vec<String> =
-                        errors.iter().take(3).map(ToString::to_string).collect();
-                    Failure::Unsupported(format!(
-                        "the source is not valid: {}",
-                        messages.join("; ")
-                    ))
-                })?;
+                let validated = |node: &urdr_xdm::NodeHandle| {
+                    xsd::validate_with(&schema, node, mode).map_err(|errors| {
+                        let messages: Vec<String> =
+                            errors.iter().take(3).map(ToString::to_string).collect();
+                        Failure::Unsupported(format!(
+                            "the source is not valid: {}",
+                            messages.join("; ")
+                        ))
+                    })
+                };
+                // The document is validated as it is written. Whitespace
+                // the stylesheet strips is then left out, except in
+                // elements that validation gave simple content (section
+                // 4.4.2), and the document that is left is validated for
+                // its annotations.
+                if !space.is_empty() {
+                    let plain = urdr_xslt::SpaceRules::default();
+                    let options = ParseOptions {
+                        resolver: external
+                            .then_some(&out.available as &dyn urdr_xml_parse::EntityResolver),
+                        ..options
+                    };
+                    let whole = urdr_xslt::parse_source(&bytes, options, &plain).map_err(|e| {
+                        Failure::Unsupported(format!("cannot parse the source: {e}"))
+                    })?;
+                    let keep = urdr_xslt::SimpleContent::of(&validated(&whole.root_handle())?);
+                    if !keep.is_empty() {
+                        node = urdr_xslt::parse_validated_source(&bytes, options, space, &keep)
+                            .map_err(|e| {
+                                Failure::Unsupported(format!("cannot parse the source: {e}"))
+                            })?
+                            .root_handle();
+                    }
+                }
+                node = validated(&node)?;
             }
             for u in [&src.uri, &named, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());

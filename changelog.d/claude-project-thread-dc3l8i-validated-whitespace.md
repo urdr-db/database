@@ -1,0 +1,2 @@
+- `urdr-xslt`: in a validated source document, whitespace stays in an element whose type is a simple type or a complex type with simple content, whatever `xsl:strip-space` says (XSLT 3.0, section 4.4.2). `SimpleContent::of` a validated tree names those elements and `parse_validated_source` parses the document again without stripping them; `parse_source` is unchanged (X-05).
+- `urdr-qt3-runner`: a source the catalog asks to validate is validated as it is written, before `xsl:strip-space` applies (X-05).

@@ -8,10 +8,14 @@
 //! Whitespace in an element whose type the document's DTD declares with
 //! element content is left out as well, whatever the stylesheet declares
 //! ([`ElementContent`], decision `source-element-content`).
+//!
+//! In a validated document, whitespace in an element with simple content
+//! stays, whatever the stylesheet declares ([`SimpleContent`]).
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
+use urdr_xdm::{ContentVariety, NodeHandle, NodeKind};
 use urdr_xml_parse::doctype::{ContentSpec, DocumentType};
 use urdr_xml_parse::tree::{Tree, TreeBuilder};
 use urdr_xml_parse::{Event, ParseOptions, Parser, QName, XmlError};
@@ -181,6 +185,50 @@ impl ElementContent {
     }
 }
 
+/// The elements of a validated document whose whitespace text nodes
+/// stay whatever `xsl:strip-space` says: those whose type annotation is
+/// a simple type or a complex type with simple content (XSLT 3.0,
+/// section 4.4.2). Stripping there could make the element invalid: a
+/// value of `xs:string` with `minLength` 1 may be one space.
+///
+/// Elements are known by their place in document order, so the set is
+/// for the text the validated document was parsed from.
+#[derive(Debug, Default)]
+pub struct SimpleContent(HashSet<usize>);
+
+impl SimpleContent {
+    /// The elements with simple content in the tree of `validated`, a
+    /// document node or an element as validation annotated it.
+    #[must_use]
+    pub fn of(validated: &NodeHandle) -> Self {
+        let mut found = HashSet::new();
+        let mut seen = 0;
+        // Document order, without recursion: the next nodes to visit,
+        // last first.
+        let mut next = vec![validated.clone()];
+        while let Some(n) = next.pop() {
+            if n.kind() == NodeKind::Element {
+                let simple = n
+                    .type_annotation()
+                    .is_some_and(|t| t.content_variety() == ContentVariety::Simple);
+                if simple {
+                    found.insert(seen);
+                }
+                seen += 1;
+            }
+            let children: Vec<NodeHandle> = n.children().collect();
+            next.extend(children.into_iter().rev());
+        }
+        SimpleContent(found)
+    }
+
+    /// Whether no element has simple content.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 fn whitespace(text: &str) -> bool {
     text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
 }
@@ -198,6 +246,23 @@ pub fn parse_source(
     options: ParseOptions<'_>,
     rules: &SpaceRules,
 ) -> Result<Arc<Tree>, XmlError> {
+    parse_validated_source(input, options, rules, &SimpleContent::default())
+}
+
+/// [`parse_source`] for a document that is validated, which keeps its
+/// whitespace in elements with simple content: `keep` names them
+/// ([`SimpleContent::of`] the same text, parsed with no rules and
+/// validated). The tree returned is not validated; validating it gives
+/// the source document with its type annotations.
+///
+/// # Errors
+/// The first parse error.
+pub fn parse_validated_source(
+    input: &[u8],
+    options: ParseOptions<'_>,
+    rules: &SpaceRules,
+    keep: &SimpleContent,
+) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::new(input, options)?;
     let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
     // For each open element: whether whitespace in it is stripped, and
@@ -209,6 +274,9 @@ pub fn parse_source(
     // Known once the document type declaration is read, which is before
     // the first element.
     let mut element_content: Option<ElementContent> = None;
+    // How many start tags came before, which numbers the elements as
+    // `keep` does.
+    let mut elements = 0;
     let flush = |builder: &mut TreeBuilder,
                  pending: &mut Vec<Event>,
                  text: &mut String,
@@ -249,10 +317,9 @@ pub fn parse_source(
                 let uri = s.name.uri.as_deref().unwrap_or("");
                 let declared = element_content
                     .get_or_insert_with(|| ElementContent::of(parser.document_type()));
-                open.push((
-                    rules.strips(uri, &s.name.local) || declared.holds(&s.name),
-                    preserve,
-                ));
+                let named = rules.strips(uri, &s.name.local) && !keep.0.contains(&elements);
+                elements += 1;
+                open.push((named || declared.holds(&s.name), preserve));
             }
             Event::EndElement(_) => {
                 open.pop();
