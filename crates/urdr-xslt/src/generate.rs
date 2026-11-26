@@ -1189,10 +1189,7 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
 /// The functions XSLT adds to those of XPath, by name and arity: the
 /// ones the engine does not have.
 fn xslt_only_functions() -> impl Iterator<Item = (&'static str, u8)> {
-    XSLT_FUNCTION_REFS
-        .iter()
-        .copied()
-        .chain([("key", 2), ("key", 3), ("current-output-uri", 0)])
+    XSLT_FUNCTION_REFS.iter().copied()
 }
 
 /// Whether `local` is one of the functions XSLT adds, in the standard
@@ -1231,6 +1228,9 @@ const XSLT_FUNCTION_REFS: &[(&str, u8)] = &[
     ("unparsed-entity-uri", 2),
     ("unparsed-entity-public-id", 1),
     ("unparsed-entity-public-id", 2),
+    ("key", 2),
+    ("key", 3),
+    ("current-output-uri", 0),
 ];
 
 /// Replaces references such as `copy-of#1` to the XSLT functions that are
@@ -1277,9 +1277,9 @@ fn xslt_function_refs(e: &mut Expr) {
         }
         let local = name.local.as_str();
         let with_context = match (local, arity.as_str()) {
-            ("copy-of" | "snapshot", "0") | ("accumulator-before" | "accumulator-after", "1") => {
-                true
-            }
+            ("copy-of" | "snapshot", "0")
+            | ("accumulator-before" | "accumulator-after", "1")
+            | ("key", "2") => true,
             // A dynamic call runs without captured substrings
             // (section 15.3).
             ("regex-group", "1") => {
@@ -1294,7 +1294,8 @@ fn xslt_function_refs(e: &mut Expr) {
             ("copy-of" | "snapshot" | "stream-available", "1")
             | ("document" | "function-available", "1" | "2")
             | ("system-property" | "element-available" | "type-available", "1")
-            | ("available-system-properties", "0") => false,
+            | ("available-system-properties" | "current-output-uri", "0")
+            | ("key", "3") => false,
             _ => return Ok(()),
         };
         let n: usize = arity.parse().unwrap_or(0);
@@ -9765,11 +9766,32 @@ impl Gen<'_> {
                 )])),
             ],
         );
+        let lookup = {
+            let (n, a) = (format!("$Q{{{GEN_NS}}}n"), format!("$Q{{{GEN_NS}}}a"));
+            let cases: String = XSLT_FUNCTION_REFS
+                .iter()
+                .map(|(f, arity)| format!("case '{f}#{arity}' return {f}#{arity} "))
+                .collect();
+            let e = parse_template(
+                &format!(
+                    "function({n}, {a}) {{ \
+                       if ({n} instance of Q{{{xs}}}QName \
+                           and namespace-uri-from-QName({n}) eq '{FN_NS}') \
+                       then switch (local-name-from-QName({n}) || '#' || {a}) \
+                         {cases} default return () \
+                       else () }}",
+                    xs = crate::names::XS_NS
+                ),
+                Vec::new(),
+            )?;
+            self.prepare(e)
+        };
         let mut options = vec![
             (string("namespaces"), namespaces),
             (string("base-uri"), base),
             (string("variables"), variables),
             (string("functions"), functions),
+            (string("function-lookup"), lookup),
         ];
         if let Some(c) = &collation {
             options.push((string("default-collation"), string(c)));

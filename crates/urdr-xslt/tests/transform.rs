@@ -1061,6 +1061,94 @@ fn xsl_evaluate_compiles_its_target_expression() {
 }
 
 #[test]
+fn function_lookup_in_xsl_evaluate_finds_the_xslt_functions() {
+    // Decision `evaluate-function-lookup`: the target expression cannot
+    // call an XSLT function by name (section 10.4.1), and can look one
+    // up, as an expression of the stylesheet can.
+    const FN: &str = "http://www.w3.org/2005/xpath-functions";
+    let main = |xpath: &str| {
+        format!(
+            r#"<xsl:key name="by-id" match="b" use="@id"/>
+               <xsl:function name="f:priv" xmlns:f="urn:f"><xsl:param name="x"/><xsl:sequence select="$x"/></xsl:function>
+               <xsl:template match="/"><out><xsl:evaluate xpath="{xpath}" context-item="."/></out></xsl:template>"#
+        )
+    };
+    let lookup =
+        |name: &str, arity: u32| format!("function-lookup(QName('{FN}', '{name}'), {arity})");
+    let source = r#"<a><b id="x">found</b></a>"#;
+    // By name the function is not there: a static error of the target.
+    assert_eq!(
+        error(&main("&quot;system-property('xsl:version')&quot;"), source),
+        "XTDE3160"
+    );
+    assert_eq!(
+        run(
+            &main(&format!(
+                "&quot;{}('xsl:version')&quot;",
+                lookup("system-property", 1)
+            )),
+            source
+        ),
+        "<out>3.0</out>"
+    );
+    // One that reads the stylesheet: a key, searched in the document
+    // given as the third argument.
+    assert_eq!(
+        run(
+            &main(&format!(
+                "&quot;string({}('by-id', 'x', /))&quot;",
+                lookup("key", 3)
+            )),
+            source
+        ),
+        "<out>found</out>"
+    );
+    // `document` is found; what it reads is up to the host, which has
+    // no documents here.
+    assert_eq!(
+        error(
+            &main(&format!(
+                "&quot;{}('file:///s/none.xml')&quot;",
+                lookup("document", 1)
+            )),
+            source
+        ),
+        "FODC0002"
+    );
+    // A function whose focus a function item does not have fails when
+    // called, as it does when looked up in the stylesheet.
+    assert_eq!(
+        error(
+            &main(&format!("&quot;{}()&quot;", lookup("current", 0))),
+            source
+        ),
+        "XTDE1360"
+    );
+    // The standard functions are found as before, and what is not a
+    // function is not found: no arity that the function lacks, no
+    // private function of the stylesheet, nothing in another namespace.
+    assert_eq!(
+        run(
+            &main(&format!("&quot;{}(-2)&quot;", lookup("abs", 1))),
+            source
+        ),
+        "<out>2</out>"
+    );
+    for missing in [
+        lookup("system-property", 3),
+        lookup("no-such-function", 1),
+        "function-lookup(QName('urn:f', 'priv'), 1)".to_owned(),
+        "function-lookup(QName('urn:other', 'document'), 1)".to_owned(),
+    ] {
+        assert_eq!(
+            run(&main(&format!("&quot;exists({missing})&quot;")), source),
+            "<out>false</out>",
+            "{missing}"
+        );
+    }
+}
+
+#[test]
 fn copied_elements_keep_the_namespaces_asked_for() {
     let body = r#"
         <xsl:variable name="inner"><r xmlns="uri:r" xmlns:s="uri:s"/></xsl:variable>
@@ -1206,6 +1294,23 @@ fn xslt_functions_by_reference() {
         </xsl:template>
     "#;
     assert_eq!(error(body, "<a/>"), "XTDE1061");
+    // `key` by reference: with two arguments it searches the document of
+    // the context item the reference was made with.
+    let body = r#"
+        <xsl:key name="by-id" match="b" use="@id"/>
+        <xsl:template match="/">
+          <xsl:variable name="two" select="key#2"/>
+          <xsl:variable name="three"
+              select="function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'key'), 3)"/>
+          <xsl:variable name="uri" select="current-output-uri#0"/>
+          <r two="{(1 to 2) ! $two('by-id', 'x')}" three="{$three('by-id', 'y', /)}"
+             uri="{count($uri())}"/>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, r#"<a><b id="x">X</b><b id="y">Y</b></a>"#),
+        r#"<r two="X X" three="Y" uri="0"/>"#
+    );
 }
 
 #[test]
