@@ -403,12 +403,61 @@ struct ParameterDocument;
 
 impl urdr_xslt::ModuleLoader for ParameterDocument {
     fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
-        (uri == "file:///s/params.xml")
-            .then(|| {
-                br#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><omit-xml-declaration value="yes"/><use-character-maps><character-map character="a" map-string="AAA"/></use-character-maps></serialization-parameters>"#.to_vec()
-            })
-            .ok_or_else(|| format!("no document {uri}"))
+        match uri {
+            "file:///s/params.xml" => Ok(br#"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><omit-xml-declaration value="yes"/><use-character-maps><character-map character="a" map-string="AAA"/></use-character-maps></serialization-parameters>"#.to_vec()),
+            "file:///s/separator.xml" => Ok(br##"<serialization-parameters xmlns="http://www.w3.org/2010/xslt-xquery-serialization"><item-separator value="#absent"/></serialization-parameters>"##.to_vec()),
+            _ => Err(format!("no document {uri}")),
+        }
     }
+}
+
+#[test]
+fn item_separator_absent() {
+    // On xsl:result-document, `#absent` takes away the separator of the
+    // output definition (XSLT 3.0, section 25.1): the numbers are joined
+    // as a sequence without a separator is, by one space.
+    let r = result(
+        r##"
+        <xsl:output name="bars" method="text" build-tree="no" item-separator="|"/>
+        <xsl:output name="none" method="text" build-tree="no" item-separator="#absent"/>
+        <xsl:template name="xsl:initial-template">
+          <xsl:result-document href="a" format="bars"><xsl:sequence select="1 to 3"/></xsl:result-document>
+          <xsl:result-document href="b" format="bars" item-separator="#absent"><xsl:sequence select="1 to 3"/></xsl:result-document>
+          <xsl:result-document href="c" format="bars" item-separator="{'#abs' || 'ent'}"><xsl:sequence select="1 to 3"/></xsl:result-document>
+          <xsl:result-document href="d" format="none"><xsl:sequence select="1 to 3"/></xsl:result-document>
+          <xsl:result-document href="e" format="none" item-separator="-"><xsl:sequence select="1 to 3"/></xsl:result-document>
+          <xsl:result-document href="f" format="bars" item-separator="#absent" build-tree="yes"><x/><xsl:sequence select="1 to 3"/></xsl:result-document>
+        </xsl:template>
+    "##,
+    );
+    let texts: Vec<String> = r
+        .result_documents
+        .iter()
+        .map(|d| serialized(&d.value, &d.output))
+        .collect();
+    assert_eq!(
+        texts,
+        ["1|2|3", "1 2 3", "1 2 3", "1 2 3", "1-2-3", "1 2 3"]
+    );
+    // The principal result, by xsl:output.
+    let r = result(
+        r##"
+        <xsl:output method="text" build-tree="no" item-separator="#absent"/>
+        <xsl:template name="xsl:initial-template"><xsl:sequence select="1 to 3"/></xsl:template>
+    "##,
+    );
+    assert_eq!(serialized(&r.principal, &r.output), "1 2 3");
+    // A parameter document has no such value: there it is the string.
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0"><xsl:output method="text" build-tree="no" parameter-document="separator.xml"/><xsl:template name="xsl:initial-template"><xsl:sequence select="1 to 3"/></xsl:template></xsl:stylesheet>"#
+    );
+    let options = CompileOptions {
+        loader: Some(&ParameterDocument),
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let r = transform(&s, TransformOptions::default()).unwrap();
+    assert_eq!(serialized(&r.principal, &r.output), "1#absent2#absent3");
 }
 
 #[test]

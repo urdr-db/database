@@ -36,6 +36,26 @@ pub const SERIALIZATION_ATTRIBUTES: &[&str] = &[
     "undeclare-prefixes",
 ];
 
+/// The value of an `item-separator` attribute that sets no separator and
+/// overrides one set before it (XSLT 3.0, sections 25.1 and 26). The
+/// serialization parameter cannot be this string.
+const ABSENT: &str = "#absent";
+
+/// The name of the pair an `item-separator="#absent"` attribute makes:
+/// from there on the output definition has no item separator. A
+/// parameter document has no such value, so `#absent` in it stays the
+/// string under `item-separator`.
+const NO_ITEM_SEPARATOR: &str = "item-separator #absent";
+
+/// The pair name for the attribute `name` with `value`.
+fn pair_name<'a>(name: &'a str, value: &str) -> &'a str {
+    if name == "item-separator" && value == ABSENT {
+        NO_ITEM_SEPARATOR
+    } else {
+        name
+    }
+}
+
 /// Settings of one output definition, as written, with the namespaces
 /// that resolve the names in them.
 #[derive(Debug, Clone, Default)]
@@ -67,7 +87,8 @@ impl OutputSettings {
         }
         for &a in SERIALIZATION_ATTRIBUTES {
             if let Some(v) = e.text(a) {
-                self.pairs.push((a.to_owned(), v.to_owned(), names.clone()));
+                self.pairs
+                    .push((pair_name(a, v).to_owned(), v.to_owned(), names.clone()));
             }
         }
         if let Some(v) = e.text("build-tree") {
@@ -161,7 +182,8 @@ impl OutputSettings {
         } else {
             name
         };
-        self.pairs.push((name.to_owned(), value, names.clone()));
+        self.pairs
+            .push((pair_name(name, &value).to_owned(), value, names.clone()));
         Ok(())
     }
 
@@ -247,13 +269,16 @@ impl OutputSettings {
         set.unwrap_or(!matches!(self.method(), Some("json" | "adaptive")))
     }
 
-    /// The `item-separator`, when one is set.
+    /// The `item-separator`, when one is set. The last attribute or
+    /// parameter document that speaks of it decides, and an attribute
+    /// that says `#absent` leaves none.
     #[must_use]
     pub fn item_separator(&self) -> Option<String> {
         self.pairs
             .iter()
             .rev()
-            .find(|(n, _, _)| n == "item-separator")
+            .find(|(n, _, _)| n == "item-separator" || n == NO_ITEM_SEPARATOR)
+            .filter(|(n, _, _)| n != NO_ITEM_SEPARATOR)
             .map(|(_, v, _)| v.clone())
     }
 
@@ -299,6 +324,10 @@ impl OutputSettings {
         for (at, (name, value, names)) in self.pairs.iter().enumerate() {
             apply(&mut params, at)?;
             if name == "method" || name == "build-tree" {
+                continue;
+            }
+            if name == NO_ITEM_SEPARATOR {
+                params.item_separator = None;
                 continue;
             }
             let resolve = |prefix: &str| -> Option<String> {
