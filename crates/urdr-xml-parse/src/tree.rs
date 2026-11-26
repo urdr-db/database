@@ -42,6 +42,31 @@ type Binding = (Arc<str>, Arc<str>);
 /// Marks "no node" in the link fields.
 const NONE: u32 = u32::MAX;
 
+/// A table of fewer nodes than this grows by doubling, whatever is known
+/// of the document ([`TreeBuilder::progress`]): too few nodes say little
+/// about the rest.
+const SMALL_TABLE: usize = 4096;
+
+/// How many names a builder keeps at hand ([`recent_slot`]); a power of
+/// two.
+const RECENT_NAMES: usize = 64;
+
+/// Where a builder keeps a name at hand: a number below
+/// [`RECENT_NAMES`] made of the local name's length and its first and
+/// last bytes, which tells most names of a document apart. Two names
+/// with one number take the place in turn, and are then found by the
+/// table of all names.
+fn recent_slot(local: &str) -> usize {
+    let bytes = local.as_bytes();
+    let first = bytes.first().copied().unwrap_or(0) as usize;
+    let last = bytes.last().copied().unwrap_or(0) as usize;
+    (bytes.len() * 31 + first * 7 + last) & (RECENT_NAMES - 1)
+}
+
+/// A table with room for no more nodes than this is nearly full: one
+/// event seldom adds more (an element and its attributes).
+const NEARLY_FULL: usize = 256;
+
 #[derive(Debug, Clone)]
 struct Node {
     kind: NodeKind,
@@ -389,6 +414,10 @@ pub struct TreeBuilder {
     /// prefix it was made for, so a name seen again is found without a
     /// copy of its parts.
     names: HashMap<String, Vec<Named>>,
+    /// The names looked up last, each at the place [`recent_slot`] gives
+    /// its local name: a document uses few names again and again, and a
+    /// name found here is not hashed. Empty until a name is looked up.
+    recent: Vec<Option<QName>>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
@@ -431,6 +460,7 @@ impl TreeBuilder {
             text: String::new(),
             text_unescaped: false,
             names: HashMap::new(),
+            recent: Vec::new(),
             document_uri: None,
             base_uri: None,
             unparsed: HashMap::new(),
@@ -778,22 +808,69 @@ impl TreeBuilder {
         }
     }
 
+    /// Makes room for `nodes` more nodes at once, when a caller knows how
+    /// many are coming (a copy of a tree of known size). Without it the
+    /// table of nodes doubles as it fills, which copies it each time and
+    /// leaves it up to half unused. Room that cannot be had is not an
+    /// error: the table then grows as it would have.
+    pub fn reserve(&mut self, nodes: usize) {
+        let room = (NONE as usize).saturating_sub(self.nodes.len());
+        // Declined by the allocator, the table grows step by step.
+        let _ = self.nodes.try_reserve_exact(nodes.min(room));
+    }
+
+    /// Tells the builder that `read` of the `total` bytes of its document
+    /// are read. When the table of nodes is nearly full, it makes room
+    /// for the rest of the document at once, taking the bytes to come to
+    /// hold nodes as densely as the bytes read (and an eighth more),
+    /// instead of doubling the table again and again. A small table, and
+    /// one that still has room, is left alone, so this may be called
+    /// after every event.
+    pub fn progress(&mut self, read: u64, total: u64) {
+        let nodes = self.nodes.len();
+        if self.nodes.capacity() - nodes > NEARLY_FULL
+            || nodes < SMALL_TABLE
+            || read == 0
+            || read >= total
+        {
+            return;
+        }
+        let rest = u128::from(total - read) * nodes as u128 / u128::from(read);
+        let rest = usize::try_from(rest + rest / 8).unwrap_or(usize::MAX);
+        self.reserve(rest.saturating_add(SMALL_TABLE));
+    }
+
     fn qname(&mut self, name: &crate::QName) -> QName {
+        let slot = recent_slot(&name.local);
+        if let Some(Some(recent)) = self.recent.get(slot)
+            && recent.local_name() == name.local
+            && recent.namespace() == name.uri.as_deref()
+            && recent.prefix() == name.prefix.as_deref()
+        {
+            return recent.clone();
+        }
         let same = |n: &&Named| n.0 == name.uri && n.1 == name.prefix;
-        if let Some(known) = self
+        let known = self
             .names
             .get(name.local.as_str())
             .and_then(|v| v.iter().find(same))
-        {
-            return known.2.clone();
+            .map(|known| known.2.clone());
+        let found = known.unwrap_or_else(|| {
+            let made = QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local);
+            self.names.entry(name.local.clone()).or_default().push((
+                name.uri.clone(),
+                name.prefix.clone(),
+                made.clone(),
+            ));
+            made
+        });
+        if self.recent.is_empty() {
+            self.recent.resize(RECENT_NAMES, None);
         }
-        let made = QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local);
-        self.names.entry(name.local.clone()).or_default().push((
-            name.uri.clone(),
-            name.prefix.clone(),
-            made.clone(),
-        ));
-        made
+        if let Some(recent) = self.recent.get_mut(slot) {
+            *recent = Some(found.clone());
+        }
+        found
     }
 
     fn push(&mut self, node: Node) -> Result<u32, XmlError> {
@@ -903,64 +980,73 @@ impl TreeBuilder {
                         .insert(u64::from(pi), Arc::clone(location));
                 }
             }
-            Event::StartElement(start) => {
-                self.flush_text()?;
-                let mut node = Node::new(NodeKind::Element, NONE);
-                node.name = Some(self.qname(&start.name));
-                if !start.namespaces.is_empty() {
-                    node.namespaces = Some(
-                        start
-                            .namespaces
-                            .iter()
-                            .map(|d| {
-                                (
-                                    Arc::from(d.prefix.as_deref().unwrap_or("")),
-                                    Arc::from(d.uri.as_str()),
-                                )
-                            })
-                            .collect(),
-                    );
-                }
-                let element = self.add_child(node)?;
-                let outer = self.entity_depths.last().copied().unwrap_or(0);
-                if let Some(location) = self
-                    .entities
-                    .get(outer..)
-                    .and_then(|inner| inner.iter().rev().flatten().next())
-                {
-                    self.entity_bases
-                        .insert(u64::from(element), Arc::clone(location));
-                }
-                self.entity_depths.push(self.entities.len());
-                let mut prev = NONE;
-                for attr in &start.attributes {
-                    let mut a = Node::new(NodeKind::Attribute, element);
-                    a.name = Some(self.qname(&attr.name));
-                    a.value = Some(Arc::from(attr.value.as_str()));
-                    a.declared = attr.declared;
-                    let index = self.push(a)?;
-                    if let Some(n) = self.nodes.get_mut(index as usize) {
-                        n.last_descendant = index;
-                    }
-                    if prev == NONE {
-                        if let Some(e) = self.nodes.get_mut(element as usize) {
-                            e.first_attribute = index;
-                        }
-                    } else if let Some(p) = self.nodes.get_mut(prev as usize) {
-                        p.next = index;
-                    }
-                    prev = index;
-                }
-                self.open.push(element);
-                self.last_child.push(NONE);
+            Event::StartElement(start) => self.start(&start)?,
+            Event::EndElement(_) => self.end_tag()?,
+        }
+        Ok(())
+    }
+
+    /// Adds an element with the attributes and namespace declarations of
+    /// its start tag, and leaves it open.
+    fn start(&mut self, start: &crate::StartElement) -> Result<(), XmlError> {
+        self.flush_text()?;
+        let mut node = Node::new(NodeKind::Element, NONE);
+        node.name = Some(self.qname(&start.name));
+        if !start.namespaces.is_empty() {
+            node.namespaces = Some(
+                start
+                    .namespaces
+                    .iter()
+                    .map(|d| {
+                        (
+                            Arc::from(d.prefix.as_deref().unwrap_or("")),
+                            Arc::from(d.uri.as_str()),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        let element = self.add_child(node)?;
+        let outer = self.entity_depths.last().copied().unwrap_or(0);
+        if let Some(location) = self
+            .entities
+            .get(outer..)
+            .and_then(|inner| inner.iter().rev().flatten().next())
+        {
+            self.entity_bases
+                .insert(u64::from(element), Arc::clone(location));
+        }
+        self.entity_depths.push(self.entities.len());
+        let mut prev = NONE;
+        for attr in &start.attributes {
+            let mut a = Node::new(NodeKind::Attribute, element);
+            a.name = Some(self.qname(&attr.name));
+            a.value = Some(Arc::from(attr.value.as_str()));
+            a.declared = attr.declared;
+            let index = self.push(a)?;
+            if let Some(n) = self.nodes.get_mut(index as usize) {
+                n.last_descendant = index;
             }
-            Event::EndElement(_) => {
-                self.flush_text()?;
-                self.entity_depths.pop();
-                if self.open.len() > 1 {
-                    self.close();
+            if prev == NONE {
+                if let Some(e) = self.nodes.get_mut(element as usize) {
+                    e.first_attribute = index;
                 }
+            } else if let Some(p) = self.nodes.get_mut(prev as usize) {
+                p.next = index;
             }
+            prev = index;
+        }
+        self.open.push(element);
+        self.last_child.push(NONE);
+        Ok(())
+    }
+
+    /// Closes the element an end tag ends.
+    fn end_tag(&mut self) -> Result<(), XmlError> {
+        self.flush_text()?;
+        self.entity_depths.pop();
+        if self.open.len() > 1 {
+            self.close();
         }
         Ok(())
     }
@@ -1000,6 +1086,28 @@ impl TreeBuilder {
     }
 }
 
+impl crate::Handler for TreeBuilder {
+    fn start_element(&mut self, start: &crate::StartElement) -> Result<(), XmlError> {
+        self.start(start)
+    }
+
+    fn end_element(&mut self, _name: &crate::QName) -> Result<(), XmlError> {
+        self.end_tag()
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), XmlError> {
+        self.text.push_str(text);
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event, location: Option<&str>) -> Result<(), XmlError> {
+        if matches!(event, Event::StartEntity(_)) {
+            self.entity_location = location.map(Arc::from);
+        }
+        self.event(event)
+    }
+}
+
 /// Parses a document into a [`Tree`]. `options.base_uri` becomes the
 /// document URI and base URI (the base URI alone for an
 /// [`unnamed`](crate::ParseOptions::unnamed) document).
@@ -1010,8 +1118,9 @@ impl TreeBuilder {
 pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::from_bytes(input, options)?;
     let mut builder = TreeBuilder::located(&options);
-    while let Some(e) = parser.next_event()? {
-        builder.event_of(&parser, e)?;
+    let total = input.len() as u64;
+    while parser.read(&mut builder)? {
+        builder.progress(parser.position(), total);
     }
     builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
@@ -1029,8 +1138,9 @@ pub fn parse_document(
 ) -> Result<(Arc<Tree>, Option<crate::doctype::DocumentType>), XmlError> {
     let mut parser = Parser::from_bytes(input, options)?;
     let mut builder = TreeBuilder::located(&options);
-    while let Some(e) = parser.next_event()? {
-        builder.event_of(&parser, e)?;
+    let total = input.len() as u64;
+    while parser.read(&mut builder)? {
+        builder.progress(parser.position(), total);
     }
     builder.unparsed_entities(parser.unparsed_entities());
     let dtd = parser.document_type().cloned();
@@ -1359,6 +1469,76 @@ mod tests {
         let t = b.finish().unwrap();
         let root = t.root_handle();
         assert_eq!(root.name().unwrap().prefix(), Some("q"));
+    }
+
+    /// The tree of `xml` built from events, without a word about how
+    /// much of the document is read.
+    fn from_events(xml: &str) -> Arc<Tree> {
+        let mut parser = Parser::from_bytes(xml.as_bytes(), ParseOptions::default()).unwrap();
+        let mut builder = TreeBuilder::new();
+        while let Some(e) = parser.next_event().unwrap() {
+            builder.event_of(&parser, e).unwrap();
+        }
+        builder.finish().unwrap()
+    }
+
+    fn dump(tree: &Tree) -> Vec<String> {
+        (0..tree.len() as u64)
+            .map(|i| {
+                let k = NodeKey(i);
+                format!(
+                    "{:?} {:?} {:?} {:?} {:?} {:?}",
+                    tree.kind(k),
+                    tree.name(k),
+                    tree.parent(k),
+                    tree.next_sibling(k),
+                    tree.first_attribute(k),
+                    tree.string_value_ref(k),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn makes_room_for_the_rest_of_a_document() {
+        // Many nodes, evenly spread: the table grows once past its small
+        // start, to little more than it needs, and holds the same tree.
+        let items: String = (0..20_000)
+            .map(|i| format!("<i n='{i}'>text {i}</i>\n"))
+            .collect();
+        let xml = format!("<list>{items}</list>");
+        let even = tree(&xml);
+        assert_eq!(even.len(), 80_002);
+        assert!(
+            even.nodes.capacity() < even.len() + even.len() / 4 + 2 * SMALL_TABLE,
+            "{} nodes in room for {}",
+            even.len(),
+            even.nodes.capacity()
+        );
+        assert_eq!(dump(&even), dump(&from_events(&xml)));
+        // Nodes that come thicker at the end than at the start: the room
+        // made was too little, and more is made.
+        let sparse = "x".repeat(200);
+        let thin: String = (0..3_000).map(|_| format!("<t>{sparse}</t>")).collect();
+        let thick: String = (0..40_000).map(|_| "<d a='1'/>").collect();
+        let xml = format!("<list>{thin}{thick}</list>");
+        let uneven = tree(&xml);
+        assert_eq!(uneven.len(), 2 + 6_000 + 80_000);
+        assert_eq!(dump(&uneven), dump(&from_events(&xml)));
+    }
+
+    #[test]
+    fn room_that_cannot_be_had_is_not_an_error() {
+        let mut b = TreeBuilder::new();
+        b.reserve(usize::MAX);
+        b.reserve(10);
+        b.progress(0, 100);
+        b.progress(100, 100);
+        b.progress(200, 100);
+        b.start_element(QName::local("a"), Vec::new()).unwrap();
+        b.text("x");
+        b.end().unwrap();
+        assert_eq!(b.finish().unwrap().len(), 3);
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //!
 //! Layer: 2. See `ARCHITECTURE.md` for what this crate may depend on.
 //!
-//! [`Parser`] reads a document and returns [`Event`]s one at a time. It
+//! [`Parser`] reads a document and returns [`Event`]s one at a time, or
+//! hands each piece to a [`Handler`] where it lies ([`Parser::read`]). It
 //! checks every well-formedness rule of XML 1.0 (fifth edition) and of
 //! Namespaces in XML 1.0, reads the internal DTD subset for entities and
 //! attribute defaults, and expands entity references. Following invariant
@@ -177,6 +178,46 @@ pub enum Event {
     /// A reference to an entity that was not read: an external entity
     /// without a resolver, or one declared where the parser did not look.
     SkippedEntity(String),
+}
+
+/// Takes a document piece by piece as [`Parser::read`] reads it: what
+/// [`Parser::next_event`] gives as [`Event`]s, but with text and tags
+/// looked at where the parser has them, so that nothing is copied that
+/// the handler does not keep. A [`TreeBuilder`] is one.
+///
+/// What differs from the events: a run of text may come in several
+/// calls of [`Handler::text`] (where a character or entity reference
+/// splits it), which a handler joins as it needs; and when the document
+/// has an error, the handler may have been given text that
+/// [`Parser::next_event`] would not have returned before the error.
+pub trait Handler {
+    /// A start tag: [`Event::StartElement`].
+    ///
+    /// # Errors
+    /// Whatever stops the handler; [`Parser::read`] returns it.
+    fn start_element(&mut self, start: &StartElement) -> std::result::Result<(), XmlError>;
+
+    /// An end tag, or the end of an empty-element tag:
+    /// [`Event::EndElement`].
+    ///
+    /// # Errors
+    /// As [`Handler::start_element`].
+    fn end_element(&mut self, name: &QName) -> std::result::Result<(), XmlError>;
+
+    /// Character data, as in [`Event::Text`]; calls that follow each
+    /// other give the pieces of one text.
+    ///
+    /// # Errors
+    /// As [`Handler::start_element`].
+    fn text(&mut self, text: &str) -> std::result::Result<(), XmlError>;
+
+    /// Any other event. With [`Event::StartEntity`], `location` is where
+    /// the entity was loaded from when it is an external one: what
+    /// [`Parser::entity_location`] answers after that event.
+    ///
+    /// # Errors
+    /// As [`Handler::start_element`].
+    fn event(&mut self, event: Event, location: Option<&str>) -> std::result::Result<(), XmlError>;
 }
 
 /// Bounds on resource use, against hostile documents.
