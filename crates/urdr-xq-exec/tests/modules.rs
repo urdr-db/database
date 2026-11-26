@@ -229,10 +229,10 @@ fn load_xquery_module_errors() {
         code(run_loading(r#"load-xquery-module("urn:none")"#, source())),
         "err:FOQM0002"
     );
-    // Without a host source nothing can be loaded.
+    // Without a host source the function is switched off.
     assert_eq!(
         code(run_loading(r#"load-xquery-module("urn:m")"#, None)),
-        "err:FOQM0002"
+        "err:FOQM0006"
     );
     assert_eq!(
         code(run_loading(r#"load-xquery-module("urn:bad")"#, source())),

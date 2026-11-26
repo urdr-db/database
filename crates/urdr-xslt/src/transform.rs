@@ -70,6 +70,10 @@ pub struct TransformOptions {
     /// Runs `fn:transform` calls made by the stylesheet; `None` leaves the
     /// function without an XSLT processor (`urdr:NIMP0001`).
     pub transformer: Option<Arc<dyn urdr_xq_exec::Transformer>>,
+    /// The XQuery library modules `fn:load-xquery-module` calls made by
+    /// the stylesheet may load; `None` switches the function off
+    /// (`FOQM0006`).
+    pub modules: Option<Arc<dyn urdr_xq_exec::ModuleSource>>,
     /// Run with XML 1.1 (`urdr_xq_exec::DynamicContext::xml11`):
     /// `fn:codepoints-to-string` accepts the C0 control characters, and
     /// `fn:parse-xml` reads documents that declare XML 1.1 by its rules.
@@ -505,6 +509,7 @@ pub(crate) fn run_with(
         xpath1_compatibility: stylesheet.settings.backwards_compatible(),
         current_datetime: options.current_datetime,
         transformer: options.transformer.clone(),
+        modules: options.modules.clone(),
         trace: options
             .messages
             .clone()

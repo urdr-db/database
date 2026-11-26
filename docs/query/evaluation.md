@@ -1408,8 +1408,9 @@ it passes to the analyzer. The engine loads modules stored in a database
 runner loads the test suite's files.
 
 `fn:load-xquery-module` loads a library while the query runs, from the
-host's `DynamicContext::modules` (a `ModuleSource`). Without one, every
-call fails with `FOQM0002`, so a query cannot make the server read files;
+host's `DynamicContext::modules` (a `ModuleSource`). Without one the
+function is switched off and every call fails with `FOQM0006` (until
+26 Nov 2026 `FOQM0002`), so a query cannot make the server read files;
 the engine passes the same stored modules as for `import module`, with
 the same permission rules. The module is analyzed and planned like an
 import and then runs as a second program within the same query run: it
@@ -1420,7 +1421,8 @@ computed when it is loaded. A function item remembers which program it
 came from, so `$module("functions")(QName(...))(1)` and closures the
 module returns call into the right one. Errors: `FOQM0001` for an empty
 URI, `FOQM0002` when no module is found, `FOQM0003` for a static error
-in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1.
+in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1
+and for a host without a module source.
 
 `xpath:evaluate($expression, $options)` (namespace `urn:urdr:xpath`,
 decision `xsl-evaluate`, module `evaluate.rs`) compiles an XPath 3.1
