@@ -52,7 +52,7 @@ import { Combobox, rank, type Suggestion } from "../components/Combobox";
 import type { Lister } from "../editor/xqueryComplete";
 import { Splitter } from "../components/Splitter";
 import { editorExtensions, newState, QueryEditor, showError, type EditorHandlers } from "../editor/QueryEditor";
-import { caretPath, documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
+import { applyFix, caretPath, documentExtensions, editableSwitch, elementCommands, goToProblem, recheck, setReadOnly, type DocumentHandlers } from "../editor/documentEditor";
 import { checkWellFormed, formatXml, locate, type Problem } from "../editor/xmlcheck";
 import { highlighted, type CodeKind } from "../editor/highlight";
 import { below, useDismiss } from "../lib/dismiss";
@@ -1581,7 +1581,12 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
     outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
     client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }).then(
-      (outline) => outlines.current.set(id, { outline, key, at: Date.now(), asking: false }),
+      (outline) => {
+        outlines.current.set(id, { outline, key, at: Date.now(), asking: false });
+        // The first outline brings quick fixes to the problems found
+        // before it: check the shown tab again.
+        if (outline.found && !known?.outline && id === activeRef.current && view.current) recheck(view.current);
+      },
       // An older server, or a schema that does not load: suggest from the
       // document's own names, and ask again later.
       () => outlines.current.set(id, { outline: undefined, key, at: Date.now(), asking: false }),
@@ -2325,6 +2330,28 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                     <button type="button" className="where">
                       line {p.line}, column {p.column}
                     </button>
+                    {!!p.fixes?.length && !readOnly && (
+                      <span className="fixes" role="group" aria-label="Quick fixes">
+                        {p.fixes.map((f) => (
+                          <button
+                            key={f.title}
+                            type="button"
+                            className="btn ghost small"
+                            onClick={(e) => {
+                              // Not also a click on the problem.
+                              e.stopPropagation();
+                              if (!view.current) return;
+                              if (!applyFix(view.current, f)) onStatus("The text changed; the fixes are worked out again");
+                              // The other fixes were for the text before; the next
+                              // check brings the ones that still apply.
+                              patch(active.id, (t) => ({ problems: t.problems?.map(({ fixes: _, ...rest }) => rest) }));
+                            }}
+                          >
+                            {f.title}
+                          </button>
+                        ))}
+                      </span>
+                    )}
                   </div>
                 ))
               ))}

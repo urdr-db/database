@@ -3,7 +3,8 @@
 // Stylesheet tabs use it too.
 // It shares the workbench's one CodeMirror view; a document tab's
 // EditorState carries these extensions instead of the query ones.
-import { Compartment, EditorState, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, StateEffect, type Extension, type Text } from "@codemirror/state";
+import { fixesAt, type Fix } from "./fixes";
 import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers, tooltips } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
@@ -92,6 +93,21 @@ export function problemRange(state: EditorState, p: Problem): { from: number; to
   return { from, to: Math.min(from + Math.max(word, 1), doc.length) };
 }
 
+/** The text each fix was worked out for. */
+const fixedText = new WeakMap<Fix, Text>();
+
+/** Applies a quick fix, if the text is still the one it was made for;
+ * false when it changed since, and the problems are checked again. */
+export function applyFix(view: EditorView, fix: Fix): boolean {
+  if (fixedText.get(fix) !== view.state.doc) {
+    recheck(view);
+    return false;
+  }
+  view.dispatch({ changes: fix.changes, userEvent: "input.fix", scrollIntoView: true });
+  view.focus();
+  return true;
+}
+
 /** Moves the cursor to a problem. */
 export function goToProblem(view: EditorView, p: Problem) {
   const { from } = problemRange(view.state, p);
@@ -106,8 +122,13 @@ const editable = new Compartment();
 /** Checks the document again now, as after an edit: for when what the
  * check may do changed, such as plain http schemas being allowed. */
 export function recheck(view: EditorView) {
+  // The linter runs again only when it has something pending, which an
+  // unchanged text does not give it: this effect does.
+  view.dispatch({ effects: checkAgain.of(null) });
   forceLinting(view);
 }
+
+const checkAgain = StateEffect.define<null>();
 
 /** The editable switch alone, for another editor that `setReadOnly` sets,
  * such as a stored query file's. */
@@ -158,7 +179,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
       ...elementCommands(() => handlers.current.outline?.(tab)),
       format: () => (handlers.current.onFormat(), true),
       run: () => (handlers.current.onRun ? (handlers.current.onRun(), true) : false),
-      check: (view) => (forceLinting(view), handlers.current.onShowProblems?.(), true),
+      check: (view) => (recheck(view), handlers.current.onShowProblems?.(), true),
       findReferences: findPointers((found) => handlers.current.onFound?.(found)),
     }),
     keymap.of([
@@ -191,11 +212,27 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
             if (view.state.doc.toString() !== text) return [];
           }
           problems = mergeProblems(schema, references, languages);
+          // Quick fixes, from the schema's outline at each schema problem.
+          const outline = handlers.current.outline?.(tab);
+          if (outline?.found) {
+            problems = problems.map((p) => {
+              if (p.source !== "schema") return p;
+              const fixes = fixesAt(text, problemRange(view.state, p).from, outline, p.message);
+              for (const f of fixes) fixedText.set(f, view.state.doc);
+              return fixes.length ? { ...p, fixes } : p;
+            });
+          }
         }
         handlers.current.onProblems(tab, problems);
-        return problems.map((p) => ({ ...problemRange(view.state, p), severity: p.severity, message: p.message, source: p.source }));
+        return problems.map((p) => ({
+          ...problemRange(view.state, p),
+          severity: p.severity,
+          message: p.message,
+          source: p.source,
+          actions: p.fixes?.map((f) => ({ name: f.title, apply: (v: EditorView) => void applyFix(v, f) })),
+        }));
       },
-      { delay: CHECK_DELAY },
+      { delay: CHECK_DELAY, needsRefresh: (u) => u.transactions.some((tr) => tr.effects.some((e) => e.is(checkAgain))) },
     ),
     EditorView.updateListener.of((u) => {
       if (u.docChanged) handlers.current.onChange(tab, u.state.doc.toString());

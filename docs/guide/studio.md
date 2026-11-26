@@ -625,6 +625,14 @@ your query tabs. If it is open already, Studio switches to its tab.
   is listed twice. RELAX NG checks only that ids look right, not that
   references reach them, so Studio still checks those.
   Stylesheet tabs are not checked this way.
+- **Quick fixes.** Under a schema problem in **Problems**, and in the
+  card that pointing at its mark shows, Studio offers the fixes the
+  schema allows there: add the required attributes a start tag lacks;
+  change an element its parent does not allow to one it does (those the
+  message names first, then the closest names); change a value to one
+  the attribute takes; remove or rename an attribute the element does
+  not allow. Click one to apply it; Undo takes it back. They come from
+  the schema's outline, so they need a schema Studio could read.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and attribute values. When the document names its schema (as for
   the schema check above, in XML Schema or RELAX NG's XML syntax), the

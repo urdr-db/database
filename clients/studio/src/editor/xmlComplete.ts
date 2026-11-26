@@ -76,6 +76,12 @@ export function namesIn(text: string): ElementSpec[] {
 /** The outline element each schema spec was made from. */
 const described = new WeakMap<ElementSpec, OutlineElement>();
 
+/** The outline element `spec` was made from; undefined for a name only
+ * the document uses. */
+export function outlineDescribes(spec: ElementSpec): OutlineElement | undefined {
+  return described.get(spec);
+}
+
 const XML_NS = "http://www.w3.org/XML/1998/namespace";
 const XMLNS = /\sxmlns(?::([A-Za-z_][\w.-]*))?\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
 

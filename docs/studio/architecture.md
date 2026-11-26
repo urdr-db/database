@@ -125,6 +125,16 @@ processor (`transformOffline`), so it needs no server and sees unsaved
 text; each node's `fn:path` is placed in the text with `locate`, as
 schema problems are.
 
+**Quick fixes** (`fixes.ts`, ST-12c part 3), the extension's fixes on
+Studio's own reading of the outline (`elementSpecs`, `outlineDescribes`
+in `xmlComplete.ts`) and of the elements (`elements.ts`). The document
+linter works them out for each schema problem at its place and hands
+them to the problem (`Problem.fixes`) and to its diagnostic's actions;
+`applyFix` applies one only to the text it was made for. When the first
+outline of a tab arrives, the tab is checked again (`recheck`, which
+gives the linter a `checkAgain` effect so it runs on an unchanged text),
+so problems found before it get their fixes.
+
 **XPath colours** (`xpathColours.ts`, ST-12c): the document editor's XML
 language nests the XQuery mode (`xqueryLanguage`) over the values of
 expression attributes, by name as the extension does, and over the
