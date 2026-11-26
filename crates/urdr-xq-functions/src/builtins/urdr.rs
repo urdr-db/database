@@ -7,14 +7,16 @@
 //! (decision `disable-output-escaping`), and `urdr:attributes-first`,
 //! XSLT's rules for the attributes in the content of an element,
 //! `urdr:in-scope-namespaces`, the namespace nodes `xsl:copy` gives the
-//! copy of an element, and `urdr:xml-starts`, which XSLT's
-//! `fn:stream-available` runs on. `urdr:format-numbers`, which
-//! `xsl:number` writes its numbers with, is in [`super::xsl_number`].
+//! copy of an element, `urdr:xml-starts`, which XSLT's
+//! `fn:stream-available` runs on, and `urdr:simple-content`, the string
+//! XSLT makes of the content of an attribute or text node.
+//! `urdr:format-numbers`, which `xsl:number` writes its numbers with, is
+//! in [`super::xsl_number`].
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
 
-use super::{opt_string, required_string, string, type_error};
+use super::{atomic_string, atomize_item, opt_string, required_string, string, type_error};
 
 pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
     if local == "analyze-string" {
@@ -34,6 +36,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "format-numbers" {
         return Some(super::xsl_number::format_numbers(args));
+    }
+    if local == "simple-content" {
+        return Some(simple_content(args));
     }
     let uri = match local {
         "unparsed-entity-uri" => true,
@@ -149,6 +154,52 @@ fn attributes_first(content: &Sequence) -> XdmResult<Sequence> {
         .map(|(_, i)| i.clone())
         .collect::<Vec<_>>()
         .into())
+}
+
+/// `urdr:simple-content($items as item()*, $separator as xs:string) as
+/// xs:string`: the string the items make as the content of an attribute,
+/// text node, comment or processing instruction (XSLT 3.0, section
+/// 5.7.2). Text nodes with no characters are dropped, and text nodes that
+/// then follow one another count as one; every other item is atomized.
+/// The strings of the values are joined with `$separator` between them.
+///
+/// # Errors
+/// `FOTY0013` for a function item or map among the items, `FOTY0012` for
+/// an element whose type has no typed value.
+fn simple_content(args: &[Sequence]) -> XdmResult<Sequence> {
+    let separator = required_string(&args[1])?;
+    let mut out = String::new();
+    // Whether anything is written yet, and whether what was written last
+    // is text nodes, which the next text node continues.
+    let (mut any, mut text) = (false, false);
+    let mut atoms = Vec::new();
+    for item in args[0].iter() {
+        if let Item::Node(n) = item
+            && n.kind() == NodeKind::Text
+        {
+            let value = n.string_value();
+            if value.is_empty() {
+                continue;
+            }
+            if !text && any {
+                out.push_str(&separator);
+            }
+            (any, text) = (true, true);
+            out.push_str(&value);
+            continue;
+        }
+        text = false;
+        atoms.clear();
+        atomize_item(item, &mut atoms)?;
+        for a in &atoms {
+            if any {
+                out.push_str(&separator);
+            }
+            any = true;
+            out.push_str(&atomic_string(a));
+        }
+    }
+    Ok(string(out))
 }
 
 /// `urdr:in-scope-namespaces($element as element()) as namespace-node()*`:

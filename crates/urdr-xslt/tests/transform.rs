@@ -2204,6 +2204,45 @@ fn names_computed_at_run_time_with_and_without_a_prefix() {
 }
 
 #[test]
+fn simple_content_of_attributes_text_comments_and_instructions() {
+    // The content of an attribute, text node, comment or processing
+    // instruction as one string (section 5.7.2): the items of `select`
+    // joined with a space or the separator; in a sequence constructor,
+    // text nodes next to one another merged, and the separator (none by
+    // default) between the values. Content of text only (literal text,
+    // xsl:text, xsl:value-of, under xsl:if and xsl:choose) gives the
+    // same string without its nodes being made.
+    let body = r##"<xsl:template match="/">
+  <out>
+    <a><xsl:attribute name="lit">x</xsl:attribute><xsl:attribute name="sel" select="//i/@n"/><xsl:attribute name="sep" select="//i/@n" separator="+"/><xsl:attribute name="none" select="()"/></a>
+    <b><xsl:attribute name="mix">a<xsl:value-of select="//i/@n"/><xsl:if test="r/i">b</xsl:if><xsl:if test="r/none">c</xsl:if><xsl:choose><xsl:when test="r/i[3]">d</xsl:when><xsl:otherwise><xsl:text>e</xsl:text></xsl:otherwise></xsl:choose></xsl:attribute></b>
+    <c><xsl:attribute name="nodes" separator="-"><xsl:sequence select="1, 2"/>a<xsl:text>b</xsl:text><xsl:sequence select="3"/><xsl:copy-of select="r/i[1]"/>c</xsl:attribute></c>
+    <d><xsl:value-of separator="-">a<xsl:value-of select="(1, 2)"/>b</xsl:value-of>|<xsl:value-of select="//i/@n" separator=""/>|<xsl:value-of separator="-"><xsl:sequence select="1, 2"/>a<xsl:text>b</xsl:text><xsl:sequence select="3"/></xsl:value-of>|<xsl:value-of select="//i"/></d>
+    <xsl:comment>a<xsl:value-of select="//i/@n"/> <xsl:sequence select="1, 2"/></xsl:comment>
+    <xsl:processing-instruction name="p">a<xsl:sequence select="1, 2"/>b</xsl:processing-instruction>
+    <e a="{//i/@n}-{()}-{'x', 'y'}">{//i/@n}-{1, 2}</e>
+  </out>
+</xsl:template>"##;
+    assert_eq!(
+        run(body, r#"<r><i n="1">p</i><i n="2">q</i></r>"#),
+        "<out><a lit=\"x\" sel=\"1 2\" sep=\"1+2\" none=\"\"/>\
+         <b mix=\"a1 2be\"/>\
+         <c nodes=\"1-2-ab-3-p-c\"/>\
+         <d>a1 2b|12|1-2-ab-3|p q</d>\
+         <!--a1 2 1 2--><?p a 1 2 b?>\
+         <e a=\"1 2--x y\">1 2-1 2</e></out>"
+    );
+    // A function item cannot be content.
+    assert_eq!(
+        error(
+            r##"<xsl:template match="/"><out><xsl:attribute name="a" select="true#0"/></out></xsl:template>"##,
+            "<r/>"
+        ),
+        "FOTY0013"
+    );
+}
+
+#[test]
 fn attributes_in_element_content_follow_the_xslt_rules() {
     // A later attribute of the same name wins; one after other content is
     // an error.

@@ -252,6 +252,24 @@ urdr:format-numbers(1234567, '1', (), '', ',', '3')         (: "1,234,567" :)
 A `$lang` that is not a language code is the error `XTDE0030`, and a
 `$grouping-size` that is not an integer is `FORG0001`.
 
+## Content as one string, as XSLT makes it (`urdr:simple-content`)
+
+`urdr:simple-content($items, $separator)` gives the string XSLT makes of
+the content of an attribute, text node, comment or processing
+instruction, and `xsl:value-of` and `xsl:attribute` run on it.
+
+- Text nodes with no characters are dropped.
+- Text nodes that then follow one another count as one value.
+- Every other item is atomized, and each value becomes its string.
+- The strings are joined with `$separator` between them.
+
+```xquery
+urdr:simple-content((1, 2, 'a'), ' ')                         (: "1 2 a" :)
+urdr:simple-content((text { 'a' }, text { 'b' }, 1), '-')     (: "ab-1" :)
+```
+
+A function item or a map among the items is the error `FOTY0013`.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
