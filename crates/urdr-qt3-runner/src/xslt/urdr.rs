@@ -48,7 +48,16 @@ impl UrdrXsltProcessor {
 }
 
 fn file_uri(path: &Path) -> String {
-    let abs = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    // A name that is no file (a collection's URI) still gets the real
+    // path of its directory, so that it equals what the stylesheet's own
+    // base URI resolves the name to.
+    let abs = std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| {
+            let dir = std::fs::canonicalize(path.parent()?).ok()?;
+            Some(dir.join(path.file_name()?))
+        })
+        .unwrap_or_else(|| path.to_path_buf());
     let s = abs.to_string_lossy().replace('\\', "/");
     if s.starts_with('/') {
         format!("file://{s}")
@@ -1420,4 +1429,26 @@ fn entry_params(
         if p.tunnel { &mut *tunnel } else { &mut *params }.insert((q.uri, q.local), v);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::file_uri;
+
+    /// A collection's URI names no file. It must come out as the
+    /// stylesheet's base URI resolves it, also when the suite's path has
+    /// `..` in it, as the default path has.
+    #[test]
+    fn a_name_that_is_no_file_gets_the_real_path_of_its_directory() {
+        let dir = std::env::temp_dir();
+        let real = std::fs::canonicalize(&dir).expect("the temporary directory exists");
+        let name = "urdr-no-such-collection.xml";
+        let direct = file_uri(&real.join(name));
+        assert!(!direct.contains(".."));
+        let sub = real.join("urdr-file-uri-test");
+        std::fs::create_dir_all(&sub).expect("a directory to go through");
+        let through = sub.join("..").join(name);
+        assert_eq!(file_uri(&through), direct);
+        let _ = std::fs::remove_dir(&sub);
+    }
 }

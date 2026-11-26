@@ -779,6 +779,9 @@ streamable that is not guaranteed streamable:
   must have the posture its category names: grounded for `absorbing`
   and `inspection`, striding for `filter` and `shallow-descent`,
   crawling for `deep-descent`, climbing or grounded for `ascent`;
+- an instruction with XSLT 1.0 behaviour (an effective `version` below
+  2.0) in any of these: it is roaming and free-ranging, whatever the
+  instruction is (section 3.9.1);
 - streamable attribute sets used from such constructs.
 
 The analysis follows the spec's rules: each construct gets a posture
@@ -795,6 +798,12 @@ functions. Where the spec leaves room, Urdr chooses:
 - `except` and `intersect` with a motionless right operand keep the
   posture of the left operand;
 - an extension function absorbs its arguments;
+- a call to an `ascent` function is grounded only when its first
+  argument is itself grounded, and climbing otherwise. The rule's text
+  asks this of the posture the general rules give the call, which is
+  never anything but grounded for an inspected argument: read so, the
+  rule's last case could not apply, and a caller could navigate down
+  from an ancestor the function returned;
 - the union of two striding paths of child steps of the same length from
   the same start is striding, since none of its nodes contains another
   (the spec's note on `(author | editor)` allows this);
@@ -802,9 +811,15 @@ functions. Where the spec leaves room, Urdr chooses:
   `xsl:for-each` is, since its content runs at most once, where the spec
   makes the content a higher-order operand;
 - one branch of `xsl:fork` may return streamed nodes when the other
-  branches are grounded and motionless.
+  branches are grounded and motionless;
+- `some` and `every` may range over streamed nodes (a striding or
+  crawling `in` expression) when the `satisfies` test, with the variable
+  standing for one streamed node, is grounded and motionless: it may
+  read the node's name and attributes but not its content, as the
+  predicate of `exists(E[C])` may. The spec gives the `in` expression
+  the navigation usage, which makes any such quantifier free-ranging.
 
-The last three go beyond the spec's rules, as section 19.10 allows a
+The last four go beyond the spec's rules, as section 19.10 allows a
 processor to; the test suite's streaming tests rely on them. The union
 rule fails `sx-union-202`, which expects the spec's `XTSE3430`, while
 seventeen other tests need it.
