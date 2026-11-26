@@ -114,6 +114,17 @@ behind `formatXml` in `xmlcheck.ts`) indents element-only content and
 keeps mixed content as written; Workbench passes it whether the schema
 outline lets an element hold text, so such an element is kept too.
 
+**Ids and the Found tab** (`idLinks.ts`, `xpath.ts`, `lib/found.ts`,
+ST-12c part 2). Go to Id, Find Pointers and renaming an id read the ids
+and references with `analyse` from `xmlrefs.ts`, the reference check's
+own reading, so what links is what is checked. Find Pointers and
+Evaluate XPath fill a document tab's **Found** tab, beside Problems
+(Martin's choice). Evaluate XPath runs the extension's stylesheet
+(`xpathStylesheet`, ported and kept in step) with the browser's XSLT
+processor (`transformOffline`), so it needs no server and sees unsaved
+text; each node's `fn:path` is placed in the text with `locate`, as
+schema problems are.
+
 **XPath colours** (`xpathColours.ts`, ST-12c): the document editor's XML
 language nests the XQuery mode (`xqueryLanguage`) over the values of
 expression attributes, by name as the extension does, and over the

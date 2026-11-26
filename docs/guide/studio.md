@@ -1046,6 +1046,8 @@ key each action has now.
 | Rename element | F2 | F2 | F2 |
 | Select element | menu | menu | menu |
 | Go to matching tag | Ctrl+Shift+\ | Ctrl+Shift+\ | Ctrl+Shift+\ |
+| Go to id | F12 | F12 | F12 |
+| Find pointers to id | Shift+F12 | Shift+F12 | Shift+F12 |
 | Comment the line | Ctrl+/ | Ctrl+Shift+, | Ctrl+/ |
 | Format | Shift+Alt+F | Ctrl+Shift+P | Shift+Alt+F |
 | Go to a line | Ctrl+G | Ctrl+L | Ctrl+G |
@@ -1093,6 +1095,34 @@ actions:
   while the cursor is in an element; click it to copy it too. A
   position is given where the parent has more than one child of that
   name.
+
+### Ids, pointers and XPath
+
+In a TEI document, `xml:id="p1"` names an element and `#p1` in an
+attribute such as `ref`, `target` or `corresp` points to it (and in any
+document, an IDREF its DTD declares). In the right-click menu:
+
+- **Go to id** (F12), on a pointer, goes to the element with that id.
+- **Find pointers to id** (Shift+F12), on an id or a pointer, lists
+  every pointer to it under **Found**, beside **Problems** below the
+  editor. Click one to go to it.
+- **Rename element** (F2), on an id or a pointer, selects the id and
+  every pointer to it, so what you type renames them all.
+- **Evaluate XPath…** opens **Found** with a field for an XPath
+  expression. Press Enter to evaluate it on the text as it is now, saved
+  or not; it needs no server. Names without a prefix are in the
+  document's own namespace, as in Oxygen, so `//persName` finds TEI
+  names; the root element's prefixes, and `tei:` in a TEI document, can
+  be used too. Each node found is listed by its path, such as
+  `/TEI/text/body/p[2]/persName`, with the start of its text; click it
+  to go there. A number or a string is listed as its value. The first
+  500 are listed, with the count of all.
+
+The ids Studio checks, and suggests after `#`, are described under
+[Editing documents](#editing-documents); pointers into other
+documents (`persons.xml#p1`) are not followed yet.
+
+### XPath colours
 
 In XSLT and Schematron, the XPath in attributes such as `select`,
 `test`, `match` and `context` is coloured as XPath, and so is the
