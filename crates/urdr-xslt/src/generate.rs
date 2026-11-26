@@ -74,8 +74,9 @@ pub enum Entry {
 pub struct Generated {
     /// The main module.
     pub module: Module,
-    /// The stylesheet's global parameters: name, and whether it is
-    /// required.
+    /// The stylesheet's global parameters, and the static variables,
+    /// which take their compile-time values the same way: name, and
+    /// whether it is required.
     pub params: Vec<(QName, bool)>,
     /// The namespaces of each `xsl:result-document`, by the index its
     /// marker carries, for the names in its `format` and settings.
@@ -1916,6 +1917,9 @@ struct Rule {
     template: usize,
     priority: f64,
     precedence: u32,
+    /// The lowest precedence `xsl:apply-imports` in this rule looks at
+    /// ([`crate::compile::Declaration::imports_from`]).
+    imports_from: u32,
     order: usize,
 }
 
@@ -2073,8 +2077,9 @@ struct Gen<'s> {
     /// pragma.
     running_base: String,
     /// Rule chains `m{mode}-r{k}` that `xsl:next-match` or
-    /// `xsl:apply-imports` call.
-    chains: Vec<(usize, usize)>,
+    /// `xsl:apply-imports` call: the mode, the first rule, and the rule
+    /// the chain ends before (`None`: after the last).
+    chains: Vec<(usize, usize, Option<usize>)>,
     /// Rules of templates with `mode="#all"`, added to every mode.
     all_modes: Vec<Rule>,
     /// Counter for fresh variable names.
@@ -2275,7 +2280,35 @@ pub fn generate_with(
             });
         }
         let ty = type_attr(d);
-        if is_param {
+        // A static variable keeps the value it was given when the
+        // stylesheet was compiled, as a static parameter does: its
+        // expression saw the static variables then in scope, and a
+        // variable of higher import precedence that is not static may
+        // have the same name as one of them now.
+        let static_variable = !is_param
+            && yes(d, "static")
+            && s.statics.values.contains_key(&n)
+            && !from_used.iter().any(|e| std::ptr::eq(*e, d));
+        if static_variable {
+            let external = gname(&param_var(params.len()));
+            params.push((n.clone(), false));
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: external.clone(),
+                ty: None,
+                external: true,
+                value: Some(value),
+                span: sp(),
+            });
+            prolog.push(PrologDecl::Variable {
+                annotations: Vec::new(),
+                name: name(&n.0, &n.1),
+                ty: None,
+                external: false,
+                value: Some(coerce(var(external), ty.as_ref(), "XTTE0570")),
+                span: sp(),
+            });
+        } else if is_param {
             let required = yes(d, "required");
             // The value the host supplies is the external variable
             // `p{i}`, with the default as its value when the host
@@ -3068,6 +3101,7 @@ impl<'s> Gen<'s> {
                                     template: index,
                                     priority: explicit.unwrap_or_else(|| default_priority(a)),
                                     precedence: d.precedence,
+                                    imports_from: d.imports_from,
                                     order: index,
                                 };
                                 if t == usize::MAX {
@@ -3252,6 +3286,112 @@ fn nimp(what: impl Into<String>) -> XsltError {
 
 /// `string-join(for $x in data(e) return string($x), sep)`: an attribute
 /// value template part or `xsl:value-of` value.
+/// Whether `e`, as written in the stylesheet, plainly cannot give a text
+/// node: a literal, arithmetic, a comparison, a path that ends in a step
+/// for elements, attributes or another kind that is not text, or a call
+/// of a standard function that returns atomic values. `false` when in
+/// doubt (a variable, the context item, `text()`, `node()`, any other
+/// call).
+fn gives_no_text_nodes(e: &Expr) -> bool {
+    use urdr_xq_syntax::ast::{Argument, StepKind};
+    const ATOMIC_FUNCTIONS: &[&str] = &[
+        "abs",
+        "avg",
+        "base-uri",
+        "boolean",
+        "ceiling",
+        "concat",
+        "contains",
+        "count",
+        "current-date",
+        "current-dateTime",
+        "current-time",
+        "data",
+        "distinct-values",
+        "document-uri",
+        "empty",
+        "encode-for-uri",
+        "ends-with",
+        "escape-html-uri",
+        "exists",
+        "false",
+        "floor",
+        "format-date",
+        "format-dateTime",
+        "format-integer",
+        "format-number",
+        "format-time",
+        "generate-id",
+        "iri-to-uri",
+        "lang",
+        "last",
+        "local-name",
+        "lower-case",
+        "matches",
+        "max",
+        "min",
+        "name",
+        "namespace-uri",
+        "normalize-space",
+        "normalize-unicode",
+        "not",
+        "number",
+        "position",
+        "replace",
+        "resolve-uri",
+        "round",
+        "starts-with",
+        "string",
+        "string-join",
+        "string-length",
+        "substring",
+        "substring-after",
+        "substring-before",
+        "sum",
+        "system-property",
+        "tokenize",
+        "translate",
+        "true",
+        "upper-case",
+    ];
+    match &e.kind {
+        ExprKind::Literal(_) | ExprKind::Unary { .. } => true,
+        ExprKind::Sequence(items) => items.iter().all(gives_no_text_nodes),
+        ExprKind::If {
+            then, otherwise, ..
+        } => gives_no_text_nodes(then) && gives_no_text_nodes(otherwise),
+        ExprKind::Filter { base, .. } => gives_no_text_nodes(base),
+        ExprKind::Binary { op, lhs, rhs } => match op {
+            BinaryOp::Union => gives_no_text_nodes(lhs) && gives_no_text_nodes(rhs),
+            BinaryOp::Intersect | BinaryOp::Except => gives_no_text_nodes(lhs),
+            BinaryOp::SimpleMap => gives_no_text_nodes(rhs),
+            _ => true,
+        },
+        ExprKind::FunctionCall { name, args } => {
+            let standard = match (&name.prefix, name.uri.as_deref()) {
+                (None, None) => true,
+                (_, Some(uri)) => uri == crate::names::FN_NS,
+                (Some(_), None) => false,
+            };
+            standard
+                && ATOMIC_FUNCTIONS.contains(&name.local.as_str())
+                && args.iter().all(|a| matches!(a, Argument::Expr(_)))
+        }
+        ExprKind::Path { steps, .. } => match steps.last().map(|s| &s.kind) {
+            // A lone `/` is a document node.
+            None => true,
+            Some(StepKind::Expr(x)) => gives_no_text_nodes(x),
+            Some(StepKind::Axis { test, .. }) => match test {
+                urdr_xq_syntax::ast::NodeTest::Name(_) => true,
+                urdr_xq_syntax::ast::NodeTest::Kind(k) => {
+                    !matches!(k, KindTest::AnyKind | KindTest::Text)
+                }
+            },
+        },
+        _ => false,
+    }
+}
+
 fn joined(e: Expr, sep: &str) -> Expr {
     fn_(
         "string-join",
@@ -3676,7 +3816,7 @@ impl<'s> Gen<'s> {
         let p = gname("pos");
         let l = gname("last");
         let s = gname("s");
-        let mut dispatch = self.rule_chain(i, 0);
+        let mut dispatch = self.rule_chain(i, 0, None);
         if let Some(typed) = self.modes[i].1.typed {
             // `typed="yes"`, `"strict"` or `"lax"` accepts only typed
             // elements and attributes (XTTE3100); `"no"` only untyped
@@ -3735,17 +3875,17 @@ impl<'s> Gen<'s> {
             body: Some(all),
             span: sp(),
         }];
-        let chains: Vec<usize> = self
+        let chains: Vec<(usize, Option<usize>)> = self
             .chains
             .iter()
-            .filter(|(m, _)| *m == i)
-            .map(|&(_, k)| k)
+            .filter(|(m, ..)| *m == i)
+            .map(|&(_, k, to)| (k, to))
             .collect();
-        for k in chains {
-            let body = self.rule_chain(i, k);
+        for (k, to) in chains {
+            let body = self.rule_chain(i, k, to);
             out.push(PrologDecl::Function {
                 annotations: Vec::new(),
-                name: gname(&chain_fn(i, k)),
+                name: gname(&chain_fn(i, k, to)),
                 params: vec![
                     param(n.clone()),
                     param(p.clone()),
@@ -3762,11 +3902,12 @@ impl<'s> Gen<'s> {
         out
     }
 
-    /// Tries the rules of mode `i` from the `k`th on `$node`, then the
-    /// built-in rule.
-    fn rule_chain(&mut self, i: usize, k: usize) -> Expr {
-        let from = k.min(self.modes[i].1.rules.len());
-        let all = &self.modes[i].1.rules;
+    /// Tries the rules of mode `i` from the `k`th on `$node`, up to but
+    /// not the `to`th if that is given, then the built-in rule.
+    fn rule_chain(&mut self, i: usize, k: usize, to: Option<usize>) -> Expr {
+        let len = self.modes[i].1.rules.len();
+        let from = k.min(len);
+        let all = &self.modes[i].1.rules[..to.map_or(len, |t| t.clamp(from, len))];
         let fail = self.modes[i].1.fail_on_multiple;
         let warn = self.modes[i].1.warn_on_multiple;
         let rules: Vec<(Expr, usize, usize, Vec<Expr>)> = all[from..]
@@ -3805,7 +3946,7 @@ impl<'s> Gen<'s> {
             .iter()
             .filter(|(p, ..)| element_key(p).is_some())
             .count();
-        if !fail && !warn && keyed >= NAME_DISPATCH_MIN {
+        if !fail && !warn && to.is_none() && keyed >= NAME_DISPATCH_MIN {
             return self.name_dispatch(i, k, rules, dispatch);
         }
         self.chain_of(i, rules, dispatch, &HashMap::new())
@@ -4749,14 +4890,28 @@ impl Gen<'_> {
     }
 
     /// The value of an attribute value template as a string.
-    fn avt(&mut self, parts: &[AvtPart]) -> Expr {
+    ///
+    /// Each expression's value is made into a string as simple content
+    /// with a space between items (section 5.6), so adjacent text nodes
+    /// join without one; an expression that plainly gives no text node
+    /// skips the check for them. With XSLT 1.0 behaviour (`backwards`)
+    /// only the first item of the atomized value is used (section
+    /// 5.6.1).
+    fn avt(&mut self, parts: &[AvtPart], backwards: bool) -> Expr {
         let mut items = Vec::new();
         for p in parts {
             match p {
                 AvtPart::Text(t) => items.push(string(t)),
                 AvtPart::Expr(x) => {
+                    let textless = gives_no_text_nodes(x);
                     let x = self.prepare(x.clone());
-                    items.push(joined(x, " "));
+                    items.push(if backwards {
+                        fn_("string", vec![fn_("head", vec![fn_("data", vec![x])])])
+                    } else if textless {
+                        joined(x, " ")
+                    } else {
+                        simple_content(x, string(" "))
+                    });
                 }
             }
         }
@@ -4791,7 +4946,7 @@ impl Gen<'_> {
     fn avt_attr(&mut self, e: &XslElement, attr: &str) -> Result<Option<Expr>> {
         match e.attr(attr).map(|a| &a.value) {
             Some(Value::Avt(parts)) => {
-                let v = self.avt(parts);
+                let v = self.avt(parts, e.settings.backwards_compatible());
                 Ok(Some(self.compat(&e.settings, v)))
             }
             Some(Value::Text(t)) => Ok(Some(string(t))),
@@ -5140,7 +5295,7 @@ impl Gen<'_> {
             },
         };
         for (n, parts, _) in &l.attrs {
-            let v = self.avt(parts);
+            let v = self.avt(parts, l.settings.backwards_compatible());
             // `xsl:version` on the element itself sets the mode its
             // attribute value templates run in.
             let v = self.compat(&l.settings, v);
@@ -6295,20 +6450,28 @@ impl Gen<'_> {
     /// The function name of the chain of rules after rule `k` of mode
     /// `m` that `xsl:next-match` (`next`) or `xsl:apply-imports` goes on
     /// to, registering the chain.
+    ///
+    /// `xsl:apply-imports` looks only at the rules of the modules
+    /// imported into the stylesheet level of the current rule (section
+    /// 6.8): those of lower precedence, down to the level's
+    /// `imports_from`. A module imported beside that level, with a
+    /// precedence lower still, is not one of them.
     fn chain_after(&mut self, m: usize, k: usize, next: bool) -> String {
         let rules = &self.modes[m].1.rules;
-        let from = if next {
-            k + 1
+        let (from, to) = if next {
+            (k + 1, None)
         } else {
-            let p = rules[k].precedence;
-            (k + 1..rules.len())
+            let (p, low) = (rules[k].precedence, rules[k].imports_from);
+            let from = (k + 1..rules.len())
                 .find(|&j| rules[j].precedence < p)
-                .unwrap_or(rules.len())
+                .unwrap_or(rules.len());
+            let to = (from..rules.len()).find(|&j| rules[j].precedence < low);
+            (from, to)
         };
-        if !self.chains.contains(&(m, from)) {
-            self.chains.push((m, from));
+        if !self.chains.contains(&(m, from, to)) {
+            self.chains.push((m, from, to));
         }
-        chain_fn(m, from)
+        chain_fn(m, from, to)
     }
 
     /// What `current-output-uri()` returns where expressions are being
@@ -8804,7 +8967,7 @@ impl Gen<'_> {
             "let {parts} := analyze-string(string({format}), '[\\p{{Nd}}\\p{{Nl}}\\p{{No}}\\p{{L}}]+')/* \
              let {toks} := ($parts_m ! string(.), '1')[position() le max((1, count($parts_m)))] \
              let {prefix} := if ({parts}[1] instance of element(fn:non-match) and exists($parts_m)) then string({parts}[1]) else if (empty($parts_m)) then string({format}) else '' \
-             let {suffix} := if (exists($parts_m) and {parts}[last()] instance of element(fn:non-match) and count({parts}) gt 1) then string({parts}[last()]) else '' \
+             let {suffix} := if (empty($parts_m)) then string({format}) else if ({parts}[last()] instance of element(fn:non-match) and count({parts}) gt 1) then string({parts}[last()]) else '' \
              let {seps} := for {i} in $parts_m[position() gt 1] return string({i}/preceding-sibling::*[1]) \
              let {ord} := string({ordinal}) \
              let {ord} := if ({ord} = ('', 'no', 'false', '0')) then '' else if ({ord} = ('yes', 'true', '1')) then ';o' else ';o(' || {ord} || ')' \
@@ -9067,8 +9230,11 @@ fn fixed_name(
 
 /// The name of the function of template `i` in mode `mode`.
 /// The function running the rules of mode `m` from index `k` on.
-fn chain_fn(m: usize, k: usize) -> String {
-    format!("m{m}-r{k}")
+fn chain_fn(m: usize, k: usize, to: Option<usize>) -> String {
+    match to {
+        Some(to) => format!("m{m}-r{k}-{to}"),
+        None => format!("m{m}-r{k}"),
+    }
 }
 
 /// The function of template `i`: `t{i}` when called by name, `t{i}-{m}-{k}`

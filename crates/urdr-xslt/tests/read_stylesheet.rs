@@ -332,3 +332,61 @@ fn checks_across_declarations() {
     ))
     .unwrap();
 }
+
+#[test]
+fn declarations_know_the_modules_imported_into_their_level() {
+    // `main` imports `a` (which imports `c`) and `b`, and includes `d`
+    // (which imports `e`). Precedences count up as modules finish; a
+    // level's imports are the precedences from `imports_from` up to its
+    // own, so `b`, beside `a`, has none, and `d` shares `main`'s level.
+    let module = |body: &str| -> &'static str {
+        Box::leak(
+            format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#)
+                .into_boxed_str(),
+        )
+    };
+    let loader = Modules(HashMap::from([
+        (
+            "file:///s/a.xsl",
+            module(r#"<xsl:import href="c.xsl"/><xsl:template name="a"/>"#),
+        ),
+        ("file:///s/b.xsl", module(r#"<xsl:template name="b"/>"#)),
+        ("file:///s/c.xsl", module(r#"<xsl:template name="c"/>"#)),
+        (
+            "file:///s/d.xsl",
+            module(r#"<xsl:import href="e.xsl"/><xsl:template name="d"/>"#),
+        ),
+        ("file:///s/e.xsl", module(r#"<xsl:template name="e"/>"#)),
+    ]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = module(
+        r#"<xsl:import href="a.xsl"/><xsl:import href="b.xsl"/><xsl:include href="d.xsl"/><xsl:template name="main"/>"#,
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let levels: Vec<(String, u32, u32)> = s
+        .declarations
+        .iter()
+        .map(|d| {
+            (
+                d.element.text("name").unwrap_or_default().to_owned(),
+                d.precedence,
+                d.imports_from,
+            )
+        })
+        .collect();
+    let level = |n: &str, p: u32, from: u32| (n.to_owned(), p, from);
+    assert_eq!(
+        levels,
+        vec![
+            level("c", 0, 0),
+            level("a", 1, 0),
+            level("b", 2, 2),
+            level("e", 3, 3),
+            level("d", 4, 0),
+            level("main", 4, 0),
+        ]
+    );
+}

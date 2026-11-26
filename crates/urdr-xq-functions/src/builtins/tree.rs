@@ -320,9 +320,16 @@ fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
 }
 
 /// `fn:idref`: the `IDREF` and `IDREFS` attributes and elements that
-/// refer to one of the tokens, in document order.
+/// refer to one of the candidate IDs, in document order. Each string of
+/// the argument is one candidate: unlike `fn:id`, `fn:idref` does not
+/// split it at whitespace, so a string with a space in it refers to
+/// nothing.
 fn idrefs(arg: &Sequence, node: &Sequence) -> XdmResult<Sequence> {
-    let wanted = tokens(arg)?;
+    let wanted: HashSet<String> = super::atomize(arg)?
+        .iter()
+        .map(super::atomic_string)
+        .filter(|t| urdr_xsd_types::facets::is_ncname(t))
+        .collect();
     let root = document_of(node, "fn:idref")?;
     if wanted.is_empty() {
         return Ok(Sequence::empty());

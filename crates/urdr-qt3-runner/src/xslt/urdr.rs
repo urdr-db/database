@@ -699,7 +699,13 @@ impl UrdrXsltProcessor {
                     continue;
                 }
             };
-            let uri = src.uri.clone().or_else(|| file.clone());
+            // An inline document has the base URI of the catalog file it
+            // is written in, but `fn:doc` does not find it there.
+            let uri = src
+                .uri
+                .clone()
+                .or_else(|| file.clone())
+                .or_else(|| src.content_file.as_deref().map(file_uri));
             let options = ParseOptions {
                 base_uri: uri.as_deref(),
                 xml11: true,

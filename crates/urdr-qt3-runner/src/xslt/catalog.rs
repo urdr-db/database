@@ -105,6 +105,9 @@ pub struct XsltSource {
     pub file: Option<PathBuf>,
     /// Document written inline.
     pub content: Option<String>,
+    /// The catalog file an inline document is written in: its base URI,
+    /// as for any XML written inside another document.
+    pub content_file: Option<PathBuf>,
     /// URI under which `fn:doc` finds it.
     pub uri: Option<String>,
     /// XPath expression selecting the item to use from the document.
@@ -547,6 +550,7 @@ impl Cx<'_> {
         Ok(XsltSource {
             role: opt(el, "role"),
             file: el.attr("file").map(|f| self.path(f)),
+            content_file: content.as_ref().map(|_| self.file.to_path_buf()),
             content,
             uri: opt(el, "uri"),
             select: opt(el, "select"),

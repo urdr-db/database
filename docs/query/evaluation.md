@@ -877,7 +877,9 @@ collation.
 `id` and `element-with-id` find the elements whose ID (an attribute the
 DTD declares as `ID`, `xml:id`, or in a validated document an attribute
 or element of type `xs:ID`) is one of the given names; `idref` finds the
-`IDREF` and `IDREFS` attributes and elements that refer to one. An ID
+`IDREF` and `IDREFS` attributes and elements that refer to one. Each
+string given to `id` may hold several names with whitespace between
+them; each string given to `idref` is one name. An ID
 attribute identifies its element; an element of type `xs:ID` identifies
 itself for `id` and its parent for `element-with-id`, the only case where
 the two differ. `nilled` reads the node's `nilled` property, true only

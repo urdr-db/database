@@ -299,6 +299,13 @@ pub struct Declaration {
     /// Import precedence: modules imported earlier have lower precedence
     /// (section 3.11.3).
     pub precedence: u32,
+    /// The lowest import precedence among the modules imported, directly
+    /// or through other modules, into this declaration's stylesheet
+    /// level; `precedence` itself when the level imports nothing. Those
+    /// modules have every precedence from here up to `precedence`, and
+    /// `xsl:apply-imports` looks at their template rules only (section
+    /// 6.8).
+    pub imports_from: u32,
     /// 0 for the stylesheet's own declarations; otherwise the use of a
     /// package (`xsl:use-package`) it comes from, counted from 1.
     pub package: u32,
@@ -1414,6 +1421,9 @@ impl<'a, 'o> Compiler<'a, 'o> {
         settings: &Arc<Settings>,
         principal: bool,
     ) -> Result<()> {
+        // Every module read from here until this one is finished is
+        // imported into it, and takes the precedences from this one on.
+        let imports_from = self.precedence;
         // A module whose outermost element has a false `use-when` is
         // excluded as a whole: it is read as a module without children.
         if root.name.uri == XSLT_NS && !self.use_when(&root, settings, true)? {
@@ -1473,7 +1483,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 settings: Arc::clone(settings),
             };
             self.pending.push(template);
-            self.finish_module();
+            self.finish_module(imports_from);
             return Ok(());
         }
         self.check_attributes(&root, names::element(&root.name.local), settings)?;
@@ -1582,12 +1592,12 @@ impl<'a, 'o> Compiler<'a, 'o> {
             }
         }
         if principal {
-            self.finish_module();
+            self.finish_module(imports_from);
             debug_assert!(saved.is_empty());
         } else {
             // This module (imported) is finished: its declarations get the
             // next precedence.
-            self.finish_module();
+            self.finish_module(imports_from);
             self.pending = saved;
         }
         Ok(())
@@ -1619,13 +1629,14 @@ impl<'a, 'o> Compiler<'a, 'o> {
         Ok(())
     }
 
-    fn finish_module(&mut self) {
+    fn finish_module(&mut self, imports_from: u32) {
         let precedence = self.precedence;
         self.precedence += 1;
         for element in std::mem::take(&mut self.pending) {
             self.out.declarations.push(Declaration {
                 element,
                 precedence,
+                imports_from,
                 package: 0,
             });
         }
