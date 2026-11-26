@@ -36,6 +36,7 @@ mod keyed_paths;
 mod modules;
 mod namespace_axis;
 mod resources;
+mod result_document;
 mod schema_types;
 mod schema_xpath;
 mod simple_content;
