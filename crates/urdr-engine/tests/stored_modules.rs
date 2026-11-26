@@ -728,3 +728,93 @@ fn packages_follow_the_same_rule() {
     .unwrap();
     assert_eq!(transform(&e, "admin", "lib/uses.xsl").unwrap(), "label");
 }
+
+/// A stylesheet that loads the module at `hint` with
+/// `fn:load-xquery-module` and calls its `t:title`.
+fn loading_stylesheet(e: &Engine, path: &str, hint: &str) {
+    let sheet = format!(
+        r#"<xsl:stylesheet version="3.0" xmlns:xsl="{XSL}">
+             <xsl:output method="text"/>
+             <xsl:template name="xsl:initial-template">
+               <xsl:variable name="m" select="load-xquery-module('urn:edition:text',
+                   map {{ 'location-hints': '{hint}' }})"/>
+               <xsl:value-of select="$m?functions(QName('urn:edition:text', 'title'))?1('letter')"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    e.session("admin")
+        .store_document("ed", path, StoreMode::Upsert, sheet.into_bytes())
+        .unwrap();
+}
+
+/// Decision `stylesheet-query-modules`: a stylesheet the server runs
+/// loads stored modules as a query of its user does.
+#[test]
+fn a_stylesheet_loads_stored_modules_as_a_query_does() {
+    let (_dir, e) = engine();
+    let a = e.session("admin");
+    // A relative hint resolves against the stylesheet.
+    loading_stylesheet(&e, "lib/relative.xsl", "../modules/text.xqm");
+    loading_stylesheet(&e, "lib/absolute.xsl", "/ed/modules/text.xqm");
+    loading_stylesheet(&e, "lib/none.xsl", "/ed/modules/none.xqm");
+    assert_eq!(
+        transform(&e, "admin", "lib/relative.xsl").unwrap(),
+        "LETTER!"
+    );
+    assert_eq!(
+        transform(&e, "admin", "lib/absolute.xsl").unwrap(),
+        "LETTER!"
+    );
+    let missing = transform(&e, "admin", "lib/none.xsl").unwrap_err();
+    assert_eq!(missing.code.local_name, "FOQM0002", "{}", missing.message);
+    assert!(
+        missing.message.contains("is not stored"),
+        "{}",
+        missing.message
+    );
+
+    // `fn:transform` in a query runs the stylesheet with the same modules.
+    let q = r#"transform(map { "stylesheet-location": "/ed/lib/relative.xsl",
+                               "delivery-format": "serialized",
+                               "initial-template": QName("http://www.w3.org/1999/XSL/Transform",
+                                                          "initial-template") })?output"#;
+    assert_eq!(run(&a, q).unwrap(), [r#""LETTER!""#]);
+
+    // Reading the module needs `read` on it, as in a query.
+    a.create_user("reader", "reader password").unwrap();
+    let grant = |collection: &str| Grant::Collection {
+        database: "ed".into(),
+        collection: collection.into(),
+        privilege: Privilege::Read,
+    };
+    a.grant_user("reader", grant("lib")).unwrap();
+    let refused = transform(&e, "reader", "lib/relative.xsl").unwrap_err();
+    assert_eq!(refused.code.local_name, "FOQM0002", "{}", refused.message);
+    assert!(
+        refused.message.contains("may not read"),
+        "{}",
+        refused.message
+    );
+    a.grant_user("reader", grant("modules")).unwrap();
+    assert_eq!(
+        transform(&e, "reader", "lib/relative.xsl").unwrap(),
+        "LETTER!"
+    );
+}
+
+/// The trust rule of `module-imports` holds for modules a stylesheet
+/// loads: an administrator does not run a module a developer may change.
+#[test]
+fn a_stylesheet_loads_only_modules_its_user_trusts() {
+    let (_dir, e) = engine();
+    team(&e);
+    loading_stylesheet(&e, "lib/relative.xsl", "../modules/text.xqm");
+    let refused = transform(&e, "admin", "lib/relative.xsl").unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("/ed/modules/text.xqm may be changed by user dev without"),
+        "{}",
+        refused.message
+    );
+}

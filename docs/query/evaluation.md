@@ -1455,7 +1455,8 @@ host's `DynamicContext::modules` (a `ModuleSource`). Without one the
 function is switched off and every call fails with `FOQM0006` (until
 26 Nov 2026 `FOQM0002`), so a query cannot make the server read files;
 the engine passes the same stored modules as for `import module`, with
-the same permission rules. The module is analyzed and planned like an
+the same permission rules, to queries and to the stylesheets it runs
+(decision `stylesheet-query-modules`). The module is analyzed and planned like an
 import and then runs as a second program within the same query run: it
 keeps its own functions, global variables, context item (the
 `context-item` option) and external variable values (the `variables`

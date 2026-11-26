@@ -48,6 +48,14 @@ pub trait TransformHost: ModuleLoader {
         let _ = base;
         None
     }
+
+    /// The XQuery library modules the stylesheet whose base URI is `base`
+    /// may load with `fn:load-xquery-module`; `None`, the default,
+    /// switches the function off in it (`FOQM0006`).
+    fn modules(&self, base: &str) -> Option<Arc<dyn urdr_xq_exec::ModuleSource>> {
+        let _ = base;
+        None
+    }
 }
 
 /// How the results come back (`delivery-format`).
@@ -327,8 +335,7 @@ pub fn call_transform(
             // `fn:transform` inside the called stylesheet has no XSLT
             // processor: the host is only borrowed for this call.
             transformer: None,
-            // Nor does it load query modules.
-            modules: None,
+            modules: host.modules(&stylesheet.settings.base_uri),
             validation_schemas: Vec::new(),
             xml11: false,
         },

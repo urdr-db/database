@@ -486,9 +486,13 @@ stylesheet text
      modules the caller offers in `TransformOptions::modules` (the QT3
      runner offers the resources of a test's environment whose media
      type is `application/xquery`, by their URIs); without them the
-     function is switched off (`FOQM0006`), as in a stylesheet that
-     `fn:transform` runs and in every static expression, which calls
-     nothing of the host;
+     function is switched off (`FOQM0006`), as in every static
+     expression, which calls nothing of the host. A stylesheet that
+     `fn:transform` runs gets the modules its host offers for it
+     (`TransformHost::modules`, none by default). The engine offers the
+     modules stored in the databases to every stylesheet it runs, as it
+     does to queries (decision
+     [`stylesheet-query-modules`](decisions/stylesheet-query-modules.md));
    - `exsl:node-set` (EXSLT's common module), which XSLT 1.0
      stylesheets such as DocBook's call on result tree fragments, returns
      nodes as they are and other items as text nodes;
