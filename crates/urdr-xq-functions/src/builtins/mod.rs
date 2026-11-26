@@ -357,6 +357,10 @@ pub(crate) fn atomize(seq: &Sequence) -> XdmResult<Vec<AtomicValue>> {
 
 /// An `xs:anyAtomicType?` argument.
 pub(crate) fn opt_atomic(seq: &Sequence) -> XdmResult<Option<AtomicValue>> {
+    // The usual argument, one atomic value, needs no list.
+    if let [Item::Atomic(a)] = seq.as_slice() {
+        return Ok(Some(a.clone()));
+    }
     let mut v = atomize(seq)?;
     if v.len() > 1 {
         return Err(type_error("an argument holds more than one item"));
