@@ -9249,45 +9249,66 @@ fn string_join_sep(e: Expr, sep: Expr) -> Expr {
 
 /// The string the items of `e` make as simple content (section 5.7.2):
 /// zero-length text nodes are dropped and adjacent text nodes merged
-/// before the items are atomized and joined with `sep`.
+/// before the items are atomized and joined with `sep`, by one call of
+/// `urdr:simple-content`. Content that is plainly text nodes only
+/// ([`text_content`]) is the string of those nodes, made without them.
 fn simple_content(e: Expr, sep: Expr) -> Expr {
-    let plain = |e: Expr, sep: Expr| {
-        fn_(
-            "string-join",
-            vec![
-                map_op(
-                    fn_("data", vec![e]),
-                    fn_("string", vec![ex(ExprKind::ContextItem)]),
-                ),
-                sep,
-            ],
-        )
-    };
-    // Sequences without text nodes, the usual case, take no window.
-    let text = "let $Q{urn:urdr:xslt}sc-s := $Q{urn:urdr:xslt}_e \
-        return if (some $Q{urn:urdr:xslt}sc-i in $Q{urn:urdr:xslt}sc-s satisfies $Q{urn:urdr:xslt}sc-i instance of text()) \
-        then string-join( \
-          for tumbling window $Q{urn:urdr:xslt}sc-w in $Q{urn:urdr:xslt}sc-s[not(. instance of text() and string(.) eq '')] \
-            start $Q{urn:urdr:xslt}sc-x previous $Q{urn:urdr:xslt}sc-p \
-            when not($Q{urn:urdr:xslt}sc-x instance of text() and $Q{urn:urdr:xslt}sc-p instance of text()) \
-          return if ($Q{urn:urdr:xslt}sc-x instance of text()) \
-            then string-join($Q{urn:urdr:xslt}sc-w ! string(.)) \
-            else data($Q{urn:urdr:xslt}sc-w) ! string(.), \
-          $Q{urn:urdr:xslt}_sep) \
-        else $Q{urn:urdr:xslt}_plain";
-    let s = var(gname("sc-s"));
-    let sep_var = gname("sc-sep");
-    let joined_plain = plain(s, var(sep_var.clone()));
-    match parse_template(
-        text,
-        vec![
-            ("_e", e.clone()),
-            ("_sep", var(sep_var.clone())),
-            ("_plain", joined_plain),
-        ],
-    ) {
-        Ok(t) => let_(sep_var, sep, t),
-        Err(_) => plain(e, sep),
+    if let Some(text) = text_content(&e) {
+        return text;
+    }
+    call(
+        urdr_xq_functions::URDR_NAMESPACE,
+        "simple-content",
+        vec![e, sep],
+    )
+}
+
+/// The string value of the text nodes `e` constructs, when `e` can only
+/// give text nodes, each made from one string ([`one_string`]): literal
+/// text, `xsl:text` and `xsl:value-of`, in sequence or under conditions.
+/// Such nodes are adjacent and merge into one, so no separator comes
+/// between them and the nodes need not be made.
+fn text_content(e: &Expr) -> Option<Expr> {
+    match &e.kind {
+        ExprKind::CompText(Some(value)) if one_string(value) => Some((**value).clone()),
+        ExprKind::Sequence(items) => {
+            let mut parts = items.iter().map(text_content).collect::<Option<Vec<_>>>()?;
+            match parts.len() {
+                0 => Some(string("")),
+                1 => parts.pop(),
+                _ => Some(fn_("concat", parts)),
+            }
+        }
+        ExprKind::If {
+            cond,
+            then,
+            otherwise,
+        } => Some(if_(
+            (**cond).clone(),
+            text_content(then)?,
+            text_content(otherwise)?,
+        )),
+        _ => None,
+    }
+}
+
+/// Whether `e` is plainly one string: a string literal, a call of
+/// `urdr:simple-content`, `fn:concat` or `fn:string-join` as the
+/// generator writes them, or a choice between such.
+fn one_string(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Literal(Literal::String(_)) => true,
+        ExprKind::FunctionCall { name, .. } => {
+            let is =
+                |uri: &str, local: &str| name.uri.as_deref() == Some(uri) && name.local == local;
+            is(urdr_xq_functions::URDR_NAMESPACE, "simple-content")
+                || is(FN_NS, "concat")
+                || is(FN_NS, "string-join")
+        }
+        ExprKind::If {
+            then, otherwise, ..
+        } => one_string(then) && one_string(otherwise),
+        _ => false,
     }
 }
 
