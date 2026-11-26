@@ -17,7 +17,7 @@ use urdr_xq_syntax::{Language, Version};
 /// `local:d` writes a node out with everything a copy could get wrong:
 /// each element's name, whether it is untyped, its in-scope namespaces and
 /// its attributes in order, then its children.
-const PROLOG: &str = "
+pub(crate) const PROLOG: &str = "
 declare namespace urdr = 'urn:urdr';
 declare variable $one := (1, 2)[. lt 2];
 declare function local:d($n as node()) as xs:string {
@@ -51,7 +51,7 @@ const WALKED: &[&str] = &[
      { $one ! (C) }",
 ];
 
-fn run_with(q: &str, dc: &DynamicContext) -> Result<String, String> {
+pub(crate) fn run_with(q: &str, dc: &DynamicContext) -> Result<String, String> {
     let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
     let module = analyze_query(q, &ctx, &NoModules).map_err(|e| e.code().to_string())?;
     let plan = lower(&module).map_err(|e| format!("{e:?}"))?;
@@ -59,7 +59,7 @@ fn run_with(q: &str, dc: &DynamicContext) -> Result<String, String> {
     Ok(serialize(&seq, &Params::for_method(Method::Text)).unwrap())
 }
 
-fn run(q: &str) -> Result<String, String> {
+pub(crate) fn run(q: &str) -> Result<String, String> {
     run_with(q, &DynamicContext::default())
 }
 
@@ -133,7 +133,7 @@ fn err(frame: &str, content: &str) -> String {
 /// namespaces, and a document node. The content stands for `X`, or is
 /// bound to a variable at `LET`: in the same static context, so not
 /// outside a direct constructor that declares namespaces.
-const FRAMES: &[&str] = &[
+pub(crate) const FRAMES: &[&str] = &[
     "LET <a>{ X }</a>",
     "LET element {QName('urn:d', 'a')} { namespace q {'urn:q'}, attribute {QName('urn:r', 'r:x')} {1}, X }",
     "LET element {QName('urn:p', 'p:a')} { X }",
@@ -146,7 +146,7 @@ const FRAMES: &[&str] = &[
 
 /// Content whose namespaces need fixup, clash with the parent's, or come
 /// from copied nodes.
-const NAMESPACED: &[&str] = &[
+pub(crate) const NAMESPACED: &[&str] = &[
     "<e/>",
     "<e><f/></e>",
     "<e xmlns='urn:e'><f/><g xmlns=''/></e>",

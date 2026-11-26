@@ -1754,7 +1754,7 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
 /// An argument of a call of a declared function. A variable passes its
 /// sequence itself, so the items are not copied and the function sees
 /// the same sequence on every call.
-fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
+pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
     match &op.kind {
         OpKind::LocalVariable(v) => match cx.env.get(v.id) {
             Some(value) => Ok(value.clone()),
