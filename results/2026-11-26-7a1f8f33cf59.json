@@ -1,0 +1,94 @@
+{
+  "commit": "7a1f8f33cf594dc3783328853101c19a586e607c",
+  "date": "2026-11-26T02:35:07Z",
+  "machine": {
+    "cores": 2,
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "memory_mb": 7931
+  },
+  "results": [
+    {
+      "id": "bufmgr/hit/fix_exclusive",
+      "mean_ns": 16.87949466353851,
+      "median_ns": 16.839183758548405,
+      "std_dev_ns": 0.1856919118677224,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/fix_shared",
+      "mean_ns": 18.042931888568837,
+      "median_ns": 17.965403082390473,
+      "std_dev_ns": 0.4617219833347008,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/hit/read",
+      "mean_ns": 14.449333034907932,
+      "median_ns": 14.383361174587405,
+      "std_dev_ns": 0.3304520040480123,
+      "throughput": null
+    },
+    {
+      "id": "bufmgr/miss/read",
+      "mean_ns": 7262.264767944937,
+      "median_ns": 7206.573328969314,
+      "std_dev_ns": 262.1706041995286,
+      "throughput": null
+    },
+    {
+      "id": "parse/quick-xml/0.01",
+      "mean_ns": 2439350.078986007,
+      "median_ns": 2432043.0266447365,
+      "std_dev_ns": 23895.400847743676,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/quick-xml/0.1",
+      "mean_ns": 23825367.594930552,
+      "median_ns": 23822737.536458336,
+      "std_dev_ns": 130807.52328523825,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/quick-xml/1",
+      "mean_ns": 258799815.86666664,
+      "median_ns": 237096664.5,
+      "std_dev_ns": 41881895.782338426,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/0.01",
+      "mean_ns": 11475849.34483631,
+      "median_ns": 11472763.4171875,
+      "std_dev_ns": 54325.642551078585,
+      "throughput": {
+        "Bytes": 1055058
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/0.1",
+      "mean_ns": 117931987.151627,
+      "median_ns": 113629044.92063493,
+      "std_dev_ns": 11468110.307352709,
+      "throughput": {
+        "Bytes": 10399326
+      }
+    },
+    {
+      "id": "parse/urdr-xml-parse/1",
+      "mean_ns": 1123053562.6,
+      "median_ns": 1122527903.5,
+      "std_dev_ns": 3524022.961976024,
+      "throughput": {
+        "Bytes": 104334225
+      }
+    }
+  ],
+  "runner": "Linux"
+}
