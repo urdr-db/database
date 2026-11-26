@@ -1678,6 +1678,32 @@ fn number_level_any_counts_from_one_index_per_tree() {
 }
 
 #[test]
+fn number_with_the_default_count_files_nodes_by_kind_and_name() {
+    // The index of the default count lists elements by name (`n:a` and
+    // `m:a` are one name) and other nodes by kind, a processing
+    // instruction also by its target; the tree may start at an element.
+    let body = r#"<xsl:template match="/">
+  <xsl:variable name="v" as="element()*"><x><y/><z/><y/></x></xsl:variable>
+  <out>
+    <xsl:for-each select="//*:a"><e><xsl:number level="any"/></e></xsl:for-each>
+    <xsl:for-each select="//comment() | //text() | //processing-instruction()"><o><xsl:number level="any"/></o></xsl:for-each>
+    <d><xsl:number level="any"/></d>
+    <xsl:for-each select="//*:a | //b/node()"><s><xsl:number/></s></xsl:for-each>
+    <xsl:for-each select="$v/descendant-or-self::*"><v><xsl:number level="any"/>.<xsl:number/></v></xsl:for-each>
+  </out>
+</xsl:template>"#;
+    let source = r#"<r xmlns:n="urn:n" xmlns:m="urn:n" xmlns:o="urn:o"><n:a/><a/><m:a/><o:a/><!--c1-->t1<?p x?><b>t2<!--c2--><?q y?><?p z?><?p w?></b><n:a/></r>"#;
+    assert_eq!(
+        run(body, source),
+        "<out><e>1</e><e>1</e><e>2</e><e>1</e><e>3</e>\
+         <o>1</o><o>1</o><o>1</o><o>2</o><o>2</o><o>1</o><o>2</o><o>3</o>\
+         <d>1</d>\
+         <s>1</s><s>1</s><s>2</s><s>1</s><s>1</s><s>1</s><s>1</s><s>1</s><s>2</s><s>3</s>\
+         <v>1.1</v><v>1.1</v><v>1.1</v><v>2.2</v></out>"
+    );
+}
+
+#[test]
 fn group_adjacent_over_many_items_keeps_groups() {
     let items: String = (0..2000).map(|i| format!("<i k=\"{}\"/>", i / 3)).collect();
     let body = r#"<xsl:template match="/">
