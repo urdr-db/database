@@ -12,8 +12,8 @@ This updates decision `ci-split`.
 
 ## Update, 26 Nov 2026: not on pull request pushes
 
-Studio's browser tests no longer run on ordinary pull request pushes at all, whatever changed. They run on every push to `main` (each merge, in `ci.yml`'s TypeScript job), in `release.yml` before a release that ships Studio or the npm package, and on demand: the `ci: typescript` or `ci: everything` label on a pull request, or Actions › Studio browser tests › Run workflow (`studio-e2e.yml`) on any branch or commit. The rest of the TypeScript job (unit and live tests, slice 1 scenarios) still runs on pull requests as before.
+Studio's browser tests no longer run on ordinary pull request pushes at all, whatever changed. They run on a push to `main` (a merge) only when it changes something Studio is built from or talks to: `clients/studio/`, `clients/typescript/`, `spec/protocol/`, `docs/guide/`, or the crates `urdr-server`, `urdr-http-api`, `urdr-protocol` and `urdr-validate-wasm` (`STUDIO_PATHS` and `STUDIO_CRATES` in `scripts/ci-select.py`). They also run in `release.yml` before a release that ships Studio or the npm package, and on demand: the `ci: typescript` or `ci: everything` label on a pull request, or Actions › Studio browser tests › Run workflow (`studio-e2e.yml`) on any branch or commit. The rest of the TypeScript job (unit and live tests, slice 1 scenarios) still runs on pull requests as before.
 
 Why: the maintainer found them too slow for every push; about 10 of the job's 12 minutes go to building Studio, installing Chromium and the browser tests.
 
-Cost: a change that breaks Studio is found after it merges, by the `main` run that follows (about 15 minutes later), not on the pull request. Threads changing Studio, the TypeScript client or the protocol should add `ci: typescript` before merging.
+Cost: a change that breaks Studio is found after it merges, by the `main` run that follows, not on the pull request; and an engine, XQuery, XSLT or storage change that breaks Studio is found only at the next release or a run by hand. Threads changing Studio, the TypeScript client or the protocol should add `ci: typescript` before merging.
