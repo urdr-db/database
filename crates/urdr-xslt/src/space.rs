@@ -317,6 +317,7 @@ pub fn parse_validated_source(
     let mut reader = Stripping {
         builder: TreeBuilder::located(&options),
         rules,
+        any_strip: rules.rules.iter().any(|r| r.strip),
         keep,
         open: Vec::new(),
         pending: String::new(),
@@ -349,6 +350,8 @@ pub fn parse_validated_source(
 struct Stripping<'r> {
     builder: TreeBuilder,
     rules: &'r SpaceRules,
+    /// Whether any rule strips: where none does, no name is looked up.
+    any_strip: bool,
     keep: &'r SimpleContent,
     /// For each open element: whether whitespace in it is stripped, and
     /// whether `xml:space="preserve"` is in force.
@@ -431,6 +434,7 @@ impl Handler for Stripping<'_> {
             + usize::from(bytes.last().copied().unwrap_or(0)))
             % AT_HAND;
         let by_rule = match self.at_hand.get(slot) {
+            _ if !self.any_strip => false,
             Some((name, namespace, strips)) if name == local && namespace == uri => *strips,
             _ => {
                 let known = self

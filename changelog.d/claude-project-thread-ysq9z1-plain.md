@@ -1,0 +1,2 @@
+- `urdr-xml-parse`: text that needs no checking beyond its bytes (no control character, no `]]>`, no line end to normalize) is found in one pass, a tag that is only a name is not split character by character, and names are checked against a byte table. Asking a tree for an element's namespaces in scope makes no strings for the `xml` prefix. Reading a 20 MB document takes about a tenth fewer instructions; nothing it reads or rejects changes (X-02).
+- `urdr-xslt`: a stylesheet with no `xsl:strip-space` does not look up each element's name while its source is read (X-02).
