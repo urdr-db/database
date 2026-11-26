@@ -707,7 +707,11 @@ stylesheet text
    attributes of the same element. `use-character-maps` on
    `xsl:result-document` adds to the maps of the output definition. A
    zero-length `doctype-system` or `doctype-public` is the same as none,
-   so it can override an imported value (erratum E31). A `format` that no
+   so it can override an imported value (erratum E31). An
+   `item-separator` of `#absent` is no separator, and on
+   `xsl:result-document` it takes away the one of the output definition
+   (sections 25.1 and 26); in a parameter document `#absent` is the
+   string. A `format` that no
    `xsl:output` declares is `XTDE1460` when the instruction runs, whether
    or not its result is serialized, and when the stylesheet is compiled
    if the format is fixed. Named output definitions are local to their
