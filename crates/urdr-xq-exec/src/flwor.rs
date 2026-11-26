@@ -25,13 +25,20 @@ use crate::eval::{
 use crate::{DynamicError, Items};
 
 /// A stream of tuples.
-type Tuples<'a> = Box<dyn Iterator<Item = R<Env>> + 'a>;
+pub(crate) type Tuples<'a> = Box<dyn Iterator<Item = R<Env>> + 'a>;
 
-pub(crate) fn flwor<'a>(clauses: &'a [Clause], ret: &'a Op, cx: Cx<'a>) -> Items<'a> {
+/// The tuples the clauses make, in order: the variable bindings each
+/// evaluation of the `return` expression sees.
+pub(crate) fn tuples<'a>(clauses: &'a [Clause], cx: &Cx<'a>) -> Tuples<'a> {
     let mut tuples: Tuples<'a> = Box::new(iter::once(Ok(cx.env.clone())));
     for c in clauses {
-        tuples = clause(c, tuples, &cx);
+        tuples = clause(c, tuples, cx);
     }
+    tuples
+}
+
+pub(crate) fn flwor<'a>(clauses: &'a [Clause], ret: &'a Op, cx: Cx<'a>) -> Items<'a> {
+    let tuples = tuples(clauses, &cx);
     if !may_be_single(ret) {
         return Box::new(tuples.flat_map(move |t| -> Items<'a> {
             match t {

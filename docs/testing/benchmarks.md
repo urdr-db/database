@@ -114,13 +114,14 @@ Hosted runners are noisy, so treat changes under about 5% as noise.
 | `builtin` | a `for` turn that calls a built-in function | `for $i in 1 to N return abs($i)` |
 | `call` | a `for` turn that calls a declared function | `local:f($i)`, where `local:f($x)` is `$x + 1` |
 | `construct` | an element with an attribute and a child, constructed | `for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a>` |
+| `construct-into` | the same element, constructed in a loop inside its parent | `<r>{ for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a> }</r>/a` |
 | `walk` | an element reached on `//*` | `count(//*)` |
 | `predicate` | an element tested with `[@id]` | `count(//*[@id])` |
 | `compare` | an element tested with `[@id = 'person0']` | `count(//*[@id = 'person0'])` |
 | `xslt-copy` | a node copied by the identity stylesheet | `<xsl:mode on-no-match="shallow-copy"/>` |
 | `xslt-templates` | a node given to a template that makes an element | a template for `*` that makes `<e n="{local-name()}">`, and one for `text()` |
 
-The loop cases take a million turns (200,000 for `construct`). The others read an XMark document of about 10 MB (173,059 elements, 488,060 nodes with text and attributes), generated under the work directory on first use and parsed into memory; no database is involved. Parsing the document and compiling the query or stylesheet are not measured, and neither is serializing the result. Each case runs once to fill caches and then `--runs` times (5 by default).
+The loop cases take a million turns (200,000 for `construct` and `construct-into`). The others read an XMark document of about 10 MB (173,059 elements, 488,060 nodes with text and attributes), generated under the work directory on first use and parsed into memory; no database is involved. Parsing the document and compiling the query or stylesheet are not measured, and neither is serializing the result. Each case runs once to fill caches and then `--runs` times (5 by default).
 
 **It is run by hand**, before and after a change to the evaluator. Nothing runs it automatically: not CI, not the nightly job. Its test (`crates/urdr-bench/tests/evalbench.rs`) only checks that every case still runs, at a hundredth of the size.
 
@@ -164,6 +165,12 @@ What the stages of that work changed, in instructions per item, each measured be
 | 3b: calls of declared functions, and type tests as conditions | `call` | 2,934 | 2,113 |
 | | `xslt-copy` | 21,177 | 17,390 |
 | | `xslt-templates` | 35,057 | 30,495 |
+| Content of constructors built in place | `construct-into` | 18,829 | 8,315 |
+| | `construct` | 9,746 | 9,808 |
+| | `xslt-copy` | 21,198 | 21,144 |
+| | `xslt-templates` | 35,034 | 35,078 |
+
+Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. It does not reach the XSLT cases yet: a template is a function call, which is not walked through, and XSLT gives the content of an element to `urdr:attributes-first`.
 
 A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112.
 
