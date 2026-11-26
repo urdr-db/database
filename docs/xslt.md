@@ -233,7 +233,10 @@ stylesheet text
      instructions goes through `urdr:attributes-first`, which applies
      XSLT's rules for them (section 11.1.3): a later attribute replaces
      an earlier one of the same name, and an attribute after other
-     content is `XTDE0410`;
+     content is `XTDE0410`. The element constructor applies these rules
+     itself while it builds the content into the element, so the content
+     is not collected first and the nodes in it are not copied
+     (`Lead` in `urdr-xq-exec`'s `construct.rs`);
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested

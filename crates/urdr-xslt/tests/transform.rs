@@ -2347,6 +2347,30 @@ fn attributes_in_element_content_follow_the_xslt_rules() {
         ),
         "XTDE0410"
     );
+    // The element is built as its content comes, and the rules hold for
+    // attributes that are copied, that come from a template or from an
+    // attribute set, and for the elements inside.
+    let body = r##"<xsl:attribute-set name="s"><xsl:attribute name="a">S</xsl:attribute><xsl:attribute name="d">S</xsl:attribute></xsl:attribute-set>
+<xsl:template match="/"><out a="0" b="0"><xsl:copy-of select="r/@*"/><xsl:attribute name="c">9</xsl:attribute><in a="i"><xsl:attribute name="a">j</xsl:attribute><xsl:apply-templates select="r/@b"/>t</in><xsl:apply-templates select="r"/><xsl:element name="e" use-attribute-sets="s"><xsl:attribute name="a">E</xsl:attribute></xsl:element><xsl:value-of select="'x'"/></out></xsl:template>
+<xsl:template match="@b"><xsl:attribute name="b" select=". * 2"/><xsl:attribute name="e" select="."/></xsl:template>
+<xsl:template match="r"><xsl:copy><xsl:attribute name="a">z</xsl:attribute><xsl:copy-of select="@b, @a"/><k/></xsl:copy></xsl:template>"##;
+    assert_eq!(
+        run(body, r#"<r a="1" b="2" c="3"/>"#),
+        r#"<out a="1" b="2" c="9"><in a="j" b="4" e="2">t</in><r b="2" a="1"><k/></r><e d="S" a="E"/>x</out>"#
+    );
+    // The attribute that is replaced leaves nothing, not the namespace
+    // its prefix would have declared.
+    let body = r##"<xsl:template match="/"><out><xsl:attribute name="p:a" namespace="urn:n">1</xsl:attribute><xsl:attribute name="q:a" namespace="urn:n">2</xsl:attribute></out></xsl:template>"##;
+    assert_eq!(run(body, "<r/>"), r#"<out xmlns:q="urn:n" q:a="2"/>"#);
+    // An attribute after content that a template gave, and after none.
+    let body = r##"<xsl:template match="/"><out><xsl:apply-templates select="r/node()"/><xsl:attribute name="a">1</xsl:attribute></out></xsl:template>"##;
+    assert_eq!(error(body, "<r>t</r>"), "XTDE0410");
+    assert_eq!(error(body, "<r><c>t</c></r>"), "XTDE0410");
+    assert_eq!(run(body, "<r><c/></r>"), r#"<out a="1"/>"#);
+    assert_eq!(run(body, "<r/>"), r#"<out a="1"/>"#);
+    // Inside an element of the content, too.
+    let body = r##"<xsl:template match="/"><out><xsl:attribute name="a">1</xsl:attribute><in><c/><xsl:copy-of select="r/@a"/></in></out></xsl:template>"##;
+    assert_eq!(error(body, r#"<r a="1"/>"#), "XTDE0410");
 }
 
 #[test]

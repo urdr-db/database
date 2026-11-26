@@ -169,8 +169,12 @@ What the stages of that work changed, in instructions per item, each measured be
 | | `construct` | 9,746 | 9,808 |
 | | `xslt-copy` | 21,198 | 21,144 |
 | | `xslt-templates` | 35,034 | 35,078 |
+| XSLT's attribute rules applied in place | `xslt-templates` | 30,543 | 28,798 |
+| | `xslt-copy` | 19,217 | 19,318 |
+| | `construct-into` | 8,316 | 8,402 |
+| | `construct` | 9,857 | 9,935 |
 
-Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. It does not reach the XSLT cases yet: a template is a function call, which is not walked through, and XSLT gives the content of an element to `urdr:attributes-first`.
+Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result is still copied at each template, because a template is a function call, which the walk does not go through yet.
 
 A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112.
 
