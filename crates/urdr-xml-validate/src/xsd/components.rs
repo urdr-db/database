@@ -464,6 +464,16 @@ pub struct Schema {
 }
 
 impl Schema {
+    /// Whether the schema has a global element or attribute declaration
+    /// or a type definition in `namespace` (empty for no namespace).
+    pub fn has_namespace(&self, namespace: &str) -> bool {
+        self.global_elements
+            .keys()
+            .chain(self.global_attributes.keys())
+            .chain(self.global_types.keys())
+            .any(|n| &*n.0 == namespace)
+    }
+
     /// The global element declaration named `name`.
     pub fn element(&self, namespace: &str, local: &str) -> Option<ElementId> {
         self.global_elements

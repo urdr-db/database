@@ -290,3 +290,127 @@ fn snapshots_keep_types() {
         "<out>true true list</out>"
     );
 }
+
+/// Modules and schema documents in memory, and the schema documents the
+/// host knows by target namespace.
+struct Files {
+    files: Vec<(&'static str, String)>,
+    known: Vec<(&'static str, String)>,
+}
+
+impl urdr_xslt::ModuleLoader for Files {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        self.files
+            .iter()
+            .find(|(u, _)| *u == uri)
+            .map(|(_, text)| text.as_bytes().to_vec())
+            .ok_or_else(|| format!("there is no {uri}"))
+    }
+
+    fn schema_documents(&self, namespace: &str) -> Vec<(String, Vec<u8>)> {
+        self.known
+            .iter()
+            .filter(|(ns, _)| *ns == namespace)
+            .map(|(ns, text)| (format!("urn:known:{ns}"), text.as_bytes().to_vec()))
+            .collect()
+    }
+}
+
+/// A schema document for `namespace` that declares the element `e` with
+/// the type `ty`.
+fn schema_of(namespace: &str, ty: &str) -> String {
+    format!(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="{namespace}">
+             <xs:element name="e" type="xs:{ty}"/>
+           </xs:schema>"#
+    )
+}
+
+/// Runs the initial template of the stylesheet with the top-level
+/// declarations `body`, read with `files`, or returns the error code.
+fn run_with(files: &Files, body: &str) -> Result<String, String> {
+    let text = format!(
+        r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:a="urn:a"
+             exclude-result-prefixes="xs a" version="3.0" expand-text="yes">
+           {body}
+           <xsl:template name="xsl:initial-template">
+             <xsl:variable name="e" as="element()"><a:e xsl:validation="strict">5</a:e></xsl:variable>
+             <out>{{data($e) instance of xs:integer}}</out>
+           </xsl:template>
+         </xsl:stylesheet>"#
+    );
+    let options = CompileOptions {
+        loader: Some(files),
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options)
+        .map_err(|e| e.code().to_owned())?;
+    let result = transform(&s, TransformOptions::default())
+        .map_err(|e| e.code().to_owned())?
+        .principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    Ok(urdr_xml_serialize::serialize(&result, &params).unwrap())
+}
+
+#[test]
+fn schema_imports_by_precedence_namespace_and_location() {
+    let import = |location: &str| {
+        format!(r#"<xsl:import-schema namespace="urn:a" schema-location="{location}"/>"#)
+    };
+    let files = Files {
+        files: vec![
+            ("file:///s/a.xsd", schema_of("urn:a", "integer")),
+            ("file:///s/date.xsd", schema_of("urn:a", "date")),
+            (
+                "file:///s/low.xsl",
+                format!(
+                    r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+                         version="3.0">{}</xsl:stylesheet>"#,
+                    import("date.xsd")
+                ),
+            ),
+        ],
+        known: Vec::new(),
+    };
+    // The same document imported twice is one document.
+    let twice = format!("{}{}", import("a.xsd"), import("a.xsd"));
+    assert_eq!(run_with(&files, &twice).unwrap(), "<out>true</out>");
+    // Two documents that declare the same element are a conflict.
+    let both = format!("{}{}", import("a.xsd"), import("date.xsd"));
+    assert_eq!(run_with(&files, &both).unwrap_err(), "XTSE0220");
+    // Unless the other one has lower import precedence: it is not used.
+    let over = format!(r#"<xsl:import href="low.xsl"/>{}"#, import("a.xsd"));
+    assert_eq!(run_with(&files, &over).unwrap(), "<out>true</out>");
+    // The document at the location must have the namespace asked for.
+    for wrong in [
+        r#"<xsl:import-schema namespace="urn:other" schema-location="a.xsd"/>"#,
+        r#"<xsl:import-schema schema-location="a.xsd"/>"#,
+    ] {
+        assert_eq!(run_with(&files, wrong).unwrap_err(), "XTSE0220");
+    }
+    assert_eq!(
+        run_with(&files, &import("missing.xsd")).unwrap_err(),
+        "XTSE0220"
+    );
+}
+
+#[test]
+fn a_schema_the_host_knows_is_used_whatever_the_location_says() {
+    let files = Files {
+        files: vec![("file:///s/date.xsd", schema_of("urn:a", "date"))],
+        known: vec![("urn:a", schema_of("urn:a", "integer"))],
+    };
+    for location in ["missing.xsd", "date.xsd"] {
+        let import =
+            format!(r#"<xsl:import-schema namespace="urn:a" schema-location="{location}"/>"#);
+        assert_eq!(run_with(&files, &import).unwrap(), "<out>true</out>");
+    }
+    assert_eq!(
+        run_with(&files, r#"<xsl:import-schema namespace="urn:a"/>"#).unwrap(),
+        "<out>true</out>"
+    );
+}

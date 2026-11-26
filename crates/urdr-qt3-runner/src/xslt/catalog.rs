@@ -333,6 +333,8 @@ pub enum XsltAssertion {
         file: Option<PathBuf>,
         /// Output method used.
         method: Option<String>,
+        /// The encoding of the file, when the assertion names it.
+        encoding: Option<String>,
     },
     /// Serialising the result raises this error code.
     AssertSerializationError(String),
@@ -815,6 +817,7 @@ impl Cx<'_> {
                     expected: file.is_none().then(|| el.text()),
                     file,
                     method: opt(el, "method"),
+                    encoding: opt(el, "encoding"),
                 }
             }
             "assert-serialization-error" => {

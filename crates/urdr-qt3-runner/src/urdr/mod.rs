@@ -166,7 +166,8 @@ pub(crate) fn schema_of_files(root: &Path, files: &[PathBuf]) -> Result<Arc<xsd:
                 .map_err(|e| format!("{}: {e}", file.display()))?,
         );
     }
-    xsd::load_with(&roots, &found)
+    // Assertions in a schema run the engine's XPath.
+    xsd::load_with_xpath(&roots, &found, Arc::new(urdr_xq_exec::SchemaXPath))
         .map(Arc::new)
         .map_err(|e| format!("schema {}: {e}", files[0].display()))
 }
