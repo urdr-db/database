@@ -10,6 +10,7 @@
 //! order whatever the number of threads and however fast they run, so
 //! what it stores is the same and a simulated run replays exactly.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,6 +31,29 @@ pub fn default_threads() -> usize {
     std::thread::available_parallelism()
         .map_or(1, |n| n.get())
         .min(MAX_PIPELINE_THREADS)
+}
+
+/// The stack of a [`Pipeline`]'s helper threads: what the server gives
+/// the threads that run queries. A helper may evaluate the key
+/// expressions of a range index, which are queries: evaluating one
+/// recurses once for each level it nests, and a key whose function calls
+/// itself could overflow the 2 MiB of a default thread, which aborts the
+/// whole process. Only the pages a thread touches use memory.
+pub const HELPER_STACK: usize = 16 << 20;
+
+thread_local! {
+    /// Whether this thread is a helper of a [`Pipeline`].
+    static HELPER: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The stack of the calling thread if it is a helper thread of a
+/// [`Pipeline`] ([`HELPER_STACK`]), `None` on any other thread. A key
+/// evaluator made on a helper thread ([`crate::KeyEvaluator::for_threads`])
+/// can so tell its query evaluator how much stack it has; the caller's
+/// thread, which does the work when there are no helpers, is not the
+/// pipeline's to speak for.
+pub fn helper_stack() -> Option<usize> {
+    HELPER.with(Cell::get).then_some(HELPER_STACK)
 }
 
 /// A document an index build reads: decoded already, or as stored
@@ -260,6 +284,7 @@ impl<J: Send + 'static, R: Send + 'static> Helpers<J, R> {
                 let done_tx = done_tx.clone();
                 std::thread::Builder::new()
                     .name(name.into())
+                    .stack_size(HELPER_STACK)
                     .spawn(move || help(&*work, &job_rx, &done_tx))
                     .ok()
             })
@@ -282,6 +307,7 @@ fn help<S: Default, J, R>(
     jobs: &Mutex<Receiver<(u64, J)>>,
     done: &Sender<(u64, Result<R, PipelineFailed>)>,
 ) {
+    HELPER.with(|helper| helper.set(true));
     let mut state = S::default();
     loop {
         let job = match jobs.lock() {
@@ -330,6 +356,43 @@ mod tests {
                 assert_eq!(got, (0..50).map(|n| (n, n * n)).collect::<Vec<_>>());
             }
         }
+    }
+
+    /// Uses `bytes` of stack below its caller, or up to three times
+    /// that in a debug build, which keeps copies of the filler.
+    #[inline(never)]
+    fn dig(bytes: usize) -> usize {
+        let filler = std::hint::black_box([1u8; 4096]);
+        let below = if bytes > filler.len() {
+            dig(bytes - filler.len())
+        } else {
+            0
+        };
+        below + usize::from(*std::hint::black_box(&filler).last().unwrap())
+    }
+
+    /// A helper thread has [`HELPER_STACK`] and knows it; the caller's
+    /// thread, which does the work when there are no helpers, is told
+    /// nothing about its stack.
+    #[test]
+    fn helper_threads_have_the_stack_they_say() {
+        assert_eq!(helper_stack(), None);
+        let work = |(): &mut (), bytes: usize| (helper_stack(), dig(bytes));
+        // Two threads are the caller and one helper, which does the jobs.
+        let mut helped: Pipeline<(), usize, (Option<usize>, usize)> =
+            Pipeline::new(2, 1, "test", work);
+        // A quarter of the stack, at the least: twice what a thread has
+        // that is given no stack size.
+        helped.push(HELPER_STACK / 4).unwrap();
+        let (says, dug) = helped.take_next().unwrap();
+        assert_eq!(says, Some(HELPER_STACK));
+        assert_eq!(dug, HELPER_STACK / 4 / 4096);
+        // One thread is the caller alone.
+        let mut alone: Pipeline<(), usize, (Option<usize>, usize)> =
+            Pipeline::new(1, 1, "test", work);
+        alone.push(4096).unwrap();
+        assert_eq!(alone.take_next().unwrap().0, None);
+        assert_eq!(helper_stack(), None);
     }
 
     /// A job that panics fails when its result is taken; the others

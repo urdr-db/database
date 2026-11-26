@@ -500,6 +500,20 @@ key expression that fails on a stored node). The engine sets its
 the XQuery evaluator supports. How queries use the index is in
 [`docs/query/evaluation.md`](../query/evaluation.md#range-indexes).
 
+A key is a query, and it is not evaluated on the thread of the request:
+the database's own thread computes the keys of a document as it stores
+it, and the helper threads of a build (`pipeline.rs`) compute those of
+the documents already stored. Both kinds of thread have a 16 MiB stack
+(`DATABASE_THREAD_STACK` in the engine's `worker.rs`,
+`pipeline::HELPER_STACK`) and say so to the evaluator, the database's
+thread where it starts and a helper where its key evaluator is made
+(`pipeline::helper_stack`). So a key whose function calls itself without
+end stops with `urdr:INDX0001` (the message says that function calls are
+nested too deeply), and the document or the index is refused. With the
+2 MiB of a default thread and nothing said, such a key overflowed the
+stack at 199 levels in a release build, which aborts the process
+(`crates/urdr-engine/tests/runaway_keys.rs`).
+
 **Lookups.** `RangeIndex::range(snapshot, handle, lower, upper, doc)` takes
 `std::ops::Bound`s over values for the first fields (fewer than all is a
 prefix bound) and returns each matching node once, in document order.

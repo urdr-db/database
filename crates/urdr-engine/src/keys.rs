@@ -190,9 +190,17 @@ impl KeyEvaluator for XQueryKeys {
     }
 
     /// Each helper thread compiles the expressions again: the plans are
-    /// the same, so the keys are too.
+    /// the same, so the keys are too. A helper thread also says what
+    /// stack it has, as the database's thread does where it starts
+    /// (`worker`), so a key whose function calls itself without end stops
+    /// with an error before the stack runs out.
     fn for_threads(&self) -> Option<urdr_index::EvaluatorFactory> {
-        Some(Arc::new(|| Box::new(XQueryKeys::default())))
+        Some(Arc::new(|| {
+            if let Some(stack) = urdr_index::pipeline::helper_stack() {
+                urdr_xq_exec::set_thread_stack(stack);
+            }
+            Box::new(XQueryKeys::default())
+        }))
     }
 }
 

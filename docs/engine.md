@@ -40,7 +40,10 @@ The storage layer's `urdr_txn::Database` is neither `Send` nor `Sync`: it
 must stay on one thread. So each open database gets a **worker thread**
 of its own (`worker.rs`). Callers on other threads send it jobs over a
 channel and wait for the answer. The worker runs one job at a time,
-start to finish.
+start to finish. It has the stack the server gives its query threads,
+16 MiB, and says so to the query evaluator: the key expressions of
+range indexes are evaluated on it as documents are stored
+([indexes](storage/indexes.md)).
 
 Think of it as one librarian per archive room. Anyone may queue at the
 door, but only the librarian walks the shelves. That sounds slow, but the

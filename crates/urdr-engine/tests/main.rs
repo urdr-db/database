@@ -30,6 +30,7 @@ mod path_index;
 mod permissions;
 mod range_index;
 mod resources;
+mod runaway_keys;
 mod sandbox_expath_file;
 mod sandbox_expath_write;
 mod sandbox_files;

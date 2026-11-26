@@ -48,6 +48,15 @@ use crate::resources::storage_error;
 /// log (decision 62: every 64 MB made a bulk load three times slower).
 const CHECKPOINT_LOG_BYTES: u64 = 256 * 1024 * 1024;
 
+/// The stack of a database's thread: what the server gives the threads
+/// that run queries. The thread evaluates the key expressions of range
+/// indexes as it stores documents, and those are queries: evaluating one
+/// recurses once for each level it nests, and a key whose function calls
+/// itself could overflow the 2 MiB of a default thread, which aborts the
+/// whole process. The thread says what it has, so the evaluator stops
+/// such a key with an error. Only the pages a thread touches use memory.
+const DATABASE_THREAD_STACK: usize = 16 << 20;
+
 /// A database thread with nothing to do for this long checkpoints if
 /// anything changed since the last checkpoint.
 const CHECKPOINT_IDLE: Duration = Duration::from_secs(30);
@@ -130,7 +139,9 @@ impl Worker {
         let thread_dir = dir.to_path_buf();
         let thread = thread::Builder::new()
             .name(format!("urdr-db {}", dir.display()))
+            .stack_size(DATABASE_THREAD_STACK)
             .spawn(move || {
+                urdr_xq_exec::set_thread_stack(DATABASE_THREAD_STACK);
                 let mut ctx = match block_on(open_database(
                     &fs,
                     &thread_dir,

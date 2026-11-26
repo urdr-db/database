@@ -1092,7 +1092,12 @@ the runtime whose threads run the queries, gives each
 `urdr-xslt-run` and `urdr-evalbench`, whose threads have the same stack.
 A program that embeds the engine says it with
 `urdr_engine::set_thread_stack`, the same function, on the threads it
-calls `Session::execute` from.
+calls `Session::execute` from. The engine's own threads that evaluate
+the key expressions of range indexes, a database's thread and the helper
+threads of an index build, have 16 MiB and say so too
+([indexes](../storage/indexes.md)). A thread that says it a second time
+replaces the size; where its stack begins stays the highest place the
+thread was seen.
 
 On a thread that has said nothing, calls are counted:
 `DynamicContext::max_call_depth` levels, 200 by default. The count needs
