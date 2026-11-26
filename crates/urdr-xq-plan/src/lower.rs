@@ -189,6 +189,10 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         }
         l.default_collation = Some(Arc::from(uri));
     }
+    // The host's default collation is the default of every module; a
+    // module's own `declare default collation` is for that module only
+    // (XQuery 3.1, section 4.4).
+    let host_collation = l.default_collation.clone();
     // The main module is module 0, the libraries follow. Global variables
     // may refer to ones declared later (XQuery 3.0), in any module: each
     // is lowered when first needed, with the prolog settings of its own
@@ -220,6 +224,7 @@ pub fn lower_with(module: &Module, options: &LowerOptions<'_>) -> R {
         l.boundary_preserve = false;
         l.copy = CopyNamespaces::default();
         l.empty_greatest = false;
+        l.default_collation.clone_from(&host_collation);
         l.module = m;
         if let Some(decl) = &module.module_decl {
             l.namespaces
@@ -404,6 +409,7 @@ struct Settings {
     boundary_preserve: bool,
     copy: CopyNamespaces,
     empty_greatest: bool,
+    default_collation: Option<Arc<str>>,
 }
 
 /// Prefixes every query knows (XQuery 3.1, section C.2), and Urdr's `ft`
@@ -553,9 +559,6 @@ impl<'m> Lower<'m> {
                 self.empty_greatest = *greatest;
                 Ok(())
             }
-            // A library's own default collation is not kept apart from
-            // the main module's yet.
-            PrologDecl::DefaultCollation { .. } if self.module != 0 => Ok(()),
             // The prefix of an import is a namespace binding; the module
             // itself is lowered with the libraries.
             PrologDecl::ModuleImport {
@@ -596,9 +599,9 @@ impl<'m> Lower<'m> {
                         *span,
                     ));
                 }
-                if uri != CODEPOINT {
-                    self.default_collation = Some(Arc::from(uri.as_str()));
-                }
+                // The codepoint collation too: it replaces a default the
+                // host gave.
+                self.default_collation = (uri != CODEPOINT).then(|| Arc::from(uri.as_str()));
                 Ok(())
             }
             // Lowered after the other declarations, by `function`.
@@ -663,6 +666,7 @@ impl<'m> Lower<'m> {
             boundary_preserve: self.boundary_preserve,
             copy: self.copy,
             empty_greatest: self.empty_greatest,
+            default_collation: self.default_collation.clone(),
         }
     }
 
@@ -672,6 +676,7 @@ impl<'m> Lower<'m> {
         self.boundary_preserve = s.boundary_preserve;
         self.copy = s.copy;
         self.empty_greatest = s.empty_greatest;
+        self.default_collation = s.default_collation;
     }
 
     /// Whether the code being lowered is a library module's that the host
@@ -682,9 +687,33 @@ impl<'m> Lower<'m> {
             .is_some_and(|s| s.module.is_some())
     }
 
+    /// `body` under the default collation of the code being lowered, when
+    /// that is not the main module's, which the program has
+    /// ([`OpKind::Program`]): the code of a library module with a default
+    /// collation of its own, or code inside a `urdr:default-collation`
+    /// pragma. A function body, an inline function's body and a variable's
+    /// initializer run where they are called or first needed, and keep
+    /// the default collation of where they are written.
+    fn collated(&self, body: Op) -> Op {
+        let main = self.settings.first().map(|s| &s.default_collation);
+        if main.is_none_or(|m| *m == self.default_collation) {
+            return body;
+        }
+        let span = body.span;
+        Op::new(
+            OpKind::Collation {
+                uri: self.default_collation.clone(),
+                body: Box::new(body),
+            },
+            span,
+        )
+    }
+
     /// `body` in the static context of the module being lowered, when the
-    /// query has more than one module.
+    /// query has more than one module, and under its default collation
+    /// ([`collated`](Self::collated)).
     fn scoped(&self, body: Op) -> Op {
+        let body = self.collated(body);
         if !self.scoped {
             return body;
         }
@@ -903,6 +932,7 @@ impl<'m> Lower<'m> {
             // Inside `urdr:documents`, the function reads the documents
             // of the code it is written in, wherever it is called.
             let body = if self.documents.is_some() {
+                let body = self.collated(body);
                 let span = body.span;
                 Op::new(
                     OpKind::Scope {

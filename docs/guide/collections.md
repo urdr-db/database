@@ -95,7 +95,9 @@ The fold ignores language rules, so `é` equals `e`. To sort results the
 French way, order them with the French collation:
 `order by $e/term collation "http://www.w3.org/2013/collation/UCA?lang=fr"`.
 
-`declare default collation` sets the collation for the whole query. To
+`declare default collation` sets the collation for the whole query,
+except for the functions of library modules it imports: a module has
+the default collation it declares itself. To
 give just one part of a query its own default, wrap that part in the
 Urdr pragma `urdr:default-collation` (a pragma is a note in `(# ... #)`
 that tells Urdr how to run the expression after it). Comparisons,

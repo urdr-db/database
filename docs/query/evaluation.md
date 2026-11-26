@@ -1589,10 +1589,15 @@ module it imports, directly or through other libraries, and
 variables join the main module's in one `Program`, so a call into a
 library is an ordinary `UserCall`. Each declaration is lowered with the
 prolog settings of its own module: namespace declarations, boundary-space,
-copy-namespaces and the empty order. A library's own default collation
-is not kept apart from the main module's yet. Its decimal formats, its
-namespaces for names resolved at run time, and its base URI are (see
-`StaticScope` above).
+copy-namespaces, the empty order and the default collation. The
+program's default collation is the main module's; where a library's
+differs (its own `declare default collation`, or none where the main
+module declares one), the bodies of its functions and inline functions
+and its variables' initializers are wrapped in a `Collation` operator,
+inside their `Scope`. A default collation the host gives
+(`LowerOptions::default_collation`) is the default of every module. A
+library's decimal formats, its namespaces for names resolved at run
+time, and its base URI are kept apart too (see `StaticScope` above).
 
 A library module given as the query itself cannot run: lowering raises
 `XPST0003`, since a query needs a main module and the specification names
