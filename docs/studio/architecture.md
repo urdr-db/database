@@ -220,6 +220,24 @@ timeout end it by terminating that worker; the next run starts a new
 one. Studio passes the current time, which WebAssembly cannot read.
 Outputs and messages fill the tab as a server run's do.
 
+**Previewing HTML outputs** (`components/HtmlPreview.tsx`,
+`public/preview.html`, decision `preview-page`). An HTML output is shown
+in `preview.html`, framed with `sandbox="allow-scripts"`: the page's own
+policy loads the output's web styles, images and fonts and runs only
+its own script, named by its hash, which waits for the HTML by message,
+swaps it in and keeps the scroll. The desktop app serves the page on its
+`urdr-preview` scheme. A frame of inline text would inherit Studio's policy, which
+blocks them. If the page does not say it is ready within three seconds
+(a host that will not let it be framed), `HtmlPreview` falls back to an
+inline `srcdoc` frame with no sandbox rights. A stylesheet tab keeps the
+outputs it previews (`previews`); while it has any, Workbench runs it
+again 600 ms after its text, its Source tab's text or a project file
+changes (`refreshSoon`), keeping the outputs and the view until the new
+ones come. **Preview with its stylesheet** reads the XML tab's
+`xml-stylesheet` instruction (`xmlStylesheetHref` in `lib/transform.ts`),
+opens the stylesheet tab with the XML tab as Source, and runs it once its
+text is read (`pendingRun`).
+
 ## Where the user is
 
 `lib/route.ts` turns Studio's place (the page, Browse's database,

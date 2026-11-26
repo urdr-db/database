@@ -1,0 +1,40 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!-- The page Studio shows a stylesheet's HTML output in (decision
+         `preview-page`). Its policy lets the output's styles, images, fonts
+         and media load from the web, as in a browser, and runs no script but
+         the one below, named by its hash: the output's scripts never run.
+         Studio frames the page sandboxed, without Studio's origin, and sends
+         the output once the page says it is ready, and again after each
+         refresh. The output replaces this page's document, keeping its
+         scroll; links do not leave the page and a refresh tag is dropped,
+         so that the next output comes here. Change the script and the hash
+         must change with it: e2e/preview.spec.ts fails otherwise. -->
+    <meta http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'sha256-akPBp/t+S8Vn6rYtAgtRSKeSycpGevfFrT5KvfwazTM='; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; media-src 'self' data: https: http:; form-action 'none'" />
+    <title>Preview</title>
+    <script>
+addEventListener("message", (e) => {
+  if (e.source !== parent || !e.data || typeof e.data.html !== "string") return;
+  const x = scrollX;
+  const y = scrollY;
+  const page = new DOMParser().parseFromString(e.data.html, "text/html");
+  for (const m of page.querySelectorAll("meta[http-equiv]")) if (/^\s*refresh\s*$/i.test(m.getAttribute("http-equiv") ?? "")) m.remove();
+  document.replaceChild(document.adoptNode(page.documentElement), document.documentElement);
+  scrollTo(x, y);
+});
+addEventListener(
+  "click",
+  (e) => {
+    const a = e.target instanceof Element ? e.target.closest("a[href]") : null;
+    if (a && !a.getAttribute("href").startsWith("#")) e.preventDefault();
+  },
+  true,
+);
+parent.postMessage({ previewReady: true }, "*");
+</script>
+  </head>
+  <body></body>
+</html>
