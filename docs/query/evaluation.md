@@ -737,8 +737,21 @@ so an error anywhere in it is caught. Only W3C errors and errors raised by
 `fn:error` are caught: Urdr's own errors (a cancelled or timed-out query,
 a limit, a feature that is not implemented yet) pass through every
 `catch`, so a query cannot hide them. `$err:code`, `$err:description` and
-`$err:value` are bound; `$err:module` and the line and column are empty
-for now. An error raised while evaluating a global variable's initializer
+`$err:value` are bound. `$err:module`, `$err:line-number` and
+`$err:column-number` are empty unless the host says where expressions
+are written (`DynamicContext::error_places`, which turns the span of the
+expression that raised the error into a module URI, a line and a column);
+the XSLT processor does, a query run by the engine does not yet. The
+place is asked for errors of the main module only, not for those of a
+library module that has a place of its own. An error that leaves a
+program started at run time (a function of a module
+`fn:load-xquery-module` loaded, or of an expression evaluated from a
+string) becomes an error of the call that entered it, since its own span
+is one of that program's text; so its place, and the line and column the
+engine reports for it, are the call's. A `catch` clause that
+raises an error in code the host knows no place for, as generated code
+does to give an error another code, raises it at the span of the error it
+caught. An error raised while evaluating a global variable's initializer
 is not caught by a `try` that refers to the variable (XQuery 3.1, section
 3.17): `declare variable $d := doc('missing.xml'); try { $d } catch * {...}`
 raises `FODC0002`.
@@ -1492,6 +1505,38 @@ each element. The order (right side first, and no left side at all when
 the right is empty), the conversion of untyped values, what counts
 against the memory limit and the errors are the same on every route.
 XPath 1.0 compatibility mode keeps its own rules.
+
+A call of a declared function is trimmed the same way. An argument that
+is one value is bound without a stream and a list, and so is a body that
+is one value, such as `$x + 1`. A single argument or result that already
+has the declared type (`$n as xs:integer` given an integer) is passed as
+it is, where the function conversion rules would atomize it, look for a
+promotion and check the type, all to no effect; anything else, such as
+an untyped value or an integer where `xs:double` is declared, is
+converted as before. A call of a function that can only give one item or
+none, because its declared result type says so (`as xs:integer`,
+`as element()?`) or because its body is arithmetic or a literal, is
+itself one of the single values above: as an operand, a condition or a
+`return` it is computed without a stream. In
+`for $i in 1 to 1000000 return local:f($i)` with
+`declare function local:f($x) { $x + 1 }` a turn takes about 2,100 CPU
+instructions where it took about 2,900. The arguments are still all
+computed, in order, before the body runs, and the nesting limit and the
+check for a cancelled query are where they were.
+
+Three more conditions answer without a stream, all common in the queries
+the stylesheet compiler writes: `$v instance of T` and
+`. instance of T` look at the variable's value or the context item
+where it is (the value used to be copied into a list first, which also
+counted against the memory limit while the test ran); `exists($v)` and
+`empty($v)` of a local variable ask whether its value is empty; and a
+conditional used as a condition has the truth value of the branch it
+takes. The identity stylesheet takes about 17,300 instructions per node
+where it took about 21,100.
+
+The results of a memo function are kept under one list of the items of
+all arguments, with a mark after each argument, instead of a list per
+argument, and a kept result of one item is handed back without a list.
 
 Each time a predicate or a step starts, the evaluator asks whether the
 expression reads `last()`, which decides whether the items must be

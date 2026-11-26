@@ -89,11 +89,25 @@ impl XPathText {
         start..self.text.len()
     }
 
+    /// The first offset past the buffer and the space that would follow
+    /// it: no span of an expression written in the stylesheet reaches it.
+    /// The generator numbers the instructions whose code it marks from
+    /// here (`Generated::places`).
+    #[must_use]
+    pub fn past(&self) -> u32 {
+        u32::try_from(self.text.len())
+            .unwrap_or(u32::MAX)
+            .saturating_add(1)
+    }
+
     /// The place in the stylesheet a span of the buffer comes from. Inside
     /// an attribute the offset is approximate where the attribute uses
     /// character or entity references.
     #[must_use]
     pub fn pos(&self, span: Span) -> Option<Pos> {
+        if span.start >= self.past() {
+            return None;
+        }
         let i = self.regions.partition_point(|(s, _)| *s <= span.start);
         let (start, pos) = self.regions.get(i.checked_sub(1)?)?;
         Some(Pos {
