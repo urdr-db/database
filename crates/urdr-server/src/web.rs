@@ -42,10 +42,12 @@ const STUDIO_CSP: &str = "default-src 'self'; script-src 'self'; \
 /// origin, and sends it the output.
 const PREVIEW_PAGE: &str = "preview.html";
 
-/// The preview page's policy, the same as its own `<meta>`: the output's
-/// styles, images, fonts and media load from the web, as in a browser,
-/// and no script runs but the page's own. Only Studio may frame it.
-const PREVIEW_CSP: &str = "default-src 'none'; script-src 'self'; \
+/// The preview page's policy: the output's styles, images, fonts and media
+/// load from the web, as in a browser, and only Studio may frame it. No
+/// script file runs; the page's `<meta>` policy narrows inline scripts to
+/// the page's own, by its hash, so none of the output's run, without the
+/// server knowing that hash.
+const PREVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; \
      style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; \
      font-src 'self' data: https: http:; media-src 'self' data: https: http:; \
      form-action 'none'; frame-ancestors 'self'";
@@ -376,9 +378,8 @@ mod tests {
         assert_eq!(header(&index, "X-Frame-Options").unwrap(), "DENY");
 
         // The preview page loads styles from the web and may be framed by
-        // Studio; its script is served as Studio's are.
+        // Studio; nothing else may be.
         std::fs::write(dir.path().join("preview.html"), "<!doctype html>").unwrap();
-        std::fs::write(dir.path().join("preview.js"), "x()").unwrap();
         let studio = Studio::load(dir.path()).unwrap();
         let preview = studio.page("GET", "/studio/preview.html").unwrap();
         assert_eq!(preview.status, 200);
@@ -388,9 +389,9 @@ mod tests {
             policy.contains("style-src 'self' 'unsafe-inline' https:"),
             "{policy}"
         );
-        assert!(policy.contains("script-src 'self';"), "{policy}");
+        assert!(policy.contains("script-src 'unsafe-inline';"), "{policy}");
         assert_eq!(header(&preview, "X-Frame-Options").unwrap(), "SAMEORIGIN");
-        let script = studio.page("GET", "/studio/preview.js").unwrap();
+        let script = studio.page("GET", "/studio/assets/app-1.js").unwrap();
         assert!(
             header(&script, "Content-Security-Policy")
                 .unwrap()
