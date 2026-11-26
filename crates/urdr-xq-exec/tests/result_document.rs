@@ -146,6 +146,37 @@ fn nodes_keep_the_types_their_constructors_give_them() {
             }
         }
     }
+    // A function compiled under `strip` that gives a node it did not
+    // construct: the node keeps the types it has where the node it goes
+    // into is built under `preserve`, the result or an element, and
+    // loses them in an element the function constructs.
+    let functions = "declare function local:same($n) { $n }; \
+         declare function local:in($n) { <w>{ $n }</w> }; \
+         declare variable $typed := (# urdr:construction preserve #) { <s><k/></s> };";
+    for (body, expected) in [
+        ("local:same($typed)", "<s{}><k{}></></>"),
+        (
+            "local:in($typed)",
+            "<w{}!untyped><s{}!untyped><k{}!untyped></></></>",
+        ),
+        (
+            "for $i in 1 to 2 return local:same($typed/k)",
+            "<k{}></><k{}></>",
+        ),
+        (
+            "(# urdr:construction preserve #) { <p>{ local:same($typed), local:in($typed/k) }</p> }",
+            "<p{}><s{}><k{}></></><w{}!untyped><k{}!untyped></></></>",
+        ),
+        (
+            "<p>{ local:same($typed) }</p>",
+            "<p{}!untyped><s{}!untyped><k{}!untyped></></></>",
+        ),
+    ] {
+        let q = format!("declare construction strip;{PROLOG}{functions}{body}");
+        let (a, b) = (built(&q), copied(&q));
+        assert_eq!(a, b, "{q}");
+        assert_eq!(a, Ok(format!("1 {BASE} doc({expected})")), "{q}");
+    }
 }
 
 #[test]
