@@ -83,6 +83,12 @@ stylesheet text
      parameters and a map of tunnel parameters;
    - each **mode** becomes a dispatcher function that tries the rules'
      patterns best first, then falls back to the mode's built-in rule.
+     A mode with eight or more rules that name an element is a
+     `typeswitch` with a case for each of those names, which calls a
+     function trying only the rules that can match an element of that
+     name; the engine finds the case of an element by its name instead
+     of trying the cases in order
+     ([evaluation](query/evaluation.md#evaluation-p1-03-decision-27)).
      For an array the built-in rule of `text-only-copy`, `shallow-copy`
      and `shallow-skip` applies templates to its members. The built-in
      rules of `shallow-copy` and `deep-copy` make copies, with the type

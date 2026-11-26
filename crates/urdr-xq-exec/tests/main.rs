@@ -56,6 +56,7 @@ mod static_scope;
 mod truth_values;
 mod typed;
 mod typed_update;
+mod typeswitch_names;
 mod unescaped_text;
 mod unparsed_entities;
 mod update;

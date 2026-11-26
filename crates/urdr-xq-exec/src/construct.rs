@@ -582,6 +582,7 @@ pub(crate) fn walked(op: &Op) -> bool {
         op.kind,
         OpKind::Sequence(_)
             | OpKind::If { .. }
+            | OpKind::Typeswitch { .. }
             | OpKind::Flwor { .. }
             | OpKind::SimpleMap { .. }
             | OpKind::Scope { .. }
@@ -1347,6 +1348,20 @@ impl<'c> Builder<'c> {
                 } => {
                     op = if truth(cond, cx)? { then } else { otherwise };
                     continue;
+                }
+                OpKind::Typeswitch {
+                    operand,
+                    cases,
+                    named,
+                    default_var,
+                    default,
+                } => {
+                    // The case is chosen as `eval` chooses it; its result
+                    // is built here like the branch of a conditional.
+                    let default = (default_var.as_ref(), &**default);
+                    let (inner, ret) =
+                        crate::eval::type_case(operand, cases, named.as_deref(), default, cx)?;
+                    return self.walk(ret, &inner, outer, copy, at, previous_atomic);
                 }
                 OpKind::Flwor { clauses, ret } => {
                     for env in crate::flwor::tuples(clauses, cx) {

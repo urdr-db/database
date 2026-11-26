@@ -2459,6 +2459,13 @@ fn many_rules_by_element_name_keep_their_order() {
     "#;
     let source = r#"<r xmlns:n="urn:n"><n:a k="1"/><n:a/><n:a mid="1"/><n:a k="1" mid="1"/><n:b/><n:c hi="1"/><n:h/><x/><x mid="1"/><y/><m:a xmlns:m="urn:m"/>txt</r>"#;
     assert_eq!(run(body, source), "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>");
+    // A namespace that cannot be written in `Q{}` as it is: the names
+    // are then keys of a map of functions, with the same result.
+    let odd = |text: &str| text.replace("urn:n", "urn:n&amp;{x}");
+    assert_eq!(
+        run(&odd(body), &odd(source)),
+        "<out>A!,A,M,A!,B?,H,h,X,M,?,?,t,</out>"
+    );
 }
 
 #[test]

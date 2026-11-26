@@ -19,8 +19,8 @@ use urdr_collation::Collation;
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QName, Sequence};
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
-    Axis, Catch, Comparison, ContextItemDecl, ItemTest, NodeOrder, NodeTest, Op, OpKind, SeqType,
-    SetOp, Span, StaticScope, TypeCase, VarName, VarSource,
+    Axis, Catch, Comparison, ContextItemDecl, ItemTest, NamedCases, NodeOrder, NodeTest, Op,
+    OpKind, SeqType, SetOp, Span, StaticScope, TypeCase, VarName, VarSource,
 };
 use urdr_xq_update::PendingUpdates;
 use urdr_xsd_types::NoPrefixes;
@@ -2356,9 +2356,19 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         OpKind::Typeswitch {
             operand,
             cases,
+            named,
             default_var,
             default,
-        } => typeswitch(operand, cases, default_var.as_ref(), default, cx),
+        } => match type_case(
+            operand,
+            cases,
+            named.as_deref(),
+            (default_var.as_ref(), default),
+            &cx,
+        ) {
+            Ok((cx, ret)) => eval(ret, cx),
+            Err(e) => fail(e),
+        },
         OpKind::TryCatch { body, catches } => try_catch(body, catches, cx),
     }
 }
@@ -4231,26 +4241,58 @@ fn switch<'a>(
     eval(default, cx)
 }
 
-fn typeswitch<'a>(
+/// The case of a typeswitch that the value of `operand` selects, or the
+/// default, and the context its result is evaluated in: the case's
+/// variable is bound to the value.
+pub(crate) fn type_case<'a>(
     operand: &'a Op,
     cases: &'a [TypeCase],
-    default_var: Option<&urdr_xq_plan::LocalVar>,
-    default: &'a Op,
-    cx: Cx<'a>,
-) -> Items<'a> {
-    let value = match values(operand, &cx) {
-        Ok(v) => v,
-        Err(e) => return fail(e),
+    named: Option<&NamedCases>,
+    default: (Option<&urdr_xq_plan::LocalVar>, &'a Op),
+    cx: &Cx<'a>,
+) -> R<(Cx<'a>, &'a Op)> {
+    let value = few(operand, cx)?;
+    let items = match &value {
+        Few::None => &[],
+        Few::One(item) => std::slice::from_ref(item),
+        Few::Many(items) => items.as_slice(),
     };
-    let (var, ret) = cases
-        .iter()
-        .find(|c| c.types.iter().any(|t| matches_type(&value, t)))
-        .map_or((default_var, default), |c| (c.var.as_ref(), &c.ret));
+    let (found, rest) = match named {
+        Some(named) => named_case(named, cases, items),
+        None => (None, cases),
+    };
+    let (var, ret) = found
+        .or_else(|| {
+            rest.iter()
+                .find(|c| c.types.iter().any(|t| matches_type(items, t)))
+        })
+        .map_or(default, |c| (c.var.as_ref(), &c.ret));
     let cx = match var {
-        Some(v) => cx.with_env(cx.env.bind(v.id, Sequence::from(value))),
-        None => cx,
+        Some(v) => cx.with_env(cx.env.bind(v.id, Sequence::from(value.into_vec()))),
+        None => cx.clone(),
     };
-    eval(ret, cx)
+    Ok((cx, ret))
+}
+
+/// Where the table of a typeswitch ([`NamedCases`]) leads for a value:
+/// the case that matches it, or else the cases still to be tried in
+/// order. Each case of the table matches one element of its name and
+/// nothing else, so for an element of another name, and for a value that
+/// is not one element, those are the cases after the table's.
+pub(crate) fn named_case<'a>(
+    named: &NamedCases,
+    cases: &'a [TypeCase],
+    value: &[Item],
+) -> (Option<&'a TypeCase>, &'a [TypeCase]) {
+    let rest = cases.get(named.count..).unwrap_or_default();
+    let found = match value {
+        [Item::Node(n)] if n.kind() == NodeKind::Element => n.name().and_then(|name| {
+            let case = named.case(name.namespace().unwrap_or(""), name.local_name())?;
+            cases.get(case)
+        }),
+        _ => None,
+    };
+    (found, rest)
 }
 
 /// Whether a catch clause's name tests match the error.
