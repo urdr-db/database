@@ -1,0 +1,2 @@
+- `urdr-engine`: a stylesheet the server runs, by a transform request or by `fn:transform` in a query, loads stored XQuery library modules with `fn:load-xquery-module`, with the permission and trust rules of queries; a relative location hint resolves against the stylesheet. The function was switched off there before (`FOQM0006`) (decision `stylesheet-query-modules`, X-05).
+- `urdr-xslt`: `TransformHost::modules` lets the host of `fn:transform` offer XQuery modules to the stylesheet it runs; the default offers none (X-05).

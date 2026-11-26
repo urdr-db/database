@@ -66,9 +66,9 @@ resolve against it: `doc("data/names.xml")` in that module reads
 Several locations load every file, for a module split across files:
 `at "/edition/modules/a.xqm", "/edition/modules/b.xqm"`. Modules may
 import each other. `fn:load-xquery-module` loads modules the same way,
-from its `location-hints` option. Only queries can call it: in a
-stylesheet the server runs, the function is switched off and answers
-`FOQM0006`.
+from its `location-hints` option. A stylesheet the server runs can call
+it too, under the same rules; there a relative hint resolves against
+the stylesheet (see [Running XSLT stylesheets](xslt.md)).
 
 Web addresses, files on the server's disk and eXist-db's
 `xmldb:exist:///db/...` locations are refused: the server runs only code

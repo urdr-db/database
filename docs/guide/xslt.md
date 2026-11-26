@@ -91,6 +91,18 @@ the rule for [XQuery library modules](modules.md#who-may-load-a-module).
 Keep shared stylesheets where only equally or more privileged users may
 write.
 
+A stylesheet can share functions with your queries: `fn:load-xquery-module`
+loads an XQuery library module stored in a database, under the same two
+rules (you may read it, and nobody with fewer privileges may change
+it). Name the module by its place, as `/dict/modules/text.xqm`, or
+relative to the stylesheet you run:
+
+```xml
+<xsl:variable name="text" select="load-xquery-module('urn:dict:text',
+    map { 'location-hints': '../modules/text.xqm' })"/>
+<xsl:value-of select="$text?functions(QName('urn:dict:text', 'title'))?1(form)"/>
+```
+
 ## Several output files (`xsl:result-document`)
 
 A stylesheet can write more than one result, for example one page per

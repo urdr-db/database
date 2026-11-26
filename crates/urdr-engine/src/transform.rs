@@ -9,6 +9,8 @@
 //! permissions, and a stored stylesheet, module or package runs only if
 //! everyone who may change it holds every privilege of the caller, as for
 //! XQuery library modules (decision `module-imports`, package MOD-04).
+//! `fn:load-xquery-module` in a stylesheet loads stored library modules
+//! under the same rules (decision `stylesheet-query-modules`).
 //!
 //! As for queries, the evaluator never waits for storage: the documents
 //! the stylesheet names with `fn:doc`, `fn:collection` and
@@ -30,7 +32,7 @@ use urdr_xslt::{
 use crate::available::STORED_SCHEME;
 use crate::error::{EngineError, ErrorCode, URDR_ERRORS, W3C_ERRORS};
 use crate::query::{CancelToken, DocumentRef, QueryLimits, Value};
-use crate::query_modules::{Code, trusted};
+use crate::query_modules::{Code, QueryModules, trusted};
 use crate::resources::Resources;
 use crate::slots::Slots;
 
@@ -110,7 +112,7 @@ pub struct OutputDocument {
 /// instructions, are added to `messages` in the order they were made,
 /// also when the transformation then fails.
 pub(crate) fn transform(
-    resources: &Resources,
+    resources: &Arc<Resources>,
     user: &str,
     request: &TransformRequest,
     limits: QueryLimits,
@@ -198,6 +200,7 @@ pub(crate) fn transform(
             interrupt,
             messages: Some(Arc::clone(&sink)),
             assertions: request.assertions,
+            modules: Some(stored_modules(resources, user, &base)),
             ..TransformOptions::default()
         };
         let mut out = Limited {
@@ -280,6 +283,7 @@ pub(crate) fn transform(
             interrupt,
             messages: Some(Arc::clone(&sink)),
             assertions: request.assertions,
+            modules: Some(stored_modules(resources, user, &base)),
             ..TransformOptions::default()
         },
     );
@@ -690,6 +694,10 @@ impl urdr_xslt::TransformHost for QueryTransformer {
             .map(|p| Box::new(p) as Box<dyn urdr_xslt::PackageLoader + '_>)
     }
 
+    fn modules(&self, base: &str) -> Option<Arc<dyn urdr_xq_exec::ModuleSource>> {
+        Some(stored_modules(&self.resources, &self.user, base))
+    }
+
     fn documents(
         &self,
         prepared: &urdr_xslt::Prepared,
@@ -728,6 +736,24 @@ impl Transformer for QueryTransformer {
         let base = base_uri.unwrap_or(ROOT_URI);
         urdr_xslt::call_transform(options, Some(base), self, interrupt)
     }
+}
+
+/// The XQuery library modules a stylesheet `user` runs may load with
+/// `fn:load-xquery-module`: stored ones, read and trusted as a query of
+/// the same user would have them (decision `stylesheet-query-modules`).
+/// A relative location hint resolves against `base`, the base URI of the
+/// stylesheet that was asked for, where a query's hints resolve against
+/// its context document.
+fn stored_modules(
+    resources: &Arc<Resources>,
+    user: &str,
+    base: &str,
+) -> Arc<dyn urdr_xq_exec::ModuleSource> {
+    Arc::new(QueryModules {
+        resources: Arc::clone(resources),
+        user: user.to_owned(),
+        context: Some(base.to_owned()),
+    })
 }
 
 /// The base URI against which `/database/path` names a stored document.
