@@ -84,6 +84,11 @@ pub struct Tree {
     nodes: Vec<Node>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
+    /// The elements and processing instructions written in an external
+    /// entity their parent is not in, each with the location of that
+    /// entity: its base URI before its own `xml:base` (XML Base, section
+    /// 4.2).
+    entity_bases: HashMap<u64, Arc<str>>,
     /// The unparsed entities of the document node, by name.
     unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
     /// The ID values of the tree, built the first time `fn:id` or
@@ -265,18 +270,30 @@ impl TreeSource for Tree {
         // have none (XDM 3.1, section 5.2).
         let mut current = match self.get(node) {
             Some(n) if matches!(n.kind, NodeKind::Element | NodeKind::Document) => Some(node),
+            Some(n)
+                if n.kind == NodeKind::ProcessingInstruction
+                    && self.entity_bases.contains_key(&node.0) =>
+            {
+                return self.entity_bases.get(&node.0).cloned();
+            }
             Some(n) => Some(link(n.parent)?),
             None => None,
         };
-        while let Some(n) = current.and_then(|k| self.get(k)) {
-            if n.kind == NodeKind::Element
-                && let Some(b) = self.xml_base(n)
-            {
-                bases.push(Arc::clone(b));
+        let mut base = self.base_uri.clone();
+        while let Some((k, n)) = current.and_then(|k| Some((k, self.get(k)?))) {
+            if n.kind == NodeKind::Element {
+                if let Some(b) = self.xml_base(n) {
+                    bases.push(Arc::clone(b));
+                }
+                // An element at the top of an external entity starts
+                // from the entity's location, not from its parent.
+                if let Some(e) = self.entity_bases.get(&k.0) {
+                    base = Some(Arc::clone(e));
+                    break;
+                }
             }
             current = link(n.parent);
         }
-        let mut base = self.base_uri.clone();
         for b in bases.iter().rev() {
             base = Some(resolve_uri(base.as_deref(), b));
         }
@@ -357,6 +374,16 @@ pub struct TreeBuilder {
     /// Built with [`TreeBuilder::fragment`]: no implicit document node, and
     /// text at the top of a document is kept.
     fragment: bool,
+    /// The entities being expanded, each with its location when it is
+    /// external and [`TreeBuilder::event_of`] learned it.
+    entities: Vec<Option<Arc<str>>>,
+    /// The location of the entity the next `StartEntity` event starts.
+    entity_location: Option<Arc<str>>,
+    /// For each element opened by an event, how many entities were being
+    /// expanded at its start tag.
+    entity_depths: Vec<usize>,
+    /// See [`Tree::entity_bases`].
+    entity_bases: HashMap<u64, Arc<str>>,
 }
 
 impl Default for TreeBuilder {
@@ -387,6 +414,10 @@ impl TreeBuilder {
             base_uri: None,
             unparsed: HashMap::new(),
             fragment: false,
+            entities: Vec::new(),
+            entity_location: None,
+            entity_depths: Vec::new(),
+            entity_bases: HashMap::new(),
         }
     }
 
@@ -771,11 +802,14 @@ impl TreeBuilder {
     pub fn event(&mut self, event: Event) -> Result<(), XmlError> {
         match event {
             Event::Text(t) | Event::CData(t) => self.text.push_str(&t),
-            Event::StartEntity(_)
-            | Event::EndEntity(_)
-            | Event::SkippedEntity(_)
-            | Event::XmlDeclaration { .. }
-            | Event::Doctype { .. } => {}
+            Event::StartEntity(_) => {
+                let location = self.entity_location.take();
+                self.entities.push(location);
+            }
+            Event::EndEntity(_) => {
+                self.entities.pop();
+            }
+            Event::SkippedEntity(_) | Event::XmlDeclaration { .. } | Event::Doctype { .. } => {}
             Event::Comment(c) => {
                 self.flush_text()?;
                 let mut node = Node::new(NodeKind::Comment, NONE);
@@ -787,7 +821,18 @@ impl TreeBuilder {
                 let mut node = Node::new(NodeKind::ProcessingInstruction, NONE);
                 node.name = Some(QName::local(&target));
                 node.value = Some(Arc::from(data));
-                self.add_child(node)?;
+                let pi = self.add_child(node)?;
+                // A processing instruction has a base URI of its own
+                // (XML Infoset, section 2.4).
+                let outer = self.entity_depths.last().copied().unwrap_or(0);
+                if let Some(location) = self
+                    .entities
+                    .get(outer..)
+                    .and_then(|inner| inner.iter().rev().flatten().next())
+                {
+                    self.entity_bases
+                        .insert(u64::from(pi), Arc::clone(location));
+                }
             }
             Event::StartElement(start) => {
                 self.flush_text()?;
@@ -808,6 +853,16 @@ impl TreeBuilder {
                     );
                 }
                 let element = self.add_child(node)?;
+                let outer = self.entity_depths.last().copied().unwrap_or(0);
+                if let Some(location) = self
+                    .entities
+                    .get(outer..)
+                    .and_then(|inner| inner.iter().rev().flatten().next())
+                {
+                    self.entity_bases
+                        .insert(u64::from(element), Arc::clone(location));
+                }
+                self.entity_depths.push(self.entities.len());
                 let mut prev = NONE;
                 for attr in &start.attributes {
                     let mut a = Node::new(NodeKind::Attribute, element);
@@ -832,12 +887,27 @@ impl TreeBuilder {
             }
             Event::EndElement(_) => {
                 self.flush_text()?;
+                self.entity_depths.pop();
                 if self.open.len() > 1 {
                     self.close();
                 }
             }
         }
         Ok(())
+    }
+
+    /// Adds the next event of `parser`, as [`TreeBuilder::event`] does,
+    /// and notes where an external entity that starts here was loaded
+    /// from, so that the elements written in it have its location as
+    /// their base URI.
+    ///
+    /// # Errors
+    /// As [`TreeBuilder::event`].
+    pub fn event_of(&mut self, parser: &Parser<'_>, event: Event) -> Result<(), XmlError> {
+        if matches!(event, Event::StartEntity(_)) {
+            self.entity_location = parser.entity_location().map(Arc::from);
+        }
+        self.event(event)
     }
 
     /// Finishes the document and returns the tree.
@@ -854,6 +924,7 @@ impl TreeBuilder {
             nodes: self.nodes,
             document_uri: self.document_uri,
             base_uri: self.base_uri,
+            entity_bases: self.entity_bases,
             unparsed: self.unparsed,
             ids: std::sync::OnceLock::new(),
         }))
@@ -870,7 +941,7 @@ pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, 
     let mut parser = Parser::new(input, options)?;
     let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
     while let Some(e) = parser.next_event()? {
-        builder.event(e)?;
+        builder.event_of(&parser, e)?;
     }
     builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
@@ -889,7 +960,7 @@ pub fn parse_document(
     let mut parser = Parser::new(input, options)?;
     let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
     while let Some(e) = parser.next_event()? {
-        builder.event(e)?;
+        builder.event_of(&parser, e)?;
     }
     builder.unparsed_entities(parser.unparsed_entities());
     let dtd = parser.document_type().cloned();
@@ -1035,6 +1106,54 @@ mod tests {
             Some("file:///doc.xml")
         );
         assert_eq!(t.document_uri(a.key()), None);
+    }
+
+    #[test]
+    fn base_uri_in_external_entities() {
+        /// Serves one external entity from memory.
+        struct One;
+        impl crate::EntityResolver for One {
+            fn resolve(
+                &self,
+                _public_id: Option<&str>,
+                system_id: &str,
+                _base: Option<&str>,
+            ) -> std::io::Result<(Box<dyn std::io::Read>, String)> {
+                assert_eq!(system_id, "dir/e.xml");
+                Ok((
+                    Box::new(&b"<x><y xml:base='sub/'/><z/></x><?p at the top?>"[..]),
+                    "file:///dir/e.xml".to_owned(),
+                ))
+            }
+        }
+        let t = parse_tree(
+            b"<!DOCTYPE a [<!ENTITY e SYSTEM 'dir/e.xml'><!ENTITY i '<in/>'>]><a>&e;<b>&i;</b></a>",
+            ParseOptions {
+                base_uri: Some("file:///doc.xml"),
+                resolver: Some(&One),
+                ..ParseOptions::default()
+            },
+        )
+        .unwrap();
+        let base = |path: &[usize]| {
+            let mut n = t.root_handle();
+            for i in path {
+                let child = n.children().nth(*i).unwrap();
+                n = child;
+            }
+            t.base_uri(n.key()).as_deref().map(str::to_owned).unwrap()
+        };
+        // `a` and `b` are written in the document, `x` and its children
+        // in the external entity, `in` in an internal one.
+        assert_eq!(base(&[0]), "file:///doc.xml");
+        assert_eq!(base(&[0, 0]), "file:///dir/e.xml");
+        assert_eq!(base(&[0, 0, 0]), "file:///dir/sub/");
+        assert_eq!(base(&[0, 0, 1]), "file:///dir/e.xml");
+        // A processing instruction at the top of the entity has the
+        // entity's location too, unlike the text and comments there.
+        assert_eq!(base(&[0, 1]), "file:///dir/e.xml");
+        assert_eq!(base(&[0, 2]), "file:///doc.xml");
+        assert_eq!(base(&[0, 2, 0]), "file:///doc.xml");
     }
 
     #[test]

@@ -40,6 +40,7 @@ pub mod uri;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+pub use encoding::declared_encoding;
 pub use error::{ErrorKind, XmlError};
 pub use parser::Parser;
 pub use tree::{Tree, TreeBuilder, parse_document, parse_tree};

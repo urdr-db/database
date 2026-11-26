@@ -5,12 +5,13 @@
 //! `xsl:analyze-string` runs on (decision `analyze-string-zero-length`),
 //! `urdr:unescaped-text`, which `disable-output-escaping` runs on
 //! (decision `disable-output-escaping`), and `urdr:attributes-first`,
-//! XSLT's rules for the attributes in the content of an element, and
+//! XSLT's rules for the attributes in the content of an element,
 //! `urdr:in-scope-namespaces`, the namespace nodes `xsl:copy` gives the
-//! copy of an element, and `urdr:simple-content`, the string XSLT makes
-//! of the content of an attribute or text node. `urdr:format-numbers`,
-//! which `xsl:number` writes its numbers with, is in
-//! [`super::xsl_number`].
+//! copy of an element, `urdr:xml-starts`, which XSLT's
+//! `fn:stream-available` runs on, and `urdr:simple-content`, the string
+//! XSLT makes of the content of an attribute or text node.
+//! `urdr:format-numbers`, which `xsl:number` writes its numbers with, is
+//! in [`super::xsl_number`].
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
@@ -29,6 +30,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "in-scope-namespaces" {
         return Some(in_scope_namespaces(&args[0]));
+    }
+    if local == "xml-starts" {
+        return Some(xml_starts(&args[0]));
     }
     if local == "format-numbers" {
         return Some(super::xsl_number::format_numbers(args));
@@ -67,6 +71,29 @@ fn unparsed_entity(uri: bool, args: &[Sequence]) -> XdmResult<Sequence> {
         (false, Some((_, Some(public)))) => string(public),
         (false, _) => string(""),
     })
+}
+
+/// `urdr:xml-starts($text as xs:string?) as xs:boolean`: whether `$text`
+/// is well-formed XML as far as the start tag of its outermost element,
+/// which is as far as XSLT's `fn:stream-available` looks (XSLT 3.0,
+/// section 18.1.3). What follows that tag is not read. False for the
+/// empty sequence.
+fn xml_starts(arg: &Sequence) -> XdmResult<Sequence> {
+    let Some(text) = opt_string(arg)? else {
+        return Ok(super::boolean(false));
+    };
+    let Ok(mut parser) =
+        urdr_xml_parse::Parser::new(text.as_bytes(), urdr_xml_parse::ParseOptions::default())
+    else {
+        return Ok(super::boolean(false));
+    };
+    loop {
+        match parser.next_event() {
+            Ok(Some(urdr_xml_parse::Event::StartElement(_))) => return Ok(super::boolean(true)),
+            Ok(Some(_)) => {}
+            Ok(None) | Err(_) => return Ok(super::boolean(false)),
+        }
+    }
 }
 
 /// `urdr:unescaped-text($text as xs:string?) as text()?`: a text node

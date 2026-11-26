@@ -10,13 +10,13 @@ Keep it current: a pull request that makes a listed test pass, or adds a departu
 
 ## Where the suites stand
 
-Measured on 25 Nov 2026, with every test case run (`--select all`):
+Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--select all`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,665 | 175 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,723 | 117 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -51,6 +51,13 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`package-200`** (XSLT). It expects `XTSE3000` for an invalid package version range. `use-package-291` to `-294` expect `XTSE0020` for the same mistake, which Urdr raises.
 - **`sx-MapExpr-007` and `si-fork-814`** (XSLT). A map constructor `map{...}` with two equal keys raises `XQDY0137`, as XPath 3.1 says (section 3.11.1.1). The tests expect `XTDE3365`, which XSLT 3.0 gives for duplicate keys in `xsl:map` only.
 - **`key-070`** (XSLT). It expects `key('i', xs:double('NaN'))` to find nothing, the XSLT 2.0 rule (`eq`). XSLT 3.0 compares key values with `deep-equal` (section 20.2.2), under which `NaN` equals `NaN`, so Urdr finds the item.
+- **`accumulator-073`** (XSLT). It expects accumulator values on the initial match selection, though its initial mode names no accumulators in `use-accumulators`, so none apply (section 18.2.2) and Urdr raises `XTDE3362`.
+- **`stream-013` and `non-stream-013`** (XSLT). They expect `xs:untyped` for an element validated with `validation="lax"` that has no declaration. Section 25.4 gives it `xs:anyType`, which is what Urdr answers.
+- **`sf-reverse-001`** (XSLT). It expects `reverse(...)/@id` in reverse order. A path expression returns its nodes in document order, so Urdr writes them in document order.
+- **`type-functions-0101` and `-0401`** (XSLT). They expect typed values from the source document, but the catalog does not ask for the source to be validated (the other tests of the set have `validation="strict"`), so it is untyped.
+- **`date-064`** (XSLT). It expects an a.m./p.m. marker shorter than the minimum width of `[PNn,3-3]` and `[PNn,4-8]` without padding. Urdr pads a name to the minimum width, as we read Functions and Operators 3.1, section 9.8.4.
+- **`format-date-017`** (XSLT). It expects `GMT-05` for `[z,2-2]`; Urdr writes `GMT-05:00`. A comment in the test's own stylesheet says the expected output cannot be derived from the normative text.
+- **`doe-0177a`** (XSLT). It expects the serialized result without the HTML5 `<!DOCTYPE html>` that the stylesheet's output declaration asks for; `doe-0176`, on the same stylesheet, accepts it.
 - **`iterate-024`** (XSLT). The stylesheet has two errors: an unknown attribute (`XTSE0090`) and `xsl:on-completion` in the wrong place (`XTSE0010`). The test accepts only the second, and Urdr reports the first.
 
 ## Optional features not offered
@@ -67,8 +74,14 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 161 visible and 14 holdout tests. `accumulator-073` is believed wrong: it expects accumulator values on the initial match selection, though its initial mode names no accumulators in `use-accumulators`, so none apply (section 18.2.2) and Urdr raises `XTDE3362`. The largest groups:
-  - streamability errors the analysis does not raise yet (`XTSE3430`);
-  - schemas with features the validator does not read yet (`import-schema`, `validation`);
-  - namespace aliases and decimal formats in used packages (`use-package-101`, `-103`, `-108`).
+- **XSLT:** 107 visible and 10 holdout tests. Of the visible ones, 18 are listed above as departures or as tests believed wrong. The others:
+  - **Schemas the validator does not read yet, or validation Urdr does differently** (35): `as-3301`, `as-3401`, `match-208`, `match-209`, `catalog-009`, `import-schema-137`, `-164`, `-173`, `-177`, `-185a`, `-185b`, `-185c`, `-186`, `-187`, `-200` to `-203`, `strip-space-008`, `-009`, `validation-0006`, `-0108`, `-0501`, `-0601`, `-0701`, `si-copy-117`, `si-copy-of-117`, `si-result-document-024`, `-109`, `-110`, `streamable-021`, `-042`, `-043`, `-147`, `-149`. `strip-space-008` strips whitespace in elements with simple content before validation.
+  - **Streamability the analysis decides differently** (7): `si-fork-953`, `streamable-141`, `su-ascent-903` and `su-shallow-descent-903` expect `XTSE3430` that is not raised; `streamable-100` to `-102` are rejected though they are streamable.
+  - **Copies that should keep the base URI or the unparsed entities of the original** (9): `base-uri-024`, `-053`, `result-document-0102`, `streamable-015`, `-022`, `-023`, `sf-unparsed-entity-03`, `-04`, `-06`.
+  - **`xsl:try`** (5): `try-004`, `-018`, `-019` and `-022` ask for `$err:module` and `$err:line-number`, which are empty; `try-021` needs the result documents of a failed `xsl:try` rolled back.
+  - **`fn:transform` and `fn:load-xquery-module` inside a stylesheet** (8): `transform-001`, `-004`, `-006`, `-007`, `-008` (packages, a static expression, error codes), `load-xquery-module-002` to `-004` (the runner supplies no query modules).
+  - **Serialization** (3): `output-0707`, `output-0721` (XML declaration and encoding of the adaptive method), `result-document-1407`.
+  - **Numbering** (3): `number-0111`, `-0901`, `-0902`.
+  - **Single cases** (6): `accumulator-038`, `choose-0106`, `document-2401`, `-2402` (whitespace stripping of documents read by `document()`), `error-1500a` (`XTDE1500` needs a record of the documents read), `error-3410a` (an accumulator that depends on itself is found only when its value is asked for).
+  - **The test's environment, not Urdr** (13): `merge-097`, `-097s`, `-097sf` (collection URIs of another processor), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `catalog-001`, `-005`, `-005b` (need `admin/catalog-schema.xsd`, which the fetch script does not check out), `select-6101`, `validation-0201` (expected results that are not UTF-8, which the runner cannot read), `mode-1802` (a document the runner does not supply), `docbook-001` (needs EXSLT's `exsl:document`).
 - **XQFTTS:** 7 tests. Two use the suite's default stop-word list, which Urdr does not have. One expects `AIDS` not to stem to `AID`. Two search Chinese text, which Urdr does not cut into words. Two, `xquery-xpath-composability-queries-results-q9` and `q9b`, find a different set of books for a `window` with stemming. See [XQFTTS](xqftts.md).

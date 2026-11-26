@@ -10,12 +10,17 @@ fn invalid(what: &str, uri: &str) -> XdmError {
 
 /// Whether `uri` is acceptable as an `xs:anyURI` reference here.
 fn plausible(uri: &str) -> bool {
-    !uri.chars().any(|c| {
-        matches!(
-            c,
-            ' ' | '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`'
-        )
-    }) && uri.matches('#').count() <= 1
+    !uri.contains(' ') && plausible_with_spaces(uri)
+}
+
+/// [`plausible`], with spaces allowed: `fn:resolve-uri` takes them, as a
+/// legacy extended IRI may hold them (Functions and Operators 3.1,
+/// section 6.1 lets a processor accept those), and leaves them as they
+/// are.
+fn plausible_with_spaces(uri: &str) -> bool {
+    !uri.chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '\\' | '^' | '`'))
+        && uri.matches('#').count() <= 1
         && percent_escapes_valid(uri)
         && (has_scheme(uri) || !first_segment_has_colon(uri))
 }
@@ -52,6 +57,10 @@ fn first_segment_has_colon(uri: &str) -> bool {
 /// `FORG0002` if either is not a valid URI, or `base` is relative or has
 /// a fragment.
 pub fn resolve_uri(relative: &str, base: &str) -> XdmResult<String> {
+    resolve(relative, base, plausible)
+}
+
+fn resolve(relative: &str, base: &str, plausible: fn(&str) -> bool) -> XdmResult<String> {
     if !plausible(relative) {
         return Err(invalid("the relative reference", relative));
     }
@@ -103,7 +112,7 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
             // An empty base comes from `resolve-uri($r)` without a static
             // base URI.
             let Some(base) = super::opt_string(&args[1])? else {
-                if has_scheme(&relative) && plausible(&relative) {
+                if has_scheme(&relative) && plausible_with_spaces(&relative) {
                     return Ok(Sequence::one(AtomicValue::any_uri(relative)));
                 }
                 return Err(XdmError::new(
@@ -111,8 +120,10 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
                     "there is no static base URI to resolve against",
                 ));
             };
-            Ok(Sequence::one(AtomicValue::any_uri(resolve_uri(
-                &relative, &base,
+            Ok(Sequence::one(AtomicValue::any_uri(resolve(
+                &relative,
+                &base,
+                plausible_with_spaces,
             )?)))
         })(),
         "encode-for-uri" => (|| {

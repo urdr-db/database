@@ -131,6 +131,18 @@ document is fully normalized (a "should" of XML 1.1).
 used for `fn:doc`, `fn:parse-xml`, constructed nodes and test documents;
 stored documents use the node store instead.
 
+`Parser::entity_location` gives the location of the external entity
+being read, and `TreeBuilder::event_of` (which `parse_tree` uses) notes
+it for the elements written in the entity: their base URI starts from
+the entity's location instead of their parent's (XML Base, section 4.2).
+A processing instruction at the top of an external entity has the
+entity's location as its base URI too (XML Infoset, section 2.4); text
+and comments take their parent's.
+A builder fed with `TreeBuilder::event` alone, and a stored document,
+know only the document's own base URI. `declared_encoding` reads the
+encoding an XML or text declaration names at the start of some bytes,
+for readers of text that may be XML.
+
 A parsed tree is not validated, so its nodes are untyped: elements are
 `xs:untyped`, attributes and text `xs:untypedAtomic`, and only `xml:id`
 attributes are IDs. These are the `TreeSource` defaults

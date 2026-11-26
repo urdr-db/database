@@ -220,6 +220,8 @@ struct Frame {
     preserve: bool,
     text: String,
     text_pos: Pos,
+    /// How many entities were being expanded at the start tag.
+    entities: usize,
 }
 
 fn flush_text(frame: &mut Frame) {
@@ -289,6 +291,9 @@ pub fn read_module(
     let xml_ns = Arc::new(vec![("xml".to_owned(), XML_NS.to_owned())]);
     let mut stack: Vec<Frame> = Vec::new();
     let mut root: Option<Element> = None;
+    // The entities being expanded, each with the location it was loaded
+    // from when it is external: the base URI of the elements in it.
+    let mut entities: Vec<Option<String>> = Vec::new();
     while let Some(event) = parser.next_event().map_err(|e| not_xml(&e))? {
         let here = Pos {
             file,
@@ -310,6 +315,14 @@ pub fn read_module(
                     ),
                     None => (Arc::clone(&xml_ns), uri.to_owned(), false),
                 };
+                // An element written in an external entity its parent is
+                // not in takes the entity's location as its base URI.
+                let outer = stack.last().map_or(0, |f| f.entities);
+                let parent_base = entities
+                    .get(outer..)
+                    .and_then(|inner| inner.iter().rev().flatten().next())
+                    .cloned()
+                    .unwrap_or(parent_base);
                 let declared: Vec<(String, String)> = s
                     .namespaces
                     .iter()
@@ -376,6 +389,7 @@ pub fn read_module(
                     preserve,
                     text: String::new(),
                     text_pos: here,
+                    entities: entities.len(),
                 });
             }
             Event::EndElement(_) => {
@@ -403,10 +417,11 @@ pub fn read_module(
                 // Comments and processing instructions are not part of the
                 // stylesheet; text on either side joins up.
             }
-            Event::XmlDeclaration { .. }
-            | Event::Doctype { .. }
-            | Event::StartEntity(_)
-            | Event::EndEntity(_) => {}
+            Event::StartEntity(_) => entities.push(parser.entity_location().map(str::to_owned)),
+            Event::EndEntity(_) => {
+                entities.pop();
+            }
+            Event::XmlDeclaration { .. } | Event::Doctype { .. } => {}
             Event::SkippedEntity(name) => {
                 return Err(XsltError::new(
                     "XTSE0165",

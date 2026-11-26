@@ -156,6 +156,11 @@ fn base_uri() {
         eval("resolve-uri('c', 'http://y.org/a/b')"),
         "http://y.org/a/c"
     );
+    // Spaces are taken and kept, as in a legacy extended IRI.
+    assert_eq!(
+        eval("resolve-uri('this doc.html', 'http://y.org/that doc.html')"),
+        "http://y.org/this doc.html"
+    );
     assert_eq!(eval("base-uri(<a/>)"), "http://x.org/r/q.xq");
     assert_eq!(
         eval("base-uri(<a xml:base='../t/'><b/></a>/b)"),

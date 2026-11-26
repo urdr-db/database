@@ -170,7 +170,10 @@ Other options you can use: `"initial-template"`, `"initial-mode"` or
 `"tunnel-params"`, `"initial-match-selection"`, `"global-context-item"`,
 `"static-params"`, `"serialization-params"` (over the stylesheet's
 `xsl:output`), `"requested-properties"` and `"post-process"`, a function
-each result goes through with its key. A stylesheet given as text has
+each result goes through with its key. Asking for a processor that
+supports streaming (`"requested-properties"` with `xsl:supports-streaming`
+true) also checks that what the stylesheet declares streamable is
+streamable (`err:XTSE3430` if not). A stylesheet given as text has
 no address of its own: give `"stylesheet-base-uri"` if it includes or
 imports other modules by relative address. Packages (`"package-name"`
 and the like) are not supported and fail with `err:FOXT0002`; a

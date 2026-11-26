@@ -496,6 +496,54 @@ impl Schema {
             .or_else(|| builtin(namespace, local))
     }
 
+    /// The atomic types the union type named `{namespace}local` takes
+    /// its values from: its member types, and those of members that are
+    /// unions themselves, each as `Q{uri}local`, sorted and without
+    /// repeats. `None` when the type is not a union, has facets of its
+    /// own, or has a member that is neither a named atomic type nor such
+    /// a union. Two unions with the same answer accept the same values,
+    /// so each is a subtype of the other (XPath 3.1, section 2.5.6.2).
+    #[must_use]
+    pub fn union_members(&self, namespace: &str, local: &str) -> Option<Vec<String>> {
+        let t = self.type_named(namespace, local)?;
+        let mut names = Vec::new();
+        self.members_of(t, true, &mut names)?;
+        names.sort();
+        names.dedup();
+        Some(names)
+    }
+
+    fn members_of(&self, t: TypeRef, top: bool, names: &mut Vec<String>) -> Option<()> {
+        match t {
+            TypeRef::Builtin(a) if !top => {
+                names.push(format!(
+                    "Q{{http://www.w3.org/2001/XMLSchema}}{}",
+                    a.local_name()
+                ));
+                Some(())
+            }
+            TypeRef::Defined(id) => match &self.types[id.0].kind {
+                TypeKind::Simple(st) => match &st.variety {
+                    Variety::Union(members) if no_facets(&st.facets) => members
+                        .iter()
+                        .try_for_each(|m| self.members_of(*m, false, names)),
+                    Variety::Atomic(_) if !top => {
+                        let name = self.types[id.0].info.name.as_ref()?;
+                        names.push(format!(
+                            "Q{{{}}}{}",
+                            name.namespace().unwrap_or(""),
+                            name.local_name()
+                        ));
+                        Some(())
+                    }
+                    _ => None,
+                },
+                TypeKind::Complex(_) => None,
+            },
+            _ => None,
+        }
+    }
+
     /// The declaration an element named `name` matches where a content
     /// model has the element particle `particle`: the particle's own, or a
     /// member of its substitution group (Substitution Group OK

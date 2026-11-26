@@ -101,8 +101,12 @@ pub(crate) fn check_declared(declared: &str, opened: Detected, used: &str) -> Re
 }
 
 /// The `encoding` pseudo-attribute of an XML or text declaration at the
-/// very start of ASCII-compatible bytes.
-fn declared_encoding(bytes: &[u8]) -> Option<String> {
+/// very start of ASCII-compatible bytes, as written; `None` when the
+/// bytes do not start with a declaration or it names no encoding. A
+/// reader of text that may be XML, such as `fn:unparsed-text`, takes the
+/// encoding from it when nothing else names one.
+#[must_use]
+pub fn declared_encoding(bytes: &[u8]) -> Option<String> {
     let rest = bytes.strip_prefix(b"<?xml")?;
     if !rest
         .first()

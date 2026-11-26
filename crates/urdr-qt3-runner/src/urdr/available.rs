@@ -267,7 +267,11 @@ impl AvailableDocuments for Available {
         };
         let bytes = std::fs::read(&file)
             .map_err(|e| error("FOUT1170", format!("cannot read '{uri}': {e}")))?;
-        decode(&bytes, declared.or(encoding))
+        // As the engine reads files: with no encoding named, an XML
+        // declaration at the start of the resource names it.
+        let sniffed = urdr_xml_parse::declared_encoding(&bytes)
+            .filter(|label| !label.to_ascii_lowercase().starts_with("utf-16"));
+        decode(&bytes, declared.or(encoding).or(sniffed.as_deref()))
             .ok_or_else(|| error("FOUT1190", format!("cannot decode '{uri}'")))
     }
 }

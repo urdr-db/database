@@ -650,6 +650,55 @@ fn default_visibility(used: Visibility) -> Visibility {
     }
 }
 
+/// The package's `xsl:expose` rules; for a stylesheet that is not a
+/// package, the rules that expose every named template and mode
+/// (section 3.5).
+fn expose_rules(s: &Stylesheet, decls: &[Declaration]) -> Result<Vec<Rule>> {
+    let expose: Vec<&XslElement> = decls
+        .iter()
+        .map(|d| &d.element)
+        .filter(|e| e.name == "expose")
+        .collect();
+    Ok(if s.is_package {
+        rules(&expose, "XTSE3022")?
+    } else {
+        vec![
+            Rule {
+                kinds: vec![ComponentKind::Mode],
+                tokens: vec![Token::All],
+                visibility: Visibility::Public,
+                pos: Pos::default(),
+            },
+            Rule {
+                kinds: vec![ComponentKind::Template],
+                tokens: vec![Token::All],
+                visibility: Visibility::Public,
+                pos: Pos::default(),
+            },
+        ]
+    })
+}
+
+/// The visibility of a component declared in `xsl:override`: as for any
+/// component of the package, an `xsl:expose` that names it, then its own
+/// `visibility` attribute, then an `xsl:expose` with a wildcard, then
+/// private (section 3.5.3.1; a parameter is always public).
+fn overriding_visibility(
+    s: &Stylesheet,
+    own: &[Declaration],
+    id: &ComponentId,
+    declared: Option<Visibility>,
+) -> Result<Visibility> {
+    let rules = expose_rules(s, own)?;
+    let [all, partial, explicit] = best(&rules, id, &|_| true);
+    Ok(explicit
+        .map(|(v, _)| v)
+        .or(declared)
+        .or(partial.map(|(v, _)| v))
+        .or(all.map(|(v, _)| v))
+        .unwrap_or(Visibility::Private))
+}
+
 /// The components a package declares itself, with the visibility that
 /// its `xsl:expose` declarations and `visibility` attributes give them.
 /// A stylesheet that is not a package exposes every named template and
@@ -704,29 +753,7 @@ fn own_components(s: &Stylesheet, decls: &[Declaration]) -> Result<Vec<Component
             ));
         }
     }
-    let expose: Vec<&XslElement> = decls
-        .iter()
-        .map(|d| &d.element)
-        .filter(|e| e.name == "expose")
-        .collect();
-    let rules = if s.is_package {
-        rules(&expose, "XTSE3022")?
-    } else {
-        vec![
-            Rule {
-                kinds: vec![ComponentKind::Mode],
-                tokens: vec![Token::All],
-                visibility: Visibility::Public,
-                pos: Pos::default(),
-            },
-            Rule {
-                kinds: vec![ComponentKind::Template],
-                tokens: vec![Token::All],
-                visibility: Visibility::Public,
-                pos: Pos::default(),
-            },
-        ]
-    };
+    let rules = expose_rules(s, decls)?;
     let plain: Vec<Component> = comps.iter().map(|(c, _, _)| c.clone()).collect();
     let mut out = Vec::new();
     for (mut c, declared, explicit_mode) in comps {
@@ -801,6 +828,25 @@ struct Renames {
     character_maps: HashMap<QName, QName>,
     /// Named output definitions, local to their package as well.
     outputs: HashMap<QName, QName>,
+    /// Named decimal formats, which are local to their package (section
+    /// 3.5.5): a `format-number` call in the package finds only these. As
+    /// with keys, a name computed at run time does not reach them.
+    decimal_formats: HashMap<QName, QName>,
+    /// The name the package's unnamed decimal format gets
+    /// ([`unnamed_format`]); `None` leaves `format-number` calls alone.
+    unnamed_format: Option<QName>,
+    /// The use of the package whose elements are renamed, which they are
+    /// marked with ([`Settings::package`]); 0 marks nothing.
+    package: u32,
+}
+
+/// The name of the unnamed decimal format of the package used by use
+/// number `n` ([`crate::compile::Declaration::package`]): what its
+/// `format-number` calls without a format name refer to. The package may
+/// declare no unnamed format, and the format then has the default
+/// properties.
+pub(crate) fn unnamed_format(n: u32) -> QName {
+    (format!("urn:urdr:package:{n}:"), "unnamed-format".into())
 }
 
 impl Renames {
@@ -850,7 +896,9 @@ struct Renamer<'r> {
 
 impl Renamer<'_> {
     fn settings(&mut self, s: &mut Arc<Settings>) {
-        if self.r.modes.is_empty() {
+        // An element of a package this one uses keeps that package's mark.
+        let mark = self.r.package != 0 && s.package == 0;
+        if self.r.modes.is_empty() && !mark {
             return;
         }
         let key = Arc::as_ptr(s);
@@ -862,17 +910,22 @@ impl Renamer<'_> {
             .default_mode
             .as_ref()
             .map(|n| (n.uri.clone(), n.local.clone()));
-        let new = match self.r.modes.get(&current) {
-            Some(to) => {
-                let mut n = (**s).clone();
+        let to = self.r.modes.get(&current);
+        let new = if to.is_some() || mark {
+            let mut n = (**s).clone();
+            if let Some(to) = to {
                 n.default_mode = Some(XName {
                     uri: to.0.clone(),
                     local: to.1.clone(),
                     prefix: None,
                 });
-                Arc::new(n)
             }
-            None => Arc::clone(s),
+            if mark {
+                n.package = self.r.package;
+            }
+            Arc::new(n)
+        } else {
+            Arc::clone(s)
         };
         self.settings.insert(key, Arc::clone(&new));
         *s = new;
@@ -974,6 +1027,10 @@ impl Renamer<'_> {
                 "accumulator" => Self::rename_attr(e, "name", &self.r.accumulators),
                 "character-map" => Self::rename_attr(e, "name", &self.r.character_maps),
                 "output" => Self::rename_attr(e, "name", &self.r.outputs),
+                "decimal-format" => match (&self.r.unnamed_format, e.attr("name")) {
+                    (Some(unnamed), None) => set_text(e, "name", eqname(unnamed)),
+                    _ => Self::rename_attr(e, "name", &self.r.decimal_formats),
+                },
                 "function" => {
                     let arity = xsl_children(e, "param").count();
                     if let Some(n) = qname(e, "name") {
@@ -1115,6 +1172,10 @@ impl Renamer<'_> {
                 }
                 let is_fn = name.prefix.is_none() && name.uri.is_none()
                     || name.uri.as_deref() == Some(crate::names::FN_NS);
+                if is_fn && name.local == "format-number" {
+                    self.format_number(args, names);
+                    return;
+                }
                 let map = match name.local.as_str() {
                     "key" if is_fn => &self.r.keys,
                     "accumulator-before" | "accumulator-after" if is_fn => &self.r.accumulators,
@@ -1260,6 +1321,28 @@ impl Renamer<'_> {
 }
 
 impl Renamer<'_> {
+    /// A `format-number` call in a used package names the package's own
+    /// decimal format: its unnamed one where the call names none.
+    fn format_number(&self, args: &mut Vec<Argument>, names: &NameContext) {
+        let Some(unnamed) = &self.r.unnamed_format else {
+            return;
+        };
+        if args.len() == 2 {
+            args.push(Argument::Expr(Expr {
+                kind: ExprKind::Literal(Literal::String(eqname(unnamed))),
+                span: urdr_xq_syntax::Span::default(),
+            }));
+        } else if let Some(Argument::Expr(Expr {
+            kind: ExprKind::Literal(Literal::String(s)),
+            ..
+        })) = args.get_mut(2)
+            && let Ok(n) = resolve_qname(s.trim(), names, None)
+            && let Some(to) = self.r.decimal_formats.get(&(n.uri, n.local))
+        {
+            *s = eqname(to);
+        }
+    }
+
     /// `function-lookup($name, $arity)` in a used package, as a lookup
     /// among the package's own functions (section 5.4.3): a private one by
     /// its hidden name, a built-in function as usual, and nothing for a
@@ -1398,32 +1481,112 @@ fn as_type(e: &XslElement) -> Option<&SequenceType> {
     }
 }
 
-fn same_type(a: &XslElement, b: &XslElement) -> bool {
+/// Two type names an overriding component and the component it overrides
+/// declare in the same place. The types are identical when each is a
+/// subtype of the other (section 3.5.3.3), which two union types of the
+/// same member types are, whatever their names. The schema is built
+/// after the packages are joined, so the pair waits until then
+/// ([`check_same_types`]).
+#[derive(Debug, Clone)]
+pub(crate) struct SameTypes {
+    /// Namespace URI and local part of each name.
+    names: [(String, String); 2],
+    /// The overriding declaration.
+    pos: Pos,
+    /// The component, for the message.
+    component: String,
+}
+
+/// Checks the type pairs that waited for the schema.
+///
+/// # Errors
+/// `XTSE3070` for a pair that is not two unions of the same member types.
+pub(crate) fn check_same_types(s: &Stylesheet) -> Result<()> {
+    for t in &s.same_types {
+        let members = |n: &(String, String)| {
+            s.schema
+                .as_ref()
+                .and_then(|schema| schema.union_members(&n.0, &n.1))
+        };
+        let same = matches!(
+            (members(&t.names[0]), members(&t.names[1])),
+            (Some(a), Some(b)) if a == b
+        );
+        if !same {
+            return Err(err(
+                "XTSE3070",
+                format!(
+                    "the overriding {} does not have the signature of the one it overrides",
+                    t.component
+                ),
+            )
+            .at(Some(s.sources.location(t.pos))));
+        }
+    }
+    Ok(())
+}
+
+/// The name of the atomic or union type `e` declares with `as`, and its
+/// occurrence indicator, when the type is a name outside the XML Schema
+/// namespace.
+fn named_type(e: &XslElement) -> Option<((String, String), String)> {
+    let Some(SequenceType::Item(urdr_xq_syntax::ast::ItemType::Atomic(n), occurrence)) = as_type(e)
+    else {
+        return None;
+    };
+    let names = &e.settings.names;
+    let uri = match (&n.uri, &n.prefix) {
+        (Some(u), _) => u.clone(),
+        (None, Some(p)) => {
+            resolve_qname(&format!("{p}:{}", n.local), names, None)
+                .ok()?
+                .uri
+        }
+        (None, None) => names.default_element_namespace.clone(),
+    };
+    (uri != crate::schema::XS).then(|| ((uri, n.local.clone()), format!("{occurrence:?}")))
+}
+
+/// Whether `a` (overriding) and `b` declare the same type. Two different
+/// type names that may be unions of the same members count as the same
+/// and are left in `pending`.
+fn same_type(a: &XslElement, b: &XslElement, pending: &mut Vec<[(String, String); 2]>) -> bool {
     let ta = type_text(as_type(a));
     let tb = type_text(as_type(b));
-    ta == tb
+    if ta == tb
         || [&ta, &tb]
             .iter()
             .all(|t| *t == "item()*" || t.starts_with("Item(Item, ZeroOrMore"))
+    {
+        return true;
+    }
+    match (named_type(a), named_type(b)) {
+        (Some((na, oa)), Some((nb, ob))) if oa == ob => {
+            pending.push([na, nb]);
+            true
+        }
+        _ => false,
+    }
 }
 
 fn yes(e: &XslElement, attr: &str) -> bool {
     matches!(e.text(attr).map(str::trim), Some("yes" | "true" | "1"))
 }
 
-/// Whether `d` may override `c` (`XTSE3070`).
-fn compatible(d: &XslElement, c: &XslElement) -> bool {
+/// Whether `d` may override `c` (`XTSE3070`); `pending` gets the pairs
+/// of type names that have to be unions of the same members for that.
+fn compatible(d: &XslElement, c: &XslElement, pending: &mut Vec<[(String, String); 2]>) -> bool {
     match d.name {
         "function" => {
             let pd: Vec<_> = xsl_children(d, "param").collect();
             let pc: Vec<_> = xsl_children(c, "param").collect();
-            same_type(d, c)
+            same_type(d, c, pending)
                 && pd.len() == pc.len()
-                && pd.iter().zip(&pc).all(|(a, b)| same_type(a, b))
+                && pd.iter().zip(&pc).all(|(a, b)| same_type(a, b, pending))
                 && d.text("new-each-time").map(str::trim) == c.text("new-each-time").map(str::trim)
         }
         "template" => {
-            if !same_type(d, c) {
+            if !same_type(d, c, pending) {
                 return false;
             }
             let pd: Vec<_> = xsl_children(d, "param").collect();
@@ -1433,7 +1596,7 @@ fn compatible(d: &XslElement, c: &XslElement) -> bool {
                 let q = pd.iter().find(|q| qname(q, "name") == n);
                 if yes(p, "tunnel") {
                     if let Some(q) = q {
-                        if !yes(q, "tunnel") || !same_type(p, q) {
+                        if !yes(q, "tunnel") || !same_type(q, p, pending) {
                             return false;
                         }
                     }
@@ -1441,7 +1604,7 @@ fn compatible(d: &XslElement, c: &XslElement) -> bool {
                     match q {
                         Some(q)
                             if !yes(q, "tunnel")
-                                && same_type(p, q)
+                                && same_type(q, p, pending)
                                 && yes(p, "required") == yes(q, "required") => {}
                         _ => return false,
                     }
@@ -1470,7 +1633,7 @@ fn compatible(d: &XslElement, c: &XslElement) -> bool {
             ctx(d) == ctx(c)
         }
         // An optional parameter may override a required one (bug 29242).
-        "variable" | "param" => same_type(d, c),
+        "variable" | "param" => same_type(d, c, pending),
         _ => true,
     }
 }
@@ -1479,6 +1642,11 @@ fn compatible(d: &XslElement, c: &XslElement) -> bool {
 
 /// The parts of a used package that join the using package.
 struct Linked {
+    /// Type pairs to check once the schema is built: the used package's
+    /// own, and those of the overrides here.
+    same_types: Vec<SameTypes>,
+    /// What the used package's `xsl:import-schema` declarations import.
+    schema_imports: Vec<crate::schema::SchemaImport>,
     declarations: Vec<Declaration>,
     overrides: Vec<XslElement>,
     /// Components visible in the using package.
@@ -1525,6 +1693,8 @@ pub(crate) fn link(
         *uses += 1;
         let linked =
             use_package(&u.element, q, *uses).map_err(|e| located(out, e, u.element.pos))?;
+        out.same_types.extend(linked.same_types);
+        crate::schema::join(&mut out.schema_imports, linked.schema_imports);
         let top = linked
             .declarations
             .iter()
@@ -1594,16 +1764,16 @@ pub(crate) fn link(
             ));
         }
         let is_param = d.element.name == "param";
+        let visibility = if is_param {
+            Visibility::Public
+        } else {
+            let declared = d.element.text("visibility").and_then(Visibility::parse);
+            overriding_visibility(out, &own, &id, declared)
+                .map_err(|e| located(out, e, d.element.pos))?
+        };
         override_comps.push(Component {
             id,
-            visibility: if is_param {
-                Visibility::Public
-            } else {
-                d.element
-                    .text("visibility")
-                    .and_then(Visibility::parse)
-                    .unwrap_or(Visibility::Private)
-            },
+            visibility,
             is_param,
         });
     }
@@ -1686,6 +1856,8 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
     let hidden_name = |m: &QName| (format!("urn:urdr:package:{n}:{}", m.0), m.1.clone());
     let original_name = |m: &QName| (format!("urn:urdr:original:{n}:{}", m.0), m.1.clone());
     let comps = std::mem::take(&mut q.components);
+    let mut same_types = std::mem::take(&mut q.same_types);
+    let schema_imports = std::mem::take(&mut q.schema_imports);
     // Declarations of each component in the used package, highest
     // precedence last.
     let decl_of = |id: &ComponentId| {
@@ -1727,7 +1899,14 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
                     ));
                 }
                 if let Some(orig) = decl_of(&id) {
-                    if !compatible(d, orig) {
+                    let mut pending = Vec::new();
+                    let fits = compatible(d, orig, &mut pending);
+                    same_types.extend(pending.into_iter().map(|names| SameTypes {
+                        names,
+                        pos: d.pos,
+                        component: display(&id.name),
+                    }));
+                    if !fits {
                         return Err(err(
                             "XTSE3070",
                             format!(
@@ -1817,7 +1996,11 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
             }
         }
     }
-    let mut renames = Renames::default();
+    let mut renames = Renames {
+        unnamed_format: Some(unnamed_format(n)),
+        package: n,
+        ..Renames::default()
+    };
     let mut visible = Vec::new();
     for c in &comps {
         if overridden.iter().any(|(id, _)| *id == c.id) {
@@ -1868,6 +2051,13 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
         if d.element.name == "output" {
             if let Some(m) = qname(&d.element, "name") {
                 renames.outputs.insert(m.clone(), hidden_name(&m));
+            }
+        }
+        // Those of a package this one uses have their hidden names
+        // already.
+        if d.element.name == "decimal-format" && d.package == 0 {
+            if let Some(m) = qname(&d.element, "name") {
+                renames.decimal_formats.insert(m.clone(), hidden_name(&m));
             }
         }
     }
@@ -2002,6 +2192,8 @@ fn use_package(u: &XslElement, mut q: Stylesheet, n: u32) -> Result<Linked> {
         }
     }
     Ok(Linked {
+        same_types,
+        schema_imports,
         declarations: q.declarations,
         overrides,
         visible,
