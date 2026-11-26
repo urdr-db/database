@@ -2,7 +2,9 @@
 // does, and checks one document through the browser's conversation:
 // first the check asks for the schema, then it uses it. Runs one
 // stylesheet the same way (decision `offline-transform`): first the run
-// asks for the module it includes, then it uses it. Also fails when the
+// asks for the module it includes, then it uses it. Runs functions and
+// templates nested close to the call limit, which the module's stack must
+// hold, and past it, which must end in the limit's error. Also fails when the
 // compressed module grows past the budget Studio was promised.
 // Usage: node smoke.mjs <dir>
 import { readFileSync } from "node:fs";
@@ -53,6 +55,35 @@ sheet.files["project:/parts.xsl"] = `<xsl:stylesheet version="3.0" xmlns:xsl="ht
   <xsl:template match="a"><xsl:message>n is <xsl:value-of select="@n"/></xsl:message><xsl:value-of select="@n * 21"/></xsl:template></xsl:stylesheet>`;
 const run2 = JSON.parse(glue.transform(JSON.stringify(sheet)));
 if (run2.outputs?.[0]?.text !== "42" || run2.messages[0] !== "n is 2") fail(`second run: ${JSON.stringify(run2)}`);
+
+// Calls nested close to the limit of 200, and past it.
+const deep = (body, n) => ({
+  stylesheet: `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns:f="urn:f">${body}</xsl:stylesheet>`,
+  base: "project:/deep.xsl",
+  initialTemplate: "main",
+  files: {},
+  now: { millis: Date.now(), offset: 0 },
+  parameters: { n: String(n) },
+});
+const recursion = {
+  function: `<xsl:param name="n"/><xsl:function name="f:r"><xsl:param name="n"/><xsl:sequence select="if ($n le 0) then 0 else 1 + f:r($n - 1)"/></xsl:function>
+    <xsl:template name="main"><xsl:value-of select="f:r(xs:integer($n))" xmlns:xs="http://www.w3.org/2001/XMLSchema"/></xsl:template>`,
+  template: `<xsl:param name="n"/><xsl:template name="main"><xsl:call-template name="r"><xsl:with-param name="n" select="number($n)"/></xsl:call-template></xsl:template>
+    <xsl:template name="r"><xsl:param name="n"/><xsl:choose><xsl:when test="$n le 0">done</xsl:when><xsl:otherwise><xsl:call-template name="r"><xsl:with-param name="n" select="$n - 1"/></xsl:call-template></xsl:otherwise></xsl:choose></xsl:template>`,
+};
+for (const [kind, body] of Object.entries(recursion)) {
+  const run = (n) => {
+    try {
+      return JSON.parse(glue.transform(JSON.stringify(deep(body, n))));
+    } catch (e) {
+      fail(`${kind}s nested ${n} deep: ${e}`);
+    }
+  };
+  const near = run(190);
+  if (near.error) fail(`${kind}s nested 190 deep: ${JSON.stringify(near.error)}`);
+  const past = run(1000);
+  if (past.error?.code !== "LIMT0002") fail(`${kind}s nested 1000 deep: ${JSON.stringify(past).slice(0, 300)}`);
+}
 
 const gzipped = gzipSync(bytes, { level: 9 }).length;
 const budget = 3 * 1024 * 1024;

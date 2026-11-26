@@ -1852,6 +1852,57 @@ textarea.input.mono {
   color: var(--accent-2);
 }
 
+/* A schema problem's quick fixes (ST-12c), under its place. */
+.message.problem .fixes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin-left: -8px;
+}
+
+/* The Found tab (ST-12c): an XPath to evaluate, then what it or Find
+   Pointers found, each entry a link like a problem. */
+.xpath-bar {
+  display: flex;
+  gap: 8px;
+  padding: 6px 20px 8px;
+}
+
+.xpath-bar .input {
+  flex: 1;
+  min-width: 0;
+}
+
+.found-head {
+  padding: 0 20px 4px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.message.problem.found .code-name {
+  font-family: var(--font-code);
+  font-weight: 500;
+  color: var(--accent);
+}
+
+/* A list of references has no XPath bar above its head. */
+.found-head:first-child {
+  padding-top: 8px;
+}
+
+/* The Outline tab of a stylesheet or XQuery tab (ST-12c): each
+   declaration's kind, its name, and a mode or other detail. */
+.message.problem.found.outline .outline-kind {
+  min-width: 84px;
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
+.message.problem.found.outline .outline-detail {
+  font-size: var(--sm);
+  color: var(--muted);
+}
+
 /* CodeMirror's fold markers and problem marks, in Studio's colours. */
 .code .cm-foldGutter .cm-gutterElement {
   padding: 0 2px;

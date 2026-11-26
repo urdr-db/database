@@ -8,6 +8,8 @@
 import { EditorSelection, StateEffect, StateField, type ChangeSpec, type EditorState } from "@codemirror/state";
 import { EditorView, showTooltip, type Command, type Tooltip } from "@codemirror/view";
 import type { SchemaOutline } from "@urdr/client";
+import { idTarget, pointersTo, renameId } from "./idLinks";
+import type { Found } from "../lib/found";
 import { deleteTags, elementAt, join, matchingTag, selectElement as selectElementRange, split, tagNames } from "./elements";
 import { elementChoices, type ElementChoice } from "./xmlComplete";
 
@@ -120,12 +122,14 @@ export const joinElements: Command = (view) => {
 };
 
 /** Selects the element's start and end tag names together, so that what
- * is typed renames both. */
+ * is typed renames both. On an id or a pointer to one, it selects the id
+ * and its pointers instead (`idLinks.ts`). */
 export const renameElement: Command = (view) => {
   const head = view.state.selection.main.head;
   const text = view.state.doc.toString();
-  // On a tag's name, or anywhere in the element.
+  // On a tag's name; on an id; or anywhere in the element.
   let ranges = tagNames(text, head);
+  if (!ranges && renameId(view)) return true;
   const inner = ranges ? undefined : elementAt(text, head);
   if (inner) ranges = tagNames(text, inner.open.nameStart);
   if (!ranges) {
@@ -135,6 +139,26 @@ export const renameElement: Command = (view) => {
   view.dispatch({ selection: EditorSelection.create(ranges.map((r) => EditorSelection.range(r.start, r.end))), scrollIntoView: true });
   return true;
 };
+
+/** Goes from a pointer to the element with its id. */
+export const goToId: Command = (view) => {
+  const to = idTarget(view);
+  if (to === undefined) say(view, "Put the cursor on an id or a #pointer to go to it.");
+  else if (to === "here") say(view, "This is where the id is given. Find pointers lists what points to it.");
+  else if (to === "missing") say(view, "No element has this id.");
+  else view.dispatch({ selection: { anchor: to }, scrollIntoView: true });
+  return true;
+};
+
+/** Lists the pointers to the id at the cursor with `show`. */
+export function findPointers(show: (found: Found) => void): Command {
+  return (view) => {
+    const found = pointersTo(view);
+    if (found) show(found);
+    else say(view, "Put the cursor on an id or a #pointer to find what points to it.");
+    return true;
+  };
+}
 
 /** Selects the element around the selection; again, the next one out. */
 export const selectElement: Command = (view) => {
