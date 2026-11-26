@@ -2702,9 +2702,11 @@ fn join(input: Option<Op>, step: Op) -> Op {
             test,
             predicates,
         } = &step.kind
-        && predicates
-            .iter()
-            .all(|p| p.kind.is_boolean() && !mentions_focus_position(p))
+        && predicates.iter().all(|p| {
+            // A predicate that gives a boolean, or only nodes (`[@id]`),
+            // and does not ask for its position or the size.
+            (p.kind.is_boolean() && !mentions_focus_position(p)) || crate::keyed::position_free(p)
+        })
     {
         let merged = Op::new(
             OpKind::AxisStep {

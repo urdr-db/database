@@ -20,7 +20,7 @@ use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
 use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType, Window, WindowCondition};
 
 use crate::eval::{
-    Cx, Env, R, atomize_all, collect, ebv, eval, matches_type, may_be_single, same_key, single,
+    Cx, Env, R, atomize_all, collect, eval, matches_type, may_be_single, same_key, single, truth,
 };
 use crate::{DynamicError, Items};
 
@@ -145,7 +145,7 @@ fn bind_condition(c: &WindowCondition, items: &[Item], i: usize, mut env: Env) -
 fn holds(c: &WindowCondition, items: &[Item], i: usize, env: &Env, cx: &Cx<'_>) -> R<(bool, Env)> {
     cx.q.ctx.interrupt.check(c.when.span)?;
     let env = bind_condition(c, items, i, env.clone());
-    let b = ebv(eval(&c.when, with_env(cx, env.clone())), c.when.span)?;
+    let b = truth(&c.when, &with_env(cx, env.clone()))?;
     Ok((b, env))
 }
 
@@ -330,7 +330,7 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 Ok(env) => env,
                 Err(e) => return Some(Err(e)),
             };
-            match ebv(eval(cond, with_env(&cx, env.clone())), cond.span) {
+            match truth(cond, &with_env(&cx, env.clone())) {
                 Ok(true) => Some(Ok(env)),
                 Ok(false) => None,
                 Err(e) => Some(Err(e)),

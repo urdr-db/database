@@ -45,6 +45,38 @@ fn positional_predicates_block_step_merging() {
 }
 
 #[test]
+fn a_predicate_that_gives_only_nodes_merges_like_a_boolean_one() {
+    // `[@c]` keeps a node whatever its position, as a boolean does.
+    for q in [
+        "//b[@c]",
+        "//b[c]",
+        "//b[@c][d/e]",
+        "//b[@c][. = 'x']",
+        "//b[c[1]]",
+    ] {
+        let p = plan(q).unwrap();
+        assert!(p.contains("descendant::b"), "{q}\n{p}");
+        assert!(!p.contains("descendant-or-self::node()"), "{q}\n{p}");
+    }
+    // A number, a position, the size, or a value that may be a number
+    // counts among the children of each parent.
+    for q in [
+        "//b[@c][1]",
+        "//b[1][@c]",
+        "//b[@c][last()]",
+        "//b[@c][position() = 1]",
+        "//b[@c + 1]",
+        "//b[xs:integer(@c)]",
+        "//b[.]",
+        "//b[(@c, 1)]",
+    ] {
+        let p = plan(q).unwrap();
+        assert!(p.contains("descendant-or-self::node()"), "{q}\n{p}");
+        assert!(p.contains("child::b"), "{q}\n{p}");
+    }
+}
+
+#[test]
 fn every_operator() {
     let p = plan("(1, 2.5, 1e0, ., (), a[1] or b, text(), *:x, Q{u}*, element(p), comment(), processing-instruction(t), 1 lt 2, preceding::node())").unwrap();
     for needle in [
