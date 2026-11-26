@@ -934,29 +934,38 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
         OpKind::Unary { negate, operand } => {
             unary(*negate, operand, cx, span).map(|v| v.map(Item::Atomic))
         }
-        OpKind::UserCall { function, args } => {
-            if !gives_at_most_one(cx.q.functions.get(*function)?) {
-                return None;
-            }
-            declared_call(*function, args, cx, span).and_then(|returned| {
-                use crate::functions::Returned;
-                match returned {
-                    Returned::Single(item) => Ok(item),
-                    Returned::List(items) => {
-                        let mut items = items.into_iter();
-                        match (items.next(), items.next()) {
-                            (item, None) => Ok(item),
-                            _ => Err(type_error(
-                                "the function gave more than the one item of its type",
-                                span,
-                            )),
-                        }
-                    }
-                }
-            })
-        }
+        OpKind::UserCall { function, args } => return single_call(*function, args, cx, span),
         _ => return None,
     })
+}
+
+/// [`single`] for a call of a declared function: its one item or none,
+/// when the function can give no more. Kept out of `single` itself, whose
+/// other operators are small and run on every turn of a loop: with the
+/// call written there, `for $i in 1 to N return $i + 1` took 8% longer.
+#[inline(never)]
+fn single_call(function: usize, args: &[Op], cx: &Cx<'_>, span: Span) -> Option<R<Option<Item>>> {
+    if !gives_at_most_one(cx.q.functions.get(function)?) {
+        return None;
+    }
+    Some(
+        declared_call(function, args, cx, span).and_then(|returned| {
+            use crate::functions::Returned;
+            match returned {
+                Returned::Single(item) => Ok(item),
+                Returned::List(items) => {
+                    let mut items = items.into_iter();
+                    match (items.next(), items.next()) {
+                        (item, None) => Ok(item),
+                        _ => Err(type_error(
+                            "the function gave more than the one item of its type",
+                            span,
+                        )),
+                    }
+                }
+            }
+        }),
+    )
 }
 
 /// Whether a declared function gives at most one item whatever it is
