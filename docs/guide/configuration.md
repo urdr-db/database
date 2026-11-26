@@ -152,6 +152,13 @@ over the query's own choice (decision `output-precedence`).
 collection's value index up to date document by document even for an
 import of 16 MB or more; see
 [Indexes](indexes.md#bulk-imports-building-the-value-index-at-the-end).
+By default `urdr import` stores only XML documents, schemas, stylesheets
+and query files, and says how many other files it skipped. `--all` (off
+by default) stores every other file of the folder too, such as images,
+PDFs and CSS, byte for byte as binary resources; hidden files and
+folders are still skipped. The shell's `\import SOURCE DB COLLECTION
+--all` does the same (decision `import-all-files`). Every import skips
+eXist-db's `__contents__.xml` backup descriptors.
 
 ## Environment variables
 

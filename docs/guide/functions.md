@@ -270,6 +270,23 @@ urdr:simple-content((text { 'a' }, text { 'b' }, 1), '-')     (: "ab-1" :)
 
 A function item or a map among the items is the error `FOTY0013`.
 
+## Text written without escaping (`urdr:unescaped-text`)
+
+`urdr:unescaped-text($text)` makes a text node that the serializer
+writes exactly as it is, without turning `<` into `&lt;` or `&` into
+`&amp;`. It is what XSLT's `disable-output-escaping="yes"` runs on
+([Running XSLT stylesheets](xslt.md#writing-text-as-it-is-disable-output-escaping)).
+The empty sequence gives the empty sequence. Element and document
+constructors keep the mark when they copy the node, so it reaches the
+output:
+
+```xquery
+<p>{ urdr:unescaped-text('<b>bold</b>') }</p>
+```
+
+writes `<p><b>bold</b></p>`. The result is only well-formed if the
+text is.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,
