@@ -3638,6 +3638,47 @@ fn is_fn(n: &Name, local: &str) -> bool {
     n.local == local && n.uri.as_deref().is_none_or(|u| u == FN_NS)
 }
 
+/// Whether evaluating `e`, the `select` of an accumulator rule, always
+/// asks for the value the rule computes: `accumulator-after` of the
+/// accumulator `own` (`Q{uri}local`) for the context node, or
+/// `accumulator-before` in a rule of the start phase. Only calls that are
+/// certain to run with the rule's own focus count, so operands of
+/// arithmetic and of `,`; a call under a condition, in a path or in a
+/// predicate may never run or may ask about another node.
+fn needs_own_value(e: &Expr, names: &crate::xpath::NameContext, own: &str, end: bool) -> bool {
+    match &e.kind {
+        ExprKind::FunctionCall { name, args } => {
+            let after = is_fn(name, "accumulator-after");
+            if !after && !is_fn(name, "accumulator-before") {
+                return false;
+            }
+            let [Argument::Expr(a)] = args.as_slice() else {
+                return false;
+            };
+            let ExprKind::Literal(Literal::String(t)) = &a.kind else {
+                return false;
+            };
+            (after || !end)
+                && resolve_qname(t, names, None)
+                    .is_ok_and(|q| format!("Q{{{}}}{}", q.uri, q.local) == own)
+        }
+        ExprKind::Binary { op, lhs, rhs } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::IDiv
+                    | BinaryOp::Mod
+            ) && (needs_own_value(lhs, names, own, end) || needs_own_value(rhs, names, own, end))
+        }
+        ExprKind::Unary { expr, .. } => needs_own_value(expr, names, own, end),
+        ExprKind::Sequence(items) => items.iter().any(|x| needs_own_value(x, names, own, end)),
+        _ => false,
+    }
+}
+
 /// Replaces `fn:position()` and `fn:last()` evaluated against the outer
 /// focus of `e` (not inside predicates, later path steps, the right of
 /// `!` or inline functions) by the variables `pos` and `last`.
@@ -8421,6 +8462,27 @@ impl Gen<'_> {
                 self.collation = r.settings.default_collation.clone();
                 self.base_uri.clone_from(&r.settings.base_uri);
                 let test = self.matches(&pattern, gvar("n"));
+                // A rule that always asks for the value it is computing
+                // is a cycle whenever it fires, which is reported here
+                // (section 18.2.1 allows a cycle to be reported
+                // statically). The value before a node is known in a rule
+                // of the end phase.
+                if let Some(select) = expr_attr(r, "select")?
+                    && needs_own_value(
+                        &select,
+                        &r.settings.names,
+                        &self.accumulators[i].0,
+                        phase == "end",
+                    )
+                {
+                    return Err(XsltError::new(
+                        "XTDE3400",
+                        format!(
+                            "a rule of the accumulator {} needs the accumulator's own value at the node it matches",
+                            self.accumulators[i].0
+                        ),
+                    ));
+                }
                 let value = match self.x(r, "select")? {
                     Some(s) => s,
                     None => {
@@ -9932,8 +9994,14 @@ impl Gen<'_> {
             format!("xs:integer(round({d}))", d = g("nd1"))
         } else if let Some(value) = self.x(x, "value")? {
             holes.push(("_value", value));
+            // `xs:integer(round(number($V)))` (section 12.1), but an
+            // integer or decimal is rounded as it is: as a double, a
+            // value past 2^53 would lose its last digits.
             format!(
-                "for {v} in data({value}) return let {d} := number({v}) return \
+                "for {v} in data({value}) return \
+                 if ({v} instance of xs:decimal and {v} ge 0) \
+                 then (if ({v} instance of xs:integer) then {v} else xs:integer(round({v}))) \
+                 else let {d} := number({v}) return \
                  if ({d} ne {d} or {d} lt 0 or {d} = xs:double('INF')) \
                  then error(QName('{err}', 'err:XTDE0980'), 'xsl:number value ' || string({v}) || ' is not a non-negative integer') \
                  else xs:integer(round({d}))",
