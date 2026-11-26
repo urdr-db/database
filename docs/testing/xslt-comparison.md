@@ -54,20 +54,20 @@ Two outputs match when they are byte for byte the same, or when they are the sam
 
 ## Findings, November 2026
 
-Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 26 November 2026, on `main` after #731 with the faster serializer: Saxon was measured again with Urðr, since the machine is not the same from day to day, or from hour to hour (in a run an hour earlier Saxon's cold time was 2.3 s for `odd2odd` and 2.0 s for `identity`, and its other times were within a tenth of these).
+Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 26 November 2026, on `main` after #736 (the faster serializer and reading a source document in place): Saxon was measured again with Urðr, since the machine is not the same from day to day, or from hour to hour (in a run three hours earlier Saxon's cold time was 3.2 s for `odd2odd` and 5.6 s for `tei2html`, and its other times were within two tenths of these).
 
 | Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold |
 | --- | --- | --- | --- | --- | --- |
-| `odd2odd` | 3.2 s | 0.37 s | 744 s | 2.0 s | 0.61 |
-| `odd2relax` | 2.5 s | 0.43 s | 951 s | 1.3 s | 0.54 |
-| `tei2html` | 5.6 s | 2.3 s | 272 s | 8.5 s | 1.5 |
-| `identity` | 2.2 s | 0.63 s | 7.5 s | 1.4 s | 0.63 |
-| `group` | 2.5 s | 0.46 s | over 15 min | 2.5 s | 0.99 |
-| `sort` | 2.6 s | 0.79 s | 3.7 s | 2.8 s | 1.1 |
-| `keys` | 1.9 s | 0.23 s | 4.0 s | 1.2 s | 0.65 |
-| `number` | 1.8 s | 0.38 s | over 15 min | 1.1 s | 0.64 |
-| `templates` | 1.7 s | 0.25 s | 2.4 s | 0.77 s | 0.46 |
-| `stream` | 1.6 s | 0.21 s | 0.6 s | 0.70 s | 0.44 |
+| `odd2odd` | 2.4 s | 0.40 s | 744 s | 1.9 s | 0.79 |
+| `odd2relax` | 2.6 s | 0.47 s | 951 s | 1.2 s | 0.47 |
+| `tei2html` | 6.2 s | 2.6 s | 272 s | 8.2 s | 1.3 |
+| `identity` | 2.1 s | 0.58 s | 7.5 s | 1.25 s | 0.59 |
+| `group` | 2.3 s | 0.50 s | over 15 min | 2.1 s | 0.93 |
+| `sort` | 2.8 s | 0.74 s | 3.7 s | 2.4 s | 0.87 |
+| `keys` | 2.0 s | 0.26 s | 4.0 s | 1.1 s | 0.57 |
+| `number` | 1.9 s | 0.42 s | over 15 min | 0.98 s | 0.52 |
+| `templates` | 1.7 s | 0.23 s | 2.4 s | 0.75 s | 0.44 |
+| `stream` | 1.7 s | 0.19 s | 0.6 s | 0.58 s | 0.34 |
 
 Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
 
@@ -89,5 +89,6 @@ What made Urðr slow, and what was fixed:
 - The markers of `xsl:result-document` kept a stylesheet that has one out of all that: the content of each element was still computed first, to take the markers out. The engine now lets a marker rise out of an element as it builds it (#711): TEI to HTML went from 11.5 s to 9.45 s of transform time.
 - Writing the result took a third of the `identity` run: every text node and attribute value was copied and then written character by character, every element asked the tree for its in-scope namespaces (a walk to the root), and its name and what indentation and HTML need to know about it were worked out whether or not they were used. Values are now written in runs from the tree's own strings, and an element that declares no namespaces and is named like its parent takes the parent's scope: 1.3 thousand million instructions instead of 3.5 for the 20 MB result, and the same output.
 - Reading a source document took 5 of the 8.3 thousand million instructions of `identity`. The parser read through a buffered reader behind two layers of indirection and copied every tag and text into a buffer and then into an owned event, checked each character of text one at a time, and kept a copy of every start tag's name; the tree builder copied a name's three parts to look it up and gave away its text buffer with every text node, and the whitespace-stripping loop copied all text once more. A document held in memory is now read where it lies (`Parser::from_bytes`), and each of those copies and checks is gone or cheaper: reading the source takes 3.4 thousand million instructions and the `identity` run 6.5.
+- In the content of a variable every call of a template made a new tunnel map, to say that the templates run in temporary output state: a `map:remove`, a `map:merge` and a map constructor for each call, 122 thousand times each in TEI to HTML, although the map nearly always said so already. Such a map is now passed on as it is (1.8% of the run). An error asked the stylesheet's text for its line by counting the line ends from the start of the module, also when `xsl:try` or a pattern then caught the error, 1,700 times in that run; each module's lines are now found once (0.7%).
 
-Still open: Urðr is ahead of cold Saxon on seven of the ten workloads and level on grouping and sorting; TEI to HTML is behind (1.5 times cold Saxon), and warm Saxon is ahead everywhere. What remains is not a quadratic path. On the 20 MB inputs it is reading the source, which is still 3.4 of the 6.5 thousand million instructions of `identity` (each event is an owned value with its own strings) and a third or more of `group`, `sort` and `keys`, and the stylesheet's own expressions, at about 2.5 thousand instructions for each call of a built-in function. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes, and template matching, which is about a quarter of the operators it evaluates.
+Still open: Urðr is ahead of cold Saxon on nine of the ten workloads, by little on grouping and sorting; TEI to HTML is behind (1.3 times cold Saxon), and warm Saxon is ahead everywhere. What remains is not a quadratic path. On the 20 MB inputs it is reading the source, which is still 3.4 of the 6.5 thousand million instructions of `identity` (each event is an owned value with its own strings) and a third or more of `group`, `sort` and `keys`, and the stylesheet's own expressions, at about 2.5 thousand instructions for each call of a built-in function. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes, and template matching, which is about a quarter of the operators it evaluates.

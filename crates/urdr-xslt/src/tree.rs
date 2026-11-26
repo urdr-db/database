@@ -7,7 +7,7 @@
 //! and attribute value remembers where it is in the module's text, so
 //! errors can point there.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use urdr_xml_parse::{Event, ParseOptions, Parser};
 
@@ -28,41 +28,66 @@ pub struct Pos {
 /// and columns.
 #[derive(Debug, Clone, Default)]
 pub struct SourceMap {
-    files: Vec<(String, Arc<[u8]>)>,
+    files: Vec<Module>,
+}
+
+/// One module of a [`SourceMap`].
+#[derive(Debug, Clone, Default)]
+struct Module {
+    uri: String,
+    text: Arc<[u8]>,
+    /// The offset each line starts at, found when a location in the
+    /// module is first asked for: a transformation may ask for many (one
+    /// for every error raised, also those `xsl:try` or a pattern catch).
+    lines: OnceLock<Vec<u32>>,
 }
 
 impl SourceMap {
     /// Adds a module's text and returns its index.
     pub fn add(&mut self, uri: &str, text: Arc<[u8]>) -> u32 {
-        self.files.push((uri.to_owned(), text));
+        self.files.push(Module {
+            uri: uri.to_owned(),
+            text,
+            lines: OnceLock::new(),
+        });
         u32::try_from(self.files.len() - 1).unwrap_or(u32::MAX)
     }
 
     /// The URI of module `file`.
     #[must_use]
     pub fn uri(&self, file: u32) -> &str {
-        self.files.get(file as usize).map_or("", |(u, _)| u)
+        self.files.get(file as usize).map_or("", |m| &m.uri)
     }
 
     /// The line and column of `pos`.
     #[must_use]
     pub fn location(&self, pos: Pos) -> Location {
-        let Some((uri, text)) = self.files.get(pos.file as usize) else {
+        let Some(module) = self.files.get(pos.file as usize) else {
             return Location::default();
         };
+        let text = &module.text;
         let end = (pos.offset as usize).min(text.len());
-        let before = &text[..end];
-        let line = before.iter().filter(|b| **b == b'\n').count() + 1;
-        let line_start = before
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |i| i + 1);
-        let column = String::from_utf8_lossy(&before[line_start..])
+        let lines = module.lines.get_or_init(|| {
+            let after = text
+                .iter()
+                .enumerate()
+                .filter(|(_, b)| **b == b'\n')
+                .map(|(i, _)| u32::try_from(i + 1).unwrap_or(u32::MAX));
+            std::iter::once(0).chain(after).collect()
+        });
+        // The lines that start at or before the position: the last of
+        // them is the position's.
+        let line = lines.partition_point(|start| *start as usize <= end);
+        let line_start = line
+            .checked_sub(1)
+            .and_then(|i| lines.get(i))
+            .map_or(0, |start| *start as usize);
+        let column = String::from_utf8_lossy(text.get(line_start..end).unwrap_or_default())
             .chars()
             .count()
             + 1;
         Location {
-            uri: uri.clone(),
+            uri: module.uri.clone(),
             line: u32::try_from(line).unwrap_or(u32::MAX),
             column: u32::try_from(column).unwrap_or(u32::MAX),
         }
@@ -508,6 +533,52 @@ mod tests {
         map.add("file:///s.xsl", Arc::from(src.as_bytes()));
         let l = map.location(y.pos);
         assert_eq!((l.line, l.column), (3, 9));
+    }
+
+    #[test]
+    fn locations_are_lines_and_columns() {
+        // Every offset of a text, also those past its end, has the line
+        // and column counted from the start of the text.
+        let src = "<a>\n\n  <b>\u{17e}lu\u{165}</b>\r\n\n</a>\n";
+        let mut map = SourceMap::default();
+        let other = map.add("file:///o.xsl", Arc::from(&b"one line"[..]));
+        let file = map.add("file:///s.xsl", Arc::from(src.as_bytes()));
+        for offset in 0..=src.len() + 2 {
+            let before = &src.as_bytes()[..offset.min(src.len())];
+            let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+            let start = before
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            let column = String::from_utf8_lossy(&before[start..]).chars().count() + 1;
+            let pos = Pos {
+                file,
+                offset: u32::try_from(offset).unwrap(),
+            };
+            // Asked twice: the second answer comes from the lines found
+            // for the first.
+            for _ in 0..2 {
+                let l = map.location(pos);
+                assert_eq!(
+                    (l.uri.as_str(), l.line as usize, l.column as usize),
+                    ("file:///s.xsl", line, column),
+                    "offset {offset}"
+                );
+            }
+        }
+        let l = map.location(Pos {
+            file: other,
+            offset: 4,
+        });
+        assert_eq!((l.uri.as_str(), l.line, l.column), ("file:///o.xsl", 1, 5));
+        // A copy of the map answers as the map does.
+        let l = map.clone().location(Pos { file, offset: 8 });
+        assert_eq!((l.line, l.column), (3, 4));
+        // A module the map does not have.
+        assert_eq!(
+            map.location(Pos { file: 9, offset: 0 }),
+            Location::default()
+        );
     }
 
     #[test]

@@ -303,7 +303,9 @@ stylesheet text
      resolved `href` inside `xsl:result-document`. The content of a
      variable or parameter, a sort key or a merge key passes the tunnel
      on without it and with a `#temporary` and a `#copies` entry
-     (temporary output state); in functions, global variables, keys and patterns the call
+     (temporary output state), and a tunnel that has the `#temporary`
+     entry already is passed on as it is: the three entries only change
+     together; in functions, global variables, keys and patterns the call
      is simply `()`. `xsl:result-document` in temporary output state is
      `XTDE1480`, known statically in variables and functions and from
      the `#temporary` entry in a template. Its markers also rise out of

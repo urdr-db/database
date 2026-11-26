@@ -732,6 +732,24 @@ fn result_documents_in_temporary_output_state() {
 }
 
 #[test]
+fn temporary_output_state_is_passed_on() {
+    // A template called in temporary output state calls others, which
+    // run in it too, however deep: with the tunnel parameters of every
+    // call on the way, and xsl:result-document is XTDE1480 in each.
+    let templates = |last: &str| {
+        format!(
+            r#"<xsl:template name="a"><xsl:param name="p" tunnel="yes"/><xsl:variable name="inner"><xsl:call-template name="b"><xsl:with-param name="q" tunnel="yes" select="'q'"/></xsl:call-template></xsl:variable><xsl:sequence select="$inner"/><xsl:call-template name="b"/></xsl:template>
+               <xsl:template name="b"><xsl:call-template name="c"><xsl:with-param name="r" tunnel="yes" select="'r'"/></xsl:call-template></xsl:template>
+               <xsl:template name="c"><xsl:param name="p" tunnel="yes"/><xsl:param name="q" tunnel="yes" select="'-'"/><xsl:param name="r" tunnel="yes"/>{{$p}}{{$q}}{{$r}}{last}</xsl:template>
+               <xsl:template match="/"><out><xsl:variable name="v"><xsl:call-template name="a"><xsl:with-param name="p" tunnel="yes" select="'p'"/></xsl:call-template></xsl:variable>{{$v}}</out></xsl:template>"#
+        )
+    };
+    assert_eq!(run(&templates(""), "<a/>"), "<out>pqrp-r</out>");
+    let written = r#"<xsl:result-document href="x.xml"><x/></xsl:result-document>"#;
+    assert_eq!(error(&templates(written), "<a/>"), "XTDE1480");
+}
+
+#[test]
 fn on_completion_has_no_focus() {
     // The context item is absent in xsl:on-completion (XPDY0002).
     let body = r#"<xsl:template match="/"><xsl:iterate select="1 to 3"><xsl:on-completion><xsl:value-of select="."/></xsl:on-completion>{.}</xsl:iterate></xsl:template>"#;
