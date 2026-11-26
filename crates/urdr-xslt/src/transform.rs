@@ -217,7 +217,8 @@ pub struct Prepared {
 
 /// Where the expressions of a prepared stylesheet are written, which
 /// `xsl:catch` gives as `$err:module`, `$err:line-number` and
-/// `$err:column-number`.
+/// `$err:column-number`, and the namespaces in scope there, which an
+/// untyped value compared with an `xs:QName` is cast with.
 #[derive(Debug)]
 struct Places {
     /// The stylesheet's expression texts.
@@ -242,6 +243,19 @@ impl urdr_xq_exec::ErrorPlaces for Places {
             module: at.uri,
             line: at.line,
             column: at.column,
+        })
+    }
+}
+
+impl urdr_xq_exec::ExpressionNamespaces for Places {
+    fn namespace(&self, span: urdr_xq_exec::Span, prefix: &str) -> Option<Option<String>> {
+        let names = self.xpath.names(span)?;
+        // As in a cast written in the expression: an unprefixed name is in
+        // the default namespace for element names.
+        Some(if prefix.is_empty() {
+            Some(names.default_element_namespace.clone())
+        } else {
+            names.lookup(prefix).map(str::to_owned)
         })
     }
 }
@@ -483,6 +497,9 @@ pub(crate) fn run_with(
             .map(|m| m as Arc<dyn urdr_xq_exec::TraceSink>),
         xml11: options.xml11,
         error_places: Some(prepared.places.clone() as Arc<dyn urdr_xq_exec::ErrorPlaces>),
+        expression_namespaces: Some(
+            prepared.places.clone() as Arc<dyn urdr_xq_exec::ExpressionNamespaces>
+        ),
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {

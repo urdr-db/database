@@ -5,7 +5,8 @@
 use urdr_xdm::Item;
 use urdr_xml_parse::ParseOptions;
 use urdr_xslt::{
-    CompileOptions, SpaceRules, TransformOptions, parse_source, read_stylesheet, transform,
+    CompileOptions, SimpleContent, SpaceRules, TransformOptions, parse_source,
+    parse_validated_source, read_stylesheet, transform,
 };
 
 /// A schema for `<list>` with `<n>` (an integer) children, each with an
@@ -431,4 +432,63 @@ fn a_schema_the_host_knows_is_used_whatever_the_location_says() {
         run_with(&files, r#"<xsl:import-schema namespace="urn:a"/>"#).unwrap(),
         "<out>true</out>"
     );
+}
+
+#[test]
+fn whitespace_stays_in_validated_simple_content() {
+    // `s` has a simple type, `c` a complex type with simple content, `e`
+    // element-only content and `m` is mixed.
+    let text = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs" version="3.0">
+           <xsl:import-schema><xs:schema>
+             <xs:element name="doc"><xs:complexType><xs:sequence>
+               <xs:element name="s" type="xs:string" maxOccurs="2"/>
+               <xs:element name="c"><xs:complexType><xs:simpleContent>
+                 <xs:extension base="xs:string"><xs:attribute name="a"/></xs:extension>
+               </xs:simpleContent></xs:complexType></xs:element>
+               <xs:element name="e"><xs:complexType><xs:sequence>
+                 <xs:element name="s" type="xs:string"/>
+               </xs:sequence></xs:complexType></xs:element>
+               <xs:element name="m"><xs:complexType mixed="true"/></xs:element>
+             </xs:sequence></xs:complexType></xs:element>
+           </xs:schema></xsl:import-schema>
+           <xsl:strip-space elements="*"/>
+           <xsl:template match="/">
+             <out><xsl:for-each select="//text()">[<xsl:value-of select="."/>]</xsl:for-each></out>
+           </xsl:template>
+         </xsl:stylesheet>"#;
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let schema = s.schema.as_ref().unwrap();
+    let source = b"<doc> <s> </s><s>x</s> <c a='1'>  </c> <e> <s> </s> </e> <m> </m> </doc>";
+    let run = |keep: &SimpleContent| {
+        let tree =
+            parse_validated_source(source, ParseOptions::default(), &SpaceRules::of(&s), keep)
+                .unwrap();
+        let root = urdr_xml_validate::xsd::validate(schema, &tree.root_handle()).unwrap();
+        let options = TransformOptions {
+            context_item: Some(Item::Node(root)),
+            ..TransformOptions::default()
+        };
+        let params = urdr_xml_serialize::Params {
+            omit_xml_declaration: true,
+            ..urdr_xml_serialize::Params::default()
+        };
+        urdr_xml_serialize::serialize(&transform(&s, options).unwrap().principal, &params).unwrap()
+    };
+    // The document as written, validated, says which elements have simple
+    // content: both `s` in `doc`, `c`, and the `s` in `e`.
+    let whole = parse_source(source, ParseOptions::default(), &SpaceRules::default()).unwrap();
+    let typed = urdr_xml_validate::xsd::validate(schema, &whole.root_handle()).unwrap();
+    let keep = SimpleContent::of(&typed);
+    assert!(!keep.is_empty());
+    assert_eq!(run(&keep), "<out>[ ][x][  ][ ]</out>");
+    // Without that, as for a document that is not validated, the
+    // stylesheet's rules strip them all.
+    assert_eq!(run(&SimpleContent::default()), "<out>[x]</out>");
+    assert!(SimpleContent::of(&whole.root_handle()).is_empty());
 }

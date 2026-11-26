@@ -33,6 +33,11 @@ pub struct XPathText {
     text: String,
     /// `(start in text, position in the stylesheet)`, by start.
     regions: Vec<(u32, Pos)>,
+    /// The names in scope for the expressions from each start on, by
+    /// start ([`XPathText::named`]).
+    names: Vec<(u32, NameContext)>,
+    /// How many of `regions` `names` covers.
+    named: usize,
 }
 
 /// Static context of one expression: the namespaces of its element and the
@@ -114,6 +119,34 @@ impl XPathText {
             file: pos.file,
             offset: pos.offset.saturating_add(span.start - start),
         })
+    }
+
+    /// Records that the expressions added since the last call are written
+    /// where `names` are in scope. An expression whose value is compared
+    /// with an `xs:QName` at run time needs them ([`XPathText::names`]).
+    pub fn named(&mut self, names: &NameContext) {
+        let first = self.regions.get(self.named).map(|(start, _)| *start);
+        self.named = self.regions.len();
+        let Some(first) = first else { return };
+        let same = self.names.last().is_some_and(|(_, last)| {
+            Arc::ptr_eq(&last.namespaces, &names.namespaces)
+                && last.default_element_namespace == names.default_element_namespace
+        });
+        if !same {
+            self.names.push((first, names.clone()));
+        }
+    }
+
+    /// The names in scope where the expression at `span` is written, when
+    /// it is one of the stylesheet's and [`XPathText::named`] recorded
+    /// them.
+    #[must_use]
+    pub fn names(&self, span: Span) -> Option<&NameContext> {
+        if span.start >= self.past() {
+            return None;
+        }
+        let i = self.names.partition_point(|(s, _)| *s <= span.start);
+        Some(&self.names.get(i.checked_sub(1)?)?.1)
     }
 
     /// Parses an expression written at `pos`.
