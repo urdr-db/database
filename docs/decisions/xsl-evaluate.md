@@ -13,6 +13,10 @@ expression's static context and its values:
 - `variables`: a map from QNames to values, which are the in-scope
   variables;
 - `functions`: named function items the expression may call by name;
+- `function-lookup`: a function of a name and an arity that
+  `fn:function-lookup` in the expression asks when it finds no function
+  itself (added on 26 Nov 2026, decision
+  [`evaluate-function-lookup`](evaluate-function-lookup.md));
 - `context-item`: the context item, absent when the entry is missing or
   empty.
 

@@ -114,6 +114,10 @@ pub(crate) struct Query<'a> {
     /// For a loaded module, the values of its external variables (the
     /// `variables` option); `None` reads the host's.
     externals: Option<Rc<HashMap<VarName, Sequence>>>,
+    /// For an expression `xpath:evaluate` compiled: what
+    /// `fn:function-lookup` asks when it finds no function itself (the
+    /// `function-lookup` option of the latest call).
+    pub(crate) lookup: Rc<RefCell<Option<Item>>>,
     /// What every program of the run shares.
     shared: Shared,
 }
@@ -221,6 +225,7 @@ pub(crate) struct Program {
     evaluating: Rc<RefCell<Vec<VarName>>>,
     host_item: Option<Item>,
     externals: Option<Rc<HashMap<VarName, Sequence>>>,
+    lookup: Rc<RefCell<Option<Item>>>,
 }
 
 impl Program {
@@ -241,6 +246,7 @@ impl Program {
             evaluating: Rc::default(),
             host_item,
             externals: externals.map(Rc::new),
+            lookup: Rc::default(),
         }
     }
 }
@@ -312,6 +318,7 @@ impl Shared {
             program: p,
             host_item: program.host_item,
             externals: program.externals,
+            lookup: program.lookup,
             shared: self.clone(),
         }
     }
@@ -833,6 +840,18 @@ pub(crate) fn start_program<'a>(
     Ok(inner.initial())
 }
 
+/// Sets what `fn:function-lookup` asks, in the program at `home` of
+/// this run, when it finds no function itself: the `function-lookup`
+/// option of `xpath:evaluate`, for the expression compiled into that
+/// program. It stays until the next call sets another.
+pub(crate) fn set_lookup(home: Home, more: Item, cx: &Cx<'_>) {
+    if home.run == cx.q.run
+        && let Some(program) = cx.q.programs.borrow().get(home.program)
+    {
+        *program.lookup.borrow_mut() = Some(more);
+    }
+}
+
 /// A number for a new run, which no other run of the process has.
 fn next_run() -> u64 {
     static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1046,6 +1065,7 @@ impl<'a> Cx<'a> {
                 program: q.program,
                 host_item: q.host_item.clone(),
                 externals: q.externals.clone(),
+                lookup: Rc::clone(&q.lookup),
                 shared,
             }),
             ..self.clone()

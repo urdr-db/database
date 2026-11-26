@@ -95,6 +95,7 @@ The options are a map:
 | `'default-collation'` | The collation for comparing strings. |
 | `'functions'` | Your own functions the expression may call by name, such as `(local:price#1, local:price#2)`. |
 | `'schema-aware'` | `true()` lets the expression use the types of the schemas your query imports. Without it they are unknown to it. |
+| `'function-lookup'` | A function of a name and an arity, such as `function($name as xs:QName, $arity as xs:integer) as function(*)? { … }`. When `fn:function-lookup` in the expression finds no function of its own, it asks this one and returns what it gives. |
 
 For example,
 `xpath:evaluate('count(entry[@lang = $l])', map { 'context-item': $dict, 'variables': map { xs:QName('l'): 'cs' } })`
