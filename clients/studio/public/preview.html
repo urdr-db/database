@@ -1,0 +1,17 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <!-- The page Studio shows a stylesheet's HTML output in (decision
+         `preview-page`): its own policy lets the output's styles, images
+         and fonts load from the web, as in a browser, and runs none of its
+         scripts. The server sends the same policy as a header. -->
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' https: http:; img-src 'self' data: blob: https: http:; font-src 'self' data: https: http:; media-src 'self' data: https: http:"
+    />
+    <title>Preview</title>
+    <script src="preview.js"></script>
+  </head>
+  <body></body>
+</html>

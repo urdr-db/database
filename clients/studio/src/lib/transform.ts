@@ -91,6 +91,24 @@ export function outputKind(o: Output): CodeKind {
   return o.method === "text" || o.method === "json" || o.method === "adaptive" ? "plain" : "xml";
 }
 
+/** The `href` of the document's `<?xml-stylesheet?>` instruction for an
+ * XSLT stylesheet, before its root element: one whose `type` names XSLT
+ * or XML, or, without a type, whose `href` ends in `.xsl` or `.xslt`. */
+export function xmlStylesheetHref(text: string): string | undefined {
+  const root = text.search(/<[A-Za-z_]/);
+  const prolog = root < 0 ? text : text.slice(0, root);
+  for (const m of prolog.matchAll(/<\?xml-stylesheet\s([\s\S]*?)\?>/g)) {
+    const pseudo = (name: string) => new RegExp(`\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`).exec(m[1]!);
+    const href = pseudo("href");
+    const value = href && (href[1] ?? href[2]);
+    if (!value) continue;
+    const type = pseudo("type");
+    const kind = type ? (type[1] ?? type[2] ?? "").trim().toLowerCase() : undefined;
+    if (kind ? ["text/xsl", "application/xslt+xml", "text/xml", "application/xml"].includes(kind) : /\.xslt?$/i.test(value)) return value;
+  }
+  return undefined;
+}
+
 /** Whether a browser can show the output as a page. */
 export function previewable(o: Output): boolean {
   return o.method === "html" || o.method === "xhtml" || o.mediaType === "text/html";

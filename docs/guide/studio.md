@@ -713,9 +713,22 @@ next to the data, in stylesheet tabs of the query workbench.
 - **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
   first, then each `xsl:result-document` by its `href`, with its output
   method and size. Copy or download each one; an HTML result has
-  **Preview**, which shows the page as a browser would, without running
-  its scripts. Nothing is stored. Errors such as `XTSE0010` are listed
-  under **Messages**, and Esc cancels a long run.
+  **Preview**, which shows the page as a browser would: its styles,
+  images and fonts load, from the web too, and its scripts do not run
+  (decision `preview-page`). While a result is previewed, the stylesheet
+  runs again a moment after you edit it, its Source tab or a project
+  file, and the page follows, keeping its scroll; a run that fails then
+  leaves the page as it was and lists its error under **Messages**.
+  **Show source** turns the preview and its refreshing off. Nothing is
+  stored. Errors such as `XTSE0010` are listed under **Messages**, and
+  Esc cancels a long run.
+- **Preview with its stylesheet**, in the right-click menu of an XML
+  tab whose document starts with an
+  `<?xml-stylesheet type="text/xsl" href="…"?>` instruction, opens the
+  stylesheet it names (a project file or a stored document, found
+  relative to the document), with the XML tab as its Source, runs it and
+  previews the page. Older servers do not let Studio show web styles in
+  the preview; there the page is shown without them.
 - What the stylesheet says with `xsl:message`, and the text of a failed
   `xsl:assert`, is listed under **Messages** too, in the order it said
   it, with a count on the tab. When a run stops, its messages are listed
