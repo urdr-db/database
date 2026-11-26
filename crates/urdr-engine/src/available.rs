@@ -2,8 +2,11 @@
 //! `fn:doc`, `fn:collection` and `fn:uri-collection` name (decisions
 //! `collection-uris` and `collection-reads`).
 //!
-//! The evaluator never waits for storage, so everything is read before the
-//! query runs, in one snapshot per database:
+//! So that the evaluator does not wait for storage, everything the query
+//! names in a way the host can work out is read before it runs, in one
+//! snapshot per database (a document `fn:doc` names by an address the
+//! query computes is read when asked for, in the same snapshot:
+//! [`crate::late`], decision `late-reads`):
 //!
 //! 1. The plan is searched for calls of the document functions whose
 //!    argument is a literal or an external variable. Their URIs name a
@@ -121,6 +124,10 @@ pub(crate) struct Wanted {
     /// [`stays_inside_hits`] holds for the query and it changes no node
     /// in place ([`changes_nodes_in_place`]).
     pub(crate) partial: bool,
+    /// Whether the snapshot is kept for documents the query reads late,
+    /// because it names some with addresses it computes (decision
+    /// `late-reads`).
+    pub(crate) pin: bool,
 }
 
 /// The most scan hits in one document for which it is read in part
@@ -364,6 +371,10 @@ pub(crate) struct Plan {
     pub(crate) default: Option<Name>,
     /// The static base URI relative document URIs resolve against.
     base: Option<String>,
+    /// Whether `fn:doc` or `fn:doc-available` is called with an address
+    /// the host cannot work out before the query runs: such documents
+    /// are read late (decision `late-reads`).
+    pub(crate) computed: bool,
 }
 
 impl Plan {
@@ -400,6 +411,9 @@ impl Plan {
         } in document_calls(plan)
         {
             let Ok(uri) = call_uri(uri, values) else {
+                if function.starts_with("doc") {
+                    out.computed = true;
+                }
                 continue;
             };
             let name = match &uri {
@@ -476,10 +490,13 @@ impl Plan {
             });
         }
         // A document an update changes in place is rebuilt from the tree
-        // the query saw, so it must be read whole.
-        let partial = stays_inside_hits(plan) && !changes_nodes_in_place(plan);
+        // the query saw, so it must be read whole. A document the query
+        // reads late may be one read for scan hits: it is then the same
+        // node, so that one is read whole too (decision `late-reads`).
+        let partial = !out.computed && stays_inside_hits(plan) && !changes_nodes_in_place(plan);
         for w in out.databases.values_mut() {
             w.partial = partial;
+            w.pin = out.computed;
         }
         out
     }
@@ -598,6 +615,9 @@ pub(crate) struct Got {
     pub(crate) context_scans: Vec<(usize, Vec<OrdPath>)>,
     /// The hits of each full-text search.
     pub(crate) searches: Vec<SearchHits>,
+    /// The snapshot pinned for documents the query reads late
+    /// ([`Wanted::pin`]).
+    pub(crate) pin: Option<u64>,
 }
 
 impl Got {
@@ -1653,6 +1673,9 @@ pub(crate) async fn read(
         });
         paths.push(path);
     }
+    if wanted.pin && shared {
+        got.pin = Some(ctx.pins.open(snapshot.clone()));
+    }
     let first = crate::doc_reads::start(ctx, snapshot, scope, wants).await?;
     got.fetched = Some((paths, first));
     Ok((got, rewritten))
@@ -1862,6 +1885,9 @@ pub(crate) struct Available {
     /// Files in the folders the server opens to queries, read as the
     /// query names them (`file:` URIs).
     pub(crate) outside: Option<crate::outside::Outside>,
+    /// Stored documents the query names with addresses it computes, read
+    /// when it asks for them (decision `late-reads`).
+    pub(crate) late: Option<crate::late::LateReads>,
 }
 
 fn bad_uri(code: &'static str, uri: &str) -> DynamicError {
@@ -1885,6 +1911,9 @@ impl Available {
     pub(crate) fn count_memory_in(&self, interrupt: &urdr_xq_exec::Interrupt) {
         if let Some(outside) = &self.outside {
             outside.count_memory_in(interrupt);
+        }
+        if let Some(late) = &self.late {
+            late.count_memory_in(interrupt);
         }
     }
 
@@ -2028,14 +2057,21 @@ impl AvailableDocuments for Available {
         if let Some(e) = self.failed.get(&db) {
             return Err(e.clone());
         }
-        match self
-            .databases
-            .get(&db)
-            .and_then(|g| g.doc_results.get(&path))
-        {
+        let got = self.databases.get(&db);
+        match got.and_then(|g| g.doc_results.get(&path)) {
             Some(Err(e)) => return Err(e.clone()),
             Some(Ok(())) => {}
-            None => return Err(not_read(uri)),
+            // Read for another reason (the context document, a scan),
+            // or named with an address the query computes.
+            None => {
+                if let Some(h) = self.handle(&db, &path) {
+                    return Ok(h);
+                }
+                return match &self.late {
+                    Some(late) => late.doc(&db, &path, uri),
+                    None => Err(not_read(uri)),
+                };
+            }
         }
         self.handle(&db, &path).ok_or_else(|| not_read(uri))
     }
