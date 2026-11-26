@@ -18,7 +18,7 @@ use std::sync::Arc;
 use urdr_xdm::{ContentVariety, NodeHandle, NodeKind};
 use urdr_xml_parse::doctype::{ContentSpec, DocumentType};
 use urdr_xml_parse::tree::{Tree, TreeBuilder};
-use urdr_xml_parse::{Event, ParseOptions, Parser, QName, XmlError};
+use urdr_xml_parse::{Event, Handler, ParseOptions, Parser, QName, StartElement, XmlError};
 
 use crate::compile::Stylesheet;
 use crate::names::XML_NS;
@@ -313,98 +313,186 @@ pub fn parse_validated_source(
     keep: &SimpleContent,
 ) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::from_bytes(input, options)?;
-    let mut builder = TreeBuilder::located(&options);
-    // For each open element: whether whitespace in it is stripped, and
-    // whether xml:space="preserve" is in force.
-    let mut open: Vec<(bool, bool)> = Vec::new();
-    // Character data since the last other event, and whether all of it
-    // is whitespace.
-    let mut pending: Vec<Event> = Vec::new();
-    let mut blank = true;
-    // Known once the document type declaration is read, which is before
-    // the first element.
-    let mut element_content: Option<ElementContent> = None;
-    // How many start tags came before, which numbers the elements as
-    // `keep` does.
-    let mut elements = 0;
-    // What `rules` say of each element name met so far, by local name
-    // and then namespace: a stylesheet can have hundreds of rules, each
-    // tried for a name, and a document has few names.
-    let mut by_name: HashMap<String, Vec<(String, bool)>> = HashMap::new();
-    let flush = |builder: &mut TreeBuilder,
-                 pending: &mut Vec<Event>,
-                 blank: &mut bool,
-                 strip: bool|
-     -> Result<(), XmlError> {
-        if !(strip && *blank) {
-            for e in pending.drain(..) {
-                builder.event(e)?;
-            }
-        }
-        pending.clear();
-        *blank = true;
-        Ok(())
+    let total = input.len() as u64;
+    let mut reader = Stripping {
+        builder: TreeBuilder::located(&options),
+        rules,
+        keep,
+        open: Vec::new(),
+        pending: String::new(),
+        blank: true,
+        element_content: None,
+        elements: 0,
+        by_name: HashMap::new(),
+        at_hand: vec![(String::new(), String::new(), false); AT_HAND],
     };
-    while let Some(e) = parser.next_event()? {
-        let strip = open.last().is_some_and(|&(s, preserve)| s && !preserve);
-        match e {
-            // Where nothing is stripped, character data goes straight
-            // into the tree; none is pending there.
-            Event::Text(_) | Event::CData(_) if !strip => {
-                builder.event(e)?;
-                continue;
-            }
-            Event::Text(ref t) | Event::CData(ref t) => {
-                blank = blank && whitespace(t);
-                pending.push(e);
-                continue;
-            }
-            _ => {}
+    loop {
+        // The document type declaration is read before the first element.
+        if reader.element_content.is_none()
+            && let Some(doctype) = parser.document_type()
+        {
+            reader.element_content = Some(ElementContent::of(Some(doctype)));
         }
-        flush(&mut builder, &mut pending, &mut blank, strip)?;
-        match &e {
-            Event::StartElement(s) => {
-                let inherited = open.last().is_some_and(|&(_, p)| p);
-                let preserve = s
-                    .attributes
-                    .iter()
-                    .find(|a| a.name.local == "space" && a.name.uri.as_deref() == Some(XML_NS))
-                    .map_or(inherited, |a| match a.value.trim() {
-                        "preserve" => true,
-                        "default" => false,
-                        _ => inherited,
-                    });
-                let uri = s.name.uri.as_deref().unwrap_or("");
-                let declared = element_content
-                    .get_or_insert_with(|| ElementContent::of(parser.document_type()));
-                let known = by_name
-                    .get(&*s.name.local)
+        if !parser.read(&mut reader)? {
+            break;
+        }
+        reader.builder.progress(parser.position(), total);
+    }
+    reader.flush(false)?;
+    let mut builder = reader.builder;
+    builder.unparsed_entities(parser.unparsed_entities());
+    builder.finish()
+}
+
+/// Builds the tree of a source document without the whitespace text that
+/// is stripped ([`parse_validated_source`]).
+struct Stripping<'r> {
+    builder: TreeBuilder,
+    rules: &'r SpaceRules,
+    keep: &'r SimpleContent,
+    /// For each open element: whether whitespace in it is stripped, and
+    /// whether `xml:space="preserve"` is in force.
+    open: Vec<(bool, bool)>,
+    /// Character data since the last other event, where whitespace is
+    /// stripped, and whether all of it is whitespace.
+    pending: String,
+    blank: bool,
+    /// The element types the DTD declares with element content, once the
+    /// document type declaration is read.
+    element_content: Option<ElementContent>,
+    /// How many start tags came before, which numbers the elements as
+    /// `keep` does.
+    elements: usize,
+    /// What `rules` say of each element name met so far, by local name
+    /// and then namespace: a stylesheet can have hundreds of rules, each
+    /// tried for a name, and a document has few names.
+    by_name: HashMap<String, Vec<(String, bool)>>,
+    /// The answers given last (local name, namespace, answer), each at a
+    /// place its local name's length and first and last bytes give: a
+    /// name found here is not hashed. A real name is never empty, as
+    /// the names are at first.
+    at_hand: Vec<(String, String, bool)>,
+}
+
+/// How many answers are kept at hand.
+const AT_HAND: usize = 64;
+
+impl Stripping<'_> {
+    /// Whether whitespace text is stripped where the parser is.
+    fn strip(&self) -> bool {
+        self.open
+            .last()
+            .is_some_and(|&(strip, preserve)| strip && !preserve)
+    }
+
+    /// Character data, which goes straight into the tree where nothing
+    /// is stripped; none is pending there.
+    fn characters(&mut self, text: &str) {
+        if self.strip() {
+            self.blank = self.blank && whitespace(text);
+            self.pending.push_str(text);
+        } else {
+            self.builder.text(text);
+        }
+    }
+
+    /// Ends a run of character data: it is left out when it is
+    /// whitespace only and `strip` says so.
+    fn flush(&mut self, strip: bool) -> Result<(), XmlError> {
+        if !(strip && self.blank) {
+            self.builder.text(&self.pending);
+        }
+        self.pending.clear();
+        self.blank = true;
+        Ok(())
+    }
+}
+
+impl Handler for Stripping<'_> {
+    fn start_element(&mut self, s: &StartElement) -> Result<(), XmlError> {
+        self.flush(self.strip())?;
+        let inherited = self.open.last().is_some_and(|&(_, p)| p);
+        let preserve = s
+            .attributes
+            .iter()
+            .find(|a| a.name.local == "space" && a.name.uri.as_deref() == Some(XML_NS))
+            .map_or(inherited, |a| match a.value.trim() {
+                "preserve" => true,
+                "default" => false,
+                _ => inherited,
+            });
+        let uri = s.name.uri.as_deref().unwrap_or("");
+        // Most names are at hand; the others are looked up, and take a
+        // place there.
+        let local = s.name.local.as_str();
+        let bytes = local.as_bytes();
+        let slot = (bytes.len() * 31
+            + usize::from(bytes.first().copied().unwrap_or(0)) * 7
+            + usize::from(bytes.last().copied().unwrap_or(0)))
+            % AT_HAND;
+        let by_rule = match self.at_hand.get(slot) {
+            Some((name, namespace, strips)) if name == local && namespace == uri => *strips,
+            _ => {
+                let known = self
+                    .by_name
+                    .get(local)
                     .and_then(|names| names.iter().find(|(u, _)| u == uri));
-                let by_rule = match known {
+                let strips = match known {
                     Some(&(_, strips)) => strips,
                     None => {
-                        let strips = rules.strips(uri, &s.name.local);
-                        by_name
-                            .entry(s.name.local.to_string())
+                        let strips = self.rules.strips(uri, local);
+                        self.by_name
+                            .entry(local.to_owned())
                             .or_default()
                             .push((uri.to_owned(), strips));
                         strips
                     }
                 };
-                let named = by_rule && !keep.0.contains(&elements);
-                elements += 1;
-                open.push((named || declared.holds(&s.name), preserve));
+                if let Some((name, namespace, answer)) = self.at_hand.get_mut(slot) {
+                    name.clear();
+                    name.push_str(local);
+                    namespace.clear();
+                    namespace.push_str(uri);
+                    *answer = strips;
+                }
+                strips
             }
-            Event::EndElement(_) => {
-                open.pop();
-            }
-            _ => {}
-        }
-        builder.event_of(&parser, e)?;
+        };
+        let named = by_rule && !self.keep.0.contains(&self.elements);
+        self.elements += 1;
+        let strips = named
+            || self
+                .element_content
+                .as_ref()
+                .is_some_and(|declared| declared.holds(&s.name));
+        self.open.push((strips, preserve));
+        Handler::start_element(&mut self.builder, s)
     }
-    flush(&mut builder, &mut pending, &mut blank, false)?;
-    builder.unparsed_entities(parser.unparsed_entities());
-    builder.finish()
+
+    fn end_element(&mut self, name: &QName) -> Result<(), XmlError> {
+        self.flush(self.strip())?;
+        self.open.pop();
+        Handler::end_element(&mut self.builder, name)
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), XmlError> {
+        self.characters(text);
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event, location: Option<&str>) -> Result<(), XmlError> {
+        match &event {
+            Event::CData(text) => {
+                self.characters(text);
+                return Ok(());
+            }
+            // The bounds of an entity are not the bounds of a text: what
+            // is written before, in and after a reference is one text.
+            Event::StartEntity(_) | Event::EndEntity(_) | Event::SkippedEntity(_) => {}
+            _ => self.flush(self.strip())?,
+        }
+        Handler::event(&mut self.builder, event, location)
+    }
 }
 
 #[cfg(test)]
@@ -468,6 +556,19 @@ mod tests {
             strip(r#"<xsl:strip-space elements="b"/>"#, xml),
             "[ ][  ][ ]"
         );
+    }
+
+    #[test]
+    fn text_in_pieces_is_one_text() {
+        // A character reference, a CDATA section or an entity splits a
+        // text into pieces; it is whitespace only when all of them are.
+        let all = r#"<xsl:strip-space elements="*"/>"#;
+        let xml = "<a> &#x20; <b> <![CDATA[ ]]>&#9;</b><b> &#x20;x</b><b>&#x20;<![CDATA[x]]> </b><b>&amp; </b> <!--c--> &#xA;<?p?> </a>";
+        assert_eq!(strip(all, xml), "[  x][ x ][& ]");
+        assert_eq!(strip("", xml), "[   ][  \t][  x][ x ][& ][ ][ \n][ ]");
+        let dtd = "<!DOCTYPE a [<!ENTITY s ' '><!ENTITY t ' <b> </b> y'>]>";
+        let xml = format!("{dtd}<a> &s; <b>&s;</b>&t;<b>&s;&#x20;z</b><b>x&s;</b></a>");
+        assert_eq!(strip(all, &xml), "[ y][  z][x ]");
     }
 
     #[test]

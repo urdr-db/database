@@ -1,11 +1,17 @@
 //! `Parser::from_bytes` reads a document held in memory and gives what
 //! `Parser::new` gives for the same bytes: the same events, positions,
-//! declarations and errors.
+//! declarations and errors. `Parser::read` hands a `Handler` what
+//! `Parser::next_event` returns, and the tree built that way is the tree
+//! built from the events.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::{Path, PathBuf};
 
-use urdr_xml_parse::{Event, FileResolver, ParseOptions, Parser, XmlError};
+use urdr_xdm::{NodeHandle, NodeKind};
+use urdr_xml_parse::{
+    Event, FileResolver, Handler, ParseOptions, Parser, QName, StartElement, TreeBuilder, XmlError,
+    parse_tree,
+};
 
 /// Everything a caller can see of a parse: each event with the position
 /// after it, then the document type as read, or the error.
@@ -32,8 +38,99 @@ fn drain(parser: Result<Parser<'_>, XmlError>) -> Seen {
     (events, doctype, error)
 }
 
-/// Asserts that both ways of reading `doc` agree, and returns what they
-/// saw.
+/// Keeps what a handler is given as events, the pieces of a text joined,
+/// and where each entity was loaded from.
+#[derive(Default)]
+struct Recorder {
+    events: Vec<Event>,
+    locations: Vec<Option<String>>,
+}
+
+impl Handler for Recorder {
+    fn start_element(&mut self, start: &StartElement) -> Result<(), XmlError> {
+        self.events.push(Event::StartElement(start.clone()));
+        Ok(())
+    }
+
+    fn end_element(&mut self, name: &QName) -> Result<(), XmlError> {
+        self.events.push(Event::EndElement(name.clone()));
+        Ok(())
+    }
+
+    fn text(&mut self, text: &str) -> Result<(), XmlError> {
+        match self.events.last_mut() {
+            Some(Event::Text(before)) => before.push_str(text),
+            _ => self.events.push(Event::Text(text.to_owned())),
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, event: Event, location: Option<&str>) -> Result<(), XmlError> {
+        if matches!(event, Event::StartEntity(_)) {
+            self.locations.push(location.map(str::to_owned));
+        }
+        self.events.push(event);
+        Ok(())
+    }
+}
+
+/// What a handler is given of `doc`, and the error that ends it.
+fn handled(doc: &[u8], options: ParseOptions<'_>) -> (Recorder, Option<XmlError>) {
+    let mut recorder = Recorder::default();
+    let mut parser = match Parser::from_bytes(doc, options) {
+        Ok(p) => p,
+        Err(e) => return (recorder, Some(e)),
+    };
+    let error = loop {
+        match parser.read(&mut recorder) {
+            Ok(true) => {}
+            Ok(false) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    (recorder, error)
+}
+
+/// One line for each node of a tree: its kind, name, value, base URI
+/// and, for an element, the namespaces in scope.
+fn nodes(node: &NodeHandle, out: &mut Vec<String>) {
+    let tree = node.tree();
+    let value = match node.kind() {
+        NodeKind::Document | NodeKind::Element => String::new(),
+        _ => node.string_value(),
+    };
+    out.push(format!(
+        "{:?} {:?} {value:?} {:?} {:?} {} {}",
+        node.kind(),
+        node.name(),
+        tree.base_uri(node.key()),
+        tree.in_scope_namespaces(node.key()),
+        node.is_id(),
+        node.is_idrefs(),
+    ));
+    for a in node.attributes() {
+        nodes(&a, out);
+    }
+    for c in node.children() {
+        nodes(&c, out);
+    }
+}
+
+/// The tree of `doc` built from the events of [`Parser::next_event`].
+fn tree_of_events(doc: &[u8], options: ParseOptions<'_>) -> Result<Vec<String>, XmlError> {
+    let mut parser = Parser::from_bytes(doc, options)?;
+    let mut builder = TreeBuilder::located(&options);
+    while let Some(e) = parser.next_event()? {
+        builder.event_of(&parser, e)?;
+    }
+    builder.unparsed_entities(parser.unparsed_entities());
+    let mut out = Vec::new();
+    nodes(&builder.finish()?.root_handle(), &mut out);
+    Ok(out)
+}
+
+/// Asserts that every way of reading `doc` agrees, and returns what
+/// they saw.
 fn same(doc: &[u8], options: ParseOptions<'_>, what: &str) -> Seen {
     let stream = drain(Parser::new(doc, options));
     let memory = drain(Parser::from_bytes(doc, options));
@@ -43,6 +140,33 @@ fn same(doc: &[u8], options: ParseOptions<'_>, what: &str) -> Seen {
     for (a, b) in stream.0.iter().zip(&memory.0) {
         assert_eq!(a, b, "in {what}");
     }
+    // A handler is given the same, and before an error at most a text
+    // more: the text the events would have joined with what follows.
+    let (recorder, error) = handled(doc, options);
+    assert_eq!(error, memory.2, "error a handler gets of {what}");
+    let (given, more) = recorder
+        .events
+        .split_at(memory.0.len().min(recorder.events.len()));
+    assert_eq!(
+        given.len(),
+        memory.0.len(),
+        "events a handler gets of {what}"
+    );
+    for (a, (b, _)) in given.iter().zip(&memory.0) {
+        assert_eq!(a, b, "to a handler in {what}");
+    }
+    match (&error, more) {
+        (_, []) | (Some(_), [Event::Text(_)]) => {}
+        _ => panic!("a handler gets more of {what}: {more:?}"),
+    }
+    // The tree a handler builds is the tree of the events.
+    let from_events = tree_of_events(doc, options);
+    let read = parse_tree(doc, options).map(|tree| {
+        let mut out = Vec::new();
+        nodes(&tree.root_handle(), &mut out);
+        out
+    });
+    assert_eq!(from_events, read, "tree of {what}");
     memory
 }
 

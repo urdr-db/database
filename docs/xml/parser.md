@@ -54,6 +54,40 @@ an open element no longer keeps a copy of its tag name, a name without a
 prefix is validated once instead of twice, and the bytes read are only
 kept aside (for the text of a DOCTYPE) until the root element starts.
 
+## Without events (`Parser::read` and `Handler`)
+
+`Parser::next_event` returns each piece of the document as an owned
+`Event`: a text is copied into a `String` of its own, a start tag's name
+is copied for the event and once more for the parser, which needs it
+until the end tag, and the event waits in a queue in case more text
+follows it. A caller that builds something of its own from the document
+pays for all of that and then throws it away.
+
+`Parser::read` reads the same document and hands each piece to a
+`Handler` instead: `start_element` and `end_element` get the tag by
+reference, `text` gets the text where the parser has it, and `event`
+gets any other event (comments, processing instructions, CDATA sections,
+the declarations and the bounds of entities), owned as before, with the
+location of an external entity that starts. `TreeBuilder` is a handler,
+and `parse_tree` and `parse_document` read with it; the XSLT engine's
+reader of source documents is another, which leaves out stripped
+whitespace on the way to the builder.
+
+Two things differ from the events. A text that a character reference
+or an entity reference splits comes in several calls of `text`, which
+the handler joins as it needs (the tree builder joins all adjacent
+text). And before an error, a handler may have been given a text that
+`next_event` would not have returned. `tests/memory.rs` holds the two
+roads to the same events, errors and trees.
+
+The builder and the XSLT reader also keep the names they met last at
+hand, 64 of them, each at a place made of the local name's length and
+its first and last bytes: a document uses few names again and again,
+and a name found there is not hashed.
+
+Reading the 20 MB dictionary into a tree takes 2.65 thousand million
+instructions this way, against 3.5 through events.
+
 ## Lossless events (invariant 21, decision D16)
 
 The XML standard tells every parser to tidy some things on the way in:
@@ -144,7 +178,10 @@ document is fully normalized (a "should" of XML 1.1).
   well-formed documents, invalid UTF-8, byte order marks, other
   encodings, XML 1.1, the fixtures, and every document of the W3C suite
   (3,079 files, well-formed or not) with and without namespaces and with
-  XML 1.1 on.
+  XML 1.1 on. For each of them, a handler (`Parser::read`) is given the
+  same events and error, and the tree `parse_tree` builds with it is
+  the tree built from the events: every node's kind, name, value, base
+  URI and namespaces.
 - `tests/security.rs`: billion laughs in content and attributes,
   quadratic blowup, recursive entities, XXE, resolver escapes, depth and
   attribute limits.
@@ -157,14 +194,28 @@ document is fully normalized (a "should" of XML 1.1).
 
 ## In-memory trees (`tree` module, P1-01)
 
-`parse_tree` (or `TreeBuilder`, fed with events) builds an immutable
-`Tree` that queries can walk: it implements `urdr_xdm::TreeSource`. It is
-used for `fn:doc`, `fn:parse-xml`, constructed nodes and test documents;
-stored documents use the node store instead.
+`parse_tree` (or `TreeBuilder`, fed with events or used as the parser's
+`Handler`) builds an immutable `Tree` that queries can walk: it
+implements `urdr_xdm::TreeSource`. It is used for `fn:doc`,
+`fn:parse-xml`, constructed nodes and test documents; stored documents
+use the node store instead.
+
+The nodes of a tree are one table, which doubles when it is full: that
+copies the table each time, and leaves up to half of it touched and
+unused (94 MB of the 276 MB the 20 MB dictionary took). A builder that
+is told how far its parser has read (`TreeBuilder::progress`, which
+`parse_tree`, `parse_document` and the XSLT source reader call) makes
+room for the rest of the document at once when a table of 4,096 nodes
+or more is nearly full: as many nodes for each byte to come as for the
+bytes read, and an eighth more. The dictionary's tree then takes 180 MB.
+`TreeBuilder::reserve` makes room for a known number of nodes, for a
+caller that copies a tree. Room the allocator declines is not an error:
+the table then doubles as before.
 
 `Parser::entity_location` gives the location of the external entity
-being read, and `TreeBuilder::event_of` (which `parse_tree` uses) notes
-it for the elements written in the entity: their base URI starts from
+being read, and `TreeBuilder::event_of` notes it for the elements
+written in the entity (a builder used as a `Handler` is told it with
+the event that starts the entity): their base URI starts from
 the entity's location instead of their parent's (XML Base, section 4.2).
 A processing instruction at the top of an external entity has the
 entity's location as its base URI too (XML Infoset, section 2.4); text

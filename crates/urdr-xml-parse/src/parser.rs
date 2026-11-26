@@ -1,6 +1,7 @@
 //! The pull parser: drives `quick-xml` over the document and over each
 //! entity's replacement text, and checks what `quick-xml` leaves out.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, BufRead, Cursor, Read};
@@ -16,8 +17,8 @@ use crate::dtd::{ContentKind, Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
 use crate::{
-    Attribute, AttributeType, Budget, Event, NamespaceDecl, ParseOptions, QName, StartElement,
-    check_pi, parse_declaration,
+    Attribute, AttributeType, Budget, Event, Handler, NamespaceDecl, ParseOptions, QName,
+    StartElement, check_pi, parse_declaration,
 };
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -266,6 +267,69 @@ impl std::fmt::Debug for Parser<'_> {
     }
 }
 
+/// Where the parser puts what it reads: its own queue of events, which
+/// [`Parser::next_event`] hands out, or a [`Handler`] ([`Parser::read`]).
+trait Sink {
+    /// Character data, which may be one piece of a longer text.
+    fn text(&mut self, text: Cow<'_, str>) -> Result<()>;
+    /// A start tag. Gives the element's name back: the parser keeps it
+    /// until the end tag.
+    fn start(&mut self, start: StartElement) -> Result<QName>;
+    /// An end tag, or the end of an empty-element tag.
+    fn end(&mut self, name: QName) -> Result<()>;
+    /// Any other event. With [`Event::StartEntity`], `location` is where
+    /// the entity was loaded from, when it is an external one.
+    fn other(&mut self, event: Event, location: Option<&str>) -> Result<()>;
+}
+
+/// The parser's queue of events.
+struct Queued<'q>(&'q mut VecDeque<Event>);
+
+impl Sink for Queued<'_> {
+    fn text(&mut self, text: Cow<'_, str>) -> Result<()> {
+        self.0.push_back(Event::Text(text.into_owned()));
+        Ok(())
+    }
+
+    fn start(&mut self, start: StartElement) -> Result<QName> {
+        let name = start.name.clone();
+        self.0.push_back(Event::StartElement(start));
+        Ok(name)
+    }
+
+    fn end(&mut self, name: QName) -> Result<()> {
+        self.0.push_back(Event::EndElement(name));
+        Ok(())
+    }
+
+    fn other(&mut self, event: Event, _location: Option<&str>) -> Result<()> {
+        self.0.push_back(event);
+        Ok(())
+    }
+}
+
+/// A [`Handler`], which looks at text and names where they are.
+struct Direct<'h, H>(&'h mut H);
+
+impl<H: Handler> Sink for Direct<'_, H> {
+    fn text(&mut self, text: Cow<'_, str>) -> Result<()> {
+        self.0.text(&text)
+    }
+
+    fn start(&mut self, start: StartElement) -> Result<QName> {
+        self.0.start_element(&start)?;
+        Ok(start.name)
+    }
+
+    fn end(&mut self, name: QName) -> Result<()> {
+        self.0.end_element(&name)
+    }
+
+    fn other(&mut self, event: Event, location: Option<&str>) -> Result<()> {
+        self.0.event(event, location)
+    }
+}
+
 fn quick<R>(reader: R) -> Reader<R> {
     let mut r = Reader::from_reader(reader);
     let c = r.config_mut();
@@ -461,8 +525,33 @@ impl<'a> Parser<'a> {
             }
             let offset = self.offset();
             self.budget.input = offset;
-            self.step().map_err(|e| e.at(offset))?;
+            // The queue is taken out while the step fills it.
+            let mut queue = std::mem::take(&mut self.queue);
+            let done = self.step(&mut Queued(&mut queue));
+            self.queue = queue;
+            done.map_err(|e| e.at(offset))?;
         }
+    }
+
+    /// Reads the next piece of the document and hands what it holds to
+    /// `handler`: usually one event, sometimes none or two. Returns
+    /// `false` at the end of the document, when nothing was read.
+    ///
+    /// This reads what [`Parser::next_event`] reads, without making an
+    /// owned [`Event`] of every text and tag; see [`Handler`] for the
+    /// differences. A document is read with one of the two, not with
+    /// both in turn.
+    ///
+    /// # Errors
+    /// As [`Parser::next_event`], and any error `handler` returns.
+    pub fn read<H: Handler>(&mut self, handler: &mut H) -> std::result::Result<bool, XmlError> {
+        if self.state == State::Done {
+            return Ok(false);
+        }
+        let offset = self.offset();
+        self.budget.input = offset;
+        self.step(&mut Direct(handler)).map_err(|e| e.at(offset))?;
+        Ok(true)
     }
 
     /// The declarations of the document's DTD, once its document type
@@ -515,7 +604,7 @@ impl<'a> Parser<'a> {
         self.frames.first().map_or(0, |f| f.source.position())
     }
 
-    fn step(&mut self) -> Result<()> {
+    fn step<S: Sink>(&mut self, sink: &mut S) -> Result<()> {
         let document = self.frames.len() == 1;
         if document && let Some(seen) = self.tap.borrow_mut().as_mut() {
             seen.clear();
@@ -550,11 +639,11 @@ impl<'a> Parser<'a> {
             self.state = State::Prolog;
         }
         let done = match raw {
-            Raw::Eof => self.end_of_entity(),
+            Raw::Eof => self.end_of_entity(sink),
             Raw::Decl(d) => {
                 if document && first {
                     self.state = State::Prolog;
-                    self.declaration(&d)
+                    self.declaration(&d, sink)
                 } else {
                     Err(wf(
                         "an XML declaration is only allowed at the start of the document",
@@ -572,18 +661,18 @@ impl<'a> Parser<'a> {
                         .unwrap_or_default(),
                 };
                 match String::from_utf8(seen) {
-                    Ok(text) => self.doctype(&text, document),
+                    Ok(text) => self.doctype(&text, document, sink),
                     Err(_) => Err(crate::error::encoding("the input is not valid UTF-8")),
                 }
             }
-            Raw::Start(s) => self.start(&s, false),
-            Raw::Empty(s) => self.start(&s, true),
-            Raw::End(e) => self.end(&e),
-            Raw::Text(t) => self.text(&t),
-            Raw::CData(c) => self.cdata(&c),
-            Raw::Comment(c) => self.comment(&c),
-            Raw::PI(p) => self.instruction(&p),
-            Raw::GeneralRef(r) => self.reference(&r),
+            Raw::Start(s) => self.start(&s, false, sink),
+            Raw::Empty(s) => self.start(&s, true, sink),
+            Raw::End(e) => self.end(&e, sink),
+            Raw::Text(t) => self.text(&t, sink),
+            Raw::CData(c) => self.cdata(&c, sink),
+            Raw::Comment(c) => self.comment(&c, sink),
+            Raw::PI(p) => self.instruction(&p, sink),
+            Raw::GeneralRef(r) => self.reference(&r, sink),
         };
         // The frame that was read is still where it was, unless its
         // entity has ended.
@@ -593,7 +682,7 @@ impl<'a> Parser<'a> {
         done
     }
 
-    fn cdata(&mut self, text: &str) -> Result<()> {
+    fn cdata<S: Sink>(&mut self, text: &str, sink: &mut S) -> Result<()> {
         if self.elements.is_empty() {
             return Err(wf(
                 "a CDATA section is only allowed inside the root element",
@@ -602,33 +691,29 @@ impl<'a> Parser<'a> {
         check_chars(text, self.xml11, self.frames.len() == 1)?;
         let text = self.newlines(text).into_owned();
         self.note_content("a CDATA section", |k| k != ContentKind::Other);
-        self.queue.push_back(Event::CData(text));
-        Ok(())
+        sink.other(Event::CData(text), None)
     }
 
-    fn comment(&mut self, text: &str) -> Result<()> {
+    fn comment<S: Sink>(&mut self, text: &str, sink: &mut S) -> Result<()> {
         check_chars(text, self.xml11, self.frames.len() == 1)?;
         if text.contains("--") || text.ends_with('-') {
             return Err(wf("'--' is not allowed in a comment"));
         }
         let text = self.newlines(text).into_owned();
-        self.queue.push_back(Event::Comment(text));
-        Ok(())
+        sink.other(Event::Comment(text), None)
     }
 
-    fn instruction(&mut self, text: &str) -> Result<()> {
+    fn instruction<S: Sink>(&mut self, text: &str, sink: &mut S) -> Result<()> {
         let (target, data) = check_pi(text)?;
         if self.options.namespaces && target.contains(':') {
             return Err(ns(format!(
                 "the processing-instruction target '{target}' contains ':'"
             )));
         }
-        self.queue
-            .push_back(Event::ProcessingInstruction { target, data });
-        Ok(())
+        sink.other(Event::ProcessingInstruction { target, data }, None)
     }
 
-    fn declaration(&mut self, body: &str) -> Result<()> {
+    fn declaration<S: Sink>(&mut self, body: &str, sink: &mut S) -> Result<()> {
         let decl = parse_declaration(body, false)?;
         if let Some(enc) = &decl.encoding {
             encoding::check_declared(enc, self.detected, self.encoding)?;
@@ -640,15 +725,17 @@ impl<'a> Parser<'a> {
         self.standalone = decl.standalone == Some(true);
         self.xml11 = self.options.xml11 && decl.version.as_deref() == Some("1.1");
         self.dtd.xml11 = self.xml11;
-        self.queue.push_back(Event::XmlDeclaration {
-            version: decl.version.unwrap_or_default(),
-            encoding: decl.encoding,
-            standalone: decl.standalone,
-        });
-        Ok(())
+        sink.other(
+            Event::XmlDeclaration {
+                version: decl.version.unwrap_or_default(),
+                encoding: decl.encoding,
+                standalone: decl.standalone,
+            },
+            None,
+        )
     }
 
-    fn doctype(&mut self, text: &str, document: bool) -> Result<()> {
+    fn doctype<S: Sink>(&mut self, text: &str, document: bool, sink: &mut S) -> Result<()> {
         if !document || self.doctype_seen || !matches!(self.state, State::Prolog) {
             return Err(wf(
                 "a document type declaration is only allowed once, before the root element",
@@ -687,13 +774,15 @@ impl<'a> Parser<'a> {
         model.namespaces = self.options.namespaces;
         model.complete =
             !self.dtd.skipping && (doctype.system_id.is_none() || self.options.resolver.is_some());
-        self.queue.push_back(Event::Doctype {
-            name: doctype.name,
-            public_id: doctype.public_id,
-            system_id: doctype.system_id,
-            internal_subset: doctype.internal_subset,
-        });
-        Ok(())
+        sink.other(
+            Event::Doctype {
+                name: doctype.name,
+                public_id: doctype.public_id,
+                system_id: doctype.system_id,
+                internal_subset: doctype.internal_subset,
+            },
+            None,
+        )
     }
 
     /// Line ends are normalized in the document entity only; entity
@@ -707,7 +796,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn text(&mut self, raw: &str) -> Result<()> {
+    fn text<S: Sink>(&mut self, raw: &str, sink: &mut S) -> Result<()> {
         check_chars(raw, self.xml11, self.frames.len() == 1)?;
         if self.elements.is_empty() {
             if raw.chars().all(is_space) {
@@ -719,9 +808,7 @@ impl<'a> Parser<'a> {
         if raw.as_bytes().contains(&b']') && raw.contains("]]>") {
             return Err(wf("']]>' is not allowed in text"));
         }
-        let text = self.newlines(raw).into_owned();
-        self.queue.push_back(Event::Text(text));
-        Ok(())
+        sink.text(self.newlines(raw))
     }
 
     /// Notes `what` as a validity problem when the DTD does not allow it
@@ -743,7 +830,7 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn reference(&mut self, name: &str) -> Result<()> {
+    fn reference<S: Sink>(&mut self, name: &str, sink: &mut S) -> Result<()> {
         if self.elements.is_empty() {
             return Err(wf("a reference is not allowed outside the root element"));
         }
@@ -753,8 +840,7 @@ impl<'a> Parser<'a> {
             self.note_content("a character reference", |k| {
                 k == ContentKind::Empty || (k == ContentKind::Elements && space)
             });
-            self.queue.push_back(Event::Text(c.to_string()));
-            return Ok(());
+            return sink.text(Cow::Borrowed(c.encode_utf8(&mut [0; 4])));
         }
         if !is_name(name) {
             return Err(wf(format!("'&{name};' is not a valid reference")));
@@ -762,8 +848,7 @@ impl<'a> Parser<'a> {
         self.note_content("an entity reference", |k| k == ContentKind::Empty);
         let text = match self.dtd.lookup(name, self.standalone)? {
             Lookup::Predefined(c) => {
-                self.queue.push_back(Event::Text(c.to_string()));
-                return Ok(());
+                return sink.text(Cow::Borrowed(c.encode_utf8(&mut [0; 4])));
             }
             Lookup::Internal(text) => (text.to_owned(), None),
             Lookup::External {
@@ -777,8 +862,7 @@ impl<'a> Parser<'a> {
                     (text, Some(location))
                 }
                 None => {
-                    self.queue.push_back(Event::SkippedEntity(name.to_owned()));
-                    return Ok(());
+                    return sink.other(Event::SkippedEntity(name.to_owned()), None);
                 }
             },
             Lookup::Unparsed => {
@@ -793,8 +877,7 @@ impl<'a> Parser<'a> {
                         .problems
                         .push(format!("the entity '{name}' is not declared"));
                 }
-                self.queue.push_back(Event::SkippedEntity(name.to_owned()));
-                return Ok(());
+                return sink.other(Event::SkippedEntity(name.to_owned()), None);
             }
         };
         if self
@@ -806,12 +889,12 @@ impl<'a> Parser<'a> {
         }
         self.budget
             .expand(text.0.len(), self.frames.len(), self.frames.len() > 1)?;
-        self.queue.push_back(Event::StartEntity(name.to_owned()));
+        sink.other(Event::StartEntity(name.to_owned()), text.1.as_deref())?;
         // `quick-xml` would drop a leading U+FEFF, which here is content.
         let mut body = text.0;
         if body.starts_with('\u{feff}') {
             body.drain(..'\u{feff}'.len_utf8());
-            self.queue.push_back(Event::Text("\u{feff}".to_owned()));
+            sink.text(Cow::Borrowed("\u{feff}"))?;
         }
         let reader: Box<dyn BufRead + 'a> = Box::new(Cursor::new(body.into_bytes()));
         self.frames.push(Frame {
@@ -824,7 +907,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn end_of_entity(&mut self) -> Result<()> {
+    fn end_of_entity<S: Sink>(&mut self, sink: &mut S) -> Result<()> {
         if self.frames.len() > 1 {
             let Some(frame) = self.frames.pop() else {
                 return Ok(());
@@ -835,9 +918,7 @@ impl<'a> Parser<'a> {
                     frame.entity.unwrap_or_default()
                 )));
             }
-            self.queue
-                .push_back(Event::EndEntity(frame.entity.unwrap_or_default()));
-            return Ok(());
+            return sink.other(Event::EndEntity(frame.entity.unwrap_or_default()), None);
         }
         if !self.elements.is_empty() {
             return Err(wf(format!(
@@ -852,7 +933,7 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    fn start(&mut self, raw: &str, empty: bool) -> Result<()> {
+    fn start<S: Sink>(&mut self, raw: &str, empty: bool, sink: &mut S) -> Result<()> {
         if self.elements.is_empty() && self.state == State::Epilog {
             return Err(wf("only one root element is allowed"));
         }
@@ -991,15 +1072,15 @@ impl<'a> Parser<'a> {
                 .collect();
             (plain(name), attributes)
         };
-        self.queue.push_back(Event::StartElement(StartElement {
-            name: element.clone(),
+        let element = sink.start(StartElement {
+            name: element,
             attributes,
             namespaces,
             empty,
-        }));
+        })?;
         if empty {
             self.bindings.truncate(ns_mark);
-            self.queue.push_back(Event::EndElement(element));
+            sink.end(element)?;
             if self.elements.is_empty() {
                 self.state = State::Epilog;
             }
@@ -1139,7 +1220,7 @@ impl<'a> Parser<'a> {
             .map(|(_, u)| u)
     }
 
-    fn end(&mut self, raw: &str) -> Result<()> {
+    fn end<S: Sink>(&mut self, raw: &str, sink: &mut S) -> Result<()> {
         let start_depth = self.frames.last().map_or(0, |f| f.start_depth);
         let Some(open) = self.elements.last() else {
             return Err(wf(format!("the end tag '</{raw}>' has no start tag")));
@@ -1159,11 +1240,10 @@ impl<'a> Parser<'a> {
             return Ok(());
         };
         self.bindings.truncate(open.ns_mark);
-        self.queue.push_back(Event::EndElement(open.name));
         if self.elements.is_empty() {
             self.state = State::Epilog;
         }
-        Ok(())
+        sink.end(open.name)
     }
 }
 
