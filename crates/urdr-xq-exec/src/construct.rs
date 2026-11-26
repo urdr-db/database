@@ -3,8 +3,12 @@
 //! Every constructor makes a new tree ([`urdr_xml_parse::Tree`]) whose root
 //! is the constructed node. Nested direct constructors and literal content
 //! are built straight into their parent's tree, which gives the same nodes
-//! as building each one and copying it, without the copy. Nodes that come
-//! from enclosed expressions are copied.
+//! as building each one and copying it, without the copy. So are the
+//! constructors an enclosed expression reaches through a sequence, a
+//! conditional, a FLWOR expression, a simple map or a pragma
+//! ([`Builder::walk`]): each node is the one its copy would be, with the
+//! namespaces the copy would have. Every other node that comes from an
+//! enclosed expression is copied.
 //!
 //! Namespaces: an element's declarations are those of its namespace
 //! declaration attributes, plus what *namespace fixup* adds so that the
@@ -40,7 +44,7 @@ use urdr_xml_parse::TreeBuilder;
 use urdr_xq_plan::{CopyNamespaces, NodeName, Op, OpKind, Span};
 use urdr_xsd_types::facets::is_ncname;
 
-use crate::eval::{Cx, R, atomize_all, eval};
+use crate::eval::{Cx, R, atomize_all, eval, focuses, truth};
 use crate::{DynamicError, Reservation};
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -58,7 +62,7 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
     let mut b = Builder::new(cx, span)?;
     match &op.kind {
         OpKind::ElementConstructor { copy_base, .. } => {
-            b.element(op, cx)?;
+            b.element(op, cx, false)?;
             b.copied_base(copy_base.as_deref(), cx)?;
         }
         OpKind::DocumentConstructor {
@@ -73,14 +77,7 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
             b.copied_base(copy_base.as_deref(), cx)?;
         }
         OpKind::AttributeConstructor { name, value } => {
-            let mut name = attribute_name(name, cx, span)?;
-            // A namespaced attribute needs a prefix even with no element.
-            if let Some(uri) = name
-                .namespace()
-                .filter(|_| name.prefix().is_none_or(str::is_empty))
-            {
-                name = QName::new(Some(uri), Some("ns0"), name.local_name());
-            }
+            let name = lone_attribute_name(attribute_name(name, cx, span)?);
             let value = parts(value, cx)?;
             let value = xml_id_value(&name, &value);
             b.tree
@@ -119,6 +116,18 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
     let root = tree.root();
     let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
     Ok(Some(Item::Node(NodeHandle::new(preserved, root))))
+}
+
+/// The name of an attribute made on its own: a namespaced attribute
+/// needs a prefix even with no element.
+fn lone_attribute_name(name: QName) -> QName {
+    match name
+        .namespace()
+        .filter(|_| name.prefix().is_none_or(str::is_empty))
+    {
+        Some(uri) => QName::new(Some(uri), Some("ns0"), name.local_name()),
+        None => name,
+    }
 }
 
 /// What a copied node keeps under `construction preserve`.
@@ -341,6 +350,9 @@ struct Frame {
     document: bool,
     /// The element's name; `None` for a document node.
     name: Option<QName>,
+    /// Set for an element built in place of a copy of it
+    /// ([`Builder::walk`]), and for the elements built into that one.
+    region: Option<Region>,
 }
 
 impl Frame {
@@ -354,7 +366,130 @@ impl Frame {
             content: false,
             document: true,
             name: None,
+            region: None,
         }
+    }
+}
+
+/// Where an element stands that [`Builder::walk`] builds straight into
+/// the node a copy of it would go to, instead of building it as a tree of
+/// its own and copying that.
+///
+/// The other fields of its [`Frame`] are those the element has as a tree
+/// of its own: its namespaces start from nothing, so every choice
+/// namespace fixup makes (which prefix an attribute gets, what a
+/// namespace node conflicts with) is the one made there. This holds what
+/// the copy has where it goes, under `copy-namespaces preserve, inherit`:
+/// the namespaces of its new parent and its own.
+struct Region {
+    /// The frame of the node the copy goes to: the node that was open
+    /// when the walk found the constructor.
+    target: usize,
+    /// The element's in-scope namespaces in the tree being built; an
+    /// empty URI is a prefix bound to nothing.
+    real: Vec<Binding>,
+}
+
+/// The declarations a copy of an element gets where it goes, given the
+/// declarations `own` it has as (part of) a tree of its own, and `real`,
+/// the in-scope namespaces of its parent in the tree being built, which
+/// become its own.
+///
+/// It declares what differs from its parent there. `apart` is the copied
+/// node itself, which inherits the rest. An element below it that lacks a
+/// binding its parent has (`own` undeclares it) takes the binding of
+/// `target`, the node the copy goes to, or none (XQuery 3.1, section
+/// 3.9.1.3, rule 1e). Last, the element's own name `prefix`, in the
+/// namespace `uri`, is bound as namespace fixup binds it on a copy: an
+/// element in no namespace has no default namespace.
+fn copied_declarations(
+    own: &[Binding],
+    apart: bool,
+    target: &[Binding],
+    real: &mut Vec<Binding>,
+    prefix: &str,
+    uri: &str,
+) -> Vec<Binding> {
+    let mut changed: Vec<Binding> = Vec::new();
+    for (p, u) in own {
+        let now = lookup(&changed, p)
+            .or_else(|| lookup(real, p))
+            .unwrap_or("");
+        if !u.is_empty() {
+            if now != &**u {
+                bind(&mut changed, p, u);
+            }
+        } else if !apart && !now.is_empty() {
+            let there = lookup(target, p).unwrap_or("");
+            if there != now {
+                bind(&mut changed, p, there);
+            }
+        }
+    }
+    if prefix != "xml" {
+        let now = lookup(&changed, prefix)
+            .or_else(|| lookup(real, prefix))
+            .unwrap_or("");
+        if now != uri {
+            bind(&mut changed, prefix, uri);
+        }
+    }
+    for (p, u) in &changed {
+        bind(real, p, u);
+    }
+    changed
+}
+
+/// Declares `prefix` as `uri` on the open element `frame`, after its
+/// start: in a [`Region`], only if the element does not have the binding
+/// in the tree being built, as a copy declares only what its new parent
+/// lacks.
+fn declare(
+    tree: &mut TreeBuilder,
+    frame: &mut Frame,
+    prefix: &str,
+    uri: &str,
+    span: Span,
+) -> R<()> {
+    if let Some(region) = &mut frame.region {
+        if lookup(&region.real, prefix) == Some(uri) {
+            return Ok(());
+        }
+        bind(&mut region.real, prefix, uri);
+    }
+    tree.namespace(prefix, uri).map_err(|e| xml_error(&e, span))
+}
+
+/// Whether [`Builder::walk`] goes through `op` to the operators below
+/// it; every other operator in the content of a constructor is evaluated
+/// and its items are added.
+fn walked(op: &Op) -> bool {
+    matches!(
+        op.kind,
+        OpKind::Sequence(_)
+            | OpKind::If { .. }
+            | OpKind::Flwor { .. }
+            | OpKind::SimpleMap { .. }
+            | OpKind::Scope { .. }
+            | OpKind::Compat { .. }
+            | OpKind::Collation { .. }
+    )
+}
+
+/// `e`, raised while adding to the open node what code running under
+/// `cx` gave: marked as raised where the constructor of that node is
+/// (`outer`), as it is when the value is computed first and added after,
+/// and not in the module whose code gave the value.
+fn placed(e: DynamicError, cx: &Cx<'_>, outer: &Cx<'_>) -> DynamicError {
+    let same = match (&cx.scope, &outer.scope) {
+        (None, None) => true,
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+        _ => false,
+    };
+    if same {
+        e
+    } else {
+        e.raised_in(outer.scope.as_ref().and_then(|s| s.module.as_ref()))
     }
 }
 
@@ -451,12 +586,40 @@ impl<'c> Builder<'c> {
             .map_err(|e| xml_error(&e, span))
     }
 
+    /// The in-scope namespaces of the open node `i` in the tree being
+    /// built.
+    fn real(&self, i: usize) -> &[Binding] {
+        match self.frames.get(i) {
+            Some(f) => f.region.as_ref().map_or(&f.scope, |r| &r.real),
+            None => &[],
+        }
+    }
+
     /// Opens an element named `name` with the declarations `own`, adding
     /// the declaration its own name needs.
-    fn start_element(&mut self, name: QName, mut own: Vec<Binding>, span: Span) -> R<()> {
+    fn start_element(&mut self, name: QName, own: Vec<Binding>, span: Span) -> R<()> {
+        self.open_element(name, own, false, span)
+    }
+
+    /// [`Self::start_element`]; `apart` for an element built in place of
+    /// a copy of it, which starts a [`Region`]: its namespaces are those
+    /// it has as the root of a tree of its own.
+    fn open_element(
+        &mut self,
+        name: QName,
+        mut own: Vec<Binding>,
+        apart: bool,
+        span: Span,
+    ) -> R<()> {
         self.count(0, span)?;
         self.started();
-        let mut scope = self.scope().to_vec();
+        let parent = self.frames.len().checked_sub(1);
+        let apart = apart && parent.is_some();
+        let mut scope = if apart {
+            Vec::new()
+        } else {
+            self.scope().to_vec()
+        };
         own.retain(|(p, _)| &**p != "xml");
         for (p, u) in &own {
             bind(&mut scope, p, u);
@@ -478,8 +641,36 @@ impl<'c> Builder<'c> {
             bind(&mut scope, prefix, uri);
             fixup.push(Arc::from(prefix));
         }
+        let mut region = match parent {
+            Some(p) if apart => Some(Region {
+                target: p,
+                real: self.real(p).to_vec(),
+            }),
+            Some(p) => self
+                .frames
+                .get(p)
+                .and_then(|f| f.region.as_ref())
+                .map(|r| Region {
+                    target: r.target,
+                    real: r.real.clone(),
+                }),
+            None => None,
+        };
+        let declared = match &mut region {
+            None => own.clone(),
+            Some(r) => {
+                let target: &[Binding] = match self.frames.get(r.target) {
+                    Some(f) => f
+                        .region
+                        .as_ref()
+                        .map_or(f.scope.as_slice(), |t| t.real.as_slice()),
+                    None => &[],
+                };
+                copied_declarations(&own, apart, target, &mut r.real, prefix, uri)
+            }
+        };
         self.tree
-            .start_element(name.clone(), own.clone())
+            .start_element(name.clone(), declared)
             .map_err(|e| xml_error(&e, span))?;
         self.frames.push(Frame {
             scope,
@@ -490,6 +681,7 @@ impl<'c> Builder<'c> {
             content: false,
             document: false,
             name: Some(name),
+            region,
         });
         Ok(())
     }
@@ -563,9 +755,7 @@ impl<'c> Builder<'c> {
                         bind(&mut frame.scope, &chosen, uri);
                         bind(&mut frame.own, &chosen, uri);
                         frame.fixup.push(Arc::from(chosen.as_str()));
-                        self.tree
-                            .namespace(&chosen, uri)
-                            .map_err(|e| xml_error(&e, span))?;
+                        declare(&mut self.tree, frame, &chosen, uri, span)?;
                     }
                     QName::new(Some(uri), Some(&chosen), name.local_name())
                 }
@@ -638,9 +828,7 @@ impl<'c> Builder<'c> {
             bind(&mut frame.own, &chosen, name_uri);
             frame.fixup.push(Arc::from(chosen.as_str()));
             frame.name = Some(renamed);
-            self.tree
-                .namespace(&chosen, name_uri)
-                .map_err(|e| xml_error(&e, span))?;
+            declare(&mut self.tree, frame, &chosen, name_uri, span)?;
         }
         match frame.own.iter().find(|(p, _)| &**p == prefix) {
             // A namespace node for the binding fixup made: the binding is
@@ -666,9 +854,7 @@ impl<'c> Builder<'c> {
         }
         bind(&mut frame.scope, prefix, uri);
         bind(&mut frame.own, prefix, uri);
-        self.tree
-            .namespace(prefix, uri)
-            .map_err(|e| xml_error(&e, span))
+        declare(&mut self.tree, frame, prefix, uri, span)
     }
 
     /// For the root of a new tree that is a shallow copy of the node
@@ -690,8 +876,11 @@ impl<'c> Builder<'c> {
         Ok(())
     }
 
-    /// Builds an element constructor into the tree.
-    fn element(&mut self, op: &Op, cx: &Cx<'_>) -> R<()> {
+    /// Builds an element constructor into the tree: as the root of the
+    /// tree or the child its parent's constructor holds directly, or,
+    /// with `apart`, in place of a copy of the element it makes on its
+    /// own ([`Self::walk`]).
+    fn element(&mut self, op: &Op, cx: &Cx<'_>, apart: bool) -> R<()> {
         let OpKind::ElementConstructor {
             name,
             namespaces,
@@ -707,7 +896,7 @@ impl<'c> Builder<'c> {
         let mut own = namespaces.clone();
         let prefix = name.prefix().unwrap_or("");
         let mut released = Vec::new();
-        match self.frames.last() {
+        match self.frames.last().filter(|_| !apart) {
             // The root of a new tree: the namespace declaration attributes
             // of enclosing direct constructors are in scope, unless the
             // element's own name binds the prefix otherwise.
@@ -736,7 +925,7 @@ impl<'c> Builder<'c> {
                 }
             }
         }
-        self.start_element(name, own, op.span)?;
+        self.open_element(name, own, apart, op.span)?;
         if let Some(f) = self.frames.last_mut() {
             f.released = released;
         }
@@ -809,7 +998,7 @@ impl<'c> Builder<'c> {
         let span = op.span;
         match &op.kind {
             OpKind::Empty => Ok(()),
-            OpKind::ElementConstructor { .. } => self.element(op, cx),
+            OpKind::ElementConstructor { .. } => self.element(op, cx, false),
             OpKind::AttributeConstructor { name, value } => {
                 let name = attribute_name(name, cx, span)?;
                 let value = parts(value, cx)?;
@@ -839,11 +1028,175 @@ impl<'c> Builder<'c> {
             }
             _ => {
                 let mut previous_atomic = false;
-                for item in eval(op, cx.clone()) {
-                    self.item(item?, &mut previous_atomic, copy, span)?;
+                // Only where a copy keeps and inherits namespaces is a node
+                // built in place the node its copy would be.
+                if copy.preserve && copy.inherit && walked(op) {
+                    self.walk(op, cx, cx, copy, span, &mut previous_atomic)
+                } else {
+                    self.items(op, cx, cx, copy, span, &mut previous_atomic)
                 }
-                Ok(())
             }
+        }
+    }
+
+    /// Adds the value of `op` item by item: nodes are copied.
+    /// `previous_atomic` is whether the item before the value, in the
+    /// same enclosed expression, was an atomic value; `at` is the place
+    /// of that expression, and `outer` the context of the constructor
+    /// whose content it is ([`placed`]).
+    fn items(
+        &mut self,
+        op: &Op,
+        cx: &Cx<'_>,
+        outer: &Cx<'_>,
+        copy: CopyNamespaces,
+        at: Span,
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        for item in eval(op, cx.clone()) {
+            self.item(item?, previous_atomic, copy, at)
+                .map_err(|e| placed(e, cx, outer))?;
+        }
+        Ok(())
+    }
+
+    /// Whether code under `scope` constructs nodes as this builder does:
+    /// the same construction mode.
+    fn builds_as(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
+        scope.construction_strip != self.preserve && scope.strip_keeps_ids == self.keep_ids
+    }
+
+    /// Adds the value of `op`, as [`Self::items`] does, without building
+    /// the nodes it constructs apart and copying them: a sequence, a
+    /// conditional, a FLWOR expression, a simple map and the operators
+    /// that only change the static context are walked through, and a
+    /// constructor found there builds its node straight into the open
+    /// node. Any other operator is evaluated and its items are added.
+    ///
+    /// What is computed, in which order, the errors and the nodes are
+    /// those of [`Self::items`]: an element is built as a [`Region`], so
+    /// it is the copy, under `copy-namespaces preserve, inherit`, of the
+    /// element it would be on its own. The caller walks only under that
+    /// mode. To build the body of a function into the open node, call
+    /// this with the body and the context the body runs in.
+    fn walk(
+        &mut self,
+        mut op: &Op,
+        cx: &Cx<'_>,
+        outer: &Cx<'_>,
+        copy: CopyNamespaces,
+        at: Span,
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        loop {
+            let span = op.span;
+            return match &op.kind {
+                OpKind::Empty => Ok(()),
+                OpKind::Sequence(ops) => {
+                    for o in ops {
+                        self.walk(o, cx, outer, copy, at, previous_atomic)?;
+                    }
+                    Ok(())
+                }
+                OpKind::If {
+                    cond,
+                    then,
+                    otherwise,
+                } => {
+                    op = if truth(cond, cx)? { then } else { otherwise };
+                    continue;
+                }
+                OpKind::Flwor { clauses, ret } => {
+                    for env in crate::flwor::tuples(clauses, cx) {
+                        let inner = cx.with_env(env?);
+                        self.walk(ret, &inner, outer, copy, at, previous_atomic)?;
+                    }
+                    Ok(())
+                }
+                OpKind::SimpleMap { input, mapping } => {
+                    for focus in focuses(eval(input, cx.clone()), mapping, cx, span)? {
+                        let inner = cx.with_focus(focus?);
+                        self.walk(mapping, &inner, outer, copy, at, previous_atomic)?;
+                    }
+                    Ok(())
+                }
+                OpKind::Scope { scope, body } if self.builds_as(scope) => {
+                    let inner = Cx {
+                        scope: Some(Arc::clone(scope)),
+                        ..cx.clone()
+                    };
+                    self.walk(body, &inner, outer, copy, at, previous_atomic)
+                        .map_err(|e| e.raised_in(scope.module.as_ref()))
+                }
+                OpKind::Compat { xpath1, body } => {
+                    let inner = Cx {
+                        xpath1: Some(*xpath1),
+                        ..cx.clone()
+                    };
+                    self.walk(body, &inner, outer, copy, at, previous_atomic)
+                }
+                OpKind::Collation { uri, body } => {
+                    let collation = match uri {
+                        None => urdr_collation::Collation::codepoint(),
+                        Some(u) => {
+                            cx.q.find_collation(u)
+                                .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span))?
+                        }
+                    };
+                    let inner = Cx {
+                        collation: Some(collation),
+                        ..cx.clone()
+                    };
+                    self.walk(body, &inner, outer, copy, at, previous_atomic)
+                }
+                OpKind::ElementConstructor { .. } => {
+                    *previous_atomic = false;
+                    self.element(op, cx, true)
+                }
+                OpKind::AttributeConstructor { name, value } => {
+                    let name = lone_attribute_name(attribute_name(name, cx, span)?);
+                    let value = parts(value, cx)?;
+                    *previous_atomic = false;
+                    self.attribute(name, &value, at)
+                        .map_err(|e| placed(e, cx, outer))
+                }
+                OpKind::TextConstructor(e) => match joined(e, cx)? {
+                    Some(text) => {
+                        *previous_atomic = false;
+                        self.text(&text, at).map_err(|e| placed(e, cx, outer))
+                    }
+                    None => Ok(()),
+                },
+                OpKind::CommentConstructor(e) => {
+                    let text = comment(e, cx)?;
+                    *previous_atomic = false;
+                    self.count(text.len(), at)
+                        .and_then(|()| {
+                            self.started();
+                            self.tree.comment(&text).map_err(|e| xml_error(&e, at))
+                        })
+                        .map_err(|e| placed(e, cx, outer))
+                }
+                OpKind::PiConstructor { target, value } => {
+                    let (target, data) = pi(target, value, cx, span)?;
+                    *previous_atomic = false;
+                    self.count(data.len(), at)
+                        .and_then(|()| {
+                            self.started();
+                            self.tree
+                                .processing_instruction(&target, &data)
+                                .map_err(|e| xml_error(&e, at))
+                        })
+                        .map_err(|e| placed(e, cx, outer))
+                }
+                OpKind::NamespaceConstructor { prefix, uri } => {
+                    let (prefix, uri) = namespace(prefix, uri, cx, span)?;
+                    *previous_atomic = false;
+                    self.namespace(&prefix, &uri, at)
+                        .map_err(|e| placed(e, cx, outer))
+                }
+                _ => self.items(op, cx, outer, copy, at, previous_atomic),
+            };
         }
     }
 
