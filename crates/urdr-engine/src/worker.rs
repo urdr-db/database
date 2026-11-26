@@ -85,6 +85,9 @@ pub(crate) struct Ctx {
     /// Reads of queries' documents that wait for their next batch
     /// (decision `caller-thread-decode`).
     pub(crate) doc_reads: crate::doc_reads::OpenDocReads,
+    /// Snapshots pinned for queries that read documents late (decision
+    /// `late-reads`).
+    pub(crate) pins: crate::late::Pins,
 }
 
 /// A future that runs on a database thread.
@@ -335,7 +338,7 @@ impl Drop for Worker {
 
 /// Why the database cannot be compacted now, if it cannot: compacting
 /// closes it, which would roll the open transactions back and end the
-/// snapshots of streamed reads.
+/// snapshots of streamed reads and of queries that read documents late.
 fn cannot_compact(ctx: &Ctx) -> Option<EngineError> {
     if !ctx.txns.is_empty() {
         Some(storage_error(
@@ -344,6 +347,10 @@ fn cannot_compact(ctx: &Ctx) -> Option<EngineError> {
     } else if !ctx.reads.is_empty() {
         Some(storage_error(
             "the database cannot be compacted while a streamed transformation reads it",
+        ))
+    } else if !ctx.pins.is_empty() {
+        Some(storage_error(
+            "the database cannot be compacted while a query that reads documents late runs",
         ))
     } else {
         None
@@ -394,6 +401,7 @@ async fn open_database(
         txns: crate::txns::OpenTxns::default(),
         reads: crate::stored_stream::OpenReads::default(),
         doc_reads: crate::doc_reads::OpenDocReads::default(),
+        pins: crate::late::Pins::default(),
     })
 }
 

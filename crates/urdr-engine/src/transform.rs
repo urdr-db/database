@@ -12,10 +12,13 @@
 //! `fn:load-xquery-module` in a stylesheet loads stored library modules
 //! under the same rules (decision `stylesheet-query-modules`).
 //!
-//! As for queries, the evaluator never waits for storage: the documents
-//! the stylesheet names with `fn:doc`, `fn:collection` and
-//! `fn:uri-collection` (literal arguments) are read before it runs, in one
-//! snapshot per database.
+//! As for queries, the documents the stylesheet names with `fn:doc`,
+//! `fn:collection` and `fn:uri-collection` (literal arguments, and
+//! parameters given one value) are read before it runs, in one snapshot
+//! per database; `document()` with a literal address becomes such a call
+//! when compiled. A document named by an address the stylesheet computes
+//! is read when it is first asked for, in the same snapshot (decision
+//! `late-reads`).
 //!
 //! `xsl:strip-space` holds for the source and for every stored document
 //! the stylesheet reads: the stored documents stay as they are, and a
@@ -199,17 +202,21 @@ pub(crate) fn transform(
         .source
         .as_ref()
         .filter(|_| request.source_text.is_none() && streamer.is_none());
+    // Parameters given one value name documents as external variables
+    // of a query do: those the stylesheet passes straight to `fn:doc` are
+    // read before it runs (decision `late-reads`).
+    let converted = crate::vars::convert(&request.parameters)?;
     let (_, available) = resources.prepare(
         user,
         stored_source,
         prepared.plan.clone(),
-        HashMap::new(),
+        crate::run::single_values(&converted),
         limits.memory,
         false,
         Some(&base),
         None,
     )?;
-    let params: HashMap<_, _> = crate::vars::convert(&request.parameters)?
+    let params: HashMap<_, _> = converted
         .into_iter()
         .map(|(name, value)| ((name.namespace.to_string(), name.local.to_string()), value))
         .collect();

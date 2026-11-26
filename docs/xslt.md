@@ -1088,7 +1088,12 @@ the host is the engine (`urdr-engine`, `transform.rs`; see
 `urdr:/database/path`, so `xsl:import`, `xsl:include` and relative
 `doc()` resolve inside the database, with the caller's permissions. As
 for queries, every document a stylesheet names with a literal URI is read
-before it runs, in one snapshot per database.
+before it runs, in one snapshot per database. `document()` with a literal
+address, alone or against `document('')`, becomes `fn:doc` with the
+address resolved against the module when the stylesheet is compiled, so
+it is read ahead too; a document named by an address the stylesheet
+computes is read when it is first asked for, in the same snapshot
+(decision `late-reads`).
 
 The stylesheet is given by exactly one of `stylesheet-location`,
 `stylesheet-node`, `stylesheet-text` and `package-name`. A package named

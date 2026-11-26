@@ -371,7 +371,9 @@ fn evaluate(
 
 /// The external variables bound to one atomic value, which the host can
 /// use before the query runs.
-fn single_values(variables: &HashMap<VarName, Sequence>) -> HashMap<VarName, AtomicValue> {
+pub(crate) fn single_values(
+    variables: &HashMap<VarName, Sequence>,
+) -> HashMap<VarName, AtomicValue> {
     variables
         .iter()
         .filter_map(|(name, value)| match value.iter().collect::<Vec<_>>()[..] {
