@@ -1274,15 +1274,6 @@ impl Few {
             Few::Many(v) => v,
         }
     }
-
-    /// The items.
-    pub(crate) fn as_slice(&self) -> &[Item] {
-        match self {
-            Few::None => &[],
-            Few::One(item) => std::slice::from_ref(item),
-            Few::Many(v) => v,
-        }
-    }
 }
 
 impl From<Vec<Item>> for Few {
@@ -1322,7 +1313,70 @@ impl From<Few> for Sequence {
 /// short, and a list costs an allocation that a caller who wants a
 /// sequence drops at once. What is evaluated, the errors, and how the
 /// items count against the memory limit are those of [`values`].
+///
+/// No stream is made either where the value is at hand without one: an
+/// operator of [`single`] gives its item, and an operator whose value is
+/// the value of one of its parts (a conditional, the body of `try`, the
+/// code of a module) asks that part the same way, so a single value at
+/// the end of such a chain comes back as it is. [`eval`] gives each of
+/// them a boxed iterator, at every link of the chain.
 pub(crate) fn few(op: &Op, cx: &Cx<'_>) -> R<Few> {
+    few_unless(false, op, cx)
+}
+
+/// [`few`] for a caller that has asked [`single`] for the value of `op`
+/// itself and got no answer, so that it is not asked twice.
+pub(crate) fn few_asked(op: &Op, cx: &Cx<'_>) -> R<Few> {
+    few_unless(true, op, cx)
+}
+
+/// [`few`]; `asked` says that [`single`] gave no answer for `op` itself.
+fn few_unless(asked: bool, op: &Op, cx: &Cx<'_>) -> R<Few> {
+    match &op.kind {
+        // The value of the branch taken is the value of the whole.
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => few(if truth(cond, cx)? { then } else { otherwise }, cx),
+        OpKind::Program { body, .. } => few(body, cx),
+        OpKind::Scope { scope, body } => few_in_scope(scope, body, cx),
+        OpKind::TryCatch { body, catches } => match few(body, cx) {
+            Err(e) => collect_few(caught(e, catches, cx.clone()), cx.ctx(), op.span),
+            value => value,
+        },
+        _ => few_of(asked, op, cx),
+    }
+}
+
+/// [`few`] for the code of a library module, as [`eval`] evaluates an
+/// [`OpKind::Scope`]: an error that leaves it is marked with the module.
+#[inline(never)]
+fn few_in_scope(scope: &Arc<StaticScope>, body: &Op, cx: &Cx<'_>) -> R<Few> {
+    let inner = Cx {
+        scope: Some(Arc::clone(scope)),
+        ..cx.clone()
+    };
+    few(body, &inner).map_err(|e| e.raised_in(scope.module.as_ref()))
+}
+
+/// [`few`] for an operator that passes no other's value on: its one item
+/// if [`single`] has it, counted against the memory limit as an item
+/// collected from a stream is, or its stream collected.
+#[inline(never)]
+fn few_of(asked: bool, op: &Op, cx: &Cx<'_>) -> R<Few> {
+    if !asked
+        && may_be_single(op)
+        && let Some(value) = single(op, cx)
+    {
+        return Ok(match value? {
+            None => Few::None,
+            Some(item) => {
+                let _held = cx.ctx().interrupt.reserve(item_size(&item), op.span)?;
+                Few::One(item)
+            }
+        });
+    }
     // The loop is a function of its own, as `collect` is for `values`:
     // while the operator is evaluated, which is where calls nest, only
     // this small frame is on the stack.
@@ -1387,8 +1441,112 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
         OpKind::Call { function, args } => {
             return crate::functions::library_single(function, args, cx, span);
         }
+        _ => return single_more(op, cx),
+    })
+}
+
+/// [`single`] for the operators that are not the small ones of a loop
+/// body: those that always give one boolean or none, a map constructor,
+/// a concatenation, the position and the size of the focus, and a global
+/// variable bound to one item or none. Kept out of `single`, which runs
+/// on every turn of a loop and stays small.
+#[inline(never)]
+fn single_more(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
+    let span = op.span;
+    let boolean = |b: bool| Some(Item::Atomic(AtomicValue::boolean(b)));
+    Some(match &op.kind {
+        OpKind::GeneralComparison { op: c, lhs, rhs } => {
+            general_comparison(*c, lhs, rhs, cx, span).map(boolean)
+        }
+        OpKind::ValueComparison { op: c, lhs, rhs } => {
+            value_comparison(*c, lhs, rhs, cx, span).map(|b| b.and_then(boolean))
+        }
+        OpKind::NodeComparison { op: o, lhs, rhs } => {
+            node_comparison(*o, lhs, rhs, cx, span).map(|b| b.and_then(boolean))
+        }
+        OpKind::And(..) | OpKind::Or(..) => truth(op, cx).map(boolean),
+        OpKind::Quantified {
+            every,
+            bindings,
+            satisfies,
+        } => quantified(*every, bindings, satisfies, cx).map(boolean),
+        OpKind::InstanceOf { input, ty } => instance_of(input, ty, cx).map(boolean),
+        OpKind::Concat(parts) => {
+            concat(parts, cx).map(|s| Some(Item::Atomic(AtomicValue::string(s))))
+        }
+        OpKind::MapConstructor(entries) => crate::functions::map_constructor(entries, cx).map(Some),
+        OpKind::Position | OpKind::Last => positional(op, cx).map(Some),
+        // The global's value is computed once and kept, so asking for it
+        // here and again in `eval`, when it has more than one item,
+        // computes nothing twice.
+        OpKind::Variable { name, source } => match global_sequence(name, source, cx, span) {
+            Ok(value) => match value.as_slice() {
+                [] => Ok(None),
+                [item] => Ok(Some(item.clone())),
+                _ => return None,
+            },
+            Err(e) => Err(e),
+        },
         _ => return None,
     })
+}
+
+/// `position()` and `last()`.
+fn positional(op: &Op, cx: &Cx<'_>) -> R<Item> {
+    let span = op.span;
+    let Some(f) = &cx.focus else {
+        return Err(absent(span));
+    };
+    let n = match op.kind {
+        OpKind::Position => f.position,
+        _ => f.size.ok_or_else(|| {
+            DynamicError::w3c("XPDY0002", "the context size is not known here", span)
+        })?,
+    };
+    Ok(Item::Atomic(AtomicValue::integer(
+        i64::try_from(n).unwrap_or(i64::MAX),
+    )))
+}
+
+/// A call that [`streamed_call`] answers with one item from what is at
+/// hand: `fn:not` and `fn:boolean`, which ask the truth of their
+/// argument, and `fn:exists`, `fn:empty` and `fn:count` of a local
+/// variable, whose value says so without being read. `None`, with
+/// nothing evaluated, for every other call, and in XPath 1.0
+/// compatibility mode, which leaves every call to the general way.
+pub(crate) fn call_at_hand(
+    function: &urdr_xq_functions::BuiltinFunction,
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Option<Item>>> {
+    let [input] = args else {
+        return None;
+    };
+    if function.namespace != urdr_xq_functions::Namespace::Fn || cx.xpath1() {
+        return None;
+    }
+    let item = match function.local {
+        "not" | "boolean" => {
+            return Some(truth_at(input, cx, span).map(|b| {
+                Some(Item::Atomic(AtomicValue::boolean(
+                    b == (function.local == "boolean"),
+                )))
+            }));
+        }
+        "exists" | "empty" | "count" => {
+            let OpKind::LocalVariable(v) = &input.kind else {
+                return None;
+            };
+            let value = cx.env.get(v.id)?;
+            match function.local {
+                "count" => AtomicValue::integer(i64::try_from(value.len()).unwrap_or(i64::MAX)),
+                local => AtomicValue::boolean(value.is_empty() == (local == "empty")),
+            }
+        }
+        _ => return None,
+    };
+    Some(Ok(Some(Item::Atomic(item))))
 }
 
 /// What a node constructor gives: its node, and after it the maps that
@@ -1507,7 +1665,29 @@ fn truth_at(op: &Op, cx: &Cx<'_>, at: Span) -> R<bool> {
         }
         OpKind::Call { function, args } => match holds_items(function, args, cx) {
             Some(answer) => Ok(answer),
-            None => ebv(eval(op, cx.clone()), at),
+            // A call that gives one item, such as `contains($a, $b)`.
+            None => match single(op, cx) {
+                Some(value) => match value? {
+                    None => Ok(false),
+                    Some(item) => item_truth(&item, at),
+                },
+                None => ebv(eval(op, cx.clone()), at),
+            },
+        },
+        // What a declared function returned, without a stream for it.
+        OpKind::UserCall { function, args } => match single_call(*function, args, cx, span) {
+            Some(value) => match value? {
+                None => Ok(false),
+                Some(item) => item_truth(&item, at),
+            },
+            None => {
+                use crate::functions::Returned;
+                match declared_call(*function, args, cx, span)? {
+                    Returned::Single(None) => Ok(false),
+                    Returned::Single(Some(item)) => item_truth(&item, at),
+                    Returned::List(items) => ebv(from_vec(items), at),
+                }
+            }
         },
         OpKind::InstanceOf { input, ty } => instance_of(input, ty, cx),
         // The value of the branch taken is the value of the whole.
@@ -1674,6 +1854,18 @@ pub(crate) fn may_be_single(op: &Op) -> bool {
             | OpKind::Unary { .. }
             | OpKind::UserCall { .. }
             | OpKind::Call { .. }
+            | OpKind::GeneralComparison { .. }
+            | OpKind::ValueComparison { .. }
+            | OpKind::NodeComparison { .. }
+            | OpKind::And(..)
+            | OpKind::Or(..)
+            | OpKind::Quantified { .. }
+            | OpKind::InstanceOf { .. }
+            | OpKind::Concat(_)
+            | OpKind::MapConstructor(_)
+            | OpKind::Position
+            | OpKind::Last
+            | OpKind::Variable { .. }
     )
 }
 
@@ -1728,22 +1920,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             Some(f) => one(f.item),
             None => fail(absent(span)),
         },
-        OpKind::Position => match &cx.focus {
-            Some(f) => one(Item::Atomic(AtomicValue::integer(
-                i64::try_from(f.position).unwrap_or(i64::MAX),
-            ))),
-            None => fail(absent(span)),
-        },
-        OpKind::Last => match cx.focus.as_ref().map(|f| f.size) {
-            Some(Some(n)) => one(Item::Atomic(AtomicValue::integer(
-                i64::try_from(n).unwrap_or(i64::MAX),
-            ))),
-            Some(None) => fail(DynamicError::w3c(
-                "XPDY0002",
-                "the context size is not known here",
-                span,
-            )),
-            None => fail(absent(span)),
+        OpKind::Position | OpKind::Last => match positional(op, &cx) {
+            Ok(item) => one(item),
+            Err(e) => fail(e),
         },
         OpKind::Call { function, args } => match streamed_call(function, args, &cx, span) {
             Some(items) => items,
@@ -1815,7 +1994,10 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         }
         OpKind::FunctionRef(r) => one(crate::functions::reference(r.clone(), &cx)),
         OpKind::InlineFunction(f) => one(crate::functions::closure(f, &cx)),
-        OpKind::MapConstructor(entries) => result(crate::functions::map_constructor(entries, &cx)),
+        OpKind::MapConstructor(entries) => match crate::functions::map_constructor(entries, &cx) {
+            Ok(map) => one(map),
+            Err(e) => fail(e),
+        },
         OpKind::ArrayConstructor { members, curly } => {
             result(crate::functions::array_constructor(members, *curly, &cx))
         }
@@ -2224,8 +2406,20 @@ pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
                     }
                 });
             }
-            few(op, cx).map(Sequence::from)
+            argument_of(op, cx)
         }
+    }
+}
+
+/// [`argument`] for an operator [`single`] gave no answer for, or was
+/// not asked about. Kept out of `argument`, which every call runs for
+/// each of its arguments and which stays small.
+#[inline(never)]
+fn argument_of(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
+    if may_be_single(op) {
+        few_asked(op, cx).map(Sequence::from)
+    } else {
+        few(op, cx).map(Sequence::from)
     }
 }
 
@@ -3032,6 +3226,26 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
         _held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
         one_value = a;
         std::slice::from_ref(&one_value)
+    } else if may_be_single(rhs)
+        && let Some(value) = single(rhs, cx)
+    {
+        // One item, such as `-1` or `number($n)`, without a stream and
+        // a list for it.
+        match value? {
+            None => return Ok(false),
+            Some(Item::Atomic(a)) => {
+                _held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
+                one_value = a;
+                std::slice::from_ref(&one_value)
+            }
+            Some(item) => {
+                _held = ctx.interrupt.reserve(item_size(&item), rhs.span)?;
+                let mut atoms = Vec::new();
+                atomize(item, &mut atoms, rhs.span)?;
+                many = atoms;
+                &many
+            }
+        }
     } else {
         let (items, held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
         _held = held;
@@ -3043,9 +3257,20 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
     }
     let mut left = Vec::new();
     let mut matched = |item: Item| -> R<bool> {
-        left.clear();
-        atomize(item, &mut left, lhs.span)?;
-        for l in &left {
+        // An atomic value is its own typed value: no list for it.
+        let one;
+        let atoms: &[AtomicValue] = match item {
+            Item::Atomic(a) => {
+                one = a;
+                std::slice::from_ref(&one)
+            }
+            other => {
+                left.clear();
+                atomize(other, &mut left, lhs.span)?;
+                &left
+            }
+        };
+        for l in atoms {
             for r in right {
                 let l2 = convert_untyped(l, r, cx, span)?;
                 let r2 = convert_untyped(r, l, cx, span)?;
@@ -3912,12 +4137,17 @@ fn catches(c: &Catch, e: &DynamicError) -> bool {
 fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     // The whole body runs before anything is returned, so that an error
     // anywhere in it is caught.
-    let error = match few(body, &cx) {
-        Ok(Few::None) => return empty(),
-        Ok(Few::One(item)) => return one(item),
-        Ok(Few::Many(v)) => return from_vec(v),
-        Err(e) => e,
-    };
+    match few(body, &cx) {
+        Ok(Few::None) => empty(),
+        Ok(Few::One(item)) => one(item),
+        Ok(Few::Many(v)) => from_vec(v),
+        Err(e) => caught(e, clauses, cx),
+    }
+}
+
+/// What a `try` gives whose body raised `error`: the value of the first
+/// clause that catches it, or the error.
+fn caught<'a>(error: DynamicError, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     // Urdr's own errors (stopped queries, limits, missing features) are
     // never caught: a query must not be able to hide them.
     if error.global || (error.raised.is_none() && error.namespace == crate::URDR_NAMESPACE) {
@@ -3968,14 +4198,14 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     for (v, value) in clause.vars.iter().zip(bound) {
         env = env.bind(v.id, value);
     }
-    let caught = eval(&clause.body, cx.with_env(env));
+    let value = eval(&clause.body, cx.with_env(env));
     // A clause may raise the error again under another code, as code the
     // host generates does: raised where the host knows no place, it stays
     // an error of the place it was first raised in.
     match places {
         Some(places) => {
             let origin = error.span;
-            Box::new(caught.map(move |r| {
+            Box::new(value.map(move |r| {
                 r.map_err(|mut e| {
                     if e.module().is_none() && places.place(e.span).is_none() {
                         e.span = origin;
@@ -3984,7 +4214,7 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
                 })
             }))
         }
-        _ => caught,
+        _ => value,
     }
 }
 

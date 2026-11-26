@@ -548,28 +548,29 @@ fn invoke_body(
     // A body of at most one item, such as `$x + 1`, gives it without a
     // stream and a list. It counts against the memory limit as an item
     // collected from a stream does.
-    if may_be_single(body)
-        && let Some(value) = single(body, &inner)
-    {
-        let value = value?;
-        let Some(item) = value else {
-            return match ret {
-                None => Ok(Returned::Single(None)),
-                Some(_) => {
-                    convert(Vec::new(), ret, "the function result", span).map(Returned::List)
-                }
+    if may_be_single(body) {
+        if let Some(value) = single(body, &inner) {
+            let value = value?;
+            let Some(item) = value else {
+                return match ret {
+                    None => Ok(Returned::Single(None)),
+                    Some(_) => {
+                        convert(Vec::new(), ret, "the function result", span).map(Returned::List)
+                    }
+                };
             };
-        };
-        let _held =
-            cx.q.ctx
-                .interrupt
-                .reserve(crate::item_size(&item), body.span)?;
-        return match ret {
-            Some(ty) if !fits_as_it_is(&item, ty) => {
-                convert(vec![item], ret, "the function result", span).map(Returned::List)
-            }
-            _ => Ok(Returned::Single(Some(item))),
-        };
+            let _held =
+                cx.q.ctx
+                    .interrupt
+                    .reserve(crate::item_size(&item), body.span)?;
+            return match ret {
+                Some(ty) if !fits_as_it_is(&item, ty) => {
+                    convert(vec![item], ret, "the function result", span).map(Returned::List)
+                }
+                _ => Ok(Returned::Single(Some(item))),
+            };
+        }
+        return returned(crate::eval::few_asked(body, &inner)?, ret, span);
     }
     let out = crate::eval::few(body, &inner)?;
     returned(out, ret, span)
@@ -1308,11 +1309,11 @@ fn gives_at_most_one(f: &BuiltinFunction, arity: usize) -> bool {
 
 /// The one item or none of a call of a built-in function whose result
 /// type allows no more, without a stream or a list for it: such a call
-/// is one of the values [`single`] computes. `None`, with nothing
-/// evaluated, for a function whose type allows more, for one the
-/// evaluator reads its argument for as a stream
-/// ([`crate::eval::may_stream`]), and where [`library_call`] gives
-/// `None`.
+/// is one of the values [`single`] computes. A function the evaluator
+/// reads its argument for as a stream ([`crate::eval::may_stream`]) is
+/// answered where its one item is at hand
+/// ([`crate::eval::call_at_hand`]). `None`, with nothing evaluated, for
+/// every other function, and where [`library_call`] gives `None`.
 pub(crate) fn library_single(
     f: &BuiltinFunction,
     args: &[Op],
@@ -1325,7 +1326,7 @@ pub(crate) fn library_single(
         .get(args.len())
         .is_some_and(|single| *single)
     {
-        return None;
+        return crate::eval::call_at_hand(f, args, cx, span);
     }
     Some(match library_call(f, args, cx, span)? {
         Ok(Few::None) => Ok(None),
@@ -2311,10 +2312,14 @@ fn single_atomic(v: Vec<Item>, what: &str, span: Span) -> R<AtomicValue> {
 }
 
 /// `map { k: v, ... }`: duplicate keys are `XQDY0137`.
-pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Vec<Item>> {
+pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Item> {
     let mut m = XdmMap::new();
     for (k, v) in entries {
-        let key = single_atomic(values(k, cx)?, "a map key", k.span)?;
+        // A literal, the commonest key, is taken as it is.
+        let key = match &k.kind {
+            urdr_xq_plan::OpKind::Literal(key) => key.clone(),
+            _ => single_atomic(values(k, cx)?, "a map key", k.span)?,
+        };
         if m.contains_key(&key) {
             return Err(DynamicError::w3c(
                 "XQDY0137",
@@ -2322,9 +2327,10 @@ pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Vec<Item>>
                 k.span,
             ));
         }
-        m.insert(key, Sequence::from(crate::eval::few(v, cx)?));
+        // A variable gives the sequence it is bound to, not a copy.
+        m.insert(key, crate::eval::argument(v, cx)?);
     }
-    Ok(vec![Item::Map(m)])
+    Ok(Item::Map(m))
 }
 
 /// `[a, b]` or `array { e }`.
