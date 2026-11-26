@@ -6,8 +6,10 @@
 //! makes a new list that shares the old one, so a FLWOR tuple, a
 //! quantifier's iteration or a closure can keep its bindings cheaply.
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 
 use std::iter;
 use std::rc::Rc;
@@ -125,7 +127,7 @@ pub(crate) struct Query<'a> {
     /// tree, and a predicate or a path step is given a focus each time it
     /// runs. The operators are borrowed for `'a`, so no address is reused
     /// by another operator while the run can read this table.
-    pub(crate) reads_size: Rc<RefCell<HashMap<usize, bool>>>,
+    pub(crate) reads_size: Rc<RefCell<HashMap<usize, bool, BuildHasherDefault<AddressHasher>>>>,
     /// The initial context item: the caller's, or the one the program
     /// declares.
     pub(crate) context_item: Rc<RefCell<Option<Item>>>,
@@ -407,6 +409,44 @@ impl Focus {
             position,
             size: Some(size),
         }
+    }
+}
+
+/// Hashes the address of an operator for [`Query::reads_size`], which is
+/// asked each time a predicate or a path step starts: one multiplication
+/// where the standard hasher, made to withstand keys an attacker chooses,
+/// takes over a hundred instructions. The keys here are addresses of the
+/// plan's operators, which nobody chooses.
+#[derive(Default)]
+pub(crate) struct AddressHasher(u64);
+
+impl AddressHasher {
+    /// 2^64 divided by the golden ratio: an odd number whose multiples
+    /// spread over the whole range.
+    const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+
+    fn add(&mut self, word: u64) {
+        // An address ends in zero bits, and so does its product: the
+        // rotation moves well-mixed bits to the low end, which a hash
+        // table reads first.
+        self.0 = (self.0 ^ word).wrapping_mul(Self::SPREAD).rotate_left(26);
+    }
+}
+
+impl Hasher for AddressHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.add(u64::from(*b));
+        }
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        // `usize` is at most 64 bits wide on every target Rust has.
+        self.add(n as u64);
     }
 }
 
@@ -894,6 +934,129 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
     })
 }
 
+/// The effective boolean value of `op` (XPath 3.1, section 2.4.3),
+/// without a stream of items where the operator has none to give: a
+/// comparison, `and` and `or` give one boolean, a step is true once it
+/// finds a node, the operators of [`single`] give one item, and `fn:not`
+/// and `fn:boolean` ask the same of their argument. What is computed, in
+/// which order, and the errors raised are those of [`ebv`] over [`eval`].
+pub(crate) fn truth(op: &Op, cx: &Cx<'_>) -> R<bool> {
+    truth_at(op, cx, op.span)
+}
+
+/// [`truth`], with the place to name when the value of `op` has no
+/// effective boolean value: `op` itself, or the call of `fn:not` or
+/// `fn:boolean` that asks. Errors of `op`'s own keep their places.
+fn truth_at(op: &Op, cx: &Cx<'_>, at: Span) -> R<bool> {
+    let span = op.span;
+    match &op.kind {
+        OpKind::GeneralComparison { op: c, lhs, rhs } => general_comparison(*c, lhs, rhs, cx, span),
+        // No value on one side gives the empty sequence, which is false.
+        OpKind::ValueComparison { op: c, lhs, rhs } => {
+            Ok(value_comparison(*c, lhs, rhs, cx, span)?.unwrap_or(false))
+        }
+        OpKind::And(a, b) => Ok(truth(a, cx)? && truth(b, cx)?),
+        OpKind::Or(a, b) => Ok(truth(a, cx)? || truth(b, cx)?),
+        OpKind::Call { function, args } if asks_truth(function, args, cx) => {
+            Ok(truth_at(&args[0], cx, span)? == (function.local == "boolean"))
+        }
+        OpKind::AxisStep {
+            axis,
+            test,
+            predicates,
+        } if finds_first(*axis, predicates) => {
+            let node = context_node(cx.focus.as_ref(), span)?;
+            step_exists(&node, *axis, test, cx.ctx(), span)
+        }
+        _ => {
+            if may_be_single(op)
+                && let Some(value) = single(op, cx)
+            {
+                return match value? {
+                    None => Ok(false),
+                    Some(item) => item_truth(&item, at),
+                };
+            }
+            ebv(eval(op, cx.clone()), at)
+        }
+    }
+}
+
+/// Whether a call is `fn:not` or `fn:boolean`: the effective boolean value
+/// of the argument, or its opposite. The argument is read as far as a
+/// condition reads it (a node first is true whatever follows), where a
+/// built-in function is otherwise given its arguments whole. XPath 1.0
+/// compatibility mode leaves every call to the general way.
+fn asks_truth(function: &urdr_xq_functions::BuiltinFunction, args: &[Op], cx: &Cx<'_>) -> bool {
+    function.namespace == urdr_xq_functions::Namespace::Fn
+        && args.len() == 1
+        && matches!(function.local, "not" | "boolean")
+        && !cx.xpath1()
+}
+
+/// Whether `op` never gives a number: always one boolean, or only nodes.
+/// As a predicate it then keeps or drops an item by its effective boolean
+/// value alone, whatever the position, and a filter asks [`truth`].
+///
+/// Asked each time a filter starts, so it looks at the kind and no
+/// further: of the built-in functions that give a boolean
+/// ([`OpKind::is_boolean`] knows them all, at a comparison of names
+/// each) only the two [`truth`] answers for are counted.
+fn never_a_number(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::GeneralComparison { .. }
+        | OpKind::ValueComparison { .. }
+        | OpKind::And(..)
+        | OpKind::Or(..)
+        | OpKind::Quantified { .. }
+        | OpKind::InstanceOf { .. }
+        | OpKind::NodeComparison { .. }
+        | OpKind::AxisStep { .. }
+        | OpKind::Root => true,
+        OpKind::Path { step, .. } => never_a_number_step(step),
+        OpKind::Call { function, args } => {
+            function.namespace == urdr_xq_functions::Namespace::Fn
+                && args.len() == 1
+                && matches!(function.local, "not" | "boolean")
+        }
+        _ => false,
+    }
+}
+
+/// Whether the last step of a path gives only nodes.
+fn never_a_number_step(step: &Op) -> bool {
+    match &step.kind {
+        OpKind::AxisStep { .. } | OpKind::Root => true,
+        OpKind::Path { step, .. } => never_a_number_step(step),
+        _ => false,
+    }
+}
+
+/// Whether a step's truth is known at the first node that passes its
+/// test, reading the axis no further: a forward step without predicates.
+/// A reverse step is collected whole before its first node is given.
+fn finds_first(axis: Axis, predicates: &[Op]) -> bool {
+    predicates.is_empty() && !axis.is_reverse()
+}
+
+/// Whether `axis` from `node` holds a node that passes `test`. Every node
+/// visited is a chance to stop the query, as in [`axis_step_counted`].
+fn step_exists(
+    node: &NodeHandle,
+    axis: Axis,
+    test: &NodeTest,
+    ctx: &DynamicContext,
+    span: Span,
+) -> R<bool> {
+    for n in axis::axis(node, axis) {
+        ctx.interrupt.check(span)?;
+        if matches(&n, test) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether [`single`] may answer for `op`: it never does for an operator
 /// of another kind. A loop asks this once instead of asking `single` on
 /// every turn.
@@ -909,10 +1072,25 @@ pub(crate) fn may_be_single(op: &Op) -> bool {
     )
 }
 
+/// The value of the two commonest operands, a literal and a variable
+/// bound to one atomic value, without an item in between. `None` for
+/// anything else.
+fn atom_at_hand(op: &Op, cx: &Cx<'_>) -> Option<AtomicValue> {
+    match &op.kind {
+        OpKind::Literal(v) => Some(v.clone()),
+        OpKind::LocalVariable(v) => match cx.env.get(v.id)?.as_slice() {
+            [Item::Atomic(a)] => Some(a.clone()),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// The single atomic value of the operand `op`, if any; more than one is
 /// an error.
 fn operand_atom(op: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
-    // The two commonest operands, without an item in between.
+    // The two commonest operands, without an item in between: written
+    // out here, where a call of `atom_at_hand` costs a loop turn 2%.
     match &op.kind {
         OpKind::Literal(v) => return Ok(Some(v.clone())),
         OpKind::LocalVariable(v) => {
@@ -1230,20 +1408,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
                 Err(e) => fail(e),
             }
         }
-        OpKind::And(a, b) => boolean(ebv(eval(a, cx.clone()), a.span).and_then(|x| {
-            if x {
-                ebv(eval(b, cx), b.span)
-            } else {
-                Ok(false)
-            }
-        })),
-        OpKind::Or(a, b) => boolean(ebv(eval(a, cx.clone()), a.span).and_then(|x| {
-            if x {
-                Ok(true)
-            } else {
-                ebv(eval(b, cx), b.span)
-            }
-        })),
+        OpKind::And(..) | OpKind::Or(..) => boolean(truth(op, &cx)),
         // The global's value is shared, not copied on every reference.
         OpKind::Variable { name, source } => match global_sequence(name, source, &cx, span) {
             Ok(value) => {
@@ -1266,7 +1431,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             cond,
             then,
             otherwise,
-        } => match ebv(eval(cond, cx.clone()), cond.span) {
+        } => match truth(cond, &cx) {
             Ok(true) => eval(then, cx),
             Ok(false) => eval(otherwise, cx),
             Err(e) => fail(e),
@@ -2011,17 +2176,26 @@ pub(crate) fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Ite
         Ok(fs) => fs,
         Err(e) => return fail(e),
     };
+    // A predicate that is never a number is asked for its truth alone,
+    // against one context that takes each item in turn as its focus.
+    let mut inner = never_a_number(predicate).then(|| cx.clone());
     Box::new(fs.filter_map(move |r| {
         let focus = match r {
             Ok(f) => f,
             Err(e) => return Some(Err(e)),
         };
         let (item, position) = (focus.item.clone(), focus.position);
-        match predicate_truth(
-            eval(predicate, cx.with_focus(focus)),
-            position,
-            predicate.span,
-        ) {
+        let keep = if let Some(inner) = &mut inner {
+            inner.focus = Some(focus);
+            truth(predicate, inner)
+        } else {
+            predicate_truth(
+                eval(predicate, cx.with_focus(focus)),
+                position,
+                predicate.span,
+            )
+        };
+        match keep {
             Ok(true) => Some(Ok(item)),
             Ok(false) => None,
             Err(e) => Some(Err(e)),
@@ -2076,18 +2250,24 @@ pub(crate) fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
         None => return Ok(false),
         Some(r) => r?,
     };
-    let a = match first {
+    if matches!(first, Item::Atomic(_)) && items.next().is_some() {
+        return Err(ebv_error(span));
+    }
+    item_truth(&first, span)
+}
+
+/// The effective boolean value of a sequence of one item.
+#[inline]
+fn item_truth(item: &Item, span: Span) -> R<bool> {
+    let a = match item {
         Item::Node(_) => return Ok(true),
         Item::Atomic(a) => a,
         _ => return Err(ebv_error(span)),
     };
-    if items.next().is_some() {
-        return Err(ebv_error(span));
-    }
     match a.payload() {
         Payload::Boolean(b) => Ok(*b),
         Payload::String(s) => Ok(!s.is_empty()),
-        _ => match numeric_value(&a) {
+        _ => match numeric_value(a) {
             Some(n) => Ok(n != 0.0 && !n.is_nan()),
             None => Err(ebv_error(span)),
         },
@@ -2152,21 +2332,23 @@ fn is_stringish(a: &AtomicValue) -> bool {
 /// Converts an `xs:untypedAtomic` operand of a general comparison to the
 /// type it is compared with (XPath 3.1, section 3.7.2). A prefix, for a
 /// comparison with an `xs:QName`, resolves with the module's namespaces.
-fn convert_untyped(
-    a: &AtomicValue,
+fn convert_untyped<'v>(
+    a: &'v AtomicValue,
     other: &AtomicValue,
     cx: &Cx<'_>,
     span: Span,
-) -> R<AtomicValue> {
+) -> R<Cow<'v, AtomicValue>> {
     if !is_untyped(a) || is_stringish(other) {
-        return Ok(a.clone());
+        return Ok(Cow::Borrowed(a));
     }
     let target = if other.is_numeric() {
         AtomicType::Double
     } else {
         other.type_annotation().primitive()
     };
-    urdr_xsd_types::cast(a, target, &cx.prefixes()).map_err(|e| DynamicError::from_xdm(&e, span))
+    urdr_xsd_types::cast(a, target, &cx.prefixes())
+        .map(Cow::Owned)
+        .map_err(|e| DynamicError::from_xdm(&e, span))
 }
 
 /// A value comparison of two atomic values, with strings compared under
@@ -2194,23 +2376,67 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
             compare(a, b, c, cx, span)
         });
     }
-    let (right, _held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
-    let right = atomize_all(Box::new(right.into_iter().map(Ok)), rhs.span)?;
+    // The right side is computed whole, first, and counts against the
+    // memory limit while the comparison runs. A literal or a variable of
+    // one atomic value, the commonest right side, is taken as it is.
+    let (one_value, many);
+    let _held;
+    let right: &[AtomicValue] = if let Some(a) = atom_at_hand(rhs, cx) {
+        _held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
+        one_value = a;
+        std::slice::from_ref(&one_value)
+    } else {
+        let (items, held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
+        _held = held;
+        many = atomize_all(Box::new(items.into_iter().map(Ok)), rhs.span)?;
+        &many
+    };
     if right.is_empty() {
         return Ok(false);
     }
-    // The left side streams, so the first match ends the comparison.
-    for item in eval(lhs, cx.clone()) {
-        let mut left = Vec::new();
-        atomize(item?, &mut left, lhs.span)?;
+    let mut left = Vec::new();
+    let mut matched = |item: Item| -> R<bool> {
+        left.clear();
+        atomize(item, &mut left, lhs.span)?;
         for l in &left {
-            for r in &right {
+            for r in right {
                 let l2 = convert_untyped(l, r, cx, span)?;
                 let r2 = convert_untyped(r, l, cx, span)?;
                 if compare(&l2, &r2, c, cx, span)? {
                     return Ok(true);
                 }
             }
+        }
+        Ok(false)
+    };
+    // The left side is read one item at a time, so the first match ends
+    // the comparison. A forward step without predicates, such as `@id`,
+    // is read straight from its axis, and one item is taken directly.
+    if let OpKind::AxisStep {
+        axis,
+        test,
+        predicates,
+    } = &lhs.kind
+        && finds_first(*axis, predicates)
+    {
+        let node = context_node(cx.focus.as_ref(), lhs.span)?;
+        for n in axis::axis(&node, *axis) {
+            ctx.interrupt.check(lhs.span)?;
+            if matches(&n, test) && matched(Item::Node(n))? {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
+    if let Some(value) = single(lhs, cx) {
+        return match value? {
+            Some(item) => matched(item),
+            None => Ok(false),
+        };
+    }
+    for item in eval(lhs, cx.clone()) {
+        if matched(item?)? {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -2267,7 +2493,7 @@ fn quantified(
     cx: &Cx<'_>,
 ) -> R<bool> {
     let Some(((var, ty, input), rest)) = bindings.split_first() else {
-        return ebv(eval(satisfies, cx.clone()), satisfies.span);
+        return truth(satisfies, cx);
     };
     for item in eval(input, cx.clone()) {
         let item = item?;
@@ -3107,6 +3333,13 @@ fn streamed_call<'a>(
         return None;
     }
     let input = args.first()?;
+    // `not` and `boolean` read their argument as far as a condition
+    // does, instead of holding all of it first.
+    if asks_truth(function, args, cx) {
+        return Some(boolean(
+            truth_at(input, cx, span).map(|b| b == (function.local == "boolean")),
+        ));
+    }
     if matches!(
         (function.local, args.len()),
         ("count", 1) | ("subsequence", 2 | 3)

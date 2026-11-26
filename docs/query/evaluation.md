@@ -15,8 +15,10 @@ Rewrites applied today:
 
 - `//x` is short for `/descendant-or-self::node()/child::x`. That visits
   every node twice, so it becomes `descendant::x` whenever the result
-  cannot change, which is when `x`'s predicates are plain true/false
-  tests. `//x[1]` keeps the long form, because it means "the first `x`
+  cannot change, which is when each of `x`'s predicates keeps or drops a
+  node whatever its position: it gives a boolean (`[@n = 'a']`) or only
+  nodes (`[@n]`, `[author/name]`), and does not ask for the position or
+  the size. `//x[1]` keeps the long form, because it means "the first `x`
   child of each parent", not "the first `x` in the document".
 - Literals are parsed once, at planning time.
 
@@ -1422,6 +1424,54 @@ share the code of each operator, a variable bound to several items still
 goes the general way, and a `return` is still computed only when its item
 is asked for. `scripts/evalbench-instructions.sh` gives the numbers
 ([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
+
+A condition needs even less: one answer, true or false. `if`, `and`,
+`or`, `where`, a quantifier's `satisfies` and a window's `when` ask for
+the effective boolean value of their operand (`eval::truth`), and these
+operands give it without a stream: a comparison, which is a boolean
+already; a forward step without predicates (`@id`, `author`), which is
+true at the first node that passes its test, so the rest of the axis is
+never read; the operators of one item above; and `fn:not` and
+`fn:boolean`, which ask the same question of their argument. Anything
+else is evaluated as a stream and its first items are looked at, as
+before. A predicate is such a condition too when it can never be a
+number, because it always gives one boolean or gives only nodes, so a
+filter asks for the truth of `[@id]`, `[not(@id)]` or `[@id = 'a']` once
+per item, against one context that takes each item in turn. A predicate
+that may be a number (`[$n]`, `[.]`, `[last()]`) still goes the general
+way, where a number is compared with the position.
+
+`fn:not` and `fn:boolean` used to compute their whole argument and hold
+it before looking at it, as every built-in function does with its
+arguments. They now read it as far as `if`, `fn:exists` and `fn:empty`
+always did: a node first is true whatever follows, so `not(//entry)`
+stops at the first entry and holds nothing, and in
+`not((<a/>, 1 idiv 0))` the division is never computed. That is the one
+place where this stage changes what a query does: an error behind the
+first node of such an argument is no longer raised, which XPath 3.1
+allows (section 2.3.4, Errors and Optimization).
+
+A general comparison (`=`, `<` and the like) computes its right side
+whole, first, and reads the left side one item at a time until a pair
+compares true. Two shapes skip the lists in between: a right side that
+is a literal or a variable of one atomic value is taken as it is, and a
+left side that is a forward step without predicates is read straight
+from its axis. In `//*[@id = 'person0']` that is all there is to do for
+each element. The order (right side first, and no left side at all when
+the right is empty), the conversion of untyped values, what counts
+against the memory limit and the errors are the same on every route.
+XPath 1.0 compatibility mode keeps its own rules.
+
+Each time a predicate or a step starts, the evaluator asks whether the
+expression reads `last()`, which decides whether the items must be
+counted first. The answer is kept per operator in a table, and the
+table's hash was the standard one, built to withstand keys an attacker
+chooses, at over a hundred instructions a lookup. The keys are addresses
+of the plan's operators, which nobody chooses, so the table now hashes
+them with one multiplication. Together with `//*[@id]` no longer walking
+every node twice, an element tested with `[@id]` takes about 1,200
+instructions where it took about 6,100, and one tested with
+`[@id = 'person0']` about 1,600 where it took about 3,800.
 
 Atomizing a node gives its typed value (`TreeSource::typed_value`). In
 a document nobody validated that is the string value as

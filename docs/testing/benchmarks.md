@@ -155,6 +155,9 @@ What the stages of that work changed, in instructions per item, each measured be
 | --- | --- | ---: | ---: |
 | 1: single values without a stream | `loop` | 3,025 | 1,109 |
 | | `call` | 4,596 | 2,934 |
+| 2: truth values of predicates and comparisons | `predicate` | 6,092 | 1,171 |
+| | `compare` | 3,781 | 1,588 |
+| | `xslt-templates` | 59,619 | 55,282 |
 
 ## Live charts
 
