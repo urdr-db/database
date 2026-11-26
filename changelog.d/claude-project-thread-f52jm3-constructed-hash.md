@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: the tables that hold the types of a constructed tree under `construction preserve` hash a node key with two multiplications instead of the keyed hash of the standard library. An element built inside its parent costs about 9% fewer instructions, one built on its own about 2% fewer. Nothing a query gives changes (follows P1-05).
