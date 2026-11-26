@@ -269,6 +269,26 @@ fn copy_mode(mode: &str, e: Expr) -> Expr {
     })
 }
 
+/// The element or document constructor `e` as a shallow copy of the
+/// node `source` (the engine's `urdr:copy-base-uri` pragma): made as the
+/// root of a new tree, the node has the base URI of the original
+/// (section 11.9.1).
+fn copy_base(source: Expr, e: Expr) -> Expr {
+    ex(ExprKind::Extension {
+        pragmas: vec![urdr_xq_syntax::ast::Pragma {
+            name: name(urdr_xq_functions::URDR_NAMESPACE, "copy-base-uri"),
+            contents: String::new(),
+        }],
+        body: Some(Box::new(ex(ExprKind::Sequence(vec![source, e])))),
+    })
+}
+
+/// Whether `pragmas` are those of [`copy_base`].
+fn is_copy_base(pragmas: &[urdr_xq_syntax::ast::Pragma]) -> bool {
+    matches!(pragmas, [p] if p.name.local == "copy-base-uri"
+        && p.name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE))
+}
+
 /// `e` evaluated with the construction mode `strip` or `preserve` (the
 /// engine's `urdr:construction` pragma): whether the nodes its
 /// constructors copy keep their type annotations.
@@ -1527,8 +1547,10 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                          (if ({o} instance of attribute() or {o} instance of namespace-node()) \
                           then () else {o}) \
                        else let {a} := {anc}[{i}] return \
-                         if ({a} instance of document-node()) then document {{ {slf}({slf}, {i} + 1) }} \
-                         else element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }} }} }} \
+                         if ({a} instance of document-node()) \
+                         then (# Q{{urn:urdr}}copy-base-uri #) {{ ({a}, document {{ {slf}({slf}, {i} + 1) }}) }} \
+                         else (# Q{{urn:urdr}}copy-base-uri #) {{ ({a}, \
+                           element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }}) }} }} }} \
                      let {root} := {build}({build}, 1) \
                      let {parent} := fold-left(2 to count({anc}), {root}, function({n}, {i}) {{ {n}/node() }}) \
                      return Q{{urn:urdr}}copy-accumulators(typeswitch ({o}) \
@@ -1616,10 +1638,32 @@ fn uses_result_documents(s: &Stylesheet) -> bool {
 ///
 /// Content of nodes only, the usual case, is so tested once instead of
 /// item by item, twice. An element whose content cannot hold a marker
-/// ([`may_hold_markers`]) is left as it is.
+/// ([`may_hold_markers`]) is left as it is. A shallow copy
+/// ([`copy_base`]) stays one: each element made keeps the pragma.
 fn lift_result_documents(e: &mut Expr) {
-    for_each_operand(e, &mut lift_result_documents);
-    let ExprKind::CompElement(n, Some(content)) = &e.kind else {
+    // The node a shallow copy copies, and its element constructor.
+    let copied = match &mut e.kind {
+        ExprKind::Extension {
+            pragmas,
+            body: Some(body),
+        } if is_copy_base(pragmas) => match &mut body.kind {
+            ExprKind::Sequence(items) if matches!(items.as_slice(), [_, c] if matches!(c.kind, ExprKind::CompElement(..))) =>
+            {
+                for_each_operand(&mut items[1], &mut lift_result_documents);
+                Some((items[0].clone(), items[1].clone()))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    if copied.is_none() {
+        for_each_operand(e, &mut lift_result_documents);
+    }
+    let (source, constructor) = match &copied {
+        Some((source, constructor)) => (Some(source), constructor),
+        None => (None, &*e),
+    };
+    let ExprKind::CompElement(n, Some(content)) = &constructor.kind else {
         return;
     };
     if !may_hold_markers(content) {
@@ -1629,7 +1673,13 @@ fn lift_result_documents(e: &mut Expr) {
     let lift = format!("$Q{{{GEN_NS}}}lift");
     let kept = parse_template(&format!("{lift}[not{marker}]"), Vec::new());
     let Ok(kept) = kept else { return };
-    let element = |content: Expr| ex(ExprKind::CompElement(n.clone(), Some(Box::new(content))));
+    let element = |content: Expr| {
+        let made = ex(ExprKind::CompElement(n.clone(), Some(Box::new(content))));
+        match source {
+            Some(source) => copy_base(source.clone(), made),
+            None => made,
+        }
+    };
     let text = format!(
         "let {lift} := $Q{{{GEN_NS}}}_content \
          return if ({lift} instance of node()*) then $Q{{{GEN_NS}}}_plain \
@@ -1674,6 +1724,14 @@ fn may_hold_markers(e: &Expr) -> bool {
             rhs,
             ..
         } => may_hold_markers(rhs),
+        // A shallow copy gives what its constructor makes.
+        ExprKind::Extension {
+            pragmas,
+            body: Some(body),
+        } if is_copy_base(pragmas) => match &body.kind {
+            ExprKind::Sequence(items) => items.last().is_some_and(may_hold_markers),
+            _ => true,
+        },
         ExprKind::Extension { body, .. } => body.as_deref().is_some_and(may_hold_markers),
         ExprKind::FunctionCall { name, args }
             if name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE) =>
@@ -4513,7 +4571,7 @@ impl<'s> Gen<'s> {
             return None;
         }
         match mode.on_no_match.as_str() {
-            "deep-copy" | "shallow-copy" => Some(gvar("node")),
+            "deep-copy" | "shallow-copy" => Some(builtin_copy(gvar("node"))),
             "deep-skip" | "shallow-skip" => Some(empty()),
             "" | "text-only-copy" => Some(ex(ExprKind::CompText(Some(Box::new(fn_(
                 "string",
@@ -4629,11 +4687,14 @@ impl<'s> Gen<'s> {
                 is(KindTest::Document(None)),
             )
         };
+        let copied = || builtin_copy(node());
         match self.modes[i].1.on_no_match.as_str() {
-            "deep-copy" if streamed => {
-                if_(on_spine(node()), stream_marker("burst", Vec::new()), node())
-            }
-            "deep-copy" => node(),
+            "deep-copy" if streamed => if_(
+                on_spine(node()),
+                stream_marker("burst", Vec::new()),
+                copied(),
+            ),
+            "deep-copy" => copied(),
             // A document node's children are still processed ("Built-in
             // Templates: Deep Skip").
             "deep-skip" => if_(is(KindTest::Document(None)), recurse_children(), empty()),
@@ -4652,17 +4713,25 @@ impl<'s> Gen<'s> {
                 let content = attributes_then_children();
                 if_(
                     is(KindTest::Document(None)),
-                    ex(ExprKind::CompDocument(Some(Box::new(recurse_children())))),
+                    copy_base(
+                        node(),
+                        ex(ExprKind::CompDocument(Some(Box::new(recurse_children())))),
+                    ),
                     if_(
                         is(KindTest::Element {
                             name: None,
                             ty: None,
                         }),
-                        ex(ExprKind::CompElement(
-                            CompName::Expr(Box::new(fn_("node-name", vec![node()]))),
-                            Some(Box::new(seq(vec![copy_namespaces(node()), content]))),
-                        )),
-                        node(),
+                        copy_base(
+                            node(),
+                            ex(ExprKind::CompElement(
+                                CompName::Expr(Box::new(fn_("node-name", vec![node()]))),
+                                Some(Box::new(seq(vec![copy_namespaces(node()), content]))),
+                            )),
+                        ),
+                        // Any other node is copied; an atomic value or
+                        // function stays as it is.
+                        copied(),
                     ),
                 )
             }
@@ -4681,6 +4750,27 @@ impl<'s> Gen<'s> {
             ),
         }
     }
+}
+
+/// What the built-in rules of `deep-copy` and `shallow-copy` give for
+/// `node`, where a deep copy is what they make (for `shallow-copy`, a
+/// node that is neither an element nor a document). It is the copy
+/// `xsl:copy-of` makes with `validation="preserve"`, so type annotations
+/// are kept (section 6.7). In final output state the node goes into the
+/// result tree, whose constructor copies it; in temporary output state
+/// (the tunnel's `#temporary` entry) it may be delivered as it is, so
+/// the copy is made here.
+fn builtin_copy(node: Expr) -> Expr {
+    let copy = construction(
+        false,
+        copy_nodes(node.clone(), true).unwrap_or_else(|_| node.clone()),
+    );
+    let temporary = call(
+        MAP_NS,
+        "contains",
+        vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+    );
+    if_(temporary, copy, node)
 }
 
 /// Whether `x` is the node being streamed (`$gen:spine`), for the
@@ -5592,6 +5682,34 @@ impl Gen<'_> {
             vec![gvar("tunnel"), string(TEMPORARY_KEY)],
         );
         let_(v.clone(), value, if_(temporary, plain(var(v)), unescaped))
+    }
+
+    /// What `xsl:copy` makes of a context item that is neither an element
+    /// nor a document node: a copy of any other node, and the item itself
+    /// when it is an atomic value or a function. Where the node goes
+    /// straight into a node being constructed, that constructor makes
+    /// the copy, as for `xsl:copy-of`; where it may be delivered as it
+    /// is (see `raw_result`, and temporary output state at run time),
+    /// the copy is made here.
+    fn copied_item(&self, x: &XslElement, validation: &Validation) -> Result<Expr> {
+        let dot = || ex(ExprKind::ContextItem);
+        let copy = copy_nodes(dot(), true)?;
+        Ok(if *validation != Validation::Strip {
+            copy
+        } else if self.temporary || x.settings.default_validation.as_deref() == Some("preserve") {
+            // The enclosing constructor may keep types, so the copy loses
+            // its own here.
+            construction(true, copy)
+        } else if self.raw_result || !self.in_template {
+            copy
+        } else {
+            let temporary = call(
+                MAP_NS,
+                "contains",
+                vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+            );
+            if_(temporary, copy, dot())
+        })
     }
 
     fn literal(&mut self, l: &LiteralElement) -> Result<Expr> {
@@ -7646,10 +7764,11 @@ impl Gen<'_> {
                 // `validation` or `type`: `strict`, `lax` or a type
                 // `Q{uri}local` for the result tree, which `transform`
                 // builds (section 25.4.4); empty for none.
-                let validation = match self.validation(x)? {
+                let validated = self.validation(x)?;
+                let validation = match &validated {
                     Validation::Strict => "strict".to_owned(),
                     Validation::Lax => "lax".to_owned(),
-                    Validation::Type(t) => t,
+                    Validation::Type(t) => t.clone(),
                     Validation::Strip | Validation::Preserve | Validation::UntypedAtomic => {
                         String::new()
                     }
@@ -7676,24 +7795,46 @@ impl Gen<'_> {
                 } else {
                     c
                 };
-                let marker = let_(
-                    h.clone(),
-                    fn_("string", vec![href]),
-                    map_of(vec![
-                        (RESULT_DOCUMENT_KEY.into(), var(h)),
-                        ("format".into(), fn_("string", vec![format])),
-                        ("settings".into(), map_of(settings)),
-                        (
-                            "names".into(),
-                            integer(self.result_document_names.len() - 1),
+                // A validated result is also validated here, where the
+                // instruction is, so that an `xsl:try` around it catches
+                // an invalid one; `transform` validates the tree it
+                // builds, which is the one that keeps the annotations.
+                let (c, check) = if validation.is_empty() {
+                    (c, None)
+                } else {
+                    let v = self.fresh("result");
+                    let nodes = parse_template(
+                        &format!(
+                            "$Q{{{GEN_NS}}}_v[not(. instance of map(*) \
+                             and map:contains(., '{RESULT_DOCUMENT_KEY}'))]"
                         ),
-                        // Wrapped in a document node in `transform` when the
-                        // output builds a tree.
-                        ("value".into(), c),
-                        // How `transform` validates that document.
-                        ("validation".into(), string(&validation)),
-                    ]),
-                );
+                        vec![("_v", var(v.clone()))],
+                    )?;
+                    let checked =
+                        validated.apply(ex(ExprKind::CompDocument(Some(Box::new(nodes)))))?;
+                    (var(v.clone()), Some((v, c, checked)))
+                };
+                let marker = map_of(vec![
+                    (RESULT_DOCUMENT_KEY.into(), var(h.clone())),
+                    ("format".into(), fn_("string", vec![format])),
+                    ("settings".into(), map_of(settings)),
+                    (
+                        "names".into(),
+                        integer(self.result_document_names.len() - 1),
+                    ),
+                    // Wrapped in a document node in `transform` when the
+                    // output builds a tree.
+                    ("value".into(), c),
+                    // How `transform` validates that document.
+                    ("validation".into(), string(&validation)),
+                ]);
+                let marker = match check {
+                    Some((v, c, checked)) => {
+                        let_(v, c, if_(fn_("empty", vec![checked]), empty(), marker))
+                    }
+                    None => marker,
+                };
+                let marker = let_(h, fn_("string", vec![href]), marker);
                 // In temporary output state `xsl:result-document` is
                 // XTDE1480 (section 25.2): known here inside variables and
                 // functions, and from the tunnel map in a template.
@@ -7830,10 +7971,13 @@ impl Gen<'_> {
                     !no(x, "inherit-namespaces"),
                     seq(vec![own, c.clone()]),
                     |c| {
-                        ex(ExprKind::CompElement(
-                            CompName::Expr(Box::new(fn_("node-name", vec![dot()]))),
-                            Some(Box::new(c)),
-                        ))
+                        copy_base(
+                            dot(),
+                            ex(ExprKind::CompElement(
+                                CompName::Expr(Box::new(fn_("node-name", vec![dot()]))),
+                                Some(Box::new(c)),
+                            )),
+                        )
                     },
                 );
                 let copy = if_(
@@ -7847,8 +7991,10 @@ impl Gen<'_> {
                     element,
                     if_(
                         instance_of(dot(), KindTest::Document(None)),
-                        ex(ExprKind::CompDocument(Some(Box::new(c)))),
-                        dot(),
+                        copy_base(dot(), ex(ExprKind::CompDocument(Some(Box::new(c))))),
+                        // Any other node is copied whole, and an atomic
+                        // value or function stays as it is.
+                        self.copied_item(x, &validation)?,
                     ),
                 );
                 // The copy validated as `validation` or `type` says

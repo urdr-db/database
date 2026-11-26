@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,739 | 101 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,751 | 89 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -52,7 +52,7 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`sx-MapExpr-007` and `si-fork-814`** (XSLT). A map constructor `map{...}` with two equal keys raises `XQDY0137`, as XPath 3.1 says (section 3.11.1.1). The tests expect `XTDE3365`, which XSLT 3.0 gives for duplicate keys in `xsl:map` only.
 - **`key-070`** (XSLT). It expects `key('i', xs:double('NaN'))` to find nothing, the XSLT 2.0 rule (`eq`). XSLT 3.0 compares key values with `deep-equal` (section 20.2.2), under which `NaN` equals `NaN`, so Urdr finds the item.
 - **`accumulator-073`** (XSLT). It expects accumulator values on the initial match selection, though its initial mode names no accumulators in `use-accumulators`, so none apply (section 18.2.2) and Urdr raises `XTDE3362`.
-- **`stream-013` and `non-stream-013`** (XSLT). They expect `xs:untyped` for an element validated with `validation="lax"` that has no declaration. Section 25.4 gives it `xs:anyType`, which is what Urdr answers.
+- **`stream-013`, `non-stream-013` and `si-result-document-024`** (XSLT). They expect `xs:untyped` for an element validated with `validation="lax"` that has no declaration. Section 25.4 gives it `xs:anyType`, which is what Urdr answers. A processor that is not schema-aware treats `lax` as `strip` and so answers `xs:untyped`; Urdr is schema-aware.
 - **`sf-reverse-001`** (XSLT). It expects `reverse(...)/@id` in reverse order. A path expression returns its nodes in document order, so Urdr writes them in document order.
 - **`type-functions-0101` and `-0401`** (XSLT). They expect typed values from the source document, but the catalog does not ask for the source to be validated (the other tests of the set have `validation="strict"`), so it is untyped.
 - **`date-064`** (XSLT). It expects an a.m./p.m. marker shorter than the minimum width of `[PNn,3-3]` and `[PNn,4-8]` without padding. Urdr pads a name to the minimum width, as we read Functions and Operators 3.1, section 9.8.4.
@@ -81,10 +81,9 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 91 visible and 10 holdout tests. Of the visible ones, 29 are listed above as departures or as tests believed wrong. The others:
-  - **Schemas the validator does not read yet, or validation Urdr does differently** (13): `catalog-009` (imports the schema for schemas, whose built-in types are defined twice then), `import-schema-164` (a defaulted attribute in a namespace that has no prefix on the element), `strip-space-008`, `-009` (whitespace is stripped before validation; it should be kept in elements with simple content and below a type with an assertion), `validation-0108`, `si-result-document-024`, `-109`, `-110` (a validation error of `xsl:result-document` is raised outside the `xsl:try` around it), `streamable-021`, `-042`, `-043` (`xsl:source-document` validates against a schema the stylesheet does not import), `-147`, `-149`.
+- **XSLT:** 80 visible and 9 holdout tests. Of the visible ones, 30 are listed above as departures or as tests believed wrong. The others:
+  - **Schemas the validator does not read yet, or validation Urdr does differently** (10): `catalog-009` (imports the schema for schemas, whose built-in types are defined twice then), `import-schema-164` (a defaulted attribute in a namespace that has no prefix on the element), `strip-space-008`, `-009` (whitespace is stripped before validation; it should be kept in elements with simple content and below a type with an assertion), `validation-0108` (an element validated against `xs:untypedAtomic` is not annotated with it), `streamable-021`, `-042`, `-043` (`xsl:source-document` validates against a schema the stylesheet does not import), `-147`, `-149`.
   - **Streamability the analysis decides differently** (7): `si-fork-953`, `streamable-141`, `su-ascent-903` and `su-shallow-descent-903` expect `XTSE3430` that is not raised; `streamable-100` to `-102` are rejected though they are streamable.
-  - **Copies that should keep the base URI or the unparsed entities of the original** (9): `base-uri-024`, `-053`, `result-document-0102`, `streamable-015`, `-022`, `-023`, `sf-unparsed-entity-03`, `-04`, `-06`.
   - **`xsl:try`** (5): `try-004`, `-018`, `-019` and `-022` ask for `$err:module` and `$err:line-number`, which are empty; `try-021` needs the result documents of a failed `xsl:try` rolled back.
   - **`fn:transform` and `fn:load-xquery-module` inside a stylesheet** (8): `transform-001` (expects `FOXT0002` for a stylesheet that cannot be read, where Urdr answers `FOXT0003`), `-004`, `-006`, `-007`, `-008` (packages, a static expression, error codes), `load-xquery-module-002` to `-004` (the runner supplies no query modules).
   - **Serialization** (2): `output-0707` and `result-document-1407` expect the adaptive method to write a comment with a character its encoding does not have, which is `SERE0008`.

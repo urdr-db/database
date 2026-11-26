@@ -355,6 +355,10 @@ struct Lower<'m> {
     boundary_preserve: bool,
     /// `declare copy-namespaces`.
     copy: CopyNamespaces,
+    /// The computed element or document constructor lowered next is the
+    /// one of a `urdr:copy-base-uri` pragma, and this gives the node it
+    /// copies.
+    copy_base: Option<Box<Op>>,
     /// The static base URI.
     base_uri: Option<Arc<str>>,
     /// Namespace declaration attributes of the enclosing direct element
@@ -1624,12 +1628,14 @@ impl<'m> Lower<'m> {
     /// A computed element constructor.
     #[inline(never)]
     fn comp_element(&mut self, name: &ast::CompName, body: Option<&Expr>) -> R<OpKind> {
+        let copy_base = self.copy_base.take();
         Ok(OpKind::ElementConstructor {
             name: self.node_name(name, true)?,
             namespaces: Vec::new(),
             inherited: self.direct_namespaces.clone().into(),
             content: body.into_iter().map(|b| self.expr(b)).collect::<R<_>>()?,
             copy: self.copy,
+            copy_base,
         })
     }
 
@@ -1644,10 +1650,14 @@ impl<'m> Lower<'m> {
                 target: NodeName::Static(urdr_xdm::QName::local(target)),
                 value: Box::new(string_literal(content, e.span)),
             },
-            ExprKind::CompDocument(body) => OpKind::DocumentConstructor {
-                content: Box::new(self.optional(body.as_deref(), e.span)?),
-                copy: self.copy,
-            },
+            ExprKind::CompDocument(body) => {
+                let copy_base = self.copy_base.take();
+                OpKind::DocumentConstructor {
+                    content: Box::new(self.optional(body.as_deref(), e.span)?),
+                    copy: self.copy,
+                    copy_base,
+                }
+            }
             ExprKind::CompAttribute(name, body) => OpKind::AttributeConstructor {
                 name: self.node_name(name, false)?,
                 value: body.iter().map(|b| self.expr(b)).collect::<R<_>>()?,
@@ -1812,9 +1822,10 @@ impl<'m> Lower<'m> {
     #[inline(never)]
     fn extension(&mut self, pragmas: &[ast::Pragma], body: Option<&Expr>, e: &Expr) -> R {
         type Apply<'m> = fn(&mut Lower<'m>, &ast::Pragma, &Expr) -> R;
-        let known: [(&str, Apply<'m>); 5] = [
+        let known: [(&str, Apply<'m>); 6] = [
             ("default-collation", Self::pragma_default_collation),
             ("copy-namespaces", Self::pragma_copy_namespaces),
+            ("copy-base-uri", Self::pragma_copy_base_uri),
             ("static-base-uri", Self::pragma_static_base_uri),
             ("namespaces", Self::pragma_namespaces),
             ("construction", Self::pragma_construction),
@@ -1908,6 +1919,41 @@ impl<'m> Lower<'m> {
         let body = self.expr(inner);
         self.copy = outer;
         body
+    }
+
+    /// `urdr:copy-base-uri` is for a host such as XSLT that makes a
+    /// shallow copy of a node. Its body is a sequence of two expressions:
+    /// the node copied, and a computed element or document constructor.
+    /// The value is what the constructor makes; made as the root of a new
+    /// tree, it takes the base URI of the node copied rather than the
+    /// static base URI (XSLT 3.0, section 11.9.1), unless it is an
+    /// element given an `xml:base` attribute of its own. Any other body
+    /// is XQST0013.
+    #[inline(never)]
+    fn pragma_copy_base_uri(&mut self, _: &ast::Pragma, inner: &Expr) -> R {
+        if let ExprKind::Extension {
+            pragmas,
+            body: Some(body),
+        } = &inner.kind
+            && pragmas.is_empty()
+            && let ExprKind::Sequence(items) = &body.kind
+            && let [source, constructor] = items.as_slice()
+            && matches!(
+                constructor.kind,
+                ExprKind::CompElement(..) | ExprKind::CompDocument(_)
+            )
+        {
+            let source = self.expr(source)?;
+            self.copy_base = Some(Box::new(source));
+            let made = self.expr(constructor);
+            self.copy_base = None;
+            return made;
+        }
+        Err(PlanError::w3c(
+            "XQST0013",
+            "urdr:copy-base-uri takes the node copied and a computed element or document constructor",
+            inner.span,
+        ))
     }
 
     /// `urdr:static-base-uri URI` lowers and runs its body with that
@@ -2234,6 +2280,7 @@ impl<'m> Lower<'m> {
             inherited,
             content: ops,
             copy: self.copy,
+            copy_base: None,
         })
     }
 

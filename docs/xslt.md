@@ -84,7 +84,13 @@ stylesheet text
    - each **mode** becomes a dispatcher function that tries the rules'
      patterns best first, then falls back to the mode's built-in rule.
      For an array the built-in rule of `text-only-copy`, `shallow-copy`
-     and `shallow-skip` applies templates to its members;
+     and `shallow-skip` applies templates to its members. The built-in
+     rules of `shallow-copy` and `deep-copy` make copies, with the type
+     annotations kept. An element or document node is always a new node;
+     a text node, attribute or other node is copied in temporary output
+     state (the `#temporary` entry of the tunnel map), where it may be
+     delivered as it is, and left to the constructor of the result tree
+     otherwise, which copies it anyway;
      A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
      element and attribute, which are all untyped here;
    - a pattern step whose predicates do not depend on position (no
@@ -239,7 +245,17 @@ stylesheet text
      Around any other element (one that applies or calls templates, or
      has `xsl:sequence`), the content is bound once, and if it is nodes
      only (`instance of node()*`) it goes into the element directly;
-     the markers are sorted out item by item only otherwise.
+     the markers are sorted out item by item only otherwise. With
+     `validation` or `type`, the instruction also validates its content
+     as a document where it stands, so that an `xsl:try` around it
+     catches an invalid result; `transform.rs` validates the tree it
+     builds, which is the one that keeps the annotations. A result is
+     named by its `href` resolved against the base output URI: that is
+     the base URI of its document node (the base output URI itself for
+     the principal result), two results with the same one are
+     `XTDE1490`, and one that names the base output URI is the principal
+     result, as an empty `href` is. Without a base output URI the `href`
+     counts as written;
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
@@ -377,6 +393,18 @@ stylesheet text
      around it (an `xml:base` in the stylesheet) runs under the pragma
      `urdr:static-base-uri`, so that `resolve-uri`, `doc` and the nodes it
      constructs use that base URI;
+   - a copy keeps the base URI of its original, not that of the
+     instruction (section 11.9.1). The engine's deep copy does that for
+     `xsl:copy-of`, `fn:copy-of` and validated copies. The element or
+     document constructor of `xsl:copy`, of the built-in `shallow-copy`
+     rule and of the ancestors `fn:snapshot` rebuilds runs under the
+     pragma `urdr:copy-base-uri`, which names the node copied; a
+     document copied that way also keeps its unparsed entities. An
+     element with an `xml:base` attribute of its own resolves it against
+     the base URI of the instruction. `xsl:copy` of a text node,
+     attribute or other node copies it where the result may be delivered
+     as it is (a variable or template with `as`, a function, temporary
+     output state), as `xsl:copy-of` does;
    - a literal result element carries the stylesheet's namespaces as
      namespace nodes, the default namespace included when its own name
      has a prefix. `inherit-namespaces="no"` on it, `xsl:element` or
@@ -623,7 +651,8 @@ lowered with `LowerOptions::strip_keeps_ids`, which XQuery leaves off.
 `xsl:result-document` with `validation` or `type` validates the result
 tree in `transform`, after it is built: `XTTE1550` for a document without
 exactly one element child, `XTTE1512` for `strict` without a declaration
-(or `xsi:type`) of the element, then the codes above. On
+(or `xsi:type`) of the element, then the codes above. The instruction
+raises the same errors itself first, where `xsl:try` can catch them. On
 
 `xsl:source-document` and `xsl:merge-source` (with `for-each-source`;
 elsewhere `XTSE0020`) `validation` and `type` validate the documents read.
