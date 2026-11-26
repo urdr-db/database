@@ -270,6 +270,47 @@ fn result_documents() {
 }
 
 #[test]
+fn result_documents_rise_out_of_nested_elements() {
+    // A result document made inside elements, at any depth, from a
+    // called template, a loop or the content of an attribute, is a
+    // secondary result and leaves nothing in the elements. Elements
+    // whose content can only be text, attributes and such elements are
+    // built as they are, next to the others.
+    let r = result(
+        r#"<xsl:output omit-xml-declaration="yes"/>
+        <xsl:template name="r"><xsl:param name="n"/><xsl:result-document href="{$n}.xml" omit-xml-declaration="yes"><d n="{$n}"/></xsl:result-document></xsl:template>
+        <xsl:template name="xsl:initial-template">
+          <out>
+            <a x="1"><b>text<c><xsl:value-of select="1 to 2"/></c></b></a>
+            <e><f><xsl:call-template name="r"><xsl:with-param name="n" select="'one'"/></xsl:call-template>t</f><g/></e>
+            <h><xsl:sequence select="1, 2"/><i><xsl:call-template name="r"><xsl:with-param name="n" select="'two'"/></xsl:call-template></i></h>
+            <j><xsl:attribute name="k"><l><xsl:call-template name="r"><xsl:with-param name="n" select="'three'"/></xsl:call-template>m</l></xsl:attribute></j>
+            <xsl:element name="n"><xsl:for-each select="1 to 2"><o><xsl:if test=". eq 2"><xsl:call-template name="r"><xsl:with-param name="n" select="'four'"/></xsl:call-template></xsl:if>{.}</o></xsl:for-each></xsl:element>
+          </out>
+        </xsl:template>"#,
+    );
+    assert_eq!(
+        serialized(&r.principal, &r.output),
+        "<out><a x=\"1\"><b>text<c>1 2</c></b></a><e><f>t</f><g/></e><h>1 2<i/></h>\
+         <j k=\"m\"/><n><o>1</o><o>2</o></n></out>"
+    );
+    let documents: Vec<_> = r
+        .result_documents
+        .iter()
+        .map(|d| format!("{} {}", d.href, serialized(&d.value, &d.output)))
+        .collect();
+    assert_eq!(
+        documents,
+        [
+            r#"one.xml <d n="one"/>"#,
+            r#"two.xml <d n="two"/>"#,
+            r#"three.xml <d n="three"/>"#,
+            r#"four.xml <d n="four"/>"#
+        ]
+    );
+}
+
+#[test]
 fn comment_and_processing_instruction_text_is_fixed_up() {
     // A space after a `-` before another `-` or at the end, and between
     // `?` and `>` (sections 11.6 and 11.7).

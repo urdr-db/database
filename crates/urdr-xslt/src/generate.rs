@@ -1605,25 +1605,89 @@ fn uses_result_documents(s: &Stylesheet) -> bool {
 }
 
 /// Makes the `xsl:result-document` markers inside element constructors
-/// rise past them: `element n { c }` becomes
-/// `let $c := c return (element n { $c[not(marker)] }, $c[marker])`, so
-/// the markers reach the top of the result.
+/// rise past them, so the markers reach the top of the result:
+/// `element n { c }` becomes
+///
+/// ```text
+/// let $c := c return
+///   if ($c instance of node()*) then element n { $c }
+///   else (element n { $c[not(marker)] }, $c[marker])
+/// ```
+///
+/// Content of nodes only, the usual case, is so tested once instead of
+/// item by item, twice. An element whose content cannot hold a marker
+/// ([`may_hold_markers`]) is left as it is.
 fn lift_result_documents(e: &mut Expr) {
     for_each_operand(e, &mut lift_result_documents);
     let ExprKind::CompElement(n, Some(content)) = &e.kind else {
         return;
     };
+    if !may_hold_markers(content) {
+        return;
+    }
     let marker = format!("(. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}'))");
-    let kept = parse_template(&format!("$Q{{{GEN_NS}}}lift[not{marker}]"), Vec::new());
+    let lift = format!("$Q{{{GEN_NS}}}lift");
+    let kept = parse_template(&format!("{lift}[not{marker}]"), Vec::new());
     let Ok(kept) = kept else { return };
-    let el = ex(ExprKind::CompElement(n.clone(), Some(Box::new(kept))));
+    let element = |content: Expr| ex(ExprKind::CompElement(n.clone(), Some(Box::new(content))));
     let text = format!(
-        "let $Q{{{GEN_NS}}}lift := $Q{{{GEN_NS}}}_content \
-         return ($Q{{{GEN_NS}}}_element, $Q{{{GEN_NS}}}lift[{marker}])"
+        "let {lift} := $Q{{{GEN_NS}}}_content \
+         return if ({lift} instance of node()*) then $Q{{{GEN_NS}}}_plain \
+           else ($Q{{{GEN_NS}}}_element, {lift}[{marker}])"
     );
-    let content = (**content).clone();
-    if let Ok(t) = parse_template(&text, vec![("_content", content), ("_element", el)]) {
+    let holes = vec![
+        ("_content", (**content).clone()),
+        ("_plain", element(gvar("lift"))),
+        ("_element", element(kept)),
+    ];
+    if let Ok(t) = parse_template(&text, holes) {
         *e = t;
+    }
+}
+
+/// Whether the items `e` gives may include an `xsl:result-document`
+/// marker. It is `false` only where the shape of `e` shows that it gives
+/// nodes and strings made on the spot: text, attribute, comment,
+/// processing-instruction, namespace and document constructors, an
+/// element whose content cannot hold a marker either (one that can is
+/// followed by the markers that rose out of it), literals, the strings
+/// of `urdr:simple-content` and `urdr:format-numbers`, and sequences,
+/// conditions and loops over those. Anything else may: the results of
+/// templates and functions, and whatever an expression selects.
+fn may_hold_markers(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Literal(_)
+        | ExprKind::CompText(_)
+        | ExprKind::CompAttribute(..)
+        | ExprKind::CompNamespace(..)
+        | ExprKind::CompComment(_)
+        | ExprKind::CompPi(..)
+        | ExprKind::CompDocument(_) => false,
+        ExprKind::CompElement(_, content) => content.as_deref().is_some_and(may_hold_markers),
+        ExprKind::Sequence(items) => items.iter().any(may_hold_markers),
+        ExprKind::If {
+            then, otherwise, ..
+        } => may_hold_markers(then) || may_hold_markers(otherwise),
+        ExprKind::Flwor { ret, .. } => may_hold_markers(ret),
+        ExprKind::Binary {
+            op: BinaryOp::SimpleMap,
+            rhs,
+            ..
+        } => may_hold_markers(rhs),
+        ExprKind::Extension { body, .. } => body.as_deref().is_some_and(may_hold_markers),
+        ExprKind::FunctionCall { name, args }
+            if name.uri.as_deref() == Some(urdr_xq_functions::URDR_NAMESPACE) =>
+        {
+            match name.local.as_str() {
+                "simple-content" | "format-numbers" => false,
+                "attributes-first" => args.iter().any(|a| match a {
+                    Argument::Expr(content) => may_hold_markers(content),
+                    Argument::Placeholder(_) => true,
+                }),
+                _ => true,
+            }
+        }
+        _ => true,
     }
 }
 
@@ -9808,7 +9872,7 @@ impl Gen<'_> {
     /// `xsl:result-document` markers in it, which [`Gen::xsl`] then puts
     /// beside the node (they are not part of its value).
     fn lift_content(&mut self, c: Expr) -> Expr {
-        if !self.lift {
+        if !self.lift || !may_hold_markers(&c) {
             return c;
         }
         let v = self.fresh("content");
