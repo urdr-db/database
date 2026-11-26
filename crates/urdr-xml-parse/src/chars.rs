@@ -38,17 +38,43 @@ pub(crate) fn is_name_char(c: char) -> bool {
         || matches!(c, '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
 }
 
+/// May start a name ([`NAME_BYTE`]).
+const START: u8 = 1;
+/// May follow in a name ([`NAME_BYTE`]).
+const FOLLOW: u8 = 2;
+
+/// What each byte may be in a name, when it is an ASCII character:
+/// [`START`], [`FOLLOW`], both or neither. Other bytes have neither: they
+/// are parts of characters that are decoded to be tested.
+const NAME_BYTE: [u8; 256] = {
+    let mut table = [0; 256];
+    let mut b = 0u8;
+    while b < 0x80 {
+        table[b as usize] = match b {
+            b':' | b'A'..=b'Z' | b'_' | b'a'..=b'z' => START | FOLLOW,
+            b'-' | b'.' | b'0'..=b'9' => FOLLOW,
+            _ => 0,
+        };
+        b += 1;
+    }
+    table
+};
+
 /// `Name` (production 5).
 pub(crate) fn is_name(s: &str) -> bool {
-    // Most names are ASCII, which a byte test answers without decoding.
-    if let [first, rest @ ..] = s.as_bytes()
-        && s.is_ascii()
-    {
-        let start = |b: u8| matches!(b, b':' | b'A'..=b'Z' | b'_' | b'a'..=b'z');
-        return start(*first)
-            && rest
-                .iter()
-                .all(|&b| start(b) || matches!(b, b'-' | b'.' | b'0'..=b'9'));
+    // Most names are ASCII, which one pass over the bytes answers without
+    // decoding and without a branch for each byte.
+    if let [first, rest @ ..] = s.as_bytes() {
+        let starts = NAME_BYTE[usize::from(*first)] & START != 0;
+        if rest
+            .iter()
+            .fold(starts, |ok, &b| ok & (NAME_BYTE[usize::from(b)] != 0))
+        {
+            return true;
+        }
+        if s.is_ascii() {
+            return false;
+        }
     }
     let mut chars = s.chars();
     chars.next().is_some_and(is_name_start) && chars.all(is_name_char)
