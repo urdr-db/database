@@ -260,6 +260,16 @@ fn enclosing_declarations_and_fixup() {
         )),
         "p xml | p xml"
     );
+    // For the child of a document node too (XQuery 3.1, section 3.9.4):
+    // the document node between them is not an element constructor.
+    assert_eq!(
+        xml(&format!(
+            "{PREFIXES} <a xmlns:p='u'>{{local:p(document {{ <b/> }}/b), '|', \
+             local:p(document {{ element c {{}} }}/c), '|', \
+             local:p(document {{ <b xmlns:p='v'><c/></b> }}/b/c)}}</a>/string()"
+        )),
+        "p xml | p xml | p xml"
+    );
     // A binding namespace fixup made for the parent's attribute is not
     // inherited by a nested element.
     assert_eq!(
