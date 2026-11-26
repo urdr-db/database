@@ -1,5 +1,11 @@
-//! The `adaptive` output method (Serialization 3.1, section 11): every
+//! The `adaptive` output method (Serialization 3.1, section 10): every
 //! item in a readable form, for debugging and interactive use.
+//!
+//! The method is meant to write any value without a serialization error,
+//! and what happens when one would arise is implementation-defined. Urdr
+//! recovers from a character the output encoding lacks: it is written as
+//! a hexadecimal character reference wherever it stands, in a comment, a
+//! name or an atomic value too (`<!--&#xAA;-->`, `"&#xAA;"`).
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeKind, Payload, Sequence, XdmResult};
 
@@ -108,7 +114,9 @@ impl Adaptive<'_> {
                     // set (Serialization 3.1, section 10).
                     params.method = Method::Xml;
                     params.item_separator = None;
-                    out.push(&crate::serialize(&Sequence::one(n.clone()), &params)?);
+                    // It recovers as this method does.
+                    let xml = Out::new(&params)?.recovering();
+                    out.push(&crate::write(&Sequence::one(n.clone()), &params, xml)?);
                     Ok(())
                 }
             },
