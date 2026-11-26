@@ -18,7 +18,8 @@ import { checkReferences, mergeProblems } from "./xmlrefs";
 import { completion } from "./complete";
 import { commonActions, editingKeys } from "./keys";
 import { presetKeys } from "./keymaps";
-import { deleteElementTags, elementActions, goToMatchingTag, joinElements, selectElement, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
+import type { Found } from "../lib/found";
+import { deleteElementTags, elementActions, findPointers, goToId, goToMatchingTag, joinElements, selectElement, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
 import { documentCompletions } from "./xmlComplete";
 import { attributeHover } from "./xmlHover";
 import type { SchemaOutline } from "@urdr/client";
@@ -47,6 +48,9 @@ export interface DocumentHandlers {
   outline?(tab: number): SchemaOutline | undefined;
   /** Shows the tab's problems, when a key asks to check the text now. */
   onShowProblems?(): void;
+  /** Shows what was found, such as the pointers to an id, in the bottom
+   * panel's Found tab. */
+  onFound?(found: Found): void;
 }
 
 /** The path of elements to the caret in `state`, as the status line shows
@@ -70,6 +74,7 @@ export function elementCommands(outline: () => SchemaOutline | undefined) {
     splitElement,
     selectElement,
     goToMatchingTag,
+    goToDefinition: goToId,
     joinElements,
     renameElement,
   };
@@ -154,6 +159,7 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
       format: () => (handlers.current.onFormat(), true),
       run: () => (handlers.current.onRun ? (handlers.current.onRun(), true) : false),
       check: (view) => (forceLinting(view), handlers.current.onShowProblems?.(), true),
+      findReferences: findPointers((found) => handlers.current.onFound?.(found)),
     }),
     keymap.of([
       { key: "Mod-s", preventDefault: true, run: () => (handlers.current.onSave(), true) },

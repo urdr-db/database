@@ -29,6 +29,8 @@ export type Action =
   | "renameElement"
   | "selectElement"
   | "goToMatchingTag"
+  | "goToDefinition"
+  | "findReferences"
   | "toggleComment"
   | "goToLine"
   | "format"
@@ -55,6 +57,8 @@ const KEYS: Record<KeymapPreset, Partial<Record<Action, Key>>> = {
   studio: {
     renameElement: { key: "F2" },
     goToMatchingTag: { key: "Mod-Shift-\\" },
+    goToDefinition: { key: "F12" },
+    findReferences: { key: "Shift-F12" },
     toggleComment: { key: "Mod-/" },
     goToLine: { key: "Ctrl-g" },
     format: { key: "Shift-Alt-f" },
@@ -75,6 +79,8 @@ const KEYS: Record<KeymapPreset, Partial<Record<Action, Key>>> = {
     // Oxygen documents no keys for Select Element or Go to Matching Tag;
     // the latter keeps VS Code's Go to Bracket key, as in Studio's preset.
     goToMatchingTag: { key: "Mod-Shift-\\" },
+    goToDefinition: { key: "F12" },
+    findReferences: { key: "Shift-F12" },
     toggleComment: { key: "Mod-Shift-," },
     goToLine: { key: "Mod-l" },
     format: { key: "Mod-Shift-p" },
@@ -89,6 +95,8 @@ const KEYS: Record<KeymapPreset, Partial<Record<Action, Key>>> = {
   xmlspy: {
     renameElement: { key: "F2" },
     goToMatchingTag: { key: "Mod-Shift-\\" },
+    goToDefinition: { key: "F12" },
+    findReferences: { key: "Shift-F12" },
     toggleComment: { key: "Mod-/" },
     goToLine: { key: "Ctrl-g" },
     format: { key: "Shift-Alt-f" },
@@ -160,7 +168,7 @@ export function presetKeys(actions: Partial<Record<Action, Command>>): Extension
   }
   // Studio's preset adds keys of its own only for actions the editors do
   // not bind themselves.
-  for (const action of ["renameElement", "goToMatchingTag"] as const) {
+  for (const action of ["renameElement", "goToMatchingTag", "goToDefinition", "findReferences"] as const) {
     const command = actions[action];
     const key = KEYS.studio[action];
     if (command && key) bindings.push({ key: key.key, mac: key.mac, run: (view) => current === "studio" && command(view) });

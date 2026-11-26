@@ -69,6 +69,9 @@ import { ELEMENT_ACTIONS, READING_ACTIONS } from "../editor/elementActions";
 import { unlogged } from "../lib/requests";
 import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { parseVariables } from "../lib/variables";
+import type { Found, FoundItem } from "../lib/found";
+import { locatablePath, readablePath, xpathStylesheet } from "../editor/xpath";
+import { pointersTo } from "../editor/idLinks";
 import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** The languages a tab that is not a file or a document can be. */
@@ -176,8 +179,13 @@ interface Explained {
 interface Tab extends Omit<StoredTab, "text"> {
   run: Run;
   explained: Explained;
-  view: "results" | "plan" | "messages" | "problems";
+  view: "results" | "plan" | "messages" | "problems" | "found";
   messages: Message[];
+  /** A document tab's last Found list: an XPath's nodes or an id's
+   * pointers (ST-12c). */
+  found?: Found;
+  /** The XPath expression last evaluated in the tab. */
+  xpathExpression?: string;
   /** A document tab's problems as last checked; none while checking. */
   problems?: Problem[];
   /** What the last schema check of a well-formed text found. */
@@ -1560,6 +1568,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,
     onShowProblems: () => patch(activeRef.current, () => ({ view: "problems" })),
+    onFound: (found) => patch(activeRef.current, () => ({ found, view: "found" })),
   };
 
   /** Asks the server for the outline of a document tab's schema when there
@@ -1811,6 +1820,46 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       )}
     </MoreButton>
   );
+
+  /** Evaluates `expression` on the active document tab's text as it is
+   * now, in the browser (`editor/xpath.ts`), and lists what it found. */
+  const evaluateXPath = async (expression: string) => {
+    const tab = active;
+    const id = tab.id;
+    const v = view.current;
+    if (!v || !expression.trim()) return;
+    const text = v.state.doc.toString();
+    const title = expression.trim();
+    patch(id, () => ({ xpathExpression: expression, view: "found", found: { kind: "xpath", title, items: [], total: 0, running: true } }));
+    const failed = (error: string) => patch(id, () => ({ found: { kind: "xpath", title, items: [], total: 0, error } }));
+    if (!VALIDATOR_BUILT) return failed("This Studio was built without its XPath processor.");
+    const abort = new AbortController();
+    try {
+      const done = await transformOffline(
+        {
+          stylesheet: xpathStylesheet(expression, text),
+          base: `${PROJECT_SCHEME}evaluate-xpath.xsl`,
+          source: text,
+          sourceBase: tab.file ? projectUri(tab.file.path) : `${PROJECT_SCHEME}${encodeURI(tab.title)}`,
+          parameters: {},
+          assertions: false,
+        },
+        tab.file?.project ?? project?.id,
+        abort.signal,
+        30_000,
+      );
+      const answer = JSON.parse(done.outputs[0]?.text ?? "{}") as { count: number; items: { path?: string; kind?: string; name?: string; text: string }[] };
+      const items: FoundItem[] = answer.items.map((i) => {
+        const at = i.path ? locate(text, locatablePath(i.path)) : undefined;
+        // A value, or a node locate cannot place, has no place to go to.
+        return { line: at?.line ?? 0, column: at?.column ?? 0, label: i.path ? readablePath(i.path) : (i.kind ?? "value"), text: i.text };
+      });
+      patch(id, () => ({ found: { kind: "xpath", title, items, total: answer.count } }));
+    } catch (e) {
+      const err = e instanceof OfflineTransformError ? `${e.code}: ${e.message}` : e instanceof Error ? e.message : String(e);
+      failed(err);
+    }
+  };
 
   /** Copies the path of elements to the cursor in the active document tab. */
   const copyXPath = () => {
@@ -2176,14 +2225,15 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           <div className="results-head">
             <div role="tablist" aria-label="Output" style={{ display: "flex", gap: 20 }}>
               {(active.stylesheet
-                ? (["results", "problems", "messages"] as const)
+                ? (["results", "problems", "found", "messages"] as const)
                 : isXml(active)
-                  ? (["problems", "messages"] as const)
+                  ? (["problems", "found", "messages"] as const)
                   : (["results", "plan", "messages"] as const)
               ).map((v) => (
                 <button key={v} type="button" role="tab" className="ptab" aria-selected={active.view === v} onClick={() => patch(active.id, () => ({ view: v }))}>
-                  {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : "Messages"}
+                  {v === "results" ? "Results" : v === "plan" ? "Plan" : v === "problems" ? "Problems" : v === "found" ? "Found" : "Messages"}
                   {v === "problems" && !!active.problems?.length && <span className="count">{active.problems.length}</span>}
+                  {v === "found" && !!active.found?.items.length && <span className="count">{active.found.total}</span>}
                   {v === "results" && run.items.length > 0 && <span className="count">{run.items.length}</span>}
                   {v === "results" && !!active.outputs?.length && <span className="count">{active.outputs.length}</span>}
                   {v === "messages" && active.messages.some((m) => m.kind === "error" || m.fromStylesheet) && <span className="count">{active.messages.length}</span>}
@@ -2278,6 +2328,21 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                   </div>
                 ))
               ))}
+            {active.view === "found" && (
+              <FoundList
+                found={active.found}
+                expression={active.xpathExpression ?? ""}
+                onExpression={(xpathExpression) => patch(active.id, () => ({ xpathExpression }))}
+                onEvaluate={(e) => void evaluateXPath(e)}
+                onGo={(item) => {
+                  const v = view.current;
+                  if (!v) return;
+                  const at = item.from ?? (item.line <= v.state.doc.lines ? Math.min(v.state.doc.line(item.line).from + item.column - 1, v.state.doc.length) : 0);
+                  v.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+                  v.focus();
+                }}
+              />
+            )}
             {active.view === "results" && active.stylesheet && (
               <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || active.sourceTab !== undefined || !!active.initialTemplate?.trim()} />
             )}
@@ -2479,6 +2544,18 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
       { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
       xml && { label: "Copy XPath", onSelect: () => copyXPath() },
+      xml && { label: "Evaluate XPath…", onSelect: () => patch(active.id, () => ({ view: "found", found: undefined })) },
+      xml && "-",
+      xml && { label: "Go to id", hint: actionKey("goToDefinition"), onSelect: command(elementCommands(() => undefined).goToDefinition) },
+      xml && {
+        label: "Find pointers to id",
+        hint: actionKey("findReferences"),
+        onSelect: () => {
+          const found = pointersTo(v);
+          if (found) patch(active.id, () => ({ found, view: "found" }));
+          else onStatus("Put the cursor on an id or a #pointer to find what points to it");
+        },
+      },
       ...(xml
         ? [
             "-" as const,
@@ -3117,4 +3194,63 @@ async function retrieveText(client: Client, ref: DocumentRef): Promise<{ text: s
   } catch {
     throw new Error(`${ref.database} / ${ref.path} is not UTF-8 text, so it cannot be edited. Download it instead.`);
   }
+}
+
+/** The Found tab of a document (ST-12c): an XPath to evaluate on the
+ * text, and what it or Find Pointers found, each entry a link to its place. */
+function FoundList({ found, expression, onExpression, onEvaluate, onGo }: { found?: Found; expression: string; onExpression(e: string): void; onEvaluate(e: string): void; onGo(item: FoundItem): void }) {
+  return (
+    <>
+      <form
+        className="xpath-bar"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onEvaluate(expression);
+        }}
+      >
+        <input
+          className="input small mono"
+          aria-label="XPath expression"
+          placeholder="XPath, such as //persName[@ref]"
+          value={expression}
+          autoFocus={!found}
+          spellCheck={false}
+          onChange={(e) => onExpression(e.target.value)}
+        />
+        <button type="submit" className="btn small" disabled={!expression.trim() || found?.running}>
+          Evaluate
+        </button>
+      </form>
+      {found && (
+        <div className="found-head">
+          {found.kind === "pointers" ? found.title : found.running ? "Evaluating…" : found.error ? "" : `${found.total} ${found.total === 1 ? "result" : "results"}${found.total > found.items.length ? `, the first ${found.items.length} shown` : ""}`}
+        </div>
+      )}
+      {found?.error && (
+        <div className="message" role="alert">
+          <pre>{found.error}</pre>
+        </div>
+      )}
+      {found && !found.running && !found.error && found.items.length === 0 && <div className="placeholder">{found.kind === "pointers" ? "Nothing points to this id." : "The expression found nothing."}</div>}
+      {!found && <div className="placeholder">Type an XPath expression and press Enter. Names without a prefix are in the document's own namespace. A click on a result goes to it.</div>}
+      {found?.items.map((item, i) => (
+        <div
+          key={i}
+          className="message problem found"
+          onClick={() => {
+            if (!window.getSelection()?.isCollapsed || item.line === 0) return;
+            onGo(item);
+          }}
+        >
+          <span className="code-name mono">{item.label}</span>
+          {item.text && <pre>{item.text}</pre>}
+          {item.line > 0 && (
+            <button type="button" className="where">
+              line {item.line}, column {item.column}
+            </button>
+          )}
+        </div>
+      ))}
+    </>
+  );
 }
