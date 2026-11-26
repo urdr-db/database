@@ -81,6 +81,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`partial-reads`](partial-reads.md) | 2026-11-20 | Documents read only for index hits are read in part when the query, with the functions it declares, provably looks only inside the hits |
 | [`path-index-lists`](path-index-lists.md) | 2026-11-20 | Path index entries are lists per path and document |
 | [`prefix-early-stop`](prefix-early-stop.md) | 2026-11-21 | Top-N prefix lookups stop reading the value index once nothing later can come first; values that would break that are filed apart (entry layout 4) |
+| [`preview-page`](preview-page.md) | 2026-11-26 | Studio shows a stylesheet's HTML output in a preview page with its own policy, loading web styles, images and fonts and running no scripts; Studio's policy stays as it is; the preview refreshes as the stylesheet or its source changes |
 | [`production-limits-profile`](production-limits-profile.md) | 2026-11-24 | The binary keeps its limits; the production guide recommends a profile, 32 queries at 1 GiB on 8 cores, 1-minute queries |
 | [`qt3-references`](qt3-references.md) | 2026-11-21 | BaseX and eXist-db run QT3 weekly through Urdr's runner and grader, charted per area next to Urdr |
 | [`query-schema-import`](query-schema-import.md) | 2026-11-23 | Server queries import XML Schemas by their `at` locations, read with the caller's rights as validation does, never agreeing to plain http; compiled schemas are cached server-wide by content |

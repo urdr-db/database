@@ -95,10 +95,11 @@ test("runs a new stylesheet over a stored document", async ({ page }) => {
   await expect(results.getByRole("listitem", { name: "index.xml" }).locator("pre")).toContainText('<entry n="7"/>');
   await expect(page.getByRole("tab", { name: /Results/ }).locator(".count")).toHaveText("2");
 
-  // HTML can be previewed as a page, in a sandbox.
+  // HTML can be previewed as a page, in a sandbox without Studio's origin
+  // (decision `preview-page`).
   await principal.getByRole("button", { name: "Preview" }).click();
   const frame = principal.locator("iframe");
-  await expect(frame).toHaveAttribute("sandbox", "");
+  await expect(frame).toHaveAttribute("sandbox", "allow-scripts");
   await expect(page.frameLocator(".output-preview").locator("h1")).toHaveText("Brief 7");
 
   // A static error is shown under Messages; Ctrl+Enter runs again.

@@ -6,6 +6,13 @@
 //!               [--out FILE] [--repeat N] [--stack MB] [name=value ...]
 //! ```
 //!
+//! With `--repeat N` the transformation runs N times in this process,
+//! as a server that is asked for it again and again: the compiled
+//! stylesheet is kept between the runs (decision `stylesheet-cache`), so
+//! every run after the first reads the stylesheet's texts, finds them
+//! unchanged, and only parses the source, transforms and serializes.
+//! Each run prints its own line.
+//!
 //! The transformation runs on a thread with the stack the server gives
 //! queries (`urdr_server::QUERY_THREAD_STACK`, 16 MB), unless `--stack`
 //! says otherwise. The thread says what it has, as the server's threads
@@ -20,7 +27,7 @@
 
 use std::path::PathBuf;
 
-use urdr_compare::xslt::{Job, run};
+use urdr_compare::xslt::{Job, run_kept};
 
 /// The server's allocator (`urdr-server`'s `main.rs`).
 #[cfg(target_os = "linux")]
@@ -81,8 +88,9 @@ fn main_on_thread() {
             },
         }
     }
+    let kept = urdr_xslt::StylesheetCache::default();
     for i in 0..repeat {
-        match run(&job) {
+        match run_kept(&job, &kept) {
             Ok((output, phases)) => {
                 eprintln!(
                     "{{\"run\":{i},\"compile_ms\":{:.1},\"prepare_ms\":{:.1},\"parse_ms\":{:.1},\"transform_ms\":{:.1},\"serialize_ms\":{:.1},\"total_ms\":{:.1},\"bytes\":{},\"documents\":{},\"messages\":{}}}",

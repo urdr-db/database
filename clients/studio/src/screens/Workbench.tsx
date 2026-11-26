@@ -33,6 +33,7 @@ import { checkOffline, find, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/o
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
+import { HtmlPreview } from "../components/HtmlPreview";
 import type { EditorState } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { UrdrError, type Client, type DocumentRef, type OutputMethod, type QueryOptions, type ResultItem, type SchemaOutline, type SourceSpan, type Transaction, type TransformOptions } from "@urdr/client";
@@ -73,7 +74,7 @@ import type { Found, FoundItem } from "../lib/found";
 import { locatablePath, readablePath, xpathStylesheet } from "../editor/xpath";
 import { pointersTo } from "../editor/idLinks";
 import { findReferences, goToDefinition, KIND_LABEL, outlineOf, storedRef, storedUri, type ModuleLanguage, type OutlineEntry } from "../editor/codeNavigation";
-import { isStylesheet, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
+import { isStylesheet, xmlStylesheetHref, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
 /** The languages a tab that is not a file or a document can be. */
 export type TabLanguage = "xquery" | "xpath" | "xslt";
@@ -102,6 +103,9 @@ export function guessLanguage(text: string): TabLanguage | undefined {
 
 /** Items shown before the user asks for all of them. */
 export const FIRST_ITEMS = 100;
+/** How long after the last change a preview runs its stylesheet again. */
+const REFRESH_DELAY = 600;
+
 /** How long a document tab's schema outline is used before it is asked
  * for again while the text is checked. */
 const OUTLINE_AGE = 30_000;
@@ -196,6 +200,13 @@ interface Tab extends Omit<StoredTab, "text"> {
   saving?: boolean;
   /** A stylesheet tab's outputs from its last run. */
   outputs?: Output[];
+  /** Which of them are shown as pages, by their place in `outputs`. While
+   * any is, the tab runs again as its text, its Source tab or the project
+   * changes. */
+  previews?: number[];
+  /** A stylesheet tab opened to preview an XML tab through its
+   * `xml-stylesheet`: it runs once its text is read. */
+  pendingRun?: boolean;
   tx?: OpenTransaction;
   /** A file tab whose text does not fit the kind its name gives it. */
   kindWarning?: string;
@@ -1320,7 +1331,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
    * that its imports and relative `doc()` calls resolve there. Not logged
    * in, it runs in the browser, reading its modules and documents from
    * the project (decision `offline-transform`). */
-  const transform = async (tab: Tab, text: string) => {
+  const transform = async (tab: Tab, text: string, refresh = false) => {
     const id = tab.id;
     if (!client && !VALIDATOR_BUILT) return offline(id);
     const schema = schemaNotStylesheet(text);
@@ -1354,9 +1365,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             : { kind: "info", code: "xsl:message", text, fromStylesheet: true },
         ),
     };
-    const sourceTab = tab.sourceTab !== undefined ? tabs.find((t) => t.id === tab.sourceTab) : undefined;
+    const sourceTab = tab.sourceTab !== undefined ? tabsRef.current.find((t) => t.id === tab.sourceTab) : undefined;
     if (tab.sourceTab !== undefined && !sourceTab) {
-      note(id, { kind: "error", text: "The tab picked as Source is closed. Pick another Source." }, true);
+      note(id, { kind: "error", text: "The tab picked as Source is closed. Pick another Source." }, !refresh);
       onStatus("Not run");
       return;
     }
@@ -1374,8 +1385,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     else if (tab.initialMode?.trim()) options.initialMode = tab.initialMode.trim();
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
     const sheet = tab.document ? { database: tab.document.database, path: tab.document.path, text } : { text };
-    patch(id, (t) => ({ run: { ...IDLE, status: "running" }, outputs: [], view: "results", messages: t.messages.filter((m) => !m.fromStylesheet) }));
-    onStatus("Transforming…");
+    // A refresh keeps the outputs and the tab's view until the new ones
+    // come, so the preview stays while the text is being typed.
+    patch(id, (t) =>
+      refresh
+        ? { run: { ...t.run, status: "running" }, messages: t.messages.filter((m) => !m.fromStylesheet) }
+        : { run: { ...IDLE, status: "running" }, outputs: [], view: "results", messages: t.messages.filter((m) => !m.fromStylesheet) },
+    );
+    onStatus(refresh ? "Refreshing the preview…" : "Transforming…");
     const started = performance.now();
     // In the browser: the files are the project's, read at `project:/`.
     const inBrowser = async (): Promise<Output[]> => {
@@ -1410,7 +1427,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       const elapsedMs = performance.now() - started;
       if (e instanceof DOMException && e.name === "TimeoutError") {
         const m: Message = { kind: "error", text: `The run took longer than its timeout of ${formatMs(tab.timeoutMs)} and was stopped.` };
-        patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...said, ...t.messages] }));
+        patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: refresh ? t.view : "messages", messages: [m, ...said, ...t.messages] }));
         onStatus("Timed out");
         return;
       }
@@ -1426,9 +1443,10 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
           : err instanceof OfflineTransformError
             ? { kind: "error", code: err.code, text: err.message }
             : { kind: "error", text: err.message };
-      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: "messages", messages: [m, ...said, ...t.messages] }));
-      onStatus(m.code ? `Failed: ${m.code}` : "Failed");
-      if (m.span && view.current && !m.span.moduleUri && id === activeRef.current) showError(view.current, m.span, m.text);
+      patch(id, (t) => ({ run: { ...t.run, status: "failed", elapsedMs }, view: refresh ? t.view : "messages", messages: [m, ...said, ...t.messages] }));
+      onStatus(refresh ? `Preview not refreshed: ${m.code ?? "the run failed"}; see Messages` : m.code ? `Failed: ${m.code}` : "Failed");
+      // While typing, the cursor stays where it is.
+      if (!refresh && m.span && view.current && !m.span.moduleUri && id === activeRef.current) showError(view.current, m.span, m.text);
       if (err.name === "ConnectionClosedError" || (err instanceof UrdrError && err.fatal)) onDisconnected();
     } finally {
       if (aborts.current.get(id) === abort) aborts.current.delete(id);
@@ -1544,6 +1562,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       if (tab?.document && !tab.loading && !!tab.document.dirty !== dirty) patch(id, (t) => ({ document: { ...t.document!, dirty } }));
       if (tab?.file) writeSoon(id);
       if (tab?.view === "outline") outlineSoon();
+      refreshFor(id);
       detectSoon(id, text);
       save(tabs);
     },
@@ -1898,6 +1917,74 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (!path) return onStatus("Put the cursor inside an element to copy its XPath");
     void navigator.clipboard?.writeText(path);
     onStatus(`Copied ${path}`);
+  };
+
+  /** A stylesheet tab showing a preview runs again a moment after its
+   * text, its Source tab's text or a project file changes, so the page
+   * follows the edits. */
+  const refreshTimers = useRef(new Map<number, number>());
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
+  const refreshSoon = (id: number) => {
+    const t = tabsRef.current.find((x) => x.id === id);
+    if (!t?.stylesheet || !t.previews?.length || t.loading || t.pendingRun) return;
+    window.clearTimeout(refreshTimers.current.get(id));
+    refreshTimers.current.set(
+      id,
+      window.setTimeout(() => {
+        refreshTimers.current.delete(id);
+        const now = tabsRef.current.find((x) => x.id === id);
+        if (now?.stylesheet && now.previews?.length) void transformRef.current(now, tabText(id), true);
+      }, REFRESH_DELAY),
+    );
+  };
+  /** Refreshes the previews that read the tab `changed`. */
+  const refreshFor = (changed: number) => {
+    for (const t of tabsRef.current) if (t.id === changed || t.sourceTab === changed) refreshSoon(t.id);
+  };
+  useEffect(
+    () =>
+      onProjectChange(() => {
+        for (const t of tabsRef.current) if (t.stylesheet && t.previews?.length) refreshSoon(t.id);
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  // A stylesheet tab opened for a preview runs once its text is read.
+  useEffect(() => {
+    const t = tabs.find((x) => x.pendingRun && !x.loading);
+    if (!t) return;
+    patch(t.id, () => ({ pendingRun: undefined }));
+    if (t.stylesheet) void transform(t, tabText(t.id));
+    else onStatus(`${t.title} is not a stylesheet`);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs]);
+
+  /** Previews the active XML tab through the stylesheet its
+   * `xml-stylesheet` instruction names: a project file or a stored
+   * document, opened in a stylesheet tab with this tab as its Source. */
+  const previewWithStylesheet = () => {
+    const xml = active;
+    const href = xmlStylesheetHref(tabText(xml.id));
+    if (!href) return onStatus("The document has no xml-stylesheet instruction for an XSLT stylesheet");
+    let uri: string;
+    try {
+      uri = new URL(href, moduleUri(xml)).href;
+    } catch {
+      return onStatus(`${href} is not an address Studio can read`);
+    }
+    const projectId = xml.file?.project ?? project?.id;
+    const tabOf = () => tabsRef.current.find((t) => (t.file || t.document) && moduleUri(t) === uri && (!t.file || t.file.project === projectId));
+    if (!tabOf()) {
+      const stored = storedRef(uri);
+      if (stored) openDocument({ database: stored.database, path: stored.path });
+      else if (uri.startsWith(PROJECT_SCHEME) && projectId !== undefined) openFile({ project: projectId, path: decodeURI(uri.slice(PROJECT_SCHEME.length)) });
+      else return onStatus(`${href} is not in the project or the database; open it as a stylesheet tab and pick this tab as its Source`);
+    }
+    const sheet = tabOf();
+    if (!sheet) return;
+    patch(sheet.id, () => ({ sourceTab: xml.id, context: null, previews: [0], view: "results", pendingRun: true }));
+    switchTo(sheet.id);
   };
 
   /** Reads an included or imported module, for code navigation: an open
@@ -2509,7 +2596,14 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
             )}
             {showOutline && <OutlineList entries={outline} onGo={(e) => reveal(active.id, e.from, e.to)} />}
             {active.view === "results" && active.stylesheet && (
-              <Outputs outputs={active.outputs ?? []} status={run.status} name={active.title} hasSource={!!active.context || active.sourceTab !== undefined || !!active.initialTemplate?.trim()} />
+              <Outputs
+                outputs={active.outputs ?? []}
+                status={run.status}
+                name={active.title}
+                hasSource={!!active.context || active.sourceTab !== undefined || !!active.initialTemplate?.trim()}
+                previews={active.previews ?? []}
+                onPreview={(i) => patch(active.id, (t) => ({ previews: t.previews?.includes(i) ? t.previews.filter((x) => x !== i) : [...(t.previews ?? []), i] }))}
+              />
             )}
             {active.view === "results" &&
               !active.stylesheet &&
@@ -2709,6 +2803,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       { label: "Comment line", hint: actionKey("toggleComment"), onSelect: command(toggleComment) },
       { label: "Find and replace", hint: `${mod}F`, onSelect: command(openSearchPanel) },
       { label: "Go to line", hint: actionKey("goToLine"), onSelect: command(gotoLine) },
+      xml && !active.stylesheet && !!xmlStylesheetHref(text) && { label: "Preview with its stylesheet", onSelect: previewWithStylesheet },
       xml && { label: "Copy XPath", onSelect: () => copyXPath() },
       xml && { label: "Evaluate XPath…", onSelect: () => patch(active.id, () => ({ view: "found", found: undefined })) },
       (xml || !!language) && "-",
@@ -3277,8 +3372,22 @@ function ParametersForm({
  * highlighted text or, for HTML, as a page in a sandbox that runs no
  * scripts; it keeps Studio's content security policy, so it loads nothing
  * from other sites. */
-function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; status: Status; name: string; hasSource: boolean }) {
-  const [previews, setPreviews] = useState<Set<number>>(new Set());
+function Outputs({
+  outputs,
+  status,
+  name,
+  hasSource,
+  previews,
+  onPreview,
+}: {
+  outputs: Output[];
+  status: Status;
+  name: string;
+  hasSource: boolean;
+  /** The outputs shown as pages, by their place. */
+  previews: number[];
+  onPreview(i: number): void;
+}) {
   if (!outputs.length) {
     return (
       <div className="placeholder">
@@ -3302,7 +3411,7 @@ function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; stat
   return (
     <ol className="outputs">
       {outputs.map((o, i) => {
-        const preview = previews.has(i) && previewable(o);
+        const preview = previews.includes(i) && previewable(o);
         const label = o.href || "Principal result";
         return (
           <li key={i} className="output" aria-label={label}>
@@ -3319,13 +3428,8 @@ function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; stat
                     type="button"
                     className="btn ghost"
                     aria-pressed={preview}
-                    onClick={() =>
-                      setPreviews((p) => {
-                        const n = new Set(p);
-                        if (!n.delete(i)) n.add(i);
-                        return n;
-                      })
-                    }
+                    title={preview ? undefined : "Shown as a page, and refreshed as you edit the stylesheet or its source"}
+                    onClick={() => onPreview(i)}
                   >
                     {preview ? "Show source" : "Preview"}
                   </button>
@@ -3339,7 +3443,7 @@ function Outputs({ outputs, status, name, hasSource }: { outputs: Output[]; stat
               </span>
             </div>
             {preview ? (
-              <iframe className="output-preview" title={`Preview of ${label}`} sandbox="" srcDoc={o.text} />
+              <HtmlPreview title={`Preview of ${label}`} html={o.text} />
             ) : (
               <pre>{highlighted(o.text, outputKind(o))}</pre>
             )}
