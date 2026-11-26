@@ -419,19 +419,17 @@ fn fits_as_it_is(item: &Item, ty: &SeqType) -> bool {
     }
 }
 
-/// Evaluates a function body with its parameters bound.
-fn invoke_body(
+/// The variables of a function body: `env` and each parameter bound to
+/// its argument, converted to the declared type (XQuery 3.1, section
+/// 3.1.5.2).
+#[inline(always)]
+fn bind_parameters(
     params: &[Param],
-    ret: Option<&SeqType>,
-    body: &Op,
     mut env: Env,
     args: Vec<Sequence>,
     cx: &Cx<'_>,
     span: Span,
-) -> R<Returned> {
-    let _depth = cx.q.enter(span)?;
-    // Every call is a chance to stop a long-running query.
-    cx.q.ctx.interrupt.check(span)?;
+) -> R<Env> {
     for (p, value) in params.iter().zip(args) {
         let what = || format!("the argument for ${}", p.var.name);
         let as_it_is = match (&p.ty, value.as_slice()) {
@@ -469,14 +467,58 @@ fn invoke_body(
         };
         env = env.bind(p.var.id, value);
     }
-    let inner = Cx {
+    Ok(env)
+}
+
+/// The context the body of a function runs in: no focus, the module's
+/// own static context, and `env` for its variables.
+#[inline(always)]
+fn body_context<'q>(cx: &Cx<'q>, env: Env) -> Cx<'q> {
+    Cx {
         q: Rc::clone(&cx.q),
         focus: None,
         env,
         scope: None,
         xpath1: None,
         collation: None,
-    };
+    }
+}
+
+/// Enters a call of declared function `f` for a caller that evaluates
+/// the body itself ([`crate::construct`] builds it into an open node):
+/// what [`call_declared`] does before the body runs. The call counts
+/// against the nesting limit for as long as the first value returned is
+/// held; the second is the context of the body.
+///
+/// The caller sees to it that the function has a body, no declared
+/// result type and no memo.
+pub(crate) fn enter_declared<'a, 'q>(
+    f: &urdr_xq_plan::UserFunction,
+    args: Vec<Sequence>,
+    cx: &'a Cx<'q>,
+    span: Span,
+) -> R<(crate::eval::Depth<'a>, Cx<'q>)> {
+    let depth = cx.q.enter(span)?;
+    // Every call is a chance to stop a long-running query.
+    cx.q.ctx.interrupt.check(span)?;
+    let env = bind_parameters(&f.params, Env::default(), args, cx, span)?;
+    Ok((depth, body_context(cx, env)))
+}
+
+/// Evaluates a function body with its parameters bound.
+fn invoke_body(
+    params: &[Param],
+    ret: Option<&SeqType>,
+    body: &Op,
+    env: Env,
+    args: Vec<Sequence>,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Returned> {
+    let _depth = cx.q.enter(span)?;
+    // Every call is a chance to stop a long-running query.
+    cx.q.ctx.interrupt.check(span)?;
+    let inner = body_context(cx, bind_parameters(params, env, args, cx, span)?);
     // A body of at most one item, such as `$x + 1`, gives it without a
     // stream and a list. It counts against the memory limit as an item
     // collected from a stream does.
@@ -916,6 +958,14 @@ pub(crate) fn partial(function: &Op, args: &[Option<Op>], cx: &Cx<'_>, span: Spa
 }
 
 pub(crate) fn dynamic_call(function: &Op, args: &[Op], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let f = called(function, cx, span)?;
+    let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
+    apply(&f, args, cx, span)
+}
+
+/// What a dynamic function call calls: the one item `function` gives,
+/// which must not be an updating function.
+pub(crate) fn called(function: &Op, cx: &Cx<'_>, span: Span) -> R<Item> {
     let mut f = values(function, cx)?;
     if f.len() != 1 {
         return Err(type_error(
@@ -931,8 +981,22 @@ pub(crate) fn dynamic_call(function: &Op, args: &[Op], cx: &Cx<'_>, span: Span) 
             span,
         ));
     }
-    let args = args.iter().map(|a| values(a, cx)).collect::<R<Vec<_>>>()?;
-    apply(&f, args, cx, span)
+    Ok(f)
+}
+
+/// The number of the declared function whose body a call of `f` with
+/// `arity` arguments runs with nothing before or after it, as a call by
+/// name does: `f` is a named reference (`local:f#1`) to a function of
+/// the running program, and not a partial application or a coerced
+/// item, and takes that many arguments.
+pub(crate) fn declared(f: &Item, arity: usize, cx: &Cx<'_>) -> Option<usize> {
+    let Item::Function(func) = f else {
+        return None;
+    };
+    match func.body().downcast_ref::<Callable>() {
+        Some(Callable::User(p, i, _)) if *p == cx.q.program && func.arity() == arity => Some(*i),
+        _ => None,
+    }
 }
 
 /// Whether `f` is an updating function item (XQuery Update 3.0): a

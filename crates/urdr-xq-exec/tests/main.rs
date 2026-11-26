@@ -11,6 +11,7 @@ mod analyze_string_zero_length;
 mod attributes_first;
 mod built_in_place;
 mod builtin_arguments;
+mod calls_built_in_place;
 mod collations;
 mod constructors;
 mod conversions_and_ranges;

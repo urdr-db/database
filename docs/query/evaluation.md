@@ -1107,9 +1107,31 @@ same namespaces, and the errors are the same (`Builder::walk` in
 `construct.rs`; `crates/urdr-xq-exec/tests/built_in_place.rs` asks each
 case both ways). This holds under `copy-namespaces preserve, inherit`,
 the default, and where the construction mode does not change on the
-way. Otherwise, and for the nodes of every other
-expression (a variable, a function call, a path), the nodes are copied,
-a document node giving its children.
+way.
+
+A call of a declared function on that way is gone through as well: the
+arguments are computed and converted, the call counts against the
+nesting limit, and the function's body is built into the open node as
+if it were written there, with the function's own variables and without
+the caller's context item (`Builder::call`;
+`crates/urdr-xq-exec/tests/calls_built_in_place.rs`). So each `a` that
+`local:row` makes in `<r>{ for $x in $in return local:row($x) }</r>` is
+built once, in `r`. This is for a function that declares no result type,
+keeps no results and makes no updates: a declared result type is checked
+against the whole result, which then has to exist first. A dynamic call
+is gone through in the same way where its function item is a named
+reference to such a function (`local:row#1`, as in the tables of
+template rules the XSLT compiler writes); a partial application, an
+inline function or any other item is called as anywhere else. One thing can
+be seen from outside. Items are added as the body gives them, so where a
+body gives an item that cannot be added (an attribute after an element,
+say) and raises an error of its own later, the error reported is the
+first of the two and no longer the second. XQuery leaves the choice open
+(section 2.3.4).
+
+Otherwise, and for the nodes of every other expression (a variable, a
+path, a call of any other function), the nodes are copied, a document
+node giving its children.
 
 The walk also goes through `urdr:attributes-first`, which XSLT puts
 around the content of the elements it makes. The function is then not

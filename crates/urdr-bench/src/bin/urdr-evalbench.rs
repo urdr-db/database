@@ -125,6 +125,15 @@ const CASES: &[Case] = &[
         },
     },
     Case {
+        name: "construct-call",
+        what: "the same element, made by a declared function called inside the parent",
+        work: Work::Loop {
+            query: "declare function local:a($i) { <a b=\"{$i}\"><c>{$i}</c></a> }; \
+                    <r>{ for $i in 1 to TURNS return local:a($i) }</r>/a",
+            per_turn: 0.2,
+        },
+    },
+    Case {
         name: "walk",
         what: "an element reached on `//*`",
         work: Work::Document {
