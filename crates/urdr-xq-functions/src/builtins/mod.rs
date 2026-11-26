@@ -16,6 +16,7 @@ mod datetime;
 mod deep_equal;
 mod format_datetime;
 mod format_number;
+mod grouping;
 
 pub use format_number::{DecimalFormat, format_number};
 mod ietf_date;
@@ -198,7 +199,7 @@ pub fn call(f: &BuiltinFunction, args: &[Sequence], cx: &dyn Context) -> XdmResu
         Namespace::Math => numeric::math(f.local, args),
         Namespace::Map => maps::call(f.local, args),
         Namespace::Array => arrays::call(f.local, args),
-        Namespace::Urdr => urdr::call(f.local, args),
+        Namespace::Urdr => urdr::call(f.local, args, cx),
         // The evaluator runs them: they need the query's state.
         Namespace::Ft | Namespace::Validate | Namespace::Xpath | Namespace::File => None,
     };

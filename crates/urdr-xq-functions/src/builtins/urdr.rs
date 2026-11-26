@@ -11,14 +11,21 @@
 //! `fn:stream-available` runs on, and `urdr:simple-content`, the string
 //! XSLT makes of the content of an attribute or text node.
 //! `urdr:format-numbers`, which `xsl:number` writes its numbers with, is
-//! in [`super::xsl_number`].
+//! in [`super::xsl_number`], and `urdr:group-by` and `urdr:group-adjacent`,
+//! which find the groups of `xsl:for-each-group`, in [`super::grouping`].
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
 
-use super::{atomic_string, atomize_item, opt_string, required_string, string, type_error};
+use super::{
+    Context, atomic_string, atomize_item, opt_string, required_string, string, type_error,
+};
 
-pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>> {
+pub(super) fn call(
+    local: &str,
+    args: &[Sequence],
+    cx: &dyn Context,
+) -> Option<XdmResult<Sequence>> {
     if local == "analyze-string" {
         return Some(super::analyze::analyze_string_zero_length(args));
     }
@@ -39,6 +46,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "simple-content" {
         return Some(simple_content(args));
+    }
+    if local == "group-by" || local == "group-adjacent" {
+        return Some(super::grouping::call(local, args, cx));
     }
     let uri = match local {
         "unparsed-entity-uri" => true,

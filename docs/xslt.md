@@ -578,9 +578,14 @@ stylesheet text
      `xsl:text` and `xsl:value-of`, in sequence or under `xsl:if` and
      `xsl:choose`) is not built as nodes at all: the instruction takes
      the strings joined, as the merged text node would hold them;
-   - `xsl:for-each-group group-by` with the codepoint collation and
-     without `composite` builds a map from each key to the positions of
-     its items in one pass, so grouping is linear in the population;
+   - `xsl:for-each-group` with the codepoint collation (no `collation`,
+     or the codepoint collation by name) finds its groups with one
+     built-in function, in one pass over the keys of the population:
+     `urdr:group-by` for `group-by` without `composite`, and
+     `urdr:group-adjacent` for `group-adjacent`. With another collation,
+     and for composite `group-by` keys, generated code compares each
+     key with the keys of the groups found so far. Without `xsl:sort`
+     the groups are not sorted at all;
    - sort keys are evaluated with the sorted item as the context item,
      its position as `position()` and the population size as `last()`.
      `lang` and `case-order` without a `collation` choose the UCA

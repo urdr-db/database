@@ -6517,14 +6517,20 @@ impl Gen<'_> {
         ]
         .map(|b| self.fresh(b));
         let q = |v: &Name| format!("$Q{{{GEN_NS}}}{}", v.local);
-        let ix = self.fresh("ix");
         let (sv, nv, klv, ksv, stv, jv) = (q(&s), q(&n), q(&kl), q(&ks), q(&starts), q(&j));
-        let ixv = q(&ix);
         // A computed collation is evaluated once, before grouping.
         let mut computed_collation = None;
+        // The codepoint collation by name is the one used without a name.
+        let named = |c: &str| {
+            if c == CODEPOINT_COLLATION {
+                String::new()
+            } else {
+                format!(", '{}'", c.replace('\'', "''"))
+            }
+        };
         let coll = match x.attr("collation") {
             Some(_) => match avt_text(x, "collation") {
-                Some(c) => format!(", '{}'", c.replace('\'', "''")),
+                Some(c) => named(&c),
                 None => {
                     let c = self.avt_attr(x, "collation")?.unwrap_or_else(empty);
                     computed_collation = Some((cv.clone(), fn_("string", vec![c])));
@@ -6535,15 +6541,23 @@ impl Gen<'_> {
                 .settings
                 .default_collation
                 .as_deref()
-                .map(|c| format!(", '{}'", c.replace('\'', "''")))
+                .map(named)
                 .unwrap_or_default(),
         };
         let mut holes = vec![("_sel", sel)];
-        // The keys of each item, as an array per position.
-        let mut keyed = |g: &mut Self, attr: &str, adjacent: bool| -> Result<()> {
+        // The keys of each item, as an array per position. For a built-in
+        // function (`found`), which atomizes them itself, the array
+        // holds what the expression gives, evaluated with the population
+        // as the focus, unless the key must be checked to be one value.
+        let mut keyed = |g: &mut Self, attr: &str, adjacent: bool, found: bool| -> Result<()> {
             let Some(mut k) = g.x(x, attr)? else {
                 return Ok(());
             };
+            if found && (composite || !adjacent) {
+                let text = format!("{sv} ! [$Q{{{GEN_NS}}}_key]");
+                holes.push(("_kl", parse_template(&text, vec![("_key", k)])?));
+                return Ok(());
+            }
             let p = gname("p");
             bind_focus(&mut k, &p, &n);
             let one = if adjacent && !composite {
@@ -6562,8 +6576,39 @@ impl Gen<'_> {
         };
         // How the groups are found: (the number of groups, group j, its
         // key).
-        let (count, group, group_key) = if x.attr("group-by").is_some() {
-            keyed(self, "group-by", false)?;
+        // With the codepoint collation one built-in function finds the
+        // groups from the keys, each as an array of its key and its
+        // items: `urdr:group-by` (not for composite keys) and
+        // `urdr:group-adjacent`.
+        let found = |function: &str| {
+            parse_template(
+                &format!(
+                    "Q{{{}}}{function}({sv}, {klv})",
+                    urdr_xq_functions::URDR_NAMESPACE
+                ),
+                Vec::new(),
+            )
+        };
+        let of_found = || {
+            (
+                format!("count({ksv})"),
+                format!("{ksv}[{jv}]?2"),
+                format!("{ksv}[{jv}]?1"),
+            )
+        };
+        let (count, group, group_key) = if x.attr("group-by").is_some()
+            && !composite
+            && coll.is_empty()
+        {
+            keyed(self, "group-by", false, true)?;
+            holes.push(("_ks", found("group-by")?));
+            of_found()
+        } else if x.attr("group-adjacent").is_some() && coll.is_empty() {
+            keyed(self, "group-adjacent", true, true)?;
+            holes.push(("_ks", found("group-adjacent")?));
+            of_found()
+        } else if x.attr("group-by").is_some() {
+            keyed(self, "group-by", false, false)?;
             let distinct = if composite {
                 format!(
                     "fold-left({klv}, [], function($a, $k) {{ if (some $x in $a?* satisfies deep-equal($x, $k{coll})) then $a else array:append($a, $k) }})?*"
@@ -6577,29 +6622,11 @@ impl Gen<'_> {
             } else {
                 format!("some $x in {klv}[$p]?* satisfies deep-equal($x, {ksv}[{jv}]?*{coll})")
             };
-            let group = if composite || !coll.is_empty() {
-                format!("for $p in 1 to {nv} return if ({member}) then {sv}[$p] else ()")
-            } else {
-                // With the codepoint collation, the positions of each
-                // key's items are found in one pass, as map entries:
-                // map keys compare as distinct-values compares atomic
-                // values here.
-                holes.push((
-                    "_ix",
-                    parse_template(
-                        &format!(
-                            "map:merge(for $p in 1 to {nv}, $k in distinct-values({klv}[$p]?*) \
-                               return map:entry($k, $p), map {{ 'duplicates': 'combine' }})"
-                        ),
-                        Vec::new(),
-                    )?,
-                ));
-                format!("for $p in {ixv}({ksv}[{jv}]?*) return {sv}[$p]")
-            };
+            let group = format!("for $p in 1 to {nv} return if ({member}) then {sv}[$p] else ()");
             (format!("count({ksv})"), group, format!("{ksv}[{jv}]?*"))
         } else {
             let start_at = if x.attr("group-adjacent").is_some() {
-                keyed(self, "group-adjacent", true)?;
+                keyed(self, "group-adjacent", true, false)?;
                 format!("not(deep-equal({klv}[$Q{{{GEN_NS}}}p], {klv}[$Q{{{GEN_NS}}}p - 1]{coll}))")
             } else if let Some(pattern) = pattern_attr(x, "group-starting-with") {
                 let pattern = self.prepare_pattern(pattern.clone());
@@ -6658,41 +6685,45 @@ impl Gen<'_> {
         bind_group(&mut b, &grp, keyed);
         bind_focus(&mut b, &pos, &last);
         let (grpv, keyv, posv, orderv, lastv) = (q(&grp), q(&key), q(&pos), q(&order), q(&last));
-        let ordered = ex(ExprKind::Flwor {
-            clauses: vec![
-                Clause::For(vec![ForBinding {
-                    var: j.clone(),
-                    ty: None,
-                    allowing_empty: false,
-                    position: None,
-                    expr: parse_template(&format!("1 to {count}"), Vec::new())?,
-                }]),
-                Clause::Let(vec![
-                    LetBinding {
-                        var: grp.clone(),
+        let ordered = if specs.is_empty() {
+            // No `xsl:sort`: the groups in the order they are found.
+            parse_template(&format!("1 to {count}"), Vec::new())?
+        } else {
+            ex(ExprKind::Flwor {
+                clauses: vec![
+                    Clause::For(vec![ForBinding {
+                        var: j.clone(),
                         ty: None,
-                        expr: parse_template(&group, Vec::new())?,
+                        allowing_empty: false,
+                        position: None,
+                        expr: parse_template(&format!("1 to {count}"), Vec::new())?,
+                    }]),
+                    Clause::Let(vec![
+                        LetBinding {
+                            var: grp.clone(),
+                            ty: None,
+                            expr: parse_template(&group, Vec::new())?,
+                        },
+                        LetBinding {
+                            var: key.clone(),
+                            ty: None,
+                            expr: parse_template(&group_key, Vec::new())?,
+                        },
+                    ]),
+                    Clause::OrderBy {
+                        stable: true,
+                        specs,
                     },
-                    LetBinding {
-                        var: key.clone(),
-                        ty: None,
-                        expr: parse_template(&group_key, Vec::new())?,
-                    },
-                ]),
-                Clause::OrderBy {
-                    stable: true,
-                    specs,
-                },
-            ],
-            ret: Box::new(var(j.clone())),
-        });
+                ],
+                ret: Box::new(var(j.clone())),
+            })
+        };
         holes.push(("_order", ordered));
         holes.push(("_body", b));
         let text = format!(
             "let {sv} := $Q{{{GEN_NS}}}_sel, {nv} := count({sv}) \
              let {klv} := {kl_hole} \
              let {ksv} := {ks_hole} \
-             let {ixv} := {ix_hole} \
              let {stv} := {st_hole} \
              let {orderv} := $Q{{{GEN_NS}}}_order \
              let {lastv} := count({orderv}) \
@@ -6701,7 +6732,6 @@ impl Gen<'_> {
              return {grpv}[1] ! ($Q{{{GEN_NS}}}_body)",
             kl_hole = hole_or_empty(&holes, "_kl"),
             ks_hole = hole_or_empty(&holes, "_ks"),
-            ix_hole = hole_or_empty(&holes, "_ix"),
             st_hole = hole_or_empty(&holes, "_st"),
         );
         let mut grouped = parse_template(&text, holes)?;

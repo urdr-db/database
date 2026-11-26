@@ -1257,6 +1257,98 @@ fn grouping_many_items_by_key() {
 }
 
 #[test]
+fn groups_by_key_and_by_adjacent_keys() {
+    // With the codepoint collation one built-in function finds the
+    // groups; a named collation and composite `group-by` keys use
+    // generated code.
+    let source = r#"<l><i k="b" n="1">1</i><i k="a" n="1.0">2</i><i k="b" n="2">3</i><i k="b" n="2">4</i><i k="a" n="1">5</i><i n="3">6</i></l>"#;
+    let grouped = |attributes: &str, sort: &str| {
+        let body = format!(
+            r#"<xsl:template match="/"><out><xsl:for-each-group select="//i" {attributes}>{sort}<g k="{{current-grouping-key()}}" p="{{position()}}/{{last()}}">{{current-group()}}</g></xsl:for-each-group></out></xsl:template>"#
+        );
+        run(&body, source)
+            .replace("<out>", "")
+            .replace("</out>", "")
+            .replace("</g>", "|")
+            .replace("<g k=\"", "")
+            .replace("\" p=\"", " ")
+            .replace("\">", ": ")
+    };
+    let codepoint = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+    let by_k = "b 1/2: 1 3 4|a 2/2: 2 5|";
+    assert_eq!(grouped(r#"group-by="@k""#, ""), by_k);
+    assert_eq!(
+        grouped(&format!(r#"group-by="@k" collation="{codepoint}""#), ""),
+        by_k
+    );
+    assert_eq!(
+        grouped(
+            &format!(r#"group-by="@k" collation="{{'{codepoint}'}}""#),
+            ""
+        ),
+        by_k
+    );
+    assert_eq!(
+        grouped(
+            r#"group-by="@k""#,
+            r#"<xsl:sort select="current-grouping-key()"/>"#
+        ),
+        "a 1/2: 2 5|b 2/2: 1 3 4|"
+    );
+    assert_eq!(
+        grouped(
+            r#"group-by="@k""#,
+            r#"<xsl:sort select="count(current-group())" order="descending"/>"#
+        ),
+        by_k
+    );
+    // An item is in the group of each of its keys; untyped keys are
+    // strings, so `1` and `1.0` are two keys.
+    assert_eq!(
+        grouped(r#"group-by="@k, @n, @n""#, ""),
+        "b 1/6: 1 3 4|1 2/6: 1 5|a 3/6: 2 5|1.0 4/6: 2|2 5/6: 3 4|3 6/6: 6|"
+    );
+    assert_eq!(
+        grouped(
+            r#"group-by="Q{http://www.w3.org/2001/XMLSchema}decimal(@n)""#,
+            ""
+        ),
+        "1 1/3: 1 2 5|2 2/3: 3 4|3 3/3: 6|"
+    );
+    assert_eq!(
+        grouped(r#"group-by="@k, @n" composite="yes""#, ""),
+        "b 1 1/5: 1|a 1.0 2/5: 2|b 2 3/5: 3 4|a 1 4/5: 5|3 5/5: 6|"
+    );
+    let adjacent = "1 1/5: 1|1.0 2/5: 2|2 3/5: 3 4|1 4/5: 5|3 5/5: 6|";
+    assert_eq!(grouped(r#"group-adjacent="@n""#, ""), adjacent);
+    assert_eq!(
+        grouped(
+            &format!(r#"group-adjacent="@n" collation="{codepoint}""#),
+            ""
+        ),
+        adjacent
+    );
+    assert_eq!(
+        grouped(r#"group-adjacent="number(@n)""#, ""),
+        "1 1/4: 1 2|2 2/4: 3 4|1 3/4: 5|3 4/4: 6|"
+    );
+    assert_eq!(
+        grouped(r#"group-adjacent="@k, number(@n)" composite="yes""#, ""),
+        "b 1 1/5: 1|a 1 2/5: 2|b 2 3/5: 3 4|a 1 4/5: 5|3 5/5: 6|"
+    );
+    assert_eq!(
+        grouped(
+            r#"group-adjacent="number(@n)""#,
+            r#"<xsl:sort select="current-grouping-key()" order="descending"/>"#
+        ),
+        "3 1/4: 6|2 2/4: 3 4|1 3/4: 1 2|1 4/4: 5|"
+    );
+    // A group-adjacent key that is not one value.
+    let none = r#"<xsl:template match="/"><xsl:for-each-group select="//i" group-adjacent="@k">x</xsl:for-each-group></xsl:template>"#;
+    assert_eq!(error(none, source), "XTTE1100");
+}
+
+#[test]
 fn xslt_error_codes_for_engine_errors() {
     let doc_attr = r#"<xsl:template match="/"><xsl:document><xsl:attribute name="a"/></xsl:document></xsl:template>"#;
     assert_eq!(error(doc_attr, "<a/>"), "XTDE0420");

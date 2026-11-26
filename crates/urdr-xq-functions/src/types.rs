@@ -1110,6 +1110,18 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "group-adjacent",
+        &["item()*", "array(*)*"],
+        "array(*)*",
+    ),
+    (
+        Namespace::Urdr,
+        "group-by",
+        &["item()*", "array(*)*"],
+        "array(*)*",
+    ),
+    (
+        Namespace::Urdr,
         "guard",
         &["xs:string", "xs:string", "function() as item()*"],
         "item()*",

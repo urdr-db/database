@@ -28,6 +28,7 @@ mod format_places;
 mod fulltext;
 mod function_items_of_another_run;
 mod functions;
+mod grouping;
 mod host_counts;
 mod in_scope_namespaces;
 mod index;
