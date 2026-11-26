@@ -8,7 +8,9 @@ import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutt
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { bracketMatching, foldGutter, foldKeymap, indentOnInput, syntaxHighlighting } from "@codemirror/language";
 import { forceLinting, lintGutter, linter, type Diagnostic } from "@codemirror/lint";
-import { xml } from "@codemirror/lang-xml";
+import { xmlWithXPath } from "./xpathColours";
+import { pathAt } from "./elements";
+import { SCAN_LIMIT } from "./xmlComplete";
 import { highlighter } from "./highlight";
 import { editorTheme } from "./QueryEditor";
 import { checkWellFormed, type Problem } from "./xmlcheck";
@@ -16,7 +18,7 @@ import { checkReferences, mergeProblems } from "./xmlrefs";
 import { completion } from "./complete";
 import { commonActions, editingKeys } from "./keys";
 import { presetKeys } from "./keymaps";
-import { deleteElementTags, elementActions, joinElements, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
+import { deleteElementTags, elementActions, goToMatchingTag, joinElements, selectElement, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
 import { documentCompletions } from "./xmlComplete";
 import { attributeHover } from "./xmlHover";
 import type { SchemaOutline } from "@urdr/client";
@@ -28,6 +30,9 @@ export interface DocumentHandlers {
   onRun?(): void;
   onChange(tab: number, text: string): void;
   onCursor(line: number, column: number): void;
+  /** The path of elements to the caret (`/TEI/text/body/div[2]/p[3]`),
+   * shortly after it moves; undefined outside the root element. */
+  onCaretPath?(path: string | undefined): void;
   /** The text's problems, each time they are checked again. */
   onProblems(tab: number, problems: Problem[]): void;
   /** Further checks, such as the server's schema validation; called after
@@ -44,6 +49,17 @@ export interface DocumentHandlers {
   onShowProblems?(): void;
 }
 
+/** The path of elements to the caret in `state`, as the status line shows
+ * it; undefined outside the root element, or in a text too large to scan
+ * on every move. */
+export function caretPath(state: EditorState): string | undefined {
+  if (state.doc.length > SCAN_LIMIT) return undefined;
+  return pathAt(state.doc.toString(), state.selection.main.head);
+}
+
+/** How long after the caret stops the path is worked out again. */
+const PATH_DELAY = 150;
+
 /** The element actions of a document or stylesheet tab (issue #666),
  * by the name the keymap presets and menus use. */
 export function elementCommands(outline: () => SchemaOutline | undefined) {
@@ -52,6 +68,8 @@ export function elementCommands(outline: () => SchemaOutline | undefined) {
     surroundWithLastTag: surroundWithLastTag(outline),
     deleteElementTags,
     splitElement,
+    selectElement,
+    goToMatchingTag,
     joinElements,
     renameElement,
   };
@@ -106,6 +124,7 @@ export const CHECK_DELAY = 400;
 /** The extensions of the document tab `tab`; its handlers come through a
  * ref, so that the state stays valid while the workbench re-renders. */
 export function documentExtensions(handlers: { current: DocumentHandlers }, tab: number): Extension[] {
+  let pathTimer: ReturnType<typeof setTimeout> | undefined;
   return [
     lineNumbers(),
     foldGutter({ openText: "▾", closedText: "▸" }),
@@ -116,7 +135,8 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     indentOnInput(),
     bracketMatching(),
     lintGutter(),
-    xml(),
+    // XML, with the XPath in XSLT and Schematron attributes coloured.
+    xmlWithXPath(),
     // Overrides the XML support's own source, which knows no names.
     completion([documentCompletions(() => handlers.current.outline?.(tab))]),
     // Pointing at an attribute shows the values it may take.
@@ -177,6 +197,13 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
         const head = u.state.selection.main.head;
         const line = u.state.doc.lineAt(head);
         handlers.current.onCursor(line.number, head - line.from + 1);
+        clearTimeout(pathTimer);
+        const state = u.state;
+        pathTimer = setTimeout(() => {
+          // Still this tab's text: the view may show another tab by now.
+          // Other changes since (a lint mark, a hint) leave the path.
+          if (u.view.state.doc === state.doc) handlers.current.onCaretPath?.(caretPath(u.view.state));
+        }, PATH_DELAY);
       }
     }),
   ];

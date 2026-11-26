@@ -8,7 +8,7 @@
 import { EditorSelection, StateEffect, StateField, type ChangeSpec, type EditorState } from "@codemirror/state";
 import { EditorView, showTooltip, type Command, type Tooltip } from "@codemirror/view";
 import type { SchemaOutline } from "@urdr/client";
-import { deleteTags, elementAt, join, split, tagNames } from "./elements";
+import { deleteTags, elementAt, join, matchingTag, selectElement as selectElementRange, split, tagNames } from "./elements";
 import { elementChoices, type ElementChoice } from "./xmlComplete";
 
 /** A tag to wrap with: its name, what else its start tag says, and the
@@ -133,6 +133,30 @@ export const renameElement: Command = (view) => {
     return true;
   }
   view.dispatch({ selection: EditorSelection.create(ranges.map((r) => EditorSelection.range(r.start, r.end))), scrollIntoView: true });
+  return true;
+};
+
+/** Selects the element around the selection; again, the next one out. */
+export const selectElement: Command = (view) => {
+  const { from, to } = view.state.selection.main;
+  const r = selectElementRange(view.state.doc.toString(), from, to);
+  if (!r) {
+    say(view, "There is no element here to select.");
+    return true;
+  }
+  view.dispatch({ selection: { anchor: r.start, head: r.end }, scrollIntoView: true });
+  return true;
+};
+
+/** From a start tag to its end tag and back; elsewhere, to the start tag
+ * of the element around the cursor. */
+export const goToMatchingTag: Command = (view) => {
+  const to = matchingTag(view.state.doc.toString(), view.state.selection.main.head);
+  if (to === undefined) {
+    say(view, "There is no tag here to match.");
+    return true;
+  }
+  view.dispatch({ selection: { anchor: to }, scrollIntoView: true });
   return true;
 };
 
@@ -361,4 +385,9 @@ export const ELEMENT_ACTIONS = [
   { action: "deleteElementTags", label: "Delete element tags" },
   { action: "splitElement", label: "Split element" },
   { action: "joinElements", label: "Join elements" },
+  { action: "selectElement", label: "Select element" },
+  { action: "goToMatchingTag", label: "Go to matching tag" },
 ] as const;
+
+/** The element actions that change nothing, offered in a read-only tab. */
+export const READING_ACTIONS: ReadonlySet<string> = new Set(["renameElement", "selectElement", "goToMatchingTag"]);

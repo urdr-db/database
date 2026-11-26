@@ -43,12 +43,12 @@ let start = fromHash(window.location.hash);
  * key, so it lives outside App's state: only the status line's own span
  * draws again, not every page.
  */
-const cursor = (() => {
-  let value = "Ln 1, Col 1";
+function store<T>(initial: T) {
+  let value = initial;
   const listeners = new Set<() => void>();
   return {
     get: () => value,
-    set(v: string) {
+    set(v: T) {
       if (v === value) return;
       value = v;
       for (const f of listeners) f();
@@ -58,10 +58,36 @@ const cursor = (() => {
       return () => void listeners.delete(f);
     },
   };
-})();
+}
+
+const cursor = store("Ln 1, Col 1");
+
+/** The path of elements to the caret in a document tab (ST-12c), apart
+ * from the cursor for the same reason. */
+const caretPath = store<string | undefined>(undefined);
 
 function CursorPosition() {
   return <span>{useSyncExternalStore(cursor.subscribe, cursor.get)}</span>;
+}
+
+/** The caret's path in the status line; a click copies it. */
+function CaretPath({ onCopied }: { onCopied(path: string): void }) {
+  const path = useSyncExternalStore(caretPath.subscribe, caretPath.get);
+  if (!path) return null;
+  return (
+    <button
+      type="button"
+      className="caret-path"
+      title="Copy XPath"
+      aria-label={`Copy XPath ${path}`}
+      onClick={() => {
+        void navigator.clipboard?.writeText(path);
+        onCopied(path);
+      }}
+    >
+      {path}
+    </button>
+  );
 }
 
 const THEME_ICON = { system: "monitor", light: "sun", dark: "moon" } as const;
@@ -600,6 +626,9 @@ export function App() {
                 onCursor={(c) => {
                   if (current) cursor.set(c);
                 }}
+                onCaretPath={(p) => {
+                  if (current) caretPath.set(p);
+                }}
                 onLanguage={(label, pick) => {
                   // The same object when nothing changed, or each render would
                   // set it again.
@@ -688,6 +717,7 @@ export function App() {
         <span role="status">{status}</span>
         {shown === "query" && (
           <>
+            <CaretPath onCopied={(p) => setStatus(`Copied ${p}`)} />
             {language.pick ? (
               <span className="right">
                 <Select variant="quiet" label="Language" value={language.pick.value} options={TAB_LANGUAGES} onChange={(v) => language.pick?.set(v)} />

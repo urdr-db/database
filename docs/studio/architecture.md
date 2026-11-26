@@ -102,8 +102,24 @@ Surround with Tags lists the elements allowed where the selection is,
 from the same names completion uses (`elementChoices` in
 `xmlComplete.ts`: the schema outline merged with the document's own
 names), split into those that may also hold the selected content and
-the rest. Rename selects both tag names, so typing renames both. The
-right-click menu lists them all, with the preset's keys.
+the rest. Rename selects both tag names, so typing renames both.
+Select Element and Go to Matching Tag (ST-12c) come from the same scan,
+and so does the caret's path (`pathAt`), which the document editor
+reports shortly after the caret stops (`onCaretPath`) and the status
+line shows as a button that copies it. The right-click menu lists them
+all, with the preset's keys.
+
+**Format** (`format.ts`, ported from the extension and kept in step,
+behind `formatXml` in `xmlcheck.ts`) indents element-only content and
+keeps mixed content as written; Workbench passes it whether the schema
+outline lets an element hold text, so such an element is kept too.
+
+**XPath colours** (`xpathColours.ts`, ST-12c): the document editor's XML
+language nests the XQuery mode (`xqueryLanguage`) over the values of
+expression attributes, by name as the extension does, and over the
+`{…}` of attribute value templates in a stylesheet. Code that looks for
+an attribute at a position uses `resolve`, not `resolveInner`, so it
+stays out of those nested trees.
 
 **Attribute cards** (`xmlHover.ts`). Pointing at an attribute in a
 document tab shows the values the schema outline allows, the document's

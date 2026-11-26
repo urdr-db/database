@@ -638,11 +638,14 @@ your query tabs. If it is open already, Studio switches to its tab.
   `</`. In an attribute that refers to ids, the suggestions are the ids
   the document has, as `#id` in a TEI pointer, each with the element
   that has it.
-- **Format** (Shift+Alt+F) puts each element of element-only content on
-  its own line, indented. Text, mixed content such as
-  `<p>Dear <name>Ada</name>,</p>` and elements with
-  `xml:space="preserve"` keep every character, since a line break there
-  would change the text. Undo takes it back.
+- **Format** (Shift+Alt+F, or Ctrl+Shift+P with Oxygen's keys) puts
+  each element of element-only content on its own line, indented. Text,
+  mixed content such as `<p>Dear <name>Ada</name>,</p>`, `xsl:text`,
+  CDATA and elements with `xml:space="preserve"` keep every character,
+  since a line break there would change the text. When the document
+  names its schema, an element the schema lets hold text, such as a TEI
+  `<p>`, is kept as written even while it holds only elements. Undo
+  takes it back.
 - **Save** (Ctrl+S) stores the text. Studio does not save a document that
   is not well-formed. If someone saved or deleted the document since you
   opened it, the server refuses the save, and Studio asks before it
@@ -1041,6 +1044,8 @@ key each action has now.
 | Split element | menu | Alt+Shift+D (⌃⌥D) | menu |
 | Join elements | menu | Alt+Shift+J (⌘⌥J) | menu |
 | Rename element | F2 | F2 | F2 |
+| Select element | menu | menu | menu |
+| Go to matching tag | Ctrl+Shift+\ | Ctrl+Shift+\ | Ctrl+Shift+\ |
 | Comment the line | Ctrl+/ | Ctrl+Shift+, | Ctrl+/ |
 | Format | Shift+Alt+F | Ctrl+Shift+P | Shift+Alt+F |
 | Go to a line | Ctrl+G | Ctrl+L | Ctrl+G |
@@ -1078,6 +1083,20 @@ actions:
   gets the first's attributes, except `xml:id` and `id`.
 - **Join elements** joins the two elements on either side of the
   cursor, when they have the same name and attributes.
+- **Select element** selects the element around the cursor, tags and
+  all; again, the element around that.
+- **Go to matching tag** (Ctrl+Shift+\) jumps from a start tag to its
+  end tag and back; elsewhere, to the start tag of the element the
+  cursor is in.
+- **Copy XPath** copies the path of elements to the cursor, such as
+  `/TEI/text/body/div[2]/p[3]`. The status line shows the same path
+  while the cursor is in an element; click it to copy it too. A
+  position is given where the parent has more than one child of that
+  name.
+
+In XSLT and Schematron, the XPath in attributes such as `select`,
+`test`, `match` and `context` is coloured as XPath, and so is the
+`{…}` of an attribute value template in a stylesheet.
 
 In the editor, typing a quote or a bracket adds its closing partner,
 and with text selected it wraps the selection instead; Backspace

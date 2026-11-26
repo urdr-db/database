@@ -1,0 +1,1 @@
+- `clients/studio`: XPath coloured in XSLT and Schematron expression attributes and attribute value templates; the cursor's element path in the status line, with Copy XPath; Select Element and Go to Matching Tag (Ctrl+Shift+\); Format keeps an element the schema lets hold text as written (ST-12c part 1).

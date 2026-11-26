@@ -28,7 +28,8 @@ export interface AttributeAt {
 
 /** The attribute whose name or value is at `pos`, if any. */
 export function attributeAt(state: EditorState, pos: number, side: -1 | 1 = 1): AttributeAt | null {
-  let node = syntaxTree(state).resolveInner(pos, side);
+  // Not resolveInner: the XPath in a value is a tree of its own.
+  let node = syntaxTree(state).resolve(pos, side);
   if (node.name === "AttributeName" || node.name === "AttributeValue" || node.name === "Is") node = node.parent ?? node;
   if (node.name !== "Attribute") return null;
   const tag = node.parent;
