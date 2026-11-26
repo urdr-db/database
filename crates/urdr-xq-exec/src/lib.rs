@@ -519,6 +519,31 @@ pub trait Transformer: fmt::Debug + Send + Sync {
         base_uri: Option<&str>,
         interrupt: &Interrupt,
     ) -> Result<urdr_xdm::XdmMap, DynamicError>;
+
+    /// Like [`Transformer::transform`], and hands over the runs whose
+    /// function items the result map holds: a transformation with raw
+    /// delivery can return a function of its stylesheet, which is of use
+    /// to the caller only if it can still be called. A processor that
+    /// evaluates such a transformation with [`evaluate_kept`] returns the
+    /// [`KeptRun`] here; the evaluator keeps it for as long as the
+    /// calling run lives, and for as long as that run is kept itself.
+    ///
+    /// The evaluator calls this method. By default it is
+    /// [`Transformer::transform`] with nothing kept: a function item in
+    /// the result then cannot be called (`XPTY0004`), unless it is an
+    /// inline function that needs nothing of its stylesheet.
+    ///
+    /// # Errors
+    /// Those of [`Transformer::transform`].
+    fn transform_kept(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<(urdr_xdm::XdmMap, Vec<KeptRun>), DynamicError> {
+        self.transform(options, base_uri, interrupt)
+            .map(|result| (result, Vec::new()))
+    }
 }
 
 /// Why a query was stopped.
@@ -1139,6 +1164,49 @@ pub fn evaluate_to_document(
 ) -> Result<Sequence, DynamicError> {
     let document = eval::run_document(plan, context, base_uri)?;
     Ok(Sequence::from(vec![document]))
+}
+
+/// A run that has ended and is kept, so that the function items it made
+/// can still be called ([`evaluate_kept`]).
+///
+/// A function item that runs a program's code (a reference to a declared
+/// function, an inline function, and partial applications and coerced
+/// items of them) can be called only where its program is: in the run
+/// that made it. While a `KeptRun` lives, any run on the same thread can
+/// call the items of that run as well. Such a call runs inside the kept
+/// run: with the dynamic context it had (its documents, its permissions,
+/// its stop signal and limits), with its global variables as they are,
+/// each still computed once, and with its own count of nested calls
+/// carried on from the caller's.
+///
+/// Dropping it ends that: a call then fails with `XPTY0004`, as it does
+/// for any run that was not kept. A function item holds no reference to
+/// its run, so the items of a kept run may be held anywhere, by the run
+/// itself too, without keeping it alive. It cannot be sent to another
+/// thread, and its items cannot be called on another one.
+#[derive(Debug)]
+#[must_use = "the run's function items can be called only while this lives"]
+pub struct KeptRun(#[allow(dead_code)] std::rc::Rc<eval::Kept>);
+
+/// Runs a plan to completion and collects the result, like
+/// [`evaluate_to_sequence`], and keeps the run: the function items in the
+/// result, or handed out by the run in any other way, can be called for
+/// as long as the returned [`KeptRun`] lives.
+///
+/// The run holds on to `plan` and `context`, and to everything it has
+/// computed (the values of its global variables, its indexes over
+/// sequences, the runs it keeps itself), until the `KeptRun` is dropped.
+/// So keep a run only where its result may hold a function: the
+/// transformation behind `fn:transform` with raw delivery, a static
+/// expression of a stylesheet whose value a later one reads.
+///
+/// # Errors
+/// The first dynamic error; nothing is kept then.
+pub fn evaluate_kept(
+    plan: std::sync::Arc<Op>,
+    context: std::sync::Arc<DynamicContext>,
+) -> Result<(Sequence, KeptRun), DynamicError> {
+    eval::run_kept(plan, context)
 }
 
 /// Runs a plan to completion and collects the result.

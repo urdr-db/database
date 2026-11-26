@@ -35,6 +35,7 @@ mod index;
 mod indexed_filter;
 mod json;
 mod json_validate;
+mod kept_runs;
 mod keyed_filter;
 mod keyed_paths;
 mod modules;
