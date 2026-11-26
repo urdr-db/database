@@ -2347,6 +2347,30 @@ fn attributes_in_element_content_follow_the_xslt_rules() {
         ),
         "XTDE0410"
     );
+    // The element is built as its content comes, and the rules hold for
+    // attributes that are copied, that come from a template or from an
+    // attribute set, and for the elements inside.
+    let body = r##"<xsl:attribute-set name="s"><xsl:attribute name="a">S</xsl:attribute><xsl:attribute name="d">S</xsl:attribute></xsl:attribute-set>
+<xsl:template match="/"><out a="0" b="0"><xsl:copy-of select="r/@*"/><xsl:attribute name="c">9</xsl:attribute><in a="i"><xsl:attribute name="a">j</xsl:attribute><xsl:apply-templates select="r/@b"/>t</in><xsl:apply-templates select="r"/><xsl:element name="e" use-attribute-sets="s"><xsl:attribute name="a">E</xsl:attribute></xsl:element><xsl:value-of select="'x'"/></out></xsl:template>
+<xsl:template match="@b"><xsl:attribute name="b" select=". * 2"/><xsl:attribute name="e" select="."/></xsl:template>
+<xsl:template match="r"><xsl:copy><xsl:attribute name="a">z</xsl:attribute><xsl:copy-of select="@b, @a"/><k/></xsl:copy></xsl:template>"##;
+    assert_eq!(
+        run(body, r#"<r a="1" b="2" c="3"/>"#),
+        r#"<out a="1" b="2" c="9"><in a="j" b="4" e="2">t</in><r b="2" a="1"><k/></r><e d="S" a="E"/>x</out>"#
+    );
+    // The attribute that is replaced leaves nothing, not the namespace
+    // its prefix would have declared.
+    let body = r##"<xsl:template match="/"><out><xsl:attribute name="p:a" namespace="urn:n">1</xsl:attribute><xsl:attribute name="q:a" namespace="urn:n">2</xsl:attribute></out></xsl:template>"##;
+    assert_eq!(run(body, "<r/>"), r#"<out xmlns:q="urn:n" q:a="2"/>"#);
+    // An attribute after content that a template gave, and after none.
+    let body = r##"<xsl:template match="/"><out><xsl:apply-templates select="r/node()"/><xsl:attribute name="a">1</xsl:attribute></out></xsl:template>"##;
+    assert_eq!(error(body, "<r>t</r>"), "XTDE0410");
+    assert_eq!(error(body, "<r><c>t</c></r>"), "XTDE0410");
+    assert_eq!(run(body, "<r><c/></r>"), r#"<out a="1"/>"#);
+    assert_eq!(run(body, "<r/>"), r#"<out a="1"/>"#);
+    // Inside an element of the content, too.
+    let body = r##"<xsl:template match="/"><out><xsl:attribute name="a">1</xsl:attribute><in><c/><xsl:copy-of select="r/@a"/></in></out></xsl:template>"##;
+    assert_eq!(error(body, r#"<r a="1"/>"#), "XTDE0410");
 }
 
 #[test]
@@ -3153,4 +3177,178 @@ fn a_result_document_has_its_uri_as_base_uri() {
         base(&result.result_documents[0].value, &[]).as_deref(),
         Some("sub/two.xml")
     );
+}
+
+#[test]
+fn an_untyped_value_compared_with_a_qname_uses_the_namespaces_of_its_expression() {
+    // The same comparison under the namespaces of each element it is
+    // written on (XPath 3.1, section 3.7.2: the untyped operand is cast to
+    // the type of the other, here with the expression's namespaces).
+    let body = r#"
+        <xsl:param name="u" select="xs:untypedAtomic('my:n')" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:param name="plain" select="xs:untypedAtomic('n')" xmlns:xs="http://www.w3.org/2001/XMLSchema"/>
+        <xsl:param name="q" select="QName('urn:two', 'n')"/>
+        <xsl:template name="xsl:initial-template" xmlns:err="http://www.w3.org/2005/xqt-errors">
+            <xsl:value-of select="$u = $q" xmlns:my="urn:one"/>
+            <xsl:value-of select="'', $u = $q" xmlns:my="urn:two"/>
+            <xsl:if test="$u = $q" xmlns:my="urn:two"> if</xsl:if>
+            <xsl:if test="$u = $q" xmlns:my="urn:one"> not</xsl:if>
+            <xsl:for-each select="1 to 3" xmlns:my="urn:two">
+                <xsl:text expand-text="yes" xmlns:my="urn:one"> {$u != $q}</xsl:text>
+            </xsl:for-each>
+            <xsl:value-of select="'', $plain = $q, $plain = QName('', 'n')" xpath-default-namespace="urn:two"/>
+            <xsl:text> </xsl:text>
+            <xsl:value-of select="$u = $q" xmlns:my="urn:two" version="1.0"/>
+            <xsl:try>
+                <xsl:value-of select="$u = $q"/>
+                <xsl:catch errors="*" select="'', local-name-from-QName($err:code)"/>
+            </xsl:try>
+        </xsl:template>
+    "#;
+    assert_eq!(
+        run(body, ""),
+        "false true if true true true true false true FONS0004"
+    );
+}
+
+#[test]
+fn number_keeps_the_digits_of_large_integers_and_decimals() {
+    // As a double, 1234567890 cubed plus 1 would lose its last digits.
+    let body = r#"<xsl:template name="xsl:initial-template" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xsl:variable name="huge" select="1234567890 * 1234567890 * 1234567890"/>
+        <xsl:number value="$huge + 1, $huge + 2.5, 2.5, xs:double('3.5'), '7'" format="1"/>
+    </xsl:template>"#;
+    assert_eq!(
+        run(body, ""),
+        "1881676371789154860897069001.1881676371789154860897069003.3.4.7"
+    );
+    let negative = |v: &str| {
+        error(
+            &format!(
+                r#"<xsl:template name="xsl:initial-template"><xsl:number value="{v}"/></xsl:template>"#
+            ),
+            "",
+        )
+    };
+    assert_eq!(negative("-1"), "XTDE0980");
+    assert_eq!(negative("-1.5"), "XTDE0980");
+    assert_eq!(negative("-1e0"), "XTDE0980");
+}
+
+#[test]
+fn an_accumulator_rule_that_needs_its_own_value_is_an_error() {
+    // The rule never fires here and the accumulator is never asked for:
+    // the cycle is in the rule as it is written (section 18.2.1).
+    let with_rule = |rule: &str| {
+        format!(
+            r#"<xsl:accumulator name="a" initial-value="0">{rule}</xsl:accumulator>
+               <xsl:template name="xsl:initial-template"><out/></xsl:template>"#
+        )
+    };
+    for rule in [
+        r#"<xsl:accumulator-rule match="x" select="$value + accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="1, -accumulator-after('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" phase="end" select="accumulator-after('a') * 2"/>"#,
+    ] {
+        assert_eq!(error(&with_rule(rule), ""), "XTDE3400", "{rule}");
+    }
+    // No cycle, or none that is certain: the value before the node in a
+    // rule of the end phase, another node's value, a call that may not
+    // run, and another accumulator's value.
+    for rule in [
+        r#"<xsl:accumulator-rule match="x" phase="end" select="$value + accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="$value + ../accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="if (@stop) then accumulator-before('a') else 1"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="$value + accumulator-before('b')"/>"#,
+    ] {
+        assert_eq!(run(&with_rule(rule), ""), "<out/>", "{rule}");
+    }
+}
+
+#[test]
+fn a_result_document_written_to_a_document_read_is_an_error() {
+    let documents = || {
+        Documents(HashMap::from([
+            ("file:///s/a.xml", "<a/>"),
+            ("file:///s/t.txt", "t"),
+        ]))
+    };
+    let with = |content: &str, base_output: Option<&str>| {
+        let options = TransformOptions {
+            documents: Some(std::sync::Arc::new(documents())),
+            base_output_uri: base_output.map(str::to_owned),
+            ..TransformOptions::default()
+        };
+        run_with(
+            &format!(
+                r#"<xsl:template name="xsl:initial-template"><out>{content}</out></xsl:template>"#
+            ),
+            "",
+            options,
+        )
+    };
+    // The same absolute URI read and written (section 25.1).
+    let read_and_written = r#"<xsl:variable name="d" select="doc('a.xml')"/>
+        <xsl:result-document href="{document-uri($d)}"><b/></xsl:result-document>"#;
+    assert_eq!(with(read_and_written, None), Err("XTDE1500".into()));
+    // Whichever comes first, and for text too.
+    assert_eq!(
+        with(
+            r#"<xsl:result-document href="a.xml"><b/></xsl:result-document><xsl:copy-of select="doc('a.xml')"/>"#,
+            Some("file:///s/out.xml")
+        ),
+        Err("XTDE1500".into())
+    );
+    assert_eq!(
+        with(
+            r#"<xsl:result-document href="t.txt"><b/></xsl:result-document><xsl:value-of select="unparsed-text('t.txt')"/>"#,
+            Some("file:///s/out.xml")
+        ),
+        Err("XTDE1500".into())
+    );
+    // Another URI, and a document that could not be read, are fine.
+    assert_eq!(
+        with(
+            r#"<xsl:copy-of select="doc('a.xml')"/><xsl:result-document href="b.xml"><b/></xsl:result-document><xsl:value-of select="doc-available('c.xml')"/><xsl:result-document href="c.xml"><c/></xsl:result-document>"#,
+            Some("file:///s/out.xml")
+        ),
+        Ok("<out><a/>false</out>".into())
+    );
+}
+
+#[test]
+fn a_template_with_a_declared_type_may_write_result_documents() {
+    // The result documents written in the body are not part of the
+    // template's result, which alone has to match `as`.
+    let r = result(
+        r#"
+        <xsl:template name="xsl:initial-template" as="element(a)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document>
+          <xsl:call-template name="inner"/>
+        </xsl:template>
+        <xsl:template name="inner" as="element()+">
+          <a><xsl:result-document href="two.xml"><two/></xsl:result-document>892</a>
+        </xsl:template>
+    "#,
+    );
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap(),
+        "<a>892</a>"
+    );
+    let mut written: Vec<&str> = r.result_documents.iter().map(|d| d.href.as_str()).collect();
+    written.sort_unstable();
+    assert_eq!(written, ["one.xml", "two.xml"]);
+    // The type is still checked, on what is left.
+    let wrong = r#"<xsl:template name="xsl:initial-template" as="element(b)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document><a/>
+        </xsl:template>"#;
+    assert_eq!(error(wrong, ""), "XTTE0505");
+    let none = r#"<xsl:template name="xsl:initial-template" as="element(a)">
+          <xsl:result-document href="one.xml"><one/></xsl:result-document>
+        </xsl:template>"#;
+    assert_eq!(error(none, ""), "XTTE0505");
 }

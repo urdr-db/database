@@ -1,0 +1,4 @@
+- `urdr-xslt`: `xsl:number` keeps every digit of a large `value`. An `xs:integer` is numbered as it is and an `xs:decimal` is rounded as a decimal; both went through `fn:number` before, which changed the digits of values past 2^53 (X-05).
+- `urdr-xslt`: a result document written to a URI the stylesheet also read with `fn:doc`, `fn:document` or `fn:unparsed-text` is `XTDE1500`. It was written without an error before (X-05).
+- `urdr-xslt`: an accumulator rule whose `select` always needs the accumulator's own value at the node it matches (`$value + accumulator-before('a')` in a rule of `a`) is `XTDE3400` when the stylesheet is compiled. It was found only when a value the rule computes was asked for (X-05).
+- `urdr-xslt`: the EXPath `file:` functions work in a stylesheet with `input-type-annotations="strip"`. They answered that the host has no files (X-05).

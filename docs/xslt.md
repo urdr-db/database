@@ -217,7 +217,11 @@ stylesheet text
      `urdr:format-numbers`, which reads the format tokens, the
      separators, `lang`, `ordinal` and the grouping attributes natively
      instead of in generated XQuery (about 40 µs for each `xsl:number`
-     before);
+     before). A number given with `value` is `xs:integer(round(number($V)))`
+     (section 12.1) for strings, untyped values and doubles; an
+     `xs:integer` is taken as it is and an `xs:decimal` is rounded as a
+     decimal, so a value past 2^53 keeps its digits, which `fn:number`
+     would change. The exceptions page lists this as a departure;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another. A name written without a value template
@@ -233,7 +237,10 @@ stylesheet text
      instructions goes through `urdr:attributes-first`, which applies
      XSLT's rules for them (section 11.1.3): a later attribute replaces
      an earlier one of the same name, and an attribute after other
-     content is `XTDE0410`;
+     content is `XTDE0410`. The element constructor applies these rules
+     itself while it builds the content into the element, so the content
+     is not collected first and the nodes in it are not copied
+     (`Lead` in `urdr-xq-exec`'s `construct.rs`);
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested
@@ -255,7 +262,15 @@ stylesheet text
      the principal result), two results with the same one are
      `XTDE1490`, and one that names the base output URI is the principal
      result, as an empty `href` is. Without a base output URI the `href`
-     counts as written;
+     counts as written. A result written to a URI the stylesheet also
+     read is `XTDE1500`: when the stylesheet has an `xsl:result-document`,
+     `transform` notes the URI of each document or text `fn:doc`,
+     `fn:document` and `fn:unparsed-text` read (`ReadDocuments`, around
+     the host's documents) and compares the results' URIs with them when
+     the transformation ends. Only the same absolute URI counts, and the
+     principal result is not checked. The markers are not part of a
+     template's result: a template with `as` whose body may hold them
+     checks its type on the other items and passes the markers on;
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
@@ -305,7 +320,12 @@ stylesheet text
      accumulators, is `XTDE3400`, and a key whose pattern or `use` needs
      the key itself is `XTDE0640`. A value that is known already, such as
      the value before a node in a rule of the node's end phase, is no
-     circularity. The values of an accumulator for a tree are found in
+     circularity. A rule whose `select` asks for its own value wherever
+     it fires (`$value + accumulator-before('a')` in a start rule of `a`:
+     a call in an operand of arithmetic or of `,`, with the rule's own
+     focus) is reported when the stylesheet is compiled, which section
+     18.2.1 allows; a call under a condition, in a path or in a predicate
+     is left to the run. The values of an accumulator for a tree are found in
      one visit of the tree, the first time one is asked for: `acc{i}-all`
      returns a map from the `generate-id` of each node to its values
      before and after, and the evaluator keeps it (`memo`), so a thousand
@@ -564,7 +584,18 @@ stylesheet text
    an element whose type the document's DTD declares with element
    content (`<!ELEMENT list (item*)>`) is left out too, whatever the
    stylesheet declares, unless `xml:space="preserve"` is in force
-   (decision `source-element-content`); documents a query reads and
+   (decision `source-element-content`). In a validated source,
+   whitespace stays in an element whose type annotation is a simple type
+   or a complex type with simple content, whatever the stylesheet
+   declares (section 4.4.2): stripping it could make the element
+   invalid. Stripping happens while parsing and validation needs the
+   whole document, so a host that validates a source reads it twice:
+   once with no rules, to validate it and take `SimpleContent::of` the
+   result, then with `parse_validated_source`, which strips by the rules
+   but for those elements, and it validates that tree for the
+   annotations. The suite runner does so. Sources the engine parses for
+   a transformation are not validated, and `xsl:source-document` with
+   `validation` validates the document after stripping; documents a query reads and
    stored documents keep it. With `build-tree`, the
    raw result becomes a document node as `xsl:document` would make it,
    or, when the output definition sets an `item-separator`, by the
@@ -702,6 +733,12 @@ as`, `castable as` or the constructor function) runs inside the pragma
 `urdr:namespaces`, which gives it the namespaces of the stylesheet element
 (see [evaluation](query/evaluation.md)). `xs:QName` and `xs:NOTATION`
 values cast to such types as they are, and a NOTATION casts to `xs:QName`.
+An untyped value that a general comparison compares with an `xs:QName`
+(`@ref = node-name(.)`) is cast with the namespaces of the element the
+expression is written on, and an unprefixed one is in the
+`xpath-default-namespace`: the transformer gives the evaluator the
+namespaces of each expression (`DynamicContext::expression_namespaces`),
+which `XPathText` records as the stylesheet is compiled.
 `system-property('xsl:is-schema-aware')` is `yes`.
 
 ## Streamability
@@ -890,6 +927,18 @@ the host is the engine (`urdr-engine`, `transform.rs`; see
 `doc()` resolve inside the database, with the caller's permissions. As
 for queries, every document a stylesheet names with a literal URI is read
 before it runs, in one snapshot per database.
+
+The stylesheet is given by exactly one of `stylesheet-location`,
+`stylesheet-node`, `stylesheet-text` and `package-name`. A package named
+with `package-name` is found by the host's `PackageLoader`, the one
+`xsl:use-package` uses (`TransformHost::packages`, asked with
+`stylesheet-base-uri` or else the base URI of the call): the highest
+version in the range `package-version` gives, or the highest of all
+(`package::choose`). `package-location`, `package-node` and
+`package-text` are read as their `stylesheet-` counterparts are, since
+the outermost element says whether the module is a package. A package or
+version the host does not have is `FOXT0003`, as a stylesheet that
+cannot be read is.
 
 ## Adding an instruction
 

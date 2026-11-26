@@ -33,8 +33,16 @@ URI, or `urdr:/`, so `/database/path` names a stored stylesheet),
 `template-params`, `tunnel-params`, `serialization-params`,
 `requested-properties` (a property Urdr does not have is `FOXT0001`) and
 `post-process`, which the evaluator applies since it calls function
-items. Packages and delivery `saved` answer `FOXT0002`; unknown options
-are ignored. A stylesheet given as `stylesheet-text` has the base URI
+items. Delivery `saved` answers `FOXT0002`; unknown options are
+ignored. Since 26 Nov 2026 a package runs directly too: `package-name`
+with an optional `package-version` (a version or a range as
+`xsl:use-package` writes it; the highest version in it runs, any version
+without it) finds the package where `xsl:use-package` would, in the
+database that `stylesheet-base-uri` or else the query's base URI names,
+and `package-location`, `package-node` and `package-text` are read as
+their `stylesheet-` counterparts are. A package or version the host does
+not have is `FOXT0003`. Until then every package option answered
+`FOXT0002`. A stylesheet given as `stylesheet-text` has the base URI
 `stylesheet-base-uri` gives, resolved against the query's, and none
 without it. A failure inside the transformation raises the XSLT error
 code (Functions and Operators: `FOXT0003` only when there is no more
