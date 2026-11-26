@@ -217,7 +217,11 @@ stylesheet text
      `urdr:format-numbers`, which reads the format tokens, the
      separators, `lang`, `ordinal` and the grouping attributes natively
      instead of in generated XQuery (about 40 µs for each `xsl:number`
-     before);
+     before). A number given with `value` is `xs:integer(round(number($V)))`
+     (section 12.1) for strings, untyped values and doubles; an
+     `xs:integer` is taken as it is and an `xs:decimal` is rounded as a
+     decimal, so a value past 2^53 keeps its digits, which `fn:number`
+     would change. The exceptions page lists this as a departure;
    - a computed attribute or element name with the prefix `xmlns` and a
      `namespace` attribute is made without that prefix, so the
      constructor picks another. A name written without a value template
@@ -258,7 +262,13 @@ stylesheet text
      the principal result), two results with the same one are
      `XTDE1490`, and one that names the base output URI is the principal
      result, as an empty `href` is. Without a base output URI the `href`
-     counts as written;
+     counts as written. A result written to a URI the stylesheet also
+     read is `XTDE1500`: when the stylesheet has an `xsl:result-document`,
+     `transform` notes the URI of each document or text `fn:doc`,
+     `fn:document` and `fn:unparsed-text` read (`ReadDocuments`, around
+     the host's documents) and compares the results' URIs with them when
+     the transformation ends. Only the same absolute URI counts, and the
+     principal result is not checked;
    - `current-output-uri()` reads another hidden tunnel entry, set to the
      base output URI for the initial template or mode and to the
      resolved `href` inside `xsl:result-document`. The content of a
@@ -308,7 +318,12 @@ stylesheet text
      accumulators, is `XTDE3400`, and a key whose pattern or `use` needs
      the key itself is `XTDE0640`. A value that is known already, such as
      the value before a node in a rule of the node's end phase, is no
-     circularity. The values of an accumulator for a tree are found in
+     circularity. A rule whose `select` asks for its own value wherever
+     it fires (`$value + accumulator-before('a')` in a start rule of `a`:
+     a call in an operand of arithmetic or of `,`, with the rule's own
+     focus) is reported when the stylesheet is compiled, which section
+     18.2.1 allows; a call under a condition, in a path or in a predicate
+     is left to the run. The values of an accumulator for a tree are found in
      one visit of the tree, the first time one is asked for: `acc{i}-all`
      returns a map from the `generate-id` of each node to its values
      before and after, and the evaluator keeps it (`memo`), so a thousand
