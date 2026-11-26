@@ -144,7 +144,9 @@ document's are). `urdr:validate(attribute code { '7' }, 'Q{http://www.w3.org/200
 gives an attribute whose typed value is the integer 7. An invalid node is
 `XQDY0027`, `strict` on an element without a declaration `XQDY0084`
 (unless it has an `xsi:type`, which it is then validated against).
-XSLT's `validation` and `type` attributes run on it.
+The type `Q{http://www.w3.org/2001/XMLSchema}untypedAtomic`, which no
+schema has, gives a node that is valid as an `xs:string` and annotated
+`xs:untypedAtomic`. XSLT's `validation` and `type` attributes run on it.
 
 ## Accumulators for XSLT (`urdr:use-accumulators`)
 

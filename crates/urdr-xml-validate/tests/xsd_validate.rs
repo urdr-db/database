@@ -712,6 +712,69 @@ fn defaults_fill_in_and_fixed_values_must_match() {
 }
 
 #[test]
+fn a_default_in_a_namespace_brings_its_binding() {
+    let schema = xsd::load(&[
+        doc(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:p="urn:p">
+                 <xs:import namespace="urn:p"/>
+                 <xs:element name="doc">
+                   <xs:complexType><xs:sequence>
+                     <xs:element name="e" maxOccurs="unbounded">
+                       <xs:complexType>
+                         <xs:sequence><xs:element name="c" minOccurs="0"/></xs:sequence>
+                         <xs:attribute ref="p:foo" default="fred"/>
+                       </xs:complexType>
+                     </xs:element>
+                   </xs:sequence></xs:complexType>
+                 </xs:element>
+               </xs:schema>"#,
+        ),
+        doc(
+            r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema" targetNamespace="urn:p">
+                 <xs:attribute name="foo" type="xs:string"/>
+               </xs:schema>"#,
+        ),
+    ])
+    .unwrap();
+    let typed = xsd::validate(
+        &schema,
+        &doc(r#"<doc><e><c/></e><e xmlns:ns0="urn:other"/><e xmlns:q="urn:p"/></doc>"#),
+    )
+    .unwrap();
+    let es: Vec<NodeHandle> = element(&typed, "doc")
+        .children()
+        .filter(|c| c.kind() == NodeKind::Element)
+        .collect();
+    let prefix = |e: &NodeHandle| {
+        let name = attribute(e, "foo").name().unwrap();
+        assert_eq!(name.namespace(), Some("urn:p"));
+        name.prefix().unwrap().to_owned()
+    };
+    let bound = |e: &NodeHandle, prefix: &str| {
+        e.tree()
+            .in_scope_namespaces(e.key())
+            .into_iter()
+            .find(|(p, _)| &**p == prefix)
+            .map(|(_, uri)| uri.to_string())
+    };
+    // No prefix for the namespace: the element gets one with the
+    // attribute (XSD 1.1, namespace fixup), and its children inherit it.
+    assert_eq!(prefix(&es[0]), "ns0");
+    assert_eq!(bound(&es[0], "ns0").as_deref(), Some("urn:p"));
+    assert_eq!(
+        bound(&element(&es[0], "c"), "ns0").as_deref(),
+        Some("urn:p")
+    );
+    // A prefix the element uses for another namespace is not taken.
+    assert_eq!(prefix(&es[1]), "ns1");
+    assert_eq!(bound(&es[1], "ns0").as_deref(), Some("urn:other"));
+    assert_eq!(bound(&es[1], "ns1").as_deref(), Some("urn:p"));
+    // A prefix the element has for the namespace is used as it is.
+    assert_eq!(prefix(&es[2]), "q");
+    assert_eq!(bound(&es[2], "ns0"), None);
+}
+
+#[test]
 fn derived_complex_types_validate_their_whole_content() {
     let schema = schema(
         r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">

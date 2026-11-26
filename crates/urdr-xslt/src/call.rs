@@ -329,6 +329,7 @@ pub fn call_transform(
             transformer: None,
             // Nor does it load query modules.
             modules: None,
+            validation_schemas: Vec::new(),
             xml11: false,
         },
     )
