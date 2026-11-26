@@ -1112,7 +1112,19 @@ body, as the prolog declaration does for the whole module:
 pragma `urdr:construction` (`strip` or `preserve`) sets the construction
 mode for the constructors in its body, as `declare construction` does for
 the module; XSLT uses it for `validation="preserve"` and for temporary
-trees, which keep the types of their nodes. The pragma `urdr:namespaces`
+trees, which keep the types of their nodes. The pragma
+`urdr:copy-base-uri` makes a shallow copy: its body is a sequence of two
+expressions, the node copied and a computed element or document
+constructor, and its value is what the constructor makes:
+`(# urdr:copy-base-uri #) { ($n, element { node-name($n) } { $content }) }`.
+Made as the root of a new tree, that node has the base URI of the node
+copied instead of the static base URI, and a document also has the
+unparsed entities of the document copied; an element given an `xml:base`
+attribute of its own resolves it against the static base URI as usual,
+and a node built into a parent has the parent's base URI. Any other body
+is `XQST0013`. XSLT uses it for `xsl:copy` (XSLT 3.0, section 11.9.1). A
+deep copy (`copy … modify`, `transform with`, `validate`) of a document
+or element keeps the base URI of the original in the same way. The pragma `urdr:namespaces`
 adds namespace bindings, written `prefix=uri` and separated by
 whitespace (`=uri` for the default), to the statically known namespaces
 of its body: `(# urdr:namespaces n=urn:n #) { $s cast as my:notation }`

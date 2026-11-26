@@ -456,6 +456,30 @@ impl TreeBuilder {
         self
     }
 
+    /// Gives the root the base URI of the node it is a copy of. A root
+    /// element with its own `xml:base` attribute keeps the base URI the
+    /// builder has, which that attribute is resolved against (XSLT 3.0,
+    /// section 11.9.1); so call this once the root has its attributes.
+    pub fn copied_base_uri(&mut self, uri: &str) {
+        let own = self.nodes.first().is_some_and(|root| {
+            let mut a = root.first_attribute;
+            while let Some(attr) = self.nodes.get(a as usize) {
+                if attr
+                    .name
+                    .as_ref()
+                    .is_some_and(|n| n.local_name() == "base" && n.namespace() == Some(XML_NS))
+                {
+                    return root.kind == NodeKind::Element;
+                }
+                a = attr.next;
+            }
+            false
+        });
+        if !own {
+            self.base_uri = Some(Arc::from(uri));
+        }
+    }
+
     /// Opens a document node, which must be the root.
     ///
     /// # Errors
@@ -1200,6 +1224,28 @@ mod tests {
         b.text("x");
         b.end().unwrap();
         assert_eq!(b.finish().unwrap().root_handle().string_value(), "x");
+    }
+
+    #[test]
+    fn a_copy_takes_the_base_uri_of_its_original() {
+        let root_base = |xml_base: Option<&str>| {
+            let mut b = TreeBuilder::fragment().with_base_uri(Some("http://example.com/s/"));
+            b.start_element(QName::local("e"), Vec::new()).unwrap();
+            if let Some(v) = xml_base {
+                let name = QName::new(Some(XML_NS), Some("xml"), "base");
+                b.attribute(name, v).unwrap();
+            }
+            b.end().unwrap();
+            b.copied_base_uri("http://example.com/o/");
+            let t = b.finish().unwrap();
+            t.base_uri(t.root()).map(|u| u.to_string())
+        };
+        assert_eq!(root_base(None).as_deref(), Some("http://example.com/o/"));
+        // Its own xml:base is resolved against the builder's base URI.
+        assert_eq!(
+            root_base(Some("x/")).as_deref(),
+            Some("http://example.com/s/x/")
+        );
     }
 
     #[test]

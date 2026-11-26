@@ -2959,3 +2959,136 @@ fn aliased_attributes_of_one_name_are_an_error() {
         <xsl:template name="xsl:initial-template"><e a:x="1" b:x="2" xmlns:a="urn:a" xmlns:b="urn:b"/></xsl:template>"#;
     assert_eq!(error(body, ""), "XTSE0813");
 }
+
+#[test]
+fn copies_keep_the_base_uri_of_the_original() {
+    // xsl:copy, xsl:copy-of, the built-in copy rules and fn:snapshot
+    // (section 11.9.1): not the base URI of the instruction.
+    let body = r#"
+        <xsl:mode name="s" on-no-match="shallow-copy"/>
+        <xsl:mode name="d" on-no-match="deep-copy"/>
+        <xsl:template match="/">
+          <xsl:variable name="b" select="a/b"/>
+          <xsl:variable name="copies" as="item()*">
+            <xsl:copy select="$b"><z/></xsl:copy>
+            <xsl:copy-of select="$b"/>
+            <xsl:apply-templates select="$b" mode="s"/>
+            <xsl:apply-templates select="$b" mode="d"/>
+            <xsl:sequence select="snapshot($b)"/>
+            <xsl:copy select="/"><z/></xsl:copy>
+            <xsl:copy-of select="/"/>
+          </xsl:variable>
+          <out here="{base-uri($b)}" made="{base-uri(parse-xml('&lt;e/&gt;')/e)}">
+            <xsl:for-each select="$copies"><c u="{base-uri(.)}" child="{base-uri(*[1])}"/></xsl:for-each>
+          </out>
+        </xsl:template>"#;
+    let out = run(
+        body,
+        r#"<a xml:base="http://example.com/x/"><b><i/></b></a>"#,
+    );
+    assert!(
+        out.starts_with(r#"<out here="http://example.com/x/" made="file:///s/main.xsl">"#),
+        "{out}"
+    );
+    assert_eq!(
+        out.matches(r#"<c u="http://example.com/x/" child="http://example.com/x/"/>"#)
+            .count(),
+        5,
+        "{out}"
+    );
+    // A document without a base URI of its own gives its copies none to
+    // keep: they have the instruction's, as before.
+    assert_eq!(
+        out.matches(r#"<c u="file:///s/main.xsl" child=""#).count(),
+        2,
+        "{out}"
+    );
+    // An element given its own xml:base resolves it against the base
+    // URI of the instruction.
+    let body = r#"
+        <xsl:template match="/">
+          <xsl:variable name="c" as="element()">
+            <xsl:copy select="a/b"><xsl:attribute name="xml:base">sub/</xsl:attribute></xsl:copy>
+          </xsl:variable>
+          <out u="{base-uri($c)}"/>
+        </xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<a xml:base="http://example.com/x/"><b/></a>"#),
+        r#"<out u="file:///s/sub/"/>"#
+    );
+}
+
+#[test]
+fn a_copy_of_a_text_node_is_a_new_node() {
+    // xsl:copy and the built-in copy rules make a node, also from a text
+    // node: not the original, and without its parent.
+    let body = r#"
+        <xsl:mode name="s" on-no-match="shallow-copy"/>
+        <xsl:mode name="d" on-no-match="deep-copy"/>
+        <xsl:template match="/">
+          <xsl:variable name="t" select="a/text()"/>
+          <xsl:variable name="copies" as="node()*">
+            <xsl:copy select="$t"/>
+            <xsl:apply-templates select="$t" mode="s"/>
+            <xsl:apply-templates select="$t" mode="d"/>
+            <xsl:apply-templates select="a/@k" mode="s"/>
+          </xsl:variable>
+          <out same="{$copies ! (. is $t)}" parents="{count($copies/..)}" text="{$copies}"/>
+        </xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<a k="v">x</a>"#),
+        // Adjacent text nodes are merged in an attribute value template.
+        r#"<out same="false false false false" parents="0" text="xxx v"/>"#
+    );
+}
+
+#[test]
+fn a_result_document_has_its_uri_as_base_uri() {
+    let body = r#"
+        <xsl:template name="xsl:initial-template">
+          <one/>
+          <xsl:result-document href="sub/two.xml"><two><l xml:base="in/three.xml"/></two></xsl:result-document>
+        </xsl:template>"#;
+    let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let base = |v: &Sequence, path: &[usize]| {
+        let Some(Item::Node(n)) = v.iter().next() else {
+            panic!("not a node");
+        };
+        let mut n = n.clone();
+        for i in path {
+            let child = n.children().nth(*i).unwrap();
+            n = child;
+        }
+        n.tree().base_uri(n.key()).map(|b| b.to_string())
+    };
+    let options = TransformOptions {
+        base_output_uri: Some("file:///out/main.xml".into()),
+        ..TransformOptions::default()
+    };
+    let result = transform(&s, options).unwrap();
+    assert_eq!(
+        base(&result.principal, &[]).as_deref(),
+        Some("file:///out/main.xml")
+    );
+    let two = &result.result_documents[0].value;
+    assert_eq!(base(two, &[]).as_deref(), Some("file:///out/sub/two.xml"));
+    assert_eq!(base(two, &[0]).as_deref(), Some("file:///out/sub/two.xml"));
+    assert_eq!(
+        base(two, &[0, 0]).as_deref(),
+        Some("file:///out/sub/in/three.xml")
+    );
+    // Without a base output URI the principal result has none, and a
+    // secondary one has its `href` as written.
+    let result = transform(&s, TransformOptions::default()).unwrap();
+    assert_eq!(base(&result.principal, &[]), None);
+    assert_eq!(
+        base(&result.result_documents[0].value, &[]).as_deref(),
+        Some("sub/two.xml")
+    );
+}

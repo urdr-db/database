@@ -458,6 +458,7 @@ pub(crate) fn run_with(
         &prepared.result_document_names,
         raw,
         options.raw,
+        options.base_output_uri.as_deref(),
     )
 }
 
@@ -499,6 +500,7 @@ fn split_result_documents(
     generated_names: &[crate::xpath::NameContext],
     raw: Sequence,
     raw_results: bool,
+    base_output: Option<&str>,
 ) -> Result<TransformResult> {
     let get = |m: &urdr_xdm::XdmMap, k: &str| m.get(&urdr_xdm::AtomicValue::string(k)).cloned();
     let text = |v: Option<Sequence>| {
@@ -511,6 +513,8 @@ fn split_result_documents(
             .collect::<String>()
     };
     let mut documents: Vec<ResultDocument> = Vec::new();
+    // Their absolutized URIs.
+    let mut uris: Vec<String> = Vec::new();
     let mut principal = Vec::new();
     let mut replaced: Option<ResultDocument> = None;
     // The markers with their content, outermost first; a marker in the
@@ -542,6 +546,13 @@ fn split_result_documents(
     }
     for (m, value) in &markers {
         let href = text(get(m, RESULT_DOCUMENT_KEY));
+        // The absolutized `href` names the result: it is the base URI of
+        // the document node (section 25.1), and the base output URI is
+        // the principal result, as an empty `href` is.
+        let uri = base_output
+            .and_then(|base| urdr_xml_parse::uri::resolve_reference(&href, base))
+            .unwrap_or_else(|| href.clone());
+        let is_principal = uri.is_empty() || Some(&*uri) == base_output;
         let value: Sequence = value.iter().cloned().collect();
         let index = text(get(m, "names")).parse::<usize>().unwrap_or(0);
         let names = generated_names.get(index).cloned().unwrap_or_default();
@@ -581,7 +592,8 @@ fn split_result_documents(
         let (value, output) = match output {
             Ok(settings) => {
                 let value = if settings.build_tree() && !raw_results {
-                    let tree = result_tree(value, settings.item_separator())?;
+                    let base = (!uri.is_empty()).then_some(&*uri);
+                    let tree = result_tree(value, settings.item_separator(), base)?;
                     validate_result(stylesheet, tree, &text(get(m, "validation")))?
                 } else {
                     value
@@ -599,15 +611,16 @@ fn split_result_documents(
             value,
             output,
         };
-        if doc.href.is_empty() && replaced.is_none() {
+        if is_principal && replaced.is_none() {
             replaced = Some(doc);
-        } else if doc.href.is_empty() || documents.iter().any(|d| d.href == doc.href) {
+        } else if is_principal || uris.contains(&uri) {
             return Err(XsltError::new(
                 "XTDE1490",
                 format!("two result documents have the URI '{}'", doc.href),
             ));
         } else {
             documents.push(doc);
+            uris.push(uri);
         }
     }
     let (principal, output) = match replaced {
@@ -623,7 +636,7 @@ fn split_result_documents(
             match output_settings(stylesheet, None) {
                 Ok(settings) => {
                     let principal = if settings.build_tree() && !raw_results {
-                        result_tree(principal, settings.item_separator())?
+                        result_tree(principal, settings.item_separator(), base_output)?
                     } else {
                         principal
                     };
@@ -647,11 +660,17 @@ const XSLT_NS_INITIAL: (&str, &str) = (crate::names::XSLT_NS, "initial-template"
 /// The result tree made from a raw result. With an `item-separator`, it
 /// is made by sequence normalization (Serialization 3.1, section 2): the
 /// separator as text between items, atomic values as text; without one,
-/// as `xsl:document` would (XSLT 3.0, section 2.3.6).
+/// as `xsl:document` would (XSLT 3.0, section 2.3.6). `base_uri` is the
+/// base URI of the document node: the base output URI for the principal
+/// result, the absolutized `href` for a secondary one.
 ///
 /// # Errors
 /// `SENR0001` for a map or function item in the value.
-pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequence> {
+pub fn result_tree(
+    value: Sequence,
+    separator: Option<String>,
+    base_uri: Option<&str>,
+) -> Result<Sequence> {
     let joined = "declare variable $Q{urn:urdr:xslt}value external; \
          declare variable $Q{urn:urdr:xslt}separator external; \
          document { \
@@ -672,7 +691,7 @@ pub fn result_tree(value: Sequence, separator: Option<String>) -> Result<Sequenc
         &module,
         &LowerOptions {
             namespaces: &[],
-            base_uri: None,
+            base_uri,
             default_collation: None,
             libraries: &[],
             places: &[],

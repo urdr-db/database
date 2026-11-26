@@ -301,6 +301,21 @@ fn document_functions() {
 }
 
 #[test]
+fn a_copy_keeps_the_base_uri_of_its_original() {
+    let q = |copied: &str| {
+        format!(
+            r#"declare base-uri "http://example.com/m/";
+            let $a := <a xml:base="http://example.com/x/"><b xml:base="s/"/><c/></a>
+            return copy $c := {copied} modify () return string(base-uri($c))"#
+        )
+    };
+    assert_eq!(xml(&q("$a/c")), "http://example.com/x/");
+    assert_eq!(xml(&q("document { $a }")), "http://example.com/m/");
+    // Its own relative xml:base is resolved against the static base URI.
+    assert_eq!(xml(&q("$a/b")), "http://example.com/m/s/");
+}
+
+#[test]
 fn copies_follow_copy_namespaces() {
     assert_eq!(
         xml(r#"declare copy-namespaces no-preserve, inherit;

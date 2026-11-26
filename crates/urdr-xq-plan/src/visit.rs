@@ -77,9 +77,15 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out.extend(args.iter().flatten());
             out
         }
-        OpKind::ElementConstructor { name, content, .. } => {
+        OpKind::ElementConstructor {
+            name,
+            content,
+            copy_base,
+            ..
+        } => {
             let mut out: Vec<&Op> = name_op(name).into_iter().collect();
             out.extend(content);
+            out.extend(copy_base.as_deref());
             out
         }
         OpKind::AttributeConstructor { name, value } => {
@@ -99,9 +105,14 @@ pub(crate) fn children(op: &Op) -> Vec<&Op> {
             out.push(value);
             out
         }
-        OpKind::DocumentConstructor { content: e, .. }
-        | OpKind::TextConstructor(e)
-        | OpKind::CommentConstructor(e) => vec![e],
+        OpKind::DocumentConstructor {
+            content, copy_base, ..
+        } => {
+            let mut out = vec![content.as_ref()];
+            out.extend(copy_base.as_deref());
+            out
+        }
+        OpKind::TextConstructor(e) | OpKind::CommentConstructor(e) => vec![e],
         OpKind::RangeScan { fallback, .. } => vec![fallback],
         // Not the fallback: its paths are the host's to answer.
         OpKind::FullTextScan { query, options, .. } => {
@@ -312,12 +323,14 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             inherited,
             content,
             copy,
+            copy_base,
         } => OpKind::ElementConstructor {
             name: map_name(name, &mut *f),
             namespaces,
             inherited,
             content: content.into_iter().map(&mut *f).collect(),
             copy,
+            copy_base: copy_base.map(|b| r!(b)),
         },
         OpKind::AttributeConstructor { name, value } => OpKind::AttributeConstructor {
             name: map_name(name, &mut *f),
@@ -331,9 +344,14 @@ pub(crate) fn map_children(op: Op, f: &mut impl FnMut(Op) -> Op) -> Op {
             prefix: map_name(prefix, &mut *f),
             uri: r!(uri),
         },
-        OpKind::DocumentConstructor { content, copy } => OpKind::DocumentConstructor {
+        OpKind::DocumentConstructor {
+            content,
+            copy,
+            copy_base,
+        } => OpKind::DocumentConstructor {
             content: r!(content),
             copy,
+            copy_base: copy_base.map(|b| r!(b)),
         },
         OpKind::TextConstructor(e) => OpKind::TextConstructor(r!(e)),
         OpKind::CommentConstructor(e) => OpKind::CommentConstructor(r!(e)),
