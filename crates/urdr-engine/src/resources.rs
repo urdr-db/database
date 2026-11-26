@@ -218,6 +218,9 @@ pub(crate) struct Resources {
     databases: Mutex<BTreeMap<String, Arc<Worker>>>,
     /// Most pages each database keeps in memory.
     cache_pages: usize,
+    /// The documents the last requests read, kept as trees (decision
+    /// `document-cache`).
+    pub(crate) documents: Arc<crate::doc_cache::DocCache>,
     /// Compiled XSLT stylesheets, known by their content (work package
     /// X-03, decision `stylesheet-cache`).
     pub(crate) stylesheets: urdr_xslt::StylesheetCache,
@@ -525,6 +528,9 @@ impl Resources {
             access,
             databases: Mutex::new(databases),
             cache_pages,
+            documents: Arc::new(crate::doc_cache::DocCache::new(
+                options.document_cache_bytes,
+            )),
             stylesheets: urdr_xslt::StylesheetCache::default(),
             plans: crate::plans::PlanCache::default(),
             build_threads,
@@ -695,6 +701,10 @@ impl Resources {
         self.access.forget(name, None).map_err(access_error)?;
         // Wait for running jobs, then close the files before removing them.
         worker.stop();
+        // Its kept documents can never be asked for again. One a request
+        // still decoding keeps after this is found by nobody either, and
+        // goes when the cache needs its room.
+        self.documents.forget(worker.incarnation);
         let dir = worker.dir().to_path_buf();
         let mut id = [0u8; 8];
         getrandom::fill(&mut id).map_err(|e| storage_error(format!("no random name: {e}")))?;
@@ -1561,20 +1571,28 @@ impl Resources {
             };
             let user = user.to_owned();
             let access = Arc::clone(&self.access);
-            let result = self.call(&db, move |ctx| {
-                Box::pin(async move {
-                    let all = match collection_names(ctx).await {
-                        Ok(all) => all,
-                        Err(e) => return Ok(Err(e)),
-                    };
-                    w.readable = match readable(&access, &user, &name, all) {
-                        Ok(c) => c.into_iter().collect(),
-                        Err(e) => return Ok(Err(e)),
-                    };
-                    let p = job_plan.map(|p| (p, &*values));
-                    available::read(ctx, &name, &w, memory, p, (scope, &user))
-                        .await
-                        .map(Ok)
+            // One handle for the job, the decoding and the kept
+            // documents, so that all three are about the same database
+            // even if it is dropped and created again meanwhile.
+            let worker = self.worker(&db);
+            let result = worker.clone().and_then(|worker| {
+                let kept = (Arc::clone(&self.documents), worker.incarnation);
+                worker.call(move |ctx| {
+                    Box::pin(async move {
+                        let all = match collection_names(ctx).await {
+                            Ok(all) => all,
+                            Err(e) => return Ok(Err(e)),
+                        };
+                        w.readable = match readable(&access, &user, &name, all) {
+                            Ok(c) => c.into_iter().collect(),
+                            Err(e) => return Ok(Err(e)),
+                        };
+                        let p = job_plan.map(|p| (p, &*values));
+                        let kept = (&*kept.0, kept.1);
+                        available::read(ctx, &name, &w, memory, p, (scope, &user), kept)
+                            .await
+                            .map(Ok)
+                    })
                 })
             });
             // A failure to list the collections, as before this read was
@@ -1595,7 +1613,7 @@ impl Resources {
             // The database's thread fetched the documents' chunks; they
             // are decoded here, on the caller's thread.
             let result = result.and_then(|(mut got, rewritten)| {
-                got.decode(&db, &*self.worker(&db)?)?;
+                got.decode(&db, &*worker?, &self.documents)?;
                 Ok((got, rewritten))
             });
             match result {
