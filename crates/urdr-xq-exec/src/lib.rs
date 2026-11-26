@@ -62,7 +62,7 @@ pub use schema_xpath::SchemaXPath;
 pub use urdr_xq_functions::FILE_NAMESPACE;
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
-use urdr_xdm::{Item, NodeHandle, Sequence, XdmError};
+use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence, XdmError};
 use urdr_xq_plan::{ModulePlace, Op, PlanError};
 
 /// An error raised while running a query.
@@ -675,11 +675,15 @@ impl Drop for Reservation {
 /// the tree they live in is held anyway.
 #[must_use]
 pub fn item_size(item: &Item) -> usize {
-    let text = match item {
-        Item::Atomic(a) => a.as_str().map_or(0, str::len),
-        _ => 0,
-    };
-    std::mem::size_of::<Item>() + text
+    match item {
+        Item::Atomic(a) => atomic_size(a),
+        _ => std::mem::size_of::<Item>(),
+    }
+}
+
+/// [`item_size`] of an atomic value.
+pub(crate) fn atomic_size(a: &AtomicValue) -> usize {
+    std::mem::size_of::<Item>() + a.as_str().map_or(0, str::len)
 }
 
 /// Index scan results the host supplies (the index hook of P1-02).

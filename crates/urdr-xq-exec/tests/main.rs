@@ -36,6 +36,7 @@ mod schema_types;
 mod schema_xpath;
 mod single_values;
 mod static_scope;
+mod truth_values;
 mod typed;
 mod typed_update;
 mod unescaped_text;
