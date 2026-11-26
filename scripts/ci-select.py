@@ -14,10 +14,11 @@ Prints `key=true|false` lines for GitHub Actions outputs:
               protocol spec, the server or a crate it depends on changed:
               the client's unit and live tests and the slice 1 scenarios
   studio      build Urðr Studio and run its browser (end-to-end) tests
-              inside the TypeScript job: on pushes to main, and on a pull
-              request only with the `ci: typescript` or `ci: everything`
-              label, never for an ordinary pull request push (decision
-              `studio-e2e-scope`)
+              inside the TypeScript job: on a push to main only when
+              something Studio is built from or talks to changed
+              (STUDIO_PATHS, STUDIO_CRATES); on a pull request only with
+              the `ci: typescript` or `ci: everything` label, never for an
+              ordinary push (decision `studio-e2e-scope`)
   deny        a Cargo manifest, Cargo.lock or deny.toml changed: cargo deny
   test        the test job has crates left to test (see "Skipping what
               already passed" below)
@@ -84,23 +85,42 @@ DENY = re.compile(r"^(?!clients/desktop/)(.*/)?Cargo\.(toml|lock)$|^deny\.toml$"
 # change runs the TypeScript job even though it is Markdown.
 TYPESCRIPT_PATHS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
 
+# What Studio is built from, and the CI files that run its tests.
+STUDIO_PATHS = re.compile(
+    r"^(clients/typescript/|clients/studio/|spec/protocol/|docs/guide/"
+    r"|\.github/actions/typescript/|\.github/workflows/studio-e2e\.yml$)"
+)
+# The crates Studio talks to directly: the protocol and the servers that
+# speak it, and the validator Studio embeds. A change only inside the engine,
+# the XQuery or XSLT processors or storage does not run the browser tests;
+# releases always do.
+STUDIO_CRATES = {"urdr-http-api", "urdr-protocol", "urdr-server", "urdr-validate-wasm"}
+
 JOBS = ("rust", "qt3", "xslt30", "typescript", "studio", "deny")
 
-# Files outside crates/ that count towards every unit's hash: everything
-# except documentation, the TypeScript client, Studio, the desktop app, the
-# slice 1 scenarios and the Docker files (none of which a Rust build or test
-# reads), plus the exceptions in GLOBAL_EXTRA.
-NOT_GLOBAL = re.compile(
-    r"^(changelog\.d/|clients/|tests/slice1/|Dockerfile(\.studio)?$|\.dockerignore$|docker-compose\.yml$)"
-    r"|\.md$|(^|/)LICENSE[^/]*$|^docs/.*\.(png|svg|jpe?g|gif|webp)$"
+# Files outside the crates that every unit's hash covers: what the build and
+# the CI test steps read. Cargo.lock and the root Cargo.toml are not here;
+# each unit covers the locked versions of the external crates it builds
+# (lock_hashes) and the root manifest without its member list
+# (root_manifest), so adding a crate or a dependency elsewhere changes
+# nothing for the others. Everything else outside crates/ (documentation,
+# other scripts and workflows, the clients, the Docker files) is read by no
+# Rust build or test.
+GLOBAL = re.compile(
+    r"^(rust-toolchain(\.toml)?$|\.cargo/|\.config/|testdata/|spec/"
+    r"|\.github/workflows/ci\.yml$|\.github/actions/"
+    r"|scripts/fetch-[^/]*$|scripts/conformance-[^/]*$"
+    r"|docs/http-api\.openapi\.json$)"
+    # Inside crates/: the commits of the fetched test suites, which tests of
+    # several crates read from testdata/ without depending on the crate that
+    # pins them.
+    r"|^crates/[^/]+/[^/]*-commit\.txt$"
 )
-# Files that the rules above leave out but a Rust test reads anyway:
-# urdr-xq-functions checks its catalog against the TypeScript client's list.
-GLOBAL_EXTRA = re.compile(r"^clients/typescript/src/functions\.ts$")
-# Files inside crates/ that every unit reads: the commits of the fetched test
-# suites, which tests of several crates read from testdata/ without
-# depending on the crate that pins them.
-GLOBAL_PINS = re.compile(r"^crates/[^/]+/[^/]*-commit\.txt$")
+# Files outside a crate that its own tests read.
+CRATE_EXTRA = {
+    # Checks its function catalog against the TypeScript client's list.
+    "urdr-xq-functions": re.compile(r"^clients/typescript/src/functions\.ts$"),
+}
 # What the TypeScript job reads besides the server and its crates.
 TYPESCRIPT_INPUTS = re.compile(r"^(clients/typescript/|clients/studio/|spec/protocol/|tests/slice1/|docs/guide/)")
 
@@ -197,23 +217,74 @@ def test_closure(name, deps, dev):
     return seen
 
 
+def root_manifest():
+    """The root Cargo.toml without the workspace member list."""
+    import tomllib
+
+    try:
+        data = tomllib.loads(Path("Cargo.toml").read_text())
+    except (OSError, ValueError):
+        return "unreadable"
+    data.get("workspace", {}).pop("members", None)
+    return json.dumps(data, sort_keys=True)
+
+
+def lock_hashes(names):
+    """crate name -> hash of the external packages Cargo.lock resolves for
+    it, directly or not (all dependency kinds)."""
+    import tomllib
+
+    try:
+        packages = tomllib.loads(Path("Cargo.lock").read_text()).get("package", [])
+    except (OSError, ValueError):
+        return {name: "no-lock" for name in names}
+    by_name = {}
+    for p in packages:
+        by_name.setdefault(p["name"], []).append(p)
+
+    def resolve(spec):
+        # "name", "name version" or "name version (source)".
+        parts = spec.split()
+        found = by_name.get(parts[0], [])
+        if len(parts) > 1:
+            found = [p for p in found if p["version"] == parts[1]] or found
+        return found
+
+    result = {}
+    for name in names:
+        seen = {}
+        stack = [p for p in by_name.get(name, []) if "source" not in p]
+        while stack:
+            p = stack.pop()
+            for spec in p.get("dependencies", []):
+                for dep in resolve(spec):
+                    key = (dep["name"], dep["version"], dep.get("source", ""))
+                    if key not in seen:
+                        seen[key] = dep.get("checksum", "")
+                        stack.append(dep)
+        result[name] = digest(f"{n} {v} {s} {c}" for (n, v, s), c in seen.items() if s)
+    return result
+
+
 def unit_hashes(blobs, dirs, deps, dev):
     """unit name -> hash of every file the unit can read."""
     per_crate = {name: [] for name in dirs.values()}
-    global_lines = []
+    global_lines = [f"Cargo.toml {root_manifest()}"]
     typescript_lines = []
     for path, blob in blobs:
         line = f"{path} {blob}"
         crate = crate_of(path, dirs)
         if crate:
             per_crate[crate].append(line)
-        if GLOBAL_PINS.search(path) or GLOBAL_EXTRA.search(path) or (
-            not crate and not NOT_GLOBAL.search(path)
-        ):
+        for name, extra in CRATE_EXTRA.items():
+            if extra.search(path):
+                per_crate[name].append(line)
+        if GLOBAL.search(path):
             global_lines.append(line)
         if TYPESCRIPT_INPUTS.search(path):
             typescript_lines.append(line)
-    crate_hash = {name: digest(lines) for name, lines in per_crate.items()}
+    locked = lock_hashes(per_crate)
+    crate_hash = {name: digest(lines + [f"lock {locked[name]}"]) for name, lines in per_crate.items()}
     global_hash = digest(global_lines)
 
     def of(crates, *extra):
@@ -260,13 +331,22 @@ def skip_passed(result, units, passed, dirs, libs):
     return result
 
 
+def studio_changed(files, dirs):
+    """Whether something Studio is built from or talks to changed."""
+    if files is None:
+        return True
+    return any(STUDIO_PATHS.search(f) or crate_of(f, dirs) in STUDIO_CRATES for f in files)
+
+
 def select(event, files, labels, dirs, deps):
+    # Studio's browser tests take about 10 minutes and run inside the
+    # TypeScript job (decision `studio-e2e-scope`): on main only after a
+    # change Studio can see, on pull requests only when a label asks.
     if event != "pull_request":
-        return {job: True for job in JOBS}
+        result = {job: True for job in JOBS}
+        result["studio"] = studio_changed(files, dirs)
+        return result
     result = select_pull_request(files, labels, dirs, deps)
-    # Studio's browser tests take about 10 minutes, so pull requests run them
-    # only when a label asks; pushes to main and releases run them (decision
-    # `studio-e2e-scope`). They run inside the TypeScript job.
     asked = "ci: typescript" in labels or "ci: everything" in labels
     result["studio"] = asked and result["typescript"]
     return result
