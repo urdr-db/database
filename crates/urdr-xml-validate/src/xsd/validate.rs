@@ -102,7 +102,7 @@ fn run(
         errors: Vec::new(),
         ids: HashMap::new(),
         idrefs: Vec::new(),
-        hints: has_hints_below(node),
+        hints: has_hints_below(node, schema),
         defaulted: Vec::new(),
         element_kinds: HashMap::new(),
         skipped_nodes: HashSet::new(),
@@ -171,7 +171,7 @@ fn run(
         // The root may be validated by its xsi:type alone.
         None if has_xsi_type(&element) => v.element_as(&element, None),
         // Or by a schema its location hints name.
-        None if has_location_hints(&element) => {
+        None if v.hints && has_location_hints(&element) => {
             v.unsupported(&element, "schema location hints are not followed yet");
         }
         None if mode == ValidationMode::Lax => v.any_content_unknown(&element),
@@ -489,11 +489,18 @@ struct Defaulted {
     info: NodeInfo,
 }
 
-/// Whether an element at or below `node` has schema location hints.
-fn has_hints_below(node: &NodeHandle) -> bool {
+/// Whether an element at or below `node` has a schema location hint for
+/// a namespace `schema` has no component of. A hint for a namespace the
+/// schema has names a schema the validator has already, so not following
+/// it loses nothing.
+fn has_hints_below(node: &NodeHandle, schema: &Schema) -> bool {
     let mut stack = vec![node.clone()];
     while let Some(n) = stack.pop() {
-        if n.kind() == NodeKind::Element && has_location_hints(&n) {
+        if n.kind() == NodeKind::Element
+            && hinted_namespaces(&n)
+                .iter()
+                .any(|ns| !schema.has_namespace(ns))
+        {
             return true;
         }
         stack.extend(
@@ -509,6 +516,30 @@ fn expanded(node: &NodeHandle) -> Name {
     let ns = n.as_ref().and_then(QName::namespace).unwrap_or("");
     let local = n.as_ref().map_or("", QName::local_name);
     (Arc::from(ns), Arc::from(local))
+}
+
+/// The namespaces the schema location hints on `node` name: the first of
+/// each pair in `xsi:schemaLocation`, and no namespace for
+/// `xsi:noNamespaceSchemaLocation`.
+fn hinted_namespaces(node: &NodeHandle) -> Vec<String> {
+    let mut out = Vec::new();
+    for a in node.attributes() {
+        let (ns, local) = expanded(&a);
+        if &*ns != XSI_NAMESPACE {
+            continue;
+        }
+        match &*local {
+            "schemaLocation" => out.extend(
+                a.string_value()
+                    .split_ascii_whitespace()
+                    .step_by(2)
+                    .map(str::to_owned),
+            ),
+            "noNamespaceSchemaLocation" => out.push(String::new()),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn has_location_hints(node: &NodeHandle) -> bool {
@@ -1272,20 +1303,27 @@ impl Validator<'_> {
         }
     }
 
-    /// Reports values of types derived from `xs:ENTITY` unsupported: each
-    /// must name an unparsed entity of the document, which the tree does
-    /// not give yet. Whether there were any.
+    /// Checks values of types derived from `xs:ENTITY`: each must name an
+    /// unparsed entity the document of `node` declares (XSD Part 2, the
+    /// validation rule of ENTITY). Whether one does not.
     fn entities(&mut self, node: &NodeHandle, values: &[AtomicValue]) -> bool {
-        let any = values
-            .iter()
-            .any(|v| v.type_annotation().is_subtype_of(AtomicType::Entity));
-        if any {
-            self.unsupported(
-                node,
-                "checking ENTITY values against the document's unparsed entities is not supported yet",
-            );
+        let mut unknown = false;
+        for v in values {
+            if !v.type_annotation().is_subtype_of(AtomicType::Entity) {
+                continue;
+            }
+            let name = urdr_xsd_types::to_string(v);
+            // The document node keeps the unparsed entities.
+            if node.root().unparsed_entity(&name).is_none() {
+                self.error(
+                    node,
+                    "cvc-datatype-valid.1",
+                    format!("'{name}' is not the name of an unparsed entity of the document"),
+                );
+                unknown = true;
+            }
         }
-        any
+        unknown
     }
 
     /// Records an ID. In XSD 1.1 an ID belongs to the element whose

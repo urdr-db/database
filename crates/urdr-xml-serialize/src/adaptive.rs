@@ -103,8 +103,10 @@ impl Adaptive<'_> {
                 }
                 _ => {
                     let mut params = self.params.clone();
+                    // The XML method with the parameters as they are: an
+                    // XML declaration unless `omit-xml-declaration` is
+                    // set (Serialization 3.1, section 10).
                     params.method = Method::Xml;
-                    params.omit_xml_declaration = true;
                     params.item_separator = None;
                     out.push(&crate::serialize(&Sequence::one(n.clone()), &params)?);
                     Ok(())

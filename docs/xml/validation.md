@@ -277,9 +277,11 @@ What it checks so far:
   content model, or in the models of the types it restricts, is invalid
   (`cvc-complex-type.5`, the dynamic Element Declarations Consistent
   check). Schema location hints are not followed,
-  so in a document that has them, an element or attribute a `strict` or
-  `lax` wildcard matches without a declaration is reported unsupported:
-  a hinted schema might declare it;
+  so in a document with a hint for a namespace the schema has no
+  component of, an element or attribute a `strict` or `lax` wildcard
+  matches without a declaration is reported unsupported: the hinted
+  schema might declare it. A hint for a namespace the schema has names a
+  schema the validator has already, and changes nothing;
 - values of built-in and user-defined simple types, in elements, simple
   content and attributes, with QNames resolved against the element's
   namespaces: the type's whitespace facet first, then its lexical space,
@@ -295,10 +297,11 @@ What it checks so far:
   as there is no text node). A present value must equal a fixed one in
   the type's value space (`cvc-au.1`, `cvc-elt.5.2.2.2.2`; for mixed
   content the same string and no child elements), and an element with a
-  fixed value cannot be nilled (`cvc-elt.3.2.2`). Values of types derived
-  from `xs:ENTITY` are reported unsupported, since checking them needs
-  the document's unparsed entities, which the validator does not look
-  up yet (the in-memory tree keeps them, decision `unparsed-entity-functions`);
+  fixed value cannot be nilled (`cvc-elt.3.2.2`). A value of a type
+  derived from `xs:ENTITY` must name an unparsed entity the document
+  declares (`cvc-datatype-valid.1`; the in-memory tree keeps them,
+  decision `unparsed-entity-functions`), so in a tree without a document
+  type declaration no such value is valid;
 - `xsi:nil`, and abstract types and elements (`cvc-elt.2`);
 - `xsi:type`: the type it names must exist (`cvc-elt.4.2`; the built-in
   list types `xs:NMTOKENS`, `xs:IDREFS` and `xs:ENTITIES` exist in every

@@ -39,6 +39,16 @@ pub trait ModuleLoader {
     /// # Errors
     /// Why it cannot be read.
     fn load(&self, uri: &str) -> std::result::Result<Vec<u8>, String>;
+
+    /// The schema documents the host knows for the target namespace
+    /// `namespace` (empty for no namespace), each with its URI. When
+    /// there are any, an `xsl:import-schema` for the namespace imports
+    /// them and its `schema-location`, which is a hint, is not read
+    /// (XSLT 3.0, section 3.15). None by default.
+    fn schema_documents(&self, namespace: &str) -> Vec<(String, Vec<u8>)> {
+        let _ = namespace;
+        Vec::new()
+    }
 }
 
 /// Loads `file:` URIs from the local file system.
@@ -396,6 +406,7 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     let mut c = Compiler::new(options, Vec::new(), 0);
     c.principal(text, uri)?;
     c.link()?;
+    c.schema_imports = crate::schema::highest(std::mem::take(&mut c.schema_imports));
     crate::schema::join(
         &mut c.schema_imports,
         std::mem::take(&mut c.out.schema_imports),
@@ -487,7 +498,7 @@ fn used_package(
     *uses = c.uses;
     r?;
     // Its own schema imports, then those of the packages it uses.
-    let mut imports = std::mem::take(&mut c.schema_imports);
+    let mut imports = crate::schema::highest(std::mem::take(&mut c.schema_imports));
     crate::schema::join(&mut imports, std::mem::take(&mut c.out.schema_imports));
     c.out.schema_imports = imports;
     Ok(c.out)
@@ -532,8 +543,12 @@ struct Compiler<'a, 'o> {
     /// The `input-type-annotations` a module set to `strip` or
     /// `preserve`; another module setting the other value is XTSE0265.
     input_type_annotations: Option<String>,
-    /// The `xsl:import-schema` declarations read so far.
+    /// The `xsl:import-schema` declarations of the modules finished so
+    /// far, each with its module's import precedence.
     schema_imports: Vec<crate::schema::SchemaImport>,
+    /// The `xsl:import-schema` declarations of the module being read,
+    /// which get its precedence when it is finished, as `pending` does.
+    pending_imports: Vec<crate::schema::SchemaImport>,
     /// Names of the packages being compiled, outermost first, to detect
     /// cycles.
     packages: Vec<String>,
@@ -826,6 +841,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             static_depth: HashMap::new(),
             input_type_annotations: None,
             schema_imports: Vec::new(),
+            pending_imports: Vec::new(),
             packages,
             uses,
         };
@@ -1537,6 +1553,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
         self.check_attributes(&root, names::element(&root.name.local), settings)?;
         let in_package = root.is_xsl("package");
         let saved = std::mem::take(&mut self.pending);
+        let saved_imports = std::mem::take(&mut self.pending_imports);
         for child in root.children {
             let el = match child {
                 Node::Text(t, pos) => {
@@ -1592,6 +1609,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     // An imported module gets lower precedence: its
                     // declarations are finished before this module's.
                     let outer = std::mem::take(&mut self.pending);
+                    let outer_imports = std::mem::take(&mut self.pending_imports);
                     let sub_settings = self.root_settings(&mut sub)?;
                     self.loading.push(uri);
                     self.imported += 1;
@@ -1600,6 +1618,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     r?;
                     self.loading.pop();
                     self.pending = outer;
+                    self.pending_imports = outer_imports;
                 }
                 "include" => {
                     self.check_attributes(&el, names::element("include"), &child_settings)?;
@@ -1647,6 +1666,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             // next precedence.
             self.finish_module(imports_from);
             self.pending = saved;
+            self.pending_imports = saved_imports;
         }
         Ok(())
     }
@@ -1655,9 +1675,11 @@ impl<'a, 'o> Compiler<'a, 'o> {
     /// precedence; its own imports still get lower precedence.
     fn module_included(&mut self, root: Element, settings: &Arc<Settings>) -> Result<()> {
         let outer = std::mem::take(&mut self.pending);
+        let outer_imports = std::mem::take(&mut self.pending_imports);
         // Reading the module finishes it with a precedence of its own;
         // instead, move its declarations back to the including module.
         let before = self.out.declarations.len();
+        let before_imports = self.schema_imports.len();
         self.module(root, settings, false)?;
         // `module` pushed this module's own declarations last, with the
         // highest precedence so far; give them back to the includer.
@@ -1671,15 +1693,30 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 i += 1;
             }
         }
+        let mut own_imports = Vec::new();
+        let mut i = before_imports;
+        while i < self.schema_imports.len() {
+            if self.schema_imports[i].precedence == own_precedence {
+                own_imports.push(self.schema_imports.remove(i));
+            } else {
+                i += 1;
+            }
+        }
         self.precedence -= 1;
         self.pending = outer;
         self.pending.extend(own);
+        self.pending_imports = outer_imports;
+        self.pending_imports.extend(own_imports);
         Ok(())
     }
 
     fn finish_module(&mut self, imports_from: u32) {
         let precedence = self.precedence;
         self.precedence += 1;
+        for mut import in std::mem::take(&mut self.pending_imports) {
+            import.precedence = precedence;
+            self.schema_imports.push(import);
+        }
         for element in std::mem::take(&mut self.pending) {
             self.out.declarations.push(Declaration {
                 element,
@@ -1734,7 +1771,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
         }
         if local == "import-schema" {
             let import = crate::schema::SchemaImport::read(&el).map_err(|e| self.at(e, el.pos))?;
-            self.schema_imports.push(import);
+            self.pending_imports.push(import);
             return Ok(());
         }
         if matches!(local.as_str(), "param" | "variable")

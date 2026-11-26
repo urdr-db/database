@@ -1,10 +1,21 @@
 //! `xsl:import-schema` (XSLT 3.0, section 3.15): the schema components a
 //! stylesheet imports, which its expressions, patterns and `validation`
 //! and `type` attributes may name. The schema documents are read through
-//! the stylesheet's [`ModuleLoader`], from `schema-location` or from an
-//! `xs:schema` element written inside the declaration, and compiled
-//! together into one schema by `urdr-xml-validate`.
+//! the stylesheet's [`ModuleLoader`]: the documents the host knows for
+//! the namespace ([`ModuleLoader::schema_documents`]), else the one at
+//! `schema-location`, or an `xs:schema` element written inside the
+//! declaration. They are compiled together into one schema by
+//! `urdr-xml-validate`.
+//!
+//! Of the declarations for one namespace, only those with the highest
+//! import precedence are used ([`highest`]). A document two declarations
+//! name is read once. A document found at `schema-location` whose target
+//! namespace is not the declaration's `namespace` is `XTSE0220`, as the
+//! `xs:import` of the specification's synthetic schema document would be
+//! (XSD `src-import.3`).
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -30,6 +41,9 @@ pub(crate) struct SchemaImport {
     pub inline: Option<String>,
     /// The declaration's base URI.
     pub base: String,
+    /// The import precedence of the module the declaration is in, given
+    /// when the module is finished.
+    pub precedence: u32,
 }
 
 impl SchemaImport {
@@ -94,8 +108,28 @@ impl SchemaImport {
             location,
             inline,
             base: el.base_uri.clone(),
+            precedence: 0,
         })
     }
+
+    /// The namespace the declaration imports: empty for no namespace.
+    fn target(&self) -> &str {
+        self.namespace.as_deref().unwrap_or("")
+    }
+}
+
+/// The declarations of one stylesheet that are used: for each namespace,
+/// those with the highest import precedence (section 3.15).
+pub(crate) fn highest(imports: Vec<SchemaImport>) -> Vec<SchemaImport> {
+    let mut top: HashMap<String, u32> = HashMap::new();
+    for i in &imports {
+        let p = top.entry(i.target().to_owned()).or_insert(i.precedence);
+        *p = (*p).max(i.precedence);
+    }
+    imports
+        .into_iter()
+        .filter(|i| top.get(i.target()) == Some(&i.precedence))
+        .collect()
 }
 
 /// Adds the declarations `more` to `imports`, leaving out one that
@@ -125,24 +159,50 @@ pub(crate) fn build(
     if imports.is_empty() {
         return Ok(None);
     }
-    let resolver = Resolver { loader };
-    let mut documents = Vec::new();
+    let resolver = Resolver {
+        loader,
+        read: RefCell::new(HashMap::new()),
+    };
+    let mut documents: Vec<NodeHandle> = Vec::new();
+    // A document two declarations name is one document of the schema.
+    let add = |doc: NodeHandle, documents: &mut Vec<NodeHandle>| {
+        if !documents.contains(&doc) {
+            documents.push(doc);
+        }
+    };
     for i in imports {
         if let Some(text) = &i.inline {
             documents.push(parse(text.as_bytes(), &i.base)?);
+            continue;
+        }
+        // A schema the host knows for the namespace is the one meant:
+        // `schema-location` is a hint.
+        let known = loader.map_or_else(Vec::new, |l| l.schema_documents(i.target()));
+        if !known.is_empty() {
+            for (uri, bytes) in known {
+                add(resolver.parsed(&uri, &bytes)?, &mut documents);
+            }
         } else if let Some(location) = &i.location {
             let found = resolver
                 .resolve(None, Some(location), i.namespace.as_deref())
                 .map_err(|m| XsltError::new("XTSE0220", m))?;
-            match found {
-                Some(doc) => documents.push(doc),
-                None => {
-                    return Err(XsltError::new(
-                        "XTSE0220",
-                        format!("the schema at {location} cannot be read"),
-                    ));
-                }
+            let Some(doc) = found else {
+                return Err(XsltError::new(
+                    "XTSE0220",
+                    format!("the schema at {location} cannot be read"),
+                ));
+            };
+            let target = target_namespace(&doc);
+            if target != i.target() {
+                return Err(XsltError::new(
+                    "XTSE0220",
+                    format!(
+                        "the schema at {location} has the target namespace '{target}', not '{}'",
+                        i.target()
+                    ),
+                ));
             }
+            add(doc, &mut documents);
         } else if let Some(ns) = &i.namespace {
             // A namespace without a location names a schema the processor
             // knows: the built-in types (the XML Schema namespace), the
@@ -159,10 +219,41 @@ pub(crate) fn build(
         .map_err(|e| XsltError::new("XTSE0220", format!("the imported schema is not valid: {e}")))
 }
 
+/// The target namespace of the schema document `doc`: empty for none.
+fn target_namespace(doc: &NodeHandle) -> String {
+    doc.children()
+        .find(|c| c.kind() == urdr_xdm::NodeKind::Element)
+        .and_then(|root| {
+            root.attributes()
+                .find(|a| {
+                    a.name().is_some_and(|n| {
+                        n.namespace().is_none() && n.local_name() == "targetNamespace"
+                    })
+                })
+                .map(|a| a.string_value().trim().to_owned())
+        })
+        .unwrap_or_default()
+}
+
 /// Finds the documents that `xs:include` and `xs:import` name through the
-/// stylesheet's module loader.
+/// stylesheet's module loader. A document is read once, so that a
+/// document named twice is one document of the schema.
 struct Resolver<'a> {
     loader: Option<&'a dyn ModuleLoader>,
+    /// The documents read, by URI.
+    read: RefCell<HashMap<String, NodeHandle>>,
+}
+
+impl Resolver<'_> {
+    /// The document at `uri`, whose text is `bytes`, parsed once.
+    fn parsed(&self, uri: &str, bytes: &[u8]) -> Result<NodeHandle, XsltError> {
+        if let Some(doc) = self.read.borrow().get(uri) {
+            return Ok(doc.clone());
+        }
+        let doc = parse(bytes, uri)?;
+        self.read.borrow_mut().insert(uri.to_owned(), doc.clone());
+        Ok(doc)
+    }
 }
 
 impl SchemaResolver for Resolver<'_> {
@@ -178,8 +269,14 @@ impl SchemaResolver for Resolver<'_> {
         let uri = base
             .and_then(|b| urdr_xml_parse::uri::resolve_reference(location, b))
             .unwrap_or_else(|| location.to_owned());
+        if let Some(doc) = self.read.borrow().get(&uri) {
+            return Ok(Some(doc.clone()));
+        }
         match loader.load(&uri) {
-            Ok(bytes) => parse(&bytes, &uri).map(Some).map_err(|e| e.to_string()),
+            Ok(bytes) => self
+                .parsed(&uri, &bytes)
+                .map(Some)
+                .map_err(|e| e.to_string()),
             Err(_) => Ok(None),
         }
     }

@@ -276,6 +276,23 @@ impl AvailableDocuments for Available {
     }
 }
 
+/// Reads an expected-result file of a catalog: in `encoding` when the
+/// assertion names one, else in the encoding its XML declaration names,
+/// else in UTF-8.
+pub(crate) fn read_expected(
+    file: &std::path::Path,
+    encoding: Option<&str>,
+) -> Result<String, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let sniffed = urdr_xml_parse::declared_encoding(&bytes);
+    match encoding.or(sniffed.as_deref()) {
+        // UTF-8 as it is, with a byte order mark the test may ask for.
+        None => String::from_utf8(bytes).ok(),
+        named => decode(&bytes, named),
+    }
+    .ok_or_else(|| format!("cannot decode {}", file.display()))
+}
+
 /// Decodes a text resource: a byte order mark wins, then `encoding`, then
 /// UTF-8.
 fn decode(bytes: &[u8], encoding: Option<&str>) -> Option<String> {
