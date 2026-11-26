@@ -464,50 +464,55 @@ fn bind_parameters(
 
 /// The argument `value` as the value of parameter `p`: converted to the
 /// declared type by the function conversion rules.
+///
+/// What most calls pass, a value for a parameter without a type or one
+/// value of the declared type already, is decided in the caller's own
+/// code; the rest is [`parameter_converted`].
+#[inline(always)]
 pub(crate) fn parameter(p: &Param, value: Sequence, cx: &Cx<'_>, span: Span) -> R<Sequence> {
-    {
-        let what = || format!("the argument for ${}", p.var.name);
-        let as_it_is = match (&p.ty, value.as_slice()) {
-            // One value of the declared type already, the common case of
-            // a typed parameter: nothing to convert.
-            (Some(ty), [item]) => fits_as_it_is(item, ty),
-            _ => false,
-        };
-        let value = if as_it_is {
-            value
-        } else if keeps_items(p.ty.as_ref()) {
-            // The value is passed as it is: the parameter gets the
-            // caller's sequence itself, not a copy, so a filter over it
-            // in the body sees the same sequence on every call (and can
-            // use a lookup table, `crate::keyed`).
-            if let Some(ty) = &p.ty
-                && !matches_type(value.as_slice(), ty)
-            {
-                return Err(older_conversion_error(
-                    type_error(format!("{} does not match its declared type", what()), span),
-                    cx,
-                ));
-            }
-            value
-        } else {
-            Sequence::from(
-                convert(
-                    value.iter().cloned().collect(),
-                    p.ty.as_ref(),
-                    &what(),
-                    span,
-                )
-                .map_err(|e| older_conversion_error(e, cx))?,
-            )
-        };
-        Ok(value)
+    match (&p.ty, value.as_slice()) {
+        // Nothing to check and nothing to convert.
+        (None, _) => Ok(value),
+        (Some(ty), [item]) if fits_as_it_is(item, ty) => Ok(value),
+        _ => parameter_converted(p, value, cx, span),
     }
+}
+
+/// [`parameter`] for a value that is not seen at once to be of the
+/// declared type.
+fn parameter_converted(p: &Param, value: Sequence, cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    let what = || format!("the argument for ${}", p.var.name);
+    if keeps_items(p.ty.as_ref()) {
+        // The value is passed as it is: the parameter gets the caller's
+        // sequence itself, not a copy, so a filter over it in the body
+        // sees the same sequence on every call (and can use a lookup
+        // table, `crate::keyed`).
+        if let Some(ty) = &p.ty
+            && !matches_type(value.as_slice(), ty)
+        {
+            return Err(older_conversion_error(
+                type_error(format!("{} does not match its declared type", what()), span),
+                cx,
+            ));
+        }
+        return Ok(value);
+    }
+    Ok(Sequence::from(
+        convert(
+            value.iter().cloned().collect(),
+            p.ty.as_ref(),
+            &what(),
+            span,
+        )
+        .map_err(|e| older_conversion_error(e, cx))?,
+    ))
 }
 
 /// Runs the body of the declared function `f` for a call with `args`.
 /// The body runs from its prepared form ([`crate::prepared`]) unless the
 /// evaluator has no step for its outermost operator, or the run is one
 /// the steps are not made for ([`crate::prepared::runs`]).
+#[inline(always)]
 fn invoke(
     f: &urdr_xq_plan::UserFunction,
     body: &Op,
