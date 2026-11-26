@@ -34,8 +34,8 @@ are left out, and a collection, document or database you may not read
 raises the same error as one that does not exist (`FODC0002`), so a query
 cannot discover names it should not see.
 
-**The name must be known before the query runs.** Write it as a string
-literal, or pass it as an external variable:
+**A collection's name must be known before the query runs.** Write it as
+a string literal, or pass it as an external variable:
 
 ```xquery
 declare variable $shelf external;
@@ -45,9 +45,20 @@ collection($shelf)//entry[@key = "cafe"]
 In the shell, `\bind shelf library/books` gives it a value (see
 [the shell reference](../shell.md#passing-input-to-a-query)).
 
-A name built inside the query, such as `collection(concat("lib", "rary"))`,
-raises `FODC0002`, because Urdr reads the documents before the query
-starts (it never pauses a running query to wait for the disk).
+A collection name built inside the query, such as
+`collection(concat("lib", "rary"))`, raises `FODC0002`, because Urdr reads
+collections before the query starts.
+
+Single documents are different: `doc()` and `doc-available()` also accept
+an address the query builds, such as `doc(concat("library/books/", $id,
+".xml"))`. Urdr reads such a document when the query first asks for it,
+with your permissions, and counts it against the query's memory limit.
+It comes from the same moment in time as everything else the query reads,
+so a document stored meanwhile is not seen (decision `late-reads`). It is
+a little slower than a name Urdr can see in advance, because the query
+waits for the disk at that point, so prefer a literal or an external
+variable where you can. Stylesheets work the same way, which lets ones
+written for files, such as the TEI stylesheets, run on stored documents.
 
 ## Which lookups stay fast
 

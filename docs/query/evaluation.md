@@ -256,7 +256,11 @@ commit.
 The evaluator itself knows nothing of storage: `fn:doc`,
 `fn:doc-available`, `fn:collection` and `fn:uri-collection` ask the
 `AvailableDocuments` the host put in the dynamic context, which answers
-from what was read. Without one, they raise `FODC0002`.
+from what was read. Without one, they raise `FODC0002`. A document that
+`fn:doc` or `fn:doc-available` names with an address the query computes
+is read when the evaluator first asks for it, in the snapshot of the
+documents read before the run (decision `late-reads`); the evaluator then
+waits for storage for that read.
 
 `fn:unparsed-text`, `fn:unparsed-text-lines`, `fn:unparsed-text-available`
 and `fn:json-doc` ask `AvailableDocuments::unparsed_text`, whose default
