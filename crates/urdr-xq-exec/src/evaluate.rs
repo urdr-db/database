@@ -307,6 +307,7 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
             no_builtin_schemas: !cx.q.scope.builtin_schemas,
             strip_keeps_ids: cx.q.scope.strip_keeps_ids,
             typed_copy_clauses: cx.q.scope.typed_copy_clauses,
+            rising_maps: cx.q.scope.rising_maps.as_deref(),
         },
     )
     .map_err(|e| {

@@ -123,8 +123,12 @@ pub(crate) struct Query<'a> {
     /// arguments.
     pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
     /// How many times `fn:trace` has written so far in this run, for
-    /// [`urdr_xq_plan::Memo::Unobserved`].
+    /// [`urdr_xq_plan::Memo::Unobserved`]. A call of
+    /// `urdr:result-document` counts too.
     pub(crate) traces: Rc<std::cell::Cell<u64>>,
+    /// The result documents finished so far in this run
+    /// (`urdr:result-document`), shared by every program of the run.
+    pub(crate) result_documents: Rc<RefCell<ResultDocuments>>,
     /// Whether each operator a focus is made for reads the context size,
     /// by the operator's address: finding out walks the operator's whole
     /// tree, and a predicate or a path step is given a focus each time it
@@ -165,6 +169,18 @@ pub(crate) struct Query<'a> {
     /// Thesauri and stop-word lists read by `contains text`, shared by
     /// every program of the run.
     pub(crate) ft: crate::xqft::FtCache,
+}
+
+/// The result documents a run has finished: what `urdr:result-document`
+/// was given, in the order of the calls. A caught error does not take
+/// an entry away, so a result document that was finished inside a
+/// `try` stays known after its `catch`.
+#[derive(Default)]
+pub(crate) struct ResultDocuments {
+    /// The URIs that are taken.
+    pub(crate) uris: HashSet<String>,
+    /// What each call was given.
+    pub(crate) finished: Vec<Item>,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -226,6 +242,7 @@ impl<'a> Query<'a> {
             guards: Rc::clone(&self.guards),
             memo: Rc::clone(&self.memo),
             traces: Rc::clone(&self.traces),
+            result_documents: Rc::clone(&self.result_documents),
             reads_size: Rc::clone(&self.reads_size),
             context_item: program.context_item,
             evaluating: program.evaluating,
@@ -725,6 +742,7 @@ fn start<'a>(
         guards: Rc::default(),
         memo: Rc::default(),
         traces: Rc::default(),
+        result_documents: Rc::default(),
         reads_size: Rc::default(),
         context_item: Rc::default(),
         evaluating: Rc::default(),
@@ -1009,6 +1027,81 @@ pub(crate) fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
     collect(eval(op, cx.clone()), cx.ctx(), op.span).map(|(v, _)| v)
 }
 
+/// The value of an operator, held without a list when it is no item or
+/// one ([`few`]).
+pub(crate) enum Few {
+    /// The empty sequence.
+    None,
+    /// One item.
+    One(Item),
+    /// Two items or more.
+    Many(Vec<Item>),
+}
+
+impl Few {
+    /// The items as a list.
+    pub(crate) fn into_vec(self) -> Vec<Item> {
+        match self {
+            Few::None => Vec::new(),
+            Few::One(item) => vec![item],
+            Few::Many(v) => v,
+        }
+    }
+
+    /// The items.
+    pub(crate) fn as_slice(&self) -> &[Item] {
+        match self {
+            Few::None => &[],
+            Few::One(item) => std::slice::from_ref(item),
+            Few::Many(v) => v,
+        }
+    }
+}
+
+impl From<Few> for Sequence {
+    fn from(few: Few) -> Sequence {
+        match few {
+            Few::None => Sequence::empty(),
+            Few::One(item) => Sequence::one(item),
+            Few::Many(v) => Sequence::from(v),
+        }
+    }
+}
+
+/// [`values`] without a list for no item or one: most values are that
+/// short, and a list costs an allocation that a caller who wants a
+/// sequence drops at once. What is evaluated, the errors, and how the
+/// items count against the memory limit are those of [`values`].
+pub(crate) fn few(op: &Op, cx: &Cx<'_>) -> R<Few> {
+    // The loop is a function of its own, as `collect` is for `values`:
+    // while the operator is evaluated, which is where calls nest, only
+    // this small frame is on the stack.
+    collect_few(eval(op, cx.clone()), cx.ctx(), op.span)
+}
+
+/// [`collect`] for [`few`].
+fn collect_few(items: Items<'_>, ctx: &DynamicContext, span: Span) -> R<Few> {
+    let mut held = ctx.interrupt.reserve(0, span)?;
+    let mut one = None;
+    let mut out = Vec::new();
+    for item in items {
+        let item = item?;
+        held.grow(item_size(&item), span)?;
+        if !out.is_empty() {
+            out.push(item);
+        } else if let Some(first) = one.take() {
+            out.extend([first, item]);
+        } else {
+            one = Some(item);
+        }
+    }
+    Ok(match one {
+        Some(item) => Few::One(item),
+        None if out.is_empty() => Few::None,
+        None => Few::Many(out),
+    })
+}
+
 /// The value of an operator that gives at most one item, computed
 /// directly: [`eval`] answers every operator with a boxed iterator, which
 /// costs an allocation each time, and a loop body such as `$i + 1` asks
@@ -1043,6 +1136,22 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
         OpKind::UserCall { function, args } => return single_call(*function, args, cx, span),
         _ => return None,
     })
+}
+
+/// What a node constructor gives: its node, and after it the maps that
+/// rose out of an element's content
+/// ([`urdr_xq_plan::StaticScope::rising_maps`]). Kept out of `eval`: what
+/// `eval` holds is on the stack at every level of nested calls, and the
+/// list of risen maps is one thing more to hold.
+#[inline(never)]
+fn constructed<'a>(op: &Op, cx: &Cx<'_>) -> Items<'a> {
+    let mut risen = Vec::new();
+    match crate::construct::construct(op, cx, &mut risen) {
+        Ok(Some(node)) if risen.is_empty() => one(node),
+        Ok(Some(node)) => from_vec(std::iter::once(node).chain(risen).collect()),
+        Ok(None) => empty(),
+        Err(e) => fail(e),
+    }
 }
 
 /// [`single`] for a call of a declared function: its one item or none,
@@ -1527,11 +1636,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         | OpKind::TextConstructor(_)
         | OpKind::CommentConstructor(_)
         | OpKind::PiConstructor { .. }
-        | OpKind::NamespaceConstructor { .. } => match crate::construct::construct(op, &cx) {
-            Ok(Some(node)) => one(node),
-            Ok(None) => empty(),
-            Err(e) => fail(e),
-        },
+        | OpKind::NamespaceConstructor { .. } => constructed(op, &cx),
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
@@ -1841,7 +1946,7 @@ pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
     match &op.kind {
         OpKind::LocalVariable(v) => match cx.env.get(v.id) {
             Some(value) => Ok(value.clone()),
-            None => values(op, cx).map(Sequence::from),
+            None => few(op, cx).map(Sequence::from),
         },
         OpKind::Variable { name, source } => global_sequence(name, source, cx, op.span),
         _ => {
@@ -1860,7 +1965,7 @@ pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
                     }
                 });
             }
-            values(op, cx).map(Sequence::from)
+            few(op, cx).map(Sequence::from)
         }
     }
 }
@@ -3017,7 +3122,7 @@ fn known_subsequence(
     }
     let inner = known_range(&args[0], cx)?;
     Some(inner.and_then(|inner| {
-        let bound = |op: &Op| values(op, cx).map(Sequence::from);
+        let bound = |op: &Op| few(op, cx).map(Sequence::from);
         let start = bound(&args[1])?;
         let length = args.get(2).map(bound).transpose()?;
         let (start, end) = urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())
@@ -3548,8 +3653,10 @@ fn catches(c: &Catch, e: &DynamicError) -> bool {
 fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     // The whole body runs before anything is returned, so that an error
     // anywhere in it is caught.
-    let error = match values(body, &cx) {
-        Ok(v) => return from_vec(v),
+    let error = match few(body, &cx) {
+        Ok(Few::None) => return empty(),
+        Ok(Few::One(item)) => return one(item),
+        Ok(Few::Many(v)) => return from_vec(v),
         Err(e) => e,
     };
     // Urdr's own errors (stopped queries, limits, missing features) are
@@ -3757,7 +3864,7 @@ fn streamed_call<'a>(
         },
         ("head", 1) => Box::new(items.take(1)),
         ("subsequence", 2 | 3) => {
-            let bound = |op: &Op| values(op, cx).map(Sequence::from);
+            let bound = |op: &Op| few(op, cx).map(Sequence::from);
             let bounds = bound(&args[1]).and_then(|start| {
                 let length = args.get(2).map(bound).transpose()?;
                 urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())

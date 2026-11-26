@@ -326,8 +326,8 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 check(v.as_slice(), ty.as_ref(), var, value)?;
                 v.map_or_else(Sequence::empty, Sequence::one)
             } else {
-                let (v, _) = collect(eval(value, inner), cx.q.ctx, value.span)?;
-                check(&v, ty.as_ref(), var, value)?;
+                let v = crate::eval::few(value, &inner)?;
+                check(v.as_slice(), ty.as_ref(), var, value)?;
                 Sequence::from(v)
             };
             Ok(env.bind(var.id, bound))
