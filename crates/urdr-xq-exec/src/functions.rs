@@ -549,8 +549,22 @@ fn invoke_body(
             _ => Ok(Returned::Single(Some(item))),
         };
     }
-    let out = values(body, &inner)?;
-    convert(out, ret, "the function result", span).map(Returned::List)
+    let out = crate::eval::few(body, &inner)?;
+    returned(out, ret, span)
+}
+
+/// The value `out` of a function body as what the call returns: checked
+/// against the declared result type and converted to it. No item and one
+/// item that the type leaves as it is are returned without a list.
+#[inline(never)]
+fn returned(out: crate::eval::Few, ret: Option<&SeqType>, span: Span) -> R<Returned> {
+    use crate::eval::Few;
+    match (out, ret) {
+        (Few::None, None) => Ok(Returned::Single(None)),
+        (Few::One(item), None) => Ok(Returned::Single(Some(item))),
+        (Few::One(item), Some(ty)) if fits_as_it_is(&item, ty) => Ok(Returned::Single(Some(item))),
+        (out, _) => convert(out.into_vec(), ret, "the function result", span).map(Returned::List),
+    }
 }
 
 /// Whether the function conversion rules pass every value of type `ty`
@@ -2009,7 +2023,7 @@ pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Vec<Item>>
                 k.span,
             ));
         }
-        m.insert(key, Sequence::from(values(v, cx)?));
+        m.insert(key, Sequence::from(crate::eval::few(v, cx)?));
     }
     Ok(vec![Item::Map(m)])
 }

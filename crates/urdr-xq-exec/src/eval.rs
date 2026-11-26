@@ -1009,6 +1009,81 @@ pub(crate) fn values(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
     collect(eval(op, cx.clone()), cx.ctx(), op.span).map(|(v, _)| v)
 }
 
+/// The value of an operator, held without a list when it is no item or
+/// one ([`few`]).
+pub(crate) enum Few {
+    /// The empty sequence.
+    None,
+    /// One item.
+    One(Item),
+    /// Two items or more.
+    Many(Vec<Item>),
+}
+
+impl Few {
+    /// The items as a list.
+    pub(crate) fn into_vec(self) -> Vec<Item> {
+        match self {
+            Few::None => Vec::new(),
+            Few::One(item) => vec![item],
+            Few::Many(v) => v,
+        }
+    }
+
+    /// The items.
+    pub(crate) fn as_slice(&self) -> &[Item] {
+        match self {
+            Few::None => &[],
+            Few::One(item) => std::slice::from_ref(item),
+            Few::Many(v) => v,
+        }
+    }
+}
+
+impl From<Few> for Sequence {
+    fn from(few: Few) -> Sequence {
+        match few {
+            Few::None => Sequence::empty(),
+            Few::One(item) => Sequence::one(item),
+            Few::Many(v) => Sequence::from(v),
+        }
+    }
+}
+
+/// [`values`] without a list for no item or one: most values are that
+/// short, and a list costs an allocation that a caller who wants a
+/// sequence drops at once. What is evaluated, the errors, and how the
+/// items count against the memory limit are those of [`values`].
+pub(crate) fn few(op: &Op, cx: &Cx<'_>) -> R<Few> {
+    // The loop is a function of its own, as `collect` is for `values`:
+    // while the operator is evaluated, which is where calls nest, only
+    // this small frame is on the stack.
+    collect_few(eval(op, cx.clone()), cx.ctx(), op.span)
+}
+
+/// [`collect`] for [`few`].
+fn collect_few(items: Items<'_>, ctx: &DynamicContext, span: Span) -> R<Few> {
+    let mut held = ctx.interrupt.reserve(0, span)?;
+    let mut one = None;
+    let mut out = Vec::new();
+    for item in items {
+        let item = item?;
+        held.grow(item_size(&item), span)?;
+        if !out.is_empty() {
+            out.push(item);
+        } else if let Some(first) = one.take() {
+            out.extend([first, item]);
+        } else {
+            one = Some(item);
+        }
+    }
+    Ok(match one {
+        Some(item) => Few::One(item),
+        None if out.is_empty() => Few::None,
+        None => Few::Many(out),
+    })
+}
+
 /// The value of an operator that gives at most one item, computed
 /// directly: [`eval`] answers every operator with a boxed iterator, which
 /// costs an allocation each time, and a loop body such as `$i + 1` asks
@@ -1841,7 +1916,7 @@ pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
     match &op.kind {
         OpKind::LocalVariable(v) => match cx.env.get(v.id) {
             Some(value) => Ok(value.clone()),
-            None => values(op, cx).map(Sequence::from),
+            None => few(op, cx).map(Sequence::from),
         },
         OpKind::Variable { name, source } => global_sequence(name, source, cx, op.span),
         _ => {
@@ -1860,7 +1935,7 @@ pub(crate) fn argument(op: &Op, cx: &Cx<'_>) -> R<Sequence> {
                     }
                 });
             }
-            values(op, cx).map(Sequence::from)
+            few(op, cx).map(Sequence::from)
         }
     }
 }
@@ -3017,7 +3092,7 @@ fn known_subsequence(
     }
     let inner = known_range(&args[0], cx)?;
     Some(inner.and_then(|inner| {
-        let bound = |op: &Op| values(op, cx).map(Sequence::from);
+        let bound = |op: &Op| few(op, cx).map(Sequence::from);
         let start = bound(&args[1])?;
         let length = args.get(2).map(bound).transpose()?;
         let (start, end) = urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())
@@ -3548,8 +3623,10 @@ fn catches(c: &Catch, e: &DynamicError) -> bool {
 fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     // The whole body runs before anything is returned, so that an error
     // anywhere in it is caught.
-    let error = match values(body, &cx) {
-        Ok(v) => return from_vec(v),
+    let error = match few(body, &cx) {
+        Ok(Few::None) => return empty(),
+        Ok(Few::One(item)) => return one(item),
+        Ok(Few::Many(v)) => return from_vec(v),
         Err(e) => e,
     };
     // Urdr's own errors (stopped queries, limits, missing features) are
@@ -3757,7 +3834,7 @@ fn streamed_call<'a>(
         },
         ("head", 1) => Box::new(items.take(1)),
         ("subsequence", 2 | 3) => {
-            let bound = |op: &Op| values(op, cx).map(Sequence::from);
+            let bound = |op: &Op| few(op, cx).map(Sequence::from);
             let bounds = bound(&args[1]).and_then(|start| {
                 let length = args.get(2).map(bound).transpose()?;
                 urdr_xq_functions::builtins::subsequence_bounds(&start, length.as_ref())
