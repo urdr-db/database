@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use urdr_xdm::{Item, Sequence};
 use urdr_xq_analyze::{NoModules, StaticContext};
-use urdr_xq_exec::{AvailableDocuments, DynamicContext, Interrupt, VarName, evaluate_to_sequence};
+use urdr_xq_exec::{
+    AvailableDocuments, DynamicContext, Interrupt, VarName, evaluate_to_document,
+    evaluate_to_sequence,
+};
 use urdr_xq_plan::LowerOptions;
 use urdr_xq_syntax::{Language, Version};
 
@@ -530,7 +533,22 @@ pub(crate) fn run_with(
         ),
         ..DynamicContext::default()
     };
-    let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
+    // Where the whole result is the principal result and a result tree
+    // is made of it as it is, the engine builds the result straight into
+    // the tree's document node instead of handing it over to be copied
+    // into one ([`result_tree`]): no `xsl:result-document` can leave a
+    // marker in the result, and the output definition asks for a tree
+    // and has no `item-separator`.
+    let built = !options.raw
+        && prepared.result_document_names.is_empty()
+        && output_settings(stylesheet, None)
+            .is_ok_and(|s| s.build_tree() && s.item_separator().is_none());
+    let raw = if built {
+        evaluate_to_document(&prepared.plan, &dc, options.base_output_uri.as_deref())
+    } else {
+        evaluate_to_sequence(&prepared.plan, &dc)
+    }
+    .map_err(|e| {
         let (_, code) = e.code_name();
         XsltError::new(
             xslt_error_code(code, &e.message).to_owned(),
@@ -542,7 +560,7 @@ pub(crate) fn run_with(
         stylesheet,
         &prepared.result_document_names,
         raw,
-        options.raw,
+        options.raw || built,
         options.base_output_uri.as_deref(),
         read.as_ref(),
     )
@@ -580,7 +598,9 @@ pub(crate) fn xslt_error_code<'a>(code: &'a str, message: &str) -> &'a str {
 
 /// Takes the `xsl:result-document` markers out of a result. A document
 /// with an empty `href` is the principal result; two with the same
-/// `href` are `XTDE1490`.
+/// `href` are `XTDE1490`. With `raw_results` no result tree is made of a
+/// result: raw results are asked for, or `raw` is the principal result's
+/// tree already.
 fn split_result_documents(
     stylesheet: &Stylesheet,
     generated_names: &[crate::xpath::NameContext],

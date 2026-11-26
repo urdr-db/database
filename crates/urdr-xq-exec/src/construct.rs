@@ -123,6 +123,42 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>) -> R<Option<Item>> {
     Ok(Some(Item::Node(NodeHandle::new(preserved, root))))
 }
 
+/// Evaluates `body` and builds its value into a new document node, as
+/// `document { $value }` does under `construction preserve` and
+/// `copy-namespaces preserve, inherit` for a variable that holds the
+/// value, but without building the nodes `body` constructs apart and
+/// copying them where [`Builder::walk`] reaches their constructors.
+/// `base_uri` is the base URI of the document node.
+///
+/// The document node is a result tree: a map or function item in the
+/// value is `SENR0001`, and the message of `XPTY0004` for an attribute or
+/// namespace node in it starts with [`RESULT_CONTENT`].
+pub(crate) fn result_document(body: &Op, cx: &Cx<'_>, base_uri: Option<&str>) -> R<Item> {
+    let span = body.span;
+    let mut b = Builder::new(cx, span)?;
+    b.tree = TreeBuilder::fragment().with_base_uri(base_uri);
+    b.preserve = true;
+    b.keep_ids = false;
+    b.result = true;
+    b.tree.start_document().map_err(|e| xml_error(&e, span))?;
+    b.frames.push(Frame::document());
+    let copy = CopyNamespaces {
+        preserve: true,
+        inherit: true,
+    };
+    let mut previous_atomic = false;
+    b.walk(body, cx, cx, copy, span, &mut previous_atomic)?;
+    b.end(span)?;
+    let types = std::mem::take(&mut b.types);
+    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    if types.constructed.is_empty() && types.copied.is_empty() {
+        return Ok(Item::Node(tree.root_handle()));
+    }
+    let root = tree.root();
+    let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
+    Ok(Item::Node(NodeHandle::new(preserved, root)))
+}
+
 /// The name of an attribute made on its own: a namespaced attribute
 /// needs a prefix even with no element.
 fn lone_attribute_name(name: QName) -> QName {
@@ -584,11 +620,18 @@ struct Builder<'c> {
     cx: &'c crate::DynamicContext,
     /// Nodes added since the last interrupt check.
     since_check: usize,
-    /// `construction preserve`: record the types below.
+    /// `construction preserve`: record the types below. This and
+    /// `keep_ids` are the construction mode of the constructor whose node
+    /// is open, under which what is added to that node is copied; a
+    /// constructor found by [`Builder::walk`] sets its own while its node
+    /// is open.
     preserve: bool,
     /// Under `construction strip`, copies still keep `is-id` and
     /// `is-idrefs` (an XSLT host's rule).
     keep_ids: bool,
+    /// The document node being built is a result tree
+    /// ([`result_document`]), and it is the open node.
+    result: bool,
     /// How many open elements are under a [`Lead`]: none, nearly always,
     /// and then no item is looked at for one.
     leads: usize,
@@ -606,6 +649,7 @@ impl<'c> Builder<'c> {
             since_check: 0,
             preserve: !cx.scope().construction_strip,
             keep_ids: cx.scope().strip_keeps_ids,
+            result: false,
             leads: 0,
             types: Types::default(),
         })
@@ -774,9 +818,14 @@ impl<'c> Builder<'c> {
             return Ok(());
         };
         if frame.document {
+            let node = if self.result && self.frames.len() == 1 {
+                RESULT_CONTENT
+            } else {
+                DOCUMENT_CONTENT
+            };
             return Err(DynamicError::w3c(
                 "XPTY0004",
-                format!("{DOCUMENT_CONTENT} attributes"),
+                format!("{node} attributes"),
                 span,
             ));
         }
@@ -850,9 +899,14 @@ impl<'c> Builder<'c> {
             return Ok(());
         };
         if frame.document {
+            let node = if self.result && self.frames.len() == 1 {
+                RESULT_CONTENT
+            } else {
+                DOCUMENT_CONTENT
+            };
             return Err(DynamicError::w3c(
                 "XPTY0004",
-                format!("{DOCUMENT_CONTENT} namespace nodes"),
+                format!("{node} namespace nodes"),
                 span,
             ));
         }
@@ -1006,6 +1060,10 @@ impl<'c> Builder<'c> {
         if let Some(f) = self.frames.last_mut() {
             f.released = released;
         }
+        // The element and what is copied into it are under the mode of
+        // its own constructor; an element found by a walk may stand in a
+        // node whose constructor has another ([`Self::builds_as`]).
+        let outside = self.mode_of(cx);
         if self.preserve
             && let Some(k) = self.tree.open_key()
         {
@@ -1014,6 +1072,7 @@ impl<'c> Builder<'c> {
         for c in content {
             self.content(c, cx, *copy)?;
         }
+        self.set_mode(outside);
         self.end(op.span)
     }
 
@@ -1137,10 +1196,28 @@ impl<'c> Builder<'c> {
         Ok(())
     }
 
-    /// Whether code under `scope` constructs nodes as this builder does:
-    /// the same construction mode.
+    /// Whether a node that code under `scope` constructs may be built
+    /// straight into the open node: the constructor of the open node has
+    /// the same construction mode, or it has `preserve`, under which a
+    /// copy keeps every type and property the node was built with.
     fn builds_as(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
-        scope.construction_strip != self.preserve && scope.strip_keeps_ids == self.keep_ids
+        self.preserve
+            || (scope.construction_strip != self.preserve && scope.strip_keeps_ids == self.keep_ids)
+    }
+
+    /// Makes the construction mode of the code `cx` runs the builder's,
+    /// for a node that code constructs, and returns the mode to give
+    /// back to [`Self::set_mode`] when the node is closed.
+    fn mode_of(&mut self, cx: &Cx<'_>) -> (bool, bool) {
+        let scope = cx.scope();
+        self.set_mode((!scope.construction_strip, scope.strip_keeps_ids))
+    }
+
+    fn set_mode(&mut self, (preserve, keep_ids): (bool, bool)) -> (bool, bool) {
+        (
+            std::mem::replace(&mut self.preserve, preserve),
+            std::mem::replace(&mut self.keep_ids, keep_ids),
+        )
     }
 
     /// Adds the value of `op`, as [`Self::items`] does, without building
@@ -1265,7 +1342,11 @@ impl<'c> Builder<'c> {
                     content,
                     copy: within,
                     ..
-                } if within.preserve && within.inherit && !self.frames.is_empty() => {
+                } if within.preserve
+                    && within.inherit
+                    && !self.frames.is_empty()
+                    && self.builds_as(cx.scope()) =>
+                {
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
                         .map_err(|e| placed(e, cx, outer))?;
@@ -1277,8 +1358,15 @@ impl<'c> Builder<'c> {
                     if lead.is_some() {
                         self.leads -= 1;
                     }
+                    // Its content is copied into it under its own mode,
+                    // and it is not the result tree that the open node
+                    // may be.
+                    let outside = self.mode_of(cx);
+                    let result = std::mem::take(&mut self.result);
                     let mut atomic = false;
                     self.walk(content, cx, cx, *within, content.span, &mut atomic)?;
+                    self.result = result;
+                    self.set_mode(outside);
                     if lead.is_some() {
                         self.leads += 1;
                     }
@@ -1571,6 +1659,15 @@ impl<'c> Builder<'c> {
                     }
                 }
                 Ok(())
+            }
+            // Among the items of a result tree it is the error of
+            // sequence normalization (Serialization 3.1, section 2).
+            Item::Map(_) | Item::Function(_) if self.result && self.frames.len() == 1 => {
+                Err(DynamicError::w3c(
+                    "SENR0001",
+                    "a function item or map cannot be in a result tree",
+                    span,
+                ))
             }
             Item::Map(_) | Item::Function(_) => Err(DynamicError::w3c(
                 "XQTY0105",
@@ -2023,6 +2120,11 @@ fn checked_attribute_name(q: QName, span: Span) -> R<QName> {
 /// namespace node in the content of a document node, which XSLT reports
 /// as `XTDE0420`.
 pub const DOCUMENT_CONTENT: &str = "a document node cannot have";
+
+/// The start of the message of `XPTY0004` for an attribute or namespace
+/// node among the items [`crate::evaluate_to_document`] builds its
+/// document node from.
+pub const RESULT_CONTENT: &str = "the document node of a result cannot have";
 
 /// The start of the message of the `XQDY0102` error for a default
 /// namespace given to an element in no namespace, which XSLT reports as

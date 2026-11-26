@@ -686,6 +686,26 @@ pub(crate) fn run_updating<'a>(
     ctx: &'a DynamicContext,
     pending: Rc<RefCell<PendingUpdates>>,
 ) -> Items<'a> {
+    match start(op, ctx, pending) {
+        Ok((body, cx)) => eval(body, cx),
+        Err(e) => fail(e),
+    }
+}
+
+/// Like [`run`], with the result built into a new document node whose
+/// base URI is `base_uri` ([`crate::construct::result_document`]).
+pub(crate) fn run_document(op: &Op, ctx: &DynamicContext, base_uri: Option<&str>) -> R<Item> {
+    let (body, cx) = start(op, ctx, Rc::default())?;
+    crate::construct::result_document(body, &cx, base_uri)
+}
+
+/// Starts a run of the plan `op`: its body, and the context to evaluate
+/// the body in.
+fn start<'a>(
+    op: &'a Op,
+    ctx: &'a DynamicContext,
+    pending: Rc<RefCell<PendingUpdates>>,
+) -> R<(&'a Op, Cx<'a>)> {
     let parts = Parts::of(op);
     let program = Program::new(&parts, ctx.context_item.clone(), None);
     let q = Query {
@@ -725,10 +745,8 @@ pub(crate) fn run_updating<'a>(
         xpath1: None,
         collation: None,
     };
-    if let Err(e) = set_context_item(parts.context_item, &cx, parts.body.span) {
-        return fail(e);
-    }
-    eval(parts.body, cx.initial())
+    set_context_item(parts.context_item, &cx, parts.body.span)?;
+    Ok((parts.body, cx.initial()))
 }
 
 /// Sets a program's initial context item: the caller's, or the one its
