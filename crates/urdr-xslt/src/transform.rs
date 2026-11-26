@@ -361,6 +361,8 @@ pub(crate) fn prepare_with(
             no_builtin_schemas: false,
             strip_keeps_ids: true,
             typed_copy_clauses: true,
+            rising_maps: (!generated.result_document_names.is_empty())
+                .then_some(RESULT_DOCUMENT_KEY),
         },
     )
     .map_err(|e| {
@@ -815,6 +817,7 @@ pub fn result_tree(
             no_builtin_schemas: true,
             strip_keeps_ids: false,
             typed_copy_clauses: false,
+            rising_maps: None,
         },
     )
     .map_err(|e| XsltError::new(e.code, e.message.clone()))?;

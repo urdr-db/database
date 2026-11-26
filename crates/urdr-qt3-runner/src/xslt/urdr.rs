@@ -650,6 +650,7 @@ fn xpath_reading(
             no_builtin_schemas: false,
             strip_keeps_ids: false,
             typed_copy_clauses: false,
+            rising_maps: None,
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;

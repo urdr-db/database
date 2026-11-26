@@ -1045,6 +1045,22 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
     })
 }
 
+/// What a node constructor gives: its node, and after it the maps that
+/// rose out of an element's content
+/// ([`urdr_xq_plan::StaticScope::rising_maps`]). Kept out of `eval`: what
+/// `eval` holds is on the stack at every level of nested calls, and the
+/// list of risen maps is one thing more to hold.
+#[inline(never)]
+fn constructed<'a>(op: &Op, cx: &Cx<'_>) -> Items<'a> {
+    let mut risen = Vec::new();
+    match crate::construct::construct(op, cx, &mut risen) {
+        Ok(Some(node)) if risen.is_empty() => one(node),
+        Ok(Some(node)) => from_vec(std::iter::once(node).chain(risen).collect()),
+        Ok(None) => empty(),
+        Err(e) => fail(e),
+    }
+}
+
 /// [`single`] for a call of a declared function: its one item or none,
 /// when the function can give no more. Kept out of `single` itself, whose
 /// other operators are small and run on every turn of a loop: with the
@@ -1527,11 +1543,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         | OpKind::TextConstructor(_)
         | OpKind::CommentConstructor(_)
         | OpKind::PiConstructor { .. }
-        | OpKind::NamespaceConstructor { .. } => match crate::construct::construct(op, &cx) {
-            Ok(Some(node)) => one(node),
-            Ok(None) => empty(),
-            Err(e) => fail(e),
-        },
+        | OpKind::NamespaceConstructor { .. } => constructed(op, &cx),
         OpKind::Root => match context_node(cx.focus.as_ref(), span) {
             Ok(n) => {
                 let root = n.root();
