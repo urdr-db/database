@@ -6348,13 +6348,25 @@ impl Gen<'_> {
             // content of a variable, a function, a key...) run in it too.
             let temporary = map_of(temporary_state());
             let inherited = if self.in_template && self.temporary {
-                call(
-                    MAP_NS,
-                    "merge",
-                    vec![seq(vec![
-                        call(MAP_NS, "remove", vec![gvar("tunnel"), string(OUTPUT_KEY)]),
-                        temporary,
-                    ])],
+                // A tunnel map that is in temporary output state already
+                // (the template was itself called in it) is passed on as
+                // it is: the entry that says so is only ever set with
+                // the others of that state, and with no output URI.
+                if_(
+                    call(
+                        MAP_NS,
+                        "contains",
+                        vec![gvar("tunnel"), string(TEMPORARY_KEY)],
+                    ),
+                    gvar("tunnel"),
+                    call(
+                        MAP_NS,
+                        "merge",
+                        vec![seq(vec![
+                            call(MAP_NS, "remove", vec![gvar("tunnel"), string(OUTPUT_KEY)]),
+                            temporary,
+                        ])],
+                    ),
                 )
             } else if self.in_template {
                 gvar("tunnel")
