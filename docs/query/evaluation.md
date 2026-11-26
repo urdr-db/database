@@ -1481,6 +1481,38 @@ the right is empty), the conversion of untyped values, what counts
 against the memory limit and the errors are the same on every route.
 XPath 1.0 compatibility mode keeps its own rules.
 
+A call of a declared function is trimmed the same way. An argument that
+is one value is bound without a stream and a list, and so is a body that
+is one value, such as `$x + 1`. A single argument or result that already
+has the declared type (`$n as xs:integer` given an integer) is passed as
+it is, where the function conversion rules would atomize it, look for a
+promotion and check the type, all to no effect; anything else, such as
+an untyped value or an integer where `xs:double` is declared, is
+converted as before. A call of a function that can only give one item or
+none, because its declared result type says so (`as xs:integer`,
+`as element()?`) or because its body is arithmetic or a literal, is
+itself one of the single values above: as an operand, a condition or a
+`return` it is computed without a stream. In
+`for $i in 1 to 1000000 return local:f($i)` with
+`declare function local:f($x) { $x + 1 }` a turn takes about 2,100 CPU
+instructions where it took about 2,900. The arguments are still all
+computed, in order, before the body runs, and the nesting limit and the
+check for a cancelled query are where they were.
+
+Three more conditions answer without a stream, all common in the queries
+the stylesheet compiler writes: `$v instance of T` and
+`. instance of T` look at the variable's value or the context item
+where it is (the value used to be copied into a list first, which also
+counted against the memory limit while the test ran); `exists($v)` and
+`empty($v)` of a local variable ask whether its value is empty; and a
+conditional used as a condition has the truth value of the branch it
+takes. The identity stylesheet takes about 17,300 instructions per node
+where it took about 21,100.
+
+The results of a memo function are kept under one list of the items of
+all arguments, with a mark after each argument, instead of a list per
+argument, and a kept result of one item is handed back without a list.
+
 Each time a predicate or a step starts, the evaluator asks whether the
 expression reads `last()`, which decides whether the items must be
 counted first. The answer is kept per operator in a table, and the

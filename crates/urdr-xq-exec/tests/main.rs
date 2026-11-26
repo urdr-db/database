@@ -15,6 +15,7 @@ mod constructors;
 mod conversions_and_ranges;
 mod core;
 mod datetime;
+mod declared_calls;
 mod default_collation_pragma;
 mod division_and_number_words;
 mod eval;
