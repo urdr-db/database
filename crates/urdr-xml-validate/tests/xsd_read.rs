@@ -201,6 +201,45 @@ fn error(texts: &[&str]) -> SchemaErrorKind {
 }
 
 #[test]
+fn the_schema_for_schema_documents_may_describe_built_in_types() {
+    // The schema for schema documents defines `xs:anyType` as well as
+    // XML can; the built-in type stands, and its own types are read.
+    let xs = "http://www.w3.org/2001/XMLSchema";
+    let s4s = |body: &str| {
+        format!(
+            r#"<xs:schema xmlns:xs="{xs}" targetNamespace="{xs}">
+                 <xs:complexType name="anyType" mixed="true">
+                   <xs:sequence>
+                     <xs:any minOccurs="0" maxOccurs="unbounded" processContents="lax"/>
+                   </xs:sequence>
+                   <xs:anyAttribute processContents="lax"/>
+                 </xs:complexType>
+                 <xs:simpleType name="formChoice">
+                   <xs:restriction base="xs:NMTOKEN">
+                     <xs:enumeration value="qualified"/>
+                     <xs:enumeration value="unqualified"/>
+                   </xs:restriction>
+                 </xs:simpleType>{body}
+               </xs:schema>"#
+        )
+    };
+    let schema = load(&[&s4s("")]).unwrap();
+    assert_eq!(schema.type_named(xs, "anyType"), Some(TypeRef::AnyType));
+    assert!(matches!(
+        schema.type_named(xs, "formChoice"),
+        Some(TypeRef::Defined(_))
+    ));
+    // A type that is not built in still cannot be defined twice.
+    let twice = s4s(
+        r#"<xs:simpleType name="formChoice"><xs:restriction base="xs:NMTOKEN"/></xs:simpleType>"#,
+    );
+    assert_eq!(
+        load(&[&twice]).unwrap_err().kind,
+        SchemaErrorKind::Invalid("sch-props-correct.2")
+    );
+}
+
+#[test]
 fn invalid_schemas_name_the_broken_constraint() {
     let xs = |body: &str| {
         format!(r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">{body}</xs:schema>"#)

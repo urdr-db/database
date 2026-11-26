@@ -856,8 +856,11 @@ impl Reader {
                     .is_some()
             }
             _ => {
-                builtin(&name.0, &name.1).is_some()
-                    || self
+                // The schema for schema documents describes the built-in
+                // types as well as it can in XML (`xs:anyType`, and the
+                // datatypes in XSD 1.0); the built-in components stand.
+                builtin(&name.0, &name.1).is_none()
+                    && self
                         .types
                         .insert(name.clone(), (child.clone(), ctx.clone()))
                         .is_some()

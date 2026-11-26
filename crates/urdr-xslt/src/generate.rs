@@ -449,12 +449,20 @@ impl Validation {
                 return parse_template(&text, vec![("_nodes", construction(false, e))]);
             }
             Self::UntypedAtomic => {
+                // An attribute is `xs:untypedAtomic` as it is built; an
+                // element is annotated with it (section 25.4.2).
                 let text = format!(
                     "$Q{{{GEN_NS}}}_nodes ! (if (. instance of element() and exists(*)) \
-                       then error(QName('{}', 'err:XTTE1540'), \
+                       then error(QName('{err}', 'err:XTTE1540'), \
                          'an element of type xs:untypedAtomic has element children') \
+                       else if (. instance of element()) \
+                       then try {{ Q{{{urdr}}}validate(., 'Q{{{xs}}}untypedAtomic') }} \
+                         catch err:XQDY0027 {{ \
+                           error(QName('{err}', 'err:XTTE1540'), $err:description) }} \
                        else .)",
-                    crate::names::ERR_NS
+                    err = crate::names::ERR_NS,
+                    urdr = urdr_xq_functions::URDR_NAMESPACE,
+                    xs = crate::schema::XS,
                 );
                 return parse_template(&text, vec![("_nodes", e)]);
             }

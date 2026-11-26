@@ -45,6 +45,10 @@ pub struct Available {
     /// The suite file behind each environment source's URI, for reading
     /// a source as a stylesheet module (`fn:transform`).
     pub files: HashMap<String, PathBuf>,
+    /// For XSLT: the environment sources the catalog says are validated
+    /// and that are not valid, by URI, with why. Reading one fails as
+    /// strict validation does (`XTTE1510`).
+    pub invalid: HashMap<String, String>,
 }
 
 fn error(code: &'static str, message: String) -> DynamicError {
@@ -134,6 +138,9 @@ impl AvailableDocuments for Available {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         if let Some(d) = self.documents.get(uri) {
             return Ok(d.clone());
+        }
+        if let Some(why) = self.invalid.get(uri) {
+            return Err(error("XTTE1510", format!("'{uri}' is not valid: {why}")));
         }
         // A document of a collection is the one `fn:doc` gives for its
         // document URI, so `doc(document-uri($d)) is $d` holds.
@@ -359,5 +366,16 @@ mod tests {
         };
         assert!(a.unparsed_text("file:///etc/hostname", None).is_err());
         assert!(a.doc("file:///etc/hostname").is_err());
+    }
+
+    #[test]
+    fn an_invalid_source_fails_when_it_is_read() {
+        let a = Available {
+            invalid: HashMap::from([("file:///s/bad.xml".to_owned(), "cvc-elt.1".to_owned())]),
+            ..Available::default()
+        };
+        let e = a.doc("file:///s/bad.xml").unwrap_err();
+        assert_eq!(e.code, "XTTE1510");
+        assert!(e.message.contains("cvc-elt.1"), "{}", e.message);
     }
 }

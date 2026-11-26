@@ -58,7 +58,10 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   gets the attribute group it names, unless it says
   `defaultAttributesApply="false"`;
 - the built-in types, including the list types `xs:NMTOKENS`,
-  `xs:IDREFS` and `xs:ENTITIES`;
+  `xs:IDREFS` and `xs:ENTITIES`. A schema document for the XSD namespace
+  itself (the schema for schema documents) may define a type with the
+  name of a built-in one, as it does for `xs:anyType`; the built-in type
+  stands and the definition is not read;
 - several schema documents with the same or different target namespaces,
   with names resolved across them;
 - `xs:include` and `xs:import`, through a `SchemaResolver` the caller
@@ -292,7 +295,11 @@ What it checks so far:
 - attributes: undeclared ones and missing required ones;
 - default and fixed values: an absent attribute with a default or fixed
   value is added to the validated tree, after the element's own
-  attributes, with its type and typed value; an empty element takes its
+  attributes, with its type and typed value. An attribute in a namespace
+  takes a prefix the element has for that namespace; when it has none,
+  the element gets a binding of a prefix it does not use (`ns0`, `ns1`
+  and so on), which its descendants inherit (namespace fixup, XSD 1.1
+  part 1, section 3.4.5.1). An empty element takes its
   declaration's value as its typed value (its string value stays empty,
   as there is no text node). A present value must equal a fixed one in
   the type's value space (`cvc-au.1`, `cvc-elt.5.2.2.2.2`; for mixed

@@ -171,6 +171,17 @@ fn constructed_attributes_and_types() {
     let atomic =
         r#"<xsl:template match="/"><e xsl:type="xs:untypedAtomic"><f/></e></xsl:template>"#;
     assert_eq!(run(atomic).unwrap_err(), "XTTE1540");
+    // An element validated as xs:untypedAtomic is annotated with it, and
+    // its typed value is untyped atomic.
+    let annotated = r#"<xsl:template match="/">
+        <xsl:variable name="e" as="element()"><e xsl:type="xs:untypedAtomic">abcd</e></xsl:variable>
+        <out>{$e instance of element(*, xs:untypedAtomic)} {$e instance of element(*, xs:untyped)} {data($e) instance of xs:untypedAtomic}</out>
+      </xsl:template>"#;
+    assert_eq!(run(annotated).unwrap(), "<out>true false true</out>");
+    // It is validated as an xs:string, which has no attributes.
+    let attribute =
+        r#"<xsl:template match="/"><e xsl:type="xs:untypedAtomic" a="1">abcd</e></xsl:template>"#;
+    assert_eq!(run(attribute).unwrap_err(), "XTTE1540");
 }
 
 #[test]
@@ -491,4 +502,68 @@ fn whitespace_stays_in_validated_simple_content() {
     // stylesheet's rules strip them all.
     assert_eq!(run(&SimpleContent::default()), "<out>[x]</out>");
     assert!(SimpleContent::of(&whole.root_handle()).is_empty());
+}
+
+#[test]
+fn validation_finds_declarations_in_the_schemas_the_host_has_loaded() {
+    // The stylesheet imports no schema; the host has one for `stock`.
+    let text = r#"<xsl:stylesheet xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+             xmlns:xs="http://www.w3.org/2001/XMLSchema" exclude-result-prefixes="xs"
+             version="3.0" expand-text="yes">
+           <xsl:template match="/">
+             <xsl:variable name="v"><xsl:copy-of select="." validation="strict"/></xsl:variable>
+             <out>{data($v/stock) instance of xs:integer}</out>
+           </xsl:template>
+         </xsl:stylesheet>"#;
+    let s = read_stylesheet(
+        text.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let parse = |text: &str| {
+        parse_source(
+            text.as_bytes(),
+            ParseOptions::default(),
+            &SpaceRules::default(),
+        )
+        .unwrap()
+        .root_handle()
+    };
+    let schema = urdr_xml_validate::xsd::load(&[parse(
+        r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+             <xs:element name="stock" type="xs:integer"/>
+           </xs:schema>"#,
+    )])
+    .unwrap();
+    let run = |source: &str, schemas: Vec<std::sync::Arc<urdr_xml_validate::xsd::Schema>>| {
+        let options = TransformOptions {
+            context_item: Some(Item::Node(parse(source))),
+            validation_schemas: schemas,
+            ..TransformOptions::default()
+        };
+        let result = transform(&s, options)
+            .map_err(|e| e.code().to_owned())?
+            .principal;
+        let params = urdr_xml_serialize::Params {
+            omit_xml_declaration: true,
+            ..urdr_xml_serialize::Params::default()
+        };
+        Ok::<_, String>(urdr_xml_serialize::serialize(&result, &params).unwrap())
+    };
+    let loaded = vec![std::sync::Arc::new(schema)];
+    assert_eq!(
+        run("<stock>12</stock>", loaded.clone()).unwrap(),
+        "<out>true</out>"
+    );
+    assert_eq!(
+        run("<stock>twelve</stock>", loaded.clone()).unwrap_err(),
+        "XTTE1510"
+    );
+    // An element no schema declares, and a host with no schemas.
+    assert_eq!(run("<other/>", loaded).unwrap_err(), "XTTE1512");
+    assert_eq!(
+        run("<stock>12</stock>", Vec::new()).unwrap_err(),
+        "XTTE1512"
+    );
 }

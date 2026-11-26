@@ -1,0 +1,4 @@
+- `urdr-xml-validate`: an attribute added from a default or fixed value in a namespace its element has no prefix for brings a namespace binding with it (`ns0`, `ns1`...), which the element's descendants inherit. Such a default was reported as not supported before (X-05).
+- `urdr-xml-validate`: a schema document for the XSD namespace may define a type with the name of a built-in one, as the schema for schema documents does for `xs:anyType`; the built-in type stands. It was `sch-props-correct.2` before (X-05).
+- `urdr-xslt`: `type="xs:untypedAtomic"` on an element validates it as an `xs:string` and annotates it `xs:untypedAtomic`; the element stayed `xs:untyped` before (X-05).
+- `urdr-xslt`: validation in a stylesheet also finds declarations in the schemas the host has loaded, through the new `TransformOptions::validation_schemas` (decision `validate-host-schemas`) (X-05).

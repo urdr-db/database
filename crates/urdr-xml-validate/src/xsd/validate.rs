@@ -487,6 +487,9 @@ struct Defaulted {
     name: QName,
     value: String,
     info: NodeInfo,
+    /// The namespace binding the attribute's element gets with it, when
+    /// the element had no prefix for the attribute's namespace.
+    declares: Option<Binding>,
 }
 
 /// Whether an element at or below `node` has a schema location hint for
@@ -1889,6 +1892,7 @@ impl Validator<'_> {
     fn default_attribute(&mut self, element: &NodeHandle, u: &AttributeUse, c: &ValueConstraint) {
         let decl = self.schema.attribute_decl(u.declaration);
         let (ns, local) = &decl.name;
+        let mut declares = None;
         let prefix = if ns.is_empty() {
             None
         } else {
@@ -1898,17 +1902,31 @@ impl Validator<'_> {
                 .iter()
                 .find(|(p, uri)| !p.is_empty() && **uri == **ns)
                 .map(|(p, _)| Arc::clone(p));
-            if found.is_none() {
-                self.unsupported(
-                    element,
-                    format!(
-                        "a default for an attribute in '{ns}', a namespace with no prefix on {}, is not supported yet",
-                        show(element)
-                    ),
-                );
-                return;
-            }
-            found
+            // Namespace fixup (XSD 1.1 part 1, section 3.4.5.1): without
+            // a prefix for the namespace, the element gets a binding of
+            // one it does not use, which any earlier default on it for
+            // the same namespace has made already.
+            found.or_else(|| {
+                let key = element.key();
+                let earlier: Vec<Binding> = self
+                    .defaulted
+                    .iter()
+                    .filter(|(k, _)| *k == key)
+                    .filter_map(|(_, d)| d.declares.clone())
+                    .collect();
+                if let Some((p, _)) = earlier.iter().find(|(_, uri)| **uri == **ns) {
+                    return Some(Arc::clone(p));
+                }
+                let taken = |p: &str| {
+                    scope.0.iter().any(|(q, _)| &**q == p) || earlier.iter().any(|(q, _)| &**q == p)
+                };
+                let p: Arc<str> = (0u32..)
+                    .map(|i| format!("ns{i}"))
+                    .find(|p| !taken(p))?
+                    .into();
+                declares = Some((Arc::clone(&p), Arc::<str>::from(&**ns)));
+                Some(p)
+            })
         };
         if self.entities(element, &c.values) {
             return;
@@ -1937,6 +1955,7 @@ impl Validator<'_> {
                     is_id,
                     is_idrefs,
                 },
+                declares,
             },
         ));
     }
@@ -2048,6 +2067,9 @@ struct ValidatedTree {
     element_only: HashSet<NodeKey>,
 }
 
+/// A namespace binding: `(prefix, uri)`.
+type Binding = (Arc<str>, Arc<str>);
+
 /// The attribute nodes validation adds from defaults. They come after an
 /// element's own attributes. Their keys are ones no node of the input
 /// tree has, counted down from the largest.
@@ -2057,6 +2079,8 @@ struct Added {
     nodes: HashMap<NodeKey, (NodeKey, Defaulted)>,
     /// The keys of each element's added attributes, in order.
     by_element: HashMap<NodeKey, Vec<NodeKey>>,
+    /// The namespace bindings elements get with their added attributes.
+    declared: HashMap<NodeKey, Vec<Binding>>,
 }
 
 impl Added {
@@ -2088,6 +2112,13 @@ impl Added {
             }
             let key = NodeKey(next);
             next -= 1;
+            if let Some(binding) = &d.declares {
+                added
+                    .declared
+                    .entry(element)
+                    .or_default()
+                    .push(binding.clone());
+            }
             added.nodes.insert(key, (element, d));
             added.by_element.entry(element).or_default().push(key);
         }
@@ -2229,7 +2260,21 @@ impl TreeSource for ValidatedTree {
         if self.added.nodes.contains_key(&node) {
             return Vec::new();
         }
-        self.inner.in_scope_namespaces(node)
+        let mut bindings = self.inner.in_scope_namespaces(node);
+        // The bindings added attributes brought are in scope on their
+        // element and below it, where the prefix is not bound again.
+        if !self.added.declared.is_empty() {
+            let mut at = Some(node);
+            while let Some(n) = at {
+                for (prefix, uri) in self.added.declared.get(&n).into_iter().flatten() {
+                    if !bindings.iter().any(|(p, _)| p == prefix) {
+                        bindings.push((Arc::clone(prefix), Arc::clone(uri)));
+                    }
+                }
+                at = self.inner.parent(n);
+            }
+        }
+        bindings
     }
 
     fn string_value(&self, node: NodeKey) -> String {
