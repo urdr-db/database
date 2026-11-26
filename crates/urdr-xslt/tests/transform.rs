@@ -2053,6 +2053,38 @@ fn number_single_and_multiple_place_among_counted_siblings() {
 }
 
 #[test]
+fn number_without_from_climbs_from_the_node_numbered() {
+    // Without `from`, the nodes counted are found from the node numbered
+    // upwards. With the default count, an element is numbered with its
+    // ancestors of the same name, and any other node alone. With a count
+    // pattern, the nearest counted node (`level="single"`) or every
+    // counted ancestor (`level="multiple"`) is taken, also from an
+    // attribute and in a tree whose top is an element; a pattern that
+    // matches nothing gives no number. With `from`, the numbers start
+    // below the nearest node it matches, and it changes nothing when it
+    // matches no ancestor.
+    let body = r#"<xsl:template match="/">
+  <xsl:variable name="v" as="element()"><s><p/><p><i/></p></s></xsl:variable>
+  <out>
+    <xsl:for-each select="//a | //a/text() | //a/comment() | //@x"><m><xsl:number level="multiple" format="1.1"/></m></xsl:for-each>
+    <d><xsl:number level="multiple"/></d>
+    <xsl:for-each select="//i | //@y"><s><xsl:number count="p"/>,<xsl:number count="s | p" level="multiple" format="1.1"/>,<xsl:number count="q"/>,<xsl:number count="q" level="multiple"/></s></xsl:for-each>
+    <xsl:for-each select="$v//i, $v"><v><xsl:number count="s | p" level="multiple" format="1.1"/>,<xsl:number count="p"/></v></xsl:for-each>
+    <xsl:for-each select="//i"><f><xsl:number from="s" count="p"/>,<xsl:number from="s" level="multiple" count="s | p | i" format="1.1"/>,<xsl:number from="p"/>,<xsl:number from="p" level="multiple"/>,<xsl:number from="q" level="multiple" count="p | i" format="1.1"/></f></xsl:for-each>
+  </out>
+</xsl:template>"#;
+    let source = r#"<r><a x="1">t<a><!--c--><a/></a><b/><a/></a><s><p/><p><i y="2"/>u<i/></p><s><p><i/></p></s></s></r>"#;
+    assert_eq!(
+        run(body, source),
+        "<out><m>1</m><m>1</m><m>1</m><m>1.1</m><m>1</m><m>1.1.1</m><m>1.2</m>\
+         <d>1</d>\
+         <s>2,1.2,,</s><s>2,1.2,,</s><s>2,1.2,,</s><s>1,1.3.1,,</s>\
+         <v>1.2,2</v><v>1,</v>\
+         <f>2,1.2.1,1,1,2.1</f><f>2,1.2.2,2,2,2.2</f><f>1,3.1.1,1,1,1.1</f></out>"
+    );
+}
+
+#[test]
 fn keys_on_named_elements_read_only_those_elements() {
     // Keys whose patterns each name their elements index only those
     // elements; the patterns still decide (`n:b[@n]`), and a subtree
