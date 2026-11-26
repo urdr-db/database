@@ -92,7 +92,15 @@ stylesheet text
      temporary output state, and for the initial template or mode when
      the result is raw, by `TransformOptions::raw` or an output
      definition with `build-tree="no"`), and left to the constructor of
-     the result tree otherwise, which copies it anyway;
+     the result tree otherwise, which copies it anyway. The
+     `shallow-copy` rule copies an untyped element whole, as `deep-copy`
+     does, when no rule of the mode can match a node inside it: always
+     when the mode has no rules, and when every rule names the elements
+     it matches (at most four names) and the element holds none of them.
+     That is looked for once per element the rule reaches, and stops at
+     the first one found. A streamed mode, a mode with `typed` or with
+     `warning-on-no-match`, and a mode with any rule for other nodes
+     (`text()`, `@*`, `*`) copy node by node as before;
      A mode with `typed="yes"` or `"strict"` raises `XTTE3100` for every
      element and attribute, which are all untyped here;
    - a pattern step whose predicates do not depend on position (no

@@ -3308,6 +3308,11 @@ fn class_place(function: &str, axis: &str, v: &str) -> String {
 /// dispatches on the node's name ([`Gen::name_dispatch`]).
 const NAME_DISPATCH_MIN: usize = 8;
 
+/// How many element names the rules of a `shallow-copy` mode may name
+/// for its built-in rule to look for them inside an element before it
+/// copies the element whole ([`Gen::no_rule_inside`]).
+const COPIED_WHOLE_NAMES: usize = 4;
+
 /// `"uri|local"` when pattern `p` can only match elements of that name:
 /// its last step is `child::` with a name test (with any predicates).
 fn element_key(p: &Expr) -> Option<String> {
@@ -4828,6 +4833,54 @@ impl<'s> Gen<'s> {
         }
     }
 
+    /// A test that no rule of mode `i` can match a node inside the
+    /// element `$node`, for `on-no-match="shallow-copy"`: the built-in
+    /// rule then gives every node inside it as it is, so the element is
+    /// copied whole, as `on-no-match="deep-copy"` copies it, instead of
+    /// node by node. `None` where that cannot be told cheaply or the
+    /// nodes inside must each be visited:
+    ///
+    /// - a rule that does not name the elements it matches (it may match
+    ///   any node), or more than [`COPIED_WHOLE_NAMES`] names. With no
+    ///   rules at all nothing is looked for;
+    /// - a streamed mode, a mode that warns when no rule matches, and a
+    ///   mode with `typed`, which tests every node it is applied to.
+    ///
+    /// The test looks for the first element of each name inside `$node`,
+    /// so an element with none is read once more than it is copied. Only
+    /// an untyped element is copied whole: the copy of a typed one keeps
+    /// type annotations a shallow copy does not give.
+    fn no_rule_inside(&self, i: usize) -> Option<Expr> {
+        let mode = &self.modes[i].1;
+        if self.streamed(i) || mode.warn_on_no_match || mode.typed.is_some() {
+            return None;
+        }
+        let mut names: Vec<(String, String)> = Vec::new();
+        for rule in &mode.rules {
+            for alternative in alternatives(&rule.pattern) {
+                let name = element_name(&alternative)?;
+                if name.0.contains(['{', '}']) {
+                    return None;
+                }
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        if names.len() > COPIED_WHOLE_NAMES {
+            return None;
+        }
+        let node = format!("$Q{{{GEN_NS}}}node");
+        let mut test = format!("{node} instance of element(*, Q{{{XS_NS}}}untyped)");
+        for (uri, local) in &names {
+            // On the focus, the step stops at the first element it finds.
+            test.push_str(&format!(
+                " and ({node} ! empty(descendant::Q{{{uri}}}{local}))"
+            ));
+        }
+        parse_template(&test, Vec::new()).ok()
+    }
+
     /// The built-in template rule of mode `i` for anything but an array.
     fn builtin_node_rule(&self, i: usize) -> Expr {
         let node = || gvar("node");
@@ -4925,6 +4978,18 @@ impl<'s> Gen<'s> {
             ),
             "shallow-copy" => {
                 let content = attributes_then_children();
+                let element = copy_base(
+                    node(),
+                    ex(ExprKind::CompElement(
+                        CompName::Expr(Box::new(fn_("node-name", vec![node()]))),
+                        Some(Box::new(seq(vec![copy_namespaces(node()), content]))),
+                    )),
+                );
+                // An element no rule can match inside is copied whole.
+                let element = match self.no_rule_inside(i) {
+                    Some(none_inside) => if_(none_inside, copied(), element),
+                    None => element,
+                };
                 if_(
                     is(KindTest::Document(None)),
                     copy_base(
@@ -4936,13 +5001,7 @@ impl<'s> Gen<'s> {
                             name: None,
                             ty: None,
                         }),
-                        copy_base(
-                            node(),
-                            ex(ExprKind::CompElement(
-                                CompName::Expr(Box::new(fn_("node-name", vec![node()]))),
-                                Some(Box::new(seq(vec![copy_namespaces(node()), content]))),
-                            )),
-                        ),
+                        element,
                         // Any other node is copied; an atomic value or
                         // function stays as it is.
                         copied(),
