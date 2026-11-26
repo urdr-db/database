@@ -354,6 +354,19 @@ fn urdr_validate_validates_as_xslt_does() {
         "true"
     );
     assert_eq!(run("urdr:validate(text { 'x' }, 'lax')"), "XPTY0004");
+    // `xs:untypedAtomic` is no type of a schema: the element is valid
+    // as an `xs:string` and annotated `xs:untypedAtomic`.
+    let untyped = "urdr:validate(<e>abcd</e>, 'Q{http://www.w3.org/2001/XMLSchema}untypedAtomic')";
+    assert_eq!(
+        run(&format!(
+            "{untyped} ! (. instance of element(*, xs:untypedAtomic), data(.) instance of xs:untypedAtomic, string(.))"
+        )),
+        "true true abcd"
+    );
+    assert_eq!(
+        run("urdr:validate(<e><f/></e>, 'Q{http://www.w3.org/2001/XMLSchema}untypedAtomic')"),
+        "XQDY0027"
+    );
 }
 
 #[test]

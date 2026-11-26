@@ -75,6 +75,7 @@ fn node_options(o: &TransformOptions, node: NodeHandle) -> TransformOptions {
         base_output_uri: o.base_output_uri.clone(),
         transformer: o.transformer.clone(),
         modules: o.modules.clone(),
+        validation_schemas: o.validation_schemas.clone(),
         ..TransformOptions::default()
     }
 }

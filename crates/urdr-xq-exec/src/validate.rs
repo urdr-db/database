@@ -225,7 +225,8 @@ fn document_element(doc: &NodeHandle, span: Span) -> R<NodeHandle> {
 /// other, an attribute on its own. `$mode` is `strict` (the global
 /// declaration of the node's name, `XQDY0084` for an element without
 /// one), `lax` (its declaration if there is one) or a type as an EQName,
-/// `Q{uri}local`. `XQDY0027` when the node is not valid, `XQDY0061` for a
+/// `Q{uri}local`, where `xs:untypedAtomic` stands for a node that is valid
+/// as an `xs:string` and annotated `xs:untypedAtomic`. `XQDY0027` when the node is not valid, `XQDY0061` for a
 /// document without exactly one element, `XPTY0004` for an argument that
 /// is not one such node.
 pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
@@ -302,6 +303,13 @@ pub(crate) fn constructed(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<
             }
         },
         "lax" => (any(), ValidationMode::Lax),
+        // `xs:untypedAtomic` is a type of no schema. A node validated
+        // against it is validated as an `xs:string` and annotated
+        // `xs:untypedAtomic` (XSLT 3.0, section 25.4.2).
+        "Q{http://www.w3.org/2001/XMLSchema}untypedAtomic" => (
+            xsd::builtin_schema(),
+            ValidationMode::Type(xsd::TypeRef::Builtin(urdr_xdm::AtomicType::UntypedAtomic)),
+        ),
         eqname => {
             let found = eqname
                 .strip_prefix("Q{")

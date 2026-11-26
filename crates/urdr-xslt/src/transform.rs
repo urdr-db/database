@@ -77,6 +77,14 @@ pub struct TransformOptions {
     /// the stylesheet may load; `None` switches the function off
     /// (`FOQM0006`).
     pub modules: Option<Arc<dyn urdr_xq_exec::ModuleSource>>,
+    /// Schemas the host has loaded, where validation looks for the
+    /// declaration of a node that the stylesheet's own schema does not
+    /// declare (section 25.4: schema components may be located in other
+    /// ways than `xsl:import-schema`). They are not in scope: a type
+    /// named in the stylesheet still needs `xsl:import-schema`
+    /// (`urdr_xq_exec::DynamicContext::validation_schemas`, decision
+    /// `validate-host-schemas`).
+    pub validation_schemas: Vec<Arc<urdr_xml_validate::xsd::Schema>>,
     /// Run with XML 1.1 (`urdr_xq_exec::DynamicContext::xml11`):
     /// `fn:codepoints-to-string` accepts the C0 control characters, and
     /// `fn:parse-xml` reads documents that declare XML 1.1 by its rules.
@@ -513,6 +521,7 @@ pub(crate) fn run_with(
         current_datetime: options.current_datetime,
         transformer: options.transformer.clone(),
         modules: options.modules.clone(),
+        validation_schemas: options.validation_schemas.clone(),
         trace: options
             .messages
             .clone()

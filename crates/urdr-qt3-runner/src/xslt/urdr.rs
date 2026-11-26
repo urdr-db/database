@@ -873,12 +873,16 @@ impl UrdrXsltProcessor {
                     xsd::validate_with(&schema, node, mode).map_err(|errors| {
                         let messages: Vec<String> =
                             errors.iter().take(3).map(ToString::to_string).collect();
-                        Failure::Unsupported(format!(
-                            "the source is not valid: {}",
-                            messages.join("; ")
-                        ))
+                        messages.join("; ")
                     })
                 };
+                // A source that is not valid cannot be the context item
+                // or a parameter, so the test cannot run. A source the
+                // stylesheet only reads by its URI is found invalid when
+                // it is read.
+                let by_uri_only = src.role.is_none() && src.select.is_none();
+                let unusable =
+                    |why: String| Failure::Unsupported(format!("the source is not valid: {why}"));
                 // The document is validated as it is written. Whitespace
                 // the stylesheet strips is then left out, except in
                 // elements that validation gave simple content (section
@@ -894,7 +898,17 @@ impl UrdrXsltProcessor {
                     let whole = urdr_xslt::parse_source(&bytes, options, &plain).map_err(|e| {
                         Failure::Unsupported(format!("cannot parse the source: {e}"))
                     })?;
-                    let keep = urdr_xslt::SimpleContent::of(&validated(&whole.root_handle())?);
+                    let whole = match validated(&whole.root_handle()) {
+                        Ok(valid) => valid,
+                        Err(why) if by_uri_only => {
+                            for u in [&src.uri, &named, &file].into_iter().flatten() {
+                                out.available.invalid.insert(u.clone(), why.clone());
+                            }
+                            continue;
+                        }
+                        Err(why) => return Err(unusable(why)),
+                    };
+                    let keep = urdr_xslt::SimpleContent::of(&whole);
                     if !keep.is_empty() {
                         node = urdr_xslt::parse_validated_source(&bytes, options, space, &keep)
                             .map_err(|e| {
@@ -903,7 +917,16 @@ impl UrdrXsltProcessor {
                             .root_handle();
                     }
                 }
-                node = validated(&node)?;
+                node = match validated(&node) {
+                    Ok(valid) => valid,
+                    Err(why) if by_uri_only => {
+                        for u in [&src.uri, &named, &file].into_iter().flatten() {
+                            out.available.invalid.insert(u.clone(), why.clone());
+                        }
+                        continue;
+                    }
+                    Err(why) => return Err(unusable(why)),
+                };
             }
             for u in [&src.uri, &named, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());
@@ -1158,6 +1181,14 @@ impl UrdrXsltProcessor {
                 packages: packages.to_vec(),
             })),
             modules: Some(Arc::clone(modules)),
+            // The environment's schemas for source documents are loaded
+            // schemas of the processor: validation finds in them what
+            // the stylesheet does not import.
+            validation_schemas: request
+                .environment
+                .iter()
+                .filter_map(|e| source_schema(e, &request.catalog.root).ok())
+                .collect(),
             max_call_depth: Some(crate::urdr::CALL_DEPTH),
             // A runaway test stops instead of holding up the run.
             interrupt: urdr_xq_exec::Interrupt::with(

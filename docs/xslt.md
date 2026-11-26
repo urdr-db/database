@@ -700,9 +700,20 @@ and `default-validation`) become `generate::Validation`:
   namespaces its QName or NOTATION content needs: an element copied with
   `copy-namespaces="no"`, or such an attribute copied on its own.
 
-`type="xs:untyped"` builds untyped nodes, and `type="xs:untypedAtomic"`
-also rejects an element with element children (`XTTE1540`); neither is a
-schema type. An unprefixed type name is in the `xpath-default-namespace`.
+`type="xs:untyped"` builds untyped nodes. `type="xs:untypedAtomic"`
+validates an element as an `xs:string` (so one with element children or
+attributes is `XTTE1540`) and annotates it `xs:untypedAtomic`; an
+attribute has that annotation as it is built (section 25.4.2). Neither
+is a schema type.
+
+Validation looks for the declaration of a node in the stylesheet's own
+schema first and then in the schemas the host has loaded
+(`TransformOptions::validation_schemas`, handed on as
+`DynamicContext::validation_schemas`, decision `validate-host-schemas`),
+so `validation="strict"` on `xsl:source-document` or `xsl:copy-of` can
+validate a document whose schema the stylesheet does not import (section
+25.4: schema components may be located in other ways). A type the
+stylesheet names still needs `xsl:import-schema`. An unprefixed type name is in the `xpath-default-namespace`.
 `xsl:attribute` with a complex type is `XTSE1530`. `xsl:copy` validates
 its copy too. `xsl:copy-of validation="strip"` makes untyped copies
 itself where the enclosing constructor keeps types (a temporary tree, or

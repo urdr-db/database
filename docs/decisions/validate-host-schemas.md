@@ -19,3 +19,12 @@ Taken on 25 Nov 2026, from the maintainer's answer on a decision card.
   bring back the search by namespace that decision
   `query-schema-import` rejected.
 - Rejected: leaving the test failing as a departure.
+- **XSLT, since 26 Nov 2026.** Validation in a stylesheet
+  (`validation="strict"` or `"lax"` on an instruction) searches the same
+  schemas after the stylesheet's own, through
+  `TransformOptions::validation_schemas`. XSLT 3.0 allows this in so
+  many words (section 25.4: further schema components "may be located
+  in other ways"), so it is not a departure there. The suite's
+  `streamable-021`, `-042` and `-043` validate a source against their
+  environment's schema without importing it. The server supplies none
+  here either.
