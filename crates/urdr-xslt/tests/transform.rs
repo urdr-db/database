@@ -3390,3 +3390,158 @@ fn a_stylesheet_loads_the_query_modules_its_host_offers() {
     // For a host that offers no modules the function is switched off.
     assert_eq!(error(body, ""), "FOQM0006");
 }
+
+/// The secondary results as `href content`, sorted.
+fn written(r: &urdr_xslt::TransformResult) -> Vec<String> {
+    let mut all: Vec<String> = r
+        .result_documents
+        .iter()
+        .map(|d| format!("{} {}", d.href, serialized(&d.value, &d.output)))
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+#[test]
+fn a_result_document_finished_before_a_caught_error_stays() {
+    // Decision `result-documents-in-try`. The first two documents of the
+    // loop are finished, one of them with a document nested in it, when
+    // the third fails: they stay, the third is not written, and the
+    // `xsl:catch` sees the error where it was raised.
+    let r = result(
+        r#"<xsl:output omit-xml-declaration="yes"/>
+<xsl:template name="xsl:initial-template" xmlns:err="http://www.w3.org/2005/xqt-errors" exclude-result-prefixes="err">
+<out>
+<xsl:try>
+<xsl:for-each select="1 to 3">
+<xsl:result-document href="d{.}.xml">
+<d n="{.}"><xsl:if test=". eq 2"><xsl:result-document href="in.xml"><in/></xsl:result-document></xsl:if>
+<xsl:if test=". eq 3"><xsl:value-of select="1 div 0"/></xsl:if></d>
+</xsl:result-document>
+</xsl:for-each>
+<xsl:catch><caught code="{local-name-from-QName($err:code)}" line="{$err:line-number}"/></xsl:catch>
+</xsl:try>
+<xsl:result-document href="after.xml"><after/></xsl:result-document>
+</out>
+</xsl:template>"#,
+    );
+    assert_eq!(
+        serialized(&r.principal, &r.output),
+        r#"<out><caught code="FOAR0001" line="8"/></out>"#
+    );
+    assert_eq!(
+        written(&r),
+        [
+            "after.xml <after/>",
+            r#"d1.xml <d n="1"/>"#,
+            r#"d2.xml <d n="2"/>"#,
+            "in.xml <in/>"
+        ]
+    );
+}
+
+#[test]
+fn a_result_document_with_a_taken_uri_fails_where_it_stands() {
+    // In a stylesheet with `xsl:try` the second result document of a URI
+    // is refused at its instruction, so an `xsl:catch` sees `XTDE1490`
+    // with the line of that instruction. The first one stays.
+    let r = result(
+        r#"<xsl:output omit-xml-declaration="yes"/>
+<xsl:template name="xsl:initial-template" xmlns:err="http://www.w3.org/2005/xqt-errors" exclude-result-prefixes="err">
+<xsl:try>
+<xsl:for-each select="1 to 2">
+<xsl:result-document href="same.xml"><d n="{.}"/></xsl:result-document>
+</xsl:for-each>
+<xsl:catch errors="err:XTDE1490"><caught line="{$err:line-number}"/></xsl:catch>
+</xsl:try>
+</xsl:template>"#,
+    );
+    assert_eq!(serialized(&r.principal, &r.output), r#"<caught line="5"/>"#);
+    assert_eq!(written(&r), [r#"same.xml <d n="1"/>"#]);
+    // The URI of a finished document stays taken after the error: the
+    // `xsl:catch` cannot write it again.
+    let again = r#"<xsl:template name="xsl:initial-template">
+          <xsl:try>
+            <xsl:result-document href="a.xml"><a/></xsl:result-document>
+            <xsl:sequence select="error()"/>
+            <xsl:catch><xsl:result-document href="a.xml"><b/></xsl:result-document></xsl:catch>
+          </xsl:try>
+        </xsl:template>"#;
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes">{again}</xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let e = transform(&s, TransformOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "XTDE1490");
+    // The URI of the document that was being written when the error came
+    // is free: that document was never finished.
+    let r = result(
+        r#"<xsl:output omit-xml-declaration="yes"/>
+        <xsl:template name="xsl:initial-template">
+          <xsl:try>
+            <xsl:result-document href="a.xml"><a><xsl:sequence select="error()"/></a></xsl:result-document>
+            <xsl:catch><xsl:result-document href="a.xml"><b/></xsl:result-document></xsl:catch>
+          </xsl:try>
+        </xsl:template>"#,
+    );
+    assert_eq!(written(&r), ["a.xml <b/>"]);
+}
+
+#[test]
+fn result_documents_beside_an_xsl_try_are_written_once() {
+    // Without an error a stylesheet with `xsl:try` writes what it wrote
+    // before, each document once and in the order of the instructions.
+    let r = result(
+        r#"<xsl:output omit-xml-declaration="yes"/>
+        <xsl:template name="xsl:initial-template">
+          <main/>
+          <xsl:try>
+            <xsl:result-document href="a.xml"><a><xsl:result-document href="b.xml"><b/></xsl:result-document></a></xsl:result-document>
+            <xsl:catch/>
+          </xsl:try>
+          <xsl:result-document href="c.xml"><c/></xsl:result-document>
+        </xsl:template>"#,
+    );
+    assert_eq!(serialized(&r.principal, &r.output), "<main/>");
+    let hrefs: Vec<&str> = r.result_documents.iter().map(|d| d.href.as_str()).collect();
+    assert_eq!(hrefs, ["a.xml", "b.xml", "c.xml"]);
+    assert_eq!(written(&r), ["a.xml <a/>", "b.xml <b/>", "c.xml <c/>"]);
+    // The principal result written by an `xsl:result-document`, with a
+    // base output URI and without one.
+    let body = r#"<xsl:output omit-xml-declaration="yes"/>
+        <xsl:template name="xsl:initial-template">
+          <xsl:result-document><r>
+            <xsl:try>
+              <xsl:result-document href="one.xml"><one/></xsl:result-document>
+              <xsl:sequence select="error()"/>
+              <xsl:catch><c/></xsl:catch>
+            </xsl:try>
+          </r></xsl:result-document>
+        </xsl:template>"#;
+    for base in [None, Some("file:///out/main.xml")] {
+        let text = format!(
+            r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes">{body}</xsl:stylesheet>"#
+        );
+        let s =
+            read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+        let options = TransformOptions {
+            base_output_uri: base.map(str::to_owned),
+            ..TransformOptions::default()
+        };
+        let r = transform(&s, options).unwrap();
+        assert_eq!(serialized(&r.principal, &r.output), "<r><c/></r>");
+        assert_eq!(written(&r), ["one.xml <one/>"]);
+    }
+    // Two documents with one URI outside any `xsl:try` are still an
+    // error of the transformation.
+    let twice = r#"<xsl:template name="xsl:initial-template">
+          <xsl:try><a/><xsl:catch/></xsl:try>
+          <xsl:result-document href="a"/><xsl:result-document href="a"/>
+        </xsl:template>"#;
+    let text = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0" expand-text="yes">{twice}</xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let e = transform(&s, TransformOptions::default()).unwrap_err();
+    assert_eq!(e.code(), "XTDE1490");
+}

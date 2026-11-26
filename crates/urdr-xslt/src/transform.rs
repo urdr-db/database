@@ -15,7 +15,7 @@ use urdr_xq_syntax::{Language, Version};
 
 use crate::compile::Stylesheet;
 use crate::error::{Result, XsltError};
-use crate::generate::{Entry, GEN_NS, QName, RESULT_DOCUMENT_KEY};
+use crate::generate::{Entry, FINISHED_KEY, GEN_NS, QName, RESULT_DOCUMENT_KEY, TAKEN_URI_KEY};
 use crate::output::output_settings;
 use urdr_xml_serialize::Params;
 
@@ -603,6 +603,11 @@ pub(crate) fn xslt_error_code<'a>(code: &'a str, message: &str) -> &'a str {
 /// `href` are `XTDE1490`. With `raw_results` no result tree is made of a
 /// result: raw results are asked for, or `raw` is the principal result's
 /// tree already.
+///
+/// A stylesheet with `xsl:try` ends its result with a map of every
+/// result document the run finished ([`FINISHED_KEY`]): those a caught
+/// error dropped from the result are result documents too (decision
+/// `result-documents-in-try`).
 fn split_result_documents(
     stylesheet: &Stylesheet,
     generated_names: &[crate::xpath::NameContext],
@@ -632,9 +637,17 @@ fn split_result_documents(
     let is_marker = |i: &Item| matches!(i, Item::Map(m) if get(m, RESULT_DOCUMENT_KEY).is_some());
     let mut markers: Vec<(urdr_xdm::XdmMap, Vec<Item>)> = Vec::new();
     let mut pending: Vec<Item> = Vec::new();
+    // The markers of every result document the run finished, which a
+    // stylesheet with `xsl:try` hands over at the end of its result.
+    let mut finished: Vec<Item> = Vec::new();
     for item in raw.iter() {
         if is_marker(item) {
             pending.push(item.clone());
+        } else if let Some(f) = match item {
+            Item::Map(m) => get(m, FINISHED_KEY),
+            _ => None,
+        } {
+            finished.extend(f.iter().cloned());
         } else {
             principal.push(item.clone());
         }
@@ -652,6 +665,30 @@ fn split_result_documents(
         }
         markers.push((m, own));
         pending.extend(nested.into_iter().rev());
+    }
+    // A result document that was finished before an `xsl:catch` caught
+    // an error is not in the result any more: the error dropped the value
+    // of its `xsl:try`. It is a result document all the same (decision
+    // `result-documents-in-try`). Each finished one has a URI of its own,
+    // which tells those the result still has from those it lost.
+    if !finished.is_empty() {
+        let taken = |m: &urdr_xdm::XdmMap| text(get(m, TAKEN_URI_KEY));
+        let mut seen: HashSet<String> = markers.iter().map(|(m, _)| taken(m)).collect();
+        for item in finished {
+            let Item::Map(m) = item else { continue };
+            if !seen.insert(taken(&m)) {
+                continue;
+            }
+            // A result document nested in this one was finished too,
+            // and has its own place in the list.
+            let own = get(&m, "value")
+                .unwrap_or_default()
+                .iter()
+                .filter(|i| !is_marker(i))
+                .cloned()
+                .collect();
+            markers.push((m, own));
+        }
     }
     for (m, value) in &markers {
         let href = text(get(m, RESULT_DOCUMENT_KEY));

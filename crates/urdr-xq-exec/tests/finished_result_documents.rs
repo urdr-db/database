@@ -118,3 +118,26 @@ fn the_arguments_are_one_string_and_one_item() {
     );
     assert_eq!(run("urdr:result-document((), 1)").unwrap_err(), "XPTY0004");
 }
+
+#[test]
+fn a_bound_call_runs_once_however_often_its_variable_is_read() {
+    // Stylesheets bind the call's value and read it more than once: a
+    // second run of the call would be `XTDE1490`.
+    assert_eq!(
+        run("let $x := urdr:result-document('u', 1) return ($x, $x, count($x))").unwrap(),
+        "1 1 1"
+    );
+    // In the content of an element, and with a `where` after the `let`.
+    assert_eq!(
+        run("string(<e>{ let $x := urdr:result-document('u', 1) return ($x, $x) }</e>)").unwrap(),
+        "\"1 1\""
+    );
+    assert_eq!(
+        run(
+            "(let $x := urdr:result-document('u', 1) where $x eq 1 return ($x, $x), \
+             count(urdr:result-documents()))"
+        )
+        .unwrap(),
+        "1 1 1"
+    );
+}
