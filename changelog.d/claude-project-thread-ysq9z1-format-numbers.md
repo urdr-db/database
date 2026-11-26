@@ -1,0 +1,1 @@
+- `urdr-xq-functions`, `urdr-xslt`: `xsl:number` writes its numbers with one built-in function, `urdr:format-numbers`, instead of generated XQuery; a format with no token (`format="-"`) is written before and after the numbers (X-02).

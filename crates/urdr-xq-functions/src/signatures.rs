@@ -431,6 +431,7 @@ pub static FUNCTIONS: &[BuiltinFunction] = &[
     sig(Namespace::Urdr, "analyze-string", 0b1100, None),
     sig(Namespace::Urdr, "attributes-first", 0b10, None),
     sig(Namespace::Urdr, "copy-accumulators", 0b100, None),
+    sig(Namespace::Urdr, "format-numbers", 0b100_0000, None),
     sig(Namespace::Urdr, "guard", 0b1000, None),
     sig(Namespace::Urdr, "in-scope-namespaces", 0b10, None),
     sig(Namespace::Urdr, "unescaped-text", 0b10, None),
@@ -521,8 +522,8 @@ mod tests {
         );
         assert!(lookup(URDR_NAMESPACE, "delete-document", Version::V3_1).is_none());
         // 197 of Functions and Operators, 4 of Urdr's `ft`, 4 of `validate`,
-        // 1 of `xpath`, 12 of `urdr`, 33 of `file`.
-        assert_eq!(FUNCTIONS.len(), 251);
+        // 1 of `xpath`, 13 of `urdr`, 33 of `file`.
+        assert_eq!(FUNCTIONS.len(), 252);
         assert!(
             lookup(FILE_NAMESPACE, "read-text", Version::V3_1)
                 .is_some_and(|f| f.accepts(1) && f.accepts(3) && !f.accepts(4))

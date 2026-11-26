@@ -1097,6 +1097,19 @@ static TYPES: &[Entry] = &[
     ),
     (
         Namespace::Urdr,
+        "format-numbers",
+        &[
+            "xs:integer*",
+            "xs:string?",
+            "xs:string?",
+            "xs:string?",
+            "xs:string?",
+            "xs:string?",
+        ],
+        "xs:string",
+    ),
+    (
+        Namespace::Urdr,
         "guard",
         &["xs:string", "xs:string", "function() as item()*"],
         "item()*",

@@ -209,6 +209,36 @@ let $e := <r xmlns:z="urn:z" xmlns:b="urn:b"/>
 return urdr:in-scope-namespaces($e) ! name()   (: "z", "b" :)
 ```
 
+## Numbers as `xsl:number` writes them (`urdr:format-numbers`)
+
+`urdr:format-numbers($numbers, $format, $lang, $ordinal,
+$grouping-separator, $grouping-size)` writes a sequence of integers the
+way XSLT's `xsl:number` does, and `xsl:number` runs on it. The last five
+arguments are the values of the attributes of the same names, as strings;
+the empty sequence or `""` stands for an attribute that is not there.
+
+- `$format` is read as format tokens (runs of letters and digits, each
+  as in `fn:format-integer`: `1`, `001`, `a`, `I`, `w`) with punctuation
+  around them. The first number takes the first token, the second the
+  next, and the last token serves any numbers left. The punctuation
+  before a token separates its number from the one before; `.` is used
+  when the format has none.
+- What stands before the first token and after the last is written
+  before and after the numbers. A format with no token writes the
+  numbers as `1` does, with the whole format on both sides.
+- With `$grouping-separator` and `$grouping-size`, a token of decimal
+  digits groups its digits.
+- `$ordinal` is `yes` for ordinal numbers, or names a variant of them;
+  `$lang` is the language of numbers written as words.
+
+```xquery
+urdr:format-numbers((2, 3, 1), 'A.1-i)', (), '', (), ())   (: "B.3-i)" :)
+urdr:format-numbers(1234567, '1', (), '', ',', '3')         (: "1,234,567" :)
+```
+
+A `$lang` that is not a language code is the error `XTDE0030`, and a
+`$grouping-size` that is not an integer is `FORG0001`.
+
 ## Deleting and moving documents (`urdr:`)
 
 These change the database, so they may only be used in an update query,

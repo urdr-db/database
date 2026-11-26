@@ -7,7 +7,8 @@
 //! (decision `disable-output-escaping`), and `urdr:attributes-first`,
 //! XSLT's rules for the attributes in the content of an element, and
 //! `urdr:in-scope-namespaces`, the namespace nodes `xsl:copy` gives the
-//! copy of an element.
+//! copy of an element. `urdr:format-numbers`, which `xsl:number` writes
+//! its numbers with, is in [`super::xsl_number`].
 
 use urdr_xdm::{AtomicValue, Item, NodeKind, Sequence, XdmError, XdmResult};
 use urdr_xml_parse::TreeBuilder;
@@ -26,6 +27,9 @@ pub(super) fn call(local: &str, args: &[Sequence]) -> Option<XdmResult<Sequence>
     }
     if local == "in-scope-namespaces" {
         return Some(in_scope_namespaces(&args[0]));
+    }
+    if local == "format-numbers" {
+        return Some(super::xsl_number::format_numbers(args));
     }
     let uri = match local {
         "unparsed-entity-uri" => true,

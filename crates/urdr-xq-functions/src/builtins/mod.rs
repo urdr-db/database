@@ -39,6 +39,7 @@ mod time_zones;
 mod tree;
 mod urdr;
 mod uri;
+mod xsl_number;
 
 pub use uri::{resolve_uri, valid_reference};
 

@@ -1658,6 +1658,69 @@ fn a_fixed_sort_language_must_be_a_language_tag() {
 }
 
 #[test]
+fn number_formats_tokens_separators_grouping_and_ordinals() {
+    // Each number takes the next format token and the punctuation before
+    // it, the last of each serving the rest; a format with no token
+    // stands on both sides of the numbers; attributes may be value
+    // templates.
+    let one = |number: &str| {
+        run(
+            &format!(r#"<xsl:template match="/"><out>{number}</out></xsl:template>"#),
+            "<a f='A.1-i)' s='3'/>",
+        )
+    };
+    let cases = [
+        (r#"value="1, 2, 3, 4, 5" format="{/a/@f}""#, "A.2-iii-iv-v)"),
+        (r#"value="1, 2, 3" format="-""#, "-1.2.3-"),
+        (r#"value="1, 2, 3" format="""#, "1.2.3"),
+        (r#"value="()" format="[1]""#, "[]"),
+        (r#"value="5" format="zz""#, "5"),
+        (
+            r#"value="1234567" grouping-separator="," grouping-size="{/a/@s}""#,
+            "1,234,567",
+        ),
+        (
+            r#"value="1234567" grouping-separator="," grouping-size="3" format="(0001)""#,
+            "(1,234,567)",
+        ),
+        (r#"value="7, 8" grouping-size="3""#, "7.8"),
+        (r#"value="3, 4" format="[a]" ordinal="yes""#, "[c.d]"),
+        (
+            r#"value="3, 4" format="Ww|w" ordinal="yes" lang="de""#,
+            "Dritte|vierte",
+        ),
+    ];
+    for (attributes, expected) in cases {
+        assert_eq!(
+            one(&format!("<xsl:number {attributes}/>")),
+            format!("<out>{expected}</out>"),
+            "{attributes}"
+        );
+    }
+    let fails = |attributes: &str| {
+        error(
+            &format!(
+                r#"<xsl:template match="/"><xsl:number value="1" {attributes}/></xsl:template>"#
+            ),
+            "<a l='!!' s='x'/>",
+        )
+    };
+    assert_eq!(fails(r#"lang="{/a/@l}""#), "XTDE0030");
+    // A lang that is not valid is reported even when the numbers fail.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><xsl:number select="()" lang="{/a/@l}"/></xsl:template>"#,
+            "<a l='!!'/>",
+        ),
+        "XTDE0030"
+    );
+    assert_eq!(
+        fails(r#"grouping-separator="," grouping-size="{/a/@s}""#),
+        "FORG0001"
+    );
+}
+
+#[test]
 fn number_level_any_counts_from_one_index_per_tree() {
     // Default count (same kind and name), a count pattern, an attribute
     // (which walks: the preceding axis holds no attributes), and a from
