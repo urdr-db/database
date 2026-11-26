@@ -159,6 +159,13 @@ enum Command {
         /// makes big loads and lookups faster [default: 1GiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         cache_size: Option<u64>,
+        /// Most memory the documents read by the last requests are kept
+        /// in, for all databases together, so that a query or
+        /// transformation of the same documents does not read them
+        /// again: bytes, or with KiB, MiB or GiB; 0 to keep none
+        /// [default: 256MiB].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        document_cache: Option<u64>,
         /// Largest document that may be stored, over Ratatoskr or HTTP,
         /// and largest HTTP request body: bytes, or with KiB, MiB or GiB;
         /// 0 for no limit. The whole document is held in memory while it
@@ -349,6 +356,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_upload_buffer,
             upload_timeout,
             cache_size,
+            document_cache,
             max_document_size,
             transaction_idle_time,
             index_build_threads,
@@ -380,6 +388,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     upload_buffer: max_upload_buffer,
                     upload_timeout,
                     cache: cache_size,
+                    document_cache,
                     document_size: max_document_size,
                     transaction_idle_time,
                     build_threads: index_build_threads,
@@ -441,6 +450,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 &OpenOptions {
                     cache_bytes: settings.cache,
                     index_build_threads: settings.build_threads,
+                    document_cache_bytes: settings.document_cache,
                 },
             )?
             .with_backups(datadir::backups_dir(&data_dir))?
@@ -565,8 +575,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     shown_time(settings.upload_timeout),
                 );
                 tracing::info!(
-                    "documents up to {}; unused transactions rolled back after {:?}; index build threads {}; {} log entries kept in memory",
+                    "documents up to {}; {}; unused transactions rolled back after {:?}; index build threads {}; {} log entries kept in memory",
                     shown(settings.document_size),
+                    match settings.document_cache {
+                        0 => "no read documents kept".to_owned(),
+                        n => format!("read documents kept in up to {}", shown(n)),
+                    },
                     settings.transaction_idle_time,
                     match settings.build_threads {
                         0 => "automatic".to_owned(),

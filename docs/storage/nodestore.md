@@ -117,6 +117,13 @@ of records the first time it is called and keeps it, for the callers
 that want records: index maintenance, updates and `events()`. A document
 that was just stored already has its records and keeps them.
 
+`StoredDocument::again()` gives the same document as a tree of its own:
+another tree identity, later than every tree made before, over the same
+bytes and node list, which the two share. Nothing is read or copied. The
+engine uses it for documents it keeps between requests (decision
+`document-cache`), so that each request has nodes of its own, in the
+order it asked for its documents.
+
 The pass refuses what building the records refused: a record cut off, an
 unknown kind of record or segment, a string that is not UTF-8, a label
 that is not a list of ordinal codes or does not come after the one

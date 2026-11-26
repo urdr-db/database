@@ -54,6 +54,7 @@ mod backup;
 mod bulk;
 mod compact;
 mod counted;
+mod doc_cache;
 mod doc_reads;
 mod error;
 mod fetch;
@@ -89,6 +90,7 @@ mod worker;
 
 pub use backup::BackupInfo;
 pub use compact::CompactReport;
+pub use doc_cache::DEFAULT_DOCUMENT_CACHE_BYTES;
 pub use error::{EngineError, ErrorCode, FILE_ERRORS, URDR_ERRORS, W3C_ERRORS};
 pub use fetch::{SchemaStream, SchemaTls};
 pub use format::{DATA_FORMAT_VERSION, RecordStep, UpgradeReport, UpgradeStep};
@@ -176,6 +178,12 @@ pub struct OpenOptions {
     /// whatever the number: fewer threads leave more CPU to queries while
     /// an index is built, more finish the build sooner.
     pub index_build_threads: usize,
+    /// Bytes the documents read by the last requests may take, kept as
+    /// trees so that the next request for the same content does not read
+    /// them again (decision `document-cache`);
+    /// [`DEFAULT_DOCUMENT_CACHE_BYTES`] by default, 0 to keep none. One
+    /// size for all databases together.
+    pub document_cache_bytes: u64,
 }
 
 impl Default for OpenOptions {
@@ -183,6 +191,7 @@ impl Default for OpenOptions {
         Self {
             cache_bytes: DEFAULT_CACHE_BYTES,
             index_build_threads: 0,
+            document_cache_bytes: DEFAULT_DOCUMENT_CACHE_BYTES,
         }
     }
 }

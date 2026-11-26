@@ -35,6 +35,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`describe-schema`](describe-schema.md) | 2026-11-23 | Clients ask for a document's schema as an outline of elements, attributes and values with `DescribeSchema` (protocol 1.5), for an editor's suggestions |
 | [`diagnostic-log`](diagnostic-log.md) | 2026-11-22 | The server writes its own events to standard error, as text or, on request, JSON lines |
 | [`disable-output-escaping`](disable-output-escaping.md) | 2026-11-25 | `disable-output-escaping` marks text nodes in the data model, made with the public function `urdr:unescaped-text`; the serializer writes them as they are |
+| [`document-cache`](document-cache.md) | 2026-11-26 | The trees of the documents the last requests read whole are kept, up to 256 MiB, known by database incarnation and content ID; permissions are checked per request as before |
 | [`dtd-validation`](dtd-validation.md) | 2026-11-23 | DTD validation checks the tree after parsing; the parser keeps the declarations and notes what a tree cannot show |
 | [`english-stemming`](english-stemming.md) | 2026-11-24 | `using stemming` on English text uses the Snowball stemmer of `rust-stemmers`; a configured word list wins |
 | [`entry-size-limit`](entry-size-limit.md) | 2026-11-21 | One B+tree entry stays limited to about 1 KB; whatever stores data cuts it into entries that fit, instead of overflow pages |
