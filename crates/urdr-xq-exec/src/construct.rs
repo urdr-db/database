@@ -523,8 +523,24 @@ fn walked(op: &Op) -> bool {
             | OpKind::Scope { .. }
             | OpKind::Compat { .. }
             | OpKind::Collation { .. }
+            | OpKind::UserCall { .. }
+            | OpKind::DynamicCall { .. }
     ) || matches!(&op.kind, OpKind::Call { function, args }
         if args.len() == 1 && is_attributes_first(function))
+}
+
+/// Whether `op` is a node constructor that [`Builder::walk`] builds into
+/// the open node.
+fn built(op: &Op) -> bool {
+    matches!(
+        op.kind,
+        OpKind::ElementConstructor { .. }
+            | OpKind::AttributeConstructor { .. }
+            | OpKind::TextConstructor(_)
+            | OpKind::CommentConstructor(_)
+            | OpKind::PiConstructor { .. }
+            | OpKind::NamespaceConstructor { .. }
+    )
 }
 
 /// `e`, raised while adding to the open node what code running under
@@ -1124,8 +1140,9 @@ impl<'c> Builder<'c> {
 
     /// Adds the value of `op`, as [`Self::items`] does, without building
     /// the nodes it constructs apart and copying them: a sequence, a
-    /// conditional, a FLWOR expression, a simple map and the operators
-    /// that only change the static context are walked through, and a
+    /// conditional, a FLWOR expression, a simple map, the operators
+    /// that only change the static context and a call of a declared
+    /// function ([`Self::walks_into`]) are walked through, and a
     /// constructor found there builds its node straight into the open
     /// node. Any other operator is evaluated and its items are added.
     ///
@@ -1292,9 +1309,103 @@ impl<'c> Builder<'c> {
                         _ => Ok(()),
                     }
                 }
+                OpKind::UserCall { function, args } if self.walks_into(*function, cx) => self.call(
+                    *function,
+                    args,
+                    cx,
+                    outer,
+                    copy,
+                    (span, at),
+                    previous_atomic,
+                ),
+                OpKind::DynamicCall { function, args } => {
+                    self.dynamic_call(function, args, cx, outer, copy, (span, at), previous_atomic)
+                }
                 _ => self.items(op, cx, outer, copy, at, previous_atomic),
             };
         }
+    }
+
+    /// Whether a call of declared function number `function` is walked
+    /// through: its body is one of the operators [`Self::walk`] does
+    /// more for than evaluate it, it runs under this builder's
+    /// construction mode, and the call has nothing to do with the result
+    /// but to hand it on: no declared result type to convert it to, no
+    /// memo to keep it in, and no updates.
+    fn walks_into(&self, function: usize, cx: &Cx<'_>) -> bool {
+        cx.q.functions.get(function).is_some_and(|f| {
+            f.ret.is_none()
+                && f.memo == urdr_xq_plan::Memo::Never
+                && !f.updating
+                && f.body.as_deref().is_some_and(|b| walked(b) || built(b))
+                && self.builds_as(&cx.q.scope)
+        })
+    }
+
+    /// Adds the result of a call of declared function number `function`
+    /// ([`Self::walks_into`]) by walking its body: the arguments in
+    /// order, each computed before the body runs, the nesting limit and
+    /// the conversion of the arguments as [`crate::functions`] has them
+    /// for any call. `spans` are the place of the call and the place of
+    /// the enclosed expression it is in.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn call(
+        &mut self,
+        function: usize,
+        args: &[Op],
+        cx: &Cx<'_>,
+        outer: &Cx<'_>,
+        copy: CopyNamespaces,
+        (span, at): (Span, Span),
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        let f = &cx.q.functions[function];
+        let Some(body) = f.body.as_deref() else {
+            return Ok(());
+        };
+        let args = args
+            .iter()
+            .map(|a| crate::eval::argument(a, cx))
+            .collect::<R<Vec<_>>>()?;
+        let (_depth, inner) = crate::functions::enter_declared(f, args, cx, span)?;
+        self.walk(body, &inner, outer, copy, at, previous_atomic)
+    }
+
+    /// Adds the result of the dynamic function call `function(args)`.
+    /// Where the function item is a named reference to a declared
+    /// function that [`Self::walks_into`] holds for (as the entries of a
+    /// stylesheet's table of template rules are), its body is walked as
+    /// for a call by name ([`Self::call`]). Any other item is called as
+    /// [`crate::functions::dynamic_call`] calls it, and the items of the
+    /// result are added.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn dynamic_call(
+        &mut self,
+        function: &Op,
+        args: &[Op],
+        cx: &Cx<'_>,
+        outer: &Cx<'_>,
+        copy: CopyNamespaces,
+        (span, at): (Span, Span),
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        let f = crate::functions::called(function, cx, span)?;
+        if let Some(i) = crate::functions::declared(&f, args.len(), cx)
+            && self.walks_into(i, cx)
+        {
+            return self.call(i, args, cx, outer, copy, (span, at), previous_atomic);
+        }
+        let args = args
+            .iter()
+            .map(|a| crate::eval::values(a, cx))
+            .collect::<R<Vec<_>>>()?;
+        for item in crate::functions::apply(&f, args, cx, span)? {
+            self.item(item, previous_atomic, copy, at)
+                .map_err(|e| placed(e, cx, outer))?;
+        }
+        Ok(())
     }
 
     /// Holds `node`, an attribute or namespace node that came as an item

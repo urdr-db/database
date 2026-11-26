@@ -9,12 +9,13 @@ use std::process::Command;
 
 const BIN: &str = env!("CARGO_BIN_EXE_urdr-evalbench");
 
-const CASES: [&str; 10] = [
+const CASES: [&str; 11] = [
     "loop",
     "builtin",
     "call",
     "construct",
     "construct-into",
+    "construct-call",
     "walk",
     "predicate",
     "compare",
