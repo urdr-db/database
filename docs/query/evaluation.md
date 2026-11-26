@@ -1256,7 +1256,12 @@ the content of an element, an attribute value, the code of a module) and
 compares the whole answer, or the whole error, with what
 `old_evaluation` gives.
 
-@@NUMBERS@@
+When this came in (26 Nov 2026), a template of a stylesheet cost 29%
+fewer instructions, a call from one function's body to another 32% fewer
+and a call from the body of the query 5% fewer; the TEI transformation
+cost 7.2% fewer and asked the allocator 42 million times instead of 54.
+The cases and the numbers are in
+[benchmarks](../testing/benchmarks.md#evaluator-work-per-item).
 
 ### Maps and arrays
 

@@ -1575,16 +1575,39 @@ impl<'c> Builder<'c> {
             .iter()
             .map(|a| crate::eval::argument(a, cx))
             .collect::<R<Vec<_>>>()?;
-        self.call_given(function, args, cx, outer, copy, (span, at), previous_atomic)
+        self.given(function, args, cx, outer, copy, (span, at), previous_atomic)
     }
 
-    /// [`Self::call`] once the arguments are computed. A body that runs
+    /// [`Self::call`] once the arguments are computed, for a caller that
+    /// computed them from steps ([`crate::building`]). A body that runs
     /// from its steps ([`crate::prepared`]) is built from them.
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn call_given(
         &mut self,
         function: usize,
-        mut args: Vec<urdr_xdm::Sequence>,
+        args: Vec<urdr_xdm::Sequence>,
+        cx: &Cx<'_>,
+        outer: &Outer,
+        copy: CopyNamespaces,
+        spans: (Span, Span),
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        self.given(function, args, cx, outer, copy, spans, previous_atomic)
+    }
+
+    /// What [`Self::call`] and [`Self::call_given`] do with the
+    /// arguments. It is part of its caller, so that a body walked the
+    /// old way is one call away from the one who walks into it, as it
+    /// was before there were steps: a level of recursion through the
+    /// content of a constructor then takes no more of the stack than it
+    /// did.
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn given(
+        &mut self,
+        function: usize,
+        args: Vec<urdr_xdm::Sequence>,
         cx: &Cx<'_>,
         outer: &Outer,
         copy: CopyNamespaces,
@@ -1600,25 +1623,38 @@ impl<'c> Builder<'c> {
             && let Some(prepared) = crate::prepared::body(f, &cx.q.functions)
             && prepared.runs()
         {
-            let _depth = cx.q.enter(span)?;
-            // Every call is a chance to stop a long-running query.
-            cx.q.ctx.interrupt.check(span)?;
-            for (p, value) in f.params.iter().zip(args.iter_mut()) {
-                *value = crate::functions::parameter(p, std::mem::take(value), cx, span)?;
-            }
-            if args.len() < prepared.places {
-                args.resize(prepared.places, urdr_xdm::Sequence::empty());
-            }
-            let inner = crate::functions::body_context(cx, crate::eval::Env::default());
-            return crate::prepared::Run::new(inner, args).build(
-                &prepared.root,
-                self,
-                &crate::building::Walk { outer, copy, at },
-                previous_atomic,
-            );
+            let walk = crate::building::Walk { outer, copy, at };
+            return self.call_prepared(f, prepared, args, cx, &walk, span, previous_atomic);
         }
         let (_depth, inner) = crate::functions::enter_declared(f, args, cx, span)?;
         self.walk(body, &inner, outer, copy, at, previous_atomic)
+    }
+
+    /// Builds the prepared body `prepared` of `f` for a call with `args`
+    /// from a caller that does not run from steps itself.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn call_prepared(
+        &mut self,
+        f: &urdr_xq_plan::UserFunction,
+        prepared: &crate::steps::Body,
+        mut args: Vec<urdr_xdm::Sequence>,
+        cx: &Cx<'_>,
+        walk: &crate::building::Walk<'_>,
+        span: Span,
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        let _depth = cx.q.enter(span)?;
+        // Every call is a chance to stop a long-running query.
+        cx.q.ctx.interrupt.check(span)?;
+        for (p, value) in f.params.iter().zip(args.iter_mut()) {
+            *value = crate::functions::parameter(p, std::mem::take(value), cx, span)?;
+        }
+        if args.len() < prepared.places {
+            args.resize(prepared.places, urdr_xdm::Sequence::empty());
+        }
+        let inner = crate::functions::body_context(cx, crate::eval::Env::default());
+        crate::prepared::Run::new(inner, args).build(&prepared.root, self, walk, previous_atomic)
     }
 
     /// Adds the result of the dynamic function call `function(args)`.
