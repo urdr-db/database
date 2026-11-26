@@ -402,3 +402,67 @@ fn use_package_finds_packages_in_the_packages_folder() {
     .unwrap();
     assert_eq!(out, vec!["from a package".to_owned()]);
 }
+
+#[test]
+fn a_package_runs_by_its_name() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_collection("dict", "packages").unwrap();
+    for (path, version) in [("packages/one.xsl", "1.0.5"), ("packages/two.xsl", "2.0")] {
+        let text = format!(
+            r#"<xsl:package name="urn:labels" package-version="{version}" version="3.0"
+                 xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+               <xsl:output method="text"/>
+               <xsl:template name="label" visibility="public">version {version}</xsl:template>
+               <xsl:template name="hidden">private</xsl:template>
+             </xsl:package>"#
+        );
+        a.store_document("dict", path, StoreMode::Upsert, text.into_bytes())
+            .unwrap();
+    }
+    // The database is the one `stylesheet-base-uri` names; the highest
+    // version in the range runs, any version without a range.
+    let run = |more: &str| {
+        query(
+            &engine,
+            "admin",
+            &format!(
+                r#"fn:transform(map {{
+                     "package-name": "urn:labels", "stylesheet-base-uri": "/dict/",
+                     "delivery-format": "serialized"{more}
+                   }})?output"#
+            ),
+        )
+    };
+    let label = r#", "initial-template": QName("", "label")"#;
+    assert_eq!(run(label).unwrap(), vec!["version 2.0".to_owned()]);
+    assert_eq!(
+        run(&format!(r#"{label}, "package-version": "1.*""#)).unwrap(),
+        vec!["version 1.0.5".to_owned()]
+    );
+    // No such version, no such package, and a query that names no
+    // database.
+    let code = |r: Result<Vec<String>, EngineError>| r.unwrap_err().code.to_string();
+    assert_eq!(
+        code(run(&format!(r#"{label}, "package-version": "3.*""#))),
+        "err:FOXT0003"
+    );
+    assert_eq!(
+        code(query(
+            &engine,
+            "admin",
+            r#"fn:transform(map { "package-name": "urn:labels",
+                 "initial-template": QName("", "label") })"#
+        )),
+        "err:FOXT0003"
+    );
+    assert_eq!(
+        code(run(&format!(r#"{label}, "package-version": "one""#))),
+        "err:FOXT0002"
+    );
+    // A template that is not public cannot start the transformation.
+    assert_eq!(
+        code(run(r#", "initial-template": QName("", "hidden")"#)),
+        "err:XTDE0040"
+    );
+}

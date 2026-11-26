@@ -660,6 +660,7 @@ impl UrdrProcessor {
         let available = Arc::new(available);
         dc.transformer = Some(Arc::new(transform::SuiteTransformer {
             available: Arc::clone(&available),
+            packages: Vec::new(),
         }));
         dc.documents = Some(available);
         let modules = Modules(
