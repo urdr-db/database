@@ -598,6 +598,15 @@ pub(crate) struct Got {
     /// as the database's thread fetched them, until [`Got::decode`] makes
     /// `docs` of them.
     pub(crate) fetched: Option<(Vec<String>, crate::doc_reads::Batch)>,
+    /// For each path of `fetched`, the content ID and stored size of a
+    /// document that is kept for later requests once it is decoded
+    /// (decision `document-cache`): one read whole, outside a
+    /// transaction. `None` for the others.
+    pub(crate) keep: Vec<Option<(u64, u64)>>,
+    /// The documents an earlier request read and kept, by path, as the
+    /// cache holds them, until [`Got::decode`] puts a tree of each in
+    /// `docs`.
+    pub(crate) found: Vec<(String, Arc<StoredDocument>)>,
     /// The documents `fn:doc` asked for: their paths, or why not.
     pub(crate) doc_results: BTreeMap<String, Result<(), DynamicError>>,
     /// The document paths of each collection asked for, or why not.
@@ -624,7 +633,14 @@ impl Got {
     /// Decodes the documents the database's thread fetched for the query,
     /// and fetches and decodes the rest a batch at a time (decision
     /// `caller-thread-decode`). Runs on the caller's thread; `db` is the
-    /// database's name and `worker` its thread.
+    /// database's name and `worker` its thread. The whole documents read
+    /// outside a transaction are kept in `kept` for later requests.
+    ///
+    /// Each document comes out as a tree of this query's own
+    /// ([`StoredDocument::again`]), made in path order, whether it was
+    /// read now or kept by an earlier request: so the nodes of different
+    /// documents stand in path order, and a kept document is no other
+    /// node for the query than one it read.
     ///
     /// # Errors
     /// Storage errors, and a damaged document.
@@ -632,14 +648,25 @@ impl Got {
         &mut self,
         db: &str,
         worker: &crate::worker::Worker,
+        kept: &crate::doc_cache::DocCache,
     ) -> Result<(), EngineError> {
-        let Some((paths, first)) = self.fetched.take() else {
-            return Ok(());
-        };
-        let docs = crate::doc_reads::finish(worker, first)?;
-        for (path, doc) in paths.into_iter().zip(docs) {
-            let uri = join(db, &path);
-            self.docs.insert(path, Arc::new(doc.with_document_uri(uri)));
+        let mut ready: BTreeMap<String, Arc<StoredDocument>> =
+            std::mem::take(&mut self.found).into_iter().collect();
+        if let Some((paths, first)) = self.fetched.take() {
+            let keep = std::mem::take(&mut self.keep);
+            let docs = crate::doc_reads::finish(worker, first)?;
+            for (at, (path, doc)) in paths.into_iter().zip(docs).enumerate() {
+                let uri = join(db, &path);
+                let doc = Arc::new(doc.with_document_uri(uri.as_str()));
+                if let Some((id, stored)) = keep.get(at).copied().flatten() {
+                    let bytes = crate::doc_cache::estimate(stored, &doc);
+                    kept.keep(worker.incarnation, id, &uri, &doc, bytes);
+                }
+                ready.insert(path, doc);
+            }
+        }
+        for (path, doc) in ready {
+            self.docs.insert(path, Arc::new(doc.again()));
         }
         Ok(())
     }
@@ -1121,6 +1148,12 @@ impl Scope<'_> {
 /// the external variables bound to one atomic value: the plan is rewritten
 /// for the context collection's declared range indexes (decision 56), and
 /// the range scans looked up, in the same snapshot.
+///
+/// `kept` holds the documents earlier requests read, and the incarnation
+/// of this database: a document it has is not fetched again (decision
+/// `document-cache`). It is asked only for what this read found in the
+/// catalog, in its own snapshot and among the collections `wanted` says
+/// the user may read, and never in an open transaction.
 pub(crate) async fn read(
     ctx: &crate::worker::Ctx,
     db: &str,
@@ -1128,6 +1161,7 @@ pub(crate) async fn read(
     memory: Option<usize>,
     plan: Option<(Op, &HashMap<VarName, AtomicValue>)>,
     (scope, user): (crate::txns::Scope, &str),
+    kept: (&crate::doc_cache::DocCache, u64),
 ) -> Result<(Got, Option<Op>), EngineError> {
     use crate::resources::{bound_values, catalog_error, std_bound, storage_error};
     // In an open transaction, its snapshot, which sees its own changes
@@ -1660,17 +1694,26 @@ pub(crate) async fn read(
     // (decision `caller-thread-decode`).
     let mut paths = Vec::new();
     let mut wants = Vec::new();
+    let (kept, incarnation) = kept;
     for path in needed {
         let Some(e) = known.entry(&path) else {
             continue;
         };
+        let part = parts.remove(&path);
+        // A whole document an earlier request read is not read again. In
+        // an open transaction every document is read: the transaction
+        // may hold content of its own under an ID nobody else sees.
+        let keep = shared && part.is_none();
+        if keep && let Some(doc) = kept.get(incarnation, e.id, &join(db, &path)) {
+            got.found.push((path, doc));
+            continue;
+        }
         wants.push(crate::doc_reads::Want {
             id: e.id,
             name: path.clone(),
-            part: parts
-                .remove(&path)
-                .map(|labels| labels.into_iter().collect()),
+            part: part.map(|labels| labels.into_iter().collect()),
         });
+        got.keep.push(keep.then_some((e.id, e.size)));
         paths.push(path);
     }
     if wanted.pin && shared {

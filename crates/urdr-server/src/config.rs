@@ -27,6 +27,7 @@
 //!
 //! [storage]
 //! cache = "1GiB"
+//! document_cache = "256MiB"   # read documents kept between requests; 0 for none
 //!
 //! [indexes]
 //! build_threads = 0    # 0: as many as the machine runs at once, up to 8
@@ -214,6 +215,7 @@ struct FileWebSocket {
 #[serde(deny_unknown_fields)]
 struct FileStorage {
     cache: Option<Size>,
+    document_cache: Option<Size>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -315,6 +317,8 @@ pub struct Overrides {
     pub upload_timeout: Option<Duration>,
     /// `--cache-size`.
     pub cache: Option<u64>,
+    /// `--document-cache`.
+    pub document_cache: Option<u64>,
     /// `--max-document-size`.
     pub document_size: Option<u64>,
     /// `--transaction-idle-time`.
@@ -385,6 +389,9 @@ pub struct Config {
     pub upload_timeout: Duration,
     /// Bytes of pages each database keeps in memory at most.
     pub cache: u64,
+    /// Bytes the read documents kept between requests take at most, for
+    /// all databases together; 0 to keep none (decision `document-cache`).
+    pub document_cache: u64,
     /// Largest document stored, over Ratatoskr or HTTP, and largest HTTP
     /// request body, in bytes; 0 for no limit.
     pub document_size: u64,
@@ -559,6 +566,12 @@ pub fn load(
         urdr_engine::DEFAULT_CACHE_BYTES,
         "storage.cache",
     )?;
+    let document_cache = size(
+        overrides.document_cache,
+        file.storage.document_cache.as_ref(),
+        urdr_engine::DEFAULT_DOCUMENT_CACHE_BYTES,
+        "storage.document_cache",
+    )?;
     let document_size = size(
         overrides.document_size,
         file.limits.document_size.as_ref(),
@@ -679,6 +692,7 @@ pub fn load(
         upload_buffer,
         upload_timeout,
         cache,
+        document_cache,
         document_size,
         transaction_idle_time,
         build_threads,
@@ -791,6 +805,7 @@ mod tests {
         assert_eq!(c.upload_buffer, 512 << 20);
         assert_eq!(c.upload_timeout, Duration::from_secs(60));
         assert_eq!(c.cache, urdr_engine::DEFAULT_CACHE_BYTES);
+        assert_eq!(c.document_cache, urdr_engine::DEFAULT_DOCUMENT_CACHE_BYTES);
         assert_eq!(c.timezone, 0);
         assert!(c.folders.is_empty() && c.hosts.is_empty() && c.file.is_none());
         assert!(c.studio.is_none() && c.origins.is_empty());
@@ -858,6 +873,7 @@ transaction_idle_time = "30m"
 
 [storage]
 cache = "256MiB"
+document_cache = "64MiB"
 
 [indexes]
 build_threads = 2
@@ -906,6 +922,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.upload_buffer, 64 << 20);
         assert_eq!(c.upload_timeout, Duration::from_secs(30));
         assert_eq!(c.cache, 256 << 20);
+        assert_eq!(c.document_cache, 64 << 20);
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.write_folders, [dir.path().join("export")]);
         assert_eq!(c.folder_roots, [dir.path().join("editions")]);
@@ -932,6 +949,7 @@ listen = "127.0.0.1:9187"
                 query_time: Some(Duration::ZERO),
                 connections: Some(7),
                 cache: Some(1 << 20),
+                document_cache: Some(0),
                 timezone: Some(-300),
                 hosts: vec!["api.test".into()],
                 origins: vec!["http://localhost:5173".into()],
@@ -952,6 +970,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.connections, 7);
         assert_eq!(c.requests_per_connection, 8, "the file's");
         assert_eq!(c.cache, 1 << 20);
+        assert_eq!(c.document_cache, 0, "kept documents turned off");
         assert_eq!(c.timezone, -300);
         assert_eq!(c.hosts, ["api.test"]);
         assert_eq!(c.origins, ["http://localhost:5173"]);
@@ -976,6 +995,10 @@ listen = "127.0.0.1:9187"
             ("listen = \"nowhere\"", "listen"),
             ("[limits]\nquery_memory = \"1GB\"", "limits.query_memory"),
             ("[storage]\ncache = \"lots\"", "storage.cache"),
+            (
+                "[storage]\ndocument_cache = \"some\"",
+                "storage.document_cache",
+            ),
             ("[limits]\nquery_time = \"5 days\"", "limits.query_time"),
             (
                 "[limits]\nupload_timeout = \"soon\"",
