@@ -15,7 +15,7 @@ use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::Tree;
 use urdr_xq_exec::{AvailableDocuments, DynamicError};
 use urdr_xslt::compile::{CompileOptions, FileLoader};
-use urdr_xslt::{SpaceRules, TransformOptions};
+use urdr_xslt::{SpaceRules, StylesheetCache, TransformOptions};
 
 use crate::Error;
 
@@ -69,11 +69,24 @@ pub struct Output {
     pub messages: usize,
 }
 
-/// Runs `job` once.
+/// Runs `job` once, compiling the stylesheet for it.
 ///
 /// # Errors
 /// Any static or dynamic error, as its W3C code and message.
 pub fn run(job: &Job) -> Result<(Output, Phases), Error> {
+    run_kept(job, &StylesheetCache::new(0))
+}
+
+/// Runs `job` once as the server runs a transformation: the compiled
+/// stylesheet and its plan are taken from `kept` when the texts are as
+/// they were (decision `stylesheet-cache`), and compiled and kept there
+/// otherwise. On a later run of the same job, [`Phases::compile`] is the
+/// time to read the texts again and compare them, and [`Phases::prepare`]
+/// the time to look the plan up.
+///
+/// # Errors
+/// Any static or dynamic error, as its W3C code and message.
+pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), Error> {
     let mut phases = Phases::default();
     let started = Instant::now();
     let text = std::fs::read(&job.stylesheet)?;
@@ -81,8 +94,10 @@ pub fn run(job: &Job) -> Result<(Output, Phases), Error> {
         loader: Some(&FileLoader),
         ..CompileOptions::default()
     };
-    let stylesheet = urdr_xslt::read_stylesheet(&text, &file_uri(&job.stylesheet), &options)
+    let compiled = kept
+        .compile(&text, &file_uri(&job.stylesheet), &options)
         .map_err(|e| Error(format!("{}: {e}", e.code())))?;
+    let stylesheet = &*compiled.stylesheet;
     phases.compile = started.elapsed();
 
     let started = Instant::now();
@@ -91,12 +106,13 @@ pub fn run(job: &Job) -> Result<(Output, Phases), Error> {
         .as_ref()
         .map(|t| urdr_xslt::Entry::Template((String::new(), t.clone())));
     let entry = entry.or(job.source.as_ref().map(|_| urdr_xslt::Entry::Mode(None)));
-    let prepared = urdr_xslt::prepare(&stylesheet, entry.as_ref())
+    let prepared = compiled
+        .prepare(entry.as_ref())
         .map_err(|e| Error(format!("{}: {e}", e.code())))?;
     phases.prepare = started.elapsed();
 
     let started = Instant::now();
-    let space = Arc::new(SpaceRules::of(&stylesheet));
+    let space = Arc::new(SpaceRules::of(stylesheet));
     let files = Arc::new(Files {
         root: std::path::absolute(&job.root)?,
         space: Arc::clone(&space),
@@ -125,7 +141,7 @@ pub fn run(job: &Job) -> Result<(Output, Phases), Error> {
     let messages = Arc::new(urdr_xslt::Messages::default());
     let started = Instant::now();
     let result = urdr_xslt::run(
-        &stylesheet,
+        stylesheet,
         &prepared,
         TransformOptions {
             context_item,

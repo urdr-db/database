@@ -11,6 +11,8 @@ Saxon runs on the Java virtual machine. Started fresh, it spends about a second 
 
 **Urðr** is a fresh `urdr-xslt-run` process each time, from start to finish (compiling, planning, parsing the source, transforming, serializing), the fastest of `--repeat` runs. `urdr-xslt-run` runs the transformation on a thread with the 16 MB stack the server gives queries. On Linux it allocates with mimalloc, as the server does (decision [`memory-allocator`](../decisions/memory-allocator.md)), so a time measured here is the time the transformation takes in the server; with the system allocator `tei2html` takes about 6% longer.
 
+With `--again N` the tool also measures **the same transformation again**, as a server that is asked for it many times runs it. Each side runs N times in one process: Saxon with `-repeat:N`, Urðr with `urdr-xslt-run --repeat N`, which keeps the compiled stylesheet and its plan between the runs as the server does (decision [`stylesheet-cache`](../decisions/stylesheet-cache.md)). Each run still reads the stylesheet's texts, to see that they are unchanged, parses the source, transforms and serializes. The number reported is the fastest run after the first. For Saxon it differs from "warm" only in the number of runs: ten runs give Java's compiler more time than three.
+
 ## The workloads
 
 | Name | Stylesheet | Source | What it exercises |
@@ -38,7 +40,7 @@ python3 crates/urdr-compare/xslt/compare.py \
   --repeat 3 --timeout 900 --markdown /tmp/xslt-bench/out/table.md
 ```
 
-`--only odd2odd,group` runs some workloads. Each line printed has Saxon's cold and warm times, Urðr's best time with its phases, and whether the outputs match. The outputs are in `out/saxon` and `out/urdr` under the root; a `.diff` file is left for each that differs.
+`--only odd2odd,group` runs some workloads, and `--again 10` adds the ten runs in one process on each side. Each line printed has Saxon's cold and warm times, Urðr's best time with its phases, and whether the outputs match. The outputs are in `out/saxon` and `out/urdr` under the root; a `.diff` file is left for each that differs.
 
 To time one transformation, use `urdr-xslt-run` alone:
 
@@ -46,7 +48,7 @@ To time one transformation, use `urdr-xslt-run` alone:
 target/release/urdr-xslt-run --root DIR --xsl S.xsl --source D.xml --out R.xml name=value
 ```
 
-It prints the time of each phase as JSON on standard error. `fn:doc` and `fn:unparsed-text` read only files under `--root`.
+It prints the time of each phase as JSON on standard error. With `--repeat N` it runs N times in the one process and prints a line for each run; from the second run on, `compile_ms` is the time to read the stylesheet's texts and find them unchanged, and `prepare_ms` the time to look the plan up. `fn:doc` and `fn:unparsed-text` read only files under `--root`.
 
 ## Comparing outputs
 
@@ -71,6 +73,25 @@ Measured on a 4-core cloud machine. Lower is better. "First run" is the first me
 
 Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
 
+### The same transformation again
+
+The table above is the first run of a process. A server runs the same stylesheet many times, and there Saxon is at its best: BaseX and eXist-db both hand XSLT to Saxon inside a Java process that stays up. Measured on 26 November 2026 on `main` with the parser's handler (#740), ten runs in one process on each side (`--again 10`), the fastest run after the first:
+
+| Workload | Saxon again | Urðr again | Urðr / Saxon | Urðr: parse, transform, serialize |
+| --- | --- | --- | --- | --- |
+| `odd2odd` | 0.28 s | 1.72 s | 6.1 | 0.00, 1.70, 0.02 s |
+| `odd2relax` | 0.21 s | 1.08 s | 5.3 | 0.02, 1.05, 0.00 s |
+| `tei2html` | 2.2 s | 7.5 s | 3.4 | 0.05, 7.38, 0.04 s |
+| `identity` | 0.49 s | 1.00 s | 2.0 | 0.38, 0.29, 0.33 s |
+| `group` | 0.36 s | 1.70 s | 4.7 | 0.37, 1.33, 0.00 s |
+| `sort` | 0.75 s | 2.17 s | 2.9 | 0.37, 1.70, 0.10 s |
+| `keys` | 0.17 s | 0.81 s | 4.8 | 0.37, 0.44, 0.00 s |
+| `number` | 0.35 s | 0.91 s | 2.6 | 0.10, 0.78, 0.02 s |
+| `templates` | 0.19 s | 0.59 s | 3.1 | 0.10, 0.41, 0.08 s |
+| `stream` | 0.14 s | 0.38 s | 2.7 | 0.37, 0.01, 0.00 s |
+
+Urðr takes two to six times as long as Saxon here. The kept stylesheet does its part: reading the texts again and finding the plan takes under a millisecond, where compiling and planning take 0.2 to 0.35 s for the TEI stylesheets. A process that has run once also reads the 20 MB dictionary in 0.37 s, against 0.69 s in a fresh one, because the memory is already its own. What is left is the run itself. Saxon reads the 20 MB source, builds its tree and runs `stream` in 0.14 s, less than half the time Urðr needs to read it, and on the stylesheets with many expressions (`odd2odd`, `odd2relax`, `group`, `keys`) Java's compiler turns Saxon's evaluation into machine code where Urðr interprets a plan step by step.
+
 What made Urðr slow, and what was fixed:
 
 - `key()` and `fn:id` read the whole document on every call. `xsl:key` tables (#597) and a per-tree ID table now answer from an index, and a key whose patterns name their elements or attributes builds its table from those nodes only (for a key on one attribute of the 20 MB dictionary, 0.28 s instead of 0.83 s).
@@ -92,4 +113,4 @@ What made Urðr slow, and what was fixed:
 - In the content of a variable every call of a template made a new tunnel map, to say that the templates run in temporary output state: a `map:remove`, a `map:merge` and a map constructor for each call, 122 thousand times each in TEI to HTML, although the map nearly always said so already. Such a map is now passed on as it is (1.8% of the run). An error asked the stylesheet's text for its line by counting the line ends from the start of the module, also when `xsl:try` or a pattern then caught the error, 1,700 times in that run; each module's lines are now found once (0.7%).
 - The parser gave the tree builder each text and tag as an owned event: a copy of every text, two copies of every element name, and a queue in between. It now hands them over where it has them (`Parser::read`, `Handler`), the reader of source documents strips whitespace on the way, and both keep the names they met last at hand instead of hashing every name: reading the 20 MB dictionary takes 2.65 thousand million instructions instead of 3.5. The table of a tree's nodes doubled as it filled, which left 94 MB of it touched and unused; it now makes room once for the rest of the document, and the source tree takes 180 MB instead of 276. On this machine the time the system spends handing out memory is between a tenth and a half of a run on a 20 MB source, from one run to the next.
 
-Still open: Urðr is ahead of cold Saxon on nine of the ten workloads, by little on grouping and sorting; TEI to HTML is behind (1.3 times cold Saxon), and warm Saxon is ahead everywhere. What remains is not a quadratic path. On the 20 MB inputs it is reading the source, which is still 2.65 of the 5.66 thousand million instructions of `identity` (the tokenizer checks each piece for UTF-8 on its own, and every tag's names are still resolved against the namespaces in scope) and a third or more of `group`, `sort` and `keys`, and the stylesheet's own expressions, at about 2.5 thousand instructions for each call of a built-in function. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes, and template matching, which is about a quarter of the operators it evaluates.
+Still open: Urðr is ahead of cold Saxon on nine of the ten workloads, by little on grouping and sorting; TEI to HTML is behind (1.3 times cold Saxon), and warm Saxon is ahead everywhere, by two to six times when both run the same transformation again ([above](#the-same-transformation-again)). What remains is not a quadratic path. On the 20 MB inputs it is reading the source, which is still 2.65 of the 5.66 thousand million instructions of `identity` (the tokenizer checks each piece for UTF-8 on its own, and every tag's names are still resolved against the namespaces in scope) and a third or more of `group`, `sort` and `keys`, and the stylesheet's own expressions, at about 2.5 thousand instructions for each call of a built-in function. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes, and template matching, which is about a quarter of the operators it evaluates.
