@@ -555,9 +555,12 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                     let result = apply(inner, args, cx, span)?;
                     convert(result, Some(&sig.1), "the result", span)
                 }
-                Some(Callable::User(p, i, _)) => {
-                    call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span)
-                }
+                Some(Callable::User(p, i, _)) => crate::eval::out_of_program(
+                    *p,
+                    cx,
+                    span,
+                    call_user(*i, args, &crate::eval::in_program(*p, cx, span)?, span),
+                ),
                 Some(Callable::Focused(f, focus, scope)) => {
                     let made = Cx {
                         focus: focus.clone(),
@@ -597,14 +600,19 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                         .collect();
                     apply(base, full, cx, span)
                 }
-                Some(Callable::Closure(inline, env, p)) => invoke_body(
-                    &inline.params,
-                    inline.ret.as_ref(),
-                    &inline.body,
-                    env.clone(),
-                    args.into_iter().map(Sequence::from).collect(),
-                    &crate::eval::in_program(*p, cx, span)?,
+                Some(Callable::Closure(inline, env, p)) => crate::eval::out_of_program(
+                    *p,
+                    cx,
                     span,
+                    invoke_body(
+                        &inline.params,
+                        inline.ret.as_ref(),
+                        &inline.body,
+                        env.clone(),
+                        args.into_iter().map(Sequence::from).collect(),
+                        &crate::eval::in_program(*p, cx, span)?,
+                        span,
+                    ),
                 ),
                 None => Err(type_error("this function item cannot be called", span)),
             }

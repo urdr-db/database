@@ -336,6 +336,24 @@ fn catch_learns_the_place_of_an_error_from_the_host() {
         ),
         "29"
     );
+    // An error that has left a pragma's scope is still the main module's.
+    assert_eq!(
+        run(
+            "try { (# urdr:static-base-uri u:x #) { 1 div 0 } } \
+             catch * { $err:line-number }",
+            true
+        ),
+        "39"
+    );
+    // An error of an expression evaluated from a string is one of the
+    // call: the 3 would be its place in that string.
+    assert_eq!(
+        run(
+            "try { Q{urn:urdr:xpath}evaluate('   1 div 0', map {}) } catch * { $err:line-number }",
+            true
+        ),
+        "6"
+    );
     // An error raised again where the host knows no place (here, past
     // byte 40) is still an error of the place it came from.
     assert_eq!(

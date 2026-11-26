@@ -2685,6 +2685,11 @@ fn catch_tells_where_the_error_was_raised() {
         ),
         "file:///s/main.xsl 4 27"
     );
+    // Under an `xml:base`, which gives the code a scope of its own.
+    assert_eq!(
+        caught(r#"<e xml:base="http://x/"><xsl:sequence select="1 div 0"/></e>"#),
+        "file:///s/main.xsl 3 47"
+    );
     // An instruction's own error: its start tag.
     assert_eq!(
         caught(r#"<e><xsl:message terminate="yes"/></e>"#),

@@ -742,7 +742,13 @@ a limit, a feature that is not implemented yet) pass through every
 are written (`DynamicContext::error_places`, which turns the span of the
 expression that raised the error into a module URI, a line and a column);
 the XSLT processor does, a query run by the engine does not yet. The
-place is asked for errors of the main module only. A `catch` clause that
+place is asked for errors of the main module only, not for those of a
+library module that has a place of its own. An error that leaves a
+program started at run time (a function of a module
+`fn:load-xquery-module` loaded, or of an expression evaluated from a
+string) becomes an error of the call that entered it, since its own span
+is one of that program's text; so its place, and the line and column the
+engine reports for it, are the call's. A `catch` clause that
 raises an error in code the host knows no place for, as generated code
 does to give an error another code, raises it at the span of the error it
 caught. An error raised while evaluating a global variable's initializer
