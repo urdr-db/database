@@ -248,6 +248,42 @@ Errors: `err:XQST0059` when no schema is found at the location, you may
 not read it, it has another target namespace, or the download was
 refused; `err:XQST0012` when it is not a valid schema.
 
+## Checking a document again when an update changes it
+
+An update query can change a document so that it no longer fits its
+schema: a price that is no longer a number, a required element deleted.
+`declare revalidation` tells the query to check every document it
+changes once more, against the schemas it imports, before anything is
+saved. Think of it as a proofreader who rereads the page after each
+correction. It is part of the XQuery Update standard and works in every
+tool that runs queries: the shell, the HTTP API, the clients and Studio.
+
+```xquery
+declare revalidation strict;
+import schema namespace c = "urn:example:catalog"
+  at "/library/schemas/catalog.xsd";
+
+replace value of node doc('library/books/catalog.xml')//c:book[1]/c:price
+  with 'eleven'
+```
+
+Here the schema says `price` is an `xs:decimal`, so the query fails with
+`err:XQDY0027` and the catalog stays as it was. The three modes:
+
+| Mode | What it does |
+| --- | --- |
+| `skip` (the default, also when the query says nothing) | No check: the changed document is saved as it is. |
+| `lax` | Checks the elements the imported schemas declare and lets the rest pass. |
+| `strict` | Checks every element; an element no schema declares fails with `err:XQDY0084`. |
+
+If any changed document fails, the whole query changes nothing. A
+stored document is saved as text, without the types the check gives it,
+so for stored documents the mode is a validity check on save. For
+documents a query builds or copies in memory (`copy ... modify`), the
+new copy keeps the types the check gives it. The query needs `import
+schema` for the schemas to check against. Details: decision
+`update-revalidation` ([`docs/decisions/update-revalidation.md`](../decisions/update-revalidation.md)).
+
 ## RELAX NG and Schematron in queries
 
 These two run inside a query, so you can check one document or a whole

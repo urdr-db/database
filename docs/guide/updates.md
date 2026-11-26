@@ -108,6 +108,18 @@ VERSION` take one. Over HTTP the version is the `ETag`, sent back as
 `If-Match` (decision `conditional-store`). Studio's editor uses this on
 every save.
 
+When you only care whether something is at the path, not which version,
+the shell's `\store` and `\store-binary` take `--create` (store only if
+nothing is at the path yet) or `--replace` (store only over a document
+that is already there). Without either, they create or replace, as
+before. Both work inside a transaction too. `--create` over an existing
+document fails with `urdr:RES0002` (already exists), and `--replace` on
+an empty path with `urdr:RES0001` (not found); nothing is stored:
+
+```
+urdr> \store library books/new.xml ./new.xml --create
+```
+
 Details: the HTTP reference ([`docs/http-api.md`](../http-api.md#transactions)),
 the shell reference ([`docs/shell.md`](../shell.md)) and the protocol
 specification ([`spec/protocol`](../../spec/protocol/README.md)).
