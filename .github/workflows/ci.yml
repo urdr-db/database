@@ -36,8 +36,9 @@ jobs:
   # client and cargo deny jobs run only when files they cover change, or
   # when a `ci: qt3`, `ci: typescript`, `ci: deny` or `ci: everything`
   # label asks for them; the XSLT 3.0 report likewise, with `ci: xslt30`.
-  # Inside the TypeScript job, Studio's browser tests run only when something
-  # Studio shows may have changed (decision `studio-e2e-scope`). Pushes to
+  # Inside the TypeScript job, Studio's browser tests run only on pushes to
+  # main or with a label, never on ordinary pull request pushes (decision
+  # `studio-e2e-scope`; studio-e2e.yml runs them on demand). Pushes to
   # main run everything.
   # On pull requests it also skips what already passed with the same inputs
   # (decision `ci-skip-passed`): the tests of each crate, the QT3 and XSLT
@@ -87,6 +88,17 @@ jobs:
         run: |
           python3 scripts/ci-select.py "$GITHUB_EVENT_NAME" "$BASE" "$HEAD" .ci-pass/main/ledger.txt .ci-pass/pr/ledger.txt > select.txt
           grep -v '^units=' select.txt | tee -a "$GITHUB_OUTPUT"
+          # What runs and what is skipped, on the run's summary page.
+          {
+            echo "### What this run tests"
+            echo
+            for job in rust qt3 xslt30 typescript studio test; do
+              echo "- \`$job\`: $(sed -n "s/^$job=//p" select.txt)"
+            done
+            args=$(sed -n 's/^test_args=//p' select.txt)
+            n=$(echo "$args" | grep -o -- '-p ' | wc -l)
+            echo "- crates tested: $n of $(sed -n 's/^units=//p' select.txt | grep -o '"test:' | wc -l)${args:+ (${args//-p /})}"
+          } >> "$GITHUB_STEP_SUMMARY"
           mkdir -p .ci-pass/run
           sed -n 's/^units=//p' select.txt > .ci-pass/run/units.json
           cp .ci-pass/main/ledger.txt .ci-pass/run/main.txt 2>/dev/null || true
