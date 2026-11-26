@@ -94,6 +94,7 @@ The options are a map:
 | `'base-uri'` | The base URI that relative URIs resolve against. |
 | `'default-collation'` | The collation for comparing strings. |
 | `'functions'` | Your own functions the expression may call by name, such as `(local:price#1, local:price#2)`. |
+| `'schema-aware'` | `true()` lets the expression use the types of the schemas your query imports. Without it they are unknown to it. |
 
 For example,
 `xpath:evaluate('count(entry[@lang = $l])', map { 'context-item': $dict, 'variables': map { xs:QName('l'): 'cs' } })`
@@ -207,6 +208,18 @@ on it. The argument must be one element.
 ```xquery
 let $e := <r xmlns:z="urn:z" xmlns:b="urn:b"/>
 return urdr:in-scope-namespaces($e) ! name()   (: "z", "b" :)
+```
+
+## XML as far as the first start tag (`urdr:xml-starts`)
+
+`urdr:xml-starts($text)` is true when `$text` is well-formed XML as far
+as the start tag of its outermost element. What follows that tag is not
+read, so a text that goes wrong later still gives true. The empty
+sequence gives false. XSLT's `fn:stream-available` runs on it.
+
+```xquery
+urdr:xml-starts('<a><b></a>')    (: true :)
+urdr:xml-starts('not XML')       (: false :)
 ```
 
 ## Numbers as `xsl:number` writes them (`urdr:format-numbers`)

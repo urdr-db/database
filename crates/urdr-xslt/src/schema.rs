@@ -98,6 +98,21 @@ impl SchemaImport {
     }
 }
 
+/// Adds the declarations `more` to `imports`, leaving out one that
+/// imports what a declaration already there does (the same namespace,
+/// location and inline schema): a package and the package using it often
+/// import the same schema.
+pub(crate) fn join(imports: &mut Vec<SchemaImport>, more: Vec<SchemaImport>) {
+    for m in more {
+        let known = imports.iter().any(|i| {
+            i.namespace == m.namespace && i.location == m.location && i.inline == m.inline
+        });
+        if !known {
+            imports.push(m);
+        }
+    }
+}
+
 /// The schema the declarations `imports` import together, `None` when
 /// there are none.
 ///

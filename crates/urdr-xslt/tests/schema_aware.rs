@@ -275,3 +275,18 @@ fn type_available_knows_schema_types() {
       </xsl:template>"#;
     assert_eq!(run(body).unwrap(), "<out>true true true false</out>");
 }
+
+#[test]
+fn snapshots_keep_types() {
+    // As a copy made by fn:copy-of, the node of a snapshot keeps its
+    // type; so do the items of a streamable merge source, which are
+    // snapshots.
+    let source = r#"<list><n id="a">1</n></list>"#;
+    let body = r#"<xsl:template match="/">
+        <out>{snapshot(list/n) instance of schema-element(n)} {data(snapshot(list/n)) instance of xs:integer} {name(snapshot(list/n)/..)}</out>
+      </xsl:template>"#;
+    assert_eq!(
+        run_on(body, "", source).unwrap(),
+        "<out>true true list</out>"
+    );
+}

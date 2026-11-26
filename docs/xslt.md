@@ -283,7 +283,19 @@ stylesheet text
      accumulators, is `XTDE3400`, and a key whose pattern or `use` needs
      the key itself is `XTDE0640`. A value that is known already, such as
      the value before a node in a rule of the node's end phase, is no
-     circularity. The generated code computes each accumulator value and
+     circularity. The values of an accumulator for a tree are found in
+     one visit of the tree, the first time one is asked for: `acc{i}-all`
+     returns a map from the `generate-id` of each node to its values
+     before and after, and the evaluator keeps it (`memo`), so a thousand
+     calls of `accumulator-before` read a 200 KB document once (they took
+     75 seconds when each call walked from the root, now 0.2). When a
+     rule fails, or asks for its own accumulator while the tree is being
+     visited, the call falls back to that walk, which stops at the node
+     asked for: the values before a failing node are still found, and
+     the error is raised at the node that has it. `accumulator-before`
+     and `accumulator-after` without a context item are `XTDE3350`, and a
+     value that does not match the accumulator's `as` is `XPTY0004`. The
+     generated code computes each accumulator value and
      each key's index through `urdr:guard`. An error in a pattern still
      means no match, but these two pass through. A local variable nothing
      refers to is not evaluated, so a circularity through it is no error;
@@ -291,6 +303,50 @@ stylesheet text
    - `xsl:copy` with `select` clears the current template rule, as the
      other instructions that change the focus do, so `xsl:next-match` or
      `xsl:apply-imports` inside it is `XTDE0560`;
+   - an attribute set is a function `as{i}($ctx, $pos, $last, $tunnel)`.
+     Its attributes are evaluated with the focus of the instruction that
+     uses the set, so `position()` and `last()` are the caller's (section
+     10.2.2), and the current mode and current template rule stay the
+     caller's (section 6.8): `mode="#current"`, `xsl:next-match` and
+     `xsl:apply-imports` in a set work as in a named template, through
+     the same entries of `$tunnel`. A set passes no tunnel parameters on
+     (section 10.1.3), so `$tunnel` holds nothing else. Only a set that
+     uses one of these instructions, `xsl:call-template` or another such
+     set gets the caller's state; the others get a constant map;
+   - a pattern has no captured substrings: `regex-group()` in a pattern
+     is the empty string, also in `group-starting-with` inside
+     `xsl:matching-substring` (section 5.5.4);
+   - `element-available` with an unprefixed name uses the default
+     namespace declared where the expression is (`xmlns="..."`), so
+     `element-available('value-of')` is true on an element that makes
+     the XSLT namespace the default;
+   - inside `xsl:try`, the errors the engine raises in its own terms
+     have their XSLT codes, so that `xsl:catch errors="err:XTDE0450"`
+     and the like catch them: a function item in element content
+     (`XTDE0450`), an attribute or namespace in a document node
+     (`XTDE0420`), conflicting namespaces (`XTDE0430`, `XTDE0440`), a
+     circular variable (`XTDE0640`), sort keys that cannot be compared
+     (`XTDE1030`). Outside `xsl:try` the transformation maps them when it
+     ends, as before;
+   - `xsl:merge`: a source with `for-each-source` and `streamable="yes"`
+     merges snapshots of the selected nodes, whether or not it is
+     streamed (section 15.4), so the ancestors of an item are there and
+     their other children are not. An input that is not in order is
+     `XTDE2220` at the group the merge has reached when it meets the
+     item out of order: the groups before it run first, so an error in
+     one of them is the one reported. `for-each-source` takes strings
+     (`XPTY0004` for other values), and a type error in reading an input
+     keeps its code instead of becoming `XTTE2230`;
+   - `xsl:source-document` with an `href` that is not a valid URI is
+     `FODC0005`, and `document()` and `xsl:source-document` accept a
+     fragment identifier that names an element by its ID;
+   - a static expression may read the stylesheet's own modules with
+     `doc('')` or `doc('module.xsl')`: they are the modules as compiled,
+     found in `StaticScope::modules`. No other document can be read
+     while the stylesheet is compiled;
+   - `xsl:evaluate` in a stylesheet that imports a schema evaluates with
+     the schema's types when `schema-aware` is true (`xpath:evaluate`
+     takes it as the boolean option `schema-aware`);
    - `xsl:global-context-item` becomes a check in front of the entry
      point: `XTDE3086` when a required context item is missing,
      `XTTE0590` when it is not of the declared type. The declarations of
@@ -344,9 +400,11 @@ stylesheet text
      `XTTE3165`, `XTDE0030`), turns a static error of the target
      expression into `XTDE3160` and converts the result to the `as`
      type;
-   - `fn:stream-available` is true when `fn:doc-available` is: without
-     streaming, `xsl:source-document` reads a document as `fn:doc` does
-     (section 18.4);
+   - `fn:stream-available` is true when `fn:doc-available` is, and
+     also when the resource is XML as far as the start tag of its
+     outermost element (`urdr:xml-starts`), which is as far as the
+     function looks (section 18.1.3): a document that goes wrong later
+     is found out when it is read;
    - `fn:transform` in a stylesheet runs on the processor the caller
      passes in `TransformOptions::transformer` (the QT3 runner passes its
      own); without one it is `urdr:NIMP0001`, as in a stylesheet that
@@ -372,7 +430,9 @@ stylesheet text
      first, with their names, attributes and namespaces, puts a copy of
      the node in the innermost one, and returns that copy from the new
      tree (for an attribute or a namespace node, the one of the same
-     name on the copied parent). A node without a parent is copied as
+     name on the copied parent). The copied node keeps its type
+     annotation, as with `fn:copy-of`; the rebuilt ancestors are
+     `xs:anyType`. A node without a parent is copied as
      by `fn:copy-of`, and items that are not nodes pass through;
    - `fn:unparsed-entity-uri` and `fn:unparsed-entity-public-id` call the
      engine functions `urdr:unparsed-entity-uri` and
@@ -388,7 +448,10 @@ stylesheet text
      (`current#0`, `current-group#0` and the merge functions) raise
      their dynamic error when called. `fn:function-lookup` looks up the
      XSLT functions by name and arity first and passes other names to
-     the engine. In a used package it finds the package's own functions
+     the engine. A static expression can refer to
+     `available-system-properties#0` and look it up in the same way; the
+     other XSLT functions take a name that must be a string literal
+     there. In a used package it finds the package's own functions
      as the package declares them (private ones under their hidden
      names, overridden ones without the override), built-in functions,
      and nothing else. `function-available` with a name outside the
@@ -444,7 +507,12 @@ stylesheet text
    planned and evaluated like any query. Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing
    (`space.rs`), so stripped text nodes never exist and node identity and
-   document order stay as the parser made them. With `build-tree`, the
+   document order stay as the parser made them. Whitespace-only text in
+   an element whose type the document's DTD declares with element
+   content (`<!ELEMENT list (item*)>`) is left out too, whatever the
+   stylesheet declares, unless `xml:space="preserve"` is in force
+   (decision `source-element-content`); documents a query reads and
+   stored documents keep it. With `build-tree`, the
    raw result becomes a document node as `xsl:document` would make it,
    or, when the output definition sets an `item-separator`, by the
    serializer's sequence normalization: the separator between items,
@@ -464,7 +532,19 @@ stylesheet text
    `xsl:output` declares is `XTDE1460` when the instruction runs, whether
    or not its result is serialized, and when the stylesheet is compiled
    if the format is fixed. Named output definitions are local to their
-   package: a used package keeps its own under hidden names.
+   package: a used package keeps its own under hidden names. Decimal
+   formats and namespace aliases are local to their package too: the
+   unnamed decimal format of a used package is a hidden named one
+   (`package::unnamed_format`) that its two-argument `format-number`
+   calls name, and a literal result element is renamed by the aliases
+   of the package it is written in (`Settings::package`). Two attributes
+   of a literal result element that an alias gives the same name are
+   `XTSE0813`. Attribute sets that use each other in a circle are
+   `XTSE0720` within one package and `XTDE0640`, when they are used,
+   across packages. An overriding component must have the same type as
+   the one it overrides (`XTSE3070`); two union types with the same
+   member types count as the same, and a used package's schema imports
+   join the using package's.
 
 ## Schema awareness
 
@@ -601,10 +681,13 @@ processor to; the test suite's streaming tests rely on them. The union
 rule fails `sx-union-202`, which expects the spec's `XTSE3430`, while
 seventeen other tests need it.
 
-A processor that does not stream must not raise these errors, so the
-analysis is off by default and `fn:transform` never runs it. With it off,
-streamable constructs run without streaming, as they do with it on: the
-analysis only decides which stylesheets are accepted.
+The analysis is off by default. `fn:transform` runs it only when the
+call asks for a processor that supports streaming (`requested-properties`
+with `xsl:supports-streaming` true). Without it, a
+construct declared streamable that is not guaranteed streamable is
+accepted and run on the whole document. A streamable attribute set that
+uses one not declared streamable is `XTSE0730`. The analysis only decides which
+stylesheets are accepted, not how they run.
 
 ## Streaming executor
 
@@ -655,8 +738,13 @@ host runs the whole document, when the stylesheet uses accumulators,
 `xsl:result-document`, `xsl:merge` or `xsl:fork`, `position()` or
 `last()` in a template rule, or schema awareness, or when its output
 method is not `xml` or `text` or it sets serialization parameters other
-than `omit-xml-declaration` and `standalone`. Whitespace stripping
-(`xsl:strip-space`, `xml:space`) applies to streamed and burst nodes.
+than `omit-xml-declaration` and `standalone`.
+`xsl:source-document streamable="yes"` and streamed `xsl:merge-source`
+read their documents whole as well. With these limits,
+`system-property('xsl:supports-streaming')` answers `yes` (decision
+`source-element-content` records the choice). Whitespace stripping
+(`xsl:strip-space`, `xml:space`, and the whitespace of DTD element
+content, below) applies to streamed and burst nodes.
 The executor streams files and other byte streams, and the server
 streams documents stored in the database: `Streamer::start` returns a
 `StreamRun` that takes parser events one at a time, and the engine feeds
@@ -690,7 +778,20 @@ sees the namespaces its ancestors declare, but their attributes, such as
 `xsl:xpath-default-namespace`, have no effect. Finding the stylesheet
 from the document's `xml-stylesheet` processing instruction is up to the
 caller. A module whose `xsl:stylesheet` or `xsl:transform` has a false
-`use-when` is read as an empty module, embedded or not.
+`use-when` is read as an empty module, embedded or not. The `href` of
+`xsl:include` and `xsl:import` may name an embedded module in the same
+way (`href="doc.xml#style1"`).
+
+## External entities in stylesheets
+
+An element of a stylesheet module that is written in an external entity
+has that entity's location as its base URI (XML Base, section 4.2), so
+an `href` in it, `static-base-uri()` and `xml:base` are resolved from
+where the entity is, not from the module that refers to it. The module
+loader (`ModuleLoader`) reads the entities, so they are found wherever
+modules are. The same holds for the elements of documents parsed into
+memory: `fn:base-uri` of an element in an external entity is the
+entity's location ([parser](xml/parser.md)).
 
 ## XML 1.1
 

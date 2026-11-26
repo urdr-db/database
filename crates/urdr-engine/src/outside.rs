@@ -221,7 +221,8 @@ impl Outside {
     }
 
     /// The text of the file `uri`, for `fn:unparsed-text`: decoded by its
-    /// byte order mark, else by `encoding`, else as UTF-8.
+    /// byte order mark, else by `encoding`, else by the encoding an XML
+    /// declaration at its start names, else as UTF-8.
     pub(crate) fn text(&self, uri: &str, encoding: Option<&str>) -> Result<String, DynamicError> {
         // An unknown encoding is an error even when the file has a byte
         // order mark.
@@ -235,6 +236,15 @@ impl Outside {
             None => None,
         };
         let (bytes, _held) = self.read(uri).map_err(text_error)?;
+        // With no encoding asked for, a file that starts with an XML
+        // declaration is read as it declares (one of the heuristics
+        // F&O 3.1 section 14.8.5 leaves to the processor).
+        let named = named.or_else(|| {
+            // Bytes that read as ASCII are not UTF-16, whatever they say.
+            urdr_xml_parse::declared_encoding(&bytes)
+                .and_then(|label| encoding_for(&label))
+                .filter(|e| *e != encoding_rs::UTF_16BE && *e != encoding_rs::UTF_16LE)
+        });
         decode(&bytes, named).ok_or_else(|| {
             error(
                 "FOUT1190",

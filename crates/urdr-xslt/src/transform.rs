@@ -448,27 +448,10 @@ pub(crate) fn run_with(
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {
         let (_, code) = e.code_name();
-        // The XQuery errors of node construction that XSLT names itself.
-        let code = match code {
-            // A default namespace on an element in no namespace.
-            "XQDY0102" if e.message.starts_with(urdr_xq_exec::NO_NAMESPACE_DEFAULT) => "XTDE0440",
-            // Two namespace nodes for one prefix.
-            "XQDY0102" => "XTDE0430",
-            // An attribute or namespace node in a document node's content.
-            "XPTY0004" if e.message.starts_with(urdr_xq_exec::DOCUMENT_CONTENT) => "XTDE0420",
-            // Sort keys that cannot be compared (`xsl:sort` runs as
-            // `order by`).
-            "XPTY0004" if e.message.starts_with(urdr_xq_exec::ORDER_KEYS) => "XTDE1030",
-            // A map or function item in the content of a node.
-            "XQTY0105" => "XTDE0450",
-            // A variable whose value depends on itself (a circularity).
-            "XQDY0054" => "XTDE0640",
-            // The result of an `xsl:function` that does not match its
-            // `as` type, which the engine checks as XQuery does.
-            "XPTY0004" if e.message.starts_with("the function result does not match") => "XTTE0780",
-            c => c,
-        };
-        XsltError::new(code.to_owned(), e.message.clone())
+        XsltError::new(
+            xslt_error_code(code, &e.message).to_owned(),
+            e.message.clone(),
+        )
     })?;
     split_result_documents(
         stylesheet,
@@ -476,6 +459,36 @@ pub(crate) fn run_with(
         raw,
         options.raw,
     )
+}
+
+/// The start of the message of the engine's `XPTY0004` for a function
+/// result that does not match its declared type.
+pub(crate) const FUNCTION_RESULT: &str = "the function result does not match";
+
+/// The code XSLT gives an engine error with `code` and `message`: the
+/// XQuery errors of node construction, sorting and circularity that XSLT
+/// names itself. `xsl:try` does the same for the errors it catches (the
+/// generator's `xslt_error_codes`).
+pub(crate) fn xslt_error_code<'a>(code: &'a str, message: &str) -> &'a str {
+    match code {
+        // A default namespace on an element in no namespace.
+        "XQDY0102" if message.starts_with(urdr_xq_exec::NO_NAMESPACE_DEFAULT) => "XTDE0440",
+        // Two namespace nodes for one prefix.
+        "XQDY0102" => "XTDE0430",
+        // An attribute or namespace node in a document node's content.
+        "XPTY0004" if message.starts_with(urdr_xq_exec::DOCUMENT_CONTENT) => "XTDE0420",
+        // Sort keys that cannot be compared (`xsl:sort` runs as
+        // `order by`).
+        "XPTY0004" if message.starts_with(urdr_xq_exec::ORDER_KEYS) => "XTDE1030",
+        // A map or function item in the content of a node.
+        "XQTY0105" => "XTDE0450",
+        // A variable whose value depends on itself (a circularity).
+        "XQDY0054" => "XTDE0640",
+        // The result of an `xsl:function` that does not match its `as`
+        // type, which the engine checks as XQuery does.
+        "XPTY0004" if message.starts_with(FUNCTION_RESULT) => "XTTE0780",
+        c => c,
+    }
 }
 
 /// Takes the `xsl:result-document` markers out of a result. A document

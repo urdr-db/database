@@ -262,3 +262,15 @@ fn without_the_analysis_streamable_constructs_compile() {
     );
     assert!(read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).is_ok());
 }
+
+#[test]
+fn a_streamable_attribute_set_uses_streamable_ones_only() {
+    let sets = |streamable: &str| {
+        check(&format!(
+            r#"<xsl:attribute-set name="a" streamable="yes" use-attribute-sets="b"/>
+               <xsl:attribute-set name="b" streamable="{streamable}"><xsl:attribute name="x">1</xsl:attribute></xsl:attribute-set>"#
+        ))
+    };
+    assert_eq!(sets("yes"), None);
+    assert_eq!(sets("no").as_deref(), Some("XTSE0730"));
+}

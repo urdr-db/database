@@ -162,15 +162,29 @@ fn errors_have_the_fn_transform_codes() {
         ),
         "err:FOXT0002"
     );
-    // A property Urdr does not have.
+    // A property Urdr answers differently.
     assert_eq!(
         code(
             r#"fn:transform(map { "stylesheet-location": "/dict/xsl/text.xsl",
                  "initial-template": QName("", "t"),
                  "requested-properties": map {
-                   QName("http://www.w3.org/1999/XSL/Transform", "supports-streaming"): true() } })"#
+                   QName("http://www.w3.org/1999/XSL/Transform", "supports-streaming"): false() } })"#
         ),
         "err:FOXT0001"
+    );
+    // Asking for a processor that supports streaming turns the
+    // streamability analysis on: this rule reads two branches at once.
+    assert_eq!(
+        code(
+            r#"fn:transform(map { "stylesheet-text": "<xsl:stylesheet version='3.0'
+             xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:mode streamable='yes'/>
+             <xsl:template match='/'><out><xsl:value-of select='x/y + x/z'/></out></xsl:template>
+             <xsl:template name='t'>ok</xsl:template></xsl:stylesheet>",
+                 "initial-template": QName("", "t"),
+                 "requested-properties": map {
+                   QName("http://www.w3.org/1999/XSL/Transform", "supports-streaming"): true() } })"#
+        ),
+        "err:XTSE3430"
     );
     // A wrong stylesheet raises its own XSLT code.
     assert_eq!(
