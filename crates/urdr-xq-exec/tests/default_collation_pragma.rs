@@ -71,3 +71,15 @@ fn the_pragma_sets_the_default_collation_of_its_body() {
         "XQST0038"
     );
 }
+
+#[test]
+fn an_inline_function_keeps_the_default_collation_it_is_written_under() {
+    // Called outside the pragma, where the default is the codepoint
+    // collation.
+    let q = format!(
+        "declare namespace urdr = 'urn:urdr';
+         let $f := (# urdr:default-collation {CI} #) {{ function($a, $b) {{ $a = $b, default-collation() }} }}
+         return ($f('A', 'a'), 'A' = 'a')"
+    );
+    assert_eq!(run(&q), format!("true {CI} false"));
+}

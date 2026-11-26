@@ -25,6 +25,11 @@ impl ModuleResolver for Libraries {
 
 /// Runs `q` with `libraries`, giving its result as text or its error code.
 fn run(q: &str, libraries: &Libraries) -> String {
+    run_with_default(q, libraries, None)
+}
+
+/// [`run`] where the host gives the default collation `default`.
+fn run_with_default(q: &str, libraries: &Libraries, default: Option<&str>) -> String {
     let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
     let program = match analyze_program(q, &ctx, libraries) {
         Ok(p) => p,
@@ -34,6 +39,7 @@ fn run(q: &str, libraries: &Libraries) -> String {
         libraries: &program.libraries,
         places: &[],
         schemas: &program.schemas,
+        default_collation: default,
         ..LowerOptions::default()
     };
     let plan = lower_with(&program.main, &options).unwrap();
@@ -281,4 +287,101 @@ fn a_host_gives_the_namespaces_of_a_comparison_with_a_qname() {
     let q = "Q{urn:urdr:xpath}evaluate(\"xs:untypedAtomic('p:n') = QName('urn:three', 'n')\", \
          map { 'namespaces': map { 'p': 'urn:three' } })";
     assert_eq!(run(q, Some(ByStart(1000, 1000))), "true");
+}
+
+/// The collation that takes `A` for `a`.
+const CI: &str = "http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive";
+const CODEPOINT: &str = "http://www.w3.org/2005/xpath-functions/collation/codepoint";
+
+/// A library with what a default collation decides: a comparison in a
+/// function, in a global variable and in an inline function it returns,
+/// `fn:default-collation`, a function without a collation argument, and
+/// a function item of another module it calls.
+fn collating_library(declaration: &str) -> String {
+    format!(
+        "module namespace l = 'urn:l'; {declaration}
+         declare variable $l:v := 'A' = 'a';
+         declare function l:eq() {{ 'A' = 'a' }};
+         declare function l:name() {{ default-collation() }};
+         declare function l:distinct() {{ count(distinct-values(('A', 'a'))) }};
+         declare function l:inline() {{ function() {{ 'A' = 'a' }} }};
+         declare function l:call($f) {{ $f() }};"
+    )
+}
+
+/// What the main module and the library of `libraries` make of `A = a`.
+const BOTH: &str = "declare function local:eq() { 'A' = 'a' };
+     ('A' = 'a', default-collation() eq $ci, local:eq(), l:call(function() { 'A' = 'a' })),
+     '|',
+     (l:eq(), l:name() eq $ci, $l:v, l:distinct(), l:inline()())";
+
+#[test]
+fn a_library_has_its_own_default_collation() {
+    let both = |prolog: &str, library: &str, default: Option<&str>| {
+        let library: &'static str = Box::leak(collating_library(library).into_boxed_str());
+        let q = format!(
+            "{prolog} import module namespace l = 'urn:l'; declare variable $ci := '{CI}'; {BOTH}"
+        );
+        run_with_default(&q, &Libraries(vec![("urn:l", library)]), default)
+    };
+    let ci = format!("declare default collation '{CI}';");
+    let codepoint = format!("declare default collation '{CODEPOINT}';");
+    let (insensitive, sensitive) = ("true true true 1 true", "false false false 2 false");
+    let (main_insensitive, main_sensitive) = ("true true true true", "false false false false");
+    // The library's declaration is for the library only, also in the
+    // inline function it hands out; the main module's inline function
+    // keeps the main module's when the library calls it.
+    assert_eq!(
+        both("", &ci, None),
+        format!("{main_sensitive} | {insensitive}")
+    );
+    // The main module's declaration is not the library's.
+    assert_eq!(
+        both(&ci, "", None),
+        format!("{main_insensitive} | {sensitive}")
+    );
+    assert_eq!(
+        both(&ci, &ci, None),
+        format!("{main_insensitive} | {insensitive}")
+    );
+    // The host's default is the default of every module, and a module
+    // may declare the codepoint collation over it.
+    assert_eq!(
+        both("", "", Some(CI)),
+        format!("{main_insensitive} | {insensitive}")
+    );
+    assert_eq!(
+        both("", &codepoint, Some(CI)),
+        format!("{main_insensitive} | {sensitive}")
+    );
+    assert_eq!(
+        both(&codepoint, "", Some(CI)),
+        format!("{main_sensitive} | {insensitive}")
+    );
+}
+
+#[test]
+fn two_libraries_with_two_default_collations() {
+    let libraries = Libraries(vec![
+        (
+            "urn:a",
+            "module namespace a = 'urn:a'; import module namespace b = 'urn:b';
+             declare default collation 'http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive';
+             declare function a:eq() { 'A' = 'a' };
+             declare function a:through() { b:eq() };",
+        ),
+        (
+            "urn:b",
+            "module namespace b = 'urn:b';
+             declare function b:eq() { 'A' = 'a' };",
+        ),
+    ]);
+    assert_eq!(
+        run(
+            "import module namespace a = 'urn:a'; import module namespace b = 'urn:b';
+             a:eq(), b:eq(), a:through(), 'A' = 'a'",
+            &libraries
+        ),
+        "true false false false"
+    );
 }
