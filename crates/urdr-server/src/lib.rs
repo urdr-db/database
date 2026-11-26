@@ -48,6 +48,24 @@ pub use connection::{Limits, Shared};
 /// memory.
 pub const QUERY_THREAD_STACK: usize = 16 << 20;
 
+/// The runtime the server runs on. Its threads, which run the queries,
+/// have [`QUERY_THREAD_STACK`], and each says so to the query evaluator
+/// as it starts ([`urdr_engine::set_thread_stack`]): a query may then nest
+/// function calls as deeply as that stack allows, and one that recurses
+/// without end stops with `urdr:LIMT0002` before the stack runs out.
+/// Giving the threads their stack and saying how much it is happen here,
+/// in one place, so that the two cannot differ.
+///
+/// # Errors
+/// What the operating system reports when the runtime cannot start.
+pub fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(QUERY_THREAD_STACK)
+        .on_thread_start(|| urdr_engine::set_thread_stack(QUERY_THREAD_STACK))
+        .build()
+}
+
 /// Why the server could not start.
 #[derive(Debug)]
 pub enum ServerError {

@@ -126,6 +126,13 @@ pub use urdr_security::scram::ScramCredential;
 /// names as `Q{urn:urdr:serialization}json-nodes` and `...json-arrays`.
 pub use urdr_xml_serialize::URDR_SERIALIZATION_NAMESPACE;
 pub use urdr_xml_validate::outline::{Outline, OutlineAttribute, OutlineElement, OutlineName};
+/// Says how much stack the calling thread has, so that a query run on it
+/// ([`Session::execute`] and the like evaluate on the caller's thread)
+/// may nest function calls as deeply as that stack allows, and no deeper.
+/// A thread that does not say so gets a count of 200 nested calls, which
+/// needs up to 4.4 MiB of stack in a release build and 30 MiB in a debug
+/// build. See `docs/query/evaluation.md`.
+pub use urdr_xq_exec::set_thread_stack;
 pub use validation::{
     IssueSeverity, SchemaLanguage, ValidationIssue, ValidationReport, ValidationStatus,
 };

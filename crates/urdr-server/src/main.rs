@@ -524,10 +524,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             // Queries run on the runtime's blocking threads. Their default
             // 2 MiB stack fits the deepest query the parser accepts only
             // in release builds; a stack overflow aborts the server.
-            let runtime = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .thread_stack_size(urdr_server::QUERY_THREAD_STACK)
-                .build()?;
+            let runtime = urdr_server::runtime()?;
             runtime.block_on(async {
                 let server = Server::bind(listen, tls, shared).await?;
                 // Also on standard output, as before, where scripts and

@@ -1086,6 +1086,14 @@ one body can take more than the reserve (12 MiB for 395 nested
 quantified expressions), so there the measure protects against
 recursion but not against a deeply nested body inside a recursion.
 
+The server's threads say what they have: `urdr_server::runtime` builds
+the runtime whose threads run the queries, gives each
+`QUERY_THREAD_STACK` (16 MiB) and has each say so as it starts. So do
+`urdr-xslt-run` and `urdr-evalbench`, whose threads have the same stack.
+A program that embeds the engine says it with
+`urdr_engine::set_thread_stack`, the same function, on the threads it
+calls `Session::execute` from.
+
 On a thread that has said nothing, calls are counted:
 `DynamicContext::max_call_depth` levels, 200 by default. The count needs
 a thread with room for it (the numbers above; the 2 MiB of a thread

@@ -91,7 +91,7 @@ and the [functions specification](https://www.w3.org/TR/xpath-functions-31/#erro
 | `urdr:TIME0001` | The query ran past its time limit. | Raise the limit (`\timeout`, `timeout_ms`), or make the query cheaper; `\explain` shows its plan. |
 | `urdr:CANC0001` | The query was cancelled, for example with Ctrl-C. | Nothing; it was on purpose. |
 | `urdr:LIMT0001` | The query held more memory than the server allows. | Return less at once, or ask the administrator ([Configuration](configuration.md)). |
-| `urdr:LIMT0002` | The results were larger than the server sends. Results already sent stand. | Return less, or page through results. |
+| `urdr:LIMT0002` | The results were larger than the server sends; results already sent stand. Or function calls were nested too deeply, as when a function calls itself without end; the message says which. | Return less, or page through results. For nested calls: check that the recursion ends, or use `fold-left` or a `for` expression over a long list. |
 
 **Server, storage and protocol**
 

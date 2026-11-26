@@ -1556,10 +1556,7 @@ async fn query_errors_carry_w3c_codes_and_spans() {
 /// default 2 MiB is too little for the deepest query the parser accepts.
 #[test]
 fn deeply_nested_queries_are_refused_and_the_server_lives_on() {
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .thread_stack_size(urdr_server::QUERY_THREAD_STACK)
-        .build()
+    urdr_server::runtime()
         .unwrap()
         .block_on(deeply_nested_queries());
 }
@@ -1593,6 +1590,57 @@ async fn deeply_nested_queries() {
         )
         .await;
     assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
+}
+
+/// The server's threads say what stack they have, so the limit on nested
+/// function calls is measured there, not counted. A function that calls
+/// itself without end stops with `urdr:LIMT0002` before the stack runs
+/// out, also where one level is large (a count of 200 such levels needs
+/// more than the threads have in a debug build), and the server lives on.
+/// And 201 levels run, one more than a thread gets that says nothing.
+#[test]
+fn nested_calls_are_measured_on_the_servers_threads() {
+    urdr_server::runtime().unwrap().block_on(nested_calls());
+}
+
+async fn nested_calls() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 0).await;
+    let endless = [
+        "declare function local:f($n) { 1 + local:f($n + 1) }; local:f(1)",
+        "declare function local:f($n) { <a>{ local:f($n + 1) }</a> }; local:f(1)",
+        "declare function local:f($n) {
+           map { 'a': [ local:f($n + 1) ] }?a?1 }; local:f(1)",
+    ];
+    for (id, query) in endless.into_iter().enumerate() {
+        let answer = c
+            .request(
+                u32::try_from(id).unwrap() + 1,
+                Message::Execute(v1::Execute {
+                    query: query.into(),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(error_code(&answer), "urdr:LIMT0002", "{query}");
+    }
+    let mut again = Client::ready(&server, 0).await;
+    let answer = again
+        .request(
+            1,
+            Message::Execute(v1::Execute {
+                query: "declare function local:f($n) {
+                          <a>{ if ($n = 0) then () else local:f($n - 1) }</a> };
+                        count(local:f(201)/descendant-or-self::a)"
+                    .into(),
+                ..Default::default()
+            }),
+        )
+        .await;
+    let Message::ResultChunk(chunk) = answer else {
+        panic!("{answer:?}");
+    };
+    assert_eq!(chunk.items[0].data, b"202");
 }
 
 #[tokio::test]
