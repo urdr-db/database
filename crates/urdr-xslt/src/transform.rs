@@ -211,6 +211,39 @@ pub struct Prepared {
     pub(crate) mode_names: Vec<Option<QName>>,
     /// The `on-no-match` of each mode, by the same index.
     pub(crate) mode_on_no_match: Vec<String>,
+    /// Where the plan's expressions are in the stylesheet.
+    places: Arc<Places>,
+}
+
+/// Where the expressions of a prepared stylesheet are written, which
+/// `xsl:catch` gives as `$err:module`, `$err:line-number` and
+/// `$err:column-number`.
+#[derive(Debug)]
+struct Places {
+    /// The stylesheet's expression texts.
+    xpath: crate::xpath::XPathText,
+    /// Its modules.
+    sources: crate::tree::SourceMap,
+    /// The instructions whose generated code is marked
+    /// ([`crate::generate::Generated::places`]).
+    instructions: Vec<crate::tree::Pos>,
+}
+
+impl urdr_xq_exec::ErrorPlaces for Places {
+    fn place(&self, span: urdr_xq_exec::Span) -> Option<urdr_xq_exec::ErrorPlace> {
+        // An expression written in the stylesheet, or else the instruction
+        // that generated code belongs to.
+        let pos = self.xpath.pos(span).or_else(|| {
+            let i = span.start.checked_sub(self.xpath.past())?;
+            self.instructions.get(i as usize).copied()
+        })?;
+        let at = self.sources.location(pos);
+        Some(urdr_xq_exec::ErrorPlace {
+            module: at.uri,
+            line: at.line,
+            column: at.column,
+        })
+    }
 }
 
 impl Prepared {
@@ -317,6 +350,11 @@ pub(crate) fn prepare_with(
         entry,
         mode_names,
         mode_on_no_match,
+        places: Arc::new(Places {
+            xpath: stylesheet.xpath.clone(),
+            sources: stylesheet.sources.clone(),
+            instructions: generated.places,
+        }),
     })
 }
 
@@ -444,6 +482,7 @@ pub(crate) fn run_with(
             .clone()
             .map(|m| m as Arc<dyn urdr_xq_exec::TraceSink>),
         xml11: options.xml11,
+        error_places: Some(prepared.places.clone() as Arc<dyn urdr_xq_exec::ErrorPlaces>),
         ..DynamicContext::default()
     };
     let raw = evaluate_to_sequence(&prepared.plan, &dc).map_err(|e| {

@@ -277,6 +277,95 @@ fn try_catch() {
     assert_eq!(eval("try { 1 } catch * { 2 }"), "1");
 }
 
+/// Says every expression that starts in the first 40 bytes is in `q.xq`,
+/// on the line of its first byte's offset and the column of its length.
+#[derive(Debug)]
+struct ByOffset;
+
+impl urdr_xq_exec::ErrorPlaces for ByOffset {
+    fn place(&self, span: urdr_xq_exec::Span) -> Option<urdr_xq_exec::ErrorPlace> {
+        (span.start > 0 && span.start < 40).then(|| urdr_xq_exec::ErrorPlace {
+            module: "q.xq".into(),
+            line: span.start,
+            column: span.end - span.start,
+        })
+    }
+}
+
+#[test]
+fn catch_learns_the_place_of_an_error_from_the_host() {
+    let run = |q: &str, places: bool| {
+        let sc = StaticContext::new(Language::XQuery, Version::V3_1);
+        let module = analyze_query(q, &sc, &NoModules).unwrap();
+        let plan = lower(&module).unwrap();
+        let dc = DynamicContext {
+            error_places: places.then(|| {
+                std::sync::Arc::new(ByOffset) as std::sync::Arc<dyn urdr_xq_exec::ErrorPlaces>
+            }),
+            ..DynamicContext::default()
+        };
+        evaluate_to_sequence(&plan, &dc)
+            .unwrap()
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => urdr_xsd_types::to_string(a),
+                _ => "?".into(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let q = "try { (1, 1 div 0) } catch * { $err:module, $err:line-number, $err:column-number, \
+             $err:line-number instance of xs:integer }";
+    // `1 div 0` starts at byte 10 and is 7 bytes long.
+    assert_eq!(run(q, true), "q.xq 10 7 true");
+    // Without a host that knows, and where the host knows no place, the
+    // three are empty.
+    assert_eq!(run(q, false), "false");
+    assert_eq!(
+        run(
+            "try { 1 div 0 } catch * { count(($err:module, $err:line-number)) }",
+            true
+        ),
+        "2"
+    );
+    assert_eq!(
+        run(
+            "declare function local:f() { error() }; \
+             try { local:f() } catch * { $err:line-number }",
+            true
+        ),
+        "29"
+    );
+    // An error that has left a pragma's scope is still the main module's.
+    assert_eq!(
+        run(
+            "try { (# urdr:static-base-uri u:x #) { 1 div 0 } } \
+             catch * { $err:line-number }",
+            true
+        ),
+        "39"
+    );
+    // An error of an expression evaluated from a string is one of the
+    // call: the 3 would be its place in that string.
+    assert_eq!(
+        run(
+            "try { Q{urn:urdr:xpath}evaluate('   1 div 0', map {}) } catch * { $err:line-number }",
+            true
+        ),
+        "6"
+    );
+    // An error raised again where the host knows no place (here, past
+    // byte 40) is still an error of the place it came from.
+    assert_eq!(
+        run(
+            "try { try { 1 div 0 } catch * {            error($err:code, 'again') } } \
+             catch * { $err:line-number, $err:description }",
+            true
+        ),
+        "12 again"
+    );
+}
+
 #[test]
 fn missing_features_are_never_caught() {
     // A feature that is not implemented must not look like a caught error.

@@ -765,6 +765,24 @@ pub(crate) fn start_program<'a>(
     Ok(inner.initial())
 }
 
+/// The result `r` of a call at `span` into program `p` of the run. An
+/// error that leaves a program other than the caller's becomes an error
+/// of the call: its own span is one of that program's text (a module
+/// `fn:load-xquery-module` loaded, an expression evaluated from a
+/// string), which means nothing in the caller's. An error of a library
+/// module with a place keeps its span, which goes with the place.
+pub(crate) fn out_of_program<T>(p: usize, cx: &Cx<'_>, span: Span, r: R<T>) -> R<T> {
+    if p == cx.q.program {
+        return r;
+    }
+    r.map_err(|mut e| {
+        if e.module().is_none() {
+            e.span = span;
+        }
+        e
+    })
+}
+
 /// A context for calling into program `p` of the run.
 pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
     if p == cx.q.program {
@@ -3447,20 +3465,55 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
             Sequence::empty(),
         ),
     };
+    // The place is known only for the main module's own code: the span of
+    // an error raised in a library module with a place is one of that
+    // module's text, and so are the spans of a program started at run
+    // time. (An error that left a scope of the main module, such as a
+    // pragma's, is marked as raised in no module with a place.)
+    let places = match (&cx.q.ctx.error_places, cx.q.program) {
+        (Some(places), 0) if error.module().is_none() => Some(places),
+        _ => None,
+    };
+    let place = places.and_then(|p| p.place(error.span));
+    let (module, line, column) = match place {
+        Some(p) => (
+            Sequence::one(AtomicValue::string(p.module.as_str())),
+            Sequence::one(AtomicValue::integer(i64::from(p.line))),
+            Sequence::one(AtomicValue::integer(i64::from(p.column))),
+        ),
+        None => (Sequence::empty(), Sequence::empty(), Sequence::empty()),
+    };
     let bound = [
         Sequence::one(AtomicValue::qname(code)),
         Sequence::one(AtomicValue::string(error.message.as_str())),
         value,
-        Sequence::empty(),
-        Sequence::empty(),
-        Sequence::empty(),
+        module,
+        line,
+        column,
         Sequence::empty(),
     ];
     let mut env = cx.env.clone();
     for (v, value) in clause.vars.iter().zip(bound) {
         env = env.bind(v.id, value);
     }
-    eval(&clause.body, cx.with_env(env))
+    let caught = eval(&clause.body, cx.with_env(env));
+    // A clause may raise the error again under another code, as code the
+    // host generates does: raised where the host knows no place, it stays
+    // an error of the place it was first raised in.
+    match places {
+        Some(places) => {
+            let origin = error.span;
+            Box::new(caught.map(move |r| {
+                r.map_err(|mut e| {
+                    if e.module().is_none() && places.place(e.span).is_none() {
+                        e.span = origin;
+                    }
+                    e
+                })
+            }))
+        }
+        _ => caught,
+    }
 }
 
 /// Calls of functions that need only part of their first argument read it
