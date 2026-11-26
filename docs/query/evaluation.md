@@ -917,7 +917,7 @@ Some calls are rewritten while planning:
   is the answer of asking in order because one part at most has a
   function with a number of arguments, whatever the arguments are; a
   test of the library checks that for every function of the namespace.
-  With all of this `abs($i)` takes about 1,700 instructions.
+  With all of this `abs($i)` takes about 1,750 instructions.
 - `string-length()` and `normalize-space()` without an argument take
   `fn:string(.)`, so `(1 to 100)[string-length() = 3]` works on numbers.
 - An untyped array index (`$array?(<i>2</i>)`) is cast to `xs:integer`.
