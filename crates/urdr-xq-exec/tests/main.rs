@@ -15,6 +15,7 @@ mod calls_built_in_place;
 mod collations;
 mod constructors;
 mod conversions_and_ranges;
+mod copied_elements;
 mod core;
 mod datetime;
 mod declared_calls;

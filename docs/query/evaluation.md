@@ -1337,6 +1337,29 @@ otherwise; there a copy keeps `is-id` and `is-idrefs`, as XSLT requires
 (`LowerOptions::strip_keeps_ids`), while XQuery keeps them only for
 `xml:id`.
 
+Copying a subtree asks the source tree as little as it can
+(`Builder::copy`). Collecting the in-scope namespaces of an element
+walks up the source tree and makes a list, so an element is only asked
+for them where they may differ from its parent's. Under `copy-namespaces
+preserve`, an element below the copied one that declares no namespace of
+its own (`TreeSource::declares_namespaces`) is opened with no declaration
+at all: it has the namespaces of its parent, and the copy of its parent
+has them, bound as in the source, with none besides that the element
+would have to undeclare. The copied element itself, the elements of a
+copied document node, an element with declarations and every element
+under `no-preserve` are asked as before, and so is every element of a
+tree that cannot say whether an element declares namespaces (a stored
+document).
+The value of a text node, an attribute, a comment or a processing
+instruction is read where the tree keeps it
+(`TreeSource::string_value_ref`) instead of being made into a string
+first. Under `construction preserve` the typed value of a copied node is
+read only once the node is known to be typed: for an untyped element it
+is the text of everything below it, which was put together for every
+element of a copied subtree and thrown away. On the bench a node copied
+by the identity stylesheet costs about 700 instructions where it cost
+about 1,050.
+
 A host that wants the whole result of a query as one tree can have it
 built that way: `evaluate_to_document` gives the document node that
 `document { $value }` makes of the result of `evaluate_to_sequence`,
