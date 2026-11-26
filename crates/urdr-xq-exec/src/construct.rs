@@ -233,13 +233,72 @@ impl Kept {
     }
 }
 
+/// The hash of a node key in the tables of [`Types`]. The keys of a
+/// constructed tree are numbers the tree builder gives out in order,
+/// never values a query chooses, so the tables need no keyed hash of
+/// cryptographic strength, and the default one costs several hundred
+/// instructions for every constructed element. A query does choose
+/// which of the numbers are elements, so the hash starts from a number
+/// drawn once for the process ([`ByKey`]): which keys share a slot
+/// cannot be worked out from the query.
+#[derive(Debug, Clone, Copy)]
+struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        // 2^64 divided by the golden ratio: an odd number whose
+        // multiples spread over the whole range. A product is well
+        // mixed at the top only, so its top half is folded down, and
+        // once more after a second product: then the low bits, which a
+        // table picks its slot by, and the high bits, which it marks
+        // the slot with, both depend on every bit the keys differ in.
+        const SPREAD: u64 = 0x9E37_79B9_7F4A_7C15;
+        let h = (self.0 ^ n).wrapping_mul(SPREAD);
+        let h = (h ^ (h >> 32)).wrapping_mul(SPREAD);
+        self.0 = h ^ (h >> 32);
+    }
+}
+
+/// Makes the [`KeyHasher`] of a table: every hash starts from the seed.
+#[derive(Debug, Clone, Copy)]
+struct ByKey(u64);
+
+impl Default for ByKey {
+    /// With the seed of this process, which the keyed hash of the
+    /// standard library draws from the system's random numbers once.
+    fn default() -> Self {
+        static SEED: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+        ByKey(*SEED.get_or_init(|| {
+            std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0_u8)
+        }))
+    }
+}
+
+impl std::hash::BuildHasher for ByKey {
+    type Hasher = KeyHasher;
+
+    fn build_hasher(&self) -> KeyHasher {
+        KeyHasher(self.0)
+    }
+}
+
 /// The types of a constructed tree under `construction preserve`.
 #[derive(Debug, Default)]
 struct Types {
     /// Elements made by constructors: `xs:anyType`.
-    constructed: HashSet<NodeKey>,
+    constructed: HashSet<NodeKey, ByKey>,
     /// Copies of typed nodes. A copy of an untyped node has no entry.
-    copied: HashMap<NodeKey, Kept>,
+    copied: HashMap<NodeKey, Kept, ByKey>,
 }
 
 /// A constructed tree with the types `construction preserve` gives its
@@ -2676,4 +2735,64 @@ pub(crate) fn new_name(
 /// uses it; the empty string for the empty sequence.
 pub(crate) fn update_text(op: &Op, cx: &Cx<'_>) -> R<String> {
     Ok(joined(op, cx)?.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::hash::BuildHasher;
+
+    use super::{ByKey, NodeKey};
+
+    /// Keys that count up, in whatever bits they do it, land in slots
+    /// and under marks about as evenly as random numbers would: a table
+    /// of 4,096 slots sees more than half of them used by 4,096 keys
+    /// (random gives 63%), and every one of the 128 marks. That holds
+    /// whatever the seed is.
+    #[test]
+    fn keys_in_order_spread_over_the_table() {
+        let seeds = [
+            ByKey::default(),
+            ByKey(0),
+            ByKey(1),
+            ByKey(u64::MAX),
+            ByKey(0x0123_4567_89AB_CDEF),
+        ];
+        for build in seeds {
+            for shift in [0, 3, 8, 20, 32, 40] {
+                for fixed in [0_u64, 7, 0xABCD_0000_0000_0000] {
+                    let hashes: Vec<u64> = (0..4096_u64)
+                        .map(|n| build.hash_one(NodeKey((n << shift) ^ fixed)))
+                        .collect();
+                    let slots: HashSet<u64> = hashes.iter().map(|h| h & 0xFFF).collect();
+                    let marks: HashSet<u64> = hashes.iter().map(|h| h >> 57).collect();
+                    assert!(
+                        slots.len() > 2048,
+                        "{build:?}, shift {shift}: {} slots",
+                        slots.len()
+                    );
+                    assert_eq!(marks.len(), 128, "{build:?}, shift {shift}");
+                }
+            }
+        }
+    }
+
+    /// The seed changes which keys share a slot: of 4,096 keys that
+    /// land in one slot of 4,096 under one seed, hardly any two do
+    /// under another.
+    #[test]
+    fn the_seed_decides_which_keys_share_a_slot() {
+        let (one, other) = (ByKey(1), ByKey(2));
+        let together: Vec<u64> = (0..u64::MAX)
+            .filter(|n| one.hash_one(NodeKey(*n)) & 0xFFF == 0)
+            .take(4096)
+            .collect();
+        let slots: HashSet<u64> = together
+            .iter()
+            .map(|n| other.hash_one(NodeKey(*n)) & 0xFFF)
+            .collect();
+        assert!(slots.len() > 2048, "{} slots", slots.len());
+        // Every table of a process starts from the same seed.
+        assert_eq!(ByKey::default().0, ByKey::default().0);
+    }
 }
