@@ -340,3 +340,35 @@ fn an_overridden_required_parameter_is_not_required() {
         r#"<out xmlns:l="urn:l">given</out>"#
     );
 }
+
+#[test]
+fn each_package_has_its_own_decimal_formats_and_namespace_aliases() {
+    let library = Library(vec![lib(
+        "1.0",
+        r#"<xsl:decimal-format decimal-separator="," grouping-separator="."/>
+           <xsl:decimal-format name="l:f" grouping-separator="'"/>
+           <xsl:namespace-alias stylesheet-prefix="a" result-prefix="b" xmlns:a="urn:a" xmlns:b="urn:b"/>
+           <xsl:function name="l:format" visibility="public">
+             <xsl:param name="n"/>
+             <xsl:sequence select="format-number($n, '0,0'), format-number($n, '#''##0.0', 'l:f')"/>
+           </xsl:function>
+           <xsl:function name="l:element" visibility="public"><a:e xmlns:a="urn:a"/></xsl:function>"#,
+    )]);
+    // The library's unnamed format and its alias are its own: here `.`
+    // is the decimal separator and `urn:a` stays as written.
+    let body = format!(
+        r#"<xsl:use-package name="urn:lib"/>
+           <xsl:variable name="mine" as="element()"><a:e xmlns:a="urn:a"/></xsl:variable>
+           {MAIN}<xsl:sequence select="l:format(1234.5), format-number(1234.5, '0.0'), namespace-uri(l:element()), namespace-uri($mine)"/></xsl:template>"#
+    );
+    assert_eq!(
+        run(&library, &body).unwrap(),
+        "1234,5 1'234.5 1234.5 urn:b urn:a"
+    );
+    // The library's named format is not the using package's.
+    let body = format!(
+        r#"<xsl:use-package name="urn:lib"/>
+           {MAIN}<xsl:sequence select="format-number(1, '0', 'l:f')"/></xsl:template>"#
+    );
+    assert_eq!(run(&library, &body).unwrap_err(), "FODF1280");
+}

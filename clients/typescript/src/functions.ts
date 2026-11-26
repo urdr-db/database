@@ -224,6 +224,7 @@ export const BUILTIN_FUNCTIONS: readonly BuiltinFunction[] = [
   {"prefix":"urdr","name":"unparsed-entity-uri","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"use-accumulators","arities":[2],"since":"1.0"},
   {"prefix":"urdr","name":"validate","arities":[2],"since":"1.0"},
+  {"prefix":"urdr","name":"xml-starts","arities":[1],"since":"1.0"},
   {"prefix":"file","name":"append","arities":[2,3],"since":"1.0"},
   {"prefix":"file","name":"append-binary","arities":[2],"since":"1.0"},
   {"prefix":"file","name":"append-text","arities":[2,3],"since":"1.0"},

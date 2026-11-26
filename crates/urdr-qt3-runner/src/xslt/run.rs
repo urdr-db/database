@@ -518,6 +518,7 @@ impl XsltProcessor for XsltStubProcessor {
         match kind {
             "feature" => TARGET_FEATURES.contains(&value),
             "xml-version" | "XML_1.1" => value.is_empty() || value.starts_with("1.0"),
+            "ignore_doc_failure" => false,
             _ => true,
         }
     }

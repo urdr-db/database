@@ -164,6 +164,9 @@ impl XsltProcessor for UrdrXsltProcessor {
             // The `html` method writes HTML5 unless `html-version` says
             // otherwise.
             "default_html_version" => value == "5",
+            // A document that cannot be read is an error (`FODC0002`),
+            // not an empty sequence.
+            "ignore_doc_failure" => false,
             _ => true,
         }
     }
@@ -319,9 +322,12 @@ impl XsltProcessor for UrdrXsltProcessor {
                     xpath: format!("$result instance of {}", c.xpath),
                     namespaces: c.namespaces.clone(),
                 };
+                // The type is that of the result as delivered: the document
+                // node of a result tree, or the raw items of a test
+                // with `output/@tree="no"`.
                 let v = xpath(
                     &check,
-                    &[("result", raw(result))],
+                    &[("result", result.clone())],
                     None,
                     self.schema.as_ref(),
                 )?;
@@ -774,6 +780,10 @@ impl UrdrXsltProcessor {
                 .map_err(Failure::Unsupported)?;
                 node = match selected.iter().next() {
                     Some(Item::Node(n)) if selected.len() == 1 => n.clone(),
+                    // The node is a whitespace text node the stylesheet
+                    // strips: as if it had not been supplied (XSLT 3.0,
+                    // section 4.3.1).
+                    None if !space.is_empty() => continue,
                     _ => {
                         return Err(Failure::Unsupported(
                             "a source select that is not one node".into(),
@@ -961,6 +971,26 @@ impl UrdrXsltProcessor {
                 urdr_xslt::stream::Streamer::new(stylesheet, mode.as_ref())?
             }
             _ => None,
+        };
+        // A source streamed into a streamable initial mode is the initial
+        // match selection only: the global context item cannot be a
+        // streamed node (XSLT 3.0, section 2.3.2), so there is none.
+        let (context_item, select) = match (&streamed, &entry) {
+            (Some(_), Some(Entry::Mode(mode)))
+                if select.is_none()
+                    && urdr_xslt::streamability::stream_gen(stylesheet)
+                        .modes
+                        .contains(&mode.clone().or_else(|| {
+                            stylesheet
+                                .settings
+                                .default_mode
+                                .as_ref()
+                                .map(|n| (n.uri.clone(), n.local.clone()))
+                        })) =>
+            {
+                (None, context_item.map(Sequence::one))
+            }
+            _ => (context_item, select),
         };
         let options = TransformOptions {
             xml11: needs_feature(request, "XML_1.1"),

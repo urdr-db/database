@@ -142,6 +142,26 @@ fn reads_files_in_an_open_folder() {
         run(&s, &format!("unparsed-text-available('{notes}')")).unwrap(),
         "true"
     );
+    // A file that starts with an XML declaration is read in the encoding
+    // it declares, unless the call names one.
+    std::fs::write(
+        t.dir.path().join("open/latin.xml"),
+        b"<?xml version='1.0' encoding='iso-8859-1'?><k>K\xFCche</k>",
+    )
+    .unwrap();
+    let latin = t.uri("open/latin.xml");
+    assert_eq!(
+        run(
+            &s,
+            &format!("substring-before(substring-after(unparsed-text('{latin}'), '<k>'), '<')")
+        )
+        .unwrap(),
+        "Küche"
+    );
+    assert_eq!(
+        code(run(&s, &format!("unparsed-text('{latin}', 'utf-8')"))),
+        "err:FOUT1190"
+    );
     let json = t.uri("open/data.json");
     assert_eq!(
         run(&s, &format!("json-doc('{json}')?name")).unwrap(),

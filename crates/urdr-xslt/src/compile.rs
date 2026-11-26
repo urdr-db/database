@@ -164,6 +164,10 @@ pub struct Settings {
     pub extension_namespaces: Vec<String>,
     /// Base URI of the element.
     pub base_uri: String,
+    /// 0 for an element of the stylesheet's own; otherwise the use of a
+    /// package the element comes from, as [`Declaration::package`]. What
+    /// is local to a package, such as its namespace aliases, goes by it.
+    pub package: u32,
 }
 
 impl Settings {
@@ -349,6 +353,13 @@ pub struct Stylesheet {
     /// `disable-output-escaping` is ignored
     /// ([`CompileOptions::ignore_disable_output_escaping`]).
     pub ignore_disable_output_escaping: bool,
+    /// The `xsl:import-schema` declarations of the packages this one
+    /// uses: their schema components join this stylesheet's.
+    pub(crate) schema_imports: Vec<crate::schema::SchemaImport>,
+    /// Pairs of type names an overriding component and the component it
+    /// overrides declare, to be checked once the schema is built
+    /// ([`crate::package::SameTypes`]).
+    pub(crate) same_types: Vec<crate::package::SameTypes>,
 }
 
 impl Stylesheet {
@@ -385,7 +396,12 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     let mut c = Compiler::new(options, Vec::new(), 0);
     c.principal(text, uri)?;
     c.link()?;
+    crate::schema::join(
+        &mut c.schema_imports,
+        std::mem::take(&mut c.out.schema_imports),
+    );
     c.out.schema = crate::schema::build(&c.schema_imports, options.loader)?;
+    crate::package::check_same_types(&c.out)?;
     c.out.strip_input_types = c.input_type_annotations.as_deref() == Some("strip");
     // A stylesheet must not keep abstract components (section 3.5.3.3).
     if let Some(a) = c
@@ -470,6 +486,10 @@ fn used_package(
     out.xpath = std::mem::take(&mut c.out.xpath);
     *uses = c.uses;
     r?;
+    // Its own schema imports, then those of the packages it uses.
+    let mut imports = std::mem::take(&mut c.schema_imports);
+    crate::schema::join(&mut imports, std::mem::take(&mut c.out.schema_imports));
+    c.out.schema_imports = imports;
     Ok(c.out)
 }
 
@@ -777,6 +797,8 @@ fn enumeration(element: &str, attr: &str) -> Option<&'static [&'static str]> {
         ("expose" | "accept", "visibility") => {
             &["public", "private", "final", "abstract", "hidden"]
         }
+        // A mode has no abstract form (section 6.6.1).
+        ("mode", "visibility") => &["public", "private", "final"],
         (_, "visibility") => &["public", "private", "final", "abstract"],
         ("context-item" | "global-context-item", "use") => &["required", "optional", "absent"],
         ("output", "standalone") => &["yes", "no", "omit", "true", "false", "1", "0"],
@@ -851,6 +873,10 @@ impl<'a, 'o> Compiler<'a, 'o> {
             None => (uri, None),
         };
         let file = self.out.sources.add(uri, Arc::from(text));
+        self.out
+            .statics
+            .modules
+            .insert(uri.to_owned(), Arc::from(text));
         let resolver = self.options.loader.map(|loader| EntityLoader { loader });
         let mut root = tree::read_module(
             text,
@@ -1402,13 +1428,35 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 pos,
             ));
         };
+        // A fragment identifier names a stylesheet embedded in the
+        // document by its `id` or `xml:id`, as for the principal module.
+        let (document, fragment) = match uri.split_once('#') {
+            Some((d, f)) => (d, Some(f)),
+            None => (uri.as_str(), None),
+        };
         let text = loader
-            .load(&uri)
+            .load(document)
             .map_err(|m| self.at(err("XTSE0165", m), pos))?;
-        let file = self.out.sources.add(&uri, Arc::from(text.as_slice()));
+        let file = self.out.sources.add(document, Arc::from(text.as_slice()));
+        self.out
+            .statics
+            .modules
+            .insert(document.to_owned(), Arc::from(text.as_slice()));
         let resolver = EntityLoader { loader };
-        let root = tree::read_module(&text, file, &uri, Some(&resolver), self.options.xml11)
-            .map_err(|e| self.at(e, pos))?;
+        let mut root =
+            tree::read_module(&text, file, document, Some(&resolver), self.options.xml11)
+                .map_err(|e| self.at(e, pos))?;
+        if let Some(id) = fragment {
+            root = tree::embedded(root, id).ok_or_else(|| {
+                self.at(
+                    err(
+                        "XTSE0165",
+                        format!("{document} has no embedded stylesheet with the id '{id}'"),
+                    ),
+                    pos,
+                )
+            })?;
+        }
         Ok((root, uri))
     }
 

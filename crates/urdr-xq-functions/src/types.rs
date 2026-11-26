@@ -1150,6 +1150,7 @@ static TYPES: &[Entry] = &[
         &["node()", "xs:string"],
         "node()",
     ),
+    (Namespace::Urdr, "xml-starts", &["xs:string?"], "xs:boolean"),
     (
         Namespace::File,
         "append",

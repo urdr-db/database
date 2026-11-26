@@ -2399,6 +2399,58 @@ fn a_static_variable_keeps_its_compile_time_value() {
 }
 
 #[test]
+fn modules_embedded_in_documents_and_written_in_external_entities() {
+    let module =
+        |body: &str| format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let loader = Modules(HashMap::from([
+        // A stylesheet embedded in another document, named by its ID.
+        (
+            "file:///s/doc.xml",
+            format!(
+                r#"<doc><xsl:stylesheet {XSL} version="3.0" xml:id="inner"><xsl:variable name="e" select="'embedded'"/></xsl:stylesheet></doc>"#
+            ),
+        ),
+        // Declarations written in an external entity: its location is
+        // their base URI, so `d.xsl` is the one beside it.
+        (
+            "file:///s/x/c.ent",
+            r#"<xsl:import href="d.xsl"/><xsl:variable name="base" select="static-base-uri()"/>"#
+                .to_owned(),
+        ),
+        (
+            "file:///s/x/d.xsl",
+            module(r#"<xsl:variable name="d" select="'beside the entity'"/>"#),
+        ),
+    ]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = format!(
+        r#"<!DOCTYPE xsl:stylesheet [<!ENTITY c SYSTEM "x/c.ent">]>
+           <xsl:stylesheet {XSL} version="3.0">&c;<xsl:include href="doc.xml#inner"/>
+           <xsl:template name="xsl:initial-template"><out e="{{$e}}" d="{{$d}}" base="{{$base}}" here="{{static-base-uri()}}"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let result = transform(&s, TransformOptions::default())
+        .unwrap()
+        .principal;
+    let params = urdr_xml_serialize::Params {
+        omit_xml_declaration: true,
+        ..urdr_xml_serialize::Params::default()
+    };
+    assert_eq!(
+        urdr_xml_serialize::serialize(&result, &params).unwrap(),
+        r#"<out e="embedded" d="beside the entity" base="file:///s/x/c.ent" here="file:///s/main.xsl"/>"#
+    );
+    // A fragment that names no stylesheet of the document.
+    let text = module(r#"<xsl:include href="doc.xml#other"/>"#);
+    let e = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap_err();
+    assert_eq!(e.code(), "XTSE0165");
+}
+
+#[test]
 fn apply_imports_looks_only_at_modules_imported_into_the_current_level() {
     // `b` is imported after `a`, so it has higher precedence, but `a` is
     // not imported into `b`: `xsl:apply-imports` in a rule of `b` goes
@@ -2464,4 +2516,315 @@ fn copies_declare_namespaces_in_the_order_of_the_original() {
         run(body, source),
         r#"<r xml:lang="en"><x xmlns:b="urn:b2" b:k="1"><y/></x></r>"#
     );
+}
+
+#[test]
+fn an_error_in_a_pattern_predicate_is_no_match() {
+    // The first `a` cannot be tested by the first rule (its `n` is no
+    // integer), so that rule does not match it (section 5.5.4).
+    let body = r#"<xsl:template match="/"><out><xsl:apply-templates select="r/a"/></out></xsl:template>
+        <xsl:template match="a[xs:integer(@n) gt 1]" xmlns:xs="http://www.w3.org/2001/XMLSchema">big </xsl:template>
+        <xsl:template match="a">any </xsl:template>"#;
+    assert_eq!(
+        run(body, r#"<r><a n="x"/><a n="2"/></r>"#),
+        "<out>any big </out>"
+    );
+}
+
+#[test]
+fn catch_names_the_xslt_codes_of_engine_errors() {
+    let caught = |content: &str, code: &str| {
+        run(
+            &format!(
+                r#"<xsl:template name="xsl:initial-template">
+                     <out><xsl:try>{content}<xsl:catch errors="err:{code}" xmlns:err="http://www.w3.org/2005/xqt-errors">caught</xsl:catch></xsl:try></out>
+                   </xsl:template>"#
+            ),
+            "",
+        )
+    };
+    // An attribute in a document node.
+    assert_eq!(
+        caught(
+            r#"<xsl:document><xsl:attribute name="a"/></xsl:document>"#,
+            "XTDE0420"
+        ),
+        "<out>caught</out>"
+    );
+    // A function item in the content of an element.
+    assert_eq!(
+        caught(r#"<e><xsl:sequence select="abs#1"/></e>"#, "XTDE0450"),
+        "<out>caught</out>"
+    );
+}
+
+#[test]
+fn accumulator_values_of_a_tree() {
+    let acc = |rule: &str| {
+        format!(
+            r#"<xsl:accumulator name="n" initial-value="0">{rule}</xsl:accumulator>
+               <xsl:mode use-accumulators="n"/>"#
+        )
+    };
+    let count = acc(r#"<xsl:accumulator-rule match="a" select="$value + 1"/>"#);
+    // Before and after each node, also when many nodes ask.
+    assert_eq!(
+        run(
+            &format!(
+                r#"{count}<xsl:template match="/"><out><xsl:value-of select="r/a ! (accumulator-before('n') || '/' || accumulator-after('n'))"/></out></xsl:template>"#
+            ),
+            "<r><a><a/></a><a/></r>"
+        ),
+        "<out>1/2 3/3</out>"
+    );
+    // A rule that fails at one node leaves the values before it.
+    let failing = acc(r#"<xsl:accumulator-rule match="a" select="$value + 1"/>
+                         <xsl:accumulator-rule match="b" select="1 idiv 0"/>"#);
+    let ask = |which: &str| {
+        format!(
+            r#"{failing}<xsl:template match="/"><out><xsl:value-of select="r/a[{which}]/accumulator-before('n')"/></out></xsl:template>"#
+        )
+    };
+    assert_eq!(run(&ask("1"), "<r><a/><b/><a/></r>"), "<out>1</out>");
+    assert_eq!(error(&ask("2"), "<r><a/><b/><a/></r>"), "FOAR0001");
+    // A rule may ask for its own accumulator at an earlier node, not at
+    // its own (XTDE3400).
+    let earlier = acc(
+        r#"<xsl:accumulator-rule match="a" select="$value + count(preceding-sibling::a[1]/accumulator-after('n'))"/>"#,
+    );
+    assert_eq!(
+        run(
+            &format!(
+                r#"{earlier}<xsl:template match="/"><out><xsl:value-of select="r/a ! accumulator-before('n')"/></out></xsl:template>"#
+            ),
+            "<r><a/><a/><a/></r>"
+        ),
+        "<out>0 1 2</out>"
+    );
+    let own = acc(r#"<xsl:accumulator-rule match="a" select="accumulator-before('n')"/>"#);
+    assert_eq!(
+        error(
+            &format!(
+                r#"{own}<xsl:template match="/"><out><xsl:value-of select="r/a/accumulator-before('n')"/></out></xsl:template>"#
+            ),
+            "<r><a/></r>"
+        ),
+        "XTDE3400"
+    );
+    // Without a context item: XTDE3350.
+    assert_eq!(
+        error(
+            &format!(
+                r#"{count}<xsl:function name="f:f" xmlns:f="urn:f"><xsl:sequence select="accumulator-before('n')"/></xsl:function>
+                   <xsl:template match="/"><out><xsl:value-of select="f:f()" xmlns:f="urn:f"/></out></xsl:template>"#
+            ),
+            "<r><a/></r>"
+        ),
+        "XTDE3350"
+    );
+    // A value of the wrong type is a type error of the rule.
+    let typed = r#"<xsl:accumulator name="n" as="xs:integer" initial-value="0" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+                     <xsl:accumulator-rule match="a" select="'x'"/></xsl:accumulator>
+                   <xsl:mode use-accumulators="n"/>
+                   <xsl:template match="/"><out><xsl:value-of select="r/a/accumulator-before('n')"/></out></xsl:template>"#;
+    assert_eq!(error(typed, "<r><a/></r>"), "XPTY0004");
+}
+
+#[test]
+fn merge_reports_an_unsorted_input_where_it_reaches_it() {
+    let merge = |items: &str| {
+        format!(
+            r#"<xsl:template name="xsl:initial-template"><out><xsl:merge>
+                 <xsl:merge-source select="{items}"><xsl:merge-key select="."/></xsl:merge-source>
+                 <xsl:merge-action><g><xsl:sequence select="6 idiv (current-merge-key() - 1)"/></g></xsl:merge-action>
+               </xsl:merge></out></xsl:template>"#
+        )
+    };
+    assert_eq!(
+        run(&merge("2, 3, 4"), ""),
+        "<out><g>6</g><g>3</g><g>2</g></out>"
+    );
+    // The group of 1 fails before the merge reads as far as the item
+    // that is out of order.
+    assert_eq!(error(&merge("1, 3, 2"), ""), "FOAR0001");
+    // Here the merge reaches it first: the group of 3 cannot be closed.
+    assert_eq!(error(&merge("2, 3, 1"), ""), "XTDE2220");
+    // `for-each-source` takes strings.
+    let sources = r#"<xsl:template name="xsl:initial-template"><out><xsl:merge>
+                 <xsl:merge-source for-each-source="1 to 2" select="*"><xsl:merge-key select="."/></xsl:merge-source>
+                 <xsl:merge-action><g/></xsl:merge-action>
+               </xsl:merge></out></xsl:template>"#;
+    assert_eq!(error(sources, ""), "XPTY0004");
+    // A name no merge source has.
+    let named = r#"<xsl:template name="xsl:initial-template"><out><xsl:merge>
+                 <xsl:merge-source name="a" select="1, 2"><xsl:merge-key select="."/></xsl:merge-source>
+                 <xsl:merge-action><xsl:sequence select="current-merge-group('b')"/></xsl:merge-action>
+               </xsl:merge></out></xsl:template>"#;
+    assert_eq!(error(named, ""), "XTDE3490");
+}
+
+/// Documents in memory, by URI.
+#[derive(Debug)]
+struct Documents(HashMap<&'static str, &'static str>);
+
+impl urdr_xq_exec::AvailableDocuments for Documents {
+    fn doc(&self, uri: &str) -> Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
+        let missing = || {
+            urdr_xq_exec::DynamicError::w3c(
+                "FODC0002",
+                format!("no document {uri}"),
+                urdr_xq_plan::Span::default(),
+            )
+        };
+        let text = self.0.get(uri).ok_or_else(missing)?;
+        let options = ParseOptions {
+            base_uri: Some(uri),
+            ..ParseOptions::default()
+        };
+        urdr_xml_parse::parse_tree(text.as_bytes(), options)
+            .map(|t| t.root_handle())
+            .map_err(|_| missing())
+    }
+    fn collection(
+        &self,
+        _: Option<&str>,
+    ) -> Result<Vec<urdr_xdm::NodeHandle>, urdr_xq_exec::DynamicError> {
+        Ok(Vec::new())
+    }
+    fn uri_collection(&self, _: Option<&str>) -> Result<Vec<String>, urdr_xq_exec::DynamicError> {
+        Ok(Vec::new())
+    }
+    fn unparsed_text(
+        &self,
+        uri: &str,
+        _: Option<&str>,
+    ) -> Result<String, urdr_xq_exec::DynamicError> {
+        self.0.get(uri).map(|t| (*t).to_owned()).ok_or_else(|| {
+            urdr_xq_exec::DynamicError::w3c(
+                "FOUT1170",
+                format!("no text {uri}"),
+                urdr_xq_plan::Span::default(),
+            )
+        })
+    }
+}
+
+fn run_with_documents(body: &str, documents: Documents) -> Result<String, String> {
+    let options = TransformOptions {
+        documents: Some(std::sync::Arc::new(documents)),
+        ..TransformOptions::default()
+    };
+    run_with(body, "", options)
+}
+
+#[test]
+fn a_streamable_merge_source_merges_snapshots() {
+    // The items of a source declared streamable are snapshots: the
+    // ancestors are there, their other children are not (section 15.4).
+    let merge = |streamable: &str| {
+        format!(
+            r#"<xsl:template name="xsl:initial-template"><out><xsl:merge>
+                 <xsl:merge-source for-each-source="'a.xml'" streamable="{streamable}" select="r/g/i"><xsl:merge-key select="@k"/></xsl:merge-source>
+                 <xsl:merge-action><i g="{{../@n}}" h="{{count(/r/head)}}"/></xsl:merge-action>
+               </xsl:merge></out></xsl:template>"#
+        )
+    };
+    let documents = || {
+        Documents(HashMap::from([(
+            "file:///s/a.xml",
+            r#"<r><head/><g n="1"><i k="a"/><i k="b"/></g></r>"#,
+        )]))
+    };
+    assert_eq!(
+        run_with_documents(&merge("yes"), documents()).unwrap(),
+        r#"<out><i g="1" h="0"/><i g="1" h="0"/></out>"#
+    );
+    assert_eq!(
+        run_with_documents(&merge("no"), documents()).unwrap(),
+        r#"<out><i g="1" h="1"/><i g="1" h="1"/></out>"#
+    );
+}
+
+#[test]
+fn stream_available_needs_the_start_of_an_xml_document() {
+    let body = r#"<xsl:template name="xsl:initial-template"><out>{stream-available('a.xml')} {stream-available('late.xml')} {stream-available('text.txt')} {stream-available('none.xml')}</out></xsl:template>"#;
+    let documents = Documents(HashMap::from([
+        ("file:///s/a.xml", "<r/>"),
+        // Not well-formed later on: a streamed read would start.
+        ("file:///s/late.xml", "<r><a></r>"),
+        ("file:///s/text.txt", "no markup"),
+    ]));
+    assert_eq!(
+        run_with_documents(body, documents).unwrap(),
+        "<out>true true false false</out>"
+    );
+}
+
+#[test]
+fn attribute_sets_keep_the_callers_focus_mode_and_rule() {
+    // The focus of the instruction that uses the set (section 10.2.2).
+    let body = r##"<xsl:attribute-set name="s">
+          <xsl:attribute name="p" select="position()"/><xsl:attribute name="of" select="last()"/>
+          <xsl:attribute name="m"><xsl:apply-templates select="@n" mode="#current"/></xsl:attribute>
+        </xsl:attribute-set>
+        <xsl:template match="/"><out><xsl:apply-templates select="r/a" mode="m"/></out></xsl:template>
+        <xsl:template match="a" mode="m"><a xsl:use-attribute-sets="s"/></xsl:template>
+        <xsl:template match="@n" mode="m">in m</xsl:template>
+        <xsl:template match="@n">unnamed</xsl:template>"##;
+    assert_eq!(
+        run(body, r#"<r><a n="1"/><a n="2"/></r>"#),
+        r#"<out><a p="1" of="2" m="in m"/><a p="2" of="2" m="in m"/></out>"#
+    );
+    // The current template rule is the caller's, also through a named
+    // template and a set that uses another.
+    let body = r#"<xsl:attribute-set name="outer" use-attribute-sets="inner"/>
+        <xsl:attribute-set name="inner"><xsl:attribute name="x"><xsl:next-match/></xsl:attribute></xsl:attribute-set>
+        <xsl:template match="a" priority="2"><xsl:call-template name="t"/></xsl:template>
+        <xsl:template name="t"><b xsl:use-attribute-sets="outer"/></xsl:template>
+        <xsl:template match="a" priority="1">low</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), r#"<b x="low"/>"#);
+    // Tunnel parameters do not pass through an attribute set (section
+    // 10.1.3).
+    let body = r#"<xsl:attribute-set name="s"><xsl:attribute name="x"><xsl:call-template name="t"/></xsl:attribute></xsl:attribute-set>
+        <xsl:template match="/"><xsl:call-template name="e"><xsl:with-param name="p" tunnel="yes" select="'passed'"/></xsl:call-template></xsl:template>
+        <xsl:template name="e"><b xsl:use-attribute-sets="s"/></xsl:template>
+        <xsl:template name="t"><xsl:param name="p" tunnel="yes" select="'default'"/>{$p}</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), r#"<b x="default"/>"#);
+}
+
+#[test]
+fn a_pattern_has_no_captured_substrings() {
+    // In the pattern `regex-group(1)` is empty, so no item but the first
+    // starts a group (section 5.5.4).
+    let body = r#"<xsl:template name="xsl:initial-template"><out>
+          <xsl:analyze-string select="'ab'" regex="(a)">
+            <xsl:matching-substring><xsl:for-each-group select="1 to 3" group-starting-with=".[regex-group(1) = 'a']"><g n="{regex-group(1)}"/></xsl:for-each-group></xsl:matching-substring>
+          </xsl:analyze-string></out></xsl:template>"#;
+    assert_eq!(
+        run(body, "").replace(['\n', ' '], ""),
+        r#"<out><gn="a"/></out>"#
+    );
+}
+
+#[test]
+fn element_available_uses_the_default_namespace_in_scope() {
+    let body = r#"<xsl:template name="xsl:initial-template">
+          <xsl:variable name="n" select="'value-of'"/>
+          <variable xmlns="http://www.w3.org/1999/XSL/Transform" name="v" select="element-available($n), element-available('value-of'), element-available('nope')"/>
+          <out>{$v} {element-available($n)} {element-available('value-of')}</out></xsl:template>"#;
+    assert_eq!(run(body, ""), "<out>true true false false false</out>");
+}
+
+#[test]
+fn a_bad_source_document_href_is_a_document_error() {
+    let body = r#"<xsl:template name="xsl:initial-template"><xsl:variable name="h" select="'%gg'"/>
+          <xsl:source-document href="{$h}"><out/></xsl:source-document></xsl:template>"#;
+    assert_eq!(error(body, ""), "FODC0005");
+}
+
+#[test]
+fn aliased_attributes_of_one_name_are_an_error() {
+    let body = r#"<xsl:namespace-alias stylesheet-prefix="a" result-prefix="b" xmlns:a="urn:a" xmlns:b="urn:b"/>
+        <xsl:template name="xsl:initial-template"><e a:x="1" b:x="2" xmlns:a="urn:a" xmlns:b="urn:b"/></xsl:template>"#;
+    assert_eq!(error(body, ""), "XTSE0813");
 }

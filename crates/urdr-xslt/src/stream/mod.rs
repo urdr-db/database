@@ -31,7 +31,7 @@ use urdr_xml_parse::{Event, ParseOptions, Parser, StartElement};
 use crate::compile::{Instr, Stylesheet};
 use crate::error::{Result, XsltError};
 use crate::generate::{Entry, QName, StreamGen};
-use crate::space::SpaceRules;
+use crate::space::{ElementContent, SpaceRules};
 use crate::transform::{Prepared, TransformOptions};
 use matcher::Matcher;
 use writer::{Found, Method, Rest, Writer};
@@ -184,6 +184,7 @@ impl Streamer {
                 // node: the trees made for the nodes keep its unparsed
                 // entities.
                 run.run.unparsed = parser.unparsed_entities();
+                run.run.element_content = ElementContent::of(parser.document_type());
             }
             run.event(event)?;
         }
@@ -208,6 +209,7 @@ impl Streamer {
                 options,
                 base_uri,
                 unparsed: Vec::new(),
+                element_content: ElementContent::default(),
                 writer: Writer::new(out, self.method, self.declaration.clone()),
                 frames: Vec::new(),
                 stats: StreamStats::default(),
@@ -441,6 +443,9 @@ struct Run<'a, 'w> {
     base_uri: Option<&'a str>,
     /// The unparsed entities the document declares.
     unparsed: Vec<urdr_xml_parse::doctype::UnparsedEntity>,
+    /// The element types the document's DTD declares with element
+    /// content, whose whitespace is left out.
+    element_content: ElementContent,
     writer: Writer<'w>,
     frames: Vec<Frame>,
     stats: StreamStats,
@@ -476,7 +481,9 @@ impl Run<'_, '_> {
                 _ => inherited,
             });
         let uri = s.name.uri.as_deref().unwrap_or("");
-        (self.streamer.space.strips(uri, &s.name.local), preserve)
+        let strip =
+            self.streamer.space.strips(uri, &s.name.local) || self.element_content.holds(&s.name);
+        (strip, preserve)
     }
 
     /// The mode the children of the innermost open node are streamed in,

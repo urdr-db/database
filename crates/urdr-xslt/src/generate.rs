@@ -129,9 +129,36 @@ pub fn holeable(x: &XslElement) -> Option<&'static str> {
     {
         return None;
     }
-    match x.text("select").map(str::trim) {
-        None | Some("node()" | "child::node()") => Some("all"),
-        Some("*" | "child::*") => Some("elements"),
+    let select = match x.attr("select").map(|a| &a.value) {
+        None => return Some("all"),
+        Some(crate::compile::Value::Expr(e)) => e,
+        Some(_) => return None,
+    };
+    // One step on the child axis, without predicates.
+    let ExprKind::Path {
+        root: PathRoot::Relative,
+        steps,
+    } = &select.kind
+    else {
+        return None;
+    };
+    match steps.as_slice() {
+        [
+            Step {
+                descendants: false,
+                kind:
+                    StepKind::Axis {
+                        axis: urdr_xq_syntax::ast::Axis::Child,
+                        test,
+                        predicates,
+                    },
+                ..
+            },
+        ] if predicates.is_empty() => match test {
+            NodeTest::Kind(KindTest::AnyKind) => Some("all"),
+            NodeTest::Name(NameTest::Any) => Some("elements"),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -484,6 +511,48 @@ fn pattern_try(e: Expr) -> Expr {
         vec![("_e", e)],
     )
     .unwrap_or_else(|_| false_())
+}
+
+/// `e`, with the engine's errors of node construction, sorting and
+/// circularity raised under the codes XSLT gives them, as
+/// [`crate::transform::xslt_error_code`] names them for an error that
+/// ends the transformation: so that `xsl:catch` can name `XTDE0450` and
+/// `$err:code` is that code.
+fn xslt_error_codes(e: Expr) -> Expr {
+    let code = |c: &str| format!("QName('{}', 'err:{c}')", crate::names::ERR_NS);
+    let starts = |m: &str| format!("starts-with($err:description, {})", quote(m));
+    let text = format!(
+        "try {{ $Q{{{GEN_NS}}}_e }} \
+         catch err:XQTY0105 | err:XQDY0054 | err:XQDY0102 | err:XPTY0004 {{ \
+           error( \
+             if ($err:code eq {xqty0105}) then {xtde0450} \
+             else if ($err:code eq {xqdy0054}) then {xtde0640} \
+             else if ($err:code eq {xqdy0102}) then \
+               (if ({no_default}) then {xtde0440} else {xtde0430}) \
+             else if ({document}) then {xtde0420} \
+             else if ({order}) then {xtde1030} \
+             else if ({result}) then {xtte0780} \
+             else $err:code, \
+             $err:description, $err:value) }}",
+        xqty0105 = code("XQTY0105"),
+        xtde0450 = code("XTDE0450"),
+        xqdy0054 = code("XQDY0054"),
+        xtde0640 = code("XTDE0640"),
+        xqdy0102 = code("XQDY0102"),
+        no_default = starts(urdr_xq_exec::NO_NAMESPACE_DEFAULT),
+        xtde0440 = code("XTDE0440"),
+        xtde0430 = code("XTDE0430"),
+        document = starts(urdr_xq_exec::DOCUMENT_CONTENT),
+        xtde0420 = code("XTDE0420"),
+        order = starts(urdr_xq_exec::ORDER_KEYS),
+        xtde1030 = code("XTDE1030"),
+        result = starts(crate::transform::FUNCTION_RESULT),
+        xtte0780 = code("XTTE0780"),
+    );
+    match parse_template(&text, vec![("_e", e.clone())]) {
+        Ok(t) => t,
+        Err(_) => e,
+    }
 }
 
 /// `e1 ! e2`.
@@ -942,7 +1011,9 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
         .join(", ");
     let (default, code) = match local {
         "function-available" => (FN_NS, "XTDE1400"),
-        "element-available" => ("", "XTDE1440"),
+        // An unprefixed instruction name is in the default namespace
+        // declared where the expression is (section 3.13.3).
+        "element-available" => (names.lookup("").unwrap_or(""), "XTDE1440"),
         "type-available" => (names.default_element_namespace.as_str(), "XTDE1428"),
         _ => ("", "XTDE1390"),
     };
@@ -1166,6 +1237,57 @@ fn xslt_function_refs(e: &mut Expr) {
     });
 }
 
+/// In a static expression, replaces a reference to
+/// `available-system-properties#0`, written as such or looked up with
+/// `function-lookup`, by an inline function that calls it; the call is
+/// then replaced by its value as any other is
+/// ([`crate::static_eval::substitute_xslt_functions`]). The other XSLT
+/// functions take a name that must be a string literal there, so a
+/// reference to them stays unknown.
+pub(crate) fn static_function_refs(e: &mut Expr) {
+    let _ = walk_exprs(e, &mut |x| {
+        let text = match &x.kind {
+            ExprKind::FunctionCall { name, args }
+                if is_fn(name, "function-lookup")
+                    && matches!(args.as_slice(), [Argument::Expr(_), Argument::Expr(_)]) =>
+            {
+                let (n, a) = (format!("$Q{{{GEN_NS}}}n"), format!("$Q{{{GEN_NS}}}a"));
+                format!(
+                    "let {n} := $Q{{{GEN_NS}}}_name, {a} := $Q{{{GEN_NS}}}_arity \
+                     return if ({n} instance of Q{{{XS_NS}}}QName \
+                         and namespace-uri-from-QName({n}) eq '{FN_NS}' \
+                         and local-name-from-QName({n}) eq 'available-system-properties' \
+                         and {a} eq 0) \
+                       then function() {{ Q{{{FN_NS}}}available-system-properties() }} \
+                       else Q{{{FN_NS}}}function-lookup#2({n}, {a})"
+                )
+            }
+            ExprKind::NamedFunctionRef { name, arity }
+                if name.local == "available-system-properties"
+                    && (name.uri.as_deref() == Some(FN_NS)
+                        || name.uri.is_none() && name.prefix.is_none())
+                    && arity == "0" =>
+            {
+                format!("function() {{ Q{{{FN_NS}}}available-system-properties() }}")
+            }
+            _ => return Ok(()),
+        };
+        let holes = match &x.kind {
+            ExprKind::FunctionCall { args, .. } => match args.as_slice() {
+                [Argument::Expr(n), Argument::Expr(a)] => {
+                    vec![("_name", n.clone()), ("_arity", a.clone())]
+                }
+                _ => Vec::new(),
+            },
+            _ => Vec::new(),
+        };
+        if let Ok(t) = parse_template(&text, holes) {
+            *x = t;
+        }
+        Ok(())
+    });
+}
+
 /// Replaces calls to the XSLT functions the engine does not have by
 /// their definitions.
 fn xslt_functions(e: &mut Expr, base_uri: &str) {
@@ -1249,7 +1371,10 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
             ("document", 1 | 2) => {
                 let Some(uris) = arg(0) else { return Ok(()) };
                 // The second argument's base URI, else each node's own,
-                // else the stylesheet's. A fragment identifier is dropped.
+                // else the stylesheet's. A fragment identifier names the
+                // element of the document with that ID (the documents
+                // are XML): `XTDE1160` when it is not a name, and no
+                // node when the document has no such element.
                 // A relative reference resolved against a second argument
                 // that has no base URI is XTDE1162 (section 20.1); a
                 // node without one, such as one of a source given as
@@ -1265,10 +1390,15 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                      let $Q{{{GEN_NS}}}r := if ({has}) then $Q{{{GEN_NS}}}b \
                        else (if ($Q{{{GEN_NS}}}u instance of node()) then base-uri($Q{{{GEN_NS}}}u) else (), {fallback})[1] \
                      let $Q{{{GEN_NS}}}h := string($Q{{{GEN_NS}}}s) \
+                     let $Q{{{GEN_NS}}}f := substring-after($Q{{{GEN_NS}}}h, '#') \
                      let $Q{{{GEN_NS}}}h := replace(if (contains($Q{{{GEN_NS}}}h, '#')) then substring-before($Q{{{GEN_NS}}}h, '#') else $Q{{{GEN_NS}}}h, ' ', '%20') \
                      return if (empty($Q{{{GEN_NS}}}r) and not(matches($Q{{{GEN_NS}}}h, '^[a-zA-Z][a-zA-Z0-9+.\\-]*:'))) \
                        then error(QName('{err}', 'err:XTDE1162'), 'there is no base URI to resolve ''' || $Q{{{GEN_NS}}}h || ''' against') \
-                       else doc(resolve-uri($Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r))",
+                       else if ($Q{{{GEN_NS}}}f eq '') then doc(resolve-uri($Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r)) \
+                       else if (not($Q{{{GEN_NS}}}f castable as Q{{{xs}}}NCName)) \
+                       then error(QName('{err}', 'err:XTDE1160'), 'the fragment identifier ''' || $Q{{{GEN_NS}}}f || ''' is not an ID') \
+                       else id($Q{{{GEN_NS}}}f, doc(resolve-uri($Q{{{GEN_NS}}}h, $Q{{{GEN_NS}}}r)))",
+                    xs = crate::names::XS_NS,
                     has = if has_base { "true()" } else { "false()" },
                     err = crate::names::ERR_NS,
                 );
@@ -1331,14 +1461,19 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                     Err(_) => return Ok(()),
                 }
             }
-            // Without streaming, `xsl:source-document` reads a document
-            // as `fn:doc` does, so a stream is available when the document
-            // is (section 18.4).
+            // A stream is available when the document is, or when the
+            // resource is XML as far as the start tag of its outermost
+            // element: the function looks no further (section 18.1.3).
             ("stream-available", 1) => {
                 let Some(uri) = arg(0) else { return Ok(()) };
+                let urdr = urdr_xq_functions::URDR_NAMESPACE;
                 let text = format!(
                     "let $Q{{{GEN_NS}}}u := $Q{{{GEN_NS}}}_uri treat as Q{{{XS_NS}}}string? \
-                     return exists($Q{{{GEN_NS}}}u) and doc-available(resolve-uri($Q{{{GEN_NS}}}u, '{}'))",
+                     return exists($Q{{{GEN_NS}}}u) and ( \
+                       let $Q{{{GEN_NS}}}a := resolve-uri($Q{{{GEN_NS}}}u, '{}') \
+                       return doc-available($Q{{{GEN_NS}}}a) \
+                         or (try {{ Q{{{urdr}}}xml-starts(unparsed-text($Q{{{GEN_NS}}}a)) }} \
+                             catch * {{ false() }}))",
                     base_uri.replace('\'', "''")
                 );
                 match parse_template(&text, vec![("_uri", uri)]) {
@@ -1368,7 +1503,9 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                 // attributes and namespaces (section 20.4.2): the
                 // ancestors are rebuilt outermost first, the innermost
                 // holding a copy of the node, and the copy is found again
-                // in the rebuilt tree.
+                // in the rebuilt tree. The copies keep their types, as
+                // those of `fn:copy-of` do; the pragma is inside the
+                // function, whose body runs in its own scope.
                 let items = arg(0).unwrap_or_else(|| ex(ExprKind::ContextItem));
                 let g = |n: &str| format!("$Q{{{GEN_NS}}}{n}");
                 let (o, anc, build, slf, i, a, root, parent, n) = (
@@ -1385,13 +1522,13 @@ fn xslt_functions(e: &mut Expr, base_uri: &str) {
                 let text = format!(
                     "{items} ! (let {o} := . let {anc} := if ({o} instance of node()) then {o}/ancestor::node() else () return \
                      if (empty({anc})) then {copy} else \
-                     let {build} := function({slf}, {i}) {{ \
+                     let {build} := function({slf}, {i}) {{ (# Q{{urn:urdr}}construction preserve #) {{ \
                        if ({i} gt count({anc})) then \
                          (if ({o} instance of attribute() or {o} instance of namespace-node()) \
                           then () else {o}) \
                        else let {a} := {anc}[{i}] return \
                          if ({a} instance of document-node()) then document {{ {slf}({slf}, {i} + 1) }} \
-                         else element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }} }} \
+                         else element {{ node-name({a}) }} {{ {ns}, {a}/@*, {slf}({slf}, {i} + 1) }} }} }} \
                      let {root} := {build}({build}, 1) \
                      let {parent} := fold-left(2 to count({anc}), {root}, function({n}, {i}) {{ {n}/node() }}) \
                      return Q{{urn:urdr}}copy-accumulators(typeswitch ({o}) \
@@ -2029,6 +2166,11 @@ struct Gen<'s> {
     /// name, reads the caller's current mode or template rule; computed
     /// on first use by [`Gen::reads_caller_state`].
     reads_state: Option<Vec<bool>>,
+    /// For each attribute set, whether it reads the caller's current
+    /// mode or rule (see `set_reads_caller_state`).
+    set_reads_state: Option<Vec<bool>>,
+    /// Generating the body of an attribute set.
+    in_attribute_set: bool,
     /// All templates.
     templates: Vec<&'s XslElement>,
     /// Modes by name (`None`: the unnamed mode).
@@ -2084,8 +2226,10 @@ struct Gen<'s> {
     all_modes: Vec<Rule>,
     /// Counter for fresh variable names.
     fresh: usize,
-    /// `xsl:namespace-alias`: stylesheet URI, result URI, result prefix.
-    aliases: Vec<(String, String, Option<String>)>,
+    /// `xsl:namespace-alias`, for each package
+    /// ([`crate::compile::Settings::package`]): stylesheet URI, result
+    /// URI, result prefix.
+    aliases: HashMap<u32, Vec<Alias>>,
     /// The stylesheet functions an `xsl:evaluate` expression may call:
     /// those with public or final visibility, by name and arity.
     public_functions: Vec<(QName, usize)>,
@@ -2143,6 +2287,8 @@ pub fn generate_with(
         number_indexes: Vec::new(),
         nbefore_declared: false,
         reads_state: None,
+        set_reads_state: None,
+        in_attribute_set: false,
         names: crate::xpath::NameContext::default(),
         collation: None,
         base_uri: s.settings.base_uri.clone(),
@@ -2205,14 +2351,26 @@ pub fn generate_with(
     for d in s
         .declarations
         .iter()
-        // Only the top package's: a used package's decimal formats belong
-        // to that package alone, and are not yet applied inside it.
-        .filter(|d| d.element.name == "decimal-format" && d.package == 0)
+        // A used package's decimal formats belong to that package alone:
+        // they have hidden names, which only its own `format-number`
+        // calls use (`package::unnamed_format`).
+        .filter(|d| d.element.name == "decimal-format")
     {
         let n = qname_of(&d.element, "name");
         match formats.iter_mut().find(|(m, _)| *m == n) {
             Some((_, decls)) => decls.push((d.precedence, &d.element)),
             None => formats.push((n, vec![(d.precedence, &d.element)])),
+        }
+    }
+    // A used package that declares no unnamed decimal format has the
+    // default one, whatever the top-level package declares.
+    let mut used: Vec<u32> = s.declarations.iter().map(|d| d.package).collect();
+    used.sort_unstable();
+    used.dedup();
+    for k in used.into_iter().filter(|k| *k != 0) {
+        let n = Some(crate::package::unnamed_format(k));
+        if !formats.iter().any(|(m, _)| *m == n) {
+            formats.push((n, Vec::new()));
         }
     }
     for (n, decls) in formats {
@@ -2768,17 +2926,37 @@ fn distribute_unions(p: &Expr) -> Option<Vec<Expr>> {
     Some(out)
 }
 
-/// The namespace aliases of a stylesheet (section 11.1.4): for each
-/// stylesheet URI, the result URI and the result prefix (`None` for
-/// `#default`). Of several aliases for one URI the highest precedence wins;
-/// two at that precedence that differ are `XTSE0810`.
-fn namespace_aliases(s: &Stylesheet) -> Result<Vec<(String, String, Option<String>)>> {
+/// A namespace alias: stylesheet URI, result URI and result prefix
+/// (`None` for `#default`).
+type Alias = (String, String, Option<String>);
+
+/// The namespace aliases of a stylesheet (section 11.1.4), which are
+/// local to a package (section 3.5.5): those of each package, by
+/// [`crate::compile::Declaration::package`]. Of several aliases for one
+/// URI in a package the highest precedence wins; two at that precedence
+/// that differ are `XTSE0810`.
+fn namespace_aliases(s: &Stylesheet) -> Result<HashMap<u32, Vec<Alias>>> {
+    let mut packages: Vec<u32> = s
+        .declarations
+        .iter()
+        .filter(|d| d.element.name == "namespace-alias")
+        .map(|d| d.package)
+        .collect();
+    packages.sort_unstable();
+    packages.dedup();
+    packages
+        .into_iter()
+        .map(|k| Ok((k, package_aliases(s, k)?)))
+        .collect()
+}
+
+/// The namespace aliases the package of use `package` declares.
+fn package_aliases(s: &Stylesheet, package: u32) -> Result<Vec<Alias>> {
     let mut found: Vec<(u32, String, String, Option<String>)> = Vec::new();
-    // A used package's aliases are its own (not applied yet).
     for d in s
         .declarations
         .iter()
-        .filter(|d| d.element.name == "namespace-alias" && d.package == 0)
+        .filter(|d| d.element.name == "namespace-alias" && d.package == package)
     {
         let e = &d.element;
         let names = &e.settings.names;
@@ -3516,8 +3694,10 @@ impl<'s> Gen<'s> {
             return Ok(abstract_call(e));
         }
         if let Some(x) = expr_attr(e, "select")? {
-            // With the namespaces of the variable's own element.
+            // With the namespaces and the base URI of the variable's own
+            // element.
             let names = std::mem::replace(&mut self.names, e.settings.names.clone());
+            self.base_uri.clone_from(&e.settings.base_uri);
             let prepared = self.prepare(x);
             self.names = names;
             return Ok(self.compat(&e.settings, prepared));
@@ -4426,6 +4606,8 @@ impl Gen<'_> {
         self.bind_accumulators(&mut p);
         // `current-output-uri()` is empty in a pattern (section 25.2).
         bind_output_uri(&mut p, &empty());
+        // A pattern has no captured substrings (section 5.5.4).
+        bind_regex_group(&mut p, None);
         let current = self.fresh("current");
         let bound = bind_current(&mut p, &current);
         let test = self.match_expr(&p, x.clone());
@@ -4613,6 +4795,12 @@ impl Gen<'_> {
                 "exists",
                 vec![binary(BinaryOp::Intersect, x.clone(), candidates)],
             )
+        };
+        // An error in a predicate means no match (section 5.5.4).
+        let own = if predicates.is_empty() {
+            own
+        } else {
+            pattern_try(own)
         };
         let parent = || {
             ex(ExprKind::Path {
@@ -5255,7 +5443,11 @@ impl Gen<'_> {
         self.base_uri.clone_from(&l.settings.base_uri);
         let mut content = Vec::new();
         let excluded = &l.settings.excluded_namespaces;
-        let aliases = self.aliases.clone();
+        let aliases = self
+            .aliases
+            .get(&l.settings.package)
+            .cloned()
+            .unwrap_or_default();
         let alias = |uri: &str| aliases.iter().find(|(f, _, _)| f == uri).cloned();
         for (p, u) in l.settings.names.namespaces.iter() {
             // A namespace with an alias is replaced by its result
@@ -5272,12 +5464,13 @@ impl Gen<'_> {
             // The default namespace is a namespace node too, unless the
             // element's name is unprefixed (namespace fixup binds it).
             let unprefixed = l.name.prefix.as_deref().unwrap_or("").is_empty();
-            if (p.is_empty() && (unprefixed || u.is_empty()))
-                || p == "xml"
-                || u == XSLT_NS
-                || excluded.contains(u)
-                || l.settings.extension_namespaces.contains(u)
-            {
+            if (p.is_empty() && (unprefixed || u.is_empty())) || p == "xml" || u == XSLT_NS {
+                continue;
+            }
+            // A namespace node for the target namespace of an alias is
+            // copied even when the namespace is excluded (section 11.1.4).
+            let target = aliases.iter().any(|(_, to, _)| to == u);
+            if !target && (excluded.contains(u) || l.settings.extension_namespaces.contains(u)) {
                 continue;
             }
             content.push(ex(ExprKind::CompNamespace(
@@ -5324,6 +5517,24 @@ impl Gen<'_> {
                 span: sp(),
             },
         };
+        // Two attributes an alias gives the same name (the erratum for
+        // bug 30400).
+        let mut attribute_names: Vec<(String, String)> = Vec::new();
+        for (n, ..) in &l.attrs {
+            let a = aliased(n, true);
+            let key = (a.uri.unwrap_or_default(), a.local);
+            if attribute_names.contains(&key) {
+                return Err(XsltError::new(
+                    "XTSE0813",
+                    format!(
+                        "xsl:namespace-alias gives two attributes of the element the name {}",
+                        key.1
+                    ),
+                )
+                .at(Some(self.s.sources.location(l.pos))));
+            }
+            attribute_names.push(key);
+        }
         for (n, parts, _) in &l.attrs {
             let v = self.avt(parts, l.settings.backwards_compatible());
             // `xsl:version` on the element itself sets the mode its
@@ -6095,31 +6306,72 @@ impl Gen<'_> {
         self.in_template && self.current_mode.is_none() && !self.rule_absent
     }
 
-    /// The function of attribute set `i`: `as{i}($ctx)` returns its
-    /// attributes, evaluated with `$ctx` as the context item, the sets it
-    /// uses first. Declarations of the same name add up in precedence
-    /// order, so a later attribute of the same name wins.
+    /// The function of attribute set `i`: `as{i}($ctx, $pos, $last,
+    /// $tunnel)` returns its attributes, the sets it uses first. They
+    /// are evaluated with the focus of the instruction that uses the set
+    /// (section 10.2.2), and the current mode and current template rule
+    /// stay the caller's (section 6.8), which `$tunnel` carries as it
+    /// does for a named template; it holds no tunnel parameters, since
+    /// an attribute set passes none on (section 10.1.3). Declarations of
+    /// the same name add up in precedence order, so a later attribute of
+    /// the same name wins.
     fn attribute_set_function(&mut self, i: usize) -> Result<PrologDecl> {
         let decls = self.attribute_sets[i].1.clone();
-        let saved = (self.in_template, self.current_mode, self.current_rule);
-        self.in_template = false;
+        let saved = (
+            self.in_template,
+            self.current_mode,
+            self.current_rule,
+            self.rule_absent,
+            self.temporary,
+            self.in_attribute_set,
+        );
+        // As in a named template: the caller's state is read from
+        // `$tunnel`.
+        self.in_template = true;
         self.current_mode = None;
         self.current_rule = None;
+        self.rule_absent = false;
+        self.temporary = true;
+        self.in_attribute_set = true;
         let mut parts = Vec::new();
+        let mut failed = None;
         for d in decls {
             self.names = d.settings.names.clone();
             self.compat = d.settings.backwards_compatible() || d.settings.forwards_compatible();
             self.collation = d.settings.default_collation.clone();
             self.base_uri.clone_from(&d.settings.base_uri);
-            parts.push(self.use_attribute_sets(d, d.text("use-attribute-sets"))?);
-            parts.push(self.constructor(&body(d))?);
+            match self
+                .use_attribute_sets(d, d.text("use-attribute-sets"))
+                .and_then(|u| Ok((u, self.constructor(&body(d))?)))
+            {
+                Ok((u, c)) => {
+                    parts.push(u);
+                    parts.push(c);
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
         }
-        (self.in_template, self.current_mode, self.current_rule) = saved;
+        (
+            self.in_template,
+            self.current_mode,
+            self.current_rule,
+            self.rule_absent,
+            self.temporary,
+            self.in_attribute_set,
+        ) = saved;
+        if let Some(e) = failed {
+            return Err(e);
+        }
         let ctx = gname("ctx");
-        let all = match self.attribute_sets[i].1.iter().find(|d| is_abstract(d)) {
+        let (pos, last) = (gname("pos"), gname("last"));
+        let mut all = match self.attribute_sets[i].1.iter().find(|d| is_abstract(d)) {
             Some(d) => abstract_call(d),
             None => seq(parts),
         };
+        bind_focus_seq(&mut all, &pos, &last);
         let body = if_(
             fn_("exists", vec![var(ctx.clone())]),
             map_op(var(ctx.clone()), all.clone()),
@@ -6128,15 +6380,81 @@ impl Gen<'_> {
         Ok(PrologDecl::Function {
             annotations: Vec::new(),
             name: gname(&format!("as{i}")),
-            params: vec![Param {
-                name: ctx,
-                ty: None,
-            }],
+            params: [ctx, pos, last, gname("tunnel")]
+                .into_iter()
+                .map(|name| Param { name, ty: None })
+                .collect(),
             ret: None,
             external: false,
             body: Some(body),
             span: sp(),
         })
+    }
+
+    /// Whether attribute set `i` reads the caller's current mode or
+    /// current template rule: it, or a set it uses, holds
+    /// `xsl:next-match`, `xsl:apply-imports`, `mode="#current"`, an
+    /// `xsl:call-template` or an element that uses attribute sets.
+    fn set_reads_caller_state(&mut self, i: usize) -> bool {
+        fn scan(instrs: &[Instr]) -> bool {
+            instrs.iter().any(|i| match i {
+                Instr::Xsl(x) => {
+                    matches!(x.name, "next-match" | "apply-imports" | "call-template")
+                        || (x.name == "apply-templates"
+                            && x.text("mode").map(str::trim) == Some("#current"))
+                        || x.attr("use-attribute-sets").is_some()
+                        || scan(&x.children)
+                }
+                Instr::Literal(l) => {
+                    l.xsl_attrs.iter().any(|(a, _)| a == "use-attribute-sets") || scan(&l.children)
+                }
+                Instr::Unknown(u) => scan(&u.fallbacks),
+                Instr::Text(..) | Instr::TextTemplate(..) => false,
+            })
+        }
+        if self.set_reads_state.is_none() {
+            let n = self.attribute_sets.len();
+            let mut reads: Vec<bool> = self
+                .attribute_sets
+                .iter()
+                .map(|(_, decls)| decls.iter().any(|d| scan(&d.children)))
+                .collect();
+            let uses: Vec<Vec<usize>> = self
+                .attribute_sets
+                .iter()
+                .map(|(_, decls)| {
+                    decls
+                        .iter()
+                        .flat_map(|d| {
+                            d.text("use-attribute-sets")
+                                .unwrap_or("")
+                                .split_whitespace()
+                                .filter_map(|u| resolve_qname(u, &d.settings.names, None).ok())
+                                .collect::<Vec<_>>()
+                        })
+                        .filter_map(|q| {
+                            self.attribute_sets
+                                .iter()
+                                .position(|(k, _)| k.0 == q.uri && k.1 == q.local)
+                        })
+                        .collect()
+                })
+                .collect();
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for i in 0..n {
+                    if !reads[i] && uses[i].iter().any(|&u| reads[u]) {
+                        reads[i] = true;
+                        changed = true;
+                    }
+                }
+            }
+            self.set_reads_state = Some(reads);
+        }
+        self.set_reads_state
+            .as_ref()
+            .is_none_or(|r| r.get(i).copied().unwrap_or(true))
     }
 
     /// The attributes of the attribute sets `value` names, in order.
@@ -6151,10 +6469,32 @@ impl Gen<'_> {
             else {
                 return Err(err("XTSE0710", format!("no attribute set is named {n}")));
             };
+            // The set runs in temporary output state, as attribute
+            // content does, without tunnel parameters.
+            let temporary = (TEMPORARY_KEY.to_owned(), fn_("true", Vec::new()));
+            let state = if !self.set_reads_caller_state(i) {
+                map_of(vec![temporary])
+            } else if self.in_named_template() {
+                let mut entries = vec![temporary];
+                for key in [MODE_KEY, NEXT_KEY, IMPORTS_KEY] {
+                    entries.push((
+                        key.to_owned(),
+                        call(MAP_NS, "get", vec![gvar("tunnel"), string(key)]),
+                    ));
+                }
+                map_of(entries)
+            } else {
+                self.with_caller_state(map_of(vec![temporary]))
+            };
             calls.push(call(
                 GEN_NS,
                 &format!("as{i}"),
-                vec![try_(ex(ExprKind::ContextItem), empty())],
+                vec![
+                    try_(ex(ExprKind::ContextItem), empty()),
+                    try_(fn_("position", Vec::new()), integer(1)),
+                    try_(fn_("last", Vec::new()), integer(1)),
+                    state,
+                ],
             ));
         }
         Ok(seq(calls))
@@ -6575,9 +6915,18 @@ impl Gen<'_> {
                             }
                             _ => {}
                         }
+                        // An attribute set may read the state too.
+                        if x.attr("use-attribute-sets").is_some() {
+                            *own = true;
+                        }
                         scan(&x.children, g, own, calls);
                     }
-                    Instr::Literal(l) => scan(&l.children, g, own, calls),
+                    Instr::Literal(l) => {
+                        if l.xsl_attrs.iter().any(|(a, _)| a == "use-attribute-sets") {
+                            *own = true;
+                        }
+                        scan(&l.children, g, own, calls);
+                    }
                     Instr::Unknown(u) => scan(&u.fallbacks, g, own, calls),
                     Instr::Text(..) | Instr::TextTemplate(..) => {}
                 }
@@ -6709,7 +7058,10 @@ impl Gen<'_> {
                 // body (section 18.1); read whole, not streamed. A fixed
                 // `href` is resolved now, so a host that reads the
                 // documents a stylesheet names beforehand sees it.
-                let href = match avt_text(x, "href") {
+                // A fragment identifier names the element of the document
+                // with that ID, which is then the context item.
+                let mut computed = None;
+                let (href, fragment) = match avt_text(x, "href") {
                     Some(h) => {
                         let h = h.trim().to_owned();
                         let resolved = if self.base_uri.is_empty() {
@@ -6717,15 +7069,39 @@ impl Gen<'_> {
                         } else {
                             urdr_xml_parse::uri::resolve_reference(&h, &self.base_uri).unwrap_or(h)
                         };
-                        string(&resolved)
+                        match resolved.split_once('#') {
+                            Some((d, f)) => (string(d), Some(string(f))),
+                            None => (string(&resolved), None),
+                        }
                     }
                     None => {
                         let h = self.avt_attr(x, "href")?.unwrap_or_else(|| string(""));
-                        if self.base_uri.is_empty() {
+                        let h = if self.base_uri.is_empty() {
                             h
                         } else {
-                            fn_("resolve-uri", vec![h, string(&self.base_uri)])
-                        }
+                            // An `href` that is not a URI reference is
+                            // the error it is for `fn:doc`.
+                            parse_template(
+                                &format!(
+                                    "try {{ resolve-uri($Q{{{GEN_NS}}}_h, {}) }} \
+                                     catch err:FORG0002 {{ \
+                                       error(QName('{}', 'err:FODC0005'), $err:description) }}",
+                                    quote(&self.base_uri),
+                                    crate::names::ERR_NS
+                                ),
+                                vec![("_h", h)],
+                            )?
+                        };
+                        let v = self.fresh("href");
+                        computed = Some((v.clone(), h));
+                        (
+                            if_(
+                                fn_("contains", vec![var(v.clone()), string("#")]),
+                                fn_("substring-before", vec![var(v.clone()), string("#")]),
+                                var(v.clone()),
+                            ),
+                            Some(fn_("substring-after", vec![var(v), string("#")])),
+                        )
                     }
                 };
                 let b: Vec<&Instr> = body(x)
@@ -6734,7 +7110,31 @@ impl Gen<'_> {
                     .collect();
                 let doc = self.validate_sources(x, fn_("doc", vec![href]))?;
                 let doc = self.use_accumulators(doc, Some(x));
-                self.for_each(doc, &b)?
+                let doc = match fragment {
+                    Some(f) => {
+                        let d = self.fresh("doc");
+                        let fv = self.fresh("fragment");
+                        let_(
+                            d.clone(),
+                            doc,
+                            let_(
+                                fv.clone(),
+                                f,
+                                if_(
+                                    fn_("string-length", vec![var(fv.clone())]),
+                                    fn_("id", vec![var(fv), var(d.clone())]),
+                                    var(d),
+                                ),
+                            ),
+                        )
+                    }
+                    None => doc,
+                };
+                let each = self.for_each(doc, &b)?;
+                match computed {
+                    Some((v, h)) => let_(v, h, each),
+                    None => each,
+                }
             }
             // The results of its children, in order: this processor runs
             // them one after another (section 20.2).
@@ -6971,11 +7371,15 @@ impl Gen<'_> {
                 let tunnel = self.params_map(x, true)?;
                 let applied = call(GEN_NS, &format!("m{mode}"), vec![sel, params, tunnel]);
                 match holeable(x) {
-                    Some(f) if self.stream.is_some() && self.in_template => if_(
-                        on_spine(ex(ExprKind::ContextItem)),
-                        stream_hole(mode, f),
-                        applied,
-                    ),
+                    Some(f)
+                        if self.stream.is_some() && self.in_template && !self.in_attribute_set =>
+                    {
+                        if_(
+                            on_spine(ex(ExprKind::ContextItem)),
+                            stream_hole(mode, f),
+                            applied,
+                        )
+                    }
                     _ => applied,
                 }
             }
@@ -7356,7 +7760,7 @@ impl Gen<'_> {
                     catches.push(urdr_xq_syntax::ast::CatchClause { tests, body: value });
                 }
                 ex(ExprKind::TryCatch {
-                    body: Some(Box::new(main)),
+                    body: Some(Box::new(xslt_error_codes(main))),
                     catches,
                 })
             }
@@ -7473,12 +7877,24 @@ impl Gen<'_> {
                     Err(_) => return Ok(()),
                 },
             };
+            // Without a context item the call is XTDE3350.
+            let Ok(context) = parse_template(
+                &format!(
+                    "try {{ . }} catch err:XPDY0002 {{ \
+                       error(QName('{}', 'err:XTDE3350'), \
+                             'accumulator-before and accumulator-after need a context item') }}",
+                    crate::names::ERR_NS
+                ),
+                Vec::new(),
+            ) else {
+                return Ok(());
+            };
             *x = call(
                 GEN_NS,
                 "accumulator",
                 vec![
                     key,
-                    ex(ExprKind::ContextItem),
+                    context,
                     if after {
                         fn_("true", Vec::new())
                     } else {
@@ -7633,7 +8049,7 @@ impl Gen<'_> {
                 };
                 // `$value` is the accumulator's value so far.
                 let value = let_(name("", "value"), gvar("v"), map_op(gvar("n"), value));
-                let value = coerce(value, ty.as_ref(), "XTTE0570");
+                let value = coerce(value, ty.as_ref(), "XPTY0004");
                 chain = if_(pattern_try(test), value, chain);
             }
             out.push(PrologDecl::Function {
@@ -7687,11 +8103,93 @@ impl Gen<'_> {
         self.collation = a.settings.default_collation.clone();
         self.base_uri.clone_from(&a.settings.base_uri);
         let initial = self.x(a, "initial-value")?.unwrap_or_else(empty);
-        let initial = coerce(map_op(gvar("root"), initial), ty.as_ref(), "XTTE0570");
+        let initial = coerce(map_op(gvar("root"), initial), ty.as_ref(), "XPTY0004");
+        // Every value of a tree, found in one visit and kept for the run:
+        // `acc{i}-all($root)` is a map from `generate-id` of each node to
+        // `[before, after]`. Without it each call would walk the tree
+        // from its root again.
+        let g = |n: &str| format!("Q{{{GEN_NS}}}{n}");
+        let fill = parse_template(
+            &format!(
+                "let $before := {start}(${n}, ${s}?v) \
+                 let $r := fold-left(${n}/node(), map {{ 'v': $before, 'm': ${s}?m }}, \
+                   function($acc, $c) {{ {fill}($c, $acc) }}) \
+                 let $after := {end}(${n}, $r?v) \
+                 return map {{ 'v': $after, 'm': map:put($r?m, generate-id(${n}), [$before, $after]) }}",
+                start = g(&format!("acc{i}-start")),
+                end = g(&format!("acc{i}-end")),
+                fill = g(&format!("acc{i}-fill")),
+                n = g("n"),
+                s = g("s"),
+            ),
+            Vec::new(),
+        )?;
+        out.push(PrologDecl::Function {
+            annotations: Vec::new(),
+            name: gname(&format!("acc{i}-fill")),
+            params: ["n", "s"]
+                .into_iter()
+                .map(|n| Param {
+                    name: gname(n),
+                    ty: None,
+                })
+                .collect(),
+            ret: None,
+            external: false,
+            body: Some(fill),
+            span: sp(),
+        });
+        let all = guarded(
+            parse_template(
+                &format!("'accumulator tree {i} ' || generate-id(${})", g("root")),
+                Vec::new(),
+            )?,
+            "XTDE3400",
+            parse_template(
+                &format!(
+                    "{}(${root}, map {{ 'v': ${init}, 'm': map {{}} }})?m",
+                    g(&format!("acc{i}-fill")),
+                    root = g("root"),
+                    init = g("_initial"),
+                ),
+                vec![("_initial", initial.clone())],
+            )?,
+        )?;
+        out.push(PrologDecl::Function {
+            annotations: vec![urdr_xq_syntax::ast::Annotation {
+                name: name(
+                    urdr_xq_plan::MEMO_ANNOTATION.0,
+                    urdr_xq_plan::MEMO_ANNOTATION.1,
+                ),
+                values: Vec::new(),
+            }],
+            name: gname(&format!("acc{i}-all")),
+            params: vec![Param {
+                name: gname("root"),
+                ty: None,
+            }],
+            ret: None,
+            external: false,
+            body: Some(all),
+            span: sp(),
+        });
+        // A rule that fails, or that asks for a value of its own
+        // accumulator while the tree is being visited, leaves the walk as
+        // far as the node: it finds the values before the failure and
+        // raises the error at the node that has it.
         let entry = parse_template(
             &format!(
-                "let $Q{{{GEN_NS}}}root := root($Q{{{GEN_NS}}}node) return \
-                 Q{{{GEN_NS}}}acc{i}-walk($Q{{{GEN_NS}}}root, $Q{{{GEN_NS}}}_initial, $Q{{{GEN_NS}}}node, $Q{{{GEN_NS}}}after)?v"
+                "let ${root} := root(${node}) \
+                 let $all := try {{ {all}(${root}) }} catch * {{ () }} \
+                 let $e := if (exists($all)) then $all(generate-id(${node})) else () \
+                 return if (exists($e)) then $e(if (${after}) then 2 else 1) \
+                 else {walk}(${root}, ${init}, ${node}, ${after})?v",
+                root = g("root"),
+                node = g("node"),
+                after = g("after"),
+                init = g("_initial"),
+                all = g(&format!("acc{i}-all")),
+                walk = g(&format!("acc{i}-walk")),
             ),
             vec![("_initial", initial)],
         )?;
@@ -7926,7 +8424,23 @@ impl Gen<'_> {
         };
         let mut all = Vec::new();
         for (i, src) in sources.iter().enumerate() {
-            let sel = self.x(src, "select")?.unwrap_or_else(empty);
+            // A source declared streamable merges snapshots of the
+            // selected nodes, whether or not it is streamed (section
+            // 15.4).
+            let snapshots = src.attr("for-each-source").is_some()
+                && src
+                    .text("streamable")
+                    .is_some_and(|v| matches!(v.trim(), "yes" | "true" | "1"));
+            let sel = if snapshots {
+                let _ = self.x(src, "select")?;
+                expr_attr(src, "select")?.map(|x| {
+                    let x = self.prepare(fn_("snapshot", vec![x]));
+                    self.compat(&src.settings, x)
+                })
+            } else {
+                self.x(src, "select")?
+            }
+            .unwrap_or_else(empty);
             // The merge input sequences, each as a one-member array.
             let arr = |e: Expr| ex(ExprKind::SquareArray(vec![e]));
             if src.attr("for-each-item").is_some() && src.attr("for-each-source").is_some() {
@@ -7950,7 +8464,7 @@ impl Gen<'_> {
             } else if let Some(uris) = self.x(src, "for-each-source")? {
                 let base = src.settings.base_uri.clone();
                 let docs = parse_template(
-                    "for $u in $Q{urn:urdr:xslt}_u return doc(resolve-uri(string($u), $Q{urn:urdr:xslt}_b))",
+                    "for $u in (function($s as xs:string*) as xs:string* { $s })($Q{urn:urdr:xslt}_u) return doc(resolve-uri($u, $Q{urn:urdr:xslt}_b))",
                     vec![("_u", uris), ("_b", string(&base))],
                 )?;
                 let docs = self.validate_sources(src, docs)?;
@@ -8030,10 +8544,51 @@ impl Gen<'_> {
                     &r,
                     call(MAP_NS, "get", vec![var(r.clone()), string("p")]),
                 );
+                // An input out of order is an error where the merge
+                // reaches it: the groups before it are processed first,
+                // so the records stop at the last one in order, and a
+                // marker with its keys follows (XTDE2220).
+                let i = self.fresh("i");
+                let pair = parse_template(
+                    "subsequence($Q{urn:urdr:xslt}_keyed, $Q{urn:urdr:xslt}_i - 1, 2)",
+                    vec![("_keyed", var(keyed.clone())), ("_i", var(i.clone()))],
+                )?;
+                let first = sort(
+                    &pair,
+                    &r,
+                    call(MAP_NS, "get", vec![var(r.clone()), string("p")]),
+                );
+                let bad = ex(ExprKind::Flwor {
+                    clauses: vec![
+                        Clause::For(vec![ForBinding {
+                            var: i.clone(),
+                            ty: None,
+                            allowing_empty: false,
+                            position: None,
+                            expr: parse_template(
+                                "2 to count($Q{urn:urdr:xslt}_keyed)",
+                                vec![("_keyed", var(keyed.clone()))],
+                            )?,
+                        }]),
+                        Clause::Where(parse_template(
+                            "head($Q{urn:urdr:xslt}_first) eq $Q{urn:urdr:xslt}_i",
+                            vec![("_first", first), ("_i", var(i.clone()))],
+                        )?),
+                    ],
+                    ret: Box::new(var(i)),
+                });
                 parse_template(
                     "if (deep-equal($Q{urn:urdr:xslt}_sorted, 1 to count($Q{urn:urdr:xslt}_keyed))) then $Q{urn:urdr:xslt}_keyed \
-                     else error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTDE2220'), 'an input of xsl:merge is not sorted by its merge keys')",
-                    vec![("_sorted", positions), ("_keyed", var(keyed.clone()))],
+                     else let $bad := head($Q{urn:urdr:xslt}_bad) return \
+                       if (empty($bad)) \
+                       then error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTDE2220'), 'an input of xsl:merge is not sorted by its merge keys') \
+                       else (subsequence($Q{urn:urdr:xslt}_keyed, 1, $bad - 1), \
+                             map:put($Q{urn:urdr:xslt}_keyed[$bad - 1], 'bad', true()))",
+                    vec![
+                        ("_sorted", positions),
+                        ("_bad", bad),
+                        ("_keyed", var(keyed.clone())),
+                    ],
                 )?
             };
             all.push(ex(ExprKind::Flwor {
@@ -8056,12 +8611,26 @@ impl Gen<'_> {
         }
         let record = self.fresh("rec");
         // Keys that cannot be compared are XTTE2230.
+        // The inputs are read before that, so a type error in reading
+        // them keeps its own code.
+        let records = self.fresh("records");
         let sorted = parse_template(
             "try { $Q{urn:urdr:xslt}_s } catch err:XPTY0004 { \
                error(QName('http://www.w3.org/2005/xqt-errors', 'err:XTTE2230'), \
                  'merge keys cannot be compared: ' || $err:description) }",
-            vec![("_s", sort(&seq(all), &record, var(record.clone())))],
+            vec![(
+                "_s",
+                sort(&var(records.clone()), &record, var(record.clone())),
+            )],
         )?;
+        let sorted = ex(ExprKind::Flwor {
+            clauses: vec![Clause::Let(vec![LetBinding {
+                var: records,
+                ty: None,
+                expr: seq(all),
+            }])],
+            ret: Box::new(sorted),
+        });
         // Groups of equal keys: `map { 'all': items, 'by': map { source
         // name: items }, 'key': keys }`.
         let (start, next) = (self.fresh("start"), self.fresh("next"));
@@ -8106,6 +8675,13 @@ impl Gen<'_> {
             ("all".to_owned(), items_of(None)?),
             ("by".to_owned(), map_of(by)),
             ("key".to_owned(), first_keys),
+            (
+                "bad".to_owned(),
+                parse_template(
+                    "exists($Q{urn:urdr:xslt}_w ! ?bad)",
+                    vec![("_w", var(w.clone()))],
+                )?,
+            ),
         ]);
         let groups = ex(ExprKind::Flwor {
             clauses: vec![Clause::Window(Box::new(
@@ -8179,7 +8755,14 @@ impl Gen<'_> {
                     expr: var(gs),
                 }]),
             ],
-            ret: Box::new(map_op(fn_("head", vec![get("all")]), b)),
+            ret: Box::new(if_(
+                get("bad"),
+                error_call(
+                    "XTDE2220",
+                    "an input of xsl:merge is not sorted by its merge keys",
+                ),
+                map_op(fn_("head", vec![get("all")]), b),
+            )),
         });
         let run = match dynamic_checks
             .into_iter()
@@ -8422,6 +9005,14 @@ impl Gen<'_> {
         }
         if context.is_some() {
             options.push((string("context-item"), parse_template(&cv, Vec::new())?));
+        }
+        // With `schema-aware="yes"` the expression sees the stylesheet's
+        // schema components (section 10.4.1).
+        if self.s.schema.is_some() {
+            options.push((
+                string("schema-aware"),
+                parse_template(&format!("{sv} = ('yes', 'true', '1')"), Vec::new())?,
+            ));
         }
         let ns_check = if namespace_context.is_some() {
             format!(

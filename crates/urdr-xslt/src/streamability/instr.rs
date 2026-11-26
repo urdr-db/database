@@ -609,13 +609,15 @@ impl<'s> Analyzer<'s> {
             if let Some(n) = qname(a, n)
                 && self.attribute_sets.get(&n) != Some(&true)
             {
-                return Err(self.fail(
-                    a.pos,
+                // An error of its own (section 10.2.2).
+                return Err(XsltError::new(
+                    "XTSE0730",
                     format!(
-                        "this streamable attribute set uses {}, which is not streamable",
+                        "this streamable attribute set uses {}, which is not declared streamable",
                         n.1
                     ),
-                ));
+                )
+                .at(Some(self.s.sources.location(a.pos))));
             }
         }
         let cx = self.in_sequence(&Ctx::new(Posture::Striding, UType::ELEMENT));
