@@ -341,7 +341,7 @@ pub fn parse_to_events(
     input: &[u8],
     options: ParseOptions<'_>,
 ) -> std::result::Result<Vec<Event>, XmlError> {
-    let mut parser = Parser::new(input, options)?;
+    let mut parser = Parser::from_bytes(input, options)?;
     let mut events = Vec::new();
     while let Some(e) = parser.next_event()? {
         events.push(e);

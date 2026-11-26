@@ -35,24 +35,7 @@ pub(crate) fn open<'a>(mut input: Box<dyn Read + 'a>) -> Result<Opened<'a>> {
         .take(PREFIX as u64)
         .read_to_end(&mut prefix)
         .map_err(|e| XmlError::new(crate::ErrorKind::Io, e.to_string()))?;
-    let (detected, skip, family) = match prefix.as_slice() {
-        [0xEF, 0xBB, 0xBF, ..] => (Detected::Utf8Bom, 3, Family::Utf8),
-        [0xFE, 0xFF, ..] => (Detected::Utf16, 2, Family::Rs(encoding_rs::UTF_16BE)),
-        [0xFF, 0xFE, ..] => (Detected::Utf16, 2, Family::Rs(encoding_rs::UTF_16LE)),
-        [0x00, 0x3C, 0x00, 0x3F, ..] => (Detected::Utf16, 0, Family::Rs(encoding_rs::UTF_16BE)),
-        [0x3C, 0x00, 0x3F, 0x00, ..] => (Detected::Utf16, 0, Family::Rs(encoding_rs::UTF_16LE)),
-        [0x00, 0x00, ..] | [_, 0x00, 0x00, ..] => {
-            return Err(encoding("UCS-4 input is not supported"));
-        }
-        [0x4C, 0x6F, 0xA7, 0x94, ..] => return Err(encoding("EBCDIC input is not supported")),
-        _ => {
-            let family = match declared_encoding(&prefix) {
-                Some(label) => family_for(&label)?,
-                None => Family::Utf8,
-            };
-            (Detected::AsciiCompatible, 0, family)
-        }
-    };
+    let (detected, skip, family) = detect(&prefix)?;
     let rest = Cursor::new(prefix).chain(input);
     let mut rest: Box<dyn Read + 'a> = Box::new(rest);
     if skip > 0 {
@@ -70,6 +53,39 @@ pub(crate) fn open<'a>(mut input: Box<dyn Read + 'a>) -> Result<Opened<'a>> {
         detected,
         encoding: name,
     })
+}
+
+/// What the first bytes of an entity say about its encoding: how it was
+/// recognized, the length of the byte order mark to skip, and the encoding
+/// to decode from.
+fn detect(prefix: &[u8]) -> Result<(Detected, usize, Family)> {
+    Ok(match prefix {
+        [0xEF, 0xBB, 0xBF, ..] => (Detected::Utf8Bom, 3, Family::Utf8),
+        [0xFE, 0xFF, ..] => (Detected::Utf16, 2, Family::Rs(encoding_rs::UTF_16BE)),
+        [0xFF, 0xFE, ..] => (Detected::Utf16, 2, Family::Rs(encoding_rs::UTF_16LE)),
+        [0x00, 0x3C, 0x00, 0x3F, ..] => (Detected::Utf16, 0, Family::Rs(encoding_rs::UTF_16BE)),
+        [0x3C, 0x00, 0x3F, 0x00, ..] => (Detected::Utf16, 0, Family::Rs(encoding_rs::UTF_16LE)),
+        [0x00, 0x00, ..] | [_, 0x00, 0x00, ..] => {
+            return Err(encoding("UCS-4 input is not supported"));
+        }
+        [0x4C, 0x6F, 0xA7, 0x94, ..] => return Err(encoding("EBCDIC input is not supported")),
+        _ => {
+            let family = match declared_encoding(prefix) {
+                Some(label) => family_for(&label)?,
+                None => Family::Utf8,
+            };
+            (Detected::AsciiCompatible, 0, family)
+        }
+    })
+}
+
+/// For an entity held in memory: when it is UTF-8, how it was recognized
+/// and the length of its byte order mark, so the parser can read the bytes
+/// where they are; `None` when the bytes have to be decoded first.
+pub(crate) fn utf8_in_place(bytes: &[u8]) -> Result<Option<(Detected, usize)>> {
+    let prefix = bytes.get(..PREFIX).unwrap_or(bytes);
+    let (detected, skip, family) = detect(prefix)?;
+    Ok(matches!(family, Family::Utf8).then_some((detected, skip)))
 }
 
 /// Whether `declared` (from the encoding declaration) agrees with how the

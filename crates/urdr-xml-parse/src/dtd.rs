@@ -191,7 +191,20 @@ impl Dtd {
         out: &mut String,
     ) -> Result<()> {
         let mut rest = raw;
-        while let Some(c) = rest.chars().next() {
+        loop {
+            // Most of a value is copied as it is, in one piece up to the
+            // next character that means something here. Those are all
+            // ASCII, so the piece ends between characters.
+            let plain = rest
+                .bytes()
+                .position(|b| matches!(b, b'<' | b'&' | b'\t' | b'\n' | b'\r'))
+                .unwrap_or(rest.len());
+            let (copied, after) = rest.split_at(plain);
+            out.push_str(copied);
+            rest = after;
+            let Some(c) = rest.chars().next() else {
+                break;
+            };
             match c {
                 '<' => return Err(wf("'<' is not allowed in an attribute value")),
                 '&' => {
