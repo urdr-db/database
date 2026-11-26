@@ -4193,7 +4193,29 @@ impl<'s> Gen<'s> {
             )
         };
         if let Some(ty) = type_attr(e) {
-            result = coerce(result, Some(&ty), "XTTE0505");
+            // The markers of the result documents written in the body are
+            // not part of the template's result: the type is asked of the
+            // other items, and the markers go on beside them.
+            result = if self.lift && may_hold_markers(&result) {
+                let marker =
+                    format!("(. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}'))");
+                let r = format!("$Q{{{GEN_NS}}}tresult");
+                let kept = parse_template(&format!("{r}[not{marker}]"), Vec::new())?;
+                parse_template(
+                    &format!(
+                        "let {r} := $Q{{{GEN_NS}}}_result \
+                         return if ({r} instance of node()*) then $Q{{{GEN_NS}}}_all \
+                           else ($Q{{{GEN_NS}}}_kept, {r}[{marker}])"
+                    ),
+                    vec![
+                        ("_result", result),
+                        ("_all", coerce(gvar("tresult"), Some(&ty), "XTTE0505")),
+                        ("_kept", coerce(kept, Some(&ty), "XTTE0505")),
+                    ],
+                )?
+            } else {
+                coerce(result, Some(&ty), "XTTE0505")
+            };
         }
         // `xsl:context-item as="..."`: a context item of another type is a
         // type error (section 10.1.1). The item is not converted: a node

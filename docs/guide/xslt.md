@@ -175,8 +175,8 @@ supports streaming (`"requested-properties"` with `xsl:supports-streaming`
 true) also checks that what the stylesheet declares streamable is
 streamable (`err:XTSE3430` if not). A stylesheet given as text has
 no address of its own: give `"stylesheet-base-uri"` if it includes or
-imports other modules by relative address. Packages (`"package-name"`
-and the like) are not supported and fail with `err:FOXT0002`; a
+imports other modules by relative address. A package runs directly
+with `"package-name"` (see [Packages](#packages-xsluse-package)); a
 requested property Urdr does not have fails with `err:FOXT0001`. A
 failure inside the stylesheet raises the stylesheet's own error code,
 such as `err:XTDE0700`, with its place in the message, and a document it
@@ -210,6 +210,24 @@ read with your permissions: a package you may not read is not found,
 and the stylesheet fails with `err:XTSE3000`, as for one that is not
 stored. A changed package is picked up on the next run. This works for
 `fn:transform` in queries too (decision `stylesheet-packages`).
+
+A query can also run a package directly, without a stylesheet that uses
+it. Name the package, and the database that stores it with
+`"stylesheet-base-uri"`:
+
+```xquery
+fn:transform(map {
+  "package-name": "http://example.org/labels",
+  "package-version": "1.*",
+  "stylesheet-base-uri": "/dict/",
+  "initial-template": QName("", "label")
+})?output
+```
+
+Without `"package-version"` the highest stored version runs. Only what
+the package declares `visibility="public"` (or `final`) can start the
+transformation: another template fails with `err:XTDE0040`. A package
+or version that is not stored fails with `err:FOXT0003`.
 
 ## Messages and assertions
 
@@ -300,5 +318,4 @@ error code: [`docs/xslt.md`](../xslt.md#schema-awareness).
 - Some of schema-aware XSLT: schema location hints (`xsi:schemaLocation`)
   in the documents validated, and checking ENTITY values against a
   document's unparsed entities.
-- Packages in another database than the stylesheet's, and running a
-  package directly (`fn:transform`'s `"package-name"`).
+- Packages in another database than the stylesheet's.
