@@ -9,10 +9,21 @@
 //! The transformation runs on a thread with the stack the server gives
 //! queries (`urdr_server::QUERY_THREAD_STACK`, 16 MB), unless `--stack`
 //! says otherwise.
+//!
+//! On Linux the program allocates with mimalloc, as the server does
+//! (decision `memory-allocator`), so that a time measured here is the
+//! time the transformation takes in the server. Elsewhere it uses the
+//! system's allocator: mimalloc is built from C, which the cross-target
+//! clippy jobs cannot compile.
 
 use std::path::PathBuf;
 
 use urdr_compare::xslt::{Job, run};
+
+/// The server's allocator (`urdr-server`'s `main.rs`).
+#[cfg(target_os = "linux")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 /// The stack of the server's query threads.
 const SERVER_STACK_MB: usize = 16;
