@@ -92,9 +92,10 @@ fn xml_starts(arg: &Sequence) -> XdmResult<Sequence> {
     let Some(text) = opt_string(arg)? else {
         return Ok(super::boolean(false));
     };
-    let Ok(mut parser) =
-        urdr_xml_parse::Parser::new(text.as_bytes(), urdr_xml_parse::ParseOptions::default())
-    else {
+    let Ok(mut parser) = urdr_xml_parse::Parser::from_bytes(
+        text.as_bytes(),
+        urdr_xml_parse::ParseOptions::default(),
+    ) else {
         return Ok(super::boolean(false));
     };
     loop {

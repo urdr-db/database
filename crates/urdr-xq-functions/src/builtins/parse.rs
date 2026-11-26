@@ -83,7 +83,7 @@ type Parsed = (Vec<Event>, Vec<urdr_xml_parse::doctype::UnparsedEntity>);
 
 /// The events of a whole document, and its unparsed entities.
 fn document_events(text: &str, options: ParseOptions<'_>) -> Result<Parsed, XmlError> {
-    let mut parser = Parser::new(text.as_bytes(), options)?;
+    let mut parser = Parser::from_bytes(text.as_bytes(), options)?;
     let mut events = Vec::new();
     while let Some(e) = parser.next_event()? {
         events.push(e);

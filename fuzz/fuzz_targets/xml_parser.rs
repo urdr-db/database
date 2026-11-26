@@ -1,10 +1,27 @@
 //! Fuzzes the XML parser: whatever the bytes, it must return events or an
-//! error without panicking, and a document it accepts must be accepted
-//! again with namespace processing off.
+//! error without panicking, a document it accepts must be accepted again
+//! with namespace processing off, and reading the bytes from memory
+//! (`Parser::from_bytes`) must give the events and the error that reading
+//! them as a stream gives.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use urdr_xml_parse::{Limits, ParseOptions, Parser};
+use urdr_xml_parse::{Event, Limits, ParseOptions, Parser, XmlError};
+
+fn drain(parser: Result<Parser<'_>, XmlError>) -> (Vec<Event>, Option<XmlError>) {
+    let mut events = Vec::new();
+    let mut parser = match parser {
+        Ok(p) => p,
+        Err(e) => return (events, Some(e)),
+    };
+    loop {
+        match parser.next_event() {
+            Ok(Some(e)) => events.push(e),
+            Ok(None) => return (events, None),
+            Err(e) => return (events, Some(e)),
+        }
+    }
+}
 
 fn run(data: &[u8], namespaces: bool) -> bool {
     let options = ParseOptions {
@@ -18,16 +35,10 @@ fn run(data: &[u8], namespaces: bool) -> bool {
         },
         ..ParseOptions::default()
     };
-    let Ok(mut parser) = Parser::new(data, options) else {
-        return false;
-    };
-    loop {
-        match parser.next_event() {
-            Ok(Some(_)) => {}
-            Ok(None) => return true,
-            Err(_) => return false,
-        }
-    }
+    let stream = drain(Parser::new(data, options));
+    let memory = drain(Parser::from_bytes(data, options));
+    assert!(stream == memory, "a stream and memory are read differently");
+    stream.1.is_none()
 }
 
 fuzz_target!(|data: &[u8]| {

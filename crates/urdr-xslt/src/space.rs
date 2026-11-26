@@ -278,7 +278,8 @@ impl SimpleContent {
 }
 
 fn whitespace(text: &str) -> bool {
-    text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    text.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// Parses a source document, leaving out the whitespace text nodes that
@@ -311,14 +312,15 @@ pub fn parse_validated_source(
     rules: &SpaceRules,
     keep: &SimpleContent,
 ) -> Result<Arc<Tree>, XmlError> {
-    let mut parser = Parser::new(input, options)?;
+    let mut parser = Parser::from_bytes(input, options)?;
     let mut builder = TreeBuilder::located(&options);
     // For each open element: whether whitespace in it is stripped, and
     // whether xml:space="preserve" is in force.
     let mut open: Vec<(bool, bool)> = Vec::new();
-    // Character data since the last other event.
+    // Character data since the last other event, and whether all of it
+    // is whitespace.
     let mut pending: Vec<Event> = Vec::new();
-    let mut pending_text = String::new();
+    let mut blank = true;
     // Known once the document type declaration is read, which is before
     // the first element.
     let mut element_content: Option<ElementContent> = None;
@@ -331,29 +333,35 @@ pub fn parse_validated_source(
     let mut by_name: HashMap<String, Vec<(String, bool)>> = HashMap::new();
     let flush = |builder: &mut TreeBuilder,
                  pending: &mut Vec<Event>,
-                 text: &mut String,
+                 blank: &mut bool,
                  strip: bool|
      -> Result<(), XmlError> {
-        if !(strip && whitespace(text)) {
+        if !(strip && *blank) {
             for e in pending.drain(..) {
                 builder.event(e)?;
             }
         }
         pending.clear();
-        text.clear();
+        *blank = true;
         Ok(())
     };
     while let Some(e) = parser.next_event()? {
+        let strip = open.last().is_some_and(|&(s, preserve)| s && !preserve);
         match e {
+            // Where nothing is stripped, character data goes straight
+            // into the tree; none is pending there.
+            Event::Text(_) | Event::CData(_) if !strip => {
+                builder.event(e)?;
+                continue;
+            }
             Event::Text(ref t) | Event::CData(ref t) => {
-                pending_text.push_str(t);
+                blank = blank && whitespace(t);
                 pending.push(e);
                 continue;
             }
             _ => {}
         }
-        let strip = open.last().is_some_and(|&(s, preserve)| s && !preserve);
-        flush(&mut builder, &mut pending, &mut pending_text, strip)?;
+        flush(&mut builder, &mut pending, &mut blank, strip)?;
         match &e {
             Event::StartElement(s) => {
                 let inherited = open.last().is_some_and(|&(_, p)| p);
@@ -394,7 +402,7 @@ pub fn parse_validated_source(
         }
         builder.event_of(&parser, e)?;
     }
-    flush(&mut builder, &mut pending, &mut pending_text, false)?;
+    flush(&mut builder, &mut pending, &mut blank, false)?;
     builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
 }

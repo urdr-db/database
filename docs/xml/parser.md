@@ -32,6 +32,28 @@ nodes.
 - **Entities**: references are expanded, and the parser reports where each
   expansion starts and ends.
 
+## Documents held in memory
+
+`Parser::new` reads any stream. A caller that already has the whole
+document as bytes uses `Parser::from_bytes`, as `parse_tree`,
+`parse_document`, `parse_to_events`, `fn:parse-xml` and the XSLT
+engine's readers of source documents and stylesheet modules do. For UTF-8, which most documents are, the tokenizer then reads the
+bytes where they lie: no buffered reader in between, and no copy of each
+tag and text into a buffer before it is checked. Other encodings, and
+XML 1.1 documents (whose line ends are translated before tokenizing), go
+the way of `Parser::new`. Both give the same events, positions and
+errors; `tests/memory.rs` holds them to that.
+
+Reading the 20 MB dictionary of the Saxon comparison
+(`docs/testing/xslt-comparison.md`) into events takes 2.2 thousand
+million instructions from memory, against 3.4 before; a third of the
+difference is the in-memory road, the rest is less work per event on
+both roads: text of an XML 1.0 document is checked for forbidden
+characters by its bytes alone, attribute values are normalized in runs,
+an open element no longer keeps a copy of its tag name, a name without a
+prefix is validated once instead of twice, and the bytes read are only
+kept aside (for the text of a DOCTYPE) until the root element starts.
+
 ## Lossless events (invariant 21, decision D16)
 
 The XML standard tells every parser to tidy some things on the way in:
@@ -116,13 +138,22 @@ document is fully normalized (a "should" of XML 1.1).
   automated clients) into `testdata/xmlconf/`; `scripts/fetch-testdata.sh`
   runs it too. `URDR_XMLCONF_DIR` and `URDR_REQUIRE_TESTDATA` work as for
   QT3 (`docs/testing/qt3.md`).
+- `tests/memory.rs`: `Parser::from_bytes` against `Parser::new`, event
+  by event with positions, document type and error: a document with
+  every construct, each of its prefixes (a document cut anywhere), not
+  well-formed documents, invalid UTF-8, byte order marks, other
+  encodings, XML 1.1, the fixtures, and every document of the W3C suite
+  (3,079 files, well-formed or not) with and without namespaces and with
+  XML 1.1 on.
 - `tests/security.rs`: billion laughs in content and attributes,
   quadratic blowup, recursive entities, XXE, resolver escapes, depth and
   attribute limits.
 - `tests/roundtrip.rs`: the two real fixtures in `testdata/fixtures/` and
   a document with hand-made markup are parsed, written back from the
   events and parsed again with identical events.
-- Fuzz target `xml_parser` (`fuzz/`), run for 10 minutes in the nightly workflow.
+- Fuzz target `xml_parser` (`fuzz/`), run for 10 minutes in the nightly
+  workflow; it also holds `Parser::from_bytes` to the events and error of
+  `Parser::new`.
 
 ## In-memory trees (`tree` module, P1-01)
 

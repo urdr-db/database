@@ -281,7 +281,7 @@ pub fn read_module(
             ),
         )
     };
-    let mut parser = Parser::new(text, options).map_err(|e| not_xml(&e))?;
+    let mut parser = Parser::from_bytes(text, options).map_err(|e| not_xml(&e))?;
     // A byte order mark is not counted in parser positions.
     let bom = if text.starts_with("\u{feff}".as_bytes()) {
         3

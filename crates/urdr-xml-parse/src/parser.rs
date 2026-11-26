@@ -25,10 +25,15 @@ const XMLNS_NS: &str = "http://www.w3.org/2000/xmlns/";
 
 /// Copies the bytes the tokenizer consumes, so the parser can see a
 /// construct exactly as written (`quick-xml` normalizes `<!DOCTYPE`).
+/// Only a document type declaration is read back, so the copying stops
+/// (`seen` is `None`) once the root element has started.
 struct Tap<R> {
     inner: R,
-    seen: Rc<RefCell<Vec<u8>>>,
+    seen: Seen,
 }
+
+/// The bytes a [`Tap`] has copied since the parser last cleared them.
+type Seen = Rc<RefCell<Option<Vec<u8>>>>;
 
 impl<R: BufRead> Read for Tap<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
@@ -46,9 +51,11 @@ impl<R: BufRead> BufRead for Tap<R> {
     }
 
     fn consume(&mut self, amt: usize) {
-        if let Ok(buf) = self.inner.fill_buf() {
+        if let Some(seen) = self.seen.borrow_mut().as_mut()
+            && let Ok(buf) = self.inner.fill_buf()
+        {
             let n = amt.min(buf.len());
-            self.seen.borrow_mut().extend_from_slice(&buf[..n]);
+            seen.extend_from_slice(&buf[..n]);
         }
         self.inner.consume(amt);
     }
@@ -157,8 +164,31 @@ fn declares_xml11(start: &[u8]) -> bool {
     rest.starts_with("\"1.1\"") || rest.starts_with("'1.1'")
 }
 
+/// What a frame reads its entity from.
+enum Source<'a> {
+    /// A stream: each event is copied into the frame's buffer.
+    Stream(Reader<Box<dyn BufRead + 'a>>),
+    /// UTF-8 text held in memory ([`Parser::from_bytes`]): events borrow
+    /// from it, and `input` is what the reader was given, to read a
+    /// construct back as written.
+    Bytes {
+        reader: Reader<&'a [u8]>,
+        input: &'a [u8],
+    },
+}
+
+impl Source<'_> {
+    fn position(&self) -> u64 {
+        match self {
+            Self::Stream(reader) => reader.buffer_position(),
+            Self::Bytes { reader, .. } => reader.buffer_position(),
+        }
+    }
+}
+
 struct Frame<'a> {
-    reader: Reader<Box<dyn BufRead + 'a>>,
+    source: Source<'a>,
+    /// Holds the event being read from a stream.
     buf: Vec<u8>,
     /// The entity's name; `None` for the document entity.
     entity: Option<String>,
@@ -183,11 +213,26 @@ enum State {
 }
 
 struct Open {
-    raw: String,
     name: QName,
     ns_mark: usize,
     /// What the DTD lets the content be.
     content: ContentKind,
+}
+
+impl Open {
+    /// Whether `raw` is the element's name as its start tag wrote it:
+    /// the prefix, if any, a colon and the local name (without namespace
+    /// processing the whole name is the local name).
+    fn written_as(&self, raw: &str) -> bool {
+        match &self.name.prefix {
+            Some(prefix) => {
+                raw.strip_prefix(prefix.as_str())
+                    .and_then(|rest| rest.strip_prefix(':'))
+                    == Some(self.name.local.as_str())
+            }
+            None => raw == self.name.local,
+        }
+    }
 }
 
 /// A pull parser over one document. Call [`Parser::next_event`] until it
@@ -195,7 +240,7 @@ struct Open {
 pub struct Parser<'a> {
     options: ParseOptions<'a>,
     frames: Vec<Frame<'a>>,
-    tap: Rc<RefCell<Vec<u8>>>,
+    tap: Seen,
     detected: Detected,
     encoding: &'static str,
     dtd: Dtd,
@@ -221,7 +266,7 @@ impl std::fmt::Debug for Parser<'_> {
     }
 }
 
-fn quick(reader: Box<dyn BufRead + '_>) -> Reader<Box<dyn BufRead + '_>> {
+fn quick<R>(reader: R) -> Reader<R> {
     let mut r = Reader::from_reader(reader);
     let c = r.config_mut();
     c.check_end_names = false;
@@ -237,10 +282,20 @@ fn quick(reader: Box<dyn BufRead + '_>) -> Reader<Box<dyn BufRead + '_>> {
 /// cannot be written literally (`literal`: the text is in the document
 /// entity).
 fn check_chars(s: &str, xml11: bool, literal: bool) -> Result<()> {
-    // Printable ASCII, tab and line ends are allowed in both versions and
-    // are most text; only from the first other byte on are the characters
-    // decoded and tested. That byte starts a character, as every byte
-    // before it is ASCII.
+    // In XML 1.0 the characters that are not allowed are the C0 controls
+    // other than tab and the line ends, which are single bytes, and U+FFFE
+    // and U+FFFF, whose first byte is 0xEF: text without such a byte needs
+    // no decoding.
+    // The test is written without a branch for each byte, so that it is
+    // done many bytes at a time.
+    let suspect = |b: u8| ((b < 0x20) & (b != b'\t') & (b != b'\n') & (b != b'\r')) | (b == 0xEF);
+    if !xml11 && !s.bytes().fold(false, |any, b| any | suspect(b)) {
+        return Ok(());
+    }
+    // Printable ASCII, tab and line ends are allowed in both versions;
+    // only from the first other byte on are the characters decoded and
+    // tested. That byte starts a character, as every byte before it is
+    // ASCII.
     let Some(from) = s
         .bytes()
         .position(|b| !matches!(b, 0x20..=0x7E | b'\t' | b'\n' | b'\r'))
@@ -296,23 +351,74 @@ impl<'a> Parser<'a> {
         } else {
             opened.reader
         };
-        let tap = Rc::new(RefCell::new(Vec::new()));
+        let tap = Rc::new(RefCell::new(Some(Vec::new())));
         let reader: Box<dyn BufRead + 'a> = Box::new(Tap {
             inner: input,
             seen: Rc::clone(&tap),
         });
-        Ok(Self {
+        Ok(Self::over(
+            Source::Stream(quick(reader)),
+            tap,
+            opened.detected,
+            opened.encoding,
+            options,
+        ))
+    }
+
+    /// Starts parsing a document held in memory. It reads what
+    /// [`Parser::new`] reads from the same bytes, and gives the same
+    /// events and errors; UTF-8 text (which most documents are) is read
+    /// where it lies, without a copy of every tag and text on the way.
+    ///
+    /// # Errors
+    /// As [`Parser::new`].
+    pub fn from_bytes(
+        input: &'a [u8],
+        options: ParseOptions<'a>,
+    ) -> std::result::Result<Self, XmlError> {
+        let Some((detected, skip)) = encoding::utf8_in_place(input)? else {
+            return Self::new(input, options);
+        };
+        let text = input.get(skip..).unwrap_or_default();
+        if text.starts_with("\u{feff}".as_bytes()) {
+            return Err(wf("text is not allowed outside the root element"));
+        }
+        // XML 1.1 line ends are translated before the tokenizer sees them,
+        // which a stream does.
+        if options.xml11 && declares_xml11(text) {
+            return Self::new(input, options);
+        }
+        Ok(Self::over(
+            Source::Bytes {
+                reader: quick(text),
+                input: text,
+            },
+            Rc::new(RefCell::new(None)),
+            detected,
+            "UTF-8",
+            options,
+        ))
+    }
+
+    fn over(
+        source: Source<'a>,
+        tap: Seen,
+        detected: Detected,
+        encoding: &'static str,
+        options: ParseOptions<'a>,
+    ) -> Self {
+        Self {
             options,
             frames: vec![Frame {
-                reader: quick(reader),
+                source,
                 buf: Vec::new(),
                 entity: None,
                 start_depth: 0,
                 base: options.base_uri.map(str::to_owned),
             }],
             tap,
-            detected: opened.detected,
-            encoding: opened.encoding,
+            detected,
+            encoding,
             dtd: Dtd::default(),
             budget: Budget::new(options.limits),
             state: State::Start,
@@ -322,7 +428,7 @@ impl<'a> Parser<'a> {
             bindings: Vec::new(),
             queue: VecDeque::new(),
             xml11: false,
-        })
+        }
     }
 
     /// The next event, or `None` at the end of the document.
@@ -406,86 +512,120 @@ impl<'a> Parser<'a> {
     }
 
     fn offset(&self) -> u64 {
-        self.frames
-            .first()
-            .map_or(0, |f| f.reader.buffer_position())
+        self.frames.first().map_or(0, |f| f.source.position())
     }
 
     fn step(&mut self) -> Result<()> {
         let document = self.frames.len() == 1;
-        if document {
-            self.tap.borrow_mut().clear();
+        if document && let Some(seen) = self.tap.borrow_mut().as_mut() {
+            seen.clear();
         }
         let first = self.state == State::Start;
+        let reading = self.frames.len().saturating_sub(1);
         let Some(frame) = self.frames.last_mut() else {
             self.state = State::Done;
             return Ok(());
         };
-        frame.buf.clear();
-        let raw = frame
-            .reader
-            .read_event_into(&mut frame.buf)
-            .map_err(|e| convert(&e))?
-            .into_owned();
+        // An event from a stream lies in the frame's buffer, which is
+        // taken out for as long as the event is looked at; one from text
+        // in memory lies in that text. `written` is the bytes of the
+        // event as the text has them.
+        let mut buf = std::mem::take(&mut frame.buf);
+        buf.clear();
+        let (raw, written): (Raw<'_>, Option<&'a [u8]>) = match &mut frame.source {
+            Source::Stream(reader) => (
+                reader.read_event_into(&mut buf).map_err(|e| convert(&e))?,
+                None,
+            ),
+            Source::Bytes { reader, input } => {
+                let from = reader.buffer_position();
+                let raw = reader.read_event().map_err(|e| convert(&e))?;
+                let range = usize::try_from(from)
+                    .ok()
+                    .zip(usize::try_from(reader.buffer_position()).ok());
+                (raw, range.and_then(|(from, to)| input.get(from..to)))
+            }
+        };
         if document && first && !matches!(raw, Raw::Decl(_) | Raw::Eof) {
             self.state = State::Prolog;
         }
-        match raw {
+        let done = match raw {
             Raw::Eof => self.end_of_entity(),
             Raw::Decl(d) => {
-                if !(document && first) {
-                    return Err(wf(
+                if document && first {
+                    self.state = State::Prolog;
+                    self.declaration(&d)
+                } else {
+                    Err(wf(
                         "an XML declaration is only allowed at the start of the document",
-                    ));
+                    ))
                 }
-                self.state = State::Prolog;
-                self.declaration(&d)
             }
             Raw::DocType(_) => {
-                let text = String::from_utf8(std::mem::take(&mut *self.tap.borrow_mut()))
-                    .map_err(|_| crate::error::encoding("the input is not valid UTF-8"))?;
-                self.doctype(&text, document)
+                let seen = match written {
+                    Some(written) => written.to_vec(),
+                    None => self
+                        .tap
+                        .borrow_mut()
+                        .as_mut()
+                        .map(std::mem::take)
+                        .unwrap_or_default(),
+                };
+                match String::from_utf8(seen) {
+                    Ok(text) => self.doctype(&text, document),
+                    Err(_) => Err(crate::error::encoding("the input is not valid UTF-8")),
+                }
             }
             Raw::Start(s) => self.start(&s, false),
             Raw::Empty(s) => self.start(&s, true),
             Raw::End(e) => self.end(&e),
             Raw::Text(t) => self.text(&t),
-            Raw::CData(c) => {
-                if self.elements.is_empty() {
-                    return Err(wf(
-                        "a CDATA section is only allowed inside the root element",
-                    ));
-                }
-                let text = &c;
-                check_chars(text, self.xml11, self.frames.len() == 1)?;
-                let text = self.newlines(text).into_owned();
-                self.note_content("a CDATA section", |k| k != ContentKind::Other);
-                self.queue.push_back(Event::CData(text));
-                Ok(())
-            }
-            Raw::Comment(c) => {
-                let text = &c;
-                check_chars(text, self.xml11, self.frames.len() == 1)?;
-                if text.contains("--") || text.ends_with('-') {
-                    return Err(wf("'--' is not allowed in a comment"));
-                }
-                let text = self.newlines(text).into_owned();
-                self.queue.push_back(Event::Comment(text));
-                Ok(())
-            }
-            Raw::PI(p) => {
-                let (target, data) = check_pi(&p)?;
-                if self.options.namespaces && target.contains(':') {
-                    return Err(ns(format!(
-                        "the processing-instruction target '{target}' contains ':'"
-                    )));
-                }
-                self.queue
-                    .push_back(Event::ProcessingInstruction { target, data });
-                Ok(())
-            }
+            Raw::CData(c) => self.cdata(&c),
+            Raw::Comment(c) => self.comment(&c),
+            Raw::PI(p) => self.instruction(&p),
             Raw::GeneralRef(r) => self.reference(&r),
+        };
+        // The frame that was read is still where it was, unless its
+        // entity has ended.
+        if let Some(frame) = self.frames.get_mut(reading) {
+            frame.buf = buf;
         }
+        done
+    }
+
+    fn cdata(&mut self, text: &str) -> Result<()> {
+        if self.elements.is_empty() {
+            return Err(wf(
+                "a CDATA section is only allowed inside the root element",
+            ));
+        }
+        check_chars(text, self.xml11, self.frames.len() == 1)?;
+        let text = self.newlines(text).into_owned();
+        self.note_content("a CDATA section", |k| k != ContentKind::Other);
+        self.queue.push_back(Event::CData(text));
+        Ok(())
+    }
+
+    fn comment(&mut self, text: &str) -> Result<()> {
+        check_chars(text, self.xml11, self.frames.len() == 1)?;
+        if text.contains("--") || text.ends_with('-') {
+            return Err(wf("'--' is not allowed in a comment"));
+        }
+        let text = self.newlines(text).into_owned();
+        self.queue.push_back(Event::Comment(text));
+        Ok(())
+    }
+
+    fn instruction(&mut self, text: &str) -> Result<()> {
+        let (target, data) = check_pi(text)?;
+        if self.options.namespaces && target.contains(':') {
+            return Err(ns(format!(
+                "the processing-instruction target '{target}' contains ':'"
+            )));
+        }
+        self.queue
+            .push_back(Event::ProcessingInstruction { target, data });
+        Ok(())
     }
 
     fn declaration(&mut self, body: &str) -> Result<()> {
@@ -575,7 +715,8 @@ impl<'a> Parser<'a> {
             }
             return Err(wf("text is not allowed outside the root element"));
         }
-        if raw.contains("]]>") {
+        // Looking for a byte first spares most text the search.
+        if raw.as_bytes().contains(&b']') && raw.contains("]]>") {
             return Err(wf("']]>' is not allowed in text"));
         }
         let text = self.newlines(raw).into_owned();
@@ -597,7 +738,7 @@ impl<'a> Parser<'a> {
             } else {
                 "declared with element content"
             };
-            let message = format!("'{}' is {why} but holds {what}", open.raw);
+            let message = format!("'{}' is {why} but holds {what}", open.name.lexical());
             self.dtd.model.problems.push(message);
         }
     }
@@ -674,7 +815,7 @@ impl<'a> Parser<'a> {
         }
         let reader: Box<dyn BufRead + 'a> = Box::new(Cursor::new(body.into_bytes()));
         self.frames.push(Frame {
-            reader: quick(reader),
+            source: Source::Stream(quick(reader)),
             buf: Vec::new(),
             entity: Some(name.to_owned()),
             start_depth: self.elements.len(),
@@ -701,7 +842,7 @@ impl<'a> Parser<'a> {
         if !self.elements.is_empty() {
             return Err(wf(format!(
                 "the element '{}' is not closed",
-                self.elements[self.elements.len() - 1].raw
+                self.elements[self.elements.len() - 1].name.lexical()
             )));
         }
         if self.state != State::Epilog {
@@ -717,6 +858,10 @@ impl<'a> Parser<'a> {
         }
         if self.elements.len() >= self.options.limits.max_depth {
             return Err(limit("elements are nested too deeply"));
+        }
+        if self.state != State::Root {
+            // No document type declaration can follow.
+            *self.tap.borrow_mut() = None;
         }
         self.state = State::Root;
         let (name, raw_attrs) = self.split_tag(raw)?;
@@ -807,10 +952,10 @@ impl<'a> Parser<'a> {
                     .push((prefix.clone(), (!value.is_empty()).then(|| value.clone())));
                 namespaces.push(NamespaceDecl { prefix, uri: value });
             }
-            let element = self.resolve(name, true)?;
+            let element = self.resolve(name, true, true)?;
             let mut resolved: Vec<Attribute> = Vec::with_capacity(plain.len());
             for (attr, value, written, specified, declared) in plain {
-                let name = self.resolve(&attr, false)?;
+                let name = self.resolve(&attr, false, specified)?;
                 if resolved
                     .iter()
                     .any(|a| a.name.local == name.local && a.name.uri == name.uri)
@@ -866,7 +1011,6 @@ impl<'a> Parser<'a> {
                 .copied()
                 .unwrap_or(ContentKind::Other);
             self.elements.push(Open {
-                raw: name.to_owned(),
                 name: element,
                 ns_mark,
                 content,
@@ -955,13 +1099,19 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Resolves a QName against the bindings in scope.
-    fn resolve(&self, name: &str, element: bool) -> Result<QName> {
+    /// Resolves a QName against the bindings in scope. `checked` says that
+    /// `name` is known to be a `Name`, as the names written in a tag are
+    /// ([`Parser::split_tag`]); one without a colon is then an NCName.
+    fn resolve(&self, name: &str, element: bool, checked: bool) -> Result<QName> {
         let (prefix, local) = match name.split_once(':') {
             Some((p, l)) => (Some(p), l),
             None => (None, name),
         };
-        if prefix.is_some_and(|p| !is_ncname(p)) || !is_ncname(local) {
+        let valid = match prefix {
+            Some(p) => is_ncname(p) && is_ncname(local),
+            None => checked || is_ncname(local),
+        };
+        if !valid {
             return Err(ns(format!("'{name}' is not a valid qualified name")));
         }
         let uri = match prefix {
@@ -999,10 +1149,10 @@ impl<'a> Parser<'a> {
                 "the end tag '</{raw}>' closes an element opened outside its entity"
             )));
         }
-        if open.raw != raw {
+        if !open.written_as(raw) {
             return Err(wf(format!(
                 "the end tag '</{raw}>' does not match '<{}>'",
-                open.raw
+                open.name.lexical()
             )));
         }
         let Some(open) = self.elements.pop() else {

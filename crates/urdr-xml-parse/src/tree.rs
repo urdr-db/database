@@ -32,6 +32,10 @@ use crate::{AttributeType, Event, ParseOptions, Parser};
 /// The XML namespace, bound to the `xml` prefix in every element.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
+/// A name the builder has made: the namespace URI and prefix it was made
+/// for, and the name.
+type Named = (Option<String>, Option<String>, QName);
+
 /// A namespace binding: `(prefix, uri)`.
 type Binding = (Arc<str>, Arc<str>);
 
@@ -381,7 +385,10 @@ pub struct TreeBuilder {
     text: String,
     /// The pending text is to be serialized without escaping.
     text_unescaped: bool,
-    names: HashMap<(Option<String>, Option<String>, String), QName>,
+    /// The names made so far, by local name: each with the namespace and
+    /// prefix it was made for, so a name seen again is found without a
+    /// copy of its parts.
+    names: HashMap<String, Vec<Named>>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
@@ -772,11 +779,21 @@ impl TreeBuilder {
     }
 
     fn qname(&mut self, name: &crate::QName) -> QName {
-        let key = (name.uri.clone(), name.prefix.clone(), name.local.clone());
-        self.names
-            .entry(key)
-            .or_insert_with(|| QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local))
-            .clone()
+        let same = |n: &&Named| n.0 == name.uri && n.1 == name.prefix;
+        if let Some(known) = self
+            .names
+            .get(name.local.as_str())
+            .and_then(|v| v.iter().find(same))
+        {
+            return known.2.clone();
+        }
+        let made = QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local);
+        self.names.entry(name.local.clone()).or_default().push((
+            name.uri.clone(),
+            name.prefix.clone(),
+            made.clone(),
+        ));
+        made
     }
 
     fn push(&mut self, node: Node) -> Result<u32, XmlError> {
@@ -828,7 +845,9 @@ impl TreeBuilder {
             return Ok(());
         }
         let mut node = Node::new(NodeKind::Text, NONE);
-        node.value = Some(Arc::from(std::mem::take(&mut self.text)));
+        // The buffer is kept for the next text node.
+        node.value = Some(Arc::from(self.text.as_str()));
+        self.text.clear();
         node.unescaped = unescaped;
         self.add_child(node)?;
         Ok(())
@@ -989,7 +1008,7 @@ impl TreeBuilder {
 /// The first parse error, or [`ErrorKind::Limit`] for a document too large
 /// for an in-memory tree.
 pub fn parse_tree(input: &[u8], options: ParseOptions<'_>) -> Result<Arc<Tree>, XmlError> {
-    let mut parser = Parser::new(input, options)?;
+    let mut parser = Parser::from_bytes(input, options)?;
     let mut builder = TreeBuilder::located(&options);
     while let Some(e) = parser.next_event()? {
         builder.event_of(&parser, e)?;
@@ -1008,7 +1027,7 @@ pub fn parse_document(
     input: &[u8],
     options: ParseOptions<'_>,
 ) -> Result<(Arc<Tree>, Option<crate::doctype::DocumentType>), XmlError> {
-    let mut parser = Parser::new(input, options)?;
+    let mut parser = Parser::from_bytes(input, options)?;
     let mut builder = TreeBuilder::located(&options);
     while let Some(e) = parser.next_event()? {
         builder.event_of(&parser, e)?;
