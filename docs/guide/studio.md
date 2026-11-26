@@ -1054,8 +1054,8 @@ key each action has now.
 | Rename element | F2 | F2 | F2 |
 | Select element | menu | menu | menu |
 | Go to matching tag | Ctrl+Shift+\ | Ctrl+Shift+\ | Ctrl+Shift+\ |
-| Go to id | F12 | F12 | F12 |
-| Find pointers to id | Shift+F12 | Shift+F12 | Shift+F12 |
+| Go to id, go to definition | F12 | F12 | F12 |
+| Find pointers to id, find references | Shift+F12 | Shift+F12 | Shift+F12 |
 | Comment the line | Ctrl+/ | Ctrl+Shift+, | Ctrl+/ |
 | Format | Shift+Alt+F | Ctrl+Shift+P | Shift+Alt+F |
 | Go to a line | Ctrl+G | Ctrl+L | Ctrl+G |
@@ -1129,6 +1129,34 @@ document, an IDREF its DTD declares). In the right-click menu:
 The ids Studio checks, and suggests after `#`, are described under
 [Editing documents](#editing-documents); pointers into other
 documents (`persons.xml#p1`) are not followed yet.
+
+### Definitions, references and the Outline
+
+In a stylesheet or XQuery tab, the names a module declares link to
+where they are used, in it and in the modules a stylesheet includes or
+imports, or a query imports with `import module … at`, and theirs in
+turn. That covers named templates,
+functions, global and local variables and parameters, modes, keys and
+attribute sets in XSLT, and functions and variables in XQuery. In the
+right-click menu:
+
+- **Go to definition** (F12), on a function call, a `$variable`, a
+  `call-template` name, a mode, a `key('…')` or an attribute set, goes
+  to its declaration, opening the module it is in if it is another. A
+  name declared more than once, such as a mode's templates, is listed
+  under **Found** too.
+- **Find references** (Shift+F12), on a name or its declaration, lists
+  its declaration and every use under **Found**, with the module each
+  is in when it is not this one. Click one to go to it.
+- **Show outline** opens the **Outline** tab below the editor: the
+  templates, functions, global variables and parameters, modes, keys
+  and attribute sets of this module, in order. Click one to go to it.
+
+Included and imported modules are read from the open tabs as they are
+now, saved or not, else from the project (for a project file) or from
+the database (for a stored stylesheet or query, which needs a login).
+An `href` or `at` is resolved against the tab's own file or document; in
+a tab that is neither, against the project's top folder.
 
 ### XPath colours
 

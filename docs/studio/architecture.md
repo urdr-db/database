@@ -135,6 +135,23 @@ outline of a tab arrives, the tab is checked again (`recheck`, which
 gives the linter a `checkAgain` effect so it runs on an unchanged text),
 so problems found before it get their fixes.
 
+**Definitions, references and the Outline** (ST-12c part 4). The
+extension's model, ported and kept in step: `codeNav.ts` (declarations,
+references, `resolve`, `definitions`, `references`, and `load`, which
+follows includes and imports by `new URL(href, base)`), with
+`xslSymbols.ts` and `xquerySymbols.ts` reading a module's text.
+`codeNavigation.ts` is Studio's side: the Found entries, the Outline's
+entries, and `db:/database/path` URIs for stored modules (`storedUri`,
+`storedRef`), beside `project:/path` for project files. Workbench reads
+a module from an open tab first, then the project (`find` in
+`offlineCheck.ts`) or the server (`retrieveText`), and opens another
+module's tab with the place to select once its text is in (`revealing`).
+F12 and Shift+F12 ask the workbench first (`navigate` in both editors'
+handlers); in a document tab that is no stylesheet it declines, and the
+keys go to ids and their pointers. The Outline is a tab of the bottom
+panel (Martin's choice), worked out from the text a moment after it
+changes.
+
 **XPath colours** (`xpathColours.ts`, ST-12c): the document editor's XML
 language nests the XQuery mode (`xqueryLanguage`) over the values of
 expression attributes, by name as the extension does, and over the
