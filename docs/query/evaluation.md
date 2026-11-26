@@ -1131,7 +1131,11 @@ first of the two and no longer the second. XQuery leaves the choice open
 
 Otherwise, and for the nodes of every other expression (a variable, a
 path, a call of any other function), the nodes are copied, a document
-node giving its children.
+node giving its children. A document constructor the walk reaches is not
+built either: a document node in content gives its children, so its
+content is built as children of the open node, which meanwhile takes
+what a document node takes (an attribute or namespace node there is
+`XPTY0004`).
 
 The walk also goes through `urdr:attributes-first`, which XSLT puts
 around the content of the elements it makes. The function is then not

@@ -7,7 +7,9 @@
 //! constructors an enclosed expression reaches through a sequence, a
 //! conditional, a FLWOR expression, a simple map or a pragma
 //! ([`Builder::walk`]): each node is the one its copy would be, with the
-//! namespaces the copy would have. Every other node that comes from an
+//! namespaces the copy would have. A document constructor found that way
+//! builds its content as children of the open node, as a document node
+//! in content gives its children. Every other node that comes from an
 //! enclosed expression is copied. The walk also goes through a call of
 //! `urdr:attributes-first`, which XSLT puts around the content of the
 //! elements it makes, and applies the function's rules for attributes
@@ -527,6 +529,8 @@ fn walked(op: &Op) -> bool {
             | OpKind::DynamicCall { .. }
     ) || matches!(&op.kind, OpKind::Call { function, args }
         if args.len() == 1 && is_attributes_first(function))
+        || matches!(&op.kind, OpKind::DocumentConstructor { copy, .. }
+            if copy.preserve && copy.inherit)
 }
 
 /// Whether `op` is a node constructor that [`Builder::walk`] builds into
@@ -968,10 +972,11 @@ impl<'c> Builder<'c> {
         let mut own = namespaces.clone();
         let prefix = name.prefix().unwrap_or("");
         let mut released = Vec::new();
-        match self.frames.last().filter(|_| !apart) {
-            // The root of a new tree: the namespace declaration attributes
-            // of enclosing direct constructors are in scope, unless the
-            // element's own name binds the prefix otherwise.
+        match self.frames.last().filter(|f| !apart && !f.document) {
+            // The root of a new tree, or a child of its document node:
+            // the namespace declaration attributes of enclosing direct
+            // constructors are in scope, unless the element's own name
+            // binds the prefix otherwise.
             None => {
                 for (p, u) in inherited.iter().rev() {
                     let taken = own.iter().any(|(q, _)| q == p)
@@ -1144,7 +1149,8 @@ impl<'c> Builder<'c> {
     /// that only change the static context and a call of a declared
     /// function ([`Self::walks_into`]) are walked through, and a
     /// constructor found there builds its node straight into the open
-    /// node. Any other operator is evaluated and its items are added.
+    /// node; a document constructor builds its children there. Any other
+    /// operator is evaluated and its items are added.
     ///
     /// What is computed, in which order, the errors and the nodes are
     /// those of [`Self::items`]: an element is built as a [`Region`], so
@@ -1247,6 +1253,39 @@ impl<'c> Builder<'c> {
                         f.lead = None;
                     }
                     self.leads -= 1;
+                    Ok(())
+                }
+                // A document node in the content gives its children, so
+                // its content is built as the children of the open node.
+                // While it is, the open node takes what a document node
+                // takes: no attribute, no namespace node, and no rules of
+                // a [`Lead`]. An element in it is the root of a
+                // [`Region`], as one found in the content itself is.
+                OpKind::DocumentConstructor {
+                    content,
+                    copy: within,
+                    ..
+                } if within.preserve && within.inherit && !self.frames.is_empty() => {
+                    *previous_atomic = false;
+                    self.leading_ends(copy, at)
+                        .map_err(|e| placed(e, cx, outer))?;
+                    let open = self.frames.len() - 1;
+                    let (was, lead) = match self.frames.last_mut() {
+                        Some(f) => (std::mem::replace(&mut f.document, true), f.lead.take()),
+                        None => (false, None),
+                    };
+                    if lead.is_some() {
+                        self.leads -= 1;
+                    }
+                    let mut atomic = false;
+                    self.walk(content, cx, cx, *within, content.span, &mut atomic)?;
+                    if lead.is_some() {
+                        self.leads += 1;
+                    }
+                    if let Some(f) = self.frames.get_mut(open) {
+                        f.document = was;
+                        f.lead = lead;
+                    }
                     Ok(())
                 }
                 OpKind::ElementConstructor { .. } => {
