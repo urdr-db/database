@@ -747,14 +747,29 @@ impl Analyzer<'_> {
         };
         let sp = self.expr(s, cx);
         let mut inner = cx.repeated();
-        inner.vars = inner
-            .vars
-            .bind(var_uri(name), &name.local, Binding::Plain(sp.ty, None));
+        // Beyond the spec's rules (section 19.10): streamed nodes may be
+        // tested one at a time when the test stays on each node, as
+        // `exists(E[C])` with the node as the context item may. The
+        // variable then stands for a streamed node the test may inspect.
+        let streamed = matches!(sp.posture, Posture::Striding | Posture::Crawling) && !sp.is_free();
+        let binding = if streamed {
+            Binding::Streaming(Posture::Striding, Sweep::Motionless, sp.ty)
+        } else {
+            Binding::Plain(sp.ty, None)
+        };
+        inner.vars = inner.vars.bind(var_uri(name), &name.local, binding);
         let c = if rest.is_empty() {
             self.expr(satisfies, &inner)
         } else {
             self.quantified(rest, satisfies, &inner)
         };
+        if streamed {
+            return if c.is_grounded() && c.is_motionless() {
+                Ps::new(Posture::Grounded, sp.sweep, UType::BOOLEAN)
+            } else {
+                Ps::roaming(UType::BOOLEAN)
+            };
+        }
         general_ps(
             &[
                 Operand::new(sp, Usage::Navigation),
@@ -1277,7 +1292,14 @@ impl Analyzer<'_> {
                 let (p0, s0) = general(&rest(Usage::Inspection), false);
                 if p0 == Posture::Roaming || s0 != Sweep::Motionless {
                     Ps::roaming(ret)
-                } else if p0 == Posture::Grounded {
+                } else if ps[0].posture == Posture::Grounded {
+                    // The rule asks whether P0 is grounded, but the general
+                    // rules with an inspected argument never answer anything
+                    // else, which would leave its last case (climbing) dead
+                    // and let a caller navigate down from an ancestor the
+                    // function returned. So the question is put to the first
+                    // argument itself: only a node that is not streamed
+                    // gives a grounded call.
                     Ps::grounded(ret)
                 } else {
                     Ps::new(Posture::Climbing, Sweep::Motionless, ret)

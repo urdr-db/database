@@ -1,0 +1,3 @@
+- `urdr-xslt`: the streamability analysis treats an instruction with XSLT 1.0 behaviour as roaming and free-ranging (section 3.9.1), and a call to an `ascent` function as climbing unless its first argument is grounded, so a stylesheet that copies or navigates down from what such a function returns is `XTSE3430` (X-05).
+- `urdr-xslt`: `some` and `every` may range over streamed nodes when the `satisfies` test only inspects each node (its name and attributes), an extension section 19.10 allows (X-05).
+- `urdr-qt3-runner`: a collection of the XSLT 3.0 suite is found when the suite is reached through a path with `..` in it, as the default path is (X-05).
