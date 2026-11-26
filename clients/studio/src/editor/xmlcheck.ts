@@ -6,6 +6,7 @@
 // so this check only tells the user sooner.
 
 import { format, type FormatOptions } from "./format";
+import type { Fix } from "./fixes";
 
 /** Something wrong in the text, with where it is (lines and columns
  * count from 1). */
@@ -23,6 +24,9 @@ export interface Problem {
   length?: number;
   /** The schema constraint broken, such as `cvc-datatype-valid.1.2.1`. */
   constraint?: string;
+  /** Quick fixes for a schema problem (`fixes.ts`), for the text it was
+   * found in. */
+  fixes?: Fix[];
 }
 
 const PARSERERROR_NS = ["http://www.w3.org/1999/xhtml", "http://www.mozilla.org/newlayout/xml/parsererror.xml"];

@@ -112,9 +112,9 @@ Urðr Studio is a web client for administering Urdr and trying XQuery and XPath 
 
 ### ST-12c Editing features from the VS Code extension
 - **Location:** `clients/studio` only. **Depends on:** ST-12b. **Issue:** #666.
-- **Do:** bring the Urðr-XML VS Code extension's editing features to Studio, porting its pure logic and keeping the two in step. Part 1: XPath colours in expression attributes and attribute value templates; the caret's path in the status line, with Copy XPath; Select Element and Go to Matching Tag; Format that keeps what the schema lets hold text. Part 2: TEI id links (go to an id, list its pointers, rename an id with them) and Evaluate XPath on the open document, their results in a tab of the bottom panel beside Problems (Martin's choice). Part 3: quick fixes from schema problems. Part 4: go to definition, outline and references for XSLT and XQuery across includes and imports.
+- **Do:** bring the Urðr-XML VS Code extension's editing features to Studio, porting its pure logic and keeping the two in step. Part 1: XPath colours in expression attributes and attribute value templates; the caret's path in the status line, with Copy XPath; Select Element and Go to Matching Tag; Format that keeps what the schema lets hold text. Part 2: TEI id links (go to an id, list its pointers, rename an id with them) and Evaluate XPath on the open document, their results in a tab of the bottom panel beside Problems (Martin's choice). Part 3: quick fixes from schema problems. Part 4: go to definition, outline and references for XSLT and XQuery across includes and imports, the Outline in a tab of the bottom panel (Martin's choice).
 - **Done when:** end-to-end tests cover each part.
-- **Status:** parts 1 and 2 in review (`e2e/elements.spec.ts`).
+- **Status:** parts 1 to 4 in review (`e2e/elements.spec.ts`, `e2e/codenav.spec.ts`).
 
 ### ST-13 Projects
 - **Location:** `clients/studio` only (ST-D20). **Depends on:** ST-08, ST-10. **Decisions:** ST-D15 to ST-D25.

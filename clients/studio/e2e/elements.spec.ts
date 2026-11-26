@@ -288,3 +288,24 @@ test("TEI id links: go to an id, find its pointers, rename it with them; Evaluat
   await xpath.press("Enter");
   await expect(checks.getByRole("alert")).toBeVisible();
 });
+
+test("quick fixes for schema problems: a required attribute, an element the parent does not allow", async ({ page }) => {
+  await openDoc(page);
+  const checks = page.getByRole("region", { name: "Checks" });
+  const head = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd">`;
+  await setDoc(page, `${head}Dear <hi>Ann</hi> and <nam>Bo</nam></p>`, "Dear");
+  await page.getByRole("button", { name: "Problems", exact: true }).click();
+
+  // The fixes come from the schema's outline at each problem: hi needs
+  // rend; p does not allow nam, and name is the closest it does.
+  const add = checks.getByRole("button", { name: "Add the required attribute rend" });
+  await expect(add).toBeVisible({ timeout: 15_000 });
+  await add.click();
+  await expect.poll(() => text(page)).toBe(`${head}Dear <hi rend="">Ann</hi> and <nam>Bo</nam></p>`);
+
+  const rename = checks.getByRole("button", { name: "Change to <name>" });
+  await expect(rename).toBeVisible({ timeout: 15_000 });
+  await rename.click();
+  await expect.poll(() => text(page)).toBe(`${head}Dear <hi rend="">Ann</hi> and <name>Bo</name></p>`);
+  await expect(checks.locator(".message.problem")).toHaveCount(0);
+});

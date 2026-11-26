@@ -1,0 +1,1 @@
+- `clients/studio`: Go to Definition (F12), Find References (Shift+F12) and an Outline tab in stylesheet and XQuery tabs: templates, functions, variables, parameters, modes, keys and attribute sets, across the modules a stylesheet includes or imports and a query imports, read from open tabs, the project or the database (ST-12c part 4).

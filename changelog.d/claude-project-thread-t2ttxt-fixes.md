@@ -1,0 +1,1 @@
+- `clients/studio`: quick fixes for schema problems, from the schema's outline: add a required attribute, change an element or value to one the schema allows, remove or rename an attribute it does not; Check again (F8 with XMLSpy's keys) now checks an unchanged text too (ST-12c part 3).
