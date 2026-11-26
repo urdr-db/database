@@ -180,6 +180,7 @@ impl Streamer {
         options: &TransformOptions,
     ) -> Result<StreamStats> {
         let mut run = self.start(stylesheet, parse.base_uri, out, options);
+        run.run.unnamed = parse.unnamed;
         let mut parser = Parser::new(input, parse).map_err(|e| parse_error(&e))?;
         while let Some(event) = parser.next_event().map_err(|e| parse_error(&e))? {
             if !run.started && is_node(&event) {
@@ -211,6 +212,7 @@ impl Streamer {
                 stylesheet,
                 options,
                 base_uri,
+                unnamed: false,
                 unparsed: Vec::new(),
                 element_content: ElementContent::default(),
                 writer: Writer::new(out, self.method, self.declaration.clone()),
@@ -444,6 +446,9 @@ struct Run<'a, 'w> {
     stylesheet: &'a Stylesheet,
     options: &'a TransformOptions,
     base_uri: Option<&'a str>,
+    /// `base_uri` is not the document URI as well (a document that was
+    /// sent, [`ParseOptions::unnamed`]).
+    unnamed: bool,
     /// The unparsed entities the document declares.
     unparsed: Vec<urdr_xml_parse::doctype::UnparsedEntity>,
     /// The element types the document's DTD declares with element
@@ -519,7 +524,11 @@ impl Run<'_, '_> {
     }
 
     fn builder(&self) -> TreeBuilder {
-        let mut b = TreeBuilder::new().with_document_uri(self.base_uri);
+        let mut b = if self.unnamed {
+            TreeBuilder::new().with_base_uri(self.base_uri)
+        } else {
+            TreeBuilder::new().with_document_uri(self.base_uri)
+        };
         if !self.unparsed.is_empty() {
             b.unparsed_entities(self.unparsed.clone());
         }

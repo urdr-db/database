@@ -59,6 +59,9 @@ pub struct TransformRequest {
     pub source: Option<DocumentRef>,
     /// The source document's text, when it is sent rather than stored,
     /// read as if stored at [`source`](Self::source) when that is given.
+    /// Without it the source has the stylesheet's base URI, against which
+    /// its relative references resolve, and no document URI (decision
+    /// `sent-source-base-uri`).
     pub source_text: Option<Vec<u8>>,
     /// Values of stylesheet parameters (`xsl:param` at the top level):
     /// namespace URI (empty for none), local name and value.
@@ -241,9 +244,9 @@ pub(crate) fn transform(
     }
     let space = SpaceRules::of(stylesheet);
     let context_item = match (&request.source, &request.source_text) {
-        (source, Some(text)) => Some(parse_source(
+        (_, Some(text)) => Some(parse_source(
             text,
-            source.as_ref().map(stored_uri).as_deref(),
+            sent_source(&source_base(request)),
             &space,
         )?),
         (Some(doc), None) => {
@@ -266,7 +269,10 @@ pub(crate) fn transform(
                 let text = stored.to_xml();
                 Some(parse_source(
                     text.as_bytes(),
-                    Some(&stored_uri(doc)),
+                    ParseOptions {
+                        base_uri: Some(&stored_uri(doc)),
+                        ..ParseOptions::default()
+                    },
                     &space,
                 )?)
             }
@@ -399,12 +405,9 @@ fn stream_source(
 ) -> Result<(), EngineError> {
     let cancelled = || EngineError::new(ErrorCode::CANC0001, "request cancelled by the client");
     match (&request.source, &request.source_text) {
-        (source, Some(text)) => {
-            let uri = source.as_ref().map(stored_uri);
-            let parse = ParseOptions {
-                base_uri: uri.as_deref(),
-                ..ParseOptions::default()
-            };
+        (_, Some(text)) => {
+            let base = source_base(request);
+            let parse = sent_source(&base);
             streamer
                 .run(stylesheet, &mut text.as_slice(), parse, out, options)
                 .map_err(|e| match e.code() {
@@ -486,6 +489,28 @@ fn stylesheet_base(request: &TransformRequest) -> String {
     }
 }
 
+/// Where a source that was sent is read as if it were, and whether that
+/// is its own address: the place `source` names, or else the
+/// stylesheet's base URI, so that the relative references the source
+/// holds resolve (decision `sent-source-base-uri`).
+fn source_base(request: &TransformRequest) -> (String, bool) {
+    match &request.source {
+        Some(doc) => (stored_uri(doc), true),
+        None => (stylesheet_base(request), false),
+    }
+}
+
+/// How a source that was sent is parsed: with the base URI
+/// [`source_base`] gives, which is its document URI only when it is its
+/// own address.
+fn sent_source((base, own): &(String, bool)) -> ParseOptions<'_> {
+    ParseOptions {
+        base_uri: Some(base),
+        unnamed: !own,
+        ..ParseOptions::default()
+    }
+}
+
 /// `Ok` if the stored stylesheet `doc` may run for `user`: everyone who
 /// may change it holds every privilege of `user` (decision
 /// `module-imports`, package MOD-04). Otherwise why not.
@@ -506,16 +531,12 @@ fn read_stored(
 
 /// Builds the source tree, leaving out the whitespace the stylesheet
 /// strips.
-fn parse_source(text: &[u8], base: Option<&str>, space: &SpaceRules) -> Result<Item, EngineError> {
-    let tree = urdr_xslt::parse_source(
-        text,
-        ParseOptions {
-            base_uri: base,
-            ..ParseOptions::default()
-        },
-        space,
-    )
-    .map_err(|e| {
+fn parse_source(
+    text: &[u8],
+    options: ParseOptions<'_>,
+    space: &SpaceRules,
+) -> Result<Item, EngineError> {
+    let tree = urdr_xslt::parse_source(text, options, space).map_err(|e| {
         EngineError::new(
             ErrorCode::DOC0001,
             format!(

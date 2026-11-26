@@ -342,6 +342,43 @@ fn html_output_details() {
 }
 
 #[test]
+fn unsupported_versions() {
+    // Serialization 3.1 defines the HTML method for versions 1.0 to
+    // 5.0 and the XML method for 1.0 and 1.1; a serializer that does
+    // not support the version asked for raises SESU0013.
+    let page = Sequence::one(doc("<html><body><p>x</p></body></html>"));
+    for (parameters, supported) in [
+        (&[("method", "html"), ("version", "4.01")][..], true),
+        (&[("method", "html"), ("version", "5.0")], true),
+        (&[("method", "html"), ("html-version", " 5 ")], true),
+        (&[("method", "html"), ("version", "1.0")], true),
+        (&[("method", "html"), ("version", "0.0")], false),
+        (&[("method", "html"), ("version", "6.0")], false),
+        (&[("method", "html"), ("html-version", "5.1")], false),
+        // The requested HTML version is `html-version` when both are given.
+        (
+            &[
+                ("method", "html"),
+                ("version", "9.0"),
+                ("html-version", "5.0"),
+            ],
+            true,
+        ),
+        // For XHTML `version` is the XML version.
+        (&[("method", "xhtml"), ("html-version", "5.0")], true),
+        (&[("method", "xhtml"), ("html-version", "7.0")], false),
+        (&[("method", "xhtml"), ("version", "1.0")], true),
+        (&[("method", "xhtml"), ("version", "5.0")], false),
+        (&[("method", "xml"), ("version", "1.1")], true),
+        (&[("method", "xml"), ("version", "2.0")], false),
+    ] {
+        let result = with(&page, parameters).map(|_| ());
+        let expected = if supported { Ok(()) } else { Err("SESU0013") };
+        assert_eq!(result, expected, "{parameters:?}");
+    }
+}
+
+#[test]
 fn serialization_errors() {
     let mut p = Params::default();
     let resolve = |_: &str| None;

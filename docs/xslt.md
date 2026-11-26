@@ -605,9 +605,16 @@ stylesheet text
      (`XTDE1270`), and `current-grouping-key()` in a group made by
      `group-starting-with` or `group-ending-with` is `XTDE1071`;
    - `document()` resolves a relative reference against the base URI of
-     its second argument, `XTDE1162` when that has none; without one it
-     uses the node's base URI, else the stylesheet's. Spaces in the
-     reference are escaped;
+     its second argument; without one, against the base URI of the node
+     that holds the reference, and for a string against the
+     stylesheet's. Where that node has no base URI, as a parentless text
+     node or a source parsed without one, the reference is `XTDE1162`.
+     The server and the offline transformer give a source that is sent
+     without a place the stylesheet's base URI (decision
+     `sent-source-base-uri`). Spaces in the reference are escaped;
+   - `current()` where there is no context item, as in a function body
+     or a named template the transformation starts in without a source,
+     is `XTDE1360` when the call is evaluated;
    - with XSLT 1.0 behaviour, `xsl:value-of` with a `separator` keeps
      every item, and a key declared in that mode compares its values as
      strings. Attribute value templates, variable values and sort keys

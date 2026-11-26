@@ -42,7 +42,10 @@ paper format, and the *serialization parameters* are the print settings.
   the encoding lacks never stops this method (see Encodings below).
 
 The HTML and XHTML methods write HTML5 (`<!DOCTYPE html>`) unless
-`html-version` (or, for `html`, `version`) says `4.0`. The HTML5 DOCTYPE
+`html-version` (or, for `html`, `version`) says `4.0`. The HTML version
+asked for must be between 1.0 and 5.0, the versions Serialization 3.1
+defines the methods for; another one is `SESU0013`, as is an XML version
+other than 1.0 and 1.1. The HTML5 DOCTYPE
 is written only before an `html` element the method treats as HTML (in no
 namespace or the XHTML namespace), not before an `html` in another
 namespace. With HTML5, elements in the XHTML, SVG and MathML namespaces

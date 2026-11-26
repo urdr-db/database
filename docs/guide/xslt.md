@@ -68,7 +68,10 @@ Send its text instead, with the path it *would* have: its `xsl:import`
 and `xsl:include` still find their neighbours there. Over HTTP, add
 `"text"` beside `database` and `path`; in TypeScript, `text` in the same
 object; in Rust, `Transform::sent`. A source document can be sent the
-same way, for example the unsaved text in an editor.
+same way, for example the unsaved text in an editor. A source sent
+without a path has the stylesheet's address as its base, so a relative
+reference it holds, as in `document(@href)`, resolves from the
+stylesheet.
 
 ## Imports, includes and other documents
 

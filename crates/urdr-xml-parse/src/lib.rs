@@ -301,6 +301,10 @@ pub struct ParseOptions<'r> {
     /// document is read as XML 1.0, which is what XML 1.0 asks of a 1.0
     /// processor.
     pub xml11: bool,
+    /// A tree built from the document has `base_uri` as its base URI but
+    /// no document URI: the document was sent, not read from that place,
+    /// so `fn:doc` of that URI would not give it. Off by default.
+    pub unnamed: bool,
 }
 
 impl Default for ParseOptions<'_> {
@@ -311,6 +315,7 @@ impl Default for ParseOptions<'_> {
             resolver: None,
             base_uri: None,
             xml11: false,
+            unnamed: false,
         }
     }
 }
@@ -323,6 +328,7 @@ impl std::fmt::Debug for ParseOptions<'_> {
             .field("resolver", &self.resolver.is_some())
             .field("base_uri", &self.base_uri)
             .field("xml11", &self.xml11)
+            .field("unnamed", &self.unnamed)
             .finish()
     }
 }

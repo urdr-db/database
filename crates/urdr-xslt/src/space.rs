@@ -312,7 +312,7 @@ pub fn parse_validated_source(
     keep: &SimpleContent,
 ) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::new(input, options)?;
-    let mut builder = TreeBuilder::new().with_document_uri(options.base_uri);
+    let mut builder = TreeBuilder::located(&options);
     // For each open element: whether whitespace in it is stripped, and
     // whether xml:space="preserve" is in force.
     let mut open: Vec<(bool, bool)> = Vec::new();
