@@ -782,7 +782,14 @@ inline functions and the initializers of variables are each wrapped in a
   `function-lookup(xs:QName('xs:QName'), 1)`. The namespaces are those of
   the module where the call runs; ones declared on enclosing direct
   element constructors are not seen here (a cast written as `cast as`
-  sees them);
+  sees them). A host whose expressions each have namespaces of their own
+  gives them for the comparison (`DynamicContext::expression_namespaces`,
+  asked with the span of the comparison and the prefix, and only when an
+  untyped value is cast to `xs:QName`): the XSLT processor does, so the
+  prefix resolves with the namespaces of the stylesheet element the
+  comparison is written on. The host is asked for expressions of the
+  main module only, and what it does not know (code it generated) uses
+  the module's namespaces. The same holds under the XPath 1.0 rules;
 - a decimal format name computed at run time (`format-number($n, $p,
   'a:' || $f)`): its prefix resolves with the module's namespaces, and a
   name without a prefix is in no namespace;

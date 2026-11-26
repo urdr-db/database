@@ -2523,9 +2523,31 @@ fn convert_untyped<'v>(
     } else {
         other.type_annotation().primitive()
     };
-    urdr_xsd_types::cast(a, target, &cx.prefixes())
+    urdr_xsd_types::cast(a, target, &ComparisonPrefixes { cx, span })
         .map(Cow::Owned)
         .map_err(|e| DynamicError::from_xdm(&e, span))
+}
+
+/// The namespaces a general comparison at `span` casts an untyped value
+/// to `xs:QName` with: those the host gives for the expression
+/// ([`crate::DynamicContext::expression_namespaces`]), or else those of
+/// the module whose code runs. The host knows the main module only, not a
+/// program compiled at run time.
+pub(crate) struct ComparisonPrefixes<'c, 'a> {
+    pub(crate) cx: &'c Cx<'a>,
+    pub(crate) span: Span,
+}
+
+impl urdr_xsd_types::PrefixResolver for ComparisonPrefixes<'_, '_> {
+    fn resolve(&self, prefix: &str) -> Option<String> {
+        if self.cx.q.program == 0
+            && let Some(host) = &self.cx.q.ctx.expression_namespaces
+            && let Some(bound) = host.namespace(self.span, prefix)
+        {
+            return bound;
+        }
+        self.cx.prefixes().resolve(prefix)
+    }
 }
 
 /// A value comparison of two atomic values, with strings compared under
@@ -2549,7 +2571,8 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
     }
     if xpath1 {
         let (left, right) = (values(lhs, cx)?, values(rhs, cx)?);
-        return crate::compat::general_comparison(c, left, right, span, |a, b| {
+        let prefixes = ComparisonPrefixes { cx, span };
+        return crate::compat::general_comparison(c, left, right, span, &prefixes, |a, b| {
             compare(a, b, c, cx, span)
         });
     }
