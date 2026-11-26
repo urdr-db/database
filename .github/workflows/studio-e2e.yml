@@ -5,9 +5,9 @@ name: Studio browser tests
 # scenarios, then Studio built and tested in headless Chromium. They take
 # about 10 minutes, so ordinary pull request pushes do not run them
 # (decision `studio-e2e-scope`). They run:
-#   - on every push to main, in ci.yml's TypeScript job;
-#   - before a release that ships Studio or the npm package (release.yml
-#     calls this workflow);
+#   - on a push to main (a merge) that changes Studio, the TypeScript
+#     client, the protocol or the crates Studio talks to, in ci.yml's
+#     TypeScript job;
 #   - on demand: Actions › Studio browser tests › Run workflow, on any
 #     branch or commit; or the `ci: typescript` label on a pull request.
 
@@ -18,12 +18,6 @@ on:
         description: "Branch, tag or commit to test (empty: the branch picked above)"
         type: string
         required: false
-  workflow_call:
-    inputs:
-      ref:
-        description: Commit to test
-        type: string
-        required: true
 
 permissions:
   contents: read
