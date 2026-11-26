@@ -16,7 +16,7 @@ Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--sele
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,751 | 89 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,754 | 86 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -81,10 +81,10 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 80 visible and 9 holdout tests. Of the visible ones, 30 are listed above as departures or as tests believed wrong. The others:
+- **XSLT:** 77 visible and 9 holdout tests. Of the visible ones, 30 are listed above as departures or as tests believed wrong. The others:
   - **Schemas the validator does not read yet, or validation Urdr does differently** (10): `catalog-009` (imports the schema for schemas, whose built-in types are defined twice then), `import-schema-164` (a defaulted attribute in a namespace that has no prefix on the element), `strip-space-008`, `-009` (whitespace is stripped before validation; it should be kept in elements with simple content and below a type with an assertion), `validation-0108` (an element validated against `xs:untypedAtomic` is not annotated with it), `streamable-021`, `-042`, `-043` (`xsl:source-document` validates against a schema the stylesheet does not import), `-147`, `-149`.
   - **Streamability the analysis decides differently** (7): `si-fork-953`, `streamable-141`, `su-ascent-903` and `su-shallow-descent-903` expect `XTSE3430` that is not raised; `streamable-100` to `-102` are rejected though they are streamable.
-  - **`xsl:try`** (5): `try-004`, `-018`, `-019` and `-022` ask for `$err:module` and `$err:line-number`, which are empty; `try-021` needs the result documents of a failed `xsl:try` rolled back.
+  - **`xsl:try`** (2): both have `xsl:result-document` inside `xsl:try`, and Urdr collects result documents when the transformation ends. `try-021` expects the second document with the same URI to fail where its instruction stands, so that `xsl:catch` sees `XTDE1490`; `try-022` expects a document that was finished before the error to stay when the `xsl:try` is rolled back.
   - **`fn:transform` and `fn:load-xquery-module` inside a stylesheet** (8): `transform-001` (expects `FOXT0002` for a stylesheet that cannot be read, where Urdr answers `FOXT0003`), `-004`, `-006`, `-007`, `-008` (packages, a static expression, error codes), `load-xquery-module-002` to `-004` (the runner supplies no query modules).
   - **Serialization** (2): `output-0707` and `result-document-1407` expect the adaptive method to write a comment with a character its encoding does not have, which is `SERE0008`.
   - **Numbering** (3): `number-0111`, `-0901`, `-0902`.

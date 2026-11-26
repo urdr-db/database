@@ -38,6 +38,7 @@ use crate::compile::{Instr, LiteralElement, Stylesheet, Value, XslElement};
 use crate::error::{Result, XsltError};
 use crate::names::{ERR_NS, FN_NS, XS_NS, XSLT_NS};
 use crate::package::ComponentKind;
+use crate::tree::Pos;
 use crate::xpath::{AvtPart, for_each_operand, resolve_qname, walk_exprs};
 
 /// The namespace of the functions and variables the generated module
@@ -81,6 +82,12 @@ pub struct Generated {
     /// The namespaces of each `xsl:result-document`, by the index its
     /// marker carries, for the names in its `format` and settings.
     pub result_document_names: Vec<crate::xpath::NameContext>,
+    /// Where the instructions are whose generated code carries a span
+    /// past the expression texts ([`XPathText::past`]): the span that
+    /// starts `i` past them belongs to the instruction at `places[i]`.
+    ///
+    /// [`XPathText::past`]: crate::xpath::XPathText::past
+    pub places: Vec<Pos>,
     /// The name of each mode, by the index a streaming marker carries.
     pub mode_names: Vec<Option<QName>>,
     /// The `on-no-match` of each mode, by the same index.
@@ -111,7 +118,7 @@ pub struct StreamGen {
     pub modes: Vec<Option<QName>>,
     /// The template rules that need their node whole, by the position of
     /// their `xsl:template` element.
-    pub bursts: Vec<crate::tree::Pos>,
+    pub bursts: Vec<Pos>,
     /// The match patterns of the rules of the streamed modes, with their
     /// mode (`None`: `#all`).
     pub patterns: Vec<(Option<Option<QName>>, Expr)>,
@@ -165,6 +172,26 @@ pub fn holeable(x: &XslElement) -> Option<&'static str> {
 
 fn sp() -> Span {
     Span::default()
+}
+
+/// The span of generated code that belongs to no instruction: an error
+/// it raises again in a `catch` keeps the place it was first raised in
+/// ([`urdr_xq_exec::DynamicContext::error_places`]).
+const NO_PLACE: Span = Span {
+    start: u32::MAX,
+    end: u32::MAX,
+};
+
+/// Gives the generated expressions of `e` the span `at`. An expression
+/// written in the stylesheet has its own span, as have the expressions of
+/// an instruction inside this one, so those and what is below them stay
+/// as they are.
+fn stamp(e: &mut Expr, at: Span) {
+    if e.span != sp() {
+        return;
+    }
+    e.span = at;
+    for_each_operand(e, &mut |x| stamp(x, at));
 }
 
 fn ex(kind: ExprKind) -> Expr {
@@ -570,7 +597,19 @@ fn xslt_error_codes(e: Expr) -> Expr {
         xtte0780 = code("XTTE0780"),
     );
     match parse_template(&text, vec![("_e", e.clone())]) {
-        Ok(t) => t,
+        Ok(mut t) => {
+            // The error raised again is one of the place it came from,
+            // not of the `xsl:try`.
+            if let ExprKind::TryCatch { catches, .. } = &mut t.kind {
+                for c in catches {
+                    let _ = walk_exprs(&mut c.body, &mut |x| {
+                        x.span = NO_PLACE;
+                        Ok(())
+                    });
+                }
+            }
+            t
+        }
         Err(_) => e,
     }
 }
@@ -732,8 +771,14 @@ pub(crate) fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Exp
         )
     })?;
     let holes: HashMap<&str, Expr> = holes.into_iter().collect();
+    // The spans of the template are offsets into its own text. What goes
+    // into the holes keeps its spans, which say where in the stylesheet
+    // it is from.
     let _ = walk_exprs(&mut e, &mut |x| {
         x.span = sp();
+        Ok(())
+    });
+    let _ = walk_exprs(&mut e, &mut |x| {
         if let ExprKind::VarRef(n) = &x.kind
             && n.uri.as_deref() == Some(GEN_NS)
             && let Some(h) = holes.get(n.local.as_str())
@@ -2275,6 +2320,8 @@ struct Gen<'s> {
     iterations: Vec<String>,
     /// See [`Generated::result_document_names`].
     result_document_names: Vec<crate::xpath::NameContext>,
+    /// See [`Generated::places`].
+    places: Vec<Pos>,
     /// The functions that index the nodes `xsl:number level="any"`
     /// counts, one per instruction that can use one (`nx{i}`), and the
     /// search over them; see [`Gen::number`].
@@ -2406,6 +2453,7 @@ pub fn generate_with(
         attribute_sets: Vec::new(),
         iterations: Vec::new(),
         result_document_names: Vec::new(),
+        places: Vec::new(),
         number_indexes: Vec::new(),
         nbefore_declared: false,
         reads_state: None,
@@ -2585,7 +2633,7 @@ pub fn generate_with(
                 name: name(&n.0, &n.1),
                 ty: None,
                 external: false,
-                value: Some(coerce(var(external), ty.as_ref(), "XTTE0570")),
+                value: Some(g.placed_at(coerce(var(external), ty.as_ref(), "XTTE0570"), d.pos)),
                 span: sp(),
             });
         } else if is_param {
@@ -2616,7 +2664,7 @@ pub fn generate_with(
                 name: name(&n.0, &n.1),
                 ty: None,
                 external: false,
-                value: Some(coerce(var(external), ty.as_ref(), "XTTE0590")),
+                value: Some(g.placed_at(coerce(var(external), ty.as_ref(), "XTTE0590"), d.pos)),
                 span: sp(),
             });
         } else {
@@ -2625,7 +2673,7 @@ pub fn generate_with(
                 name: name(&n.0, &n.1),
                 ty: None,
                 external: false,
-                value: Some(coerce(value, ty.as_ref(), "XTTE0570")),
+                value: Some(g.placed_at(coerce(value, ty.as_ref(), "XTTE0570"), d.pos)),
                 span: sp(),
             });
         }
@@ -2891,6 +2939,7 @@ pub fn generate_with(
         },
         params,
         result_document_names: g.result_document_names,
+        places: g.places,
         mode_names: g.modes.iter().map(|(n, _)| n.clone()).collect(),
         mode_on_no_match: g.modes.iter().map(|(_, m)| m.on_no_match.clone()).collect(),
     })
@@ -4073,6 +4122,7 @@ impl<'s> Gen<'s> {
                 coerce(call(MAP_NS, "get", vec![map, key]), ty.as_ref(), "XTTE0590"),
                 default,
             );
+            let value = self.placed_at(value, p.pos);
             bindings.push(LetBinding {
                 var: name(&pn.0, &pn.1),
                 ty: None,
@@ -4133,6 +4183,9 @@ impl<'s> Gen<'s> {
         if is_abstract(e) {
             result = abstract_call(e);
         }
+        // What is left is the template's own: the checks of its result
+        // and of its context item.
+        let result = self.placed_at(result, e.pos);
         self.in_template = false;
         self.current_mode = None;
         self.current_rule = None;
@@ -5433,7 +5486,7 @@ impl Gen<'_> {
             {
                 let n = qname_of(x, "name").unwrap_or_default();
                 let value = self.variable_value(x)?;
-                let value = coerce(value, type_attr(x).as_ref(), "XTTE0570");
+                let value = self.placed_at(coerce(value, type_attr(x).as_ref(), "XTTE0570"), x.pos);
                 let mut rest = self.constructor(&instrs[k + 1..])?;
                 let v = name(&n.0, &n.1);
                 // A variable nothing refers to is not evaluated, as XPath
@@ -5497,7 +5550,8 @@ impl Gen<'_> {
                 (Instr::Xsl(x), None) if x.name == "variable" => {
                     let n = qname_of(x, "name").unwrap_or_default();
                     let value = self.variable_value(x)?;
-                    let value = coerce(value, type_attr(x).as_ref(), "XTTE0570");
+                    let value =
+                        self.placed_at(coerce(value, type_attr(x).as_ref(), "XTTE0570"), x.pos);
                     let v = name(&n.0, &n.1);
                     for l in &mut later {
                         l.push(v.clone());
@@ -5592,12 +5646,37 @@ impl Gen<'_> {
     }
 
     fn instruction(&mut self, i: &Instr) -> Result<Expr> {
-        let base = match i {
-            Instr::Literal(l) => l.settings.base_uri.clone(),
-            Instr::Xsl(x) => x.settings.base_uri.clone(),
-            _ => String::new(),
+        let (base, pos) = match i {
+            Instr::Literal(l) => (l.settings.base_uri.clone(), l.pos),
+            Instr::Xsl(x) => (x.settings.base_uri.clone(), x.pos),
+            Instr::Unknown(u) => (String::new(), u.pos),
+            Instr::Text(_, pos) | Instr::TextTemplate(_, pos) => (String::new(), *pos),
         };
-        self.with_base(&base, |g| g.instruction_here(i))
+        let mut e = self.with_base(&base, |g| g.instruction_here(i))?;
+        self.placed(&mut e, pos);
+        Ok(e)
+    }
+
+    /// `e`, [`Gen::placed`] at `pos`.
+    fn placed_at(&mut self, mut e: Expr, pos: Pos) -> Expr {
+        self.placed(&mut e, pos);
+        e
+    }
+
+    /// Marks the code generated for the instruction at `pos` as its code,
+    /// so that an error it raises can be reported there (`$err:module`
+    /// and `$err:line-number` in `xsl:catch`).
+    fn placed(&mut self, e: &mut Expr, pos: Pos) {
+        if e.span != sp() {
+            return;
+        }
+        let at = self
+            .s
+            .xpath
+            .past()
+            .saturating_add(u32::try_from(self.places.len()).unwrap_or(u32::MAX));
+        self.places.push(pos);
+        stamp(e, Span { start: at, end: at });
     }
 
     /// What `f` generates, run with the static base URI `base` (section

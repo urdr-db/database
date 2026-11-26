@@ -327,6 +327,35 @@ pub struct DynamicContext {
     /// in scope: a name in the query, such as `validate type` or
     /// `element(*, T)`, still needs `import schema`.
     pub validation_schemas: Vec<Arc<urdr_xml_validate::xsd::Schema>>,
+    /// Tells a `catch` clause where in the host's source an error was
+    /// raised (`$err:module`, `$err:line-number`, `$err:column-number`).
+    /// `None` leaves the three empty. The XSLT processor uses it for
+    /// `xsl:catch`. An error that a `catch` clause raises in code with no
+    /// place takes over the span of the error the clause caught: so code
+    /// the host generates can raise an error again under another code
+    /// and keep where it came from.
+    pub error_places: Option<Arc<dyn ErrorPlaces>>,
+}
+
+/// Where in the source an error was raised: the values a `catch` clause
+/// sees as `$err:module`, `$err:line-number` and `$err:column-number`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ErrorPlace {
+    /// The URI of the module.
+    pub module: String,
+    /// The line, from 1.
+    pub line: u32,
+    /// The column, from 1.
+    pub column: u32,
+}
+
+/// Turns the span of an expression into its place in the source the host
+/// compiled the query from ([`DynamicContext::error_places`]).
+pub trait ErrorPlaces: fmt::Debug + Send + Sync {
+    /// The place of the expression at `span` of the main module, or `None`
+    /// for an expression that is not written in the host's source, such
+    /// as code the host generated.
+    fn place(&self, span: Span) -> Option<ErrorPlace>;
 }
 
 /// Where `fn:trace` output goes ([`DynamicContext::trace`]).
