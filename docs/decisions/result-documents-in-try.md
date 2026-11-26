@@ -27,10 +27,14 @@ Taken on 26 Nov 2026, from the maintainer's answer on a decision card
   a finished result document and refuses a URI that is taken;
   `urdr:result-documents()` gives what was noted
   ([functions](../guide/functions.md#result-documents-that-outlive-a-caught-error-urdrresult-document)).
-- **Status.** The evaluator has the two functions. Stylesheets use them
-  from the change that follows; until then a caught error still drops
-  the result documents of its `xsl:try`, and `try-021` and `try-022`
-  fail.
+- **Stylesheets.** A stylesheet with both `xsl:result-document` and
+  `xsl:try` passes each finished result document through
+  `urdr:result-document` and ends by handing over
+  `urdr:result-documents()`, from which the transformation adds the
+  documents a caught error dropped from the result
+  ([how stylesheets run](../xslt.md)). Other stylesheets do not use the
+  functions: nothing can drop their result documents, and two with one
+  URI are found when the transformation ends.
 - Rejected: rolling the result documents back with the rest, so that a
   caught error leaves nothing behind. It is easier to reason about, and
   it is what Urdr did; it fails `try-022`.

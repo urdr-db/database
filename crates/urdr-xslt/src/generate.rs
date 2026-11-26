@@ -1679,6 +1679,18 @@ fn uses_result_documents(s: &Stylesheet) -> bool {
     s.declarations.iter().any(|d| any(&d.element.children))
 }
 
+/// Whether any template or function of the stylesheet has an `xsl:try`.
+fn uses_try(s: &Stylesheet) -> bool {
+    fn any(instrs: &[Instr]) -> bool {
+        instrs.iter().any(|i| match i {
+            Instr::Xsl(x) => x.name == "try" || any(&x.children),
+            Instr::Literal(l) => any(&l.children),
+            _ => false,
+        })
+    }
+    s.declarations.iter().any(|d| any(&d.element.children))
+}
+
 /// Whether the items `e` gives may include an `xsl:result-document`
 /// marker. It is `false` only where the shape of `e` shows that it gives
 /// nodes and strings made on the spot: text, attribute, comment,
@@ -2289,6 +2301,15 @@ struct Gen<'s> {
     /// Whether the stylesheet has `xsl:result-document`, whose markers
     /// must rise out of the content of nodes.
     lift: bool,
+    /// Whether the stylesheet has both `xsl:result-document` and
+    /// `xsl:try`. A caught error drops the value of its `xsl:try`, and
+    /// the markers of the result documents in it; a result document that
+    /// was finished stays all the same (decision
+    /// `result-documents-in-try`). So each marker is also noted with the
+    /// evaluator (`urdr:result-document`), which refuses a URI that is
+    /// taken where the instruction stands, and the module ends by handing
+    /// over what was noted ([`FINISHED_KEY`]).
+    keep_finished: bool,
     /// The content of the instruction being generated, bound to a
     /// variable whose `xsl:result-document` markers [`Gen::xsl`] puts
     /// beside the node it makes.
@@ -2381,6 +2402,7 @@ pub fn generate_with(
         all_modes: Vec::new(),
         in_template: false,
         lift: uses_result_documents(s),
+        keep_finished: uses_result_documents(s) && uses_try(s),
         pending_lift: None,
         temporary: false,
         raw_result: false,
@@ -2832,6 +2854,18 @@ pub fn generate_with(
     let body = match global_context_item(s)? {
         Some(check) => seq(vec![check, body]),
         None => body,
+    };
+    // The result documents the run finished, after everything else: a
+    // caught error may have dropped some from the result itself.
+    let body = if g.keep_finished {
+        let finished = call(
+            urdr_xq_functions::URDR_NAMESPACE,
+            "result-documents",
+            vec![],
+        );
+        seq(vec![body, map_of(vec![(FINISHED_KEY.into(), finished)])])
+    } else {
+        body
     };
     // `current-group()` and `current-grouping-key()` still here are
     // outside any group: `xsl:for-each-group` bound its own.
@@ -6601,6 +6635,17 @@ impl Gen<'_> {
     }
 }
 
+/// The key of the one map a generated module puts at the end of its
+/// result when the stylesheet has `xsl:result-document` and `xsl:try`:
+/// the markers of every result document the run finished, those a
+/// caught error dropped from the result among them (`Gen::keep_finished`).
+pub const FINISHED_KEY: &str = "#finished-result-documents";
+
+/// The key under which such a stylesheet's marker carries the URI its
+/// result document took, resolved against the base output URI: no two
+/// finished markers of a run have the same one.
+pub const TAKEN_URI_KEY: &str = "uri";
+
 /// The key of the marker maps `xsl:result-document` leaves in the result.
 pub const RESULT_DOCUMENT_KEY: &str = "#result-document";
 /// The `fn:trace` label of `xsl:message` output.
@@ -7888,7 +7933,7 @@ impl Gen<'_> {
                         validated.apply(ex(ExprKind::CompDocument(Some(Box::new(nodes)))))?;
                     (var(v.clone()), Some((v, c, checked)))
                 };
-                let marker = map_of(vec![
+                let mut entries = vec![
                     (RESULT_DOCUMENT_KEY.into(), var(h.clone())),
                     ("format".into(), fn_("string", vec![format])),
                     ("settings".into(), map_of(settings)),
@@ -7901,7 +7946,40 @@ impl Gen<'_> {
                     ("value".into(), c),
                     // How `transform` validates that document.
                     ("validation".into(), string(&validation)),
-                ]);
+                ];
+                // With `xsl:try` in the stylesheet, the finished result
+                // document is noted for the run under its URI: a second
+                // one with that URI fails here (`XTDE1490`), where an
+                // `xsl:catch` sees it, and a caught error later on does
+                // not undo this one (decision `result-documents-in-try`).
+                // The content is evaluated first, as an argument of the
+                // map, so a result document whose content fails is never
+                // noted.
+                let marker = if self.keep_finished {
+                    let u = self.fresh("uri");
+                    entries.push((TAKEN_URI_KEY.into(), var(u.clone())));
+                    let uri = parse_template(
+                        &format!(
+                            "let $Q{{{GEN_NS}}}b := $Q{{{GEN_NS}}}{BASE_OUTPUT_VAR} return \
+                             if (exists($Q{{{GEN_NS}}}b)) then string(resolve-uri($Q{{{GEN_NS}}}_h, $Q{{{GEN_NS}}}b)) \
+                             else $Q{{{GEN_NS}}}_h"
+                        ),
+                        vec![("_h", var(h.clone()))],
+                    )?;
+                    let_(
+                        u.clone(),
+                        // An `href` that cannot be resolved names the
+                        // result as it is written.
+                        try_(uri, var(h.clone())),
+                        call(
+                            urdr_xq_functions::URDR_NAMESPACE,
+                            "result-document",
+                            vec![var(u), map_of(entries)],
+                        ),
+                    )
+                } else {
+                    map_of(entries)
+                };
                 let marker = match check {
                     Some((v, c, checked)) => {
                         let_(v, c, if_(fn_("empty", vec![checked]), empty(), marker))
