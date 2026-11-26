@@ -130,6 +130,10 @@ pub(crate) struct Out<'p> {
     form: NormalizationForm,
     /// Markup is XML 1.0, which has no way to write the C0 controls.
     xml10: bool,
+    /// A character the encoding lacks is written as a character
+    /// reference also where the syntax has none, instead of `SERE0008`
+    /// (the adaptive method; see [`Out::recovering`]).
+    recover: bool,
 }
 
 impl<'p> Out<'p> {
@@ -141,7 +145,32 @@ impl<'p> Out<'p> {
             maps: &params.character_maps,
             form: params.normalization_form,
             xml10: params.version.as_deref() != Some("1.1"),
+            recover: false,
         })
+    }
+
+    /// The same writer for the adaptive method, which may recover from
+    /// serialization errors (Serialization 3.1, section 10: the behavior
+    /// is implementation-defined). A character the encoding lacks is
+    /// written as a hexadecimal character reference wherever it stands:
+    /// in a comment, a name or an atomic value too. The reference is the
+    /// error indicator; the output is for a person to read, not to parse.
+    pub(crate) fn recovering(mut self) -> Self {
+        self.recover = true;
+        self
+    }
+
+    /// Writes `c`, which the encoding lacks, where no reference is
+    /// allowed.
+    ///
+    /// # Errors
+    /// `SERE0008`, unless this writer recovers.
+    fn lacking(&mut self, c: char) -> XdmResult<()> {
+        if !self.recover {
+            return Err(not_encodable(c));
+        }
+        self.buf.push_str(&format!("&#x{:X};", u32::from(c)));
+        Ok(())
     }
 
     /// Whether the output encoding holds `c`.
@@ -166,10 +195,17 @@ impl<'p> Out<'p> {
     /// # Errors
     /// `SERE0008` when the encoding lacks one of its characters.
     pub(crate) fn raw(&mut self, s: &str) -> XdmResult<()> {
-        if let Some(c) = s.chars().find(|c| !self.encodable(*c)) {
-            return Err(not_encodable(c));
+        if s.chars().all(|c| self.encodable(c)) {
+            self.buf.push_str(s);
+            return Ok(());
         }
-        self.buf.push_str(s);
+        for c in s.chars() {
+            if self.encodable(c) {
+                self.buf.push(c);
+            } else {
+                self.lacking(c)?;
+            }
+        }
         Ok(())
     }
 
@@ -258,10 +294,11 @@ impl<'p> Out<'p> {
             let n = u32::from(c);
             let reference = match (escape, c) {
                 (Escape::None, _) => {
-                    if !self.encodable(c) {
-                        return Err(not_encodable(c));
+                    if self.encodable(c) {
+                        self.buf.push(c);
+                    } else {
+                        self.lacking(c)?;
                     }
-                    self.buf.push(c);
                     continue;
                 }
                 (_, '&') if escape == Escape::HtmlAttribute && chars.peek() == Some(&'{') => {
@@ -306,7 +343,7 @@ impl<'p> Out<'p> {
     }
 }
 
-pub(crate) fn not_encodable(c: char) -> XdmError {
+fn not_encodable(c: char) -> XdmError {
     XdmError::new(
         "SERE0008",
         format!(

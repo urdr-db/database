@@ -38,7 +38,8 @@ paper format, and the *serialization parameters* are the print settings.
   document, element, text, comment or processing instruction is written
   by the XML method with the parameters as they are, so with an XML
   declaration unless `omit-xml-declaration` is set. Queries and
-  `fn:serialize` set it by default; `xsl:output` does not.
+  `fn:serialize` set it by default; `xsl:output` does not. A character
+  the encoding lacks never stops this method (see Encodings below).
 
 The HTML and XHTML methods write HTML5 (`<!DOCTYPE html>`) unless
 `html-version` (or, for `html`, `version`) says `4.0`. The HTML5 DOCTYPE
@@ -71,6 +72,12 @@ A few behaviours the specification leaves to the implementation:
   the encoding lacks becomes a character reference (`&#xE9;`) in text and
   attributes, a `\uXXXX` escape in JSON, and an error (`SERE0008`) where
   neither is possible, such as in a comment or with the `text` method.
+  The `adaptive` method raises no such error: there the character
+  reference is written in those places too (`<!--&#xAA;-->`, `"&#xAA;"`
+  for a string). The method is for a person to read, it is meant to write
+  any value without a serialization error, and Serialization 3.1
+  (section 10) leaves it to the implementation what happens when one
+  would arise.
   Other encodings are `SESU0007`.
 - **Text with escaping disabled** (XSLT's `disable-output-escaping`,
   decision `disable-output-escaping`): a text node marked by

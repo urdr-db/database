@@ -28,7 +28,9 @@
 //! - Characters the output encoding cannot hold are written as hexadecimal
 //!   character references (`&#xE9;`) in text and attribute values, as
 //!   `\uXXXX` in JSON strings, and are an error (`SERE0008`) in names,
-//!   comments and with the text method.
+//!   comments and with the text method. The adaptive method raises no
+//!   such error (Serialization 3.1, section 10, leaves recovery to the
+//!   implementation): it writes the character reference there too.
 //! - Without `html-version`, the HTML and XHTML methods write HTML5.
 //! - `fully-normalized` is written as NFC.
 //!
@@ -83,11 +85,32 @@ use crate::output::Out;
 /// The serialization errors of Serialization 3.1: `SENR0001` for items the
 /// method cannot write (such as a lone attribute with the XML method),
 /// `SERE0008` for a character the encoding cannot hold where no reference
-/// is possible, `SERE0020` to `SERE0023` for values JSON cannot hold,
+/// is possible (not with the adaptive method, which writes a reference
+/// there too), `SERE0020` to `SERE0023` for values JSON cannot hold,
 /// `SEPM0009` and `SEPM0010` for contradicting parameters, and `SESU0007`
 /// and `SESU0013` for an encoding or version Urdr does not support.
 pub fn serialize(sequence: &Sequence, params: &Params) -> XdmResult<String> {
-    let mut out = Out::new(params)?;
+    let out = Out::new(params)?;
+    write(
+        sequence,
+        params,
+        // The adaptive method recovers from a character its encoding
+        // lacks; see `Out::recovering`.
+        if matches!(params.method, Method::Adaptive) {
+            out.recovering()
+        } else {
+            out
+        },
+    )
+}
+
+/// Writes `sequence` to `out` with the method of `params`, and gives the
+/// text back.
+pub(crate) fn write<'p>(
+    sequence: &Sequence,
+    params: &'p Params,
+    mut out: Out<'p>,
+) -> XdmResult<String> {
     match params.method {
         Method::Xml | Method::Xhtml | Method::Html => {
             let parts = markup::normalize(sequence, params.item_separator.as_deref())?;
