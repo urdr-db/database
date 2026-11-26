@@ -262,6 +262,28 @@ XSLT processors leave them off: `\assertions on` in the shell,
 failed assertion stops the run with `err:XTMM9001`, or the code it
 names, and its message comes back like the others.
 
+## Writing text as it is (`disable-output-escaping`)
+
+When XSLT writes text, it escapes the characters that mean markup, so a
+`<` in your text comes out as `&lt;` and the result stays well-formed.
+Sometimes you hold markup as text, for example an HTML snippet kept in
+an attribute, and want it written as markup. `disable-output-escaping="yes"`
+on `xsl:text` or `xsl:value-of` writes that text without escaping:
+
+```xml
+<xsl:value-of select="@snippet" disable-output-escaping="yes"/>
+```
+
+Use it with care: the result is only well-formed if the text is. The
+attribute works for every output method, also inside a
+`cdata-section-elements` element, and for streamed transforms. As the
+standard says, it has no effect where the text goes into a variable, a
+function result or a key rather than into the output; there the text
+keeps its escaping. There is no setting for it on the server; it is
+always on. From a query, `urdr:unescaped-text($text)` makes such text
+([Urdr's own functions](functions.md#text-written-without-escaping-urdrunescaped-text)).
+Decision `disable-output-escaping`.
+
 ## XPath from a string (`xsl:evaluate`)
 
 `xsl:evaluate` runs an XPath expression that the stylesheet only knows
@@ -321,7 +343,8 @@ error code: [`docs/xslt.md`](../xslt.md#schema-awareness).
   processor (are the parts marked streamable really streamable?
   `err:XTSE3430` if not) exists as `CompileOptions::streamability`; the
   server leaves it off, so such stylesheets simply run.
-- Some of schema-aware XSLT: schema location hints (`xsi:schemaLocation`)
-  in the documents validated, and checking ENTITY values against a
-  document's unparsed entities.
+- Some of schema-aware XSLT: following schema location hints
+  (`xsi:schemaLocation`) in the documents validated. A hint for a
+  namespace the stylesheet's schemas already cover is ignored; a hint
+  for any other namespace is still reported as not supported.
 - Packages in another database than the stylesheet's.
