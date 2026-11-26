@@ -45,6 +45,7 @@ mod load;
 mod random;
 mod resources;
 mod schema_xpath;
+mod stack;
 mod update;
 mod validate;
 mod validation;
@@ -59,6 +60,7 @@ use std::time::Instant;
 pub use file::{file_uri_path, writes_files};
 pub use functions::builtin_schema_documents;
 pub use schema_xpath::SchemaXPath;
+pub use stack::set_thread_stack;
 pub use urdr_xq_functions::FILE_NAMESPACE;
 pub use urdr_xq_plan::{ERR_NAMESPACE, Span, URDR_NAMESPACE, VarName};
 
@@ -293,10 +295,16 @@ pub struct DynamicContext {
     /// caller that waits between items should not use a deadline here.
     pub interrupt: Interrupt,
     /// How deeply function calls may nest before the query stops with
-    /// `urdr:LIMT0002`; `None` means 200. Each level takes stack space on
-    /// the evaluating thread (roughly 8 KB in a release build and 16 KB in
-    /// a debug build for a simple recursive function), so raise it only on
-    /// a thread with a matching stack.
+    /// `urdr:LIMT0002`. `None` means 200 on a thread that has not said
+    /// how much stack it has, and no count on one that has
+    /// ([`set_thread_stack`]), where the stack itself is the limit. Each
+    /// level takes stack on the evaluating thread: 6 to 22 KB in a
+    /// release build and 35 to 150 KB in a debug build, by what the
+    /// function does between being called and calling again. So 200
+    /// levels can take 4.4 MiB in a release build, more than the 2 MiB of
+    /// a thread Rust or Tokio starts by default: a host evaluates on a
+    /// thread with room for the count, sets a smaller one, or lets the
+    /// thread say what it has.
     pub max_call_depth: Option<usize>,
     /// Decimal formats of the static context supplied by the host, for
     /// `fn:format-number`. Formats the query declares take precedence.

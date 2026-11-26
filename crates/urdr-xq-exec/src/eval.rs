@@ -377,7 +377,8 @@ fn system_now(_timezone: i16) -> urdr_xdm::XdmResult<urdr_xdm::DateTime> {
     ))
 }
 
-/// The default of [`DynamicContext::max_call_depth`].
+/// The default of [`DynamicContext::max_call_depth`] on a thread that
+/// has not said how much stack it has ([`crate::set_thread_stack`]).
 pub(crate) const DEFAULT_CALL_DEPTH: usize = 200;
 
 /// Marks one level of function call nesting until dropped.
@@ -390,22 +391,36 @@ impl Drop for Depth<'_> {
 }
 
 impl Query<'_> {
-    /// Enters a function call.
+    /// Enters a function call: `urdr:LIMT0002` if the calls are nested
+    /// too deeply. On a thread that has said how much stack it has
+    /// ([`crate::set_thread_stack`]) that is when the stack is used up to
+    /// its reserve; on any other thread it is a count.
     pub(crate) fn enter(&self, span: Span) -> R<Depth<'_>> {
         let depth = self.depth.get() + 1;
-        if depth > self.ctx.max_call_depth.unwrap_or(DEFAULT_CALL_DEPTH) {
-            return Err(DynamicError {
-                namespace: crate::URDR_NAMESPACE,
-                code: "LIMT0002",
-                message: "function calls are nested too deeply".into(),
-                span,
-                raised: None,
-                global: false,
-                module: None,
-            });
+        let too_deep = match (self.ctx.max_call_depth, crate::stack::spent()) {
+            (Some(most), spent) => depth > most || spent == Some(true),
+            (None, Some(spent)) => spent,
+            (None, None) => depth > DEFAULT_CALL_DEPTH,
+        };
+        if too_deep {
+            return Err(nested_too_deeply(span));
         }
         self.depth.set(depth);
         Ok(Depth(&self.depth))
+    }
+}
+
+/// `urdr:LIMT0002`.
+#[cold]
+fn nested_too_deeply(span: Span) -> DynamicError {
+    DynamicError {
+        namespace: crate::URDR_NAMESPACE,
+        code: "LIMT0002",
+        message: "function calls are nested too deeply".into(),
+        span,
+        raised: None,
+        global: false,
+        module: None,
     }
 }
 

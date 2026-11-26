@@ -6,9 +6,10 @@
 //! (function conversion rules: atomization, untyped values cast, numeric
 //! and URI promotion), then evaluates the body with only the parameters
 //! (and, for an inline function, the variables it closes over) in scope
-//! and no focus. Calls nest at most `DynamicContext::max_call_depth`
-//! deep; deeper recursion stops the query with `urdr:LIMT0002` instead of
-//! overflowing the stack.
+//! and no focus. Calls nest as deeply as the stack of a thread that has
+//! said how much it has allows (`set_thread_stack`), or else at most
+//! `DynamicContext::max_call_depth` deep; deeper recursion stops the
+//! query with `urdr:LIMT0002` instead of overflowing the stack.
 
 use std::cmp::Ordering;
 use std::rc::Rc;

@@ -1049,10 +1049,52 @@ long list in a loop does not copy the list each time, and a filter over
 the parameter sees the same sequence on every call (see the lookup
 tables under [Evaluation](#evaluation-p1-03-decision-27)).
 
-Each nested call uses stack on the evaluating thread, so calls may nest
-only `DynamicContext::max_call_depth` deep (200 by default); deeper
-recursion stops the query with `urdr:LIMT0002`, which `try`/`catch` does
-not catch. The QT3 runner, whose thread has a 512 MB stack, allows 20,000.
+Each nested call uses stack on the evaluating thread, and a stack that
+overflows aborts the whole process. So calls may nest only so deep, and
+deeper recursion stops the query with `urdr:LIMT0002`, which
+`try`/`catch` does not catch. How deep is decided in one of two ways.
+
+A thread that knows its stack says so once, where it starts:
+`urdr_xq_exec::set_thread_stack(bytes)`. On such a thread the evaluator
+measures. At each call it takes the address of a local variable and
+compares it with the highest such address it has seen on the thread,
+which is where the stack begins; the difference is the stack in use.
+The call is refused when that is more than the stack less a reserve
+(`stack::RESERVE`: 2 MiB in a release build, 4 MiB in a debug build,
+and half of a stack that has less than twice that). The reserve is for
+what one function body puts on the stack before it calls again: a body
+nested as deeply as the parser accepts takes up to 1.7 MiB in a release
+build. A query so nests its calls as deeply as the stack allows: on a
+16 MiB stack, in a release build, about 1,200 levels of a function that
+adds one to its own result, about 2,500 of one that builds an element
+around its own call and about 680 of one that calls itself inside a map
+and an array, where the count allows 200 of each. And a function whose
+levels are large stops in time, which a count cannot promise: one level
+takes from 6 to 22 KB in a release build and from 35 to 150 KB in a
+debug build, by what the function does between being called and calling
+again, so 200 levels are anything from 1.2 to 4.4 MiB (7 to 30 MiB in a
+debug build).
+
+The statement is the thread's, not the run's or its `DynamicContext`: a
+context is a value that may be used on any thread, and a context that
+claimed 16 MiB on a thread with 2 would take the protection away. It is
+made where the thread is given its stack, so the two cannot drift
+apart. It also means that a run that starts inside another, as a
+stylesheet under `fn:transform` does, is measured from the same place
+and has what is left of the stack, not all of it again. In a debug build
+one body can take more than the reserve (12 MiB for 395 nested
+quantified expressions), so there the measure protects against
+recursion but not against a deeply nested body inside a recursion.
+
+On a thread that has said nothing, calls are counted:
+`DynamicContext::max_call_depth` levels, 200 by default. The count needs
+a thread with room for it (the numbers above; the 2 MiB of a thread
+that Rust or Tokio starts by default is not enough for 200 levels in a
+release build). A host that sets `max_call_depth` gets its count on
+either kind of thread: the QT3 runner, whose thread has a 1 GB stack,
+allows 20,000 levels.
+`crates/urdr-xq-exec/tests/nested_call_limit.rs` runs seventeen kinds of
+recursion without end on threads whose stack is exactly what they say.
 
 The built-ins that take functions (`for-each`, `filter`, `fold-left`,
 `fold-right`, `for-each-pair`, `sort`, `apply`, `function-lookup`,
