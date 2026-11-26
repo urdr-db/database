@@ -20,8 +20,11 @@
 //!
 //! Stylesheets compiled with static parameters are not kept: their
 //! compiled form depends on the parameter values as well as the texts.
+//! Neither is a stylesheet whose static expressions ran `fn:transform`:
+//! what that transformation read is not among the texts compared.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use sha2::{Digest, Sha256};
@@ -30,6 +33,7 @@ use crate::compile::{CompileOptions, ModuleLoader, Stylesheet, read_stylesheet};
 use crate::error::Result;
 use crate::generate::Entry;
 use crate::package::PackageLoader;
+use crate::static_eval::StaticHost;
 use crate::transform::{Prepared, prepare};
 
 /// How many compiled stylesheets [`StylesheetCache::default`] keeps.
@@ -98,6 +102,38 @@ impl Compiled {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<Option<Entry>, Arc<Prepared>>> {
         self.prepared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Notes that a static expression ran a transformation.
+#[derive(Debug)]
+struct Watched {
+    inner: Arc<dyn urdr_xq_exec::Transformer>,
+    called: AtomicBool,
+}
+
+impl urdr_xq_exec::Transformer for Watched {
+    fn transform(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &urdr_xq_exec::Interrupt,
+    ) -> std::result::Result<urdr_xdm::XdmMap, urdr_xq_exec::DynamicError> {
+        self.called.store(true, Ordering::Relaxed);
+        self.inner.transform(options, base_uri, interrupt)
+    }
+
+    fn transform_kept(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &urdr_xq_exec::Interrupt,
+    ) -> std::result::Result<
+        (urdr_xdm::XdmMap, Vec<urdr_xq_exec::KeptRun>),
+        urdr_xq_exec::DynamicError,
+    > {
+        self.called.store(true, Ordering::Relaxed);
+        self.inner.transform_kept(options, base_uri, interrupt)
     }
 }
 
@@ -250,6 +286,15 @@ impl StylesheetCache {
             inner,
             seen: Mutex::new(Vec::new()),
         });
+        // What a transformation run by a static expression reads is not
+        // among the modules compared above, so a stylesheet that ran one
+        // is compiled each time.
+        let watched = options.static_host.transformer.as_ref().map(|inner| {
+            Arc::new(Watched {
+                inner: Arc::clone(inner),
+                called: AtomicBool::new(false),
+            })
+        });
         let s = read_stylesheet(
             text,
             uri,
@@ -260,6 +305,12 @@ impl StylesheetCache {
                 streamability: options.streamability,
                 xml11: options.xml11,
                 ignore_disable_output_escaping: options.ignore_disable_output_escaping,
+                static_host: StaticHost {
+                    transformer: watched
+                        .clone()
+                        .map(|w| w as Arc<dyn urdr_xq_exec::Transformer>),
+                    interrupt: options.static_host.interrupt.clone(),
+                },
             },
         )?;
         let modules = modules.map_or_else(Vec::new, |r| {
@@ -269,6 +320,9 @@ impl StylesheetCache {
             r.seen.into_inner().unwrap_or_else(PoisonError::into_inner)
         });
         let c = Arc::new(Compiled::new(s, modules, packages));
+        if watched.is_some_and(|w| w.called.load(Ordering::Relaxed)) {
+            return Ok(c);
+        }
         let mut entries = self.lock();
         entries.retain(|(k, _)| *k != key);
         entries.push((key, Arc::clone(&c)));

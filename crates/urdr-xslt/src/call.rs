@@ -10,7 +10,7 @@ use std::sync::Arc;
 use urdr_xdm::{AtomicValue, Item, NodeHandle, Payload, Sequence, XdmMap};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_serialize::Params;
-use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, Span};
+use urdr_xq_exec::{AvailableDocuments, DynamicError, Interrupt, KeptRun, Span};
 
 use crate::cache::{Compiled, StylesheetCache};
 use crate::compile::{CompileOptions, ModuleLoader, read_stylesheet};
@@ -18,7 +18,7 @@ use crate::error::XsltError;
 use crate::generate::{Entry, QName};
 use crate::package::PackageLoader;
 use crate::space::{SpaceRules, parse_source};
-use crate::transform::{Prepared, TransformOptions, run};
+use crate::transform::{Prepared, TransformOptions, run_kept};
 
 /// What `fn:transform` needs from its host.
 pub trait TransformHost: ModuleLoader {
@@ -72,6 +72,14 @@ pub trait TransformHost: ModuleLoader {
         None
     }
 
+    /// The processor that runs `fn:transform` in the static expressions
+    /// of a stylesheet this host compiles (decision
+    /// `static-expressions-transform`), usually the host itself; `None`,
+    /// the default, offers the function none there.
+    fn static_transformer(&self) -> Option<Arc<dyn urdr_xq_exec::Transformer>> {
+        None
+    }
+
     /// The XQuery library modules the stylesheet whose base URI is `base`
     /// may load with `fn:load-xquery-module`; `None`, the default,
     /// switches the function off in it (`FOQM0006`).
@@ -107,6 +115,24 @@ pub fn call_transform(
     host: &dyn TransformHost,
     interrupt: &Interrupt,
 ) -> Result<XdmMap, DynamicError> {
+    call_transform_kept(options, caller_base, host, interrupt).map(|(result, _)| result)
+}
+
+/// [`call_transform`], keeping the transformation's run when a raw
+/// result holds a function, so that the function can be called while
+/// the [`KeptRun`] lives (`Transformer::transform_kept` hands it to the
+/// evaluator, which keeps it as long as the calling run). A function of
+/// a stylesheet belongs to the run of its transformation; without this
+/// it cannot be called once `fn:transform` has returned (`XPTY0004`).
+///
+/// # Errors
+/// As [`call_transform`].
+pub fn call_transform_kept(
+    options: &XdmMap,
+    caller_base: Option<&str>,
+    host: &dyn TransformHost,
+    interrupt: &Interrupt,
+) -> Result<(XdmMap, Vec<KeptRun>), DynamicError> {
     let get = |k: &str| options.get(&AtomicValue::string(k));
     let streaming = requested_properties(get("requested-properties"))?;
     xslt_version(get("xslt-version"))?;
@@ -247,6 +273,12 @@ pub fn call_transform(
         // Its results are values, and a serialized result is written
         // with `disable-output-escaping` in effect.
         ignore_disable_output_escaping: false,
+        // The static expressions of the stylesheet share the limits of
+        // the call.
+        static_host: crate::static_eval::StaticHost {
+            transformer: host.static_transformer(),
+            interrupt: interrupt.clone(),
+        },
     };
     let compiled = match host.stylesheets() {
         Some(cache) => cache.compile(&bytes, &base, &compile_options),
@@ -366,10 +398,22 @@ pub fn call_transform(
     if host.documents_keep_whitespace() {
         crate::rebuild_documents(stylesheet, &mut options);
     }
-    let result = run(stylesheet, &prepared, options).map_err(|e| match interrupt.reason() {
-        Some(r) => DynamicError::stopped(r, Span::default()),
-        None => xslt_error(e),
-    })?;
+    let (result, kept) =
+        run_kept(stylesheet, &prepared, options).map_err(|e| match interrupt.reason() {
+            Some(r) => DynamicError::stopped(r, Span::default()),
+            None => xslt_error(e),
+        })?;
+    // Only a result that holds a function needs its run.
+    let kept: Vec<KeptRun> = kept
+        .filter(|_| {
+            holds_function(&result.principal)
+                || result
+                    .result_documents
+                    .iter()
+                    .any(|d| holds_function(&d.value))
+        })
+        .into_iter()
+        .collect();
 
     let deliver =
         |value: Sequence, output: Result<Params, XsltError>| -> Result<Sequence, DynamicError> {
@@ -404,7 +448,17 @@ pub fn call_transform(
         };
         out.insert(AtomicValue::string(key), deliver(d.value, d.output)?);
     }
-    Ok(out)
+    Ok((out, kept))
+}
+
+/// Whether `value` holds a function item, in a map or an array too.
+pub(crate) fn holds_function(value: &Sequence) -> bool {
+    value.iter().any(|item| match item {
+        Item::Function(_) => true,
+        Item::Map(m) => m.iter().any(|(_, v)| holds_function(v)),
+        Item::Array(a) => a.members().iter().any(holds_function),
+        _ => false,
+    })
 }
 
 /// The stylesheet's serialization parameters with `serialization-params`

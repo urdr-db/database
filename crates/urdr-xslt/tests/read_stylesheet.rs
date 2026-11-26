@@ -3,8 +3,12 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)] // Tests may unwrap.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use urdr_xslt::{CompileOptions, ModuleLoader, Stylesheet, XsltError, read_stylesheet};
+use urdr_xslt::static_eval::StaticHost;
+use urdr_xslt::{
+    CompileOptions, ModuleLoader, Stylesheet, StylesheetCache, XsltError, read_stylesheet,
+};
 
 /// Serves modules from memory, by URI.
 struct Modules(HashMap<&'static str, &'static str>);
@@ -396,4 +400,229 @@ fn declarations_know_the_modules_imported_into_their_level() {
             level("main", 4, 0),
         ]
     );
+}
+
+/// A host that runs `fn:transform` for the static expressions of a
+/// stylesheet: it reads the called stylesheet as it reads modules.
+#[derive(Debug)]
+struct Runs(std::sync::Mutex<HashMap<&'static str, String>>);
+
+impl ModuleLoader for Runs {
+    fn load(&self, uri: &str) -> Result<Vec<u8>, String> {
+        self.0
+            .lock()
+            .unwrap()
+            .get(uri)
+            .map(|t| t.as_bytes().to_vec())
+            .ok_or_else(|| format!("no module {uri}"))
+    }
+}
+
+impl urdr_xslt::TransformHost for Runs {
+    fn documents(
+        &self,
+        _prepared: &urdr_xslt::Prepared,
+        _base: &str,
+    ) -> Result<Option<Arc<dyn urdr_xq_exec::AvailableDocuments>>, urdr_xq_exec::DynamicError> {
+        Ok(None)
+    }
+
+    fn static_transformer(&self) -> Option<Arc<dyn urdr_xq_exec::Transformer>> {
+        Some(Arc::new(Runs(std::sync::Mutex::new(
+            self.0.lock().unwrap().clone(),
+        ))))
+    }
+}
+
+impl urdr_xq_exec::Transformer for Runs {
+    fn transform(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &urdr_xq_exec::Interrupt,
+    ) -> Result<urdr_xdm::XdmMap, urdr_xq_exec::DynamicError> {
+        urdr_xslt::call_transform(options, base_uri, self, interrupt)
+    }
+
+    fn transform_kept(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &urdr_xq_exec::Interrupt,
+    ) -> Result<(urdr_xdm::XdmMap, Vec<urdr_xq_exec::KeptRun>), urdr_xq_exec::DynamicError> {
+        urdr_xslt::call_transform_kept(options, base_uri, self, interrupt)
+    }
+}
+
+#[test]
+fn a_static_expression_runs_a_transformation() {
+    // Decision `static-expressions-transform`.
+    let answer = |n: u32| {
+        format!(
+            r#"<xsl:stylesheet {XSL} version="3.0">
+                 <xsl:template name="n"><xsl:sequence select="{n}"/></xsl:template>
+               </xsl:stylesheet>"#
+        )
+    };
+    let host = Arc::new(Runs(std::sync::Mutex::new(HashMap::from([(
+        "file:///s/answer.xsl",
+        answer(42),
+    )]))));
+    let main = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="n" static="yes" select="transform(map {{
+                 'stylesheet-location': 'answer.xsl', 'initial-template': QName('', 'n'),
+                 'delivery-format': 'raw' }})?output"/>
+             <xsl:template name="yes" use-when="$n = 42"/>
+             <xsl:output use-when="$n != 42"/>
+           </xsl:stylesheet>"#
+    );
+    let options = || CompileOptions {
+        loader: Some(&*host),
+        static_host: StaticHost {
+            transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+            ..StaticHost::default()
+        },
+        ..CompileOptions::default()
+    };
+    // Which of the two declarations with a `use-when` is there.
+    let kept = |s: &Stylesheet| {
+        names(s)
+            .into_iter()
+            .map(|(name, _)| name)
+            .filter(|name| *name != "variable")
+            .collect::<Vec<_>>()
+    };
+    let s = read_stylesheet(main.as_bytes(), "file:///s/main.xsl", &options()).unwrap();
+    assert_eq!(kept(&s), ["template"]);
+    // A host without a processor does not offer the function.
+    assert_eq!(code(&main), "NIMP0001");
+    // Such a stylesheet is not kept: the cache does not see what the
+    // transformation read.
+    let cache = StylesheetCache::new(4);
+    let first = cache
+        .compile(main.as_bytes(), "file:///s/main.xsl", &options())
+        .unwrap();
+    assert_eq!(kept(&first.stylesheet), ["template"]);
+    assert!(cache.is_empty());
+    host.0
+        .lock()
+        .unwrap()
+        .insert("file:///s/answer.xsl", answer(7));
+    let second = cache
+        .compile(main.as_bytes(), "file:///s/main.xsl", &options())
+        .unwrap();
+    assert_eq!(kept(&second.stylesheet), ["output"]);
+    // One that runs none is kept as before.
+    let plain =
+        format!(r#"<xsl:stylesheet {XSL} version="3.0"><xsl:template name="t"/></xsl:stylesheet>"#);
+    cache
+        .compile(plain.as_bytes(), "file:///s/plain.xsl", &options())
+        .unwrap();
+    assert_eq!(cache.len(), 1);
+}
+
+#[test]
+fn a_function_a_transformation_returned_can_be_called() {
+    // Decision `static-expressions-transform`: the run behind such a
+    // function is kept for as long as its caller needs it.
+    const GET: &str = "transform(map { 'stylesheet-location': 'functions.xsl', \
+        'initial-template': QName('', 'get'), 'delivery-format': 'raw' })?output";
+    let functions = format!(
+        r#"<xsl:stylesheet {XSL} xmlns:f="f" version="3.0">
+             <xsl:variable name="limit" select="10"/>
+             <xsl:template name="get"><xsl:sequence select="f:below#1"/></xsl:template>
+             <xsl:function name="f:below">
+               <xsl:param name="n"/>
+               <xsl:sequence select="$n lt $limit"/>
+             </xsl:function>
+           </xsl:stylesheet>"#
+    );
+    let host = Arc::new(Runs(std::sync::Mutex::new(HashMap::from([(
+        "file:///s/functions.xsl",
+        functions,
+    )]))));
+    // A later static expression calls the function, through a function
+    // of another static variable too.
+    let main = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="below" static="yes" select="{GET}"/>
+             <xsl:variable name="both" static="yes"
+                 select="function($n) {{ $below($n) and $below(2 * $n) }}"/>
+             <xsl:template name="yes" use-when="$both(4)"/>
+             <xsl:output use-when="$both(6)"/>
+             <xsl:template name="later"><xsl:sequence select="$below(1)"/></xsl:template>
+             <xsl:template name="now"><xsl:sequence select="{GET}(1), {GET}(11)"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let options = CompileOptions {
+        loader: Some(&*host),
+        static_host: StaticHost {
+            transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+            ..StaticHost::default()
+        },
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(main.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let declared: Vec<&str> = names(&s).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(
+        declared,
+        ["variable", "variable", "template", "template", "template"]
+    );
+
+    let run = |template: &str| {
+        urdr_xslt::transform(
+            &s,
+            urdr_xslt::TransformOptions {
+                entry: Some(urdr_xslt::Entry::Template((
+                    String::new(),
+                    template.to_owned(),
+                ))),
+                raw: true,
+                transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+                ..urdr_xslt::TransformOptions::default()
+            },
+        )
+        .map(|r| {
+            let params = urdr_xml_serialize::Params {
+                method: urdr_xml_serialize::Method::Adaptive,
+                ..urdr_xml_serialize::Params::default()
+            };
+            urdr_xml_serialize::serialize(&r.principal, &params).unwrap()
+        })
+        .map_err(|e| e.code().to_owned())
+    };
+    // The transformation calls a function it gets from another one.
+    assert_eq!(run("now").unwrap(), "true()\nfalse()");
+    // The runs behind static values end with the compilation: the
+    // compiled stylesheet may run on any thread, and they may not.
+    assert_eq!(run("later").unwrap_err(), "XPTY0004");
+}
+
+#[test]
+fn static_transformations_nest_only_so_deep() {
+    // A stylesheet whose static expression transforms the stylesheet
+    // itself would never be compiled.
+    let itself = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="again" static="yes" select="transform(map {{
+                 'stylesheet-location': 'itself.xsl', 'initial-template': QName('', 't'),
+                 'delivery-format': 'raw' }})?output"/>
+             <xsl:template name="t"/>
+           </xsl:stylesheet>"#
+    );
+    let host = Arc::new(Runs(std::sync::Mutex::new(HashMap::from([(
+        "file:///s/itself.xsl",
+        itself.clone(),
+    )]))));
+    let options = CompileOptions {
+        loader: Some(&*host),
+        static_host: StaticHost {
+            transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+            ..StaticHost::default()
+        },
+        ..CompileOptions::default()
+    };
+    let error = read_stylesheet(itself.as_bytes(), "file:///s/itself.xsl", &options).unwrap_err();
+    assert_eq!(error.code(), "LIMT0002", "{error:?}");
 }
