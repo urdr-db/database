@@ -1679,75 +1679,6 @@ fn uses_result_documents(s: &Stylesheet) -> bool {
     s.declarations.iter().any(|d| any(&d.element.children))
 }
 
-/// Makes the `xsl:result-document` markers inside element constructors
-/// rise past them, so the markers reach the top of the result:
-/// `element n { c }` becomes
-///
-/// ```text
-/// let $c := c return
-///   if ($c instance of node()*) then element n { $c }
-///   else (element n { $c[not(marker)] }, $c[marker])
-/// ```
-///
-/// Content of nodes only, the usual case, is so tested once instead of
-/// item by item, twice. An element whose content cannot hold a marker
-/// ([`may_hold_markers`]) is left as it is. A shallow copy
-/// ([`copy_base`]) stays one: each element made keeps the pragma.
-fn lift_result_documents(e: &mut Expr) {
-    // The node a shallow copy copies, and its element constructor.
-    let copied = match &mut e.kind {
-        ExprKind::Extension {
-            pragmas,
-            body: Some(body),
-        } if is_copy_base(pragmas) => match &mut body.kind {
-            ExprKind::Sequence(items) if matches!(items.as_slice(), [_, c] if matches!(c.kind, ExprKind::CompElement(..))) =>
-            {
-                for_each_operand(&mut items[1], &mut lift_result_documents);
-                Some((items[0].clone(), items[1].clone()))
-            }
-            _ => None,
-        },
-        _ => None,
-    };
-    if copied.is_none() {
-        for_each_operand(e, &mut lift_result_documents);
-    }
-    let (source, constructor) = match &copied {
-        Some((source, constructor)) => (Some(source), constructor),
-        None => (None, &*e),
-    };
-    let ExprKind::CompElement(n, Some(content)) = &constructor.kind else {
-        return;
-    };
-    if !may_hold_markers(content) {
-        return;
-    }
-    let marker = format!("(. instance of map(*) and map:contains(., '{RESULT_DOCUMENT_KEY}'))");
-    let lift = format!("$Q{{{GEN_NS}}}lift");
-    let kept = parse_template(&format!("{lift}[not{marker}]"), Vec::new());
-    let Ok(kept) = kept else { return };
-    let element = |content: Expr| {
-        let made = ex(ExprKind::CompElement(n.clone(), Some(Box::new(content))));
-        match source {
-            Some(source) => copy_base(source.clone(), made),
-            None => made,
-        }
-    };
-    let text = format!(
-        "let {lift} := $Q{{{GEN_NS}}}_content \
-         return if ({lift} instance of node()*) then $Q{{{GEN_NS}}}_plain \
-           else ($Q{{{GEN_NS}}}_element, {lift}[{marker}])"
-    );
-    let holes = vec![
-        ("_content", (**content).clone()),
-        ("_plain", element(gvar("lift"))),
-        ("_element", element(kept)),
-    ];
-    if let Ok(t) = parse_template(&text, holes) {
-        *e = t;
-    }
-}
-
 /// Whether the items `e` gives may include an `xsl:result-document`
 /// marker. It is `false` only where the shape of `e` shows that it gives
 /// nodes and strings made on the spot: text, attribute, comment,
@@ -2907,10 +2838,6 @@ pub fn generate_with(
     let mut body = body;
     unbound_group_functions(&mut body);
     bind_regex_group(&mut body, None);
-    let lift = uses_result_documents(s);
-    if lift {
-        lift_result_documents(&mut body);
-    }
     prolog.extend(std::mem::take(&mut g.number_indexes));
     for d in &mut prolog {
         match d {
@@ -2922,17 +2849,11 @@ pub fn generate_with(
                 // A template: the captured substrings of its caller.
                 unbound_group_functions(v);
                 bind_regex_group(v, Some(&format!("$Q{{{GEN_NS}}}tunnel('{REGEX_KEY}')")));
-                if lift {
-                    lift_result_documents(v);
-                }
             }
             PrologDecl::Variable { value: Some(v), .. }
             | PrologDecl::Function { body: Some(v), .. } => {
                 unbound_group_functions(v);
                 bind_regex_group(v, None);
-                if lift {
-                    lift_result_documents(v);
-                }
             }
             _ => {}
         }
@@ -7877,7 +7798,10 @@ impl Gen<'_> {
             "number" => self.number(x)?,
             "result-document" => {
                 // A marker item that rises to the top of the result, where
-                // `transform` takes it out (see `lift_result_documents`).
+                // `transform` takes it out. It rises out of elements by
+                // itself: the plan is lowered with the marker's key as
+                // `LowerOptions::rising_maps`, so an element constructor
+                // gives the markers of its content after the element.
                 let href = self.avt_attr(x, "href")?.unwrap_or_else(|| string(""));
                 // The output definition: `format`, then the serialization
                 // attributes, evaluated here; `names` points to the

@@ -549,8 +549,22 @@ fn invoke_body(
             _ => Ok(Returned::Single(Some(item))),
         };
     }
-    let out = values(body, &inner)?;
-    convert(out, ret, "the function result", span).map(Returned::List)
+    let out = crate::eval::few(body, &inner)?;
+    returned(out, ret, span)
+}
+
+/// The value `out` of a function body as what the call returns: checked
+/// against the declared result type and converted to it. No item and one
+/// item that the type leaves as it is are returned without a list.
+#[inline(never)]
+fn returned(out: crate::eval::Few, ret: Option<&SeqType>, span: Span) -> R<Returned> {
+    use crate::eval::Few;
+    match (out, ret) {
+        (Few::None, None) => Ok(Returned::Single(None)),
+        (Few::One(item), None) => Ok(Returned::Single(Some(item))),
+        (Few::One(item), Some(ty)) if fits_as_it_is(&item, ty) => Ok(Returned::Single(Some(item))),
+        (out, _) => convert(out.into_vec(), ret, "the function result", span).map(Returned::List),
+    }
 }
 
 /// Whether the function conversion rules pass every value of type `ty`
@@ -1150,6 +1164,12 @@ pub(crate) fn builtin(
     }
     if f.namespace == Namespace::Urdr && f.local == "guard" {
         return guard(&args, cx, span);
+    }
+    if f.namespace == Namespace::Urdr && f.local == "result-document" {
+        return result_document(args, cx, span);
+    }
+    if f.namespace == Namespace::Urdr && f.local == "result-documents" {
+        return Ok(cx.q.result_documents.borrow().finished.clone());
     }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
@@ -2009,7 +2029,7 @@ pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Vec<Item>>
                 k.span,
             ));
         }
-        m.insert(key, Sequence::from(values(v, cx)?));
+        m.insert(key, Sequence::from(crate::eval::few(v, cx)?));
     }
     Ok(vec![Item::Map(m)])
 }
@@ -2441,6 +2461,46 @@ fn guard(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     let r = apply(f, Vec::new(), cx, span);
     cx.q.guards.borrow_mut().remove(&key);
     r
+}
+
+/// `urdr:result-document($uri as xs:string, $result as item()) as
+/// item()`: `$result`, after noting that the result document `$uri` is
+/// finished. A second call with the same `$uri` in one run raises
+/// `err:XTDE1490` where it stands (XSLT 3.0, section 25.1), so a `catch`
+/// around it sees the error. `urdr:result-documents()` gives every
+/// `$result` noted so far, in the order of the calls.
+///
+/// The note belongs to the run, not to a value: an error that a `catch`
+/// takes away drops what its `try` had evaluated, but not the notes.
+/// XSLT uses the pair for `xsl:result-document` inside `xsl:try`: a
+/// result document finished before the error stays (decision
+/// `result-documents-in-try`).
+fn result_document(mut args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    let uri = match args.first().map(Vec::as_slice) {
+        Some([Item::Atomic(a)]) => a.as_str().map(str::to_owned),
+        _ => None,
+    };
+    let (Some(uri), Some([_])) = (uri, args.get(1).map(Vec::as_slice)) else {
+        return Err(type_error(
+            "urdr:result-document takes a URI, one string, and one item",
+            span,
+        ));
+    };
+    let result = args.swap_remove(1);
+    // Reusing a kept result of a function that made this call would
+    // skip the note.
+    cx.q.traces.set(cx.q.traces.get() + 1);
+    let mut known = cx.q.result_documents.borrow_mut();
+    if known.uris.contains(&uri) {
+        return Err(DynamicError::w3c(
+            "XTDE1490",
+            format!("two result documents have the URI '{uri}'"),
+            span,
+        ));
+    }
+    known.uris.insert(uri);
+    known.finished.extend(result.iter().cloned());
+    Ok(result)
 }
 
 /// `urdr:accumulator-applicable($node as node(), $name as xs:string) as

@@ -246,15 +246,16 @@ stylesheet text
    - `xsl:result-document` leaves a marker map in the result. Markers
      rise past element constructors, and `transform.rs` lifts them out
      as secondary results; a marker in the content of another (a nested
-     `xsl:result-document`) becomes a result document of its own. Only a
-     stylesheet with an `xsl:result-document` pays for this, and only
-     where a marker can be: an element whose content is plainly nodes
-     and strings made on the spot (text, attributes, `xsl:value-of`,
-     other such elements, under conditions and loops) is built as it is.
-     Around any other element (one that applies or calls templates, or
-     has `xsl:sequence`), the content is bound once, and if it is nodes
-     only (`instance of node()*`) it goes into the element directly;
-     the markers are sorted out item by item only otherwise. With
+     `xsl:result-document`) becomes a result document of its own. The
+     generated code does nothing for the rising: a stylesheet with an
+     `xsl:result-document` is lowered with the marker's key as
+     `LowerOptions::rising_maps`, and the engine's element constructor
+     then leaves a marker out of the content and gives it after the
+     element. So the elements of such a stylesheet are built in place
+     like any others (before, the content of each element that applies
+     or calls templates was computed first and tested for markers, and
+     its nodes were copied into the element). A marker that would end
+     in a document node (`xsl:document`) is the error it was. With
      `validation` or `type`, the instruction also validates its content
      as a document where it stands, so that an `xsl:try` around it
      catches an invalid result; `transform.rs` validates the tree it
