@@ -625,6 +625,14 @@ your query tabs. If it is open already, Studio switches to its tab.
   is listed twice. RELAX NG checks only that ids look right, not that
   references reach them, so Studio still checks those.
   Stylesheet tabs are not checked this way.
+- **Quick fixes.** Under a schema problem in **Problems**, and in the
+  card that pointing at its mark shows, Studio offers the fixes the
+  schema allows there: add the required attributes a start tag lacks;
+  change an element its parent does not allow to one it does (those the
+  message names first, then the closest names); change a value to one
+  the attribute takes; remove or rename an attribute the element does
+  not allow. Click one to apply it; Undo takes it back. They come from
+  the schema's outline, so they need a schema Studio could read.
 - As you type, Studio suggests element names after `<`, attributes in a
   tag and attribute values. When the document names its schema (as for
   the schema check above, in XML Schema or RELAX NG's XML syntax), the
@@ -1046,6 +1054,8 @@ key each action has now.
 | Rename element | F2 | F2 | F2 |
 | Select element | menu | menu | menu |
 | Go to matching tag | Ctrl+Shift+\ | Ctrl+Shift+\ | Ctrl+Shift+\ |
+| Go to id, go to definition | F12 | F12 | F12 |
+| Find pointers to id, find references | Shift+F12 | Shift+F12 | Shift+F12 |
 | Comment the line | Ctrl+/ | Ctrl+Shift+, | Ctrl+/ |
 | Format | Shift+Alt+F | Ctrl+Shift+P | Shift+Alt+F |
 | Go to a line | Ctrl+G | Ctrl+L | Ctrl+G |
@@ -1093,6 +1103,62 @@ actions:
   while the cursor is in an element; click it to copy it too. A
   position is given where the parent has more than one child of that
   name.
+
+### Ids, pointers and XPath
+
+In a TEI document, `xml:id="p1"` names an element and `#p1` in an
+attribute such as `ref`, `target` or `corresp` points to it (and in any
+document, an IDREF its DTD declares). In the right-click menu:
+
+- **Go to id** (F12), on a pointer, goes to the element with that id.
+- **Find pointers to id** (Shift+F12), on an id or a pointer, lists
+  every pointer to it under **Found**, beside **Problems** below the
+  editor. Click one to go to it.
+- **Rename element** (F2), on an id or a pointer, selects the id and
+  every pointer to it, so what you type renames them all.
+- **Evaluate XPath…** opens **Found** with a field for an XPath
+  expression. Press Enter to evaluate it on the text as it is now, saved
+  or not; it needs no server. Names without a prefix are in the
+  document's own namespace, as in Oxygen, so `//persName` finds TEI
+  names; the root element's prefixes, and `tei:` in a TEI document, can
+  be used too. Each node found is listed by its path, such as
+  `/TEI/text/body/p[2]/persName`, with the start of its text; click it
+  to go there. A number or a string is listed as its value. The first
+  500 are listed, with the count of all.
+
+The ids Studio checks, and suggests after `#`, are described under
+[Editing documents](#editing-documents); pointers into other
+documents (`persons.xml#p1`) are not followed yet.
+
+### Definitions, references and the Outline
+
+In a stylesheet or XQuery tab, the names a module declares link to
+where they are used, in it and in the modules a stylesheet includes or
+imports, or a query imports with `import module … at`, and theirs in
+turn. That covers named templates,
+functions, global and local variables and parameters, modes, keys and
+attribute sets in XSLT, and functions and variables in XQuery. In the
+right-click menu:
+
+- **Go to definition** (F12), on a function call, a `$variable`, a
+  `call-template` name, a mode, a `key('…')` or an attribute set, goes
+  to its declaration, opening the module it is in if it is another. A
+  name declared more than once, such as a mode's templates, is listed
+  under **Found** too.
+- **Find references** (Shift+F12), on a name or its declaration, lists
+  its declaration and every use under **Found**, with the module each
+  is in when it is not this one. Click one to go to it.
+- **Show outline** opens the **Outline** tab below the editor: the
+  templates, functions, global variables and parameters, modes, keys
+  and attribute sets of this module, in order. Click one to go to it.
+
+Included and imported modules are read from the open tabs as they are
+now, saved or not, else from the project (for a project file) or from
+the database (for a stored stylesheet or query, which needs a login).
+An `href` or `at` is resolved against the tab's own file or document; in
+a tab that is neither, against the project's top folder.
+
+### XPath colours
 
 In XSLT and Schematron, the XPath in attributes such as `select`,
 `test`, `match` and `context` is coloured as XPath, and so is the
