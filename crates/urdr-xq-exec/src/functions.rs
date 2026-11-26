@@ -26,7 +26,8 @@ use crate::eval::Focus;
 
 const XS: &str = "http://www.w3.org/2001/XMLSchema";
 use crate::eval::{
-    Cx, Env, FunctionContext, R, atomize_all, eval, matches_type, values, xdm_error,
+    Cx, Env, FunctionContext, R, atomize_all, eval, matches_type, may_be_single, single, values,
+    xdm_error,
 };
 
 /// The parameter types and result type of a function item.
@@ -385,6 +386,39 @@ fn older_conversion_error(mut e: DynamicError, cx: &Cx<'_>) -> DynamicError {
     e
 }
 
+/// What a call gives: at most one item, computed without a list, or a
+/// list of items.
+pub(crate) enum Returned {
+    /// The one item, or the empty sequence.
+    Single(Option<Item>),
+    /// Any number of items.
+    List(Vec<Item>),
+}
+
+impl Returned {
+    /// The items as a list.
+    pub(crate) fn into_vec(self) -> Vec<Item> {
+        match self {
+            Returned::Single(None) => Vec::new(),
+            Returned::Single(Some(item)) => vec![item],
+            Returned::List(items) => items,
+        }
+    }
+}
+
+/// Whether the function conversion rules for `ty` give back this one item
+/// as it is: [`convert`] would atomize, promote and check to no effect.
+/// `false` says only that `convert` must be asked.
+fn fits_as_it_is(item: &Item, ty: &SeqType) -> bool {
+    match (&ty.item, item) {
+        (Some(ItemTest::Atomic(t)), Item::Atomic(a)) => {
+            ty.occurrence.allows(1) && a.type_annotation().is_subtype_of(*t)
+        }
+        (Some(ItemTest::Numeric), Item::Atomic(a)) => ty.occurrence.allows(1) && a.is_numeric(),
+        _ => keeps_items(Some(ty)) && matches_type(std::slice::from_ref(item), ty),
+    }
+}
+
 /// Evaluates a function body with its parameters bound.
 fn invoke_body(
     params: &[Param],
@@ -394,13 +428,21 @@ fn invoke_body(
     args: Vec<Sequence>,
     cx: &Cx<'_>,
     span: Span,
-) -> R<Vec<Item>> {
+) -> R<Returned> {
     let _depth = cx.q.enter(span)?;
     // Every call is a chance to stop a long-running query.
     cx.q.ctx.interrupt.check(span)?;
     for (p, value) in params.iter().zip(args) {
         let what = || format!("the argument for ${}", p.var.name);
-        let value = if keeps_items(p.ty.as_ref()) {
+        let as_it_is = match (&p.ty, value.as_slice()) {
+            // One value of the declared type already, the common case of
+            // a typed parameter: nothing to convert.
+            (Some(ty), [item]) => fits_as_it_is(item, ty),
+            _ => false,
+        };
+        let value = if as_it_is {
+            value
+        } else if keeps_items(p.ty.as_ref()) {
             // The value is passed as it is: the parameter gets the
             // caller's sequence itself, not a copy, so a filter over it
             // in the body sees the same sequence on every call (and can
@@ -435,8 +477,34 @@ fn invoke_body(
         xpath1: None,
         collation: None,
     };
+    // A body of at most one item, such as `$x + 1`, gives it without a
+    // stream and a list. It counts against the memory limit as an item
+    // collected from a stream does.
+    if may_be_single(body)
+        && let Some(value) = single(body, &inner)
+    {
+        let value = value?;
+        let Some(item) = value else {
+            return match ret {
+                None => Ok(Returned::Single(None)),
+                Some(_) => {
+                    convert(Vec::new(), ret, "the function result", span).map(Returned::List)
+                }
+            };
+        };
+        let _held =
+            cx.q.ctx
+                .interrupt
+                .reserve(crate::item_size(&item), body.span)?;
+        return match ret {
+            Some(ty) if !fits_as_it_is(&item, ty) => {
+                convert(vec![item], ret, "the function result", span).map(Returned::List)
+            }
+            _ => Ok(Returned::Single(Some(item))),
+        };
+    }
     let out = values(body, &inner)?;
-    convert(out, ret, "the function result", span)
+    convert(out, ret, "the function result", span).map(Returned::List)
 }
 
 /// Whether the function conversion rules pass every value of type `ty`
@@ -468,8 +536,12 @@ pub(crate) fn call_user_with(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Vec<Item>> {
-    let functions = Arc::clone(&cx.q.functions);
-    let f = &functions[i];
+    call_declared(i, args, cx, span).map(Returned::into_vec)
+}
+
+/// [`call_user_with`], with a result of one item held without a list.
+pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Span) -> R<Returned> {
+    let f = &cx.q.functions[i];
     let Some(body) = &f.body else {
         return Err(DynamicError {
             namespace: crate::URDR_NAMESPACE,
@@ -481,32 +553,48 @@ pub(crate) fn call_user_with(
             module: None,
         });
     };
+    if f.memo == urdr_xq_plan::Memo::Never {
+        return invoke_body(
+            &f.params,
+            f.ret.as_ref(),
+            body,
+            Env::default(),
+            args,
+            cx,
+            span,
+        );
+    }
     // A memo function called with nodes and atomic values only: the same
-    // arguments give the same result for the rest of the run.
-    let key = if f.memo != urdr_xq_plan::Memo::Never {
-        args.iter()
-            .map(|a| {
-                a.iter()
-                    .map(|item| match item {
-                        Item::Node(n) => Some(crate::eval::MemoItem::Node(n.clone())),
-                        Item::Atomic(v) => Some(crate::eval::MemoItem::Atomic(
-                            v.type_annotation(),
-                            v.schema_type(),
-                            urdr_xdm::MapKey::from(v.clone()),
-                        )),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()
-            })
-            .collect::<Option<Vec<_>>>()
-            .map(|items| (cx.q.program, i, items))
-    } else {
-        None
-    };
+    // arguments give the same result for the rest of the run. The key
+    // is one list: the items of each argument, and a mark after each.
+    let mut items = Vec::with_capacity(args.iter().map(|a| a.len() + 1).sum());
+    let mut keyed = true;
+    'arguments: for a in &args {
+        for item in a.iter() {
+            items.push(match item {
+                Item::Node(n) => crate::eval::MemoItem::Node(n.clone()),
+                Item::Atomic(v) => crate::eval::MemoItem::Atomic(
+                    v.type_annotation(),
+                    v.schema_type(),
+                    urdr_xdm::MapKey::from(v.clone()),
+                ),
+                _ => {
+                    keyed = false;
+                    break 'arguments;
+                }
+            });
+        }
+        items.push(crate::eval::MemoItem::End);
+    }
+    let key = keyed.then(|| (cx.q.program, i, items));
     if let Some(key) = &key
         && let Some(found) = cx.q.memo.borrow().get(key)
     {
-        return Ok(found.clone());
+        return Ok(match found.as_slice() {
+            [] => Returned::Single(None),
+            [item] => Returned::Single(Some(item.clone())),
+            items => Returned::List(items.to_vec()),
+        });
     }
     // What a call can be observed to do besides returning: new nodes
     // (counted on every thread, so work elsewhere can only stop a result
@@ -525,7 +613,12 @@ pub(crate) fn call_user_with(
     if let Some(key) = key
         && (f.memo == urdr_xq_plan::Memo::Always || before == observed())
     {
-        cx.q.memo.borrow_mut().insert(key, out.clone());
+        let kept = match &out {
+            Returned::Single(None) => Sequence::empty(),
+            Returned::Single(Some(item)) => Sequence::one(item.clone()),
+            Returned::List(items) => Sequence::from(items.clone()),
+        };
+        cx.q.memo.borrow_mut().insert(key, kept);
     }
     Ok(out)
 }
@@ -612,7 +705,8 @@ pub(crate) fn apply(f: &Item, args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> 
                         args.into_iter().map(Sequence::from).collect(),
                         &crate::eval::in_program(*p, cx, span)?,
                         span,
-                    ),
+                    )
+                    .map(Returned::into_vec),
                 ),
                 None => Err(type_error("this function item cannot be called", span)),
             }
