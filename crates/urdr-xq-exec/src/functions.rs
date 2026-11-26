@@ -1127,6 +1127,253 @@ pub(crate) fn collection_size(
     crate::documents::collection_size(&args, cx, span)
 }
 
+/// Whether [`builtin`] answers calls of `f` itself or through another
+/// part of the evaluator, instead of handing them to the function
+/// library as they are: the functions that need the query's state (its
+/// documents, its modules, its declared decimal formats), those that
+/// call a function they are given, and those whose result the evaluator
+/// works on. Every function that [`builtin`] treats in a way of its own
+/// is listed here, and [`builtin`] skips all of that for the others; one
+/// left out would go to the library, which does not have it.
+fn answered_here(f: &BuiltinFunction) -> bool {
+    match f.namespace {
+        Namespace::Fn => {
+            matches!(
+                f.local,
+                "resolve-uri"
+                    | "error"
+                    | "load-xquery-module"
+                    | "transform"
+                    | "random-number-generator"
+                    | "format-number"
+                    | "parse-json"
+                    | "json-to-xml"
+                    | "analyze-string"
+            ) || crate::documents::FUNCTIONS.contains(&f.local)
+                || crate::resources::FUNCTIONS.contains(&f.local)
+                || HIGHER_ORDER.contains(&f.local)
+        }
+        Namespace::Map => f.local == "for-each",
+        Namespace::Array => COLLECTION_HIGHER_ORDER.contains(&f.local),
+        Namespace::Urdr => matches!(
+            f.local,
+            "validate"
+                | "use-accumulators"
+                | "accumulator-applicable"
+                | "copy-accumulators"
+                | "accumulator-original"
+                | "guard"
+                | "result-document"
+                | "result-documents"
+        ),
+        Namespace::Math => false,
+        Namespace::Ft | Namespace::Validate | Namespace::Xpath | Namespace::File => true,
+    }
+}
+
+/// The functions of the `fn` namespace that [`higher_order`] evaluates.
+const HIGHER_ORDER: &[&str] = &[
+    "for-each",
+    "filter",
+    "fold-left",
+    "fold-right",
+    "for-each-pair",
+    "sort",
+    "apply",
+    "function-lookup",
+    "function-name",
+    "function-arity",
+];
+
+/// The functions of the `array` namespace that
+/// [`collection_higher_order`] evaluates.
+const COLLECTION_HIGHER_ORDER: &[&str] = &[
+    "for-each",
+    "filter",
+    "fold-left",
+    "fold-right",
+    "for-each-pair",
+    "sort",
+];
+
+/// What is worked out once for every built-in function, the first time
+/// one is called, and kept by the function's position
+/// ([`BuiltinFunction::index`]).
+struct Known {
+    /// Whether a call goes to the function library as it is (the
+    /// function is not [`answered_here`]).
+    plain: bool,
+    /// The rules for the arguments of a call ([`argument_rules`]), by the
+    /// number of arguments; `None` for a number the 3.1 catalog does not
+    /// list for the function.
+    rules: [Option<Box<[ArgumentRule]>>; Known::KEPT],
+    /// Whether a call with this many arguments is one that
+    /// [`library_single`] answers.
+    single: [bool; Known::KEPT],
+}
+
+impl Known {
+    /// Calls with more arguments than this (`fn:concat` takes any number)
+    /// work their rules out as they come.
+    const KEPT: usize = 8;
+
+    /// What is known about `f`; `None` for a function that is not in the
+    /// table of built-in functions.
+    fn of(f: &BuiltinFunction) -> Option<&'static Known> {
+        static KNOWN: std::sync::OnceLock<Box<[Known]>> = std::sync::OnceLock::new();
+        let i = f.index()?;
+        KNOWN
+            .get_or_init(|| {
+                urdr_xq_functions::signatures::FUNCTIONS
+                    .iter()
+                    .map(|f| Known {
+                        plain: !answered_here(f),
+                        rules: std::array::from_fn(|arity| read_rules(f, arity)),
+                        single: std::array::from_fn(|arity| {
+                            !answered_here(f)
+                                && !crate::eval::may_stream(f)
+                                && gives_at_most_one(f, arity)
+                        }),
+                    })
+                    .collect()
+            })
+            .get(i)
+    }
+}
+
+/// A call of a built-in function that the function library answers,
+/// from its argument expressions: what [`builtin`] gives for the
+/// arguments evaluated, without a list for each argument, for all of
+/// them and for the result. `None`, with nothing evaluated, for a
+/// function the evaluator answers itself, in XPath 1.0 compatibility mode
+/// and for an older language version, which convert the arguments in
+/// their own ways, and for a call with more arguments than the rules
+/// are kept for ([`Known::KEPT`]).
+pub(crate) fn library_call(
+    f: &BuiltinFunction,
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<crate::eval::Few>> {
+    use crate::eval::argument;
+    let known = Known::of(f)?;
+    if args.len() >= Known::KEPT
+        || !known.plain
+        || cx.xpath1()
+        || cx.q.ctx.version < urdr_xq_syntax::Version::V3_1
+    {
+        return None;
+    }
+    let rules = known.rules[args.len()].as_deref();
+    // The arguments are held here, in a place of the size the call
+    // needs (a list for more than four), and evaluated from left to
+    // right.
+    let out = (|| match args {
+        [] => library_given(f, rules, &mut [], cx, span),
+        [a] => library_given(f, rules, &mut [argument(a, cx)?], cx, span),
+        [a, b] => {
+            let mut given = [argument(a, cx)?, argument(b, cx)?];
+            library_given(f, rules, &mut given, cx, span)
+        }
+        [a, b, c] => {
+            let mut given = [argument(a, cx)?, argument(b, cx)?, argument(c, cx)?];
+            library_given(f, rules, &mut given, cx, span)
+        }
+        [a, b, c, d] => {
+            let mut given = [
+                argument(a, cx)?,
+                argument(b, cx)?,
+                argument(c, cx)?,
+                argument(d, cx)?,
+            ];
+            library_given(f, rules, &mut given, cx, span)
+        }
+        _ => {
+            let mut given = args
+                .iter()
+                .map(|a| argument(a, cx))
+                .collect::<R<Vec<_>>>()?;
+            library_given(f, rules, &mut given, cx, span)
+        }
+    })();
+    Some(out.map(crate::eval::Few::from))
+}
+
+/// Whether the 3.1 catalog gives the call of `f` with `arity` arguments
+/// a result type of one item at most (`xs:string`, `node()?`).
+fn gives_at_most_one(f: &BuiltinFunction, arity: usize) -> bool {
+    urdr_xq_functions::types::types(f, arity)
+        .is_some_and(|(_, result)| !result.ends_with(['*', '+']))
+}
+
+/// The one item or none of a call of a built-in function whose result
+/// type allows no more, without a stream or a list for it: such a call
+/// is one of the values [`single`] computes. `None`, with nothing
+/// evaluated, for a function whose type allows more, for one the
+/// evaluator reads its argument for as a stream
+/// ([`crate::eval::may_stream`]), and where [`library_call`] gives
+/// `None`.
+pub(crate) fn library_single(
+    f: &BuiltinFunction,
+    args: &[Op],
+    cx: &Cx<'_>,
+    span: Span,
+) -> Option<R<Option<Item>>> {
+    use crate::eval::Few;
+    if !Known::of(f)?
+        .single
+        .get(args.len())
+        .is_some_and(|single| *single)
+    {
+        return None;
+    }
+    Some(match library_call(f, args, cx, span)? {
+        Ok(Few::None) => Ok(None),
+        Ok(Few::One(item)) => Ok(Some(item)),
+        Ok(Few::Many(_)) => Err(type_error(
+            format!("{} gave more than the one item of its type", f.local),
+            span,
+        )),
+        Err(e) => Err(e),
+    })
+}
+
+/// [`library_call`] once the arguments are evaluated: they are converted
+/// as [`converted`] converts them in the 3.1 language without
+/// compatibility mode, and handed to the library.
+fn library_given(
+    f: &BuiltinFunction,
+    rules: Option<&[ArgumentRule]>,
+    given: &mut [Sequence],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Sequence> {
+    cx.q.ctx.interrupt.check(span)?;
+    for (arg, rule) in given.iter_mut().zip(rules.unwrap_or_default()) {
+        match rule {
+            ArgumentRule::Keep => {}
+            ArgumentRule::Strings => check_strings(arg.as_slice(), span)?,
+            ArgumentRule::Cast(target) => {
+                if has_untyped(arg.as_slice()) {
+                    let items = arg.iter().cloned().collect();
+                    *arg = cast_untyped(items, *target, span)?.into();
+                }
+            }
+        }
+    }
+    library(f, given, cx, span)
+}
+
+/// Hands a call to the function library.
+fn library(f: &BuiltinFunction, args: &[Sequence], cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    urdr_xq_functions::builtins::call(
+        f,
+        args,
+        &FunctionContext(&cx.q, cx.base_uri().cloned(), cx.default_collation()),
+    )
+    .map_err(|e| xdm_error(&e, span))
+}
+
 /// Calls a built-in function with evaluated arguments.
 pub(crate) fn builtin(
     f: &BuiltinFunction,
@@ -1135,6 +1382,12 @@ pub(crate) fn builtin(
     span: Span,
 ) -> R<Vec<Item>> {
     let mut args = converted(f, args, cx, span)?;
+    if Known::of(f).is_some_and(|known| known.plain) {
+        let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
+        return library(f, &args, cx, span).map(|out| out.iter().cloned().collect());
+    }
+    // Every function treated in a way of its own below is listed in
+    // `answered_here`.
     // A static call of `resolve-uri#1` gets the base URI while lowering;
     // one through a function item gets it here.
     if f.namespace == Namespace::Fn && f.local == "resolve-uri" && args.len() == 1 {
@@ -1211,13 +1464,7 @@ pub(crate) fn builtin(
         return r;
     }
     let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
-    let out = urdr_xq_functions::builtins::call(
-        f,
-        &args,
-        &FunctionContext(&cx.q, cx.base_uri().cloned(), cx.default_collation()),
-    )
-    .map_err(|e| xdm_error(&e, span))?;
-    let out: Vec<Item> = out.iter().cloned().collect();
+    let out: Vec<Item> = library(f, &args, cx, span)?.iter().cloned().collect();
     if f.namespace == Namespace::Fn && f.local == "analyze-string" {
         return typed_analyze_string(out, cx, span);
     }
@@ -1286,28 +1533,36 @@ fn untyped_arguments(
             }
             ArgumentRule::Cast(target) => *target,
         };
-        let needs = arg.iter().any(|i| match i {
-            Item::Atomic(a) => a.type_annotation() == AtomicType::UntypedAtomic,
-            Item::Node(_) => true,
-            _ => false,
-        });
-        if !needs {
-            continue;
+        if has_untyped(arg) {
+            *arg = cast_untyped(std::mem::take(arg), target, span)?;
         }
-        let atoms = atomize_all(Box::new(std::mem::take(arg).into_iter().map(Ok)), span)?;
-        *arg = atoms
-            .into_iter()
-            .map(|a| {
-                if a.type_annotation() == AtomicType::UntypedAtomic {
-                    urdr_xsd_types::cast(&a, target, &NoPrefixes).map_err(|e| xdm_error(&e, span))
-                } else {
-                    Ok(a)
-                }
-            })
-            .map(|r| r.map(Item::Atomic))
-            .collect::<R<Vec<_>>>()?;
     }
     Ok(args)
+}
+
+/// Whether an argument holds a value [`cast_untyped`] would change: an
+/// untyped atomic value, or a node, whose typed value may be one.
+fn has_untyped(arg: &[Item]) -> bool {
+    arg.iter().any(|i| match i {
+        Item::Atomic(a) => a.type_annotation() == AtomicType::UntypedAtomic,
+        Item::Node(_) => true,
+        _ => false,
+    })
+}
+
+/// An argument atomized, with its untyped values cast to `target`.
+fn cast_untyped(arg: Vec<Item>, target: AtomicType, span: Span) -> R<Vec<Item>> {
+    atomize_all(Box::new(arg.into_iter().map(Ok)), span)?
+        .into_iter()
+        .map(|a| {
+            if a.type_annotation() == AtomicType::UntypedAtomic {
+                urdr_xsd_types::cast(&a, target, &NoPrefixes).map_err(|e| xdm_error(&e, span))
+            } else {
+                Ok(a)
+            }
+        })
+        .map(|r| r.map(Item::Atomic))
+        .collect()
 }
 
 /// What [`untyped_arguments`] does with one argument of a built-in
@@ -1348,28 +1603,21 @@ fn argument_rules(
     f: &BuiltinFunction,
     arity: usize,
 ) -> Option<std::borrow::Cow<'static, [ArgumentRule]>> {
-    /// Calls with more arguments than this (`fn:concat` takes any number)
-    /// work their rules out as they come.
-    const KEPT: usize = 8;
-    type PerArity = [Option<Box<[ArgumentRule]>>; KEPT];
-    static RULES: std::sync::OnceLock<Vec<PerArity>> = std::sync::OnceLock::new();
-
-    let read = |f: &BuiltinFunction, arity: usize| -> Option<Box<[ArgumentRule]>> {
-        let (params, _) = urdr_xq_functions::types::types(f, arity)?;
-        Some(params.iter().map(|ty| ArgumentRule::of(ty)).collect())
-    };
-    if arity < KEPT
-        && let Some(i) = f.index()
+    if arity < Known::KEPT
+        && let Some(known) = Known::of(f)
     {
-        let rules = RULES.get_or_init(|| {
-            urdr_xq_functions::signatures::FUNCTIONS
-                .iter()
-                .map(|f| std::array::from_fn(|arity| read(f, arity)))
-                .collect()
-        });
-        return rules[i][arity].as_deref().map(std::borrow::Cow::Borrowed);
+        return known.rules[arity]
+            .as_deref()
+            .map(std::borrow::Cow::Borrowed);
     }
-    read(f, arity).map(|rules| std::borrow::Cow::Owned(rules.into_vec()))
+    read_rules(f, arity).map(|rules| std::borrow::Cow::Owned(rules.into_vec()))
+}
+
+/// The rules for the arguments of a call of `f` with `arity` arguments,
+/// read from the catalog.
+fn read_rules(f: &BuiltinFunction, arity: usize) -> Option<Box<[ArgumentRule]>> {
+    let (params, _) = urdr_xq_functions::types::types(f, arity)?;
+    Some(params.iter().map(|ty| ArgumentRule::of(ty)).collect())
 }
 
 /// An argument for an `xs:string` parameter: its atomic values must be
@@ -1814,6 +2062,7 @@ fn boolean_result(v: &[Item], span: Span) -> R<bool> {
 
 /// The built-ins that call function items.
 fn higher_order(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> Option<R<Vec<Item>>> {
+    // Each name below is in `HIGHER_ORDER`.
     let r = match local {
         "for-each" => for_each(args, cx, span),
         "filter" => filter(args, cx, span),

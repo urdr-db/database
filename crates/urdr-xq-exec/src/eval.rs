@@ -1265,6 +1265,29 @@ impl Few {
     }
 }
 
+impl From<Vec<Item>> for Few {
+    fn from(mut items: Vec<Item>) -> Few {
+        match (items.len(), items.pop()) {
+            (1, Some(item)) => Few::One(item),
+            (_, Some(last)) => {
+                items.push(last);
+                Few::Many(items)
+            }
+            (_, None) => Few::None,
+        }
+    }
+}
+
+impl From<Sequence> for Few {
+    fn from(sequence: Sequence) -> Few {
+        match sequence.as_slice() {
+            [] => Few::None,
+            [item] => Few::One(item.clone()),
+            items => Few::Many(items.to_vec()),
+        }
+    }
+}
+
 impl From<Few> for Sequence {
     fn from(few: Few) -> Sequence {
         match few {
@@ -1341,6 +1364,9 @@ pub(crate) fn single(op: &Op, cx: &Cx<'_>) -> Option<R<Option<Item>>> {
             unary(*negate, operand, cx, span).map(|v| v.map(Item::Atomic))
         }
         OpKind::UserCall { function, args } => return single_call(*function, args, cx, span),
+        OpKind::Call { function, args } => {
+            return crate::functions::library_single(function, args, cx, span);
+        }
         _ => return None,
     })
 }
@@ -1627,6 +1653,7 @@ pub(crate) fn may_be_single(op: &Op) -> bool {
             | OpKind::Arithmetic { .. }
             | OpKind::Unary { .. }
             | OpKind::UserCall { .. }
+            | OpKind::Call { .. }
     )
 }
 
@@ -1700,7 +1727,12 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
         },
         OpKind::Call { function, args } => match streamed_call(function, args, &cx, span) {
             Some(items) => items,
-            None => result(call(function, args, &cx, span)),
+            None => match call(function, args, &cx, span) {
+                Ok(Few::None) => empty(),
+                Ok(Few::One(item)) => one(item),
+                Ok(Few::Many(items)) => from_vec(items),
+                Err(e) => fail(e),
+            },
         },
         OpKind::Program { body, .. } => eval(body, cx),
         OpKind::FtContains {
@@ -3936,6 +3968,24 @@ fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
     }
 }
 
+/// Whether [`streamed_call`] may answer a call of `function`: it never
+/// does for a function of another name. Every name it looks for is
+/// listed here.
+pub(crate) fn may_stream(function: &urdr_xq_functions::BuiltinFunction) -> bool {
+    function.namespace == urdr_xq_functions::Namespace::Fn
+        && matches!(
+            function.local,
+            "count"
+                | "exists"
+                | "empty"
+                | "not"
+                | "boolean"
+                | "subsequence"
+                | "codepoints-to-string"
+                | "head"
+        )
+}
+
 /// Calls of functions that need only part of their first argument read it
 /// as a stream: `count($nodes)` holds nothing, and `head` or
 /// `subsequence` stop pulling once they have what they return.
@@ -4133,9 +4183,12 @@ fn call(
     args: &[Op],
     cx: &Cx<'_>,
     span: Span,
-) -> R<Vec<Item>> {
+) -> R<Few> {
+    if let Some(out) = crate::functions::library_call(function, args, cx, span) {
+        return out;
+    }
     let args = args.iter().map(|a| listed(a, cx)).collect::<R<Vec<_>>>()?;
-    crate::functions::builtin(function, args, cx, span)
+    crate::functions::builtin(function, args, cx, span).map(Few::from)
 }
 
 /// An argument of a built-in function as the list the function is given.
