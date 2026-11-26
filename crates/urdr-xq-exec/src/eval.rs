@@ -142,6 +142,11 @@ pub(crate) struct Query<'a> {
     /// the number, since a function index means something only within its
     /// own program.
     pub(crate) program: usize,
+    /// Which run of the process this is. Function items keep the number
+    /// too, since a program number means something only within its own
+    /// run: an item can outlive the run that made it, as a value the host
+    /// passes on to another evaluation ([`Home`]).
+    pub(crate) run: u64,
     /// Every program of the run, by number.
     programs: Rc<RefCell<Vec<Program>>>,
     /// The context item the caller gives: the host's for the query, the
@@ -225,6 +230,7 @@ impl<'a> Query<'a> {
             context_item: program.context_item,
             evaluating: program.evaluating,
             program: p,
+            run: self.run,
             programs: Rc::clone(&self.programs),
             host_item: program.host_item,
             externals: program.externals,
@@ -703,6 +709,7 @@ pub(crate) fn run_updating<'a>(
         context_item: Rc::default(),
         evaluating: Rc::default(),
         program: 0,
+        run: next_run(),
         programs: Rc::new(RefCell::new(vec![program.clone()])),
         host_item: None,
         externals: None,
@@ -765,14 +772,57 @@ pub(crate) fn start_program<'a>(
     Ok(inner.initial())
 }
 
-/// The result `r` of a call at `span` into program `p` of the run. An
+/// A number for a new run, which no other run of the process has.
+fn next_run() -> u64 {
+    static RUNS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Where a function item that runs a program's code was made: the run,
+/// and the program of that run (0 for the query, then the modules
+/// `fn:load-xquery-module` loads and the expressions evaluated from a
+/// string). A function index, a global variable and a static context
+/// mean something only there. A function item is a value like any other,
+/// so a host can hand one to another run: the result of one evaluation
+/// as a variable of the next, or what `fn:transform` returns with raw
+/// delivery.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Home {
+    /// The run ([`Query::run`]).
+    pub(crate) run: u64,
+    /// The program of that run ([`Query::program`]).
+    pub(crate) program: usize,
+}
+
+impl Home {
+    /// The running program.
+    pub(crate) fn of(cx: &Cx<'_>) -> Home {
+        Home {
+            run: cx.q.run,
+            program: cx.q.program,
+        }
+    }
+
+    /// Whether this is the running program.
+    pub(crate) fn is(self, cx: &Cx<'_>) -> bool {
+        self.run == cx.q.run && self.program == cx.q.program
+    }
+
+    /// Whether this is a program of the run.
+    pub(crate) fn is_of_run(self, cx: &Cx<'_>) -> bool {
+        self.run == cx.q.run
+    }
+}
+
+/// The result `r` of a call at `span` into the program at `home`. An
 /// error that leaves a program other than the caller's becomes an error
 /// of the call: its own span is one of that program's text (a module
 /// `fn:load-xquery-module` loaded, an expression evaluated from a
-/// string), which means nothing in the caller's. An error of a library
-/// module with a place keeps its span, which goes with the place.
-pub(crate) fn out_of_program<T>(p: usize, cx: &Cx<'_>, span: Span, r: R<T>) -> R<T> {
-    if p == cx.q.program {
+/// string, another run's query), which means nothing in the caller's. An
+/// error of a library module with a place keeps its span, which goes
+/// with the place.
+pub(crate) fn out_of_program<T>(home: Home, cx: &Cx<'_>, span: Span, r: R<T>) -> R<T> {
+    if home.is(cx) {
         return r;
     }
     r.map_err(|mut e| {
@@ -783,20 +833,35 @@ pub(crate) fn out_of_program<T>(p: usize, cx: &Cx<'_>, span: Span, r: R<T>) -> R
     })
 }
 
-/// A context for calling into program `p` of the run.
-pub(crate) fn in_program<'a>(p: usize, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
-    if p == cx.q.program {
+/// A context for calling into the program at `home`.
+///
+/// # Errors
+/// `XPTY0004` for a program of another run: that run's programs, with
+/// their functions and the values of their variables, are gone or out of
+/// reach, and the number would find a program of this run in their
+/// place.
+pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Cx<'a>> {
+    if home.is(cx) {
         return Ok(cx.clone());
     }
-    let program = cx.q.programs.borrow().get(p).cloned().ok_or_else(|| {
+    let other_query = || {
         DynamicError::w3c(
             "XPTY0004",
             "the function item belongs to another query",
             span,
         )
-    })?;
+    };
+    if !home.is_of_run(cx) {
+        return Err(other_query());
+    }
+    let program =
+        cx.q.programs
+            .borrow()
+            .get(home.program)
+            .cloned()
+            .ok_or_else(other_query)?;
     Ok(Cx {
-        q: Rc::new(cx.q.view(p, program)),
+        q: Rc::new(cx.q.view(home.program, program)),
         focus: None,
         env: Env::default(),
         scope: None,

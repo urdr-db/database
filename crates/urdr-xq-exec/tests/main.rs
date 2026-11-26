@@ -24,6 +24,7 @@ mod eval;
 mod evaluate_once;
 mod format_places;
 mod fulltext;
+mod function_items_of_another_run;
 mod functions;
 mod host_counts;
 mod in_scope_namespaces;

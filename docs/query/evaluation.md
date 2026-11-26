@@ -1445,7 +1445,27 @@ keeps its own functions, global variables, context item (the
 option, `FOQM0005` for a value of the wrong type). Its variables are
 computed when it is loaded. A function item remembers which program it
 came from, so `$module("functions")(QName(...))(1)` and closures the
-module returns call into the right one. Errors: `FOQM0001` for an empty
+module returns call into the right one.
+
+It remembers its run as well. A function item is a value, so it can
+reach another run: the result of one evaluation that the host gives the
+next as a variable (a stylesheet's static variable that holds a
+function), or what `fn:transform` returns with `"delivery-format":
+"raw"`. A declared function's number means another function there, or
+none, so calling a named reference to a declared function of another
+run, or a partial application or coerced item of one, raises `XPTY0004`
+("the function item belongs to another query"). An inline function of
+another run can be called if it needs nothing of its program: it neither
+calls nor refers to a declared function, and reads no global variable
+that its program gives a value (the plan is searched on the first such
+call and the answer kept with the item). It then runs in the calling
+program, with that program's static base URI and default collation; a
+variable the host supplies is read by its name in the calling run, and
+an error is placed at the call, since its own place is in another
+query's text. Asking about such an item (`function-arity`,
+`function-name`, `instance of`) is always allowed.
+
+Errors of `fn:load-xquery-module`: `FOQM0001` for an empty
 URI, `FOQM0002` when no module is found, `FOQM0003` for a static error
 in it, `FOQM0006` for an XQuery version other than 1.0, 3.0 or 3.1
 and for a host without a module source.

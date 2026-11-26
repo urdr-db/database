@@ -135,10 +135,10 @@ fn cache_key(expression: &str, o: &Options, cx: &Cx<'_>) -> Option<String> {
     }
     key.push('\u{0}');
     for f in &o.functions {
-        let Some(Callable::User(program, index, _)) = f.body().downcast_ref::<Callable>() else {
+        let Some(Callable::User(home, index, _)) = f.body().downcast_ref::<Callable>() else {
             return None;
         };
-        let _ = write!(key, "{program}:{index} ");
+        let _ = write!(key, "{}:{}:{index} ", home.run, home.program);
     }
     key.push(if o.context_item.is_some() { '1' } else { '0' });
     key.push(if o.schema_aware { '1' } else { '0' });
