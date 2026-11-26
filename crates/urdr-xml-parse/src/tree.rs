@@ -241,6 +241,20 @@ impl TreeSource for Tree {
         out
     }
 
+    /// An element without declarations of its own has the namespaces of
+    /// its parent.
+    fn declares_namespaces(&self, node: NodeKey) -> bool {
+        self.get(node).is_none_or(|n| n.namespaces.is_some())
+    }
+
+    fn string_value_ref(&self, node: NodeKey) -> Option<&str> {
+        let n = self.get(node)?;
+        match n.kind {
+            NodeKind::Document | NodeKind::Element => None,
+            _ => Some(n.value.as_deref().unwrap_or_default()),
+        }
+    }
+
     fn string_value(&self, node: NodeKey) -> String {
         let Some(n) = self.get(node) else {
             return String::new();
@@ -1119,6 +1133,39 @@ mod tests {
             !t.in_scope_namespaces(b.key())
                 .iter()
                 .any(|(p, _)| p.is_empty())
+        );
+    }
+
+    #[test]
+    fn lends_leaf_values_and_knows_elements_without_declarations() {
+        let t = tree("<a xmlns:p='u' x='1'><b>t<!--k--><?pi d?></b><c xmlns='v'><d/></c></a>");
+        let a = t.root_handle().children().next().unwrap();
+        let [b, c] = a.children().collect::<Vec<_>>().try_into().unwrap();
+        // The values of leaves are lent; an element's or a document's is
+        // put together, so it is not.
+        let x = a.attributes().next().unwrap();
+        assert_eq!(t.string_value_ref(x.key()), Some("1"));
+        let leaves: Vec<_> = b.children().collect();
+        let values: Vec<_> = leaves.iter().map(NodeHandle::string_value_cow).collect();
+        assert_eq!(values, ["t", "k", "d"]);
+        assert!(
+            values
+                .iter()
+                .all(|v| matches!(v, std::borrow::Cow::Borrowed(_)))
+        );
+        assert_eq!(t.string_value_ref(b.key()), None);
+        assert_eq!(t.string_value_ref(t.root()), None);
+        assert_eq!(b.string_value_cow(), "t");
+        // Only an element with declarations of its own can have other
+        // namespaces in scope than its parent.
+        assert!(a.declares_namespaces());
+        assert!(!b.declares_namespaces());
+        assert!(c.declares_namespaces());
+        let d = c.children().next().unwrap();
+        assert!(!d.declares_namespaces());
+        assert_eq!(
+            t.in_scope_namespaces(d.key()),
+            t.in_scope_namespaces(c.key())
         );
     }
 

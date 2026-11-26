@@ -149,6 +149,16 @@ attributes are IDs. These are the `TreeSource` defaults
 (`type_annotation`, `typed_value`, `nilled`, `is_id`, `is_idrefs`); a tree
 built by schema validation overrides them (decision `type-annotations`).
 
+The tree also answers two questions that spare a reader work, which
+other trees leave at their `TreeSource` defaults. `string_value_ref`
+lends the value of a text node, attribute, comment or processing
+instruction, which the tree keeps as one string, so the reader need not
+own a copy (`NodeHandle::string_value_cow` asks for it and falls back to
+`string_value`). `declares_namespaces` is `false` for an element without
+namespace declarations of its own: its in-scope namespaces are its
+parent's, and a reader that has those need not walk up the tree for
+them. The serializer uses both.
+
 Think of the tree as one long list of nodes in the order they appear in
 the file: the document node, then each element followed by its attributes
 and then its children. A node's key is its place in that list, so
