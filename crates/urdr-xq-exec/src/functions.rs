@@ -1030,16 +1030,17 @@ fn untyped_arguments(
     mut args: Vec<Vec<Item>>,
     span: Span,
 ) -> R<Vec<Vec<Item>>> {
-    let Some((params, _)) = urdr_xq_functions::types::types(f, args.len()) else {
+    let Some(rules) = argument_rules(f, args.len()) else {
         return Ok(args);
     };
-    for (arg, ty) in args.iter_mut().zip(params) {
-        if ty.trim_end_matches(['?', '*', '+']) == "xs:string" {
-            check_strings(arg, span)?;
-            continue;
-        }
-        let Some(target) = untyped_target(ty) else {
-            continue;
+    for (arg, rule) in args.iter_mut().zip(rules.iter()) {
+        let target = match rule {
+            ArgumentRule::Keep => continue,
+            ArgumentRule::Strings => {
+                check_strings(arg, span)?;
+                continue;
+            }
+            ArgumentRule::Cast(target) => *target,
         };
         let needs = arg.iter().any(|i| match i {
             Item::Atomic(a) => a.type_annotation() == AtomicType::UntypedAtomic,
@@ -1063,6 +1064,68 @@ fn untyped_arguments(
             .collect::<R<Vec<_>>>()?;
     }
     Ok(args)
+}
+
+/// What [`untyped_arguments`] does with one argument of a built-in
+/// function, read from the parameter's type as the specification writes
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArgumentRule {
+    /// Passed as it is: the function treats an untyped value as a string
+    /// or takes any item.
+    Keep,
+    /// An `xs:string` parameter: [`check_strings`].
+    Strings,
+    /// An untyped value is cast to this type.
+    Cast(AtomicType),
+}
+
+impl ArgumentRule {
+    fn of(ty: &str) -> ArgumentRule {
+        if ty.trim_end_matches(['?', '*', '+']) == "xs:string" {
+            ArgumentRule::Strings
+        } else {
+            untyped_target(ty).map_or(ArgumentRule::Keep, ArgumentRule::Cast)
+        }
+    }
+}
+
+/// The rules for the arguments of a call of `f` with `arity` arguments,
+/// or `None` for a function the 3.1 catalog does not list, whose
+/// arguments are all kept.
+///
+/// The catalog is a table of names and type texts, searched by name. A
+/// call would search it and read the texts every time, which was a sixth
+/// of the cost of calling a small function such as `fn:abs`. The rules of
+/// every function are worked out once instead, the first time a built-in
+/// is called, and kept by the function's position
+/// ([`BuiltinFunction::index`]) and the number of arguments.
+fn argument_rules(
+    f: &BuiltinFunction,
+    arity: usize,
+) -> Option<std::borrow::Cow<'static, [ArgumentRule]>> {
+    /// Calls with more arguments than this (`fn:concat` takes any number)
+    /// work their rules out as they come.
+    const KEPT: usize = 8;
+    type PerArity = [Option<Box<[ArgumentRule]>>; KEPT];
+    static RULES: std::sync::OnceLock<Vec<PerArity>> = std::sync::OnceLock::new();
+
+    let read = |f: &BuiltinFunction, arity: usize| -> Option<Box<[ArgumentRule]>> {
+        let (params, _) = urdr_xq_functions::types::types(f, arity)?;
+        Some(params.iter().map(|ty| ArgumentRule::of(ty)).collect())
+    };
+    if arity < KEPT
+        && let Some(i) = f.index()
+    {
+        let rules = RULES.get_or_init(|| {
+            urdr_xq_functions::signatures::FUNCTIONS
+                .iter()
+                .map(|f| std::array::from_fn(|arity| read(f, arity)))
+                .collect()
+        });
+        return rules[i][arity].as_deref().map(std::borrow::Cow::Borrowed);
+    }
+    read(f, arity).map(|rules| std::borrow::Cow::Owned(rules.into_vec()))
 }
 
 /// An argument for an `xs:string` parameter: its atomic values must be
