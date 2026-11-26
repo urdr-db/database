@@ -1831,6 +1831,15 @@ fn step_exists(
     ctx: &DynamicContext,
     span: Span,
 ) -> R<bool> {
+    if let Some(found) = axis::scan(node, axis, test) {
+        for n in found {
+            ctx.interrupt.check(span)?;
+            if n.is_some() {
+                return Ok(true);
+            }
+        }
+        return Ok(false);
+    }
     for n in axis::axis(node, axis) {
         ctx.interrupt.check(span)?;
         if matches(&n, test) {
@@ -2686,22 +2695,23 @@ pub(crate) fn axis_step_counted<'a>(
     tested: Option<crate::keyed::Tested>,
 ) -> Items<'a> {
     let ctx = cx.ctx();
+    // A tree that keeps its nodes in document order finds the
+    // descendants of a kind or a name itself. Each node it finds is a
+    // chance to stop, and so is each time it has read `axis::SCAN` nodes
+    // without one.
+    if let Some(found) = axis::scan(node, ax, test) {
+        let nodes = found.filter_map(move |n| match ctx.interrupt.check(span) {
+            Ok(()) => n.map(Ok),
+            Err(e) => Some(Err(e)),
+        });
+        return step_items(nodes, predicates, cx, tested);
+    }
     // Every node visited is a chance to stop: a cancelled or timed-out
     // query ends here, whatever operator is pulling.
     let nodes = axis::axis(node, ax)
         .map(move |n| ctx.interrupt.check(span).map(|()| n))
         .filter(move |r| r.as_ref().is_ok_and(|n| matches(n, test)) || r.is_err());
-    let mut items: Items<'a> = match tested {
-        None => Box::new(nodes.map(|r| r.map(Item::Node))),
-        Some(tested) => Box::new(
-            nodes
-                .map_while(move |r| (r.is_err() || tested.one()).then_some(r))
-                .map(|r| r.map(Item::Node)),
-        ),
-    };
-    for p in predicates {
-        items = filter(items, p, cx.clone());
-    }
+    let items = step_items(nodes, predicates, cx, tested);
     if ax.is_reverse() {
         // Predicates number reverse axes backwards; results are in document order.
         match collect(items, ctx, span) {
@@ -2714,6 +2724,28 @@ pub(crate) fn axis_step_counted<'a>(
     } else {
         items
     }
+}
+
+/// The nodes an axis gave that passed the step's test, counted in
+/// `tested` and filtered by the step's predicates.
+fn step_items<'a>(
+    nodes: impl Iterator<Item = R<NodeHandle>> + 'a,
+    predicates: &'a [Op],
+    cx: &Cx<'a>,
+    tested: Option<crate::keyed::Tested>,
+) -> Items<'a> {
+    let mut items: Items<'a> = match tested {
+        None => Box::new(nodes.map(|r| r.map(Item::Node))),
+        Some(tested) => Box::new(
+            nodes
+                .map_while(move |r| (r.is_err() || tested.one()).then_some(r))
+                .map(|r| r.map(Item::Node)),
+        ),
+    };
+    for p in predicates {
+        items = filter(items, p, cx.clone());
+    }
+    items
 }
 
 /// Whether evaluating `step` from a single node gives results that are

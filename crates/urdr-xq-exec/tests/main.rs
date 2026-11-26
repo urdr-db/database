@@ -47,6 +47,7 @@ mod prepared_steps;
 mod resources;
 mod result_document;
 mod rising_maps;
+mod scanned_descendants;
 mod schema_types;
 mod schema_xpath;
 mod simple_content;
