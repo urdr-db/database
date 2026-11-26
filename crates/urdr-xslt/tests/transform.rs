@@ -3574,3 +3574,109 @@ fn result_documents_beside_an_xsl_try_are_written_once() {
     let e = transform(&s, TransformOptions::default()).unwrap_err();
     assert_eq!(e.code(), "XTDE1490");
 }
+
+#[test]
+fn copies_are_new_nodes_where_a_template_result_is_kept() {
+    // `xsl:copy-of` and `xsl:copy` make new nodes (sections 11.9.1 and
+    // 11.9.2). In final output state the result tree copies what a
+    // template delivers, so the instruction may hand over the node
+    // itself; a template called for the value of a variable or function
+    // with `as` has no tree around its result, and must not.
+    const KEPT: &str = r#"<r parent="{exists($v/..)}" same="{some $n in $v satisfies $n is (a/b, a/b/text())[1]}"/>"#;
+    const RULES: &str = r#"
+        <xsl:template match="b"><xsl:copy-of select="."/></xsl:template>
+        <xsl:template match="text()"><xsl:copy/></xsl:template>
+        <xsl:template name="named"><xsl:copy-of select="a/b"/></xsl:template>"#;
+    for value in [
+        r#"<xsl:variable name="v" as="node()*"><xsl:apply-templates select="a/b"/></xsl:variable>"#,
+        r#"<xsl:variable name="v" as="node()*"><xsl:apply-templates select="a/b/text()"/></xsl:variable>"#,
+        r#"<xsl:variable name="v" as="node()*"><xsl:call-template name="named"/></xsl:variable>"#,
+        r#"<xsl:variable name="v" select="f:applied(a/b)"/>"#,
+    ] {
+        let body = format!(
+            r#"<xsl:function name="f:applied" as="node()*" xmlns:f="urn:f">
+                 <xsl:param name="nodes"/><xsl:apply-templates select="$nodes"/>
+               </xsl:function>
+               <xsl:template match="/" xmlns:f="urn:f" exclude-result-prefixes="f">{value}{KEPT}</xsl:template>{RULES}"#
+        );
+        assert_eq!(
+            run(&body, "<a><b>t</b><b>u</b></a>"),
+            r#"<r parent="false" same="false"/>"#,
+            "{value}"
+        );
+    }
+    // In a tree the copies are as before, and `xsl:sequence` still
+    // gives the nodes themselves.
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><o><xsl:apply-templates select="a/b"/></o>
+                 <xsl:variable name="v" as="node()*"><xsl:sequence select="a/b"/></xsl:variable>
+                 <same>{$v[1] is a/b[1]}</same></xsl:template>
+               <xsl:template match="b"><xsl:copy-of select="."/></xsl:template>"#,
+            "<a><b>t</b><b>u</b></a>"
+        ),
+        "<o><b>t</b><b>u</b></o><same>true</same>"
+    );
+}
+
+/// The nodes of the principal result of `body` run on `<a><b>t</b></a>`:
+/// for each, its string value and whether it is a node of the source.
+fn delivered(body: &str, raw: bool) -> Vec<(String, bool)> {
+    let text = format!(r#"<xsl:stylesheet {XSL} version="3.0">{body}</xsl:stylesheet>"#);
+    let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
+    let source = parse_source(
+        b"<a><b>t</b></a>",
+        ParseOptions::default(),
+        &SpaceRules::of(&s),
+    )
+    .unwrap()
+    .root_handle();
+    let options = TransformOptions {
+        context_item: Some(Item::Node(source.clone())),
+        raw,
+        ..TransformOptions::default()
+    };
+    transform(&s, options)
+        .unwrap()
+        .principal
+        .iter()
+        .map(|i| match i {
+            Item::Node(n) => (
+                n.string_value(),
+                n.parent().is_some() || n.tree().tree_id() == source.tree().tree_id(),
+            ),
+            other => panic!("not a node: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn a_raw_result_holds_copies_where_the_stylesheet_copies() {
+    // No result tree copies the nodes of a raw result, so the copying
+    // instructions and the built-in rules that copy do it themselves.
+    let copy = [("t".to_owned(), false)];
+    for body in [
+        r#"<xsl:template match="/"><xsl:copy-of select="a/b"/></xsl:template>"#,
+        r#"<xsl:template match="/"><xsl:apply-templates select="a/b"/></xsl:template>
+           <xsl:template match="b"><xsl:copy-of select="."/></xsl:template>"#,
+        r#"<xsl:mode on-no-match="deep-copy"/>
+           <xsl:template match="/"><xsl:apply-templates select="a/b"/></xsl:template>"#,
+        r#"<xsl:mode on-no-match="shallow-copy"/>
+           <xsl:template match="/"><xsl:apply-templates select="a/b/text()"/></xsl:template>"#,
+        r#"<xsl:template match="/"><xsl:apply-templates select="a/b/text()"/></xsl:template>
+           <xsl:template match="text()"><xsl:copy/></xsl:template>"#,
+    ] {
+        assert_eq!(delivered(body, true), copy, "{body}");
+        // An output definition that builds no tree gives a raw result too.
+        let unbuilt = format!(r#"<xsl:output build-tree="no"/>{body}"#);
+        assert_eq!(delivered(&unbuilt, false), copy, "{body}");
+    }
+    // `xsl:sequence` delivers the node it selects.
+    assert_eq!(
+        delivered(
+            r#"<xsl:template match="/"><xsl:sequence select="a/b"/></xsl:template>"#,
+            true
+        ),
+        [("t".to_owned(), true)]
+    );
+}

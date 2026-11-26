@@ -142,19 +142,37 @@ pub struct WithRules(pub Arc<Available>);
 
 impl urdr_xslt::PackageDocuments for WithRules {
     /// The suite's files, each read again with `rules` when `fn:doc`
-    /// names it. The collections of the environment are the ones the
-    /// test already read.
+    /// names it or when it is a document of one of the environment's
+    /// collections. A collection member that is not a whole document
+    /// of the suite stays as the test read it.
     fn with_rules(&self, rules: &Arc<urdr_xslt::SpaceRules>) -> Arc<dyn AvailableDocuments> {
         let a = &self.0;
-        Arc::new(Available {
+        let mut own = Available {
             root: a.root.clone(),
-            collections: a.collections.clone(),
             resources: a.resources.clone(),
             space: Some(Arc::clone(rules)),
             files: a.files.clone(),
             invalid: a.invalid.clone(),
             ..Available::default()
-        })
+        };
+        // Read before `own` has collections: `doc` gives a collection's
+        // document for its URI, which would be the one read with the
+        // top-level package's rules.
+        let again = |i: &Item| match i {
+            Item::Node(n) if n.kind() == urdr_xdm::NodeKind::Document => n
+                .tree()
+                .document_uri(n.key())
+                .and_then(|uri| own.doc(&uri).ok())
+                .map_or_else(|| i.clone(), Item::Node),
+            other => other.clone(),
+        };
+        let collections = a
+            .collections
+            .iter()
+            .map(|(uri, items)| (uri.clone(), items.iter().map(again).collect()))
+            .collect();
+        own.collections = collections;
+        Arc::new(own)
     }
 }
 
@@ -395,6 +413,53 @@ mod tests {
         };
         assert!(a.unparsed_text("file:///etc/hostname", None).is_err());
         assert!(a.doc("file:///etc/hostname").is_err());
+    }
+
+    #[test]
+    fn a_package_reads_documents_and_collections_with_its_own_rules() {
+        use urdr_xslt::PackageDocuments;
+        // A suite file with whitespace between its elements, read with
+        // rules that strip nothing, as a document and in a collection.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/engine");
+        let uri = file_uri(&root.join("engine.xml"));
+        let mut top = Available {
+            root,
+            space: Some(Arc::default()),
+            ..Available::default()
+        };
+        let spaces = |d: &NodeHandle| {
+            let element = d
+                .children()
+                .find(|c| c.kind() == urdr_xdm::NodeKind::Element);
+            element.map_or(0, |e| {
+                e.children()
+                    .filter(|c| c.kind() == urdr_xdm::NodeKind::Text)
+                    .filter(|c| c.string_value().trim().is_empty())
+                    .count()
+            })
+        };
+        let member = top.doc(&uri).unwrap();
+        assert!(spaces(&member) > 0);
+        top.collections
+            .insert(None, vec![Item::Node(member.clone())]);
+        // A used package that strips everything.
+        let stylesheet = urdr_xslt::read_stylesheet(
+            br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+                  <xsl:strip-space elements="*"/></xsl:stylesheet>"#,
+            "file:///s.xsl",
+            &urdr_xslt::CompileOptions::default(),
+        )
+        .unwrap();
+        let rules = Arc::new(urdr_xslt::SpaceRules::of(&stylesheet));
+        let package = WithRules(Arc::new(top)).with_rules(&rules);
+        let read = package.doc(&uri).unwrap();
+        assert_eq!(spaces(&read), 0);
+        let collected = package.collection(None).unwrap();
+        assert_eq!(collected.len(), 1);
+        assert_eq!(spaces(&collected[0]), 0);
+        // One URI, one node, in the collection and through `fn:doc`.
+        assert!(collected[0].tree().tree_id() == read.tree().tree_id());
+        assert!(collected[0].tree().tree_id() != member.tree().tree_id());
     }
 
     #[test]
