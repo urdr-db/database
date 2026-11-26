@@ -174,3 +174,23 @@ fn the_static_base_uri_pragma_sets_the_base_for_its_body() {
         "http://example.com/m/"
     );
 }
+
+#[test]
+fn the_copy_base_uri_pragma_gives_a_shallow_copy_the_base_of_its_original() {
+    let none = Libraries(Vec::new());
+    let q = "declare base-uri 'http://example.com/m/'; \
+         let $b := <a xml:base='http://example.com/x/'><b/></a>/b return ( \
+           base-uri((# urdr:copy-base-uri #) { ($b, element c { <d/> }) }), \
+           base-uri(((# urdr:copy-base-uri #) { ($b, element c { <d/> }) })/d), \
+           base-uri(((# urdr:copy-base-uri #) { ($b, document { <d/> }) })/d), \
+           base-uri(element c { }), \
+           (: its own xml:base is resolved against the static base URI :) \
+           base-uri((# urdr:copy-base-uri #) { ($b, element c { attribute xml:base { 's/' } }) }), \
+           (: built into a parent, it has the parent's :) \
+           base-uri(<p>{ (# urdr:copy-base-uri #) { ($b, element c { }) } }</p>/c))";
+    assert_eq!(
+        run(q, &none),
+        "http://example.com/x/ http://example.com/x/ http://example.com/x/ \
+         http://example.com/m/ http://example.com/m/s/ http://example.com/m/"
+    );
+}

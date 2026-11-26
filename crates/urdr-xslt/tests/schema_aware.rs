@@ -241,6 +241,24 @@ fn result_documents_are_validated() {
 }
 
 #[test]
+fn an_invalid_result_document_is_caught_where_it_is_made() {
+    let body = |content: &str| {
+        format!(
+            r#"<xsl:template match="/"><out><xsl:try>
+                 <xsl:result-document href="two.xml" validation="strict">{content}</xsl:result-document>
+                 <xsl:catch errors="*" xmlns:err="http://www.w3.org/2005/xqt-errors"><xsl:value-of select="local-name-from-QName($err:code)"/></xsl:catch>
+               </xsl:try></out></xsl:template>"#
+        )
+    };
+    assert_eq!(run(&body("<other/>")).unwrap(), "<out>XTTE1512</out>");
+    assert_eq!(
+        run(&body("<list><n>x</n></list>")).unwrap(),
+        "<out>XTTE1510</out>"
+    );
+    assert_eq!(run(&body("<list><n>5</n></list>")).unwrap(), "<out/>");
+}
+
+#[test]
 fn copies_and_their_types() {
     let source = r#"<list><n id="a">1</n></list>"#;
     // Under validation="strip" a copy is untyped but keeps its IDs;

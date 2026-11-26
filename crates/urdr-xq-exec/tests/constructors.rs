@@ -237,6 +237,20 @@ fn copy_namespaces_pragma() {
 }
 
 #[test]
+fn copy_base_uri_pragma_takes_a_node_and_a_constructor() {
+    assert_eq!(
+        xml("let $n := <a xml:base='http://example.com/x/'><b/></a>/b \
+             return string(base-uri((# urdr:copy-base-uri #) { ($n, element c { }) }))"),
+        "http://example.com/x/"
+    );
+    assert_eq!(error("(# urdr:copy-base-uri #) { <a/> }"), "err:XQST0013");
+    assert_eq!(
+        error("(# urdr:copy-base-uri #) { (<a/>, <b/>) }"),
+        "err:XQST0013"
+    );
+}
+
+#[test]
 fn enclosing_declarations_and_fixup() {
     // Declarations of enclosing direct constructors are in scope for an
     // element built in an enclosed expression.

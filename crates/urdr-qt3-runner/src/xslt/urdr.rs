@@ -790,9 +790,13 @@ impl UrdrXsltProcessor {
                 }
             };
             // An inline document has the base URI of the catalog file it
-            // is written in, but `fn:doc` does not find it there.
-            let uri = src
-                .uri
+            // is written in, but `fn:doc` does not find it there. A
+            // relative `uri` is relative to the test set.
+            let set = file_uri(&request.test_set.file);
+            let named = src.uri.as_ref().map(|u| {
+                urdr_xml_parse::uri::resolve_reference(u, &set).unwrap_or_else(|| u.clone())
+            });
+            let uri = named
                 .clone()
                 .or_else(|| file.clone())
                 .or_else(|| src.content_file.as_deref().map(file_uri));
@@ -849,7 +853,7 @@ impl UrdrXsltProcessor {
                     ))
                 })?;
             }
-            for u in [&src.uri, &file].into_iter().flatten() {
+            for u in [&src.uri, &named, &file].into_iter().flatten() {
                 out.available.documents.insert(u.clone(), node.clone());
             }
             if let Some(select) = &src.select {
@@ -1039,16 +1043,16 @@ impl UrdrXsltProcessor {
             }
         };
         // The base output URI: the test's `output/@file`, relative to the
-        // test set; `#absent` or no file leaves it absent.
-        let base_output_uri = test
-            .output
-            .as_ref()
-            .and_then(|o| o.file.as_deref())
-            .filter(|f| *f != "#absent")
-            .map(|f| {
-                let set = file_uri(&request.test_set.file);
-                urdr_xml_parse::uri::resolve_reference(f, &set).unwrap_or(set)
-            });
+        // test set, and `#absent` for none. A test that names no file
+        // leaves the choice to the processor: `results/` and the test's
+        // name, beside the test set.
+        let named = test.output.as_ref().and_then(|o| o.file.clone());
+        let file = named.unwrap_or_else(|| format!("results/{}.xml", request.test_case.name));
+        let base_output_uri = (file != "#absent").then(|| {
+            let set = file_uri(&request.test_set.file);
+            urdr_xml_parse::uri::resolve_reference(&file, &set).unwrap_or(set)
+        });
+        let result_base = base_output_uri.clone();
         let raw = test.output.as_ref().and_then(|o| o.tree) == Some(false);
         // A streamed source in an initial mode, with no selection or
         // parameters of the mode, goes through the streaming executor
@@ -1149,7 +1153,7 @@ impl UrdrXsltProcessor {
         let principal = if raw || single_document || !nodes || result.principal.is_empty() {
             result.principal.clone()
         } else {
-            urdr_xslt::result_tree(result.principal.clone(), None)
+            urdr_xslt::result_tree(result.principal.clone(), None, result_base.as_deref())
                 .unwrap_or_else(|_| result.principal.clone())
         };
         Ok((principal, result))
@@ -1300,7 +1304,7 @@ fn streamed_result(out: &[u8]) -> Result<Sequence, Failure> {
             .map(|w| w.children().map(Item::Node).collect())
             .unwrap_or_default()
     };
-    Ok(urdr_xslt::result_tree(items, None)?)
+    Ok(urdr_xslt::result_tree(items, None, None)?)
 }
 
 /// Evaluates the parameters of the initial mode or template into the
