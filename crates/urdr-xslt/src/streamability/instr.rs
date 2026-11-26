@@ -879,6 +879,9 @@ impl<'s> Analyzer<'s> {
                 }
                 general_ps(&ops, false, UType::ELEMENT)
             }
+            // An instruction processed with XSLT 1.0 behaviour is roaming
+            // and free-ranging, whatever else is said of it (section 3.9.1).
+            Instr::Xsl(x) if x.settings.backwards_compatible() => Ps::roaming(UType::ANY),
             Instr::Xsl(x) => self.xsl(x, cx),
         }
     }

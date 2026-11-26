@@ -231,6 +231,96 @@ fn streamable_functions_follow_their_category() {
     );
 }
 
+/// What an `ascent` function returns is climbing when the node it was
+/// given is streamed: its attributes can be read, but it cannot be copied.
+#[test]
+fn a_call_to_an_ascent_function_is_climbing() {
+    let with = |body: &str| {
+        check(&format!(
+            r#"<xsl:mode streamable="yes"/>
+               <xsl:function name="f:up" streamability="ascent">
+                 <xsl:param name="n" as="node()"/>
+                 <xsl:sequence select="$n/.."/>
+               </xsl:function>
+               <xsl:template match="item">{body}</xsl:template>"#
+        ))
+    };
+    assert_eq!(with(r#"<xsl:value-of select="f:up(.)/@id"/>"#), None);
+    assert_eq!(with(r#"<xsl:value-of select="name(f:up(.))"/>"#), None);
+    assert_eq!(
+        with(r#"<xsl:sequence select="f:up(.)"/>"#).as_deref(),
+        Some("XTSE3430")
+    );
+    assert_eq!(
+        with(r#"<xsl:value-of select="f:up(.)/title"/>"#).as_deref(),
+        Some("XTSE3430")
+    );
+    // A node that is not streamed gives a grounded call.
+    assert_eq!(
+        with(
+            r#"<xsl:variable name="copy" as="element()"><xsl:copy-of select="."/></xsl:variable>
+               <xsl:copy-of select="f:up($copy/*[1])"/>"#
+        ),
+        None
+    );
+}
+
+/// Beyond the spec's rules: `some` and `every` over streamed nodes, when
+/// the test only inspects each node.
+#[test]
+fn a_quantifier_may_inspect_streamed_nodes() {
+    streamable(
+        "account",
+        r#"<xsl:value-of select="some $t in transaction satisfies xs:decimal($t/@value) lt 0"/>"#,
+    );
+    streamable(
+        "account",
+        r#"<xsl:value-of select="every $t in .//transaction satisfies name($t) = 'transaction' and $t/@value != ''"/>"#,
+    );
+    // The test may not read into the node, nor consume anything itself,
+    // and the quantifier counts as the one consuming operand.
+    not_streamable(
+        "account",
+        r#"<xsl:value-of select="some $t in transaction satisfies $t/value lt 0"/>"#,
+    );
+    not_streamable(
+        "account",
+        r#"<xsl:value-of select="some $t in transaction satisfies $t/@value = owner"/>"#,
+    );
+    not_streamable(
+        "account",
+        r#"<xsl:value-of select="(some $t in transaction satisfies $t/@value lt 0, count(transaction))"/>"#,
+    );
+}
+
+/// Section 3.9.1: an instruction with XSLT 1.0 behaviour is roaming and
+/// free-ranging.
+#[test]
+fn instructions_with_xslt_1_0_behaviour_are_not_streamable() {
+    streamable("*", r#"<xsl:copy><xsl:apply-templates/></xsl:copy>"#);
+    not_streamable(
+        "*",
+        r#"<xsl:copy><xsl:apply-templates version="1.0"/></xsl:copy>"#,
+    );
+    not_streamable(
+        "*",
+        r#"<out xsl:version="1.0"><xsl:value-of select="@a"/></out>"#,
+    );
+    // An element that sets a later version again is checked as usual.
+    streamable(
+        "*",
+        r#"<out xsl:version="1.0"><xsl:value-of select="@a" version="3.0"/></out>"#,
+    );
+    // Outside streamable constructs 1.0 behaviour changes nothing.
+    assert_eq!(
+        check(
+            r#"<xsl:mode name="s" streamable="yes"/>
+               <xsl:template match="*"><xsl:apply-templates version="1.0"/></xsl:template>"#
+        ),
+        None
+    );
+}
+
 #[test]
 fn streamable_accumulators() {
     assert_eq!(
