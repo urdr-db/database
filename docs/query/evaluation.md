@@ -1078,8 +1078,18 @@ Direct (`<a x="{1}">{$e}</a>`, `<!--c-->`, `<?p d?>`) and computed
 operator per node kind. Each constructed node is the root of a new
 in-memory tree (`TreeBuilder::fragment` in `urdr-xml-parse`), so it has
 its own identity. Nested direct constructors and literal text are built
-straight into the parent's tree; nodes from enclosed expressions are
-copied, a document node giving its children.
+straight into the parent's tree. So is a node whose constructor an
+enclosed expression reaches through a sequence, an `if`, a FLWOR
+expression, a simple map (`!`) or a pragma, as each `a` in
+`<r>{ for $x in $in return <a>{$x}</a> }</r>`: it is not built as a tree
+of its own and copied, but it is the node that copy would be, with the
+same namespaces, and the errors are the same (`Builder::walk` in
+`construct.rs`; `crates/urdr-xq-exec/tests/built_in_place.rs` asks each
+case both ways). This holds under `copy-namespaces preserve, inherit`,
+the default, and where the construction mode does not change on the
+way. Otherwise, and for the nodes of every other
+expression (a variable, a function call, a path), the nodes are copied,
+a document node giving its children.
 
 Content follows XQuery 3.1, section 3.9.1.3: atomic values in one
 enclosed expression are joined with spaces, arrays are flattened,

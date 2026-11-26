@@ -463,7 +463,12 @@ fn reads_size(op: &Op) -> bool {
 
 /// Items paired with the focus each gives the expression `inner`: the
 /// input is collected first when `inner` reads the context size.
-fn focuses<'a>(items: Items<'a>, inner: &'a Op, cx: &Cx<'a>, span: Span) -> R<FocusIter<'a>> {
+pub(crate) fn focuses<'a>(
+    items: Items<'a>,
+    inner: &'a Op,
+    cx: &Cx<'a>,
+    span: Span,
+) -> R<FocusIter<'a>> {
     let key = std::ptr::from_ref(inner) as usize;
     let known = cx.q.reads_size.borrow().get(&key).copied();
     let sized = known.unwrap_or_else(|| {
@@ -486,7 +491,7 @@ fn focuses<'a>(items: Items<'a>, inner: &'a Op, cx: &Cx<'a>, span: Span) -> R<Fo
     })))
 }
 
-type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
+pub(crate) type FocusIter<'a> = Box<dyn Iterator<Item = R<Focus>> + 'a>;
 
 /// The dynamic context as built-in functions see it.
 /// The base URI is the static base URI of the module whose code runs.
