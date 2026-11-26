@@ -157,6 +157,21 @@ pub(crate) fn transform(
                 packages: packages
                     .as_ref()
                     .map(|p| p as &dyn urdr_xslt::PackageLoader),
+                // A static expression runs `fn:transform` for the same
+                // user and within the limits of the request (decision
+                // `static-expressions-transform`).
+                static_host: urdr_xslt::static_eval::StaticHost {
+                    transformer: Some(Arc::new(QueryTransformer {
+                        resources: Arc::clone(resources),
+                        user: user.to_owned(),
+                        memory: limits.memory,
+                    })),
+                    interrupt: Interrupt::with_memory_limit(
+                        deadline,
+                        Some(cancel.flag()),
+                        limits.memory,
+                    ),
+                },
                 ..CompileOptions::default()
             },
         )
@@ -728,6 +743,14 @@ impl urdr_xslt::TransformHost for QueryTransformer {
         Some(stored_modules(&self.resources, &self.user, base))
     }
 
+    fn static_transformer(&self) -> Option<Arc<dyn Transformer>> {
+        Some(Arc::new(QueryTransformer {
+            resources: Arc::clone(&self.resources),
+            user: self.user.clone(),
+            memory: self.memory,
+        }))
+    }
+
     fn documents(
         &self,
         prepared: &urdr_xslt::Prepared,
@@ -770,6 +793,16 @@ impl Transformer for QueryTransformer {
         // stored stylesheet.
         let base = base_uri.unwrap_or(ROOT_URI);
         urdr_xslt::call_transform(options, Some(base), self, interrupt)
+    }
+
+    fn transform_kept(
+        &self,
+        options: &urdr_xdm::XdmMap,
+        base_uri: Option<&str>,
+        interrupt: &Interrupt,
+    ) -> Result<(urdr_xdm::XdmMap, Vec<urdr_xq_exec::KeptRun>), DynamicError> {
+        let base = base_uri.unwrap_or(ROOT_URI);
+        urdr_xslt::call_transform_kept(options, Some(base), self, interrupt)
     }
 }
 

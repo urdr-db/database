@@ -97,8 +97,14 @@ fn static_param(p: &XsltParam) -> Result<((String, String), urdr_xdm::Sequence),
         .expr(&typed_select(p), Pos::default())
         .map_err(|e| e.0.to_string())?;
     resolve_names(&mut e, &ctx).map_err(|e| e.0.to_string())?;
-    let v = static_eval::evaluate(e, &ctx, &StaticScope::default(), None)
-        .map_err(|e| e.0.to_string())?;
+    let v = static_eval::evaluate(
+        e,
+        &ctx,
+        &StaticScope::default(),
+        None,
+        &static_eval::StaticHost::default(),
+    )
+    .map_err(|e| e.0.to_string())?;
     Ok(((qname.uri, qname.local), v))
 }
 
@@ -357,6 +363,19 @@ impl XsltProcessor for UrdrXsltProcessor {
             // A test that needs XML 1.1 runs with it (`switchable`).
             xml11: needs_feature(request, "XML_1.1"),
             ignore_disable_output_escaping: refuses_feature(request, "disabling_output_escaping"),
+            // `fn:transform` in a static expression runs on the same
+            // processor, over the files of the suite; the test's sources
+            // are read only once the stylesheet is compiled.
+            static_host: static_eval::StaticHost {
+                transformer: Some(Arc::new(crate::urdr::transform::SuiteTransformer {
+                    available: Arc::new(Available {
+                        root: request.catalog.root.clone(),
+                        ..Available::default()
+                    }),
+                    packages: library.0.clone(),
+                })),
+                ..static_eval::StaticHost::default()
+            },
         };
         let stylesheet = match urdr_xslt::read_stylesheet(&text, &principal_uri, &options) {
             Ok(s) => s,

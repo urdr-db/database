@@ -314,10 +314,12 @@ fn initial_functions_parameters_and_post_processing() {
 }
 
 /// With raw delivery the query gets the stylesheet's own items, function
-/// items too. The stylesheet ran as a program of its own, so a function
-/// it declares cannot be called from the query (`XPTY0004`, and not the
-/// query's function that happens to stand in the same place); an inline
-/// function that uses nothing of the stylesheet can.
+/// items too. The stylesheet ran as a program of its own, whose run the
+/// query keeps (decision `static-expressions-transform`): a function it
+/// declares is called there, and not the query's function that happens
+/// to stand in the same place. Until that decision only an inline
+/// function that uses nothing of the stylesheet could be called, and
+/// the others were `XPTY0004`.
 #[test]
 fn function_items_of_a_stylesheet() {
     let (_dir, engine) = engine();
@@ -352,15 +354,13 @@ fn function_items_of_a_stylesheet() {
             ),
         )
     };
-    assert_eq!(call("named").unwrap_err().code.to_string(), "err:XPTY0004");
-    assert_eq!(
-        call("calling").unwrap_err().code.to_string(),
-        "err:XPTY0004"
-    );
-    assert_eq!(
-        call("inline").unwrap(),
-        vec!["mine".to_owned(), "2".to_owned()]
-    );
+    for function in ["named", "calling", "inline"] {
+        assert_eq!(
+            call(function).unwrap(),
+            vec!["mine".to_owned(), "2".to_owned()],
+            "{function}"
+        );
+    }
 }
 
 #[test]
@@ -577,4 +577,41 @@ fn a_raw_result_holds_the_copies_the_stylesheet_makes() {
     )
     .unwrap();
     assert_eq!(out, ["water", "false", "false"]);
+}
+
+#[test]
+fn a_query_calls_a_function_a_stylesheet_returned() {
+    // Decision `static-expressions-transform`: the run behind a function
+    // that comes back with raw delivery is kept while the query runs.
+    let (_dir, engine) = engine();
+    engine
+        .session("admin")
+        .store_document(
+            "dict",
+            "xsl/functions.xsl",
+            StoreMode::Upsert,
+            br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform"
+                    xmlns:f="f">
+                  <xsl:variable name="limit" select="10"/>
+                  <xsl:template name="get"><xsl:sequence select="f:below#1"/></xsl:template>
+                  <xsl:function name="f:below">
+                    <xsl:param name="n"/>
+                    <xsl:sequence select="$n lt $limit"/>
+                  </xsl:function>
+                </xsl:stylesheet>"#
+                .to_vec(),
+        )
+        .unwrap();
+    let out = query(
+        &engine,
+        "admin",
+        r#"let $below := fn:transform(map {
+             "stylesheet-location": "/dict/xsl/functions.xsl",
+             "initial-template": QName("", "get"),
+             "delivery-format": "raw"
+           })?output
+           return ($below(1), $below(11))"#,
+    )
+    .unwrap();
+    assert_eq!(out, vec!["true".to_owned(), "false".to_owned()]);
 }
