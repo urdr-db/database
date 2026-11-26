@@ -1249,6 +1249,27 @@ items after it are computed, so of two errors the first is reported
 (`crates/urdr-xq-exec/tests/result_document.rs` asks each case both
 ways). XSLT builds its principal result tree with it.
 
+One more host option changes what an element constructor gives.
+`LowerOptions::rising_maps` names a key, and a map that has that key,
+found among the items of an element's content, is then not part of the
+content: the constructor gives the element, and after it those maps in
+the order they came. Through nested constructors a map so reaches the
+top of the result. XSLT marks its `xsl:result-document` instructions
+this way, and takes the maps out of the result when the transformation
+ends. The rule is narrow on purpose. Only an item of the content rises:
+the member of an array does not, any other map or a function item is
+`XQTY0105` as always, and a map that would pass a document node on its
+way up is content of that document, which is the same error. Atomic
+values on both sides of a rising map are joined as neighbours, with one
+space. Inside one constructor's walk the maps are kept by the builder
+and given after the outermost element; nodes built apart give them as
+items, which the next constructor passes on in the same way, so the
+order is the same wherever the walk stops
+(`crates/urdr-xq-exec/tests/rising_maps.rs` asks each case against the
+expression an XSLT host wrote around its elements before). Without the
+option, which is every XQuery, the constructor gives one node and no
+list is made.
+
 ### String constructors
 
 A string constructor (``` ``[Hello `{$name}`!]`` ```, XQuery 3.1 section

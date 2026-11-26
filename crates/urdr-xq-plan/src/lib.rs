@@ -979,6 +979,11 @@ pub struct StaticScope {
     /// construction mode, as XSLT's deep copies need
     /// ([`LowerOptions::typed_copy_clauses`]); otherwise they are untyped.
     pub typed_copy_clauses: bool,
+    /// A map with this key among the items of an element's content is
+    /// not part of the content: the element constructor gives it after
+    /// the element ([`LowerOptions::rising_maps`]). `None` in XQuery,
+    /// where such a map is `XQTY0105`.
+    pub rising_maps: Option<Arc<str>>,
     /// Whether the evaluator may use the schemas Urdr builds in for the
     /// results of `fn:json-to-xml` and `fn:analyze-string`: false for a
     /// host that is not schema-aware ([`LowerOptions::no_builtin_schemas`]).
@@ -1041,6 +1046,7 @@ impl StaticScope {
             revalidation: None,
             strip_keeps_ids: false,
             typed_copy_clauses: false,
+            rising_maps: None,
             builtin_schemas: true,
             module: None,
         }
