@@ -1,7 +1,7 @@
 //! Running a stylesheet: the module [`crate::generate`] makes is analyzed,
 //! planned and evaluated on the shared engine (work package X-02).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use urdr_xdm::{Item, Sequence};
@@ -479,10 +479,24 @@ pub(crate) fn run_with(
         var_name(GEN_NS, crate::generate::ASSERTIONS_VAR),
         Sequence::one(urdr_xdm::AtomicValue::boolean(options.assertions)),
     );
+    // A stylesheet that writes result documents must not read what it
+    // writes (`XTDE1500`), so the documents it reads are noted.
+    let read = match &options.documents {
+        Some(inner) if !prepared.result_document_names.is_empty() => {
+            Some(Arc::new(ReadDocuments {
+                inner: Arc::clone(inner),
+                read: std::sync::Mutex::default(),
+            }))
+        }
+        _ => None,
+    };
     let dc = DynamicContext {
         context_item: options.context_item.clone(),
         variables,
-        documents: options.documents.clone(),
+        documents: match &read {
+            Some(r) => Some(Arc::clone(r) as Arc<dyn AvailableDocuments>),
+            None => options.documents.clone(),
+        },
         max_call_depth: options.max_call_depth,
         interrupt: options.interrupt.clone(),
         // A 1.0 stylesheet runs its expressions with XPath 1.0
@@ -509,12 +523,14 @@ pub(crate) fn run_with(
             e.message.clone(),
         )
     })?;
+    let read = read.map(|r| std::mem::take(&mut *r.read.lock().unwrap_or_else(|e| e.into_inner())));
     split_result_documents(
         stylesheet,
         &prepared.result_document_names,
         raw,
         options.raw,
         options.base_output_uri.as_deref(),
+        read.as_ref(),
     )
 }
 
@@ -557,6 +573,7 @@ fn split_result_documents(
     raw: Sequence,
     raw_results: bool,
     base_output: Option<&str>,
+    read: Option<&HashSet<String>>,
 ) -> Result<TransformResult> {
     let get = |m: &urdr_xdm::XdmMap, k: &str| m.get(&urdr_xdm::AtomicValue::string(k)).cloned();
     let text = |v: Option<Sequence>| {
@@ -609,6 +626,14 @@ fn split_result_documents(
             .and_then(|base| urdr_xml_parse::uri::resolve_reference(&href, base))
             .unwrap_or_else(|| href.clone());
         let is_principal = uri.is_empty() || Some(&*uri) == base_output;
+        if !is_principal && read.is_some_and(|r| r.contains(&uri)) {
+            return Err(XsltError::new(
+                "XTDE1500",
+                format!(
+                    "the stylesheet reads the document '{uri}' and writes a result document to it"
+                ),
+            ));
+        }
         let value: Sequence = value.iter().cloned().collect();
         let index = text(get(m, "names")).parse::<usize>().unwrap_or(0);
         let names = generated_names.get(index).cloned().unwrap_or_default();
@@ -927,6 +952,154 @@ impl Stripper {
     }
 }
 
+/// The file functions of a wrapper around `self.inner`, passed on as they
+/// are: a wrapper that left one out would answer that the host has no
+/// files.
+macro_rules! forward_files {
+    () => {
+        fn file_entry(
+            &self,
+            path: &std::path::Path,
+        ) -> std::result::Result<Option<urdr_xq_exec::FileEntry>, urdr_xq_exec::DynamicError> {
+            self.inner.file_entry(path)
+        }
+
+        fn file_list(
+            &self,
+            path: &std::path::Path,
+        ) -> std::result::Result<Vec<urdr_xq_exec::FileEntry>, urdr_xq_exec::DynamicError> {
+            self.inner.file_list(path)
+        }
+
+        fn file_bytes(
+            &self,
+            path: &std::path::Path,
+        ) -> std::result::Result<Vec<u8>, urdr_xq_exec::DynamicError> {
+            self.inner.file_bytes(path)
+        }
+
+        fn file_text(
+            &self,
+            path: &std::path::Path,
+            encoding: &str,
+            fallback: bool,
+        ) -> std::result::Result<String, urdr_xq_exec::DynamicError> {
+            self.inner.file_text(path, encoding, fallback)
+        }
+
+        fn file_write(
+            &self,
+            path: &std::path::Path,
+            data: urdr_xq_exec::FileData<'_>,
+            append: bool,
+        ) -> std::result::Result<(), urdr_xq_exec::DynamicError> {
+            self.inner.file_write(path, data, append)
+        }
+
+        fn file_create_dir(
+            &self,
+            path: &std::path::Path,
+        ) -> std::result::Result<(), urdr_xq_exec::DynamicError> {
+            self.inner.file_create_dir(path)
+        }
+
+        fn file_delete(
+            &self,
+            path: &std::path::Path,
+            recursive: bool,
+        ) -> std::result::Result<(), urdr_xq_exec::DynamicError> {
+            self.inner.file_delete(path, recursive)
+        }
+
+        fn file_move(
+            &self,
+            from: &std::path::Path,
+            to: &std::path::Path,
+        ) -> std::result::Result<(), urdr_xq_exec::DynamicError> {
+            self.inner.file_move(from, to)
+        }
+    };
+}
+
+/// The documents of `inner`, with a note of each URI `fn:doc` or
+/// `fn:unparsed-text` read, for `XTDE1500`.
+#[derive(Debug)]
+struct ReadDocuments {
+    inner: Arc<dyn AvailableDocuments>,
+    read: std::sync::Mutex<HashSet<String>>,
+}
+
+impl ReadDocuments {
+    fn note(&self, uri: &str) {
+        let mut read = self.read.lock().unwrap_or_else(|e| e.into_inner());
+        if !read.contains(uri) {
+            read.insert(uri.to_owned());
+        }
+    }
+}
+
+impl AvailableDocuments for ReadDocuments {
+    fn doc(
+        &self,
+        uri: &str,
+    ) -> std::result::Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
+        let doc = self.inner.doc(uri)?;
+        self.note(uri);
+        Ok(doc)
+    }
+
+    fn doc_available(&self, uri: &str) -> bool {
+        self.inner.doc_available(uri)
+    }
+
+    fn collection(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<urdr_xdm::NodeHandle>, urdr_xq_exec::DynamicError> {
+        self.inner.collection(uri)
+    }
+
+    fn collection_items(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<Item>, urdr_xq_exec::DynamicError> {
+        self.inner.collection_items(uri)
+    }
+
+    fn collection_count(
+        &self,
+        uri: Option<&str>,
+    ) -> Option<std::result::Result<usize, urdr_xq_exec::DynamicError>> {
+        self.inner.collection_count(uri)
+    }
+
+    fn uri_collection(
+        &self,
+        uri: Option<&str>,
+    ) -> std::result::Result<Vec<String>, urdr_xq_exec::DynamicError> {
+        self.inner.uri_collection(uri)
+    }
+
+    fn unparsed_text(
+        &self,
+        uri: &str,
+        encoding: Option<&str>,
+    ) -> std::result::Result<String, urdr_xq_exec::DynamicError> {
+        let text = self.inner.unparsed_text(uri, encoding)?;
+        self.note(uri);
+        Ok(text)
+    }
+
+    fn resource_bytes(
+        &self,
+        uri: &str,
+    ) -> std::result::Result<Vec<u8>, urdr_xq_exec::DynamicError> {
+        self.inner.resource_bytes(uri)
+    }
+
+    forward_files!();
+}
+
 /// The documents of `inner`, without type annotations.
 #[derive(Debug)]
 struct StrippedDocuments {
@@ -1003,4 +1176,6 @@ impl AvailableDocuments for StrippedDocuments {
     ) -> std::result::Result<Vec<u8>, urdr_xq_exec::DynamicError> {
         self.inner.resource_bytes(uri)
     }
+
+    forward_files!();
 }

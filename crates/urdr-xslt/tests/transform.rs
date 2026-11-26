@@ -3186,3 +3186,108 @@ fn an_untyped_value_compared_with_a_qname_uses_the_namespaces_of_its_expression(
         "false true if true true true true false true FONS0004"
     );
 }
+
+#[test]
+fn number_keeps_the_digits_of_large_integers_and_decimals() {
+    // As a double, 1234567890 cubed plus 1 would lose its last digits.
+    let body = r#"<xsl:template name="xsl:initial-template" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+        <xsl:variable name="huge" select="1234567890 * 1234567890 * 1234567890"/>
+        <xsl:number value="$huge + 1, $huge + 2.5, 2.5, xs:double('3.5'), '7'" format="1"/>
+    </xsl:template>"#;
+    assert_eq!(
+        run(body, ""),
+        "1881676371789154860897069001.1881676371789154860897069003.3.4.7"
+    );
+    let negative = |v: &str| {
+        error(
+            &format!(
+                r#"<xsl:template name="xsl:initial-template"><xsl:number value="{v}"/></xsl:template>"#
+            ),
+            "",
+        )
+    };
+    assert_eq!(negative("-1"), "XTDE0980");
+    assert_eq!(negative("-1.5"), "XTDE0980");
+    assert_eq!(negative("-1e0"), "XTDE0980");
+}
+
+#[test]
+fn an_accumulator_rule_that_needs_its_own_value_is_an_error() {
+    // The rule never fires here and the accumulator is never asked for:
+    // the cycle is in the rule as it is written (section 18.2.1).
+    let with_rule = |rule: &str| {
+        format!(
+            r#"<xsl:accumulator name="a" initial-value="0">{rule}</xsl:accumulator>
+               <xsl:template name="xsl:initial-template"><out/></xsl:template>"#
+        )
+    };
+    for rule in [
+        r#"<xsl:accumulator-rule match="x" select="$value + accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="1, -accumulator-after('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" phase="end" select="accumulator-after('a') * 2"/>"#,
+    ] {
+        assert_eq!(error(&with_rule(rule), ""), "XTDE3400", "{rule}");
+    }
+    // No cycle, or none that is certain: the value before the node in a
+    // rule of the end phase, another node's value, a call that may not
+    // run, and another accumulator's value.
+    for rule in [
+        r#"<xsl:accumulator-rule match="x" phase="end" select="$value + accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="$value + ../accumulator-before('a')"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="if (@stop) then accumulator-before('a') else 1"/>"#,
+        r#"<xsl:accumulator-rule match="x" select="$value + accumulator-before('b')"/>"#,
+    ] {
+        assert_eq!(run(&with_rule(rule), ""), "<out/>", "{rule}");
+    }
+}
+
+#[test]
+fn a_result_document_written_to_a_document_read_is_an_error() {
+    let documents = || {
+        Documents(HashMap::from([
+            ("file:///s/a.xml", "<a/>"),
+            ("file:///s/t.txt", "t"),
+        ]))
+    };
+    let with = |content: &str, base_output: Option<&str>| {
+        let options = TransformOptions {
+            documents: Some(std::sync::Arc::new(documents())),
+            base_output_uri: base_output.map(str::to_owned),
+            ..TransformOptions::default()
+        };
+        run_with(
+            &format!(
+                r#"<xsl:template name="xsl:initial-template"><out>{content}</out></xsl:template>"#
+            ),
+            "",
+            options,
+        )
+    };
+    // The same absolute URI read and written (section 25.1).
+    let read_and_written = r#"<xsl:variable name="d" select="doc('a.xml')"/>
+        <xsl:result-document href="{document-uri($d)}"><b/></xsl:result-document>"#;
+    assert_eq!(with(read_and_written, None), Err("XTDE1500".into()));
+    // Whichever comes first, and for text too.
+    assert_eq!(
+        with(
+            r#"<xsl:result-document href="a.xml"><b/></xsl:result-document><xsl:copy-of select="doc('a.xml')"/>"#,
+            Some("file:///s/out.xml")
+        ),
+        Err("XTDE1500".into())
+    );
+    assert_eq!(
+        with(
+            r#"<xsl:result-document href="t.txt"><b/></xsl:result-document><xsl:value-of select="unparsed-text('t.txt')"/>"#,
+            Some("file:///s/out.xml")
+        ),
+        Err("XTDE1500".into())
+    );
+    // Another URI, and a document that could not be read, are fine.
+    assert_eq!(
+        with(
+            r#"<xsl:copy-of select="doc('a.xml')"/><xsl:result-document href="b.xml"><b/></xsl:result-document><xsl:value-of select="doc-available('c.xml')"/><xsl:result-document href="c.xml"><c/></xsl:result-document>"#,
+            Some("file:///s/out.xml")
+        ),
+        Ok("<out><a/>false</out>".into())
+    );
+}
