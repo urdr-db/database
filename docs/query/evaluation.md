@@ -2163,8 +2163,10 @@ the first to find the siblings before a node, and `preceding` reads each
 earlier sibling's subtree only when the axis reaches it.
 
 The `descendant` and `descendant-or-self` axes do not walk a parsed or
-constructed tree either. Its nodes are one table in document order
-([parser](../xml/parser.md#in-memory-trees-tree-module-p1-01)), so what
+constructed tree either, nor a stored document. Its nodes are one table
+in document order
+([parser](../xml/parser.md#in-memory-trees-tree-module-p1-01),
+[node store](../storage/nodestore.md#reading-for-queries)), so what
 lies below a node is the table from that node to its last descendant,
 and the tree reads through it for the next node the step selects
 (`TreeSource::next_below`, with `scans` true): a node of one kind (`*`,
@@ -2178,9 +2180,10 @@ it. The evaluator asks for one node at a time, so `(//v)[2]` and
 as before. The tree reads at most 1,024 nodes for one question and says
 where it stopped, which is where the step checks the interrupt between
 two nodes that are far apart. Every other test (an attribute, a schema
-type, `document-node()`), every other axis and every other tree is
-walked from node to node: a stored document, which answers `//name`
-from its path index where it has one, and a typed or validated tree.
+type, `document-node()`), every other axis and every other tree, such
+as a typed or validated one, is walked from node to node. A stored
+document still answers `//name` from its path index where a query lets
+it, without being read whole.
 
 Navigation calls `TreeSource` methods, which never wait for storage: a
 stored document is opened (asynchronously) before the query runs, and the

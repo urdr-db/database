@@ -13,10 +13,12 @@ const HALLER: &str = concat!(
     "/../../testdata/fixtures/haller1_0001-0017.xml"
 );
 
-/// Visits every element once per ancestor, several levels deep: many
-/// seconds of work on the fixture. It starts from the context item rather
-/// than `/`, so the path index cannot answer it and the evaluator walks.
-const SLOW: &str = ".//*//*//*//*//*//*";
+/// Walks the document again and again until it is stopped, however fast
+/// the machine and the walk are: one walk of the fixture takes well under
+/// the time limit since stored documents are scanned. It starts from the
+/// context item rather than `/`, so the path index cannot answer it and
+/// the evaluator walks.
+const SLOW: &str = "let $d := . return count((1 to 1000000000000000000) ! count($d//*//*//*))";
 
 /// A query that runs until it is stopped, however fast the machine: a
 /// count over a range too long to finish, which checks the interrupt at
