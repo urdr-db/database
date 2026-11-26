@@ -6,6 +6,7 @@
 //! reference-count increment, and handles from different sources can sit in the
 //! same sequence.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -150,8 +151,27 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
     /// the default namespace has an empty prefix.
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)>;
 
+    /// Whether the in-scope namespaces of the element `node` may differ
+    /// from those of its parent element. A tree that knows the element
+    /// declares none of its own answers `false`, and a reader that has
+    /// the parent's bindings need not ask for the element's
+    /// ([`in_scope_namespaces`](Self::in_scope_namespaces) walks up the
+    /// tree). The default, `true`, is always right.
+    fn declares_namespaces(&self, _node: NodeKey) -> bool {
+        true
+    }
+
     /// The string value of a node, as defined by XDM `dm:string-value`.
     fn string_value(&self, node: NodeKey) -> String;
+
+    /// The string value of `node`, lent: for a tree that keeps the value
+    /// of a text, attribute, comment or processing-instruction node as
+    /// one string, so that a reader need not own a copy of it. The
+    /// default, `None`, sends the reader to
+    /// [`string_value`](Self::string_value).
+    fn string_value_ref(&self, _node: NodeKey) -> Option<&str> {
+        None
+    }
 
     /// The base URI of a node, if known.
     fn base_uri(&self, node: NodeKey) -> Option<Arc<str>>;
@@ -499,6 +519,22 @@ impl NodeHandle {
     /// The string value.
     pub fn string_value(&self) -> String {
         self.tree.string_value(self.key)
+    }
+
+    /// The string value, lent by the tree where it keeps the value as
+    /// one string ([`TreeSource::string_value_ref`]) and owned otherwise.
+    /// For a reader that only looks at the value.
+    pub fn string_value_cow(&self) -> Cow<'_, str> {
+        match self.tree.string_value_ref(self.key) {
+            Some(s) => Cow::Borrowed(s),
+            None => Cow::Owned(self.tree.string_value(self.key)),
+        }
+    }
+
+    /// Whether the element's in-scope namespaces may differ from its
+    /// parent element's ([`TreeSource::declares_namespaces`]).
+    pub fn declares_namespaces(&self) -> bool {
+        self.tree.declares_namespaces(self.key)
     }
 
     /// The type annotation, if the node kind has one.

@@ -195,7 +195,11 @@ impl<'p> Out<'p> {
     /// # Errors
     /// `SERE0008` when the encoding lacks one of its characters.
     pub(crate) fn raw(&mut self, s: &str) -> XdmResult<()> {
-        if s.chars().all(|c| self.encodable(c)) {
+        // Every encoding holds ASCII.
+        if matches!(self.repertoire, Repertoire::Unicode)
+            || s.is_ascii()
+            || s.chars().all(|c| self.encodable(c))
+        {
             self.buf.push_str(s);
             return Ok(());
         }
@@ -288,9 +292,34 @@ impl<'p> Out<'p> {
         if s.is_empty() {
             return Ok(());
         }
-        let s = self.normalize(s).into_owned();
-        let mut chars = s.chars().peekable();
-        while let Some(c) = chars.next() {
+        let normalized = self.normalize(s);
+        let s: &str = &normalized;
+        let bytes = s.as_bytes();
+        let markup = matches!(escape, Escape::XmlText | Escape::XmlAttribute);
+        // Most text is characters that are written as they are here: a
+        // run of them is written at once.
+        let unicode = matches!(self.repertoire, Repertoire::Unicode);
+        let content = matches!(escape, Escape::XmlText | Escape::HtmlText | Escape::None);
+        let plain = |b: u8| is_plain(b, content, unicode);
+        let mut at = 0;
+        while let Some(rest) = s.get(at..).filter(|rest| !rest.is_empty()) {
+            // A run ends before a character: the byte that ends it is
+            // ASCII or the first byte of a character.
+            let run = bytes
+                .get(at..)
+                .unwrap_or_default()
+                .iter()
+                .position(|b| !plain(*b))
+                .unwrap_or(rest.len());
+            if run > 0 {
+                self.buf.push_str(rest.get(..run).unwrap_or_default());
+                at += run;
+                continue;
+            }
+            let Some(c) = rest.chars().next() else {
+                break;
+            };
+            at += c.len_utf8();
             let n = u32::from(c);
             let reference = match (escape, c) {
                 (Escape::None, _) => {
@@ -301,7 +330,9 @@ impl<'p> Out<'p> {
                     }
                     continue;
                 }
-                (_, '&') if escape == Escape::HtmlAttribute && chars.peek() == Some(&'{') => {
+                (_, '&')
+                    if escape == Escape::HtmlAttribute && bytes.get(at).copied() == Some(b'{') =>
+                {
                     self.buf.push('&');
                     continue;
                 }
@@ -315,7 +346,6 @@ impl<'p> Out<'p> {
                 (_, '\r') => Some("&#xD;"),
                 _ => None,
             };
-            let markup = matches!(escape, Escape::XmlText | Escape::XmlAttribute);
             if let Some(r) = reference {
                 self.buf.push_str(r);
             } else if markup && self.xml10 && n < 0x20 && c != '\t' && c != '\n' {
@@ -340,6 +370,29 @@ impl<'p> Out<'p> {
             }
         }
         Ok(())
+    }
+}
+
+/// Whether a byte of text belongs to a character that is written as it
+/// is, so that a run of such bytes can be written at once:
+///
+/// - printable ASCII other than `&`, `<`, `>` and `"`, which some places
+///   escape; every encoding holds it;
+/// - a tab or a line feed in `content` (not in an attribute value, where
+///   they are written as references);
+/// - in an encoding that holds every character (`unicode`), any byte of
+///   a character from U+00C0 on that is outside U+2000 to U+2FFF: those
+///   are the bytes from 0x80 on other than the first bytes 0xC2 (of the
+///   C1 controls, which markup writes as references) and 0xE2 (of
+///   U+2028, likewise).
+fn is_plain(b: u8, content: bool, unicode: bool) -> bool {
+    match b {
+        b'&' | b'<' | b'>' | b'"' => false,
+        0x20..=0x7E => true,
+        b'\t' | b'\n' => content,
+        0xC2 | 0xE2 => false,
+        0x80.. => unicode,
+        _ => false,
     }
 }
 

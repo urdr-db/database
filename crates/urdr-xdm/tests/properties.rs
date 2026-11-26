@@ -269,3 +269,21 @@ fn values_are_small() {
         std::mem::size_of::<Sequence>()
     );
 }
+
+/// A tree that lends no values and does not know which elements declare
+/// namespaces gives the answers that are always right.
+#[test]
+fn a_tree_without_the_shortcuts_owns_its_string_values() {
+    let tree: Arc<dyn TreeSource> = Arc::new(FlatTree {
+        id: TreeId::fresh(),
+        n: 3,
+    });
+    for key in 0..=3 {
+        let node = NodeHandle::new(Arc::clone(&tree), NodeKey(key));
+        assert_eq!(tree.string_value_ref(node.key()), None);
+        let value = node.string_value_cow();
+        assert!(matches!(value, std::borrow::Cow::Owned(_)));
+        assert_eq!(value, node.string_value());
+        assert!(node.declares_namespaces());
+    }
+}
