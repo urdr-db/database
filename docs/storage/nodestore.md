@@ -124,6 +124,20 @@ engine uses it for documents it keeps between requests (decision
 `document-cache`), so that each request has nodes of its own, in the
 order it asked for its documents.
 
+The nodes are in document order, an element's attributes just after it,
+so the descendants of a node are the nodes from the one after it up to
+its next sibling, or to the next sibling of its nearest ancestor that
+has one, or to the end. `TreeSource::next_below` reads through that
+range for the next node of a kind or a name (`scans` is true), as the
+parsed tree does ([evaluation](../query/evaluation.md)), instead of
+going from link to link; the `descendant` axes of a query or a
+stylesheet use it. A name is compared as the document's short list of
+names holds it, a processing instruction's target is read from its
+record. A document read in part (below) holds fewer nodes in the same
+order and is scanned the same way. `tests/scan.rs` compares the scan
+with the walk from link to link for every node, kind, name and limit of
+whole documents and of documents read in part.
+
 The pass refuses what building the records refused: a record cut off, an
 unknown kind of record or segment, a string that is not UTF-8, a label
 that is not a list of ordinal codes or does not come after the one

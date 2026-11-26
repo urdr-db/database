@@ -18,7 +18,7 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use urdr_xdm::{NodeKey, NodeKind, QName as XQName, TreeId, TreeSource};
+use urdr_xdm::{NodeKey, NodeKind, QName as XQName, Scan, TreeId, TreeSource};
 use urdr_xml_parse::{Attribute, AttributeType, Event, NamespaceDecl, QName, StartElement};
 use urdr_xml_serialize::EventWriter;
 
@@ -576,6 +576,54 @@ impl StoredDocument {
         self.read.nodes.get(usize::try_from(node.0).ok()?)
     }
 
+    /// The place after the last node of the subtree of the node at
+    /// `n`: that of its next sibling, or of the next sibling of the
+    /// nearest ancestor that has one, or the end of the document. `None`
+    /// for an attribute, which has nothing below it, and for no node.
+    fn subtree_end(&self, n: usize) -> Option<usize> {
+        let mut at = n;
+        let mut node = self.read.nodes.get(at)?;
+        if node.kind() == K_ATTRIBUTE {
+            return None;
+        }
+        loop {
+            if let Some(next) = node.next_sibling.get() {
+                // A sibling comes after the node and what is below it.
+                return usize::try_from(next.0).ok().filter(|&next| next > n);
+            }
+            let Some(parent) = node.parent.get() else {
+                return Some(self.read.nodes.len());
+            };
+            // A parent comes before its children, so this ends.
+            let up = usize::try_from(parent.0).ok().filter(|&up| up < at)?;
+            at = up;
+            node = self.read.nodes.get(at)?;
+        }
+    }
+
+    /// Whether the name of `n` has the namespace `namespace` (`""` for
+    /// none) and the local part `local`, where they are given: an
+    /// element's or attribute's name, or a processing instruction's
+    /// target. Other nodes have no name.
+    fn is_named(&self, n: &Node, namespace: Option<&str>, local: Option<&str>) -> bool {
+        match n.kind() {
+            K_ELEMENT | K_ATTRIBUTE => match self.read.used.get(n.name as usize) {
+                Some(Some((_, q))) => {
+                    local.is_none_or(|l| l == q.local_name())
+                        && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                }
+                _ => false,
+            },
+            K_PI => match self.body_at(K_PI, n.at()) {
+                BodyRef::Pi { target, .. } => {
+                    local.is_none_or(|l| l == target) && namespace.is_none_or(str::is_empty)
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn body(&self, node: NodeKey) -> Option<BodyRef<'_>> {
         self.node(node).map(|n| self.body_at(n.kind(), n.at()))
     }
@@ -935,6 +983,64 @@ impl TreeSource for StoredDocument {
 
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
         self.node(node)?.next_sibling.get()
+    }
+
+    fn scans(&self) -> bool {
+        true
+    }
+
+    /// The nodes are in document order, an element's attributes just
+    /// after it, so what lies below `origin` is the list from the node
+    /// after it up to where its subtree ends
+    /// ([`subtree_end`](StoredDocument::subtree_end)): the scan reads
+    /// that, with no step from one node's links to the next. A document
+    /// read in part holds fewer nodes, in the same order.
+    fn next_below(
+        &self,
+        origin: NodeKey,
+        after: NodeKey,
+        kind: Option<NodeKind>,
+        namespace: Option<&str>,
+        local: Option<&str>,
+        limit: usize,
+    ) -> Scan {
+        let want = match kind {
+            None => None,
+            Some(NodeKind::Element) => Some(K_ELEMENT),
+            Some(NodeKind::Text) => Some(K_TEXT),
+            Some(NodeKind::Comment) => Some(K_COMMENT),
+            Some(NodeKind::ProcessingInstruction) => Some(K_PI),
+            // Attribute and namespace nodes are left out, and no document
+            // node is below a node.
+            Some(NodeKind::Attribute | NodeKind::Namespace | NodeKind::Document) => {
+                return Scan::End;
+            }
+        };
+        let (Ok(first), Ok(after)) = (usize::try_from(origin.0), usize::try_from(after.0)) else {
+            return Scan::End;
+        };
+        let Some(end) = self.subtree_end(first) else {
+            return Scan::End;
+        };
+        let start = after.max(first).saturating_add(1);
+        if start >= end {
+            return Scan::End;
+        }
+        let stop = end.min(start.saturating_add(limit.max(1)));
+        let Some(nodes) = self.read.nodes.get(start..stop) else {
+            return Scan::End;
+        };
+        let named = namespace.is_some() || local.is_some();
+        let found = nodes.iter().position(|n| {
+            let k = n.kind();
+            want.map_or(k != K_ATTRIBUTE, |w| k == w)
+                && (!named || self.is_named(n, namespace, local))
+        });
+        match found {
+            Some(i) => Scan::Found(NodeKey((start + i) as u64)),
+            None if stop == end => Scan::End,
+            None => Scan::Paused(NodeKey((stop - 1) as u64)),
+        }
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
