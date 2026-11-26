@@ -174,15 +174,15 @@ What the stages of that work changed, in instructions per item, each measured be
 | | `xslt-copy` | 19,217 | 19,318 |
 | | `construct-into` | 8,316 | 8,402 |
 | | `construct` | 9,857 | 9,935 |
-| 4: calls of declared functions in the content of a constructor | `construct-call` | 20,674 | 9,233 |
-| | `xslt-copy` | 19,224 | 11,924 |
-| | `xslt-templates` | 30,536 | 30,547 |
+| 4: calls of declared functions in the content of a constructor | `construct-call` | 20,839 | 9,311 |
+| | `xslt-copy` | 19,328 | 11,962 |
+| | `xslt-templates` | 28,800 | 18,719 |
 
-Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result is still copied at each template, because a template is a function call, which the walk does not go through yet.
+Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result was still copied at each template then, because a template is a function call; stage 4 takes the walk through those.
 
-Stage 4 goes through a call of a declared function on the way to the constructors (`Builder::call`), which is what a stylesheet's templates are. `construct-call` was added with it; in time it went from 4,304 ns to 2,161 ns, and `xslt-copy` from 4,068 ns to 2,391 ns. `xslt-templates` does not move with it: there the content of each element is still given to `urdr:attributes-first` first.
+Stage 4 goes through a call of a declared function on the way to the constructors (`Builder::call`), which is what a stylesheet's templates are. `construct-call` was added with it. A result node of a transformation is now built once, in the result, instead of being built and then copied once for each template it passes through on the way up. In time (the fastest of ten runs) `construct-call` went from about 4,050 ns to about 1,980 ns, `xslt-copy` from about 3,940 ns to about 2,340 ns and `xslt-templates` from about 6,130 ns to about 3,770 ns. The gain in `xslt-templates` needs both this and the walk through `urdr:attributes-first`: with only one of the two, the content of each element a template makes is still built apart.
 
-A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112. Between stages 3b and 4 copies began to keep their base URI (#691), which took `xslt-copy` from 17,390 to 19,224.
+A stage's "before" is not always the "after" of the stage above it: other work lands in between. Between stages 2 and 3a the stylesheet generator changed (#681, #682, #684), which took `xslt-templates` from 55,282 to 37,112. Between stages 3b and 4 copies began to keep their base URI (#691), which took `xslt-copy` from 17,390 to 19,217.
 
 ## Live charts
 
