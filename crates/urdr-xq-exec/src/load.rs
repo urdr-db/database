@@ -158,7 +158,7 @@ pub(crate) fn load_xquery_module(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) ->
                 Some(name.clone()),
                 arity,
                 Arc::new(Callable::User(
-                    inner.q.program,
+                    crate::eval::Home::of(&inner),
                     index,
                     Arc::new(crate::functions::declared_signature(
                         &inner.q.functions[index].params,
