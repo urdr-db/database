@@ -482,7 +482,7 @@ pub(crate) struct Focus {
 }
 
 impl Focus {
-    fn new(item: Item, position: usize) -> Self {
+    pub(crate) fn new(item: Item, position: usize) -> Self {
         Self {
             item,
             position,
@@ -538,7 +538,7 @@ impl Hasher for AddressHasher {
 }
 
 /// Whether evaluating `op` against a focus may read the context size.
-fn reads_size(op: &Op) -> bool {
+pub(crate) fn reads_size(op: &Op) -> bool {
     urdr_xq_plan::any_operator(op, &|o| match &o.kind {
         OpKind::Last => true,
         OpKind::FunctionRef(urdr_xq_plan::FunctionRef::Focused(f, 0)) => f.local == "last",
@@ -1208,11 +1208,11 @@ fn result<'a>(r: R<Vec<Item>>) -> Items<'a> {
     }
 }
 
-fn absent(span: Span) -> DynamicError {
+pub(crate) fn absent(span: Span) -> DynamicError {
     DynamicError::w3c("XPDY0002", "the context item is absent", span)
 }
 
-fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
+pub(crate) fn type_error(message: impl Into<String>, span: Span) -> DynamicError {
     DynamicError::w3c("XPTY0004", message, span)
 }
 
@@ -1598,7 +1598,7 @@ fn single_call(function: usize, args: &[Op], cx: &Cx<'_>, span: Span) -> Option<
 /// called with: its declared result type says so, which the call checks,
 /// or its body is an operator that never gives more. A call of such a
 /// function is one of the values [`single`] computes.
-fn gives_at_most_one(f: &urdr_xq_plan::UserFunction) -> bool {
+pub(crate) fn gives_at_most_one(f: &urdr_xq_plan::UserFunction) -> bool {
     if f.updating {
         return false;
     }
@@ -1650,7 +1650,7 @@ pub(crate) fn truth(op: &Op, cx: &Cx<'_>) -> R<bool> {
 /// [`truth`], with the place to name when the value of `op` has no
 /// effective boolean value: `op` itself, or the call of `fn:not` or
 /// `fn:boolean` that asks. Errors of `op`'s own keep their places.
-fn truth_at(op: &Op, cx: &Cx<'_>, at: Span) -> R<bool> {
+pub(crate) fn truth_at(op: &Op, cx: &Cx<'_>, at: Span) -> R<bool> {
     let span = op.span;
     match &op.kind {
         OpKind::GeneralComparison { op: c, lhs, rhs } => general_comparison(*c, lhs, rhs, cx, span),
@@ -1760,7 +1760,7 @@ fn holds_items(
 
 /// `input instance of ty`. The value of a local variable and the context
 /// item are looked at where they are, without a copy in a list.
-fn instance_of(input: &Op, ty: &SeqType, cx: &Cx<'_>) -> R<bool> {
+pub(crate) fn instance_of(input: &Op, ty: &SeqType, cx: &Cx<'_>) -> R<bool> {
     match &input.kind {
         OpKind::LocalVariable(v) => {
             if let Some(value) = cx.env.get(v.id) {
@@ -1885,7 +1885,7 @@ fn atom_at_hand(op: &Op, cx: &Cx<'_>) -> Option<AtomicValue> {
 
 /// The single atomic value of the operand `op`, if any; more than one is
 /// an error.
-fn operand_atom(op: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
+pub(crate) fn operand_atom(op: &Op, cx: &Cx<'_>) -> R<Option<AtomicValue>> {
     // The two commonest operands, without an item in between: written
     // out here, where a call of `atom_at_hand` costs a loop turn 2%.
     match &op.kind {
@@ -3054,7 +3054,7 @@ fn predicate_truth(mut items: Items<'_>, position: usize, span: Span) -> R<bool>
     ebv(Box::new(iter::once(Ok(first)).chain(items)), span)
 }
 
-fn ebv_error(span: Span) -> DynamicError {
+pub(crate) fn ebv_error(span: Span) -> DynamicError {
     DynamicError::w3c(
         "FORG0006",
         "the effective boolean value is not defined for this sequence",
@@ -3076,7 +3076,7 @@ pub(crate) fn ebv(mut items: Items<'_>, span: Span) -> R<bool> {
 
 /// The effective boolean value of a sequence of one item.
 #[inline]
-fn item_truth(item: &Item, span: Span) -> R<bool> {
+pub(crate) fn item_truth(item: &Item, span: Span) -> R<bool> {
     let a = match item {
         Item::Node(_) => return Ok(true),
         Item::Atomic(a) => a,
@@ -3205,7 +3205,6 @@ fn compare(a: &AtomicValue, b: &AtomicValue, c: Comparison, cx: &Cx<'_>, span: S
 }
 
 fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<bool> {
-    let ctx = cx.ctx();
     let xpath1 = cx.xpath1();
     if !xpath1 && let Some(r) = range_comparison(c, lhs, rhs, cx) {
         return r;
@@ -3217,73 +3216,138 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
             compare(a, b, c, cx, span)
         });
     }
-    // The right side is computed whole, first, and counts against the
-    // memory limit while the comparison runs. A literal or a variable of
-    // one atomic value, the commonest right side, is taken as it is.
-    let (one_value, many);
-    let _held;
-    let right: &[AtomicValue] = if let Some(a) = atom_at_hand(rhs, cx) {
-        _held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
-        one_value = a;
-        std::slice::from_ref(&one_value)
-    } else if may_be_single(rhs)
+    let Some((right, _held)) = comparison_right(rhs, cx)? else {
+        return Ok(false);
+    };
+    let right = right.as_slice();
+    if right.is_empty() {
+        return Ok(false);
+    }
+    comparison_left(c, lhs, right, cx, span)
+}
+
+/// The atomized right side of a general comparison: one value, held
+/// without a list, or any number.
+pub(crate) enum Right {
+    /// One atomic value.
+    One(AtomicValue),
+    /// Any number of them.
+    Many(Vec<AtomicValue>),
+}
+
+impl Right {
+    /// The values.
+    #[inline]
+    pub(crate) fn as_slice(&self) -> &[AtomicValue] {
+        match self {
+            Right::One(a) => std::slice::from_ref(a),
+            Right::Many(v) => v,
+        }
+    }
+}
+
+/// The right side `rhs` of a general comparison, atomized. It is
+/// computed whole, first, and counts against the memory limit while the
+/// comparison runs, which is for as long as the reservation is held. A
+/// literal or a variable of one atomic value, the commonest right side,
+/// is taken as it is. `None` for a right side that [`single`] gives no
+/// item for: the comparison is false.
+#[inline]
+pub(crate) fn comparison_right(rhs: &Op, cx: &Cx<'_>) -> R<Option<(Right, crate::Reservation)>> {
+    let ctx = cx.ctx();
+    if let Some(a) = atom_at_hand(rhs, cx) {
+        let held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
+        return Ok(Some((Right::One(a), held)));
+    }
+    if may_be_single(rhs)
         && let Some(value) = single(rhs, cx)
     {
         // One item, such as `-1` or `number($n)`, without a stream and
         // a list for it.
-        match value? {
-            None => return Ok(false),
-            Some(Item::Atomic(a)) => {
-                _held = ctx.interrupt.reserve(crate::atomic_size(&a), rhs.span)?;
-                one_value = a;
-                std::slice::from_ref(&one_value)
-            }
-            Some(item) => {
-                _held = ctx.interrupt.reserve(item_size(&item), rhs.span)?;
-                let mut atoms = Vec::new();
-                atomize(item, &mut atoms, rhs.span)?;
-                many = atoms;
-                &many
-            }
-        }
-    } else {
-        let (items, held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
-        _held = held;
-        many = atomize_all(Box::new(items.into_iter().map(Ok)), rhs.span)?;
-        &many
-    };
-    if right.is_empty() {
-        return Ok(false);
+        return right_of_one(value?, ctx, rhs.span);
     }
-    let mut left = Vec::new();
-    let mut matched = |item: Item| -> R<bool> {
-        // An atomic value is its own typed value: no list for it.
-        let one;
-        let atoms: &[AtomicValue] = match item {
-            Item::Atomic(a) => {
-                one = a;
-                std::slice::from_ref(&one)
-            }
-            other => {
-                left.clear();
-                atomize(other, &mut left, lhs.span)?;
-                &left
-            }
-        };
-        for l in atoms {
-            for r in right {
-                let l2 = convert_untyped(l, r, cx, span)?;
-                let r2 = convert_untyped(r, l, cx, span)?;
-                if compare(&l2, &r2, c, cx, span)? {
-                    return Ok(true);
-                }
+    let (items, held) = collect(eval(rhs, cx.clone()), ctx, rhs.span)?;
+    let many = atomize_all(Box::new(items.into_iter().map(Ok)), rhs.span)?;
+    Ok(Some((Right::Many(many), held)))
+}
+
+/// [`comparison_right`] for a right side of one item or none, written
+/// at `span`.
+#[inline]
+pub(crate) fn right_of_one(
+    value: Option<Item>,
+    ctx: &DynamicContext,
+    span: Span,
+) -> R<Option<(Right, crate::Reservation)>> {
+    match value {
+        None => Ok(None),
+        Some(Item::Atomic(a)) => {
+            let held = ctx.interrupt.reserve(crate::atomic_size(&a), span)?;
+            Ok(Some((Right::One(a), held)))
+        }
+        Some(item) => {
+            let held = ctx.interrupt.reserve(item_size(&item), span)?;
+            let mut atoms = Vec::new();
+            atomize(item, &mut atoms, span)?;
+            Ok(Some((Right::Many(atoms), held)))
+        }
+    }
+}
+
+/// Whether the item `item` of the left side of a general comparison,
+/// written at `lhs`, compares true with one of the values `right`.
+/// `left` is a list to atomize a node or an array into, kept between
+/// items.
+#[inline]
+pub(crate) fn left_matches(
+    c: Comparison,
+    item: Item,
+    right: &[AtomicValue],
+    left: &mut Vec<AtomicValue>,
+    cx: &Cx<'_>,
+    (span, lhs): (Span, Span),
+) -> R<bool> {
+    // An atomic value is its own typed value: no list for it.
+    let one;
+    let atoms: &[AtomicValue] = match item {
+        Item::Atomic(a) => {
+            one = a;
+            std::slice::from_ref(&one)
+        }
+        other => {
+            left.clear();
+            atomize(other, left, lhs)?;
+            left
+        }
+    };
+    for l in atoms {
+        for r in right {
+            let l2 = convert_untyped(l, r, cx, span)?;
+            let r2 = convert_untyped(r, l, cx, span)?;
+            if compare(&l2, &r2, c, cx, span)? {
+                return Ok(true);
             }
         }
-        Ok(false)
-    };
-    // The left side is read one item at a time, so the first match ends
-    // the comparison. A forward step without predicates, such as `@id`,
-    // is read straight from its axis, and one item is taken directly.
+    }
+    Ok(false)
+}
+
+/// Whether an item of the left side `lhs` of a general comparison
+/// compares true with one of the values `right`. The left side is read
+/// one item at a time, so the first match ends the comparison. A forward
+/// step without predicates, such as `@id`, is read straight from its
+/// axis, and one item is taken directly.
+#[inline]
+pub(crate) fn comparison_left(
+    c: Comparison,
+    lhs: &Op,
+    right: &[AtomicValue],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<bool> {
+    let ctx = cx.ctx();
+    let mut left = Vec::new();
+    let spans = (span, lhs.span);
     if let OpKind::AxisStep {
         axis,
         test,
@@ -3294,7 +3358,7 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
         let node = context_node(cx.focus.as_ref(), lhs.span)?;
         for n in axis::axis(&node, *axis) {
             ctx.interrupt.check(lhs.span)?;
-            if matches(&n, test) && matched(Item::Node(n))? {
+            if matches(&n, test) && left_matches(c, Item::Node(n), right, &mut left, cx, spans)? {
                 return Ok(true);
             }
         }
@@ -3302,12 +3366,12 @@ fn general_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span
     }
     if let Some(value) = single(lhs, cx) {
         return match value? {
-            Some(item) => matched(item),
+            Some(item) => left_matches(c, item, right, &mut left, cx, spans),
             None => Ok(false),
         };
     }
     for item in eval(lhs, cx.clone()) {
-        if matched(item?)? {
+        if left_matches(c, item?, right, &mut left, cx, spans)? {
             return Ok(true);
         }
     }
@@ -3328,15 +3392,20 @@ fn atomize_first(items: Items<'_>, n: usize, span: Span) -> R<Vec<AtomicValue>> 
 
 /// The single atomic value of an operand, if any. Stops reading at the
 /// second value, which is an error.
-fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
+pub(crate) fn single_atom(items: Items<'_>, span: Span) -> R<Option<AtomicValue>> {
     let mut v = Vec::new();
     for item in items {
         atomize(item?, &mut v, span)?;
         if v.len() > 1 {
-            return Err(type_error("an operand has more than one item", span));
+            return Err(more_than_one(span));
         }
     }
     Ok(v.pop())
+}
+
+/// `XPTY0004` for an operand of more than one atomic value.
+pub(crate) fn more_than_one(span: Span) -> DynamicError {
+    type_error("an operand has more than one item", span)
 }
 
 fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<Option<bool>> {
@@ -3346,8 +3415,20 @@ fn value_comparison(c: Comparison, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) 
     let Some(r) = operand_atom(rhs, cx)? else {
         return Ok(None);
     };
+    value_compare(l, r, c, cx, span).map(Some)
+}
+
+/// A value comparison of the two values of its operands.
+#[inline]
+pub(crate) fn value_compare(
+    l: AtomicValue,
+    r: AtomicValue,
+    c: Comparison,
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<bool> {
     // Untyped operands of value comparisons are compared as strings.
-    compare(&untyped_as_string(l), &untyped_as_string(r), c, cx, span).map(Some)
+    compare(&untyped_as_string(l), &untyped_as_string(r), c, cx, span)
 }
 
 fn untyped_as_string(a: AtomicValue) -> AtomicValue {
@@ -3526,6 +3607,20 @@ fn known_range(op: &Op, cx: &Cx<'_>) -> Option<R<Option<(urdr_xdm::Integer, urdr
             known_subsequence(args, cx, op.span)
         }
         _ => None,
+    }
+}
+
+/// Whether [`known_range`] may answer for `op`: it never does for an
+/// operator of another kind. The kinds are those of its arms.
+pub(crate) fn may_be_known_range(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::Range(..) => true,
+        OpKind::Call { function, args } => {
+            function.namespace == urdr_xq_functions::Namespace::Fn
+                && function.local == "subsequence"
+                && matches!(args.len(), 2 | 3)
+        }
+        _ => false,
     }
 }
 

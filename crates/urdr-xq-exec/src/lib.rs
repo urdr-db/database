@@ -29,6 +29,7 @@
 #![deny(missing_docs)]
 
 mod axis;
+mod building;
 mod compat;
 mod construct;
 pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
@@ -42,10 +43,12 @@ mod fulltext;
 mod functions;
 mod keyed;
 mod load;
+mod prepared;
 mod random;
 mod resources;
 mod schema_xpath;
 mod stack;
+mod steps;
 mod update;
 mod validate;
 mod validation;
@@ -336,6 +339,12 @@ pub struct DynamicContext {
     /// numbers (an empty operand gives `NaN`), and general comparisons
     /// follow the XPath 1.0 conversions. Off by default.
     pub xpath1_compatibility: bool,
+    /// Run every function body the way all of them ran before function
+    /// bodies were prepared (`docs/query/evaluation.md`, prepared function
+    /// bodies): the answers are the same, only slower. It is here while
+    /// both ways exist, so that one can be checked against the other. Off
+    /// by default.
+    pub old_evaluation: bool,
     /// Receives what `fn:trace` writes: its label and value. `None`
     /// drops it. The XSLT processor uses it for `xsl:message`.
     pub trace: Option<Arc<dyn TraceSink>>,

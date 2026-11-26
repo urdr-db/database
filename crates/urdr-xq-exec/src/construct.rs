@@ -116,17 +116,25 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>, risen: &mut Vec<Item>) -> R<Option
         }
         _ => return Ok(None),
     }
+    // Written out here and not left to [`Builder::finished`], which
+    // takes the builder whole: moved there, it is copied.
     let types = std::mem::take(&mut b.types);
     if !b.risen.is_empty() {
         *risen = std::mem::take(&mut b.risen);
     }
     let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    Ok(Some(rooted(tree, types)))
+}
+
+/// The root of `tree` as the node its constructor gives: with `types`,
+/// if any node of the tree has a type or a property to keep.
+fn rooted(tree: Arc<urdr_xml_parse::Tree>, types: Types) -> Item {
     if types.constructed.is_empty() && types.copied.is_empty() {
-        return Ok(Some(Item::Node(tree.root_handle())));
+        return Item::Node(tree.root_handle());
     }
     let root = tree.root();
     let preserved: Arc<dyn TreeSource> = Arc::new(PreservedTree::new(tree, types));
-    Ok(Some(Item::Node(NodeHandle::new(preserved, root))))
+    Item::Node(NodeHandle::new(preserved, root))
 }
 
 /// Evaluates `body` and builds its value into a new document node, as
@@ -153,7 +161,7 @@ pub(crate) fn result_document(body: &Op, cx: &Cx<'_>, base_uri: Option<&str>) ->
         inherit: true,
     };
     let mut previous_atomic = false;
-    b.walk(body, cx, cx, copy, span, &mut previous_atomic)?;
+    b.walk(body, cx, &cx.scope, copy, span, &mut previous_atomic)?;
     b.end(span)?;
     let types = std::mem::take(&mut b.types);
     let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
@@ -167,7 +175,7 @@ pub(crate) fn result_document(body: &Op, cx: &Cx<'_>, base_uri: Option<&str>) ->
 
 /// The name of an attribute made on its own: a namespaced attribute
 /// needs a prefix even with no element.
-fn lone_attribute_name(name: QName) -> QName {
+pub(crate) fn lone_attribute_name(name: QName) -> QName {
     match name
         .namespace()
         .filter(|_| name.prefix().is_none_or(str::is_empty))
@@ -472,7 +480,7 @@ impl Held {
 }
 
 /// Whether `function` is `urdr:attributes-first`.
-fn is_attributes_first(function: &urdr_xq_functions::BuiltinFunction) -> bool {
+pub(crate) fn is_attributes_first(function: &urdr_xq_functions::BuiltinFunction) -> bool {
     function.namespace == urdr_xq_functions::Namespace::Urdr && function.local == "attributes-first"
 }
 
@@ -568,7 +576,7 @@ fn declare(
 /// Whether [`Builder::walk`] goes through `op` to the operators below
 /// it; every other operator in the content of a constructor is evaluated
 /// and its items are added.
-fn walked(op: &Op) -> bool {
+pub(crate) fn walked(op: &Op) -> bool {
     matches!(
         op.kind,
         OpKind::Sequence(_)
@@ -588,7 +596,7 @@ fn walked(op: &Op) -> bool {
 
 /// Whether `op` is a node constructor that [`Builder::walk`] builds into
 /// the open node.
-fn built(op: &Op) -> bool {
+pub(crate) fn built(op: &Op) -> bool {
     matches!(
         op.kind,
         OpKind::ElementConstructor { .. }
@@ -600,12 +608,28 @@ fn built(op: &Op) -> bool {
     )
 }
 
+/// The static context of the constructor of the open node, as
+/// [`Cx::scope`] has it: where an error of adding to the node is raised
+/// ([`placed`]).
+pub(crate) type Outer = Option<Arc<urdr_xq_plan::StaticScope>>;
+
+/// What [`Builder::walks_into`] asks of a declared function, whatever
+/// the builder: its body is one of the operators [`Builder::walk`] does
+/// more for than evaluate it, and a call has nothing to do with the
+/// result but to hand it on.
+pub(crate) fn may_walk_into(f: &urdr_xq_plan::UserFunction) -> bool {
+    f.ret.is_none()
+        && f.memo == urdr_xq_plan::Memo::Never
+        && !f.updating
+        && f.body.as_deref().is_some_and(|b| walked(b) || built(b))
+}
+
 /// `e`, raised while adding to the open node what code running under
 /// `cx` gave: marked as raised where the constructor of that node is
 /// (`outer`), as it is when the value is computed first and added after,
 /// and not in the module whose code gave the value.
-fn placed(e: DynamicError, cx: &Cx<'_>, outer: &Cx<'_>) -> DynamicError {
-    let same = match (&cx.scope, &outer.scope) {
+pub(crate) fn placed(e: DynamicError, cx: &Cx<'_>, outer: &Outer) -> DynamicError {
+    let same = match (&cx.scope, outer) {
         (None, None) => true,
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         _ => false,
@@ -613,7 +637,7 @@ fn placed(e: DynamicError, cx: &Cx<'_>, outer: &Cx<'_>) -> DynamicError {
     if same {
         e
     } else {
-        e.raised_in(outer.scope.as_ref().and_then(|s| s.module.as_ref()))
+        e.raised_in(outer.as_ref().and_then(|s| s.module.as_ref()))
     }
 }
 
@@ -630,7 +654,7 @@ fn bind(scope: &mut Vec<Binding>, prefix: &str, uri: &str) {
     scope.push((Arc::from(prefix), Arc::from(uri)));
 }
 
-struct Builder<'c> {
+pub(crate) struct Builder<'c> {
     tree: TreeBuilder,
     frames: Vec<Frame>,
     held: Reservation,
@@ -660,7 +684,7 @@ struct Builder<'c> {
 }
 
 impl<'c> Builder<'c> {
-    fn new(cx: &Cx<'c>, span: Span) -> R<Self> {
+    pub(crate) fn new(cx: &Cx<'c>, span: Span) -> R<Self> {
         let ctx = cx.q.ctx;
         Ok(Self {
             tree: TreeBuilder::fragment().with_base_uri(cx.base_uri().map(|b| &**b)),
@@ -676,6 +700,18 @@ impl<'c> Builder<'c> {
             risen: Vec::new(),
             types: Types::default(),
         })
+    }
+
+    /// The node the builder built, the root of its tree, for a
+    /// constructor written at `span`. The maps that rose out of an
+    /// element's content are left in `risen` ([`construct`]).
+    pub(crate) fn finished(mut self, risen: &mut Vec<Item>, span: Span) -> R<Item> {
+        let types = std::mem::take(&mut self.types);
+        if !self.risen.is_empty() {
+            *risen = std::mem::take(&mut self.risen);
+        }
+        let tree = self.tree.finish().map_err(|e| xml_error(&e, span))?;
+        Ok(rooted(tree, types))
     }
 
     /// Counts one node of `text_len` bytes against the memory limit, and
@@ -701,7 +737,7 @@ impl<'c> Builder<'c> {
         }
     }
 
-    fn text(&mut self, s: &str, span: Span) -> R<()> {
+    pub(crate) fn text(&mut self, s: &str, span: Span) -> R<()> {
         if s.is_empty() {
             return Ok(());
         }
@@ -835,7 +871,7 @@ impl<'c> Builder<'c> {
     }
 
     /// Adds an attribute to the open element, binding its prefix.
-    fn attribute(&mut self, name: QName, value: &str, span: Span) -> R<()> {
+    pub(crate) fn attribute(&mut self, name: QName, value: &str, span: Span) -> R<()> {
         self.count(value.len(), span)?;
         let Some(frame) = self.frames.last_mut() else {
             return Ok(());
@@ -1045,8 +1081,29 @@ impl<'c> Builder<'c> {
         else {
             return Ok(());
         };
-        let name = element_name(name, cx, op.span)?;
-        let mut own = namespaces.clone();
+        let outside = self.element_opens(name, namespaces, inherited, cx, apart, op.span)?;
+        for c in content {
+            self.content(c, cx, *copy)?;
+        }
+        self.element_closes(outside, op.span)
+    }
+
+    /// Opens the element of an element constructor written at `span`,
+    /// whose code runs under `cx`: what [`Self::element`] does before
+    /// the content is added. What it returns goes to
+    /// [`Self::element_closes`] when the content is there.
+    #[inline(always)]
+    pub(crate) fn element_opens(
+        &mut self,
+        name: &NodeName,
+        namespaces: &[Binding],
+        inherited: &[Binding],
+        cx: &Cx<'_>,
+        apart: bool,
+        span: Span,
+    ) -> R<(bool, bool)> {
+        let name = element_name(name, cx, span)?;
+        let mut own = namespaces.to_vec();
         let prefix = name.prefix().unwrap_or("");
         let mut released = Vec::new();
         match self.frames.last().filter(|f| !apart && !f.document) {
@@ -1079,7 +1136,7 @@ impl<'c> Builder<'c> {
                 }
             }
         }
-        self.open_element(name, own, apart, op.span)?;
+        self.open_element(name, own, apart, span)?;
         if let Some(f) = self.frames.last_mut() {
             f.released = released;
         }
@@ -1092,11 +1149,14 @@ impl<'c> Builder<'c> {
         {
             self.types.constructed.insert(k);
         }
-        for c in content {
-            self.content(c, cx, *copy)?;
-        }
+        Ok(outside)
+    }
+
+    /// Closes the element [`Self::element_opens`] opened.
+    #[inline(always)]
+    pub(crate) fn element_closes(&mut self, outside: (bool, bool), span: Span) -> R<()> {
         self.set_mode(outside);
-        self.end(op.span)
+        self.end(span)
     }
 
     /// Records the type of a copy of `node`, which is the node added last
@@ -1153,7 +1213,7 @@ impl<'c> Builder<'c> {
     }
 
     /// Adds one operand of an element or document constructor's content.
-    fn content(&mut self, op: &Op, cx: &Cx<'_>, copy: CopyNamespaces) -> R<()> {
+    pub(crate) fn content(&mut self, op: &Op, cx: &Cx<'_>, copy: CopyNamespaces) -> R<()> {
         let span = op.span;
         match &op.kind {
             OpKind::Empty => Ok(()),
@@ -1190,9 +1250,9 @@ impl<'c> Builder<'c> {
                 // Only where a copy keeps and inherits namespaces is a node
                 // built in place the node its copy would be.
                 if copy.preserve && copy.inherit && walked(op) {
-                    self.walk(op, cx, cx, copy, span, &mut previous_atomic)
+                    self.walk(op, cx, &cx.scope, copy, span, &mut previous_atomic)
                 } else {
-                    self.items(op, cx, cx, copy, span, &mut previous_atomic)
+                    self.items(op, cx, &cx.scope, copy, span, &mut previous_atomic)
                 }
             }
         }
@@ -1207,7 +1267,7 @@ impl<'c> Builder<'c> {
         &mut self,
         op: &Op,
         cx: &Cx<'_>,
-        outer: &Cx<'_>,
+        outer: &Outer,
         copy: CopyNamespaces,
         at: Span,
         previous_atomic: &mut bool,
@@ -1223,7 +1283,7 @@ impl<'c> Builder<'c> {
     /// straight into the open node: the constructor of the open node has
     /// the same construction mode, or it has `preserve`, under which a
     /// copy keeps every type and property the node was built with.
-    fn builds_as(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
+    pub(crate) fn builds_as(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
         scope.rising_maps == self.rising
             && (self.preserve
                 || (scope.construction_strip != self.preserve
@@ -1260,11 +1320,11 @@ impl<'c> Builder<'c> {
     /// element it would be on its own. The caller walks only under that
     /// mode. To build the body of a function into the open node, call
     /// this with the body and the context the body runs in.
-    fn walk(
+    pub(crate) fn walk(
         &mut self,
         mut op: &Op,
         cx: &Cx<'_>,
-        outer: &Cx<'_>,
+        outer: &Outer,
         copy: CopyNamespaces,
         at: Span,
         previous_atomic: &mut bool,
@@ -1331,30 +1391,14 @@ impl<'c> Builder<'c> {
                     self.walk(body, &inner, outer, copy, at, previous_atomic)
                 }
                 OpKind::Call { function, args }
-                    if args.len() == 1
-                        && is_attributes_first(function)
-                        && self
-                            .frames
-                            .last()
-                            .is_some_and(|f| f.lead.is_none() && !f.document) =>
+                    if args.len() == 1 && is_attributes_first(function) && self.takes_lead() =>
                 {
-                    let open = self.frames.len() - 1;
-                    if let Some(f) = self.frames.last_mut() {
-                        f.lead = Some(Box::new(Lead {
-                            held: Some(Vec::new()),
-                            span,
-                            scope: cx.scope.clone(),
-                        }));
-                    }
-                    self.leads += 1;
+                    let open = self.lead_opens(span, &cx.scope);
                     self.walk(&args[0], cx, outer, copy, at, previous_atomic)?;
                     // The argument ends: the leading nodes are all there is.
                     self.leading_ends(copy, at)
                         .map_err(|e| placed(e, cx, outer))?;
-                    if let Some(f) = self.frames.get_mut(open) {
-                        f.lead = None;
-                    }
-                    self.leads -= 1;
+                    self.lead_closes(open);
                     Ok(())
                 }
                 // A document node in the content gives its children, so
@@ -1389,7 +1433,7 @@ impl<'c> Builder<'c> {
                     let outside = self.mode_of(cx);
                     let result = std::mem::take(&mut self.result);
                     let mut atomic = false;
-                    self.walk(content, cx, cx, *within, content.span, &mut atomic)?;
+                    self.walk(content, cx, &cx.scope, *within, content.span, &mut atomic)?;
                     self.result = result;
                     self.set_mode(outside);
                     if lead.is_some() {
@@ -1484,14 +1528,10 @@ impl<'c> Builder<'c> {
     /// construction mode, and the call has nothing to do with the result
     /// but to hand it on: no declared result type to convert it to, no
     /// memo to keep it in, and no updates.
-    fn walks_into(&self, function: usize, cx: &Cx<'_>) -> bool {
-        cx.q.functions.get(function).is_some_and(|f| {
-            f.ret.is_none()
-                && f.memo == urdr_xq_plan::Memo::Never
-                && !f.updating
-                && f.body.as_deref().is_some_and(|b| walked(b) || built(b))
-                && self.builds_as(&cx.q.scope)
-        })
+    pub(crate) fn walks_into(&self, function: usize, cx: &Cx<'_>) -> bool {
+        cx.q.functions
+            .get(function)
+            .is_some_and(|f| may_walk_into(f) && self.builds_as(&cx.q.scope))
     }
 
     /// Adds the result of a call of declared function number `function`
@@ -1507,7 +1547,30 @@ impl<'c> Builder<'c> {
         function: usize,
         args: &[Op],
         cx: &Cx<'_>,
-        outer: &Cx<'_>,
+        outer: &Outer,
+        copy: CopyNamespaces,
+        (span, at): (Span, Span),
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        if cx.q.functions[function].body.is_none() {
+            return Ok(());
+        }
+        let args = args
+            .iter()
+            .map(|a| crate::eval::argument(a, cx))
+            .collect::<R<Vec<_>>>()?;
+        self.call_given(function, args, cx, outer, copy, (span, at), previous_atomic)
+    }
+
+    /// [`Self::call`] once the arguments are computed. A body that runs
+    /// from its steps ([`crate::prepared`]) is built from them.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn call_given(
+        &mut self,
+        function: usize,
+        mut args: Vec<urdr_xdm::Sequence>,
+        cx: &Cx<'_>,
+        outer: &Outer,
         copy: CopyNamespaces,
         (span, at): (Span, Span),
         previous_atomic: &mut bool,
@@ -1516,10 +1579,28 @@ impl<'c> Builder<'c> {
         let Some(body) = f.body.as_deref() else {
             return Ok(());
         };
-        let args = args
-            .iter()
-            .map(|a| crate::eval::argument(a, cx))
-            .collect::<R<Vec<_>>>()?;
+        if crate::prepared::runs(cx.q.ctx)
+            && args.len() == f.params.len()
+            && let Some(prepared) = crate::prepared::body(f, &cx.q.functions)
+            && prepared.runs()
+        {
+            let _depth = cx.q.enter(span)?;
+            // Every call is a chance to stop a long-running query.
+            cx.q.ctx.interrupt.check(span)?;
+            for (p, value) in f.params.iter().zip(args.iter_mut()) {
+                *value = crate::functions::parameter(p, std::mem::take(value), cx, span)?;
+            }
+            if args.len() < prepared.places {
+                args.resize(prepared.places, urdr_xdm::Sequence::empty());
+            }
+            let inner = crate::functions::body_context(cx, crate::eval::Env::default());
+            return crate::prepared::Run::new(inner, args).build(
+                &prepared.root,
+                self,
+                &crate::building::Walk { outer, copy, at },
+                previous_atomic,
+            );
+        }
         let (_depth, inner) = crate::functions::enter_declared(f, args, cx, span)?;
         self.walk(body, &inner, outer, copy, at, previous_atomic)
     }
@@ -1538,7 +1619,7 @@ impl<'c> Builder<'c> {
         function: &Op,
         args: &[Op],
         cx: &Cx<'_>,
-        outer: &Cx<'_>,
+        outer: &Outer,
         copy: CopyNamespaces,
         (span, at): (Span, Span),
         previous_atomic: &mut bool,
@@ -1558,6 +1639,71 @@ impl<'c> Builder<'c> {
                 .map_err(|e| placed(e, cx, outer))?;
         }
         Ok(())
+    }
+
+    /// Whether the argument of `urdr:attributes-first`, called where the
+    /// open node takes content, is built straight into that node under a
+    /// [`Lead`]: the node is an element and is under no `Lead` yet.
+    pub(crate) fn takes_lead(&self) -> bool {
+        self.frames
+            .last()
+            .is_some_and(|f| f.lead.is_none() && !f.document)
+    }
+
+    /// Puts the open element ([`Self::takes_lead`]) under a [`Lead`] for
+    /// a call of `urdr:attributes-first` written at `span`, in code that
+    /// runs in the static context `scope`. What it returns goes to
+    /// [`Self::lead_closes`] when the argument is built and
+    /// [`Self::leading_ends`] has been told.
+    pub(crate) fn lead_opens(&mut self, span: Span, scope: &Outer) -> usize {
+        if let Some(f) = self.frames.last_mut() {
+            f.lead = Some(Box::new(Lead {
+                held: Some(Vec::new()),
+                span,
+                scope: scope.clone(),
+            }));
+        }
+        self.leads += 1;
+        self.frames.len().saturating_sub(1)
+    }
+
+    /// Ends the [`Lead`] that [`Self::lead_opens`] began.
+    pub(crate) fn lead_closes(&mut self, open: usize) {
+        if let Some(f) = self.frames.get_mut(open) {
+            f.lead = None;
+        }
+        self.leads -= 1;
+    }
+
+    /// [`Self::leading`] for a constructed attribute: its name and value
+    /// to add now, or nothing when a [`Lead`] holds it.
+    pub(crate) fn leading_attribute(
+        &mut self,
+        name: QName,
+        value: String,
+    ) -> R<Option<(QName, String)>> {
+        Ok(match self.leading(Held::Attribute(name, value))? {
+            Some(Held::Attribute(name, value)) => Some((name, value)),
+            _ => None,
+        })
+    }
+
+    /// The attribute `name` with the value `value` as a tree of its own,
+    /// in a builder that has built nothing: what [`construct`] makes of
+    /// an attribute constructor.
+    pub(crate) fn attribute_alone(mut self, name: QName, value: &str, span: Span) -> R<Item> {
+        let value = xml_id_value(&name, value);
+        self.tree
+            .attribute(name, &value)
+            .map_err(|e| xml_error(&e, span))?;
+        self.finished(&mut Vec::new(), span)
+    }
+
+    /// A text node of `text` as a tree of its own, in a builder that has
+    /// built nothing: what [`construct`] makes of a text constructor.
+    pub(crate) fn text_alone(mut self, text: &str, span: Span) -> R<Item> {
+        self.tree.text_root(text).map_err(|e| xml_error(&e, span))?;
+        self.finished(&mut Vec::new(), span)
     }
 
     /// Holds `node`, an attribute or namespace node that came as an item
@@ -1603,7 +1749,7 @@ impl<'c> Builder<'c> {
     /// content ends: under a [`Lead`], the leading nodes it holds are
     /// added, without the attributes a later one of them replaces.
     #[inline]
-    fn leading_ends(&mut self, copy: CopyNamespaces, at: Span) -> R<()> {
+    pub(crate) fn leading_ends(&mut self, copy: CopyNamespaces, at: Span) -> R<()> {
         if self.leads == 0 {
             return Ok(());
         }
@@ -1638,7 +1784,7 @@ impl<'c> Builder<'c> {
     /// Adds one item of an enclosed expression's value. Adjacent atomic
     /// values are joined with a space.
     #[inline]
-    fn item(
+    pub(crate) fn item(
         &mut self,
         item: Item,
         previous_atomic: &mut bool,
@@ -1943,7 +2089,7 @@ fn xml_id_value<'v>(name: &QName, value: &'v str) -> std::borrow::Cow<'v, str> {
 }
 
 /// The string form of an atomic value.
-fn atomic_string(a: &AtomicValue) -> String {
+pub(crate) fn atomic_string(a: &AtomicValue) -> String {
     match a.payload() {
         Payload::String(s) => s.to_string(),
         _ => urdr_xsd_types::to_string(a),
@@ -1952,18 +2098,24 @@ fn atomic_string(a: &AtomicValue) -> String {
 
 /// The atomized value of `op` with items joined by spaces; `None` for the
 /// empty sequence.
-fn joined(op: &Op, cx: &Cx<'_>) -> R<Option<String>> {
+pub(crate) fn joined(op: &Op, cx: &Cx<'_>) -> R<Option<String>> {
     let atoms = atomize_all(eval(op, cx.clone()), op.span)?;
+    Ok(joined_atoms(&atoms))
+}
+
+/// The atomic values `atoms` as text, joined by spaces; `None` for no
+/// value.
+pub(crate) fn joined_atoms(atoms: &[AtomicValue]) -> Option<String> {
     if atoms.is_empty() {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(
+    Some(
         atoms
             .iter()
             .map(atomic_string)
             .collect::<Vec<_>>()
             .join(" "),
-    ))
+    )
 }
 
 /// An attribute value: the parts concatenated.
@@ -2166,7 +2318,7 @@ fn checked_element_name(q: QName, span: Span) -> R<QName> {
     Ok(q)
 }
 
-fn attribute_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
+pub(crate) fn attribute_name(name: &NodeName, cx: &Cx<'_>, span: Span) -> R<QName> {
     checked_attribute_name(resolve(name, cx, span)?, span)
 }
 

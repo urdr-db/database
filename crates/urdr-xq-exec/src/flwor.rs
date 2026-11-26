@@ -104,17 +104,26 @@ fn with_env<'a>(cx: &Cx<'a>, env: Env) -> Cx<'a> {
     }
 }
 
-fn type_mismatch(var: &LocalVar, op: &Op) -> DynamicError {
+/// `XPTY0004` for a value of `var`, written at `span`, that does not
+/// match the variable's declared type.
+fn mismatch(var: &LocalVar, span: urdr_xq_plan::Span) -> DynamicError {
     DynamicError::w3c(
         "XPTY0004",
         format!("the value of {} does not match its declared type", var.name),
-        op.span,
+        span,
     )
 }
 
-fn check(value: &[Item], ty: Option<&SeqType>, var: &LocalVar, op: &Op) -> R<()> {
+/// Checks the value of `var`, written at `span`, against the variable's
+/// declared type.
+pub(crate) fn check(
+    value: &[Item],
+    ty: Option<&SeqType>,
+    var: &LocalVar,
+    span: urdr_xq_plan::Span,
+) -> R<()> {
     match ty {
-        Some(ty) if !matches_type(value, ty) => Err(type_mismatch(var, op)),
+        Some(ty) if !matches_type(value, ty) => Err(mismatch(var, span)),
         _ => Ok(()),
     }
 }
@@ -216,7 +225,7 @@ fn windows(w: &Window, env: Env, cx: &Cx<'_>) -> R<Vec<Env>> {
             }
         };
         let window = items[i..=last].to_vec();
-        check(&window, ty, var, input)?;
+        check(&window, ty, var, input.span)?;
         out.push(bound.bind(var.id, Sequence::from(window)));
         i = if tumbling { last + 1 } else { i + 1 };
     }
@@ -238,7 +247,7 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
             let r = t.and_then(|env| {
                 let scored = crate::xqft::item_scores(input, &with_env(&cx, env.clone()))?;
                 if *allowing_empty && scored.is_empty() {
-                    check(&[], ty.as_ref(), var, input)?;
+                    check(&[], ty.as_ref(), var, input.span)?;
                     let mut env = env.bind(var.id, Sequence::empty());
                     if let Some(p) = position {
                         env = env.bind(p.id, integer(0));
@@ -253,7 +262,12 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                     .into_iter()
                     .enumerate()
                     .map(|(i, (item, s))| {
-                        check(std::slice::from_ref(&item), item_ty.as_ref(), var, input)?;
+                        check(
+                            std::slice::from_ref(&item),
+                            item_ty.as_ref(),
+                            var,
+                            input.span,
+                        )?;
                         let mut env = env.bind(var.id, Sequence::one(item));
                         if let Some(p) = position {
                             env = env.bind(p.id, integer(i + 1));
@@ -284,7 +298,7 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 // An empty input still gives one tuple, with the variable
                 // bound to the empty sequence and position 0. The
                 // declared type must allow the empty sequence.
-                if let Err(e) = check(&[], ty.as_ref(), var, input) {
+                if let Err(e) = check(&[], ty.as_ref(), var, input.span) {
                     return Box::new(iter::once(Err(e)));
                 }
                 let mut env = env.bind(var.id, Sequence::empty());
@@ -304,7 +318,12 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
                 // Each tuple is a chance to stop a long-running query.
                 interrupt.check(input.span)?;
                 seen += 1;
-                check(std::slice::from_ref(&item), item_ty.as_ref(), var, input)?;
+                check(
+                    std::slice::from_ref(&item),
+                    item_ty.as_ref(),
+                    var,
+                    input.span,
+                )?;
                 let mut env = env.bind(var.id, Sequence::one(item));
                 if let Some(p) = position {
                     env = env.bind(p.id, integer(seen));
@@ -319,7 +338,7 @@ fn clause<'a>(c: &'a Clause, tuples: Tuples<'a>, cx: &Cx<'a>) -> Tuples<'a> {
             // variable gives the sequence it is bound to, and a value of
             // at most one item comes without a stream and a list.
             let bound = crate::eval::argument(value, &inner)?;
-            check(bound.as_slice(), ty.as_ref(), var, value)?;
+            check(bound.as_slice(), ty.as_ref(), var, value.span)?;
             Ok(env.bind(var.id, bound))
         })),
         Clause::Where(cond) => Box::new(tuples.filter_map(move |t| {

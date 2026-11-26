@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F]
-//!                [--untimed N] [--out FILE] [--list]
+//!                [--untimed N] [--out FILE] [--old] [--list]
 //! ```
 //!
 //! Each case is one small query or stylesheet that does the same thing for
@@ -27,6 +27,10 @@
 //! - `--untimed N` runs each case N times after the warm-up run, takes no
 //!   times and prints `case items` lines only. N may be 0.
 //! - `--out` also writes the results as JSON.
+//! - `--old` runs the query cases the way every function body ran before
+//!   function bodies were prepared (`DynamicContext::old_evaluation`), to
+//!   compare the two ways in one build. The stylesheet cases take no notice
+//!   of it.
 //!
 //! It uses mimalloc, as the server does (decision `memory-allocator`), on
 //! Linux, where the benchmark runs: mimalloc is built from C, and the
@@ -47,7 +51,7 @@ use urdr_xslt::{CompileOptions, Entry, TransformOptions};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--untimed N] [--out FILE] [--list]";
+const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--untimed N] [--out FILE] [--old] [--list]";
 
 /// The stack of the server's query threads (`urdr_server::QUERY_THREAD_STACK`).
 const STACK: usize = 16 << 20;
@@ -106,6 +110,16 @@ const CASES: &[Case] = &[
             query: "declare function local:f($x) { $x + 1 }; \
                     for $i in 1 to TURNS return local:f($i)",
             per_turn: 1.0,
+        },
+    },
+    Case {
+        name: "recursion",
+        what: "a turn of 1,973 calls of a declared function that calls itself",
+        work: Work::Loop {
+            query: "declare function local:fib($n) { \
+                    if ($n < 2) then $n else local:fib($n - 1) + local:fib($n - 2) }; \
+                    for $i in 1 to TURNS return local:fib(15 + $i * 0)",
+            per_turn: 0.001,
         },
     },
     Case {
@@ -195,6 +209,7 @@ struct Args {
     scale: f64,
     untimed: Option<usize>,
     out: Option<PathBuf>,
+    old: bool,
     list: bool,
 }
 
@@ -206,6 +221,7 @@ fn parse_args() -> Result<Args, String> {
         scale: 1.0,
         untimed: None,
         out: None,
+        old: false,
         list: false,
     };
     let mut work = None;
@@ -224,6 +240,7 @@ fn parse_args() -> Result<Args, String> {
             "--untimed" => {
                 args.untimed = Some(value()?.parse().map_err(|_| "bad --untimed".to_owned())?);
             }
+            "--old" => args.old = true,
             "--list" => args.list = true,
             _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
             _ if work.is_none() => work = Some(PathBuf::from(a)),
@@ -263,17 +280,18 @@ fn plan(query: &str) -> Result<Op, String> {
     lower(&module).map_err(|e| e.to_string())
 }
 
-fn context(doc: Option<&Item>) -> DynamicContext {
+fn context(doc: Option<&Item>, old: bool) -> DynamicContext {
     DynamicContext {
         context_item: doc.cloned(),
+        old_evaluation: old,
         ..DynamicContext::default()
     }
 }
 
 /// How many items `select` gives over the document.
 fn count(select: &str, doc: &Item) -> Result<usize, String> {
-    let seq =
-        evaluate_to_sequence(&plan(select)?, &context(Some(doc))).map_err(|e| e.to_string())?;
+    let seq = evaluate_to_sequence(&plan(select)?, &context(Some(doc), false))
+        .map_err(|e| e.to_string())?;
     Ok(seq.len())
 }
 
@@ -284,7 +302,12 @@ struct Ready<'a> {
     run: Box<dyn FnMut() -> Result<(), String> + 'a>,
 }
 
-fn ready<'a>(case: &Case, scale: f64, doc: Option<&'a Item>) -> Result<Ready<'a>, String> {
+fn ready<'a>(
+    case: &Case,
+    scale: f64,
+    old: bool,
+    doc: Option<&'a Item>,
+) -> Result<Ready<'a>, String> {
     let document = || doc.ok_or_else(|| "no document".to_owned());
     match case.work {
         Work::Loop { query, per_turn } => {
@@ -295,8 +318,8 @@ fn ready<'a>(case: &Case, scale: f64, doc: Option<&'a Item>) -> Result<Ready<'a>
             Ok(Ready {
                 items,
                 run: Box::new(move || {
-                    let seq =
-                        evaluate_to_sequence(&plan, &context(None)).map_err(|e| e.to_string())?;
+                    let seq = evaluate_to_sequence(&plan, &context(None, old))
+                        .map_err(|e| e.to_string())?;
                     if seq.len() == items {
                         Ok(())
                     } else {
@@ -312,7 +335,7 @@ fn ready<'a>(case: &Case, scale: f64, doc: Option<&'a Item>) -> Result<Ready<'a>
             Ok(Ready {
                 items,
                 run: Box::new(move || {
-                    evaluate_to_sequence(&plan, &context(Some(doc)))
+                    evaluate_to_sequence(&plan, &context(Some(doc), old))
                         .map(drop)
                         .map_err(|e| e.to_string())
                 }),
@@ -373,8 +396,8 @@ fn measure(args: &Args) -> Result<Vec<Measured>, String> {
     };
     let mut out = Vec::new();
     for case in cases {
-        let mut ready =
-            ready(case, args.scale, doc.as_ref()).map_err(|e| format!("{}: {e}", case.name))?;
+        let mut ready = ready(case, args.scale, args.old, doc.as_ref())
+            .map_err(|e| format!("{}: {e}", case.name))?;
         // The first run fills caches (of the document, of the plan) and is
         // not measured.
         (ready.run)().map_err(|e| format!("{}: {e}", case.name))?;

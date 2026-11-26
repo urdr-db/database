@@ -50,6 +50,7 @@ mod explain;
 mod fulltext;
 mod index;
 mod inline;
+mod kept;
 mod keyed;
 mod lower;
 mod range;
@@ -71,6 +72,7 @@ pub use index::{
     document_calls, exact_scan, index_scans, use_path_index,
 };
 pub use inline::inline_document_sources;
+pub use kept::Kept;
 pub use keyed::{FunctionFacts, KeyedPredicate, Reads, keyed_predicate, position_free, repeatable};
 pub use lower::{LowerOptions, lower, lower_in, lower_with, lower_with_base};
 pub use range::{
@@ -1091,6 +1093,9 @@ pub struct UserFunction {
     /// arguments for the rest of the run: nodes compared by identity,
     /// atomic values by type and `op:same-key`.
     pub memo: Memo,
+    /// What the evaluator keeps about the body, made the first time the
+    /// function runs.
+    pub kept: Kept,
 }
 
 /// An inline function expression.

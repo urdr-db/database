@@ -861,6 +861,7 @@ impl<'m> Lower<'m> {
                 body,
                 updating,
                 memo,
+                kept: crate::Kept::default(),
             })
         });
         self.scope = scope;
