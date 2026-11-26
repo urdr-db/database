@@ -4157,3 +4157,36 @@ fn listed(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
     }
     values(op, cx)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    /// The thread's table of kept runs has a run for as long as its
+    /// `KeptRun` lives, and no longer.
+    #[test]
+    fn a_run_that_is_let_go_leaves_the_table() {
+        let keep = || {
+            let plan = Op {
+                kind: OpKind::Empty,
+                span: Span { start: 0, end: 0 },
+            };
+            run_kept(Arc::new(plan), Arc::default()).map(|(_, kept)| kept)
+        };
+        let table = || KEPT.with(|all| all.borrow().len());
+        // A thread of its own, whose table no other test fills.
+        std::thread::spawn(move || {
+            assert_eq!(table(), 0);
+            let one = keep().unwrap();
+            let two = keep().unwrap();
+            assert_eq!(table(), 2);
+            drop(one);
+            assert_eq!(table(), 1);
+            drop(two);
+            assert_eq!(table(), 0);
+        })
+        .join()
+        .unwrap();
+    }
+}

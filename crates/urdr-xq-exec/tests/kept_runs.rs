@@ -232,6 +232,7 @@ fn a_function_of_a_module_the_kept_run_loaded_is_called_in_its_program() {
             "urn:m",
             "module namespace m = 'urn:m';
              declare variable $m:mark := 'm';
+             declare function m:maker() { function($n) { m:make($n) } };
              declare function m:make($n) { concat($m:mark, $n) };",
         ))),
         ..DynamicContext::default()
@@ -239,11 +240,14 @@ fn a_function_of_a_module_the_kept_run_loaded_is_called_in_its_program() {
     let (f, kept) = keep_with(
         "declare variable $mark := 'q';
          declare function local:first($n) { concat($mark, $n) };
-         (load-xquery-module('urn:m')('functions')(QName('urn:m', 'make'))(1), local:first#1)",
+         let $m := load-xquery-module('urn:m')('functions')
+         return ($m(QName('urn:m', 'make'))(1), local:first#1, $m(QName('urn:m', 'maker'))(0))",
         loading,
     );
-    let calling = format!("{MINE} ($f[1](1), $f[2](2), $f[1](3))");
-    assert_eq!(call(&f, &calling), Ok("m1 q2 m3".into()));
+    // The third makes an inline function when it is called, inside the
+    // kept run: that one belongs to the module's program too.
+    let calling = format!("{MINE} ($f[1](1), $f[2](2), $f[1](3), $f[3]()(4))");
+    assert_eq!(call(&f, &calling), Ok("m1 q2 m3 m4".into()));
     drop(kept);
     assert_eq!(call(&f, &calling), Err("XPTY0004".into()));
 }
