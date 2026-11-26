@@ -97,6 +97,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`server-log`](server-log.md) | 2026-11-21 | The server keeps its newest 10,000 logins and requests in memory, and in a file if asked; administrators read them with `ReadServerLog` |
 | [`server-metrics`](server-metrics.md) | 2026-11-22 | The server counts requests, connections and database sizes; Prometheus reads them from an opt-in plain-HTTP listener |
 | [`server-settings`](server-settings.md) | 2026-11-23 | Administrators read the server's settings, read-only, through a protocol request; the shell, Rust client and Studio show them, never secrets |
+| [`source-element-content`](source-element-content.md) | 2026-11-26 | Documents parsed as stylesheet inputs leave out whitespace in elements a DTD declares with element content; stored documents keep it. `xsl:supports-streaming` answers `yes` |
 | [`static-typing`](static-typing.md) | 2026-11-21 | Every query gets sure-fail type checks; strict static typing (the QT3 `staticTyping` feature) applies when a query asks for it |
 | [`stored-modules`](stored-modules.md) | 2026-11-23 | `import module` on the server loads library modules stored in a database, with `read` on them, re-analysed when they change |
 | [`studio-backends`](studio-backends.md) | 2026-11-23 | Studio talks only to Urdr, keeping its server calls in one layer so another backend stays possible |

@@ -91,7 +91,7 @@ pub fn call_transform(
             )));
         }
     }
-    requested_properties(get("requested-properties"))?;
+    let streaming = requested_properties(get("requested-properties"))?;
     xslt_version(get("xslt-version"))?;
     let delivery = match string(get("delivery-format"), "delivery-format")?.as_deref() {
         None | Some("document") => Delivery::Document,
@@ -173,8 +173,11 @@ pub fn call_transform(
         static_params: static_params.clone(),
         loader: Some(host),
         packages: packages.as_deref(),
-        // fn:transform runs streamable constructs without streaming.
-        streamability: false,
+        // fn:transform runs streamable constructs without streaming. A
+        // caller that asks for a processor that supports streaming gets
+        // the streamability analysis, so a stylesheet that declares
+        // itself streamable and is not is XTSE3430.
+        streamability: streaming,
         // Stylesheets fn:transform reads are XML 1.0.
         xml11: false,
         // Its results are values, and a serialized result is written
@@ -383,9 +386,10 @@ fn stripped(n: &NodeHandle, space: &SpaceRules) -> Result<Item, DynamicError> {
 /// Checks `requested-properties`: each key names a system property and
 /// its value the one the processor must have. This processor cannot
 /// switch its properties, so one it does not have is `FOXT0001`.
-fn requested_properties(value: Option<&Sequence>) -> Result<(), DynamicError> {
+/// Returns whether `xsl:supports-streaming` is asked for.
+fn requested_properties(value: Option<&Sequence>) -> Result<bool, DynamicError> {
     let Some(value) = value else {
-        return Ok(());
+        return Ok(false);
     };
     let wrong = || {
         DynamicError::w3c(
@@ -396,10 +400,11 @@ fn requested_properties(value: Option<&Sequence>) -> Result<(), DynamicError> {
     };
     let mut items = value.iter();
     let map = match (items.next(), items.next()) {
-        (None, _) => return Ok(()),
+        (None, _) => return Ok(false),
         (Some(Item::Map(m)), None) => m,
         _ => return Err(wrong()),
     };
+    let mut streaming = false;
     for (k, v) in map.iter() {
         let (namespace, local) = as_qname(k).ok_or_else(wrong)?;
         let have = if namespace == crate::names::XSLT_NS {
@@ -425,8 +430,10 @@ fn requested_properties(value: Option<&Sequence>) -> Result<(), DynamicError> {
                 Span::default(),
             ));
         }
+        streaming |=
+            namespace == crate::names::XSLT_NS && local == "supports-streaming" && have == "yes";
     }
-    Ok(())
+    Ok(streaming)
 }
 
 /// Checks that `xslt-version` is one `xs:decimal`. Every version runs

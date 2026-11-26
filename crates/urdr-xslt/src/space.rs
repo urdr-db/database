@@ -4,11 +4,17 @@
 //! The rules apply while a source document is built, so stripped text
 //! nodes never exist and node identity, document order and the document
 //! URI stay as the parser made them.
+//!
+//! Whitespace in an element whose type the document's DTD declares with
+//! element content is left out as well, whatever the stylesheet declares
+//! ([`ElementContent`], decision `source-element-content`).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
+use urdr_xml_parse::doctype::{ContentSpec, DocumentType};
 use urdr_xml_parse::tree::{Tree, TreeBuilder};
-use urdr_xml_parse::{Event, ParseOptions, Parser, XmlError};
+use urdr_xml_parse::{Event, ParseOptions, Parser, QName, XmlError};
 
 use crate::compile::Stylesheet;
 use crate::names::XML_NS;
@@ -139,13 +145,51 @@ impl SpaceRules {
     }
 }
 
+/// The element types a document's DTD declares with element content:
+/// children only, as in `<!ELEMENT list (item*)>`. Whitespace between
+/// the children of such an element is not part of the document's
+/// content (the data model builds no text node for it), so a source
+/// document is read without it, as the note in XSLT 3.0 section 4.3.1
+/// describes. `xml:space="preserve"` keeps it, as it keeps the
+/// whitespace `xsl:strip-space` names.
+#[derive(Debug, Default)]
+pub(crate) struct ElementContent(HashSet<String>);
+
+impl ElementContent {
+    /// The element types of `doctype`, each by its first declaration.
+    pub(crate) fn of(doctype: Option<&DocumentType>) -> Self {
+        let mut seen = HashSet::new();
+        let mut names = HashSet::new();
+        for e in doctype.map_or(&[][..], |d| &d.elements) {
+            if seen.insert(e.name.as_str()) && matches!(e.content, ContentSpec::Children(_)) {
+                names.insert(e.name.clone());
+            }
+        }
+        ElementContent(names)
+    }
+
+    /// Whether the DTD declares the element type of `name`, compared as
+    /// written (a DTD knows prefixes, not namespaces).
+    pub(crate) fn holds(&self, name: &QName) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        match &name.prefix {
+            Some(p) => self.0.contains(&format!("{p}:{}", name.local)),
+            None => self.0.contains(&name.local),
+        }
+    }
+}
+
 fn whitespace(text: &str) -> bool {
     text.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
 }
 
 /// Parses a source document, leaving out the whitespace text nodes that
-/// `rules` strip. Whitespace inside an element with `xml:space="preserve"`
-/// (or below one, up to an `xml:space="default"`) is kept.
+/// `rules` strip and those in elements the document's DTD declares with
+/// element content. Whitespace inside an element with
+/// `xml:space="preserve"` (or below one, up to an `xml:space="default"`)
+/// is kept.
 ///
 /// # Errors
 /// The first parse error.
@@ -162,6 +206,9 @@ pub fn parse_source(
     // Character data since the last other event.
     let mut pending: Vec<Event> = Vec::new();
     let mut pending_text = String::new();
+    // Known once the document type declaration is read, which is before
+    // the first element.
+    let mut element_content: Option<ElementContent> = None;
     let flush = |builder: &mut TreeBuilder,
                  pending: &mut Vec<Event>,
                  text: &mut String,
@@ -200,14 +247,19 @@ pub fn parse_source(
                         _ => inherited,
                     });
                 let uri = s.name.uri.as_deref().unwrap_or("");
-                open.push((rules.strips(uri, &s.name.local), preserve));
+                let declared = element_content
+                    .get_or_insert_with(|| ElementContent::of(parser.document_type()));
+                open.push((
+                    rules.strips(uri, &s.name.local) || declared.holds(&s.name),
+                    preserve,
+                ));
             }
             Event::EndElement(_) => {
                 open.pop();
             }
             _ => {}
         }
-        builder.event(e)?;
+        builder.event_of(&parser, e)?;
     }
     flush(&mut builder, &mut pending, &mut pending_text, false)?;
     builder.unparsed_entities(parser.unparsed_entities());
@@ -264,5 +316,27 @@ mod tests {
             "[ ][ ][ ][ ][x ]"
         );
         assert_eq!(strip("", xml), "[ ][ ][ ][ ][ ][x ]");
+    }
+
+    #[test]
+    fn leaves_out_whitespace_in_dtd_element_content() {
+        // `list` and `p:pair` have element content; `item` is mixed and
+        // `any` may hold anything.
+        let dtd = "<!DOCTYPE list [<!ELEMENT list (item|p:pair|any)*><!ELEMENT item (#PCDATA|b)*>\
+                   <!ELEMENT p:pair (item, item)><!ELEMENT any ANY><!ELEMENT b EMPTY>]>";
+        let xml = format!(
+            "{dtd}<list xmlns:p='urn:p'> <item> </item> <p:pair> <item>x</item> <item/> </p:pair> <any> </any> </list>"
+        );
+        assert_eq!(strip("", &xml), "[ ][x][ ]");
+        // No stylesheet declaration brings it back.
+        assert_eq!(
+            strip(r#"<xsl:preserve-space elements="*"/>"#, &xml),
+            "[ ][x][ ]"
+        );
+        // `xml:space="preserve"` does.
+        let xml = format!("{dtd}<list xml:space='preserve'> <item/> </list>");
+        assert_eq!(strip("", &xml), "[ ][ ]");
+        // Without a declaration for the element, nothing is left out.
+        assert_eq!(strip("", "<list> <item/> </list>"), "[ ][ ]");
     }
 }

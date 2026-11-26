@@ -379,6 +379,20 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Where the entity the parser is reading was loaded from: the
+    /// location of the innermost external entity being expanded, `None`
+    /// in the document entity and in an internal entity. Right after
+    /// [`Parser::next_event`] returns [`Event::StartEntity`] this is the
+    /// location of that entity, which is the base URI of the elements
+    /// written in it (XML Base, section 4.2).
+    #[must_use]
+    pub fn entity_location(&self) -> Option<&str> {
+        self.frames
+            .last()
+            .filter(|f| f.entity.is_some())
+            .and_then(|f| f.base.as_deref())
+    }
+
     /// How far the parser has read the document entity, in bytes. For UTF-8
     /// input this is an offset into the input after any byte order mark;
     /// for other encodings it counts the decoded text. Right

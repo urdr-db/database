@@ -136,6 +136,22 @@ fn writes_the_text_method() {
 }
 
 #[test]
+fn leaves_out_whitespace_in_dtd_element_content() {
+    let body = r#"
+      <xsl:output omit-xml-declaration="yes"/>
+      <xsl:mode streamable="yes" on-no-match="shallow-copy"/>
+      <xsl:template match="g"><g n="{count(node())}"><xsl:copy-of select="node()"/></g></xsl:template>
+    "#;
+    // `a` and `g` have element content, in streamed nodes and in nodes
+    // read whole; `t` is mixed.
+    let source = "<!DOCTYPE a [<!ELEMENT a (g|t)*><!ELEMENT g (i*)><!ELEMENT i EMPTY><!ELEMENT t (#PCDATA)>]>\
+                  <a>\n <g>\n <i/> <i/>\n</g>\n <t> </t>\n</a>";
+    let (out, stats) = same(body, source);
+    assert_eq!(out, r#"<a><g n="2"><i/><i/></g><t> </t></a>"#);
+    assert_eq!(stats.bursts, 1);
+}
+
+#[test]
 fn strips_whitespace_in_nodes_read_whole() {
     let body = r#"
       <xsl:output omit-xml-declaration="yes"/>
@@ -318,4 +334,24 @@ fn writes_while_it_reads() {
         stats.bursts,
         (0..7_000).filter(|i| i % 7 == 3).count() as u64
     );
+}
+
+#[test]
+fn applies_templates_to_element_children_only() {
+    // `select="*"` leaves the whitespace between the children out, in a
+    // rule that the default mode's built-in rule reaches.
+    let body = r#"
+      <xsl:output omit-xml-declaration="yes"/>
+      <xsl:mode streamable="yes"/>
+      <xsl:template match="doc"><out><xsl:apply-templates select="*"/></out></xsl:template>
+      <xsl:template match="doc/*"><v><xsl:value-of select="."/></v></xsl:template>
+    "#;
+    let (out, _) = same(body, "<doc>\n <a>1</a>\n <b>2</b>\n</doc>");
+    assert_eq!(out, "<out><v>1</v><v>2</v></out>");
+    // Another selection is not the children as they come.
+    let (out, _) = same(
+        &body.replace(r#"select="*""#, r#"select="b""#),
+        "<doc>\n <a>1</a>\n <b>2</b>\n</doc>",
+    );
+    assert_eq!(out, "<out><v>2</v></out>");
 }

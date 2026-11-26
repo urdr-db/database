@@ -243,6 +243,13 @@ fn element_syntax_errors() {
         )),
         "XTSE0020"
     );
+    // A mode cannot be abstract.
+    assert_eq!(
+        code(&format!(
+            r#"<xsl:stylesheet {XSL} version="3.0"><xsl:mode name="m" visibility="abstract"/></xsl:stylesheet>"#
+        )),
+        "XTSE0020"
+    );
 }
 
 #[test]

@@ -443,3 +443,16 @@ fn validate_falls_back_to_the_hosts_schemas() {
         "XQST0104"
     );
 }
+
+#[test]
+fn xpath_evaluate_sees_the_schema_when_asked() {
+    // With `schema-aware` the expression has the schema types of the
+    // calling query; without it they are unknown.
+    let call = |options: &str| {
+        run(&format!(
+            "Q{{urn:urdr:xpath}}evaluate('t:small(7) instance of t:small', map {{ 'namespaces': map {{ 't': 'urn:t' }}{options} }})"
+        ))
+    };
+    assert_eq!(call(", 'schema-aware': true()"), "true");
+    assert_eq!(call(""), "XPST0051");
+}

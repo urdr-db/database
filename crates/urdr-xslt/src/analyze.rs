@@ -42,6 +42,9 @@ struct Checker<'s> {
     /// Named templates and their parameters (name, required, tunnel).
     templates: HashMap<Name, &'s XslElement>,
     attribute_sets: HashMap<Name, Vec<&'s XslElement>>,
+    /// The packages each attribute set's declarations come from
+    /// ([`crate::compile::Declaration::package`]).
+    set_packages: HashMap<Name, Vec<u32>>,
     character_maps: HashMap<Name, &'s XslElement>,
     /// Modes declared with `xsl:mode`, for `declared-modes`.
     modes: Vec<Name>,
@@ -126,6 +129,7 @@ impl<'s> Checker<'s> {
             s,
             templates: HashMap::new(),
             attribute_sets: HashMap::new(),
+            set_packages: HashMap::new(),
             character_maps: HashMap::new(),
             modes: Vec::new(),
         };
@@ -141,6 +145,7 @@ impl<'s> Checker<'s> {
                 }
                 "attribute-set" => {
                     if let Some(n) = name(e, "name") {
+                        c.set_packages.entry(n.clone()).or_default().push(d.package);
                         c.attribute_sets.entry(n).or_default().push(e);
                     }
                 }
@@ -650,13 +655,27 @@ impl<'s> Checker<'s> {
         Ok(())
     }
 
-    /// Attribute sets and character maps may not use themselves.
+    /// Attribute sets and character maps may not use themselves. A cycle
+    /// of attribute sets within one package is the static error of XSLT
+    /// 2.0, `XTSE0720`; one that an overriding attribute set closes
+    /// across packages is the circularity of section 9.11, `XTDE0640`,
+    /// reported here as execution can never succeed.
     fn cycles(&self) -> Result<()> {
         for (n, sets) in &self.attribute_sets {
             let mut stack = vec![n.clone()];
             if self.set_cycle(n, &mut stack) {
+                let mut packages = stack
+                    .iter()
+                    .filter_map(|m| self.set_packages.get(m))
+                    .flatten();
+                let first = packages.next();
+                let code = if packages.any(|p| Some(p) != first) {
+                    "XTDE0640"
+                } else {
+                    "XTSE0720"
+                };
                 return Err(self.err(
-                    "XTSE0720",
+                    code,
                     format!("attribute set {} uses itself", display(n)),
                     sets[0].pos,
                 ));

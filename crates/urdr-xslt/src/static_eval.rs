@@ -21,6 +21,77 @@ use crate::xpath::{NameContext, R, resolve_qname, walk_exprs};
 pub struct StaticScope {
     /// Values of static variables and parameters declared so far.
     pub values: HashMap<(String, String), Sequence>,
+    /// The text of the stylesheet modules read so far, by URI: a static
+    /// expression can read them with `doc`, as `doc('')` reads the module
+    /// it is written in. Other documents are not available to static
+    /// expressions.
+    pub modules: HashMap<String, Arc<[u8]>>,
+}
+
+/// The namespace of the variables that stand for `doc` calls in a static
+/// expression.
+const STATIC_NS: &str = "urn:urdr:xslt:static";
+
+/// Replaces each `doc('uri')` in `expr` that names a module of the
+/// stylesheet (relative to `base_uri`) by a variable, and gives the
+/// variables with their document nodes.
+fn module_documents(
+    expr: &mut Expr,
+    scope: &StaticScope,
+    base_uri: Option<&str>,
+) -> Vec<((String, String), Sequence)> {
+    let mut found: Vec<((String, String), Sequence)> = Vec::new();
+    if scope.modules.is_empty() {
+        return found;
+    }
+    let _ = walk_exprs(expr, &mut |x| {
+        let ExprKind::FunctionCall { name, args } = &x.kind else {
+            return Ok(());
+        };
+        let is_doc = name.local == "doc"
+            && (name.uri.as_deref() == Some(FN_NS) || name.uri.is_none() && name.prefix.is_none());
+        let [
+            Argument::Expr(Expr {
+                kind: ExprKind::Literal(Literal::String(href)),
+                ..
+            }),
+        ] = args.as_slice()
+        else {
+            return Ok(());
+        };
+        if !is_doc {
+            return Ok(());
+        }
+        let uri = match base_uri {
+            Some(b) => {
+                urdr_xml_parse::uri::resolve_reference(href, b).unwrap_or_else(|| href.clone())
+            }
+            None => href.clone(),
+        };
+        let Some(text) = scope.modules.get(&uri) else {
+            return Ok(());
+        };
+        let options = urdr_xml_parse::ParseOptions {
+            base_uri: Some(&uri),
+            ..urdr_xml_parse::ParseOptions::default()
+        };
+        let Ok(tree) = urdr_xml_parse::tree::parse_tree(text, options) else {
+            return Ok(());
+        };
+        let variable = (STATIC_NS.to_owned(), format!("doc{}", found.len()));
+        x.kind = ExprKind::VarRef(urdr_xq_syntax::ast::Name {
+            prefix: None,
+            uri: Some(variable.0.clone()),
+            local: variable.1.clone(),
+            span: x.span,
+        });
+        found.push((
+            variable,
+            Sequence::one(urdr_xdm::Item::Node(tree.root_handle())),
+        ));
+        Ok(())
+    });
+    found
 }
 
 /// The `xsl` system properties, as `available-system-properties` lists
@@ -52,8 +123,11 @@ pub fn system_property(local: &str) -> &'static str {
         "product-name" => "Urdr",
         "product-version" => env!("CARGO_PKG_VERSION"),
         "is-schema-aware" => "yes",
-        "supports-streaming" => "no",
-        "supports-serialization"
+        // Streamed modes run in the streaming executor (decision
+        // `xslt-streaming-executor`); `docs/xslt.md` lists what still
+        // reads the whole document.
+        "supports-streaming"
+        | "supports-serialization"
         | "supports-namespace-axis"
         | "supports-backwards-compatibility"
         | "supports-higher-order-functions"
@@ -215,10 +289,13 @@ pub(crate) fn substitute_xslt_functions(
                 // Unprefixed function names are in the default function
                 // namespace.
                 // and type names in the default namespace for elements
-                // and types.
+                // and types. An unprefixed instruction name is in the
+                // default namespace declared where the expression is
+                // (`xmlns="..."`, section 3.13.3).
                 let default = match local {
                     "function-available" => Some(FN_NS),
                     "type-available" => Some(ctx.default_element_namespace.as_str()),
+                    "element-available" => ctx.lookup(""),
                     _ => None,
                 };
                 // Each function has its own code for a bad name.
@@ -303,7 +380,9 @@ pub fn evaluate(
     scope: &StaticScope,
     base_uri: Option<&str>,
 ) -> Result<Sequence, (XsltError, Span)> {
+    crate::generate::static_function_refs(&mut expr);
     substitute_xslt_functions(&mut expr, ctx, true, None)?;
+    let documents = module_documents(&mut expr, scope, base_uri);
     let span = expr.span;
     let mut module = Module {
         version: None,
@@ -314,7 +393,7 @@ pub fn evaluate(
     };
     let mut sc = StaticContext::new(Language::XPath, Version::V3_1);
     sc.base_uri = base_uri.map(str::to_owned);
-    for (ns, local) in scope.values.keys() {
+    for (ns, local) in scope.values.keys().chain(documents.iter().map(|(n, _)| n)) {
         sc.variables.push(ExpandedName::new(ns, local));
     }
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
@@ -336,7 +415,11 @@ pub fn evaluate(
     )
     .map_err(|e| (XsltError::new(e.code, e.message.clone()), e.span))?;
     let mut dc = DynamicContext::default();
-    for ((ns, local), value) in &scope.values {
+    for ((ns, local), value) in scope
+        .values
+        .iter()
+        .chain(documents.iter().map(|(n, v)| (n, v)))
+    {
         dc.variables.insert(
             VarName {
                 namespace: Arc::from(ns.as_str()),
@@ -396,6 +479,16 @@ mod tests {
         assert!(holds("function-available('system-property')"));
         assert!(holds("type-available('xs:integer')"));
         assert!(holds("count(available-system-properties()) > 5"));
+        assert!(holds("system-property('xsl:supports-streaming') = 'yes'"));
+        // By reference and by lookup too.
+        assert!(holds("count(available-system-properties#0()) > 5"));
+        assert!(holds(
+            "count(function-lookup(QName('http://www.w3.org/2005/xpath-functions', \
+             'available-system-properties'), 0)()) > 5"
+        ));
+        assert!(holds(
+            "function-lookup(QName('http://www.w3.org/2005/xpath-functions', 'abs'), 1)(-2) = 2"
+        ));
     }
 
     #[test]

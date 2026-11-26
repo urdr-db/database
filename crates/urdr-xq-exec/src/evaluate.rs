@@ -4,8 +4,9 @@
 //!
 //! The options map gives the expression's static context: namespaces,
 //! default element namespace, static base URI, default collation, the
-//! names of its variables, and function items it may call by name. The
-//! decimal formats are those of the calling module. The dynamic context
+//! names of its variables, and function items it may call by name; with
+//! `schema-aware` the expression also sees the schema components of the
+//! calling module. The decimal formats are those of the calling module. The dynamic context
 //! is the caller's, with the context item and variable values from the
 //! options.
 //!
@@ -62,6 +63,9 @@ struct Options {
     /// Named function items, one per name and arity.
     functions: Vec<FunctionItem>,
     context_item: Option<Item>,
+    /// The expression sees the schema components of the calling module:
+    /// its types, element and attribute declarations.
+    schema_aware: bool,
 }
 
 /// Runs `xpath:evaluate($expression, $options?)`.
@@ -137,6 +141,7 @@ fn cache_key(expression: &str, o: &Options, cx: &Cx<'_>) -> Option<String> {
         let _ = write!(key, "{program}:{index} ");
     }
     key.push(if o.context_item.is_some() { '1' } else { '0' });
+    key.push(if o.schema_aware { '1' } else { '0' });
     Some(key)
 }
 
@@ -281,6 +286,12 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
     sc.base_uri.clone_from(&o.base_uri);
     sc.default_collation.clone_from(&o.default_collation);
     sc.collations = collations.iter().map(|(u, _)| u.clone()).collect();
+    let schemas: &[Arc<urdr_xml_validate::xsd::Schema>] = if o.schema_aware {
+        &cx.q.scope.schemas.0
+    } else {
+        &[]
+    };
+    sc.schema = schemas.first().cloned();
     urdr_xq_analyze::analyze(&mut module, &sc, &NoModules)
         .map_err(|e| static_error(e.code(), e.message()))?;
     let plan = lower_with(
@@ -292,7 +303,7 @@ fn compile(expression: &str, o: &Options, cx: &Cx<'_>, span: Span) -> R<Item> {
             libraries: &[],
             places: &[],
             collations: &collations,
-            schemas: &[],
+            schemas,
             no_builtin_schemas: !cx.q.scope.builtin_schemas,
             strip_keeps_ids: cx.q.scope.strip_keeps_ids,
             typed_copy_clauses: cx.q.scope.typed_copy_clauses,
@@ -398,6 +409,15 @@ fn options(map: &XdmMap, span: Span) -> R<Options> {
             1 => out.context_item = v.iter().next().cloned(),
             _ => return Err(wrong("context-item")),
         }
+    }
+    if let Some(v) = map.get(&AtomicValue::string("schema-aware")) {
+        out.schema_aware = match v.iter().collect::<Vec<_>>().as_slice() {
+            [Item::Atomic(a)] => match a.payload() {
+                Payload::Boolean(b) => *b,
+                _ => return Err(wrong("schema-aware")),
+            },
+            _ => return Err(wrong("schema-aware")),
+        };
     }
     Ok(out)
 }

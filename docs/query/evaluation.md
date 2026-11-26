@@ -264,7 +264,9 @@ answer is `FOUT1170`: the server's engine offers no text resources, so
 these functions read no files (see
 [`../security/permissions.md`](../security/permissions.md)). A text that
 holds a character XML cannot hold raises `FOUT1190`, and so does an
-encoding name Urdr does not know.
+encoding name Urdr does not know. A file is decoded by its byte order
+mark, else by the `$encoding` argument, else, when it starts with an XML
+declaration, by the encoding that declares, else as UTF-8.
 
 `fn:json-doc` asks `AvailableDocuments::resource_bytes` instead, which by
 default encodes what `unparsed_text` returns as UTF-8. It decodes the bytes
@@ -285,7 +287,9 @@ folded while lowering, and `fn:resolve-uri($r)` gets the static base URI
 as its second argument (`FONS0005` without one). A `$relative` or
 `$base` that is not a valid URI (a bad `%` escape, or a colon in the first
 segment of a relative reference) raises `FORG0002`, and so does a relative
-`$base` (erratum FO.E1). Resolution follows RFC
+`$base` (erratum FO.E1). Spaces are accepted and kept as they are, as in
+a legacy extended IRI: `resolve-uri('this doc.html', 'http://example.com/')`
+is `http://example.com/this doc.html`. Resolution follows RFC
 3986 (`urdr_xml_parse::uri`, shared with `xml:base`). Constructed elements
 and documents take the static base URI as their base URI.
 
@@ -1356,7 +1360,10 @@ expression while the query runs, which is what `xsl:evaluate` needs. The
 options give its static context: `namespaces` (prefix to URI, `""` for
 the default element namespace), `base-uri`, `default-collation`,
 `variables` (QName to value) and `functions`, named function items the
-expression may call by name. `context-item` gives the context item, at
+expression may call by name. `schema-aware` (a boolean, false by
+default) gives it the calling query's in-scope schema definitions, so
+schema types can be named and constructed; it is part of the key the
+compiled function is kept under. `context-item` gives the context item, at
 position 1 of 1; without it the focus is absent. The decimal formats are
 the calling module's. The expression becomes the body of an inline
 function whose parameters are its variables and the context item, and a
