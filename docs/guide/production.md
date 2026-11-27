@@ -35,6 +35,7 @@ under `[limits]` or `[storage]` in `urdr.toml`:
 | Page cache of each open database | `cache` per database, filled only as pages are read | `[storage] cache` |
 | Uploads arriving in pieces | `upload_buffer` per connection, and only for users who may write | `[limits]` |
 | A document being stored | its size; at most `document_size` | `[limits]` |
+| Documents kept between requests | at most `document_cache` (256 MiB by default) for all databases together; a document takes its stored size plus 64 bytes per node | `[storage] document_cache` |
 | The in-memory request log | `keep` x about 5 KB (50 MB by default) | `[log] keep` |
 
 The first line is the big one, so it is the one to size against your
@@ -96,6 +97,14 @@ Why these values, and what each costs:
   each connection may hold this much at once. 32 connections from one
   address x 256 MiB is 8 GiB at most, instead of 32 GiB with the
   defaults.
+- **Document cache: keep 256 MiB, or raise it for transformations.**
+  The server keeps the documents its last requests read whole, so the
+  next query or transformation of the same document does not read and
+  decode it again (decision `document-cache`). A kept 20 MB document
+  takes about 40 MB (a TEI text) to 135 MB (a dictionary with many small
+  entries). If the same few large documents are transformed again and
+  again, room for all of them pays off; on a small machine, lower it or
+  set `0` to keep none. Permissions are still checked on every request.
 - **Page cache: 2 GiB per database.** More of each database stays in
   memory, so repeated queries read the disk less. With many large
   databases, keep 1 GiB each and let the operating system's file cache
