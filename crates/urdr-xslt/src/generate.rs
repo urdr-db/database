@@ -767,9 +767,49 @@ fn copy_of(items: Expr) -> Result<Expr> {
     Ok(construction(false, copied))
 }
 
-/// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
-/// is replaced by the expression `holes` gives for `_name`.
-pub(crate) fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
+thread_local! {
+    /// The generated texts the generation running on this thread has
+    /// parsed, each as [`parse_text`] gives it. `None` outside a
+    /// generation.
+    static PARSED: std::cell::RefCell<Option<HashMap<String, Expr>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps the generated texts of one generation parsed
+/// ([`parse_template`]): a stylesheet asks for the same text once for each
+/// instruction that needs it, several hundred times for some four dozen
+/// to two hundred texts. They are dropped with this, so nothing of one
+/// stylesheet is kept for another.
+pub(crate) struct ParsedTexts {
+    /// Whether this opened the table; a generation inside another uses
+    /// the outer one's.
+    opened: bool,
+}
+
+impl ParsedTexts {
+    pub(crate) fn open() -> Self {
+        PARSED.with(|p| {
+            let mut p = p.borrow_mut();
+            let opened = p.is_none();
+            if opened {
+                *p = Some(HashMap::new());
+            }
+            ParsedTexts { opened }
+        })
+    }
+}
+
+impl Drop for ParsedTexts {
+    fn drop(&mut self) {
+        if self.opened {
+            PARSED.with(|p| *p.borrow_mut() = None);
+        }
+    }
+}
+
+/// Parses generated XPath `text`, with the spans of the stylesheet's
+/// start: the spans of a generated text are offsets into itself.
+fn parse_text(text: &str) -> Result<Expr> {
     let options = urdr_xq_syntax::ParseOptions {
         language: urdr_xq_syntax::Language::XQuery,
         version: urdr_xq_syntax::Version::V3_1,
@@ -785,14 +825,33 @@ pub(crate) fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Exp
             ),
         )
     })?;
-    let holes: HashMap<&str, Expr> = holes.into_iter().collect();
-    // The spans of the template are offsets into its own text. What goes
-    // into the holes keeps its spans, which say where in the stylesheet
-    // it is from.
     let _ = walk_exprs(&mut e, &mut |x| {
         x.span = sp();
         Ok(())
     });
+    Ok(e)
+}
+
+/// Parses generated XPath `text`. Each variable `$Q{urn:urdr:xslt}_name`
+/// is replaced by the expression `holes` gives for `_name`. Inside a
+/// generation ([`ParsedTexts`]) a text is parsed once.
+pub(crate) fn parse_template(text: &str, holes: Vec<(&str, Expr)>) -> Result<Expr> {
+    let kept = PARSED.with(|p| p.borrow().as_ref().and_then(|p| p.get(text).cloned()));
+    let mut e = match kept {
+        Some(e) => e,
+        None => {
+            let e = parse_text(text)?;
+            PARSED.with(|p| {
+                if let Some(p) = p.borrow_mut().as_mut() {
+                    p.insert(text.to_string(), e.clone());
+                }
+            });
+            e
+        }
+    };
+    let holes: HashMap<&str, Expr> = holes.into_iter().collect();
+    // What goes into the holes keeps its spans, which say where in the
+    // stylesheet it is from.
     let _ = walk_exprs(&mut e, &mut |x| {
         if let ExprKind::VarRef(n) = &x.kind
             && n.uri.as_deref() == Some(GEN_NS)
@@ -2511,6 +2570,7 @@ pub fn generate_with(
     entry: &Entry,
     stream: Option<&StreamGen>,
 ) -> Result<Generated> {
+    let _parsed = ParsedTexts::open();
     let (document_sets, document_packages) = document_sets(s);
     let mut g = Gen {
         s,
@@ -10908,5 +10968,56 @@ fn lang_collation(s: &XslElement) -> Option<String> {
             "http://www.w3.org/2013/collation/UCA?{}",
             params.join(";")
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const TEXT: &str = "($Q{urn:urdr:xslt}_a, 1 + $Q{urn:urdr:xslt}_a)";
+
+    /// A variable of the stylesheet, written at bytes 3 to 5.
+    fn var(local: &str) -> Expr {
+        Expr::new(ExprKind::VarRef(name("", local)), Span { start: 3, end: 5 })
+    }
+
+    fn kept() -> Option<usize> {
+        PARSED.with(|p| p.borrow().as_ref().map(HashMap::len))
+    }
+
+    #[test]
+    fn a_text_parsed_once_gives_each_caller_its_own() {
+        let x = parse_template(TEXT, vec![("_a", var("x"))]).unwrap();
+        let y = parse_template(TEXT, vec![("_a", var("y"))]).unwrap();
+        assert_ne!(x, y);
+        assert_eq!(kept(), None);
+
+        let _generation = ParsedTexts::open();
+        let mut first = parse_template(TEXT, vec![("_a", var("x"))]).unwrap();
+        assert_eq!(first, x);
+        // What a caller does to its expression is not seen by the next.
+        stamp(&mut first, Span { start: 7, end: 9 });
+        assert_ne!(first, x);
+        assert_eq!(parse_template(TEXT, vec![("_a", var("y"))]).unwrap(), y);
+        assert_eq!(parse_template(TEXT, vec![("_a", var("x"))]).unwrap(), x);
+        assert_eq!(kept(), Some(1));
+    }
+
+    #[test]
+    fn nothing_is_kept_after_a_generation() {
+        {
+            let _outer = ParsedTexts::open();
+            {
+                let _inner = ParsedTexts::open();
+                parse_template(TEXT, vec![("_a", var("x"))]).unwrap();
+            }
+            assert_eq!(kept(), Some(1));
+            assert!(parse_template("1 +", Vec::new()).is_err());
+            assert_eq!(kept(), Some(1));
+        }
+        assert_eq!(kept(), None);
     }
 }

@@ -80,6 +80,7 @@ pub fn parse(src: &str, options: ParseOptions) -> Result<Module, SyntaxError> {
         update: options.update && options.language == Language::XQuery,
         version: options.version,
         depth: 0,
+        ahead: NOTHING_AHEAD,
     };
     p.module()
 }
@@ -157,6 +158,20 @@ const KIND_TEST_NAMES: &[&str] = &[
 
 type PResult<T> = Result<T, SyntaxError>;
 
+/// A token read lately: where reading it starts, the token and where it
+/// ends.
+type Ahead = (usize, Token, usize);
+
+/// No token read yet: no token starts at `usize::MAX`.
+const NOTHING_AHEAD: [[Ahead; 2]; 2] = [[(
+    usize::MAX,
+    Token {
+        kind: K::Eof,
+        span: Span { start: 0, end: 0 },
+    },
+    0,
+); 2]; 2];
+
 struct Parser<'s> {
     lx: Lexer<'s>,
     src: &'s str,
@@ -167,6 +182,8 @@ struct Parser<'s> {
     /// The language version grammar rules are checked against.
     version: Version,
     depth: u32,
+    /// The two tokens read last in operand mode and in operator mode.
+    ahead: [[Ahead; 2]; 2],
 }
 
 fn syntax(span: Span, message: impl Into<String>) -> SyntaxError {
@@ -198,7 +215,30 @@ impl<'s> Parser<'s> {
             xml11: options.xml11,
             update: options.update && options.language == Language::XQuery,
             version: options.version,
+            ahead: NOTHING_AHEAD,
         })
+    }
+
+    /// Reads the next token in `mode`. The token at a place in a mode is
+    /// always the same, so one read lately in an expression mode is taken
+    /// from `ahead`: looking ahead reads the same token many times.
+    fn lex(&mut self, mode: Mode) -> PResult<Token> {
+        let row = match mode {
+            Mode::Operand => 0,
+            Mode::Operator => 1,
+            _ => return self.lx.next_token(mode),
+        };
+        let pos = self.lx.position();
+        for (at, t, end) in self.ahead[row] {
+            if at == pos {
+                self.lx.reset(end);
+                return Ok(t);
+            }
+        }
+        let t = self.lx.next_token(mode)?;
+        self.ahead[row][1] = self.ahead[row][0];
+        self.ahead[row][0] = (pos, t, self.lx.position());
+        Ok(t)
     }
 
     /// Expects the end of the text.
@@ -218,7 +258,7 @@ impl<'s> Parser<'s> {
 
     fn peek_in(&mut self, mode: Mode) -> PResult<Token> {
         let pos = self.lx.position();
-        let t = self.lx.next_token(mode);
+        let t = self.lex(mode);
         self.lx.reset(pos);
         t
     }
@@ -245,7 +285,7 @@ impl<'s> Parser<'s> {
             } else {
                 Mode::Operator
             };
-            match self.lx.next_token(mode) {
+            match self.lex(mode) {
                 Ok(t) => *slot = t,
                 Err(e) => {
                     // Errors further ahead belong to later parsing steps.
@@ -261,7 +301,7 @@ impl<'s> Parser<'s> {
     }
 
     fn bump_in(&mut self, mode: Mode) -> PResult<Token> {
-        self.lx.next_token(mode)
+        self.lex(mode)
     }
 
     fn bump(&mut self) -> PResult<Token> {
@@ -1898,8 +1938,8 @@ impl<'s> Parser<'s> {
     /// `keyword1 keyword2` operator lookahead (`instance of`, `treat as`, ...).
     fn at_two_kw(&mut self, a: &str, b: &str) -> PResult<bool> {
         let pos = self.lx.position();
-        let t1 = self.lx.next_token(Mode::Operator);
-        let t2 = self.lx.next_token(Mode::Operator);
+        let t1 = self.lex(Mode::Operator);
+        let t2 = self.lex(Mode::Operator);
         self.lx.reset(pos);
         Ok(matches!((t1, t2), (Ok(x), Ok(y)) if self.is_kw(x, a) && self.is_kw(y, b)))
     }

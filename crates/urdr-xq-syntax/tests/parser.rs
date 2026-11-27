@@ -177,3 +177,57 @@ fn deep_nesting_is_an_error_not_a_crash() {
     let result = worker.map(|h| h.join());
     assert!(matches!(result, Ok(Ok(Err("XPST0003")))));
 }
+
+/// Where a query fails to parse: the bytes of the error's span.
+fn err_at(src: &str) -> (u32, u32) {
+    match parse(src, ParseOptions::default()) {
+        Ok(m) => panic!("{src:?} parsed: {m:?}"),
+        Err(e) => (e.span().start, e.span().end),
+    }
+}
+
+/// The parser keeps the tokens it read last, since it looks at each many
+/// times. One place gives another token in operand mode than in operator
+/// mode, and the parser reads some places in both.
+#[test]
+fn one_place_read_as_operand_and_as_operator() {
+    assert_eq!(xq("1 < 2"), "1 < 2");
+    assert_eq!(xq("(1, <a/>)"), "(1, <a/>)");
+    assert_eq!(xq("1 < a / b"), "1 < child::a/child::b");
+    assert_eq!(xq("<a>{1 < 2}</a> < <b/>"), "<a>{1 < 2}</a> < <b/>");
+    assert_eq!(xq("5 * /"), "5 * (/)");
+    assert_eq!(xq("(/) * 5"), "(/) * 5");
+    assert_eq!(
+        xq("if (1) then <a b='{2 < 3}'/> else 4 <5"),
+        "if (1) then <a b=\"{2 < 3}\"/> else 4 < 5"
+    );
+    assert_eq!(
+        xq("``[a `{1 < 2}` b]`` < ``[]``"),
+        "``[a `{1 < 2}` b]`` < ``[]``"
+    );
+    assert_eq!(xq("(# a:b c #) { 1 < 2 }"), "(# a:b c #) {1 < 2}");
+    assert_eq!(xq("1 (: < :) < (: <a/> :) 2"), "1 < 2");
+    assert_eq!(
+        xq("a < b, <b/> < c, c <d"),
+        "(child::a < child::b, <b/> < child::c, child::c < child::d)"
+    );
+    assert_eq!(xq("1 <<2, 1 >> <a/>"), "(1 << 2, 1 >> <a/>)");
+}
+
+/// An error names the same place whether the parser had read its token
+/// before, looking ahead, or not.
+#[test]
+fn where_a_query_fails_to_parse() {
+    assert_eq!(err_at("1 +"), (3, 3));
+    assert_eq!(err_at("1 + + * 2"), (8, 9));
+    assert_eq!(err_at("for $x in (1, 2) retrun $x"), (17, 23));
+    assert_eq!(err_at("<a>{1 +}</a>"), (7, 8));
+    assert_eq!(err_at("1 instance off xs:integer"), (2, 10));
+    assert_eq!(err_at("(: c :) 1 (: d :) + (: e :) )"), (28, 29));
+    assert_eq!(err_at("1 < <a>"), (7, 7));
+    assert_eq!(err_at("let $x := 1 return $x treat xs:integer"), (22, 27));
+    assert_eq!(err_at("1 castable as"), (13, 13));
+    assert_eq!(err_at("a/b[1 to]"), (8, 9));
+    assert_eq!(err_at("/ < a"), (2, 3));
+    assert_eq!(err_at("1 <a/>/b"), (5, 6));
+}
