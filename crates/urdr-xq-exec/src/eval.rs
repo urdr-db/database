@@ -789,6 +789,40 @@ pub(crate) fn run<'a>(op: &'a Op, ctx: &'a DynamicContext) -> Items<'a> {
     run_updating(op, ctx, Rc::default())
 }
 
+/// Runs the plan `op` to completion, with updating expressions adding to
+/// `pending`: the items of its result, counted against the memory limit
+/// at the place of the plan for as long as the reservation is held, as
+/// [`collect`] counts the stream of [`run_updating`]. The body runs from
+/// prepared steps where a run under `ctx` does ([`collected_body`]).
+pub(crate) fn run_collected(
+    op: &Op,
+    ctx: &DynamicContext,
+    pending: Rc<RefCell<PendingUpdates>>,
+) -> R<(Vec<Item>, Reservation)> {
+    match start(op, ctx, pending) {
+        Ok((body, cx)) => collected_body(op, body, cx, ctx),
+        Err(e) => collect(fail(e), ctx, op.span),
+    }
+}
+
+/// The items of the body `body` of the plan `op`, started in `cx`. The
+/// body runs from prepared steps ([`crate::prepared`]) where a run under
+/// `ctx` does and its outermost operator has one. The steps are made for
+/// this run: a host copies a plan it has kept before it runs it, so
+/// steps kept with the plan would not be found again.
+fn collected_body<'a>(
+    op: &'a Op,
+    body: &'a Op,
+    cx: Cx<'a>,
+    ctx: &'a DynamicContext,
+) -> R<(Vec<Item>, Reservation)> {
+    let Some(steps) = crate::prepared::main(body, &cx.q.functions, ctx) else {
+        return collect(eval(body, cx), ctx, op.span);
+    };
+    let frames = cx.q.spare.frames(Vec::new(), steps.places);
+    crate::prepared::Run::new(cx, frames).collect(&steps.root, op.span)
+}
+
 /// Like [`run`], with updating expressions adding to `pending`.
 pub(crate) fn run_updating<'a>(
     op: &'a Op,
@@ -1003,7 +1037,7 @@ pub(crate) fn run_kept(
     let (items, shared) = {
         let (body, cx) = start(&plan, &context, Rc::default())?;
         let shared = cx.q.shared.clone();
-        let (items, _held) = collect(eval(body, cx), &context, plan.span)?;
+        let (items, _held) = collected_body(&plan, body, cx, &context)?;
         (items, shared)
     };
     let kept = Rc::new(Kept {

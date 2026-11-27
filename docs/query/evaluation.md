@@ -1298,8 +1298,24 @@ the calls it made) when it fails as when it ends. The variables of a
 (the memory limit, the time limit, a cancellation) leaves the `try` as
 it is.
 
-Only function bodies run this way so far; the body of the query itself
-runs as before. And only under the rules of version 3.1 without XPath
+The body of the query itself runs from steps too, where the host runs
+the query to its end: `evaluate_to_sequence`, `evaluate_updating` and
+`evaluate_kept` collect what the outermost step of the body hands on
+(`eval::run_collected`), each item counted against the memory limit at
+the place of the plan, as the items of the stream were. The body has a
+frame like the frame of a call, with a place for each of its variables
+and no parameters. Its steps are made for the run (`prepared::main`) and
+not kept with the plan: the server copies a plan it has kept and
+rewrites the copy for the indexes of the moment before it runs it, so
+steps kept in the plan would not be found again. Making them is one walk
+over the body, about 1,900 instructions for a small query. A body whose
+outermost operator has no step runs as before, and is not copied to
+find that out. A host that asks for one item at a time (`evaluate`) or
+for a document built of the result (`evaluate_to_document`, which XSLT
+uses) runs the body the old way; the functions it calls run from their
+steps as they did.
+
+Bodies run from steps only under the rules of version 3.1 without XPath
 1.0 compatibility mode: the steps do not have the argument and operand
 rules of the older versions. `DynamicContext::old_evaluation` runs every
 body the old way, which is there for as long as both ways are, so that
@@ -1314,7 +1330,9 @@ expression into each place that asks for a value in another way (a
 function body, an argument, an operand, a condition, a `let`, a loop,
 the content of an element, an attribute value, the code of a module) and
 compares the whole answer, or the whole error, with what
-`old_evaluation` gives.
+`old_evaluation` gives. Each expression is also put into a third of the
+places as the body of the query, the expressions taking turns so that
+every place has every kind.
 
 An error that stops the query (the memory limit, the time limit, a
 cancellation) names the expression where it was found. The old way

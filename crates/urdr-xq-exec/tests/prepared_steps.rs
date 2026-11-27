@@ -18,8 +18,8 @@ use urdr_xdm::{AtomicValue, Item, Sequence};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ModuleResolver, StaticContext, analyze_program};
 use urdr_xq_exec::{
-    DynamicContext, DynamicError, ErrorPlace, ErrorPlaces, Interrupt, TraceSink,
-    evaluate_to_sequence,
+    DynamicContext, DynamicError, ErrorPlace, ErrorPlaces, Interrupt, TraceSink, evaluate_kept,
+    evaluate_to_document, evaluate_to_sequence, evaluate_updating,
 };
 use urdr_xq_plan::Span;
 use urdr_xq_plan::{LowerOptions, ModulePlace, Op, OpKind, UserFunction, lower_with};
@@ -1217,6 +1217,33 @@ fn framed_late(body: &str) -> String {
     framed(body).replace("; local:f((), 5,", "; 0, local:f((), 5,")
 }
 
+/// A query whose own body is `{B}`, with the variables of [`FRAME`] bound
+/// by `let`. `{D}` is for declarations before it.
+const MAIN: &str = "declare namespace p = 'urn:p'; \
+     {D} \
+     let $e := () let $o := 5 let $m := (1, 2, 3) let $s := 'abc' \
+     let $n := <a x='1'><b>1</b><b>2</b></a> let $ns := (<p/>, <q>t</q>) \
+     return ({B})";
+
+/// `body` as the body of the query itself: the host collects what its
+/// outermost step hands on.
+fn mained(body: &str) -> String {
+    MAIN.replace("{D}", CALLED).replace("{B}", body)
+}
+
+/// Every third of [`PLACES`], from the `turn`-th on: the places a case is
+/// put in as the body of the query, which differs from the body of a
+/// function only in who takes what its outermost step hands on. The
+/// cases take turns, so every place has every kind of case.
+fn main_places(turn: usize) -> impl Iterator<Item = &'static &'static str> {
+    PLACES.iter().skip(turn % 3).step_by(3)
+}
+
+/// The cases with their numbers, for [`main_places`].
+fn numbered<T>(cases: &[T]) -> Vec<(usize, &T)> {
+    cases.iter().enumerate().collect()
+}
+
 /// Runs `each` for every one of `cases`, on as many threads as the
 /// machine has cores: the cases are many and do not depend on one
 /// another. A case that panics fails the test.
@@ -1236,23 +1263,30 @@ fn for_all<T: Sync>(cases: &[T], each: impl Fn(&T) + Sync) {
 
 #[test]
 fn every_step_gives_its_value_in_every_place() {
-    for_all(VALUES, |v| {
+    for_all(&numbered(VALUES), |(turn, v)| {
         for place in PLACES {
             // The outcome may be an error, such as the effective boolean
             // value of three numbers: the same one both ways.
             let _ = both(&framed(&place.replace("{V}", v)));
+        }
+        for place in main_places(*turn) {
+            let _ = both(&mained(&place.replace("{V}", v)));
         }
     });
 }
 
 #[test]
 fn every_error_is_the_one_it_was_in_every_place() {
-    for_all(ERRORS, |e| {
+    for_all(&numbered(ERRORS), |(turn, e)| {
         for place in PLACES {
             let _ = both(&framed(&place.replace("{V}", e)));
         }
+        for place in main_places(*turn) {
+            let _ = both(&mained(&place.replace("{V}", e)));
+        }
         // And it is an error where the whole value is wanted.
         assert!(both(&framed(e)).is_err(), "{e}");
+        assert!(both(&mained(e)).is_err(), "{e}");
     });
 }
 
@@ -1578,16 +1612,25 @@ fn nothing_is_computed_that_was_not_computed_before() {
         ("$e eq error()", ""),
     ] {
         let body = &body.replace("{C}", CASELESS);
-        match both(&framed(body)) {
-            Ok(v) => assert_eq!(v, expected, "{body}"),
-            Err(_) => assert_eq!("err", expected, "{body}"),
+        // As the body of a function and as the body of the query.
+        for q in [framed(body), mained(body)] {
+            match both(&q) {
+                Ok(v) => assert_eq!(v, expected, "{q}"),
+                Err(_) => assert_eq!("err", expected, "{q}"),
+            }
         }
     }
 }
 
 #[test]
 fn the_first_error_is_the_one_raised() {
-    let code = |body: &str| error(&framed(body));
+    let code = |body: &str| {
+        let code = error(&framed(body));
+        // The body of the query raises the one the body of a function
+        // does.
+        assert_eq!(error(&mained(body)), code, "{body}");
+        code
+    };
     // Operands and arguments from left to right, the condition before a
     // branch, the value of a `let` before what follows it.
     for (body, expected) in [
@@ -1966,11 +2009,22 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
          { (1 to 200000) ! 'xxxxxxxxxx' }",
     ];
     let refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
-    for_all(LARGE, |large| {
+    let main_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    for_all(&numbered(LARGE), |(turn, large)| {
         for place in PLACES {
             let q = framed_late(&place.replace("{V}", large));
             if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
                 refused_at
+                    .lock()
+                    .unwrap()
+                    .insert((e.span.start, e.span.end));
+            }
+        }
+        // And as the body of the query, whose items the host counts.
+        for place in main_places(*turn) {
+            let q = mained(&place.replace("{V}", large));
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
+                main_refused_at
                     .lock()
                     .unwrap()
                     .insert((e.span.start, e.span.end));
@@ -2037,7 +2091,7 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         "($gmany ! i)[. eq ''][last()]",
     ];
     let nodes_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
-    for_all(MANY, |many| {
+    for_all(&numbered(MANY), |(turn, many)| {
         for place in PLACES {
             let q = framed_late(&place.replace("{V}", many));
             if let Err(e) = both_with(&q, &NO_LIBRARIES, fewer)
@@ -2045,6 +2099,15 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
             {
                 let at = (e.span.start, e.span.end);
                 nodes_refused_at.lock().unwrap().insert(at);
+            }
+        }
+        for place in main_places(*turn) {
+            let q = mained(&place.replace("{V}", many));
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, fewer)
+                && e.prefixed_code() == "urdr:LIMT0001"
+            {
+                let at = (e.span.start, e.span.end);
+                main_refused_at.lock().unwrap().insert(at);
             }
         }
         let whole = both_with(
@@ -2081,6 +2144,8 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
     // The refusals are told apart by their places: they are not all at
     // the place of the query's body.
     assert!(refused_at.len() > 20, "{refused_at:?}");
+    let main_refused_at = main_refused_at.into_inner().unwrap();
+    assert!(main_refused_at.len() > 20, "{main_refused_at:?}");
     // And a value under the limit is not.
     assert_eq!(
         both_with(
@@ -2717,6 +2782,58 @@ fn only_a_run_under_the_3_1_rules_prepares_bodies() {
 }
 
 #[test]
+fn the_body_of_a_query_gives_the_same_whichever_way_the_host_runs_it() {
+    // A host that runs a query to its end (`evaluate_to_sequence`,
+    // `evaluate_updating`, `evaluate_kept`) has the body run from steps;
+    // one that asks for an item at a time, or for a document built of the
+    // result, has it run the old way. A query with declarations and one
+    // without.
+    for (q, expected) in [
+        (
+            "declare function local:one($x) { $x + 1 }; \
+             for $i in 1 to 3 return local:one($i)",
+            "2\n3\n4",
+        ),
+        ("for $i in 1 to 3 return $i + 1", "2\n3\n4"),
+        (
+            "let $n := <a><b>1</b><b>2</b></a> return $n/b[. = 2]/string()",
+            "\"2\"",
+        ),
+        (
+            "for $i in (3, 1, 2) order by $i return <i>{$i}</i>",
+            "<i>1</i>\n<i>2</i>\n<i>3</i>",
+        ),
+    ] {
+        let plan = Arc::new(plan(q, &NO_LIBRARIES));
+        let serialized = |seq: &Sequence| {
+            let params = Params {
+                omit_xml_declaration: true,
+                ..Params::for_method(Method::Adaptive)
+            };
+            serialize(seq, &params).unwrap()
+        };
+        for old_evaluation in [false, true] {
+            let dc = || DynamicContext {
+                old_evaluation,
+                ..DynamicContext::default()
+            };
+            assert_eq!(evaluate(&plan, &dc()).unwrap(), expected, "{q}");
+            let (items, _) = evaluate_updating(&plan, &dc()).unwrap();
+            assert_eq!(serialized(&items), expected, "{q}");
+            let (items, _run) = evaluate_kept(Arc::clone(&plan), Arc::new(dc())).unwrap();
+            assert_eq!(serialized(&items), expected, "{q}");
+            let dc = dc();
+            let items: Vec<Item> = urdr_xq_exec::evaluate(&plan, &dc)
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(serialized(&Sequence::from(items)), expected, "{q}");
+            let document = evaluate_to_document(&plan, &dc, None).unwrap();
+            assert_eq!(document.len(), 1, "{q}");
+        }
+    }
+}
+
+#[test]
 fn compatibility_mode_and_older_versions_keep_their_rules() {
     let compatible = || DynamicContext {
         xpath1_compatibility: true,
@@ -2822,6 +2939,14 @@ fn a_cancelled_query_stops_at_the_next_call() {
         );
         let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
         assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+        // And as the body of the query.
+        let q = format!(
+            "declare function local:one($x) {{ $x + 1 }}; \
+             declare function local:item($x) {{ <i>{{$x}}</i> }}; \
+             declare variable $k := 1 to 1000; {body}"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
     }
     // A parsed tree finds the descendants of a name itself, and each node
     // it finds is a chance to stop.
@@ -2838,6 +2963,13 @@ fn a_cancelled_query_stops_at_the_next_call() {
         let q = format!(
             "declare function local:f($d) {{ {body} }}; \
              count(local:f(parse-xml('<r>' || string-join((1 to 2000) ! '<i>1</i>') || '</r>')))"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+        let q = format!(
+            "declare function local:none() {{ () }}; \
+             let $d := parse-xml('<r>' || string-join((1 to 2000) ! '<i>1</i>') || '</r>') \
+             return ({body})"
         );
         let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
         assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
@@ -2871,6 +3003,12 @@ fn a_cancelled_query_stops_at_the_next_call() {
         let q = format!(
             "declare function local:f($d) {{ {body} }}; \
              count(local:f(document {{ (1 to 2000) ! <i>{{.}}</i> }}))"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+        let q = format!(
+            "declare function local:none() {{ () }}; \
+             let $d := document {{ (1 to 2000) ! <i>{{.}}</i> }} return ({body})"
         );
         let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
         assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
