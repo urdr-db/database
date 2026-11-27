@@ -507,6 +507,43 @@ impl<'a> Node<'a> {
         Ok(())
     }
 
+    /// Inserts `key` with `value` after every key there, writing the same
+    /// bytes as [`insert`](Self::insert) without searching for the place.
+    /// Falls back to `insert` when `key` is not above the last key or the
+    /// free space is not in one piece.
+    fn push_last(&mut self, key: &[u8], value: &[u8]) -> Result<(), NodeError> {
+        let r = self.as_ref();
+        let n = r.len();
+        let prefix = r.prefix_len();
+        let above = n == 0 || {
+            let (lp, ls) = (r.prefix(), r.suffix(n - 1));
+            key.len() >= lp.len() && key[..lp.len()] == *lp && key[lp.len()..] > *ls
+        };
+        if !above || key.len() + value.len() > MAX_ENTRY || !r.covers(key) || key.len() < prefix {
+            return self.insert(key, value);
+        }
+        let suffix = &key[prefix..];
+        let need = suffix.len() + value.len() + SLOT;
+        let p = payload(self.page);
+        let contiguous = u16_at(p, 2) - HEADER - n * SLOT;
+        if contiguous < need {
+            return self.insert(key, value);
+        }
+        let p = payload_mut(self.page);
+        let heap = u16_at(p, 2) - suffix.len() - value.len();
+        p[heap..heap + suffix.len()].copy_from_slice(suffix);
+        p[heap + suffix.len()..heap + suffix.len() + value.len()].copy_from_slice(value);
+        put_u16(p, 2, heap);
+        let at = HEADER + n * SLOT;
+        put_u16(p, at, heap);
+        put_u16(p, at + 2, suffix.len());
+        put_u16(p, at + 4, value.len());
+        put_u16(p, at + 6, 0);
+        p[at + 8..at + 12].copy_from_slice(&head_of(suffix).to_le_bytes());
+        put_u16(p, 0, n + 1);
+        Ok(())
+    }
+
     /// Removes `key`; returns whether it was present.
     pub fn remove(&mut self, key: &[u8]) -> bool {
         let r = self.as_ref();
@@ -560,6 +597,10 @@ impl<'a> Node<'a> {
     ///
     /// The separator is shortened to the shortest key that still separates
     /// the two halves (suffix truncation), which keeps inner pages small.
+    ///
+    /// Both halves are written by appending the entries in key order, and
+    /// come out byte for byte as inserting each entry into a fresh page
+    /// would make them, so recovery cuts a logged split the same way.
     pub fn split(
         &mut self,
         right: &mut PageBuf,
@@ -583,44 +624,42 @@ impl<'a> Node<'a> {
         }
         let level = r.level();
         let (lower, upper, link) = (r.lower().to_vec(), r.upper().to_vec(), r.link());
-        let entries: Vec<(Vec<u8>, Vec<u8>)> =
-            (0..n).map(|i| (r.key(i), r.value(i).to_vec())).collect();
         // Left keeps keys <= separator, right gets keys > separator.
         let separator = if level == 0 {
-            leaf_separator(&entries[at - 1].0, &entries[at].0)
+            leaf_separator(&r.key(at - 1), &r.key(at))
         } else {
-            entries[at - 1].0.clone()
+            r.key(at - 1)
         };
         let (right_link, left_link) = if level == 0 {
             (link, Some(right_id))
         } else {
             // The child of the last entry that stays becomes the left page's
             // rightmost child; its key becomes the separator.
-            let child = PageId(u64::from_le_bytes(
-                entries[at - 1]
-                    .1
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| NodeError::Corrupt("inner value is not a page ID"))?,
-            ));
+            let child =
+                PageId(u64::from_le_bytes(r.value(at - 1).try_into().map_err(
+                    |_| NodeError::Corrupt("inner value is not a page ID"),
+                )?));
             (link, Some(child))
         };
-        let left_entries = if level == 0 {
-            &entries[..at]
-        } else {
-            &entries[..at - 1]
-        };
+        let left_end = if level == 0 { at } else { at - 1 };
+        let mut key = Vec::new();
         {
             let mut rn = Node::init_bytes(right, level, &separator, &upper, right_link)?;
-            for (k, v) in &entries[at..] {
-                rn.insert(k, v)?;
+            for i in at..n {
+                key.clear();
+                key.extend_from_slice(r.prefix());
+                key.extend_from_slice(r.suffix(i));
+                rn.push_last(&key, r.value(i))?;
             }
         }
         let mut fresh = fresh_page(&self.page[LSN_AT..LSN_AT + 8]);
         {
             let mut ln = Node::init_bytes(&mut fresh, level, &lower, &separator, left_link)?;
-            for (k, v) in left_entries {
-                ln.insert(k, v)?;
+            for i in 0..left_end {
+                key.clear();
+                key.extend_from_slice(r.prefix());
+                key.extend_from_slice(r.suffix(i));
+                ln.push_last(&key, r.value(i))?;
             }
         }
         self.page.copy_from_slice(&fresh[..]);
@@ -776,7 +815,97 @@ mod tests {
         read_everything(&wrong, b"key");
     }
 
+    /// The split as it was built before `push_last`: every entry copied
+    /// out, then inserted one by one into fresh pages.
+    fn split_by_insert(
+        page: &[u8; PAGE_SIZE],
+        right: &mut [u8; PAGE_SIZE],
+        right_id: PageId,
+        at: usize,
+    ) -> (Box<[u8; PAGE_SIZE]>, Vec<u8>) {
+        let r = NodeRef::from_bytes(page).unwrap();
+        let (n, level) = (r.len(), r.level());
+        let entries: Vec<(Vec<u8>, Vec<u8>)> =
+            (0..n).map(|i| (r.key(i), r.value(i).to_vec())).collect();
+        let separator = if level == 0 {
+            leaf_separator(&entries[at - 1].0, &entries[at].0)
+        } else {
+            entries[at - 1].0.clone()
+        };
+        let (right_link, left_link) = if level == 0 {
+            (r.link(), Some(right_id))
+        } else {
+            let child = PageId(u64::from_le_bytes(
+                entries[at - 1].1.as_slice().try_into().unwrap(),
+            ));
+            (r.link(), Some(child))
+        };
+        let left_end = if level == 0 { at } else { at - 1 };
+        let mut rn = Node::init_bytes(right, level, &separator, r.upper(), right_link).unwrap();
+        for (k, v) in &entries[at..] {
+            rn.insert(k, v).unwrap();
+        }
+        let mut left = fresh_page(&page[LSN_AT..LSN_AT + 8]);
+        let mut ln = Node::init_bytes(&mut left, level, r.lower(), &separator, left_link).unwrap();
+        for (k, v) in &entries[..left_end] {
+            ln.insert(k, v).unwrap();
+        }
+        (left, separator)
+    }
+
     proptest! {
+        /// A split builds the very bytes that inserting every entry into
+        /// fresh pages built, for leaf and inner pages, with and without
+        /// fences, dead space and a link, at every split point.
+        #[test]
+        fn split_builds_the_pages_inserts_would(
+            ops in proptest::collection::vec(
+                (0u8..5, proptest::collection::vec(0u32..8, 1..4), 0usize..60),
+                2..400,
+            ),
+            leaf in any::<bool>(),
+            fenced in any::<bool>(),
+            linked in any::<bool>(),
+            at_frac in 0.0f64..1.0,
+        ) {
+            let level = if leaf { 0 } else { 1 };
+            let (lower, upper, base) = if fenced {
+                (key(&[1, 3, 0]), key(&[1, 3, 9]), vec![1, 3])
+            } else {
+                (Vec::new(), Vec::new(), Vec::new())
+            };
+            let link = linked.then_some(PageId(99));
+            let mut page = PageBuf::zeroed();
+            let mut node = Node::init(&mut page, level, &lower, &upper, link).unwrap();
+            for (op, path, vlen) in ops {
+                let mut full = base.clone();
+                full.extend(path.iter().map(|p| p + 1));
+                let k = key(&full);
+                if op == 0 {
+                    node.remove(&k);
+                } else {
+                    let v = if leaf { vec![op; vlen] } else { (vlen as u64 + 2).to_le_bytes().to_vec() };
+                    let _ = node.insert(&k, &v);
+                }
+            }
+            let n = node.as_ref().len();
+            prop_assume!(n >= 2 && (leaf || n >= 3));
+            let lo = if leaf { 1 } else { 2 };
+            let at = lo + ((n - lo) as f64 * at_frac) as usize;
+            let at = at.min(n - 1);
+            let mut want_right = Box::new([0u8; PAGE_SIZE]);
+            let (want_left, want_sep) =
+                split_by_insert(page.as_bytes(), &mut want_right, PageId(7), at);
+            let mut right = Box::new([0u8; PAGE_SIZE]);
+            let sep = Node::open_bytes(page.as_bytes_mut())
+                .unwrap()
+                .split_bytes(&mut right, PageId(7), at)
+                .unwrap();
+            prop_assert_eq!(sep, want_sep);
+            prop_assert!(page.as_bytes()[..] == want_left[..], "left pages differ");
+            prop_assert!(right[..] == want_right[..], "right pages differ");
+        }
+
         /// A read-only view of bytes that never passed the check (random
         /// ones, and a real page with bytes overwritten) answers every
         /// question without a panic.
