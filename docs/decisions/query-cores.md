@@ -135,5 +135,18 @@ The steps, each a pull request of its own:
       where one case (QT3 `app-Demos/raytracer`) runs out of the
       runner's ten seconds.
    2. The conformance runners take the default and a `--cores` option.
-   3. The engine and the server settings.
+      Done: `--cores N` on the four runners (`0` turns the option off),
+      and every report names the number.
+   3. The engine and the server settings. Done: `QueryLimits::cores`
+      (`None` is `default_cores()`), one count of threads for all the
+      queries of an engine (`Engine::with_query_helper_threads`, one per
+      core by default), and the server's `limits.query_cores` and
+      `limits.query_helper_threads`. This is where the default reaches
+      every query. What all queries can hold together grows from
+      `running_queries` x `query_memory` to (`running_queries` +
+      `query_helper_threads`) x `query_memory`, a quarter more with the
+      default numbers, because the count of threads is one for the
+      whole server. A streamed transformation, a transformation
+      `fn:transform` starts and the key expressions of an index stay on
+      one thread.
    4. The request option, in the protocol and every tool.

@@ -318,6 +318,10 @@ pub(crate) fn transform(
         messages: Some(Arc::clone(&sink)),
         assertions: request.assertions,
         modules: Some(stored_modules(resources, user, &base)),
+        // As a query's loops (decision `query-cores`). A streamed
+        // transformation, above, stays on one thread.
+        cores: limits.threads(),
+        shared_cores: Some(resources.helpers()),
         ..TransformOptions::default()
     };
     // As for the source above, for the documents the stylesheet reads

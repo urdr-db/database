@@ -163,6 +163,8 @@ query_memory = "1GiB"              # --max-query-memory; 0 for no limit
 result_size = "256MiB"             # --max-result-size; 0 for no limit
 query_time = "5m"                  # --max-query-time; 0 for no limit
 running_queries = 32               # --max-running-queries; 4 per core by default
+query_cores = 0                    # --max-query-cores; 0: the machine's cores, up to 4
+query_helper_threads = 8           # --max-query-helper-threads; 1 per core by default
 connections = 512                  # --max-connections
 connections_per_address = 64       # --max-connections-per-address
 requests_per_connection = 64       # --max-requests-per-connection
@@ -216,6 +218,8 @@ keep = 10000                               # --log-keep; entries kept in memory
 | Time from connect to login | 30 s |
 | Time a query may run (`--max-query-time`) | 5 minutes, or less if the client asks (decision `server-limits`) |
 | Queries running at once, all users together (`--max-running-queries`) | 4 per processor core |
+| Threads one query may use (`--max-query-cores`) | the machine's cores, up to 4 |
+| Threads all queries together start beside their own (`--max-query-helper-threads`) | 1 per processor core |
 | Memory a query may hold (`--max-query-memory`) | 1 GiB |
 | Results a query may return (`--max-result-size`) | 256 MiB |
 | Connections open at once (`--max-connections`) | 512 |
@@ -228,7 +232,9 @@ Each limit is also a setting in `[limits]` of the configuration file, and `0` tu
 
 A query may evaluate for at most `query_time`; a client can ask for less with `Execute.timeout_ms` (or `"timeout_ms"` over HTTP), never more. A query still evaluating when it runs out stops with `urdr:TIME0001`; the connection stays open. The limit covers evaluating the query, not sending the results: a client that reads slowly does not use up its own limit. `Cancel` stops a query the same way, with `urdr:CANC0001`, even one that has not produced a result yet. Transformations have the same limits. Raise `query_time` for long batch jobs, such as an update over a whole corpus.
 
-At most `running_queries` queries and transformations evaluate at once, from all connections and the HTTP API together. One more waits for its turn, and the wait counts against its time limit, so under heavy load a query can fail with `urdr:TIME0001` before it starts; its message says so. Queries that are steps of an open transaction never wait, since queries in line may be waiting for what the transaction holds. Sending results does not hold a turn. Every query may hold up to its memory limit, so `running_queries` × `query_memory` bounds what queries take together.
+At most `running_queries` queries and transformations evaluate at once, from all connections and the HTTP API together. One more waits for its turn, and the wait counts against its time limit, so under heavy load a query can fail with `urdr:TIME0001` before it starts; its message says so. Queries that are steps of an open transaction never wait, since queries in line may be waiting for what the transaction holds. Sending results does not hold a turn. Every query may hold up to its memory limit, so `running_queries` × `query_memory` bounds what queries on one thread each take together.
+
+A query or transformation runs the turns of a long loop on up to `query_cores` threads (decision `query-cores`): the machine's cores, at most four, unless the setting says otherwise; `1` keeps every query on one thread. The result is the same bytes for every number. All queries together start at most `query_helper_threads` threads beside the one each runs on, one per processor core by default. A query that finds none free does not wait; it runs on the threads it has. Each thread counts memory as a query alone would, so a query on four threads can hold four times `query_memory`, and all queries together at most (`running_queries` + `query_helper_threads`) × `query_memory`. Set `query_helper_threads = 0` to have the bound of the paragraph above back. A streamed transformation runs on one thread.
 
 The connection caps count connections on the server's port, whatever they carry: Ratatoskr, WebSocket or the HTTP API. A connection over either cap is closed straight away, before its TLS handshake, and the server writes a warning to its diagnostic log at most once a minute. An IPv6 address counts by its `/64` network. Behind a proxy every client has the proxy's address: raise or turn off `connections_per_address` there. A request beyond `requests_per_connection` fails with `urdr:LIMT0003` and the connection stays open.
 
