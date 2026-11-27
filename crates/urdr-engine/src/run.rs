@@ -354,6 +354,11 @@ fn evaluate(
             user: user.to_owned(),
             memory: settings.limits.memory,
         })),
+        // The turns of a loop run on the threads the engine allows, as
+        // long as the count all queries share has one free (decision
+        // `query-cores`).
+        cores: settings.limits.threads(),
+        shared_cores: Some(resources.helpers()),
         ..DynamicContext::default()
     };
     if cancel.is_cancelled() {

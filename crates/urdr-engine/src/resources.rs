@@ -203,6 +203,14 @@ pub(crate) fn std_bound<'a>(
     }
 }
 
+/// The threads all queries together may start beside their own when the
+/// host set no number: as many as the machine has cores, so that the
+/// loops of all queries never ask for more than the machine runs at
+/// once. One where the machine cannot say.
+pub(crate) fn default_helper_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
+
 #[derive(Debug)]
 pub(crate) struct Resources {
     root: PathBuf,
@@ -235,6 +243,11 @@ pub(crate) struct Resources {
     pub(crate) openings: crate::openings::Openings,
     /// TLS for queries' `https:` fetches; set by `Engine::with_schema_sites`.
     tls: RwLock<Option<Arc<dyn crate::fetch::SchemaTls>>>,
+    /// The threads all queries and transformations together may start
+    /// beside their own (decision `query-cores`); set by
+    /// `Engine::with_query_helper_threads`. With it, how many there are
+    /// in all.
+    helpers: RwLock<(usize, Arc<urdr_xq_exec::SharedCores>)>,
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -537,7 +550,28 @@ impl Resources {
             sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
             openings: crate::openings::Openings::default(),
             tls: RwLock::new(None),
+            helpers: RwLock::new((
+                default_helper_threads(),
+                urdr_xq_exec::SharedCores::new(default_helper_threads()),
+            )),
         })
+    }
+
+    /// The count of threads the loops of all queries share.
+    pub(crate) fn helpers(&self) -> Arc<urdr_xq_exec::SharedCores> {
+        Arc::clone(&self.helpers.read().unwrap_or_else(|e| e.into_inner()).1)
+    }
+
+    /// How many threads all queries together may start beside their own.
+    pub(crate) fn helper_threads(&self) -> usize {
+        self.helpers.read().unwrap_or_else(|e| e.into_inner()).0
+    }
+
+    /// Lets all queries together start `threads` threads beside their
+    /// own. Queries that run now keep the count they started with.
+    pub(crate) fn set_helpers(&self, threads: usize) {
+        *self.helpers.write().unwrap_or_else(|e| e.into_inner()) =
+            (threads, urdr_xq_exec::SharedCores::new(threads));
     }
 
     /// What queries may reach outside the database.

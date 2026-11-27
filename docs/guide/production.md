@@ -31,7 +31,7 @@ under `[limits]` or `[storage]` in `urdr.toml`:
 
 | Part | Worst case | Setting |
 | --- | --- | --- |
-| Queries running at once | `running_queries` x `query_memory` | `[limits]` |
+| Queries running at once | (`running_queries` + `query_helper_threads`) x `query_memory` | `[limits]` |
 | Page cache of each open database | `cache` per database, filled only as pages are read | `[storage] cache` |
 | Uploads arriving in pieces | `upload_buffer` per connection, and only for users who may write | `[limits]` |
 | A document being stored | its size; at most `document_size` | `[limits]` |
@@ -45,6 +45,14 @@ caches, uploads, the operating system and its file cache (which makes
 reading the database files fast). The memory count per query is a rough
 estimate, meant to stop a runaway query rather than to measure exactly,
 so the headroom matters.
+
+A query runs long loops on several cores (up to four, `query_cores`),
+and each of its threads may hold `query_memory`. All queries together
+start at most `query_helper_threads` such threads, one per core by
+default, which is a quarter on top of `running_queries` at its default
+of four per core. The half you left free has room for that. If it does
+not, set `query_helper_threads` lower; `0` keeps every query on one
+thread.
 
 ### For an 8-core server with 64 GB of memory
 
@@ -63,9 +71,10 @@ cache = "2GiB"               # default 1GiB, per database
 ```
 
 What this gives, in the worst case: 32 queries x 1 GiB = 32 GiB for
-queries, plus 2 GiB of page cache for each database you open (8 GiB for
-four databases), which leaves well over 16 GB for uploads, the operating
-system and its file cache.
+queries, and 8 GiB more if all eight helper threads of their loops are
+at the limit too, plus 2 GiB of page cache for each database you open
+(8 GiB for four databases), which leaves 16 GB for uploads, the
+operating system and its file cache.
 
 Why these values, and what each costs:
 
@@ -116,7 +125,8 @@ Why these values, and what each costs:
 | --- | --- | --- | --- |
 | `running_queries` | 8 (default) | 16 (default) | 32 (default) |
 | `query_memory` | `256MiB` | `512MiB` | `1GiB` (default) |
-| Queries' worst case | 2 GiB | 8 GiB | 32 GiB |
+| `query_helper_threads` | 2 (default) | 4 (default) | 8 (default) |
+| Queries' worst case | 2.5 GiB | 10 GiB | 40 GiB |
 | `query_time` | `"30s"` | `"1m"` | `"1m"` |
 | `connections` | 128 | 256 | 512 (default) |
 | `connections_per_address` | 16 | 32 | 32 |

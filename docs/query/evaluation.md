@@ -2247,9 +2247,13 @@ streamed one, static expressions and a transformation `fn:transform`
 starts stay on one thread. The conformance runners take
 `default_cores()` for the query or transformation of each test
 (`--cores N` says otherwise, `--cores 0` turns the option off), so the
-suites run as a user's query will. No other host sets a number yet; the
-engine, the server setting and the request option come with the next
-steps.
+suites run as a user's query does. The engine gives every query and
+every transformation that is not streamed `QueryLimits::cores`, or
+`default_cores()` where the host set none, and one count of threads for
+all of them (`Engine::with_query_helper_threads`, one per core unless
+the host says otherwise); the server sets both from
+`limits.query_cores` and `limits.query_helper_threads`. A request
+cannot ask for fewer yet; that option comes with the next step.
 
 The tests are `divided_loops` in the evaluator's tests, and every test
 that compares the two ways of running a function body

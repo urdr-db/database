@@ -8,6 +8,8 @@ The server enforces these limits by default. Each is a setting in `[limits]` of 
 | --- | --- | --- | --- |
 | Time a query or transformation may run, waiting for its turn included | 5 minutes | `query_time` | `urdr:TIME0001` |
 | Queries and transformations running at once, for all users | 4 per processor core | `running_queries` | waits for its turn |
+| Threads one query or transformation runs its loops on (decision `query-cores`) | the machine's cores, up to 4 | `query_cores` | no more are started |
+| Threads all queries together start beside their own | 1 per processor core | `query_helper_threads` | the query runs on the threads it has |
 | Connections open at once | 512 | `connections` | closed before the TLS handshake |
 | Connections open at once from one address (IPv6 by `/64`) | 64 | `connections_per_address` | closed before the TLS handshake |
 | Requests in flight on one connection | 64 | `requests_per_connection` | `urdr:LIMT0003` |

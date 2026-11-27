@@ -393,6 +393,31 @@ impl Engine {
         self.limits
     }
 
+    /// Lets the loops of all queries and transformations together start
+    /// at most `threads` threads beside the one each runs on (decision
+    /// `query-cores`); 0 for none, so that every query runs on one
+    /// thread whatever [`QueryLimits::cores`] says. Without this call it
+    /// is as many as the machine has cores. A query that finds none free
+    /// does not wait: it runs its turns on the threads it has, with the
+    /// same result. Clones of this engine share the count.
+    ///
+    /// This is also the bound on memory: a thread counts
+    /// [`QueryLimits::memory`] as a query alone would, so all queries
+    /// together can hold that limit once for each of them and once more
+    /// for each of these threads.
+    #[must_use]
+    pub fn with_query_helper_threads(self, threads: usize) -> Self {
+        self.resources.set_helpers(threads);
+        self
+    }
+
+    /// The threads the loops of all queries together may start beside
+    /// their own, those in use included.
+    #[must_use]
+    pub fn query_helper_threads(&self) -> usize {
+        self.resources.helper_threads()
+    }
+
     /// Lets at most `max` queries and transformations evaluate at once,
     /// in all sessions together; 0, and the default, for no cap (security
     /// report M2). One beyond the cap waits for another to finish, and

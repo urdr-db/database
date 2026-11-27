@@ -17,6 +17,8 @@
 //! result_size = "256MiB"
 //! query_time = "5m"
 //! running_queries = 32
+//! query_cores = 0            # threads one query may use; 0: the machine's cores, up to 4
+//! query_helper_threads = 8   # threads all queries may start beside their own
 //! connections = 512
 //! connections_per_address = 64
 //! requests_per_connection = 64
@@ -83,6 +85,18 @@ pub const DEFAULT_RESULT_SIZE: u64 = 256 << 20;
 pub const DEFAULT_DOCUMENT_SIZE: u64 = 512 << 20;
 /// Most threads `indexes.build_threads` may ask for.
 pub const MAX_BUILD_THREADS: usize = 64;
+
+/// Most threads `limits.query_cores` may ask for.
+pub const MAX_QUERY_CORES: usize = 64;
+/// Most threads `limits.query_helper_threads` may ask for.
+pub const MAX_QUERY_HELPER_THREADS: usize = 1024;
+
+/// Default number of threads all queries together may start beside
+/// their own (decision `query-cores`): one per processor core.
+#[must_use]
+pub fn default_query_helper_threads() -> usize {
+    std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+}
 
 /// Default longest time a query may evaluate (security report M2).
 pub const DEFAULT_QUERY_TIME: Duration = Duration::from_secs(5 * 60);
@@ -225,6 +239,8 @@ struct FileLimits {
     result_size: Option<Size>,
     query_time: Option<Time>,
     running_queries: Option<usize>,
+    query_cores: Option<usize>,
+    query_helper_threads: Option<usize>,
     connections: Option<usize>,
     connections_per_address: Option<usize>,
     requests_per_connection: Option<usize>,
@@ -305,6 +321,10 @@ pub struct Overrides {
     pub query_time: Option<Duration>,
     /// `--max-running-queries`.
     pub running_queries: Option<usize>,
+    /// `--max-query-cores`.
+    pub query_cores: Option<usize>,
+    /// `--max-query-helper-threads`.
+    pub query_helper_threads: Option<usize>,
     /// `--max-connections`.
     pub connections: Option<usize>,
     /// `--max-connections-per-address`.
@@ -376,6 +396,13 @@ pub struct Config {
     pub query_time: Duration,
     /// Most queries and transformations evaluating at once; 0 for no cap.
     pub running_queries: usize,
+    /// Most threads one query or transformation runs the turns of its
+    /// loops on; 0 for as many as the machine has cores, up to 4
+    /// (decision `query-cores`).
+    pub query_cores: usize,
+    /// Most threads all queries and transformations together start
+    /// beside the one each runs on; 0 for none.
+    pub query_helper_threads: usize,
     /// Most connections open at once; 0 for no cap.
     pub connections: usize,
     /// Most connections open at once from one address; 0 for no cap.
@@ -545,6 +572,24 @@ pub fn load(
         file.limits.running_queries,
         default_running_queries(),
     );
+    let query_cores = count(overrides.query_cores, file.limits.query_cores, 0);
+    if query_cores > MAX_QUERY_CORES {
+        return Err(bad(
+            "limits.query_cores",
+            format!("{query_cores} is more than {MAX_QUERY_CORES}"),
+        ));
+    }
+    let query_helper_threads = count(
+        overrides.query_helper_threads,
+        file.limits.query_helper_threads,
+        default_query_helper_threads(),
+    );
+    if query_helper_threads > MAX_QUERY_HELPER_THREADS {
+        return Err(bad(
+            "limits.query_helper_threads",
+            format!("{query_helper_threads} is more than {MAX_QUERY_HELPER_THREADS}"),
+        ));
+    }
     let connections = count(
         overrides.connections,
         file.limits.connections,
@@ -686,6 +731,8 @@ pub fn load(
         result_size,
         query_time,
         running_queries,
+        query_cores,
+        query_helper_threads,
         connections,
         connections_per_address,
         requests_per_connection,
@@ -794,6 +841,9 @@ mod tests {
         assert_eq!(c.query_time, Duration::from_secs(300));
         assert_eq!(c.running_queries, default_running_queries());
         assert!(c.running_queries >= 4);
+        assert_eq!(c.query_cores, 0);
+        assert_eq!(c.query_helper_threads, default_query_helper_threads());
+        assert!(c.query_helper_threads >= 1);
         assert_eq!(
             (
                 c.connections,
@@ -863,6 +913,8 @@ query_memory = "64MiB"
 result_size = 0
 query_time = "1h"
 running_queries = 3
+query_cores = 2
+query_helper_threads = 6
 connections = 100
 connections_per_address = 0
 requests_per_connection = 8
@@ -911,6 +963,7 @@ listen = "127.0.0.1:9187"
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
         assert_eq!(c.query_time, Duration::from_secs(3600));
         assert_eq!(c.running_queries, 3);
+        assert_eq!((c.query_cores, c.query_helper_threads), (2, 6));
         assert_eq!(
             (
                 c.connections,
@@ -960,6 +1013,8 @@ listen = "127.0.0.1:9187"
                 transaction_idle_time: Some(Duration::from_secs(60)),
                 build_threads: Some(1),
                 log_keep: Some(0),
+                query_cores: Some(1),
+                query_helper_threads: Some(0),
                 ..Overrides::default()
             },
         )
@@ -981,6 +1036,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.document_size, 1 << 20);
         assert_eq!(c.transaction_idle_time, Duration::from_secs(60));
         assert_eq!((c.build_threads, c.log_keep), (1, 0));
+        assert_eq!((c.query_cores, c.query_helper_threads), (1, 0));
         // Not overridden: still the file's.
         assert_eq!(c.folders, [dir.path().join("import")]);
         assert_eq!(c.studio, Some(dir.path().join("studio")));
@@ -1029,6 +1085,11 @@ listen = "127.0.0.1:9187"
                 "limits.transaction_idle_time",
             ),
             ("[indexes]\nbuild_threads = 1000", "indexes.build_threads"),
+            ("[limits]\nquery_cores = 65", "limits.query_cores"),
+            (
+                "[limits]\nquery_helper_threads = 5000",
+                "limits.query_helper_threads",
+            ),
             ("[indexes]\nthreads = 2", "unknown field"),
             ("[log]\nkeep = -1", "c.toml"),
         ] {
