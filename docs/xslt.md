@@ -458,9 +458,15 @@ stylesheet text
      static variable's value is evaluated the same way
      (`static_eval::evaluate_keeping`) and the compiler holds the run
      until the stylesheet is compiled, so later static expressions can
-     call the function. A compiled stylesheet holds no run, since it may
-     run on any thread and a kept run may not leave its own: calling
-     such a function of a static variable at run time is `XPTY0004`;
+     call the function. The compiled stylesheet then takes the runs
+     over (`Stylesheet::kept`) and holds them as long as it and its
+     copies live, so a template can call the function of a static
+     variable, on any thread: one a transformation returned, or an
+     inline function that reads other static variables. Such a call
+     runs in the kept run, with the access, the stop signal and the
+     limits of the compilation, so a stylesheet that keeps a run is not
+     kept in the compile cache either. A used package's static
+     variables are evaluated again when the stylesheet runs;
    - `xsl:evaluate` in a stylesheet that imports a schema evaluates with
      the schema's types when `schema-aware` is true (`xpath:evaluate`
      takes it as the boolean option `schema-aware`);

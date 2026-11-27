@@ -375,6 +375,22 @@ pub struct Stylesheet {
     /// overrides declare, to be checked once the schema is built
     /// ([`crate::package::SameTypes`]).
     pub(crate) same_types: Vec<crate::package::SameTypes>,
+    /// The runs behind the static variables of the principal package
+    /// whose values hold function items, so that the stylesheet can call
+    /// those functions when it runs (`urdr_xq_exec::KeptRun`, decision
+    /// `static-expressions-transform`). They live as long as the compiled
+    /// stylesheet and its copies. A used package's static variables are
+    /// evaluated again when the stylesheet runs, so its runs end with its
+    /// compilation.
+    ///
+    /// A call into such a run reads with the access of whoever compiled
+    /// the stylesheet, and stops by that compilation's stop signal and
+    /// limits. That is safe because a stylesheet whose static expressions
+    /// ran a transformation is never kept for another request
+    /// ([`crate::cache`]): it is compiled again for every run. A cache
+    /// that kept one would let a second caller read with the first one's
+    /// access.
+    pub(crate) kept: Vec<Arc<urdr_xq_exec::KeptRun>>,
 }
 
 impl Stylesheet {
@@ -439,6 +455,7 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
     if options.streamability {
         crate::streamability::check(&c.out)?;
     }
+    c.out.kept.extend(c.kept.drain(..).map(Arc::new));
     Ok(c.out)
 }
 
@@ -560,8 +577,8 @@ struct Compiler<'a, 'o> {
     /// Uses of packages so far.
     uses: u32,
     /// The runs behind the static variables whose values hold function
-    /// items, which later static expressions call. They end with the
-    /// compilation.
+    /// items, which later static expressions call. The compiled
+    /// stylesheet takes them over ([`Stylesheet::kept`]).
     kept: Vec<urdr_xq_exec::KeptRun>,
 }
 

@@ -2,7 +2,9 @@
 
 Taken on 26 Nov 2026, from the maintainer's answer on a decision card
 ("Support it", asked "Keep fn:transform switched off inside static
-expressions of a stylesheet?").
+expressions of a stylesheet?"). The part on functions at run time is of
+27 Nov 2026 ("Yes, keep the runs", asked "Let a stylesheet call, at run
+time, a function its static variable got from fn:transform?").
 
 - **Choice.** A static expression (`use-when`, a static variable or
   parameter, a shadow attribute) can call `fn:transform`. The
@@ -27,7 +29,11 @@ expressions of a stylesheet?").
 - **Not kept.** The compile cache knows a stylesheet by the texts of
   its modules (decision `stylesheet-cache`). What a transformation read
   is not among them, so a stylesheet whose static expressions ran one
-  is compiled again for every run.
+  is compiled again for every run. So is a stylesheet that keeps a run
+  for a static variable's function (see below), whether or not a
+  transformation was run: a call into that run reads with the access
+  of the request that compiled the stylesheet and stops by that
+  request's signal and limits, so no other request may get it.
 - **Functions.** The function a transformation returns belongs to that
   transformation's run, and can be called only while the run is there.
   The evaluator can keep a run that has ended (`evaluate_kept`,
@@ -37,11 +43,20 @@ expressions of a stylesheet?").
   expression that called `fn:transform`, and by a query or a running
   stylesheet that did, until it ends. The compiler keeps the runs of
   its static variables until the stylesheet is compiled, so a later
-  static expression can call the function. Once the stylesheet is
-  compiled the runs are gone, because a compiled stylesheet may run on
-  any thread and a kept run may not leave its own: a static variable
-  that holds such a function can be read at run time, but calling it
-  there is `XPTY0004`, as for any function of a run that has ended.
+  static expression can call the function.
+- **Functions at run time.** The compiled stylesheet takes those runs
+  over and holds them while it lives, so a template can call the
+  function a static variable holds, as XSLT 3.0 has it (section 9.6: "Static
+  variables and parameters are global variables and can be used in
+  the same way as other global variables"). This became possible when a kept run could be
+  called from any thread; until then the runs ended with the
+  compilation and the call was `XPTY0004`. It also mends a static
+  variable's own inline function that reads another static variable,
+  which failed at run time with `XPDY0002`. The cost is the one under
+  "Not kept": such a stylesheet is compiled for every run, and its runs
+  stay in memory as long as the compiled stylesheet does. A used
+  package's static variables are evaluated again when the stylesheet
+  runs, so a package's runs end with its compilation.
 - **How deep.** The stylesheet a static expression runs may have static
   expressions that run stylesheets. Eight may be nested; a ninth is
   `urdr:LIMT0002`. Without the limit a stylesheet that transforms
