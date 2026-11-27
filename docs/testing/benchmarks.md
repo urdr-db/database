@@ -233,10 +233,10 @@ What the stages of that work changed, in instructions per item, each measured be
 | | `builtin` | 1,745 | 1,369 |
 | | `call` | 2,030 | 1,619 |
 | | `guarded` | 7,010 | 6,181 |
-| | `construct` | 9,419 | 8,479 |
-| | `construct-into` | 7,131 | 6,334 |
-| | `construct-call` | 7,570 | 6,984 |
-| | `paths` | 19,834 | 19,054 |
+| | `construct` | 9,420 | 8,508 |
+| | `construct-into` | 7,130 | 6,331 |
+| | `construct-call` | 7,570 | 6,982 |
+| | `paths` | 19,718 | 18,938 |
 
 Building content in place (`Builder::walk`, [evaluation](../query/evaluation.md#node-constructors)) is not a stage of that work but is measured the same way. `construct-into` was added with it; in time it went from 3,516 ns to 1,999 ns. The walk then learned to go through `urdr:attributes-first`, which XSLT puts around the content of the elements it makes: the attribute in `xslt-templates` is no longer built apart and copied. The rest of an XSLT result was still copied at each template then, because a template is a function call; stage 4 takes the walk through those.
 
