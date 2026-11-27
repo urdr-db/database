@@ -170,7 +170,9 @@ in a transaction. A crash before that record means another rebuild at the
 next open.
 
 Like the path index, entries change in the same transaction as the
-document. Collections can turn the value index off with the existing
+document. A document's entries are written in key order with
+`VTree::put_sorted` (`docs/storage/mvcc.md`), one walk and one latch for
+each leaf rather than for each entry. Collections can turn the value index off with the existing
 `path_index` setting; the path index itself stays on.
 
 **Deferred for a bulk import** (decision `bulk-import`, the one exception

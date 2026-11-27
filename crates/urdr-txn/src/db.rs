@@ -709,6 +709,75 @@ impl<F: Fs + Clone> Database<F> {
         }
     }
 
+    /// Appends undo records in order, as [`append_undo`](Self::append_undo)
+    /// does for each; returns their pointers. Records that fit on the tail
+    /// page go there under one latch, logged as one write of the records
+    /// and one of the page's used count.
+    pub(crate) async fn append_undos(&self, recs: &[UndoRecord]) -> Result<Vec<u64>> {
+        let mut bodies = Vec::with_capacity(recs.len());
+        for rec in recs {
+            let body = rec.encode();
+            if UNDO_RECORDS_AT + 2 + body.len() > PAGE_SIZE {
+                return Err(TxnError::TooLarge {
+                    len: body.len(),
+                    max: PAGE_SIZE - UNDO_RECORDS_AT - 2,
+                });
+            }
+            bodies.push(body);
+        }
+        let mut out = Vec::with_capacity(recs.len());
+        let mut data = Vec::new();
+        while out.len() < bodies.len() {
+            let tail = self.inner.state.borrow().undo_tail;
+            if let Some(id) = tail {
+                let mut page = self.inner.trees.buffers().fix_exclusive(id).await?;
+                if self.inner.state.borrow().undo_tail != Some(id) {
+                    continue;
+                }
+                let used = usize::from(u16_at(page.bytes(), UNDO_USED_AT));
+                let mut end = used;
+                data.clear();
+                for body in &bodies[out.len()..] {
+                    let need = 2 + body.len();
+                    if end + need > PAGE_SIZE {
+                        break;
+                    }
+                    out.push(ptr_of(id, end));
+                    data.extend_from_slice(&(body.len() as u16).to_le_bytes());
+                    data.extend_from_slice(body);
+                    end += need;
+                }
+                if end > used {
+                    self.inner.log.write_latched(&mut page, used, &data)?;
+                    self.inner.log.write_latched(
+                        &mut page,
+                        UNDO_USED_AT,
+                        &(end as u16).to_le_bytes(),
+                    )?;
+                    continue;
+                }
+            }
+            let start = {
+                let mut s = self.inner.state.borrow_mut();
+                if s.undo_extending {
+                    false
+                } else {
+                    s.undo_extending = true;
+                    true
+                }
+            };
+            if !start {
+                yield_now().await;
+                continue;
+            }
+            let made = self.new_undo_page(tail).await;
+            let mut s = self.inner.state.borrow_mut();
+            s.undo_extending = false;
+            s.undo_tail = Some(made?);
+        }
+        Ok(out)
+    }
+
     async fn new_undo_page(&self, prev: Option<PageId>) -> Result<PageId> {
         let page = self
             .inner

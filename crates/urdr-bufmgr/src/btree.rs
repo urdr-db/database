@@ -717,6 +717,111 @@ impl BTree {
         }
     }
 
+    /// The values stored under `keys`, in the same order: one walk from the
+    /// root for each run of keys that fall in the same leaf, instead of one
+    /// for each key as [`get`](Self::get) needs. With the keys in ascending
+    /// order, that is one walk for each leaf.
+    pub async fn get_sorted<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        keys: &[&[u8]],
+    ) -> Result<Vec<Option<Vec<u8>>>> {
+        let mut out: Vec<Option<Vec<u8>>> = Vec::with_capacity(keys.len());
+        while out.len() < keys.len() {
+            let from = out.len();
+            let found = self
+                .walk(t, keys[from], 0, |n| {
+                    let mut got = Vec::new();
+                    for key in &keys[from..] {
+                        if !n.covers(key) {
+                            break;
+                        }
+                        got.push(n.search(key).ok().map(|i| n.value(i).to_vec()));
+                    }
+                    got
+                })
+                .await?;
+            // The leaf covers the key it was walked for, so each walk
+            // answers at least one key.
+            out.extend(found.value);
+        }
+        Ok(out)
+    }
+
+    /// Stores each value under its key, replacing any value there, like
+    /// [`put`](Self::put) for each in turn (a repeated key keeps its last
+    /// value). A run of keys that fall in the same leaf is stored under one
+    /// latch, after one walk and one check of the page; with the keys in
+    /// ascending order, each leaf is visited once. Each key still logs its
+    /// own [`RecordKind::BTREE_PUT`] record, so the log and recovery are as
+    /// for `put`.
+    pub async fn put_sorted<B: StorageBackend, F: Fs>(
+        &self,
+        t: &Trees<B, F>,
+        items: &[(&[u8], &[u8])],
+    ) -> Result<()> {
+        let mut restarts = 0;
+        let mut i = 0;
+        while i < items.len() {
+            let (key, value) = items[i];
+            let leaf = *self
+                .walk(t, key, 0, |_| ())
+                .await?
+                .path
+                .last()
+                .unwrap_or(&self.root);
+            let Some(mut page) = Self::fix_leaf(t, leaf, key).await? else {
+                t.restart(&mut restarts)?;
+                continue;
+            };
+            // The full check once, under this latch; the puts below
+            // change the node only through `Node`.
+            let fits = t.node_of(&page).map_err(node_error)?.fits(key, value);
+            match fits {
+                Ok(()) => {}
+                Err(NodeError::Full) => {
+                    drop(page);
+                    self.split(t, key, 0).await?;
+                    continue;
+                }
+                Err(e) => return Err(node_error(e)),
+            }
+            if page_lsn(page.bytes()) < t.redo_start.get() {
+                t.log_image(page.id(), page.bytes())?;
+            }
+            let mut last = Lsn::ZERO;
+            let mut body = Vec::new();
+            let mut node = Node::open_checked_bytes(page.bytes_mut());
+            let start = i;
+            while i < items.len() {
+                let (key, value) = items[i];
+                if i > start && node.as_ref().fits(key, value).is_err() {
+                    // Out of this leaf's range, or no room: the next walk
+                    // finds its leaf, or splits this one.
+                    break;
+                }
+                body.clear();
+                body.extend_from_slice(&leaf.0.to_le_bytes());
+                body.extend_from_slice(&(key.len() as u16).to_le_bytes());
+                body.extend_from_slice(key);
+                body.extend_from_slice(value);
+                last = t.append(RecordKind::BTREE_PUT, &body)?;
+                node.insert(key, value).map_err(node_error)?;
+                i += 1;
+            }
+            // The page LSN is that of the last record applied: the latch
+            // is held from the first record to here, so the page is not
+            // written back in between.
+            page.set_lsn(last);
+            let mut lp = t.last_put.borrow_mut();
+            if lp.len() >= LAST_PUT_PAGES {
+                lp.clear();
+            }
+            lp.insert(leaf.0, items[i - 1].0.to_vec());
+        }
+        Ok(())
+    }
+
     /// Removes `key`; returns whether it was there.
     pub async fn delete<B: StorageBackend, F: Fs>(
         &self,

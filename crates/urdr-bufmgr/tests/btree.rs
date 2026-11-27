@@ -156,6 +156,7 @@ async fn worker(
     task: u8,
     h: SimHandle,
     read_ahead: bool,
+    sorted: bool,
 ) -> Result<(), String> {
     let mut model: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
     let mut version = 0u64;
@@ -171,6 +172,28 @@ async fn worker(
             tree.prefetch(&t, &keys)
                 .await
                 .map_err(|e| format!("prefetch: {e}"))?;
+        }
+        // Puts a sorted batch of its own keys, some new and some there,
+        // while the other tasks change the same leaves.
+        if sorted && h.random_below(10) == 0 {
+            let mut batch: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+            for _ in 0..1 + h.random_below(80) {
+                let n = h.random_below(space);
+                version += 1;
+                batch.insert(
+                    key_of(n, task),
+                    value_of(n, version, h.random_below(300) as usize),
+                );
+            }
+            let items: Vec<(&[u8], &[u8])> = batch
+                .iter()
+                .map(|(k, v)| (k.as_slice(), v.as_slice()))
+                .collect();
+            tree.put_sorted(&t, &items)
+                .await
+                .map_err(|e| format!("put_sorted: {e}"))?;
+            model.extend(batch);
+            continue;
         }
         let n = h.random_below(space);
         let k = key_of(n, task);
@@ -240,10 +263,10 @@ async fn worker(
 }
 
 fn sim_workload(sim: &mut Sim, capacity: usize) -> Result<(), String> {
-    workload(sim, capacity, false)
+    workload(sim, capacity, false, false)
 }
 
-fn workload(sim: &mut Sim, capacity: usize, read_ahead: bool) -> Result<(), String> {
+fn workload(sim: &mut Sim, capacity: usize, read_ahead: bool, sorted: bool) -> Result<(), String> {
     let h = sim.handle();
     h.set_no_await_check(held_latches);
     let fs = sim.fs();
@@ -252,7 +275,16 @@ fn workload(sim: &mut Sim, capacity: usize, read_ahead: bool) -> Result<(), Stri
         .map_err(|e| e.to_string())??;
     let t = Rc::new(t);
     let tasks: Vec<_> = (0..TASKS)
-        .map(|task| h.spawn(worker(Rc::clone(&t), tree, task, h.clone(), read_ahead)))
+        .map(|task| {
+            h.spawn(worker(
+                Rc::clone(&t),
+                tree,
+                task,
+                h.clone(),
+                read_ahead,
+                sorted,
+            ))
+        })
         .collect();
     for task in tasks {
         h.block_on(task).map_err(|e| e.to_string())??;
@@ -332,14 +364,24 @@ fn simulation_with_whole_tree_cached() {
 fn simulation_with_read_ahead() {
     Runner::new("btree_sim_read_ahead_8")
         .runs(runs(40))
-        .run(|sim| workload(sim, 8, true));
+        .run(|sim| workload(sim, 8, true, false));
     Runner::new("btree_sim_read_ahead_64")
         .runs(runs(40))
-        .run(|sim| workload(sim, 64, true));
+        .run(|sim| workload(sim, 64, true, false));
 }
 
 /// After reading ahead for some keys, getting and putting them reads
 /// (almost) nothing more from the disk.
+#[test]
+fn simulation_with_sorted_puts() {
+    Runner::new("btree_sim_sorted_8")
+        .runs(runs(40))
+        .run(|sim| workload(sim, 8, false, true));
+    Runner::new("btree_sim_sorted_64")
+        .runs(runs(40))
+        .run(|sim| workload(sim, 64, true, true));
+}
+
 #[test]
 fn read_ahead_brings_in_the_pages_writes_need() {
     let sim = Sim::new(5);
@@ -747,7 +789,13 @@ fn apply(state: &mut BTreeMap<Vec<u8>, Vec<u8>>, op: &Op) {
 const CRASH_CAPACITY: usize = 16;
 const CYCLES: u32 = 3;
 
-fn crash_cycle(sim: &Sim, t: T, tree: BTree, model: &Rc<RefCell<Model>>) -> Result<(), String> {
+fn crash_cycle(
+    sim: &Sim,
+    t: T,
+    tree: BTree,
+    model: &Rc<RefCell<Model>>,
+    sorted: bool,
+) -> Result<(), String> {
     let h = sim.handle();
     let t = Rc::new(t);
     {
@@ -758,7 +806,31 @@ fn crash_cycle(sim: &Sim, t: T, tree: BTree, model: &Rc<RefCell<Model>>) -> Resu
                 let roll = h2.random_below(100);
                 let n = h2.random_below(600);
                 let k = key_of(n, 0);
-                if roll < 60 {
+                if sorted && roll < 30 {
+                    // A sorted batch, long enough to span leaves and
+                    // splits. Its puts go in the model first: a crash may
+                    // cut it anywhere, and what survives must be a prefix.
+                    let mut batch: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
+                    for _ in 0..1 + h2.random_below(120) {
+                        let n = h2.random_below(600);
+                        version += 1;
+                        batch.insert(
+                            key_of(n, 0),
+                            value_of(n, version, h2.random_below(200) as usize),
+                        );
+                    }
+                    model
+                        .borrow_mut()
+                        .ops
+                        .extend(batch.iter().map(|(k, v)| Op::Put(k.clone(), v.clone())));
+                    let items: Vec<(&[u8], &[u8])> = batch
+                        .iter()
+                        .map(|(k, v)| (k.as_slice(), v.as_slice()))
+                        .collect();
+                    if tree.put_sorted(&t, &items).await.is_err() {
+                        return;
+                    }
+                } else if roll < 60 {
                     version += 1;
                     let v = value_of(n, version, h2.random_below(200) as usize);
                     if tree.put(&t, &k, &v).await.is_err() {
@@ -811,7 +883,7 @@ where
     Err("too many I/O failures".into())
 }
 
-fn crash_workload(sim: &mut Sim) -> Result<(), String> {
+fn crash_workload(sim: &mut Sim, sorted: bool) -> Result<(), String> {
     sim.handle().set_no_await_check(held_latches);
     let fs = sim.fs();
     // A database whose creation failed was never acknowledged: start again
@@ -834,7 +906,7 @@ fn crash_workload(sim: &mut Sim) -> Result<(), String> {
     }
     let (root, (t, tree)) = created.ok_or("too many I/O failures creating the database")?;
     let model = Rc::new(RefCell::new(Model::default()));
-    crash_cycle(sim, t, tree, &model)?;
+    crash_cycle(sim, t, tree, &model, sorted)?;
     for cycle in 0..CYCLES {
         let t = retry(sim, || {
             let (fs, root) = (fs.clone(), root.clone());
@@ -881,7 +953,7 @@ fn crash_workload(sim: &mut Sim) -> Result<(), String> {
             m.ops.clear();
             m.acked = 0;
         }
-        crash_cycle(sim, t, tree, &model)?;
+        crash_cycle(sim, t, tree, &model, sorted)?;
     }
     Ok(())
 }
@@ -891,7 +963,7 @@ fn tree_survives_crashes() {
     Runner::new("btree_survives_crashes")
         .runs(runs(300))
         .faults(FaultConfig::default())
-        .run(crash_workload);
+        .run(|sim| crash_workload(sim, false));
 }
 
 #[test]
@@ -902,7 +974,7 @@ fn tree_survives_failed_syncs() {
             sync_error: 0.02,
             ..FaultConfig::default()
         })
-        .run(crash_workload);
+        .run(|sim| crash_workload(sim, false));
 }
 
 #[test]
@@ -910,7 +982,15 @@ fn tree_crash_runs_are_deterministic() {
     Runner::new("btree_crash_runs_are_deterministic")
         .runs(10)
         .check_determinism(true)
-        .run(crash_workload);
+        .run(|sim| crash_workload(sim, false));
+}
+
+#[test]
+fn tree_survives_crashes_during_sorted_puts() {
+    Runner::new("btree_survives_crashes_during_sorted_puts")
+        .runs(runs(300))
+        .faults(FaultConfig::default())
+        .run(|sim| crash_workload(sim, true));
 }
 
 #[test]
@@ -1103,4 +1183,88 @@ fn a_bulk_loaded_tree_replaces_a_tree_under_its_root() {
         .unwrap();
     let all = sim.handle().block_on(contents(&t, &tree)).unwrap().unwrap();
     assert!(all == want);
+}
+
+// ---------------------------------------------------------------------------
+// Sorted puts.
+
+async fn put_sorted_against_puts(h: SimHandle, fs: SimFs) -> (BTreeMap<Vec<u8>, Vec<u8>>, BTree) {
+    let (ta, a) = create(&fs, "/a", 16).await.unwrap();
+    let (tb, b) = create(&fs, "/b", 16).await.unwrap();
+    let space = 200 + h.random_below(3000);
+    let mut version = 0u64;
+    for round in 0..12 {
+        let mut batch = Vec::new();
+        for _ in 0..h.random_below(400) {
+            let n = h.random_below(space);
+            version += 1;
+            // Every fourth round, values large enough to split a leaf
+            // every few puts.
+            let len = h.random_below(if round % 4 == 0 { 700 } else { 120 }) as usize;
+            batch.push((key_of(n, (n % 3) as u8), value_of(n, version, len)));
+        }
+        // Sorted and distinct, as callers pass them; but one round in four
+        // as they came, with repeats: the order only makes it faster.
+        if round % 4 != 3 {
+            batch.sort();
+            batch.dedup_by(|x, y| x.0 == y.0);
+        }
+        if round == 5 {
+            ta.checkpoint().await.unwrap();
+            tb.checkpoint().await.unwrap();
+        }
+        let items: Vec<(&[u8], &[u8])> = batch
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        a.put_sorted(&ta, &items).await.unwrap();
+        for (k, v) in &items {
+            b.put(&tb, k, v).await.unwrap();
+        }
+        let want = contents(&tb, &b).await.unwrap();
+        assert_eq!(contents(&ta, &a).await.unwrap(), want, "round {round}");
+
+        let mut keys: Vec<Vec<u8>> = (0..h.random_below(300))
+            .map(|_| {
+                let n = h.random_below(space);
+                key_of(n, (n % 3) as u8)
+            })
+            .collect();
+        keys.sort();
+        let refs: Vec<&[u8]> = keys.iter().map(Vec::as_slice).collect();
+        let got = a.get_sorted(&ta, &refs).await.unwrap();
+        assert_eq!(got.len(), keys.len());
+        for (k, g) in keys.iter().zip(&got) {
+            assert_eq!(
+                g.as_ref(),
+                want.get(k),
+                "round {round}: get_sorted of {k:?}"
+            );
+        }
+    }
+    assert_eq!(held_latches(), 0);
+    ta.flush_log().await.unwrap();
+    (contents(&ta, &a).await.unwrap(), a)
+}
+
+#[test]
+fn put_sorted_stores_what_a_loop_of_puts_stores() {
+    for seed in 1..=40u64 {
+        let sim = Sim::new(seed);
+        let (h, fs) = (sim.handle(), sim.fs());
+        let (want, tree) = sim
+            .handle()
+            .block_on(put_sorted_against_puts(h, fs.clone()))
+            .unwrap();
+        // The pages were never written since the last checkpoint: recovery
+        // rebuilds the tree from the log.
+        sim.crash();
+        let t = sim
+            .handle()
+            .block_on(reopen(&fs, "/a", 16))
+            .unwrap()
+            .unwrap();
+        let got = sim.handle().block_on(contents(&t, &tree)).unwrap().unwrap();
+        assert_eq!(got, want, "seed {seed}: after recovery");
+    }
 }

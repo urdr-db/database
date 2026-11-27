@@ -15,6 +15,11 @@ use crate::undo::{FLAG_ABSENT, FLAG_TOMBSTONE, UndoRecord};
 /// the pages as the writes need them costs about as much.
 const PREFETCH_MIN_KEYS: usize = 8;
 
+/// Most records a [`VTree::put_sorted`] reads, logs undo for and writes
+/// at a time, so that the copies it holds and the log it keeps in memory
+/// stay small.
+const SORTED_CHUNK: usize = 1024;
+
 /// Bytes of version header in front of a stored value, at most. A settled
 /// record has a 1-byte header instead (decision 78).
 pub const VERSION_HEADER: usize = 17;
@@ -249,6 +254,120 @@ impl VTree {
             });
         }
         self.write(txn, key, Some(value)).await.map(|_| ())
+    }
+
+    /// Stores each value under its key in `txn`, as [`put`](Self::put)
+    /// does for each in turn. The keys must be in ascending order and
+    /// distinct. The older versions are read one leaf at a time, the undo
+    /// records appended a page at a time, all before any record changes,
+    /// and the new versions written one leaf at a time
+    /// ([`BTree::put_sorted`]).
+    ///
+    /// On an error, some of the records may have been written, as when one
+    /// of a run of `put`s fails.
+    pub async fn put_sorted<F: Fs + Clone>(
+        &self,
+        txn: &Txn<F>,
+        items: &[(&[u8], &[u8])],
+    ) -> Result<()> {
+        for (i, (key, value)) in items.iter().enumerate() {
+            if key.len() + VERSION_HEADER + value.len() > MAX_ENTRY {
+                return Err(TxnError::TooLarge {
+                    len: key.len() + value.len(),
+                    max: MAX_ENTRY - VERSION_HEADER,
+                });
+            }
+            if i > 0 && items[i - 1].0 >= *key {
+                return Err(corrupt("keys of a sorted put are out of order"));
+            }
+        }
+        for chunk in items.chunks(SORTED_CHUNK) {
+            self.put_chunk(txn, chunk).await?;
+        }
+        Ok(())
+    }
+
+    /// [`put_sorted`](Self::put_sorted) of up to [`SORTED_CHUNK`] checked
+    /// items.
+    async fn put_chunk<F: Fs + Clone>(&self, txn: &Txn<F>, items: &[(&[u8], &[u8])]) -> Result<()> {
+        let db = txn.database();
+        let me = txn.id();
+        let tree = self.tree.root().0;
+        for (key, _) in items {
+            txn.lock(tree, key)?;
+        }
+        let trees = db.trees();
+        let keys: Vec<&[u8]> = items.iter().map(|(k, _)| *k).collect();
+        let current = self.tree.get_sorted(trees, &keys).await?;
+        // The undo pointer of each record's new version: one of this
+        // transaction's own (`Ok`), or one to append (`Err`, an index into
+        // `recs`).
+        let mut undo: Vec<std::result::Result<u64, usize>> = Vec::with_capacity(items.len());
+        let mut recs = Vec::new();
+        for ((key, _), raw) in items.iter().zip(current) {
+            let rec = match raw {
+                None => UndoRecord {
+                    by_txn: me,
+                    old_writer: 0,
+                    prev: 0,
+                    flags: FLAG_ABSENT,
+                    tree,
+                    key: key.to_vec(),
+                    value: Vec::new(),
+                },
+                Some(raw) => {
+                    let v = Version::decode(&raw)?;
+                    if v.writer == me {
+                        undo.push(Ok(v.undo));
+                        continue;
+                    }
+                    let o = db.outcome(v.writer).await?;
+                    if o == STATUS_NONE || o == STATUS_ABORTED || o > txn.snapshot().ts() {
+                        return Err(TxnError::WriteConflict);
+                    }
+                    UndoRecord {
+                        by_txn: me,
+                        old_writer: v.writer,
+                        prev: v.undo,
+                        flags: if v.tombstone { FLAG_TOMBSTONE } else { 0 },
+                        tree,
+                        key: key.to_vec(),
+                        value: v.value,
+                    }
+                }
+            };
+            undo.push(Err(recs.len()));
+            recs.push(rec);
+        }
+        let ptrs = db.append_undos(&recs).await?;
+        for &ptr in &ptrs {
+            txn.record_undo(ptr);
+        }
+        db.bound_log().await?;
+        let encoded: Vec<Vec<u8>> = items
+            .iter()
+            .zip(&undo)
+            .map(|((_, value), u)| {
+                Version {
+                    tombstone: false,
+                    writer: me,
+                    undo: match *u {
+                        Ok(p) => p,
+                        Err(i) => ptrs[i],
+                    },
+                    value: value.to_vec(),
+                }
+                .encode()
+            })
+            .collect();
+        let puts: Vec<(&[u8], &[u8])> = items
+            .iter()
+            .zip(&encoded)
+            .map(|((k, _), v)| (*k, v.as_slice()))
+            .collect();
+        self.tree.put_sorted(trees, &puts).await?;
+        db.bound_log().await?;
+        Ok(())
     }
 
     /// Deletes `key` in `txn`; returns whether the transaction saw it.
