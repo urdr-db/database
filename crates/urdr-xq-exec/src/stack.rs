@@ -94,6 +94,58 @@ pub(crate) fn spent() -> Option<bool> {
     })
 }
 
+/// What a thread that goes on with another thread's work is told about
+/// that thread's stack, so that the calls it nests stop where the other
+/// thread's would have stopped ([`go_on`]).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Used {
+    /// The size the other thread said its stack has.
+    size: usize,
+    /// How much of it was in use where the work was handed on.
+    used: usize,
+}
+
+/// How much of this thread's stack is in use, for a thread that goes on
+/// with its work ([`go_on`]); `None` on a thread that has not said how
+/// much stack it has.
+pub(crate) fn used() -> Option<Used> {
+    STACK.with(|stack| {
+        let known = stack.get()?;
+        Some(Used {
+            size: known.size,
+            used: known.top.saturating_sub(address()),
+        })
+    })
+}
+
+/// The stack a thread needs that goes on with work handed on with
+/// `used`: the size the other thread has, so that whatever that thread
+/// could still nest fits. A thread that said nothing counts its calls,
+/// and the thread that goes on is given room for the count.
+pub(crate) fn size_to_go_on(used: Option<Used>) -> usize {
+    /// Room for 200 levels of the costliest kind of call in a debug
+    /// build, as far as `tests/nested_call_limit.rs` knows them.
+    const COUNTED: usize = 64 << 20;
+    used.map_or(COUNTED, |used| used.size)
+}
+
+/// Says, on a thread that goes on with another thread's work, that the
+/// calls nested there count as if they were nested here: the stack is
+/// taken to have the other thread's size and to be in use as far as it
+/// was there. Without `used` the thread says nothing, as the other one
+/// did, and the count of levels goes on instead (`Query::enter`).
+pub(crate) fn go_on(used: Option<Used>) {
+    let Some(used) = used else {
+        return;
+    };
+    STACK.with(|stack| {
+        stack.set(Some(Stack {
+            size: used.size,
+            top: address().saturating_add(used.used),
+        }));
+    });
+}
+
 /// How much of a stack of `size` bytes nested calls may use: all but the
 /// reserve, and of a stack too small for that, half.
 fn room(size: usize) -> usize {

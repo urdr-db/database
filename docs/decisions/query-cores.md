@@ -22,8 +22,14 @@ The choices:
   other may run on several threads. Several queries at once already use
   several cores; this is for the one long query.
 - **In safe Rust.** No `unsafe` and no generated code, as for the
-  prepared steps before it. The threads come from `rayon`, which the
-  plan lists.
+  prepared steps before it. The threads were to come from `rayon`,
+  which the plan lists. As built they are the standard library's scoped
+  threads, started for a loop and ended with it: a turn must be able to
+  nest calls as deeply as it could on the thread that came to the loop,
+  so each thread is given the stack that takes, and a thread that waits
+  must not be handed other work meanwhile, because what a thread keeps
+  of the turn it runs is the thread's. `rayon` gives every thread one
+  stack size and lets a waiting thread run another job.
 - **For the server too, with a cap.** A host option, a server setting
   and a request option from the start, not a tool of the command line
   first. A query may use up to a set number of threads, and all queries
@@ -56,6 +62,26 @@ The choices:
   cannot hold a thread longer than the query's time limit. The other
   choice, one such value at a time, was simpler and was not taken.
 
+  As built in step 5, no thread waits for a value at all, so no circle
+  can close and no check is needed
+  ([evaluation](../query/evaluation.md#the-turns-of-a-loop-on-several-threads)).
+  The result of a `memo` function (the table of a key or of
+  `xsl:number`) is computed at once by every turn that needs it and
+  does not find it, two side by side if it comes to that, and the first
+  one kept is everyone's: when computing it made no node and wrote
+  nothing, nothing can tell which turn computed it. Only when it did
+  make a node or write something does the turn wait, and then for the
+  turns before it, not for a value: so that the result with its nodes
+  and its messages is the one a single core would have computed, in the
+  turn where it would have. A global variable is computed by the turn
+  one core computes it in, and a later turn that needs it waits for the
+  turns before it. What this gives up against a lock for each value: a
+  table two turns need at the same moment is built twice, and a turn
+  that waits, waits for every earlier turn and not only for the value.
+  The maintainer chose to keep it so (27 Nov 2026); locks for each
+  value can follow if a stylesheet is found that builds tables twice
+  often.
+
 One core must not pay for it: every step is measured on one core before
 and after, with the conformance suites unchanged, and a query that is
 not divided runs as it does now.
@@ -75,8 +101,21 @@ The steps, each a pull request of its own:
    a tree that belongs to the whole run (a global variable's value, a
    `memo` result, a document) comes with step 5.
 4. Messages, traces and result documents are recorded and replayed.
-5. Loops are divided, behind a host option, with the locks above. Every
-   test of the evaluator that compares two ways of running a query then
-   also compares one core with several.
+   Done with step 5.
+5. Loops are divided, behind a host option
+   (`DynamicContext::cores`). Done for `for` loops over the value of a
+   variable, which is how the XSLT processor writes
+   `xsl:apply-templates` and `xsl:for-each`. Every test of the
+   evaluator that compares two ways of running a query also compares
+   one thread with two and four. The TEI Lite guidelines to HTML take
+   5.6 s on one thread and 2.8 s on four on the machine that measured
+   5.2 s and 2.3 s for the prototype on another day, with the same
+   output. A tree that belongs to the whole run gets its place from the
+   turn that computes it, which is the turn one core computes it in. A
+   limit on memory is counted for each thread as one thread would count
+   it, so the threads together can hold more than the limit, by up to
+   the limit for each; the maintainer chose that (27 Nov 2026) over one
+   count for all threads, which would never pass the limit but would
+   let a query near it fail on four threads and pass on one.
 6. The server setting and the request option with their caps, in every
    tool.

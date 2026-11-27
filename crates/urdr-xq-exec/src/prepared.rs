@@ -203,8 +203,14 @@ impl<'a> Run<'a> {
         self.cx.q.ctx
     }
 
-    fn place(&self, place: usize) -> &Sequence {
+    pub(crate) fn place(&self, place: usize) -> &Sequence {
         &self.frame[self.base + place]
+    }
+
+    /// The frame of the innermost call: the variables its body can
+    /// read.
+    pub(crate) fn frame_of_call(&self) -> &[Sequence] {
+        &self.frame[self.base..]
     }
 
     pub(crate) fn set(&mut self, place: usize, value: Sequence) {
@@ -616,8 +622,31 @@ impl<'a> Run<'a> {
         else {
             return Ok(Flow::More);
         };
-        let interrupt = &self.ctx().interrupt;
         let at = input.span;
+        // The turns of a loop over a variable's value may run on several
+        // threads ([`crate::division`]).
+        if self.cx.divides()
+            && let StepKind::Place(from) = &input.kind
+            && !(*allowing_empty && self.place(*from).is_empty())
+        {
+            let items = self.place(*from).clone();
+            let each = crate::division::Each {
+                place: *place,
+                position: *position,
+                var,
+                item_ty: item_ty.as_ref(),
+                at,
+                body,
+            };
+            return self.turns(&items, &each, &mut |run, out| match out {
+                // Whoever takes the items is not part of the turn.
+                crate::division::Out::Here(scope) => {
+                    run.push(body, &mut |run, item| scope.outside(|| sink(run, item)))
+                }
+                crate::division::Out::Item(item) => sink(run, item),
+            });
+        }
+        let interrupt = &self.ctx().interrupt;
         let mut seen = 0usize;
         let flow = self.push(input, &mut |run, item| {
             // Each turn is a chance to stop a long-running query.

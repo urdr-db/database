@@ -65,8 +65,39 @@ impl Place {
     pub fn for_division() -> Place {
         match next_in_scope() {
             Some(place) => place,
-            None => Place::new(&[TreeId::fresh().get()]),
+            None => Place::new(&[TreeId::fresh_for_division().get()]),
         }
+    }
+
+    /// The count the scope this thread is in will give next, if the
+    /// thread is in one: to put it back later ([`Self::count_back`]).
+    #[inline]
+    #[must_use]
+    pub fn counted() -> Option<u64> {
+        if !IN_SCOPE.with(Cell::get) {
+            return None;
+        }
+        SCOPE.with(|scope| scope.borrow().as_ref().map(|scope| scope.next))
+    }
+
+    /// Puts the count of the scope this thread is in back to `count`,
+    /// which [`Self::counted`] gave earlier in the same scope and the
+    /// same turn. Only for a stretch of work that made no tree which
+    /// anything still holds: the counts it took name nothing, and taking
+    /// them again makes the places of the trees made from now on what
+    /// they would be had the stretch not run. So work that is done or
+    /// not done depending on what other threads did meanwhile (a result
+    /// found kept or computed again) leaves no mark on the places.
+    #[inline]
+    pub fn count_back(count: Option<u64>) {
+        let Some(count) = count else {
+            return;
+        };
+        SCOPE.with(|scope| {
+            if let Some(scope) = scope.borrow_mut().as_mut() {
+                scope.next = count;
+            }
+        });
     }
 
     /// Takes the next count of the scope this thread is in, if it is in
@@ -89,17 +120,36 @@ impl Place {
     /// goes on where it stopped when this one is dropped.
     #[must_use = "the scope ends when this is dropped"]
     pub fn enter(under: &Place) -> PlaceScope {
-        let outer = SCOPE.with(|scope| {
-            scope.replace(Some(Scope {
-                under: under.clone(),
-                next: 0,
-            }))
-        });
-        IN_SCOPE.with(|inside| inside.set(true));
-        PlaceScope {
-            outer,
-            not_send: std::marker::PhantomData,
-        }
+        entered(Scope {
+            under: under.clone(),
+            turn: None,
+            next: 0,
+        })
+    }
+
+    /// [`Self::enter`] for the turns of the divided work at `under`
+    /// ([`Self::for_division`]), which this thread runs one after
+    /// another: the scope is under `under.then(t)` for the turn `t` said
+    /// last ([`PlaceScope::turn`]), without a new row of numbers for
+    /// every turn. A turn that makes no tree costs two writes.
+    #[must_use = "the scope ends when this is dropped"]
+    pub fn enter_turns(under: &Place) -> PlaceScope {
+        entered(Scope {
+            under: under.clone(),
+            turn: Some(0),
+            next: 0,
+        })
+    }
+}
+
+/// Makes `scope` the scope of this thread until what is returned is
+/// dropped.
+fn entered(scope: Scope) -> PlaceScope {
+    let outer = SCOPE.with(|current| current.replace(Some(scope)));
+    IN_SCOPE.with(|inside| inside.set(true));
+    PlaceScope {
+        outer,
+        not_send: std::marker::PhantomData,
     }
 }
 
@@ -107,6 +157,9 @@ impl Place {
 #[derive(Debug)]
 struct Scope {
     under: Place,
+    /// The turn that runs, in a scope for the turns of divided work
+    /// ([`Place::enter_turns`]): its number comes after those of `under`.
+    turn: Option<u64>,
     /// The count of the next tree, or divided piece of work, made here.
     next: u64,
 }
@@ -127,7 +180,17 @@ fn next_in_scope() -> Option<Place> {
     SCOPE.with(|scope| {
         let mut scope = scope.borrow_mut();
         let scope = scope.as_mut()?;
-        let place = scope.under.then(scope.next);
+        let place = match scope.turn {
+            None => scope.under.then(scope.next),
+            Some(turn) => {
+                let under = scope.under.numbers();
+                let mut numbers = Vec::with_capacity(under.len() + 2);
+                numbers.extend_from_slice(under);
+                numbers.push(turn);
+                numbers.push(scope.next);
+                Place(Arc::from(numbers))
+            }
+        };
         scope.next += 1;
         Some(place)
     })
@@ -150,6 +213,43 @@ impl PlaceScope {
     #[must_use]
     pub fn counted(&self) -> u64 {
         SCOPE.with(|scope| scope.borrow().as_ref().map_or(0, |scope| scope.next))
+    }
+
+    /// Begins turn `turn` of the divided work this scope was entered for
+    /// ([`Place::enter_turns`]): what the thread makes from now on is
+    /// counted from zero under that turn. Call it while this is the
+    /// scope the thread is in.
+    #[inline]
+    pub fn turn(&mut self, turn: u64) {
+        SCOPE.with(|scope| {
+            if let Some(scope) = scope.borrow_mut().as_mut() {
+                scope.turn = Some(turn);
+                scope.next = 0;
+            }
+        });
+    }
+
+    /// Runs `outside` in the scope the thread was in before this one, or
+    /// in none if it was in none, and then goes on in this one where it
+    /// stopped. For what runs between the parts of a turn and does not
+    /// belong to it: whoever takes the items a turn gives may make trees
+    /// for each item, and those are counted where the taker is, whether
+    /// the turn hands it the items one by one or all at its end.
+    #[inline]
+    pub fn outside<T>(&mut self, outside: impl FnOnce() -> T) -> T {
+        self.swap();
+        let out = outside();
+        self.swap();
+        out
+    }
+
+    /// Changes places between the scope the thread is in and the one
+    /// kept here.
+    #[inline]
+    fn swap(&mut self) {
+        SCOPE.with(|scope| std::mem::swap(&mut *scope.borrow_mut(), &mut self.outer));
+        let inside = SCOPE.with(|scope| scope.borrow().is_some());
+        IN_SCOPE.with(|flag| flag.set(inside));
     }
 }
 
@@ -445,6 +545,39 @@ mod tests {
         // The tree begun first stands first, though it was finished last.
         let outer = Marked(early);
         assert_eq!(tree_order(&outer, &inner), Ordering::Less);
+    }
+
+    /// A stretch of work that made no tree can give its counts back,
+    /// and a number taken for a division is not a tree a thread made.
+    #[test]
+    fn counts_of_work_that_made_no_tree_can_be_taken_back() {
+        assert_eq!(Place::counted(), None);
+        Place::count_back(Some(7));
+        let made = TreeId::made_here();
+        let outside = Place::for_division();
+        assert_eq!(outside.numbers().len(), 1);
+        assert_eq!(TreeId::made_here(), made);
+        let scope = Place::enter(&outside);
+        let _first = tree();
+        assert_eq!(TreeId::made_here(), made + 1);
+        let mark = Place::counted();
+        assert_eq!(mark, Some(1));
+        // A division inside takes a count and makes no tree.
+        let inner = Place::for_division();
+        assert_eq!(inner.numbers().last(), Some(&1));
+        Place::skip();
+        assert_eq!(Place::counted(), Some(3));
+        assert_eq!(TreeId::made_here(), made + 1);
+        Place::count_back(mark);
+        let second = tree();
+        assert_eq!(second.place().unwrap().numbers().last(), Some(&1));
+        drop(scope);
+        // What other threads made for this one counts as made here, and
+        // work that is to count as not done is taken off again.
+        TreeId::made_for_here(3);
+        assert_eq!(TreeId::made_here(), made + 5);
+        TreeId::made_here_back(made);
+        assert_eq!(TreeId::made_here(), made);
     }
 
     #[test]

@@ -72,9 +72,6 @@ const MAX_INDEXES: usize = 32;
 #[derive(Default)]
 pub(crate) struct KeyedCache {
     sites: HashMap<usize, Entry, BuildHasherDefault<AddressHasher>>,
-    /// What the program's declared functions do, worked out when the
-    /// first site is looked at.
-    functions: Option<Rc<FunctionFacts>>,
     /// How many entries hold an index.
     built: usize,
 }
@@ -657,11 +654,12 @@ fn answer<'a>(id: usize, site: Site<'a>, cx: &Cx<'a>) -> Answer<'a> {
         match c.sites.get_mut(&id) {
             Some(Entry::Never) => return Answer::Plain,
             None => {
-                let functions = Rc::clone(
-                    c.functions
-                        .get_or_insert_with(|| Rc::new(FunctionFacts::of(&cx.q.functions))),
-                );
-                let Some(shape) = site.shape(&functions) else {
+                // What the program's functions do is worked out when
+                // its first site is looked at, once for every thread.
+                let functions =
+                    cx.q.facts
+                        .get_or_init(|| FunctionFacts::of(&cx.q.functions));
+                let Some(shape) = site.shape(functions) else {
                     c.sites.insert(id, Entry::Never);
                     return Answer::Plain;
                 };

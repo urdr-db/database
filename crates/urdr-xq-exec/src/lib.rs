@@ -32,6 +32,7 @@ mod axis;
 mod building;
 mod compat;
 mod construct;
+mod division;
 pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
 pub use flwor::ORDER_KEYS;
 mod documents;
@@ -346,6 +347,39 @@ pub struct DynamicContext {
     /// both ways exist, so that one can be checked against the other. Off
     /// by default.
     pub old_evaluation: bool,
+    /// How many threads may work on the query at once (decision
+    /// `query-cores`). `None`, the default, is one thread and nothing
+    /// else changes. With a number, the turns of a `for` loop over a
+    /// variable's value that take long enough run on up to that many
+    /// threads, started for the loop and ended with it, and the result is
+    /// the same for every number, 1 included, at every run: the items,
+    /// what `fn:trace` writes and in which order, and the error of a
+    /// query that fails. It can differ from the result under `None` in
+    /// two things only: the names `fn:generate-id` gives the nodes of
+    /// trees the query builds, and the order of nodes of different trees
+    /// ([`urdr_xdm::Place`]). The memory limit of [`Self::interrupt`]
+    /// is counted for each thread as one thread would count it, so that
+    /// a query is over it on several threads exactly when it is on one:
+    /// what the threads hold together can be more than the limit, by up
+    /// to the limit for each thread.
+    ///
+    /// The host's documents ([`AvailableDocuments`]), its text
+    /// resources, its file access and its trace sink are asked by one
+    /// thread at a time, in the order one thread would ask them, though
+    /// not always by the same thread. What the host only answers from
+    /// (an index scan, a collation, a schema) may be asked by several
+    /// threads at once.
+    pub cores: Option<std::num::NonZeroUsize>,
+    /// How much work the turns still to come of a loop must be for
+    /// threads to be started for them under [`Self::cores`], in checks of
+    /// the stop signal, of which a turn makes one when it begins and one
+    /// for every function it calls and every node a path visits. `None`
+    /// is the evaluator's own measure, 4,096: starting a thread costs
+    /// about as much as a few hundred checks, and the turns of a loop
+    /// that is divided must each be worth recording. `Some(0)` starts
+    /// threads for every loop with two turns, whatever they cost. The
+    /// result of a query does not depend on it.
+    pub cores_from: Option<u64>,
     /// Receives what `fn:trace` writes: its label and value. `None`
     /// drops it. The XSLT processor uses it for `xsl:message`.
     pub trace: Option<Arc<dyn TraceSink>>,
@@ -580,22 +614,90 @@ const CLOCK_EVERY: u32 = 256;
 #[derive(Debug, Default)]
 struct InterruptState {
     stop: AtomicU8,
-    calls: AtomicU32,
     deadline: Option<Instant>,
     /// A flag set elsewhere that means "cancelled".
     cancelled: Option<Arc<AtomicBool>>,
-    /// Most bytes the query may hold in materialized items, if limited.
-    memory_limit: Option<usize>,
-    /// Bytes currently held, by the estimate of [`item_size`].
-    memory_used: AtomicUsize,
 }
 
 /// A stop signal for a running query, shared between the evaluator and
 /// whoever may stop it. The evaluator checks it at every node an axis step
 /// visits, so even a query that returns nothing for a long time stops
 /// promptly.
+///
+/// A clone shares everything: the signal, the count of checks and the
+/// memory count. A thread that runs a turn of a divided loop (decision
+/// `query-cores`) has an interrupt with the same signal and counts of
+/// its own, so that no two threads write the same count. It counts the
+/// memory it holds on from what the thread that came to the loop held
+/// there, as if it were that thread: so a query is over its limit on
+/// several threads exactly when it is on one, and what the threads hold
+/// together can be more than the limit, by up to the limit for each
+/// thread. Such a thread learns that the query was stopped at its next
+/// look at the clock.
 #[derive(Debug, Clone, Default)]
-pub struct Interrupt(Arc<InterruptState>);
+pub struct Interrupt(Arc<Own>);
+
+/// What the interrupt of one thread holds. It is one allocation, so that
+/// an interrupt, and with it a [`Reservation`], is one pointer, and a
+/// check reads nothing behind a second one: a reservation is made for
+/// every sequence a query materializes, and a check at every node.
+#[derive(Debug, Default)]
+struct Own {
+    /// Why the query was stopped, as this thread last saw it in the
+    /// state ([`Interrupt::seen`]).
+    stop: AtomicU8,
+    /// How many checks have been made, to read the clock once in a
+    /// while.
+    calls: AtomicU32,
+    /// Bytes currently held, by the estimate of [`item_size`], as this
+    /// interrupt's thread counts them.
+    held: AtomicUsize,
+    /// Most bytes the query may hold in materialized items, if limited.
+    memory_limit: Option<usize>,
+    /// The signal, the deadline and the flag of whoever may cancel.
+    state: Arc<InterruptState>,
+    /// The divided work this interrupt's thread does a part of, if it
+    /// does: the thread stops when its part is no longer wanted.
+    left: Option<Arc<Left>>,
+}
+
+/// Says that parts of a divided piece of work are no longer wanted: an
+/// earlier part failed, or whoever takes the result has enough. The
+/// threads that do the parts stop at their next look at the clock, as for
+/// a query that is cancelled; what they give is not looked at.
+#[derive(Debug, Default)]
+pub(crate) struct Left {
+    left: AtomicBool,
+    /// The divided work this one is a part of.
+    outer: Option<Arc<Left>>,
+}
+
+impl Left {
+    /// For work that is a part of `outer`.
+    pub(crate) fn inside(outer: Option<Arc<Left>>) -> Arc<Left> {
+        Arc::new(Left {
+            left: AtomicBool::new(false),
+            outer,
+        })
+    }
+
+    /// Says that the parts are no longer wanted.
+    pub(crate) fn leave(&self) {
+        self.left.store(true, Ordering::Relaxed);
+    }
+
+    /// Whether this work or one it is a part of was left.
+    pub(crate) fn is_left(&self) -> bool {
+        let mut work = Some(self);
+        while let Some(w) = work {
+            if w.left.load(Ordering::Relaxed) {
+                return true;
+            }
+            work = w.outer.as_deref();
+        }
+        false
+    }
+}
 
 impl Interrupt {
     /// An interrupt that never fires on its own.
@@ -623,12 +725,63 @@ impl Interrupt {
         cancelled: Option<Arc<AtomicBool>>,
         memory_limit: Option<usize>,
     ) -> Self {
-        Self(Arc::new(InterruptState {
-            deadline,
-            cancelled,
+        Interrupt(Arc::new(Own {
+            stop: AtomicU8::new(RUNNING),
+            calls: AtomicU32::new(0),
+            held: AtomicUsize::new(0),
             memory_limit,
-            ..InterruptState::default()
+            state: Arc::new(InterruptState {
+                deadline,
+                cancelled,
+                ..InterruptState::default()
+            }),
+            left: None,
         }))
+    }
+
+    /// An interrupt for a thread that does a part of the divided work
+    /// `left`, with this one's signal and counts of its own: it also
+    /// stops, as if cancelled, once that work is left. The query
+    /// itself is not stopped by that. The thread counts the memory it
+    /// holds for itself, on from what this thread holds now; if that
+    /// goes over the limit, the part fails with `urdr:LIMT0001` and the
+    /// query goes on until whoever divided the work raises that error
+    /// ([`Self::raised_by_part`]): an earlier part may fail first, or the
+    /// part may turn out not to be wanted.
+    pub(crate) fn for_part(&self, left: Arc<Left>) -> Interrupt {
+        Interrupt(Arc::new(Own {
+            stop: AtomicU8::new(self.seen()),
+            calls: AtomicU32::new(0),
+            held: AtomicUsize::new(self.0.held.load(Ordering::Relaxed)),
+            memory_limit: self.0.memory_limit,
+            state: Arc::clone(&self.0.state),
+            left: Some(left),
+        }))
+    }
+
+    /// Notes that `error`, which a part of divided work failed with, is
+    /// now the error of this thread's own work: if it is the memory
+    /// limit and this thread does no part of other divided work, the
+    /// query is stopped, as it is when one thread goes over the limit.
+    pub(crate) fn raised_by_part(&self, error: &DynamicError) {
+        if self.0.left.is_none()
+            && error.raised.is_none()
+            && error.namespace == URDR_NAMESPACE
+            && error.code == "LIMT0001"
+        {
+            self.stop(StopReason::OutOfMemory);
+        }
+    }
+
+    /// The divided work this interrupt's thread does a part of.
+    pub(crate) fn part_of(&self) -> Option<&Arc<Left>> {
+        self.0.left.as_ref()
+    }
+
+    /// How many checks have been made: a measure of the work the
+    /// thread has done that reads no clock.
+    pub(crate) fn checks(&self) -> u32 {
+        self.0.calls.load(Ordering::Relaxed)
     }
 
     /// Counts `bytes` more as held until the returned reservation is
@@ -637,9 +790,21 @@ impl Interrupt {
     /// # Errors
     /// `urdr:LIMT0001` at `span` if that takes the query over its memory
     /// limit; the query is then stopped.
+    #[inline]
     pub fn reserve(&self, bytes: usize, span: Span) -> Result<Reservation, DynamicError> {
+        if self.0.memory_limit.is_none() {
+            return Ok(Reservation {
+                interrupt: None,
+                bytes: 0,
+            });
+        }
+        self.reserve_counted(bytes, span)
+    }
+
+    /// [`Self::reserve`] for a query that has a memory limit.
+    fn reserve_counted(&self, bytes: usize, span: Span) -> Result<Reservation, DynamicError> {
         let mut r = Reservation {
-            interrupt: self.0.memory_limit.is_some().then(|| self.clone()),
+            interrupt: Some(self.clone()),
             bytes: 0,
         };
         r.grow(bytes, span)?;
@@ -653,10 +818,19 @@ impl Interrupt {
             StopReason::TimedOut => TIMED_OUT,
             StopReason::OutOfMemory => OUT_OF_MEMORY,
         };
-        let _ = self
-            .0
+        let state = &self.0.state;
+        let _ = state
             .stop
             .compare_exchange(RUNNING, code, Ordering::Relaxed, Ordering::Relaxed);
+        self.seen();
+    }
+
+    /// Why the query was stopped, as the state has it now, noted for
+    /// this thread's checks.
+    fn seen(&self) -> u8 {
+        let code = self.0.state.stop.load(Ordering::Relaxed);
+        self.0.stop.store(code, Ordering::Relaxed);
+        code
     }
 
     /// Why the query was stopped, if it was. Reads the clock.
@@ -664,18 +838,19 @@ impl Interrupt {
     pub fn reason(&self) -> Option<StopReason> {
         if self
             .0
+            .state
             .cancelled
             .as_ref()
             .is_some_and(|c| c.load(Ordering::Relaxed))
         {
             self.stop(StopReason::Cancelled);
         }
-        if let Some(deadline) = self.0.deadline {
+        if let Some(deadline) = self.0.state.deadline {
             if Instant::now() >= deadline {
                 self.stop(StopReason::TimedOut);
             }
         }
-        match self.0.stop.load(Ordering::Relaxed) {
+        match self.seen() {
             CANCELLED => Some(StopReason::Cancelled),
             TIMED_OUT => Some(StopReason::TimedOut),
             OUT_OF_MEMORY => Some(StopReason::OutOfMemory),
@@ -691,13 +866,14 @@ impl Interrupt {
     pub fn check(&self, span: Span) -> Result<(), DynamicError> {
         // The count is read and then written, not added to in one step.
         // An addition that no other thread can tear is the most costly
-        // instruction of a check, and one thread evaluates a query. Were
-        // two threads to check the same interrupt at once, some checks
-        // would go uncounted and the clock would be read a little later.
+        // instruction of a check, and each thread that evaluates a query
+        // has a count of its own ([`Self::for_part`]). Were two threads
+        // to check one interrupt at once, some checks would go uncounted
+        // and the clock would be read a little later.
         let calls = self.0.calls.load(Ordering::Relaxed);
         self.0.calls.store(calls.wrapping_add(1), Ordering::Relaxed);
         let stopped = if calls % CLOCK_EVERY == 0 {
-            self.reason()
+            self.reason().or_else(|| self.left_part())
         } else {
             match self.0.stop.load(Ordering::Relaxed) {
                 RUNNING => None,
@@ -712,9 +888,32 @@ impl Interrupt {
         }
     }
 
+    /// `Cancelled` for a thread whose part of a divided piece of work is
+    /// no longer wanted.
+    #[cold]
+    fn left_part(&self) -> Option<StopReason> {
+        self.0
+            .left
+            .as_ref()
+            .is_some_and(|left| left.is_left())
+            .then_some(StopReason::Cancelled)
+    }
+
+    /// [`Self::check`] by a thread that has waited: it reads the clock
+    /// every time.
+    ///
+    /// # Errors
+    /// The stop reason, as an error raised at `span`.
+    pub(crate) fn look(&self, span: Span) -> Result<(), DynamicError> {
+        match self.reason().or_else(|| self.left_part()) {
+            None => Ok(()),
+            Some(reason) => Err(DynamicError::stopped(reason, span)),
+        }
+    }
+
     /// `Err` once the query was stopped, without reading the clock.
     fn check_stopped(&self, span: Span) -> Result<(), DynamicError> {
-        match self.0.stop.load(Ordering::Relaxed) {
+        match self.seen() {
             RUNNING => Ok(()),
             CANCELLED => Err(DynamicError::stopped(StopReason::Cancelled, span)),
             TIMED_OUT => Err(DynamicError::stopped(StopReason::TimedOut, span)),
@@ -740,17 +939,29 @@ impl Reservation {
     /// # Errors
     /// `urdr:LIMT0001` at `span` if that takes the query over its memory
     /// limit; the query is then stopped.
+    #[inline]
     pub fn grow(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
+        if self.interrupt.is_none() {
+            return Ok(());
+        }
+        self.grow_counted(bytes, span)
+    }
+
+    /// [`Self::grow`] for a query that has a memory limit.
+    fn grow_counted(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
         let Some(interrupt) = &self.interrupt else {
             return Ok(());
         };
-        let state = &interrupt.0;
-        let Some(limit) = state.memory_limit else {
+        let Some(limit) = interrupt.0.memory_limit else {
             return Ok(());
         };
         self.bytes += bytes;
-        let used = state.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let used = interrupt.0.held.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if used > limit {
+            if interrupt.0.left.is_some() {
+                // A part of divided work: the error is the part's.
+                return Err(DynamicError::stopped(StopReason::OutOfMemory, span));
+            }
             interrupt.stop(StopReason::OutOfMemory);
         }
         interrupt.check_stopped(span)
@@ -766,13 +977,12 @@ impl Reservation {
         let Some(interrupt) = &self.interrupt else {
             return true;
         };
-        let state = &interrupt.0;
-        let Some(limit) = state.memory_limit else {
+        let Some(limit) = interrupt.0.memory_limit else {
             return true;
         };
-        let used = state.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
+        let used = interrupt.0.held.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if used > limit {
-            state.memory_used.fetch_sub(bytes, Ordering::Relaxed);
+            interrupt.0.held.fetch_sub(bytes, Ordering::Relaxed);
             return false;
         }
         self.bytes += bytes;
@@ -783,10 +993,7 @@ impl Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(interrupt) = &self.interrupt {
-            interrupt
-                .0
-                .memory_used
-                .fetch_sub(self.bytes, Ordering::Relaxed);
+            interrupt.0.held.fetch_sub(self.bytes, Ordering::Relaxed);
         }
     }
 }

@@ -737,27 +737,123 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
     {
         return Ok(returned(&found));
     }
-    // What a call can be observed to do besides returning: new nodes
-    // (counted on every thread, so work elsewhere can only stop a result
-    // from being kept) and `fn:trace` output.
-    let observed = || (urdr_xdm::TreeId::allocated(), cx.q.traces.get());
-    let before = observed();
-    let out = invoke(f, body, args, cx, span)?;
-    if let Some(key) = key
-        && (f.memo == urdr_xq_plan::Memo::Always || before == observed())
-    {
-        let kept = match &out {
-            Returned::Single(None) => Sequence::empty(),
-            Returned::Single(Some(item)) => Sequence::one(item.clone()),
-            Returned::List(items) => Sequence::from(items.clone()),
+    let Some(key) = key else {
+        return invoke(f, body, args, cx, span);
+    };
+    let always = f.memo == urdr_xq_plan::Memo::Always;
+    let kept = |out: &Returned| match out {
+        Returned::Single(None) => Sequence::empty(),
+        Returned::Single(Some(item)) => Sequence::one(item.clone()),
+        Returned::List(items) => Sequence::from(items.clone()),
+    };
+    let mark = Mark::here(cx);
+    // A result that is kept with its new nodes is computed by the turn
+    // of a divided loop one thread would compute it in. A turn that is
+    // behind does not wait for that before it knows it must: it
+    // computes ahead of its turn, and when that made no node and wrote
+    // nothing (the table of a key, say), the result is the same
+    // whichever turn computed it, even two at once.
+    let ahead = always && cx.q.apart().is_behind();
+    let out = if ahead {
+        let out = {
+            let _ahead = cx.q.apart().ahead();
+            invoke(f, body, args.clone(), cx, span)
         };
+        match out {
+            Ok(out) if mark.unseen(cx) => out,
+            Ok(out) => {
+                // It made nodes or wrote something: it is the call's
+                // result only if no earlier turn has one. What it wrote
+                // is held back until that is known.
+                let held =
+                    cx.q.apart()
+                        .come_to_front_holding(mark.given, cx.q.ctx, span)?;
+                if let Some(found) = cx.q.memo(&key) {
+                    mark.back(cx);
+                    return Ok(returned(&found));
+                }
+                cx.q.apart().give_back(held);
+                out
+            }
+            Err(_) => {
+                // It came to a step that needs the front, which gives it
+                // up ([`crate::division::Apart::ahead`]), or it failed.
+                // Either way it is as if it had not begun: the turn
+                // comes to the front and looks again. One thread may
+                // have found the result of an earlier turn here, where
+                // this computation failed for a reason of its own (it
+                // was nested too deeply, say); if not, the computation
+                // fails again, now in its turn.
+                mark.back(cx);
+                cx.q.come_to_front(span)?;
+                if let Some(found) = cx.q.memo(&key) {
+                    return Ok(returned(&found));
+                }
+                invoke(f, body, args, cx, span)?
+            }
+        }
+    } else {
+        invoke(f, body, args, cx, span)?
+    };
+    // What a call can be observed to do besides returning: new nodes
+    // and `fn:trace` output. Both are counted for this thread, with what
+    // the turns of its loops made and wrote on other threads, so the
+    // work of another turn beside this call does not stop its result
+    // from being kept.
+    let unseen = mark.unseen(cx);
+    if unseen {
+        // Whether such a call finds its result kept or computes it
+        // depends on what other threads have done: it leaves no count
+        // taken, so the places of the trees made after it do not.
+        urdr_xdm::Place::count_back(mark.count);
+    }
+    if always || unseen {
         // Another thread may have kept a result for this call first:
         // that one is the call's result for the whole run.
-        if let Some(first) = cx.q.keep_memo(key, kept) {
+        if let Some(first) = cx.q.keep_memo(key, kept(&out)) {
             return Ok(returned(&first));
         }
     }
     Ok(out)
+}
+
+/// Where a thread was before a call of a `memo` function: what tells
+/// afterwards whether the call can be observed to have done anything
+/// but return, and what puts the thread back there.
+struct Mark {
+    /// The trees the thread had made ([`urdr_xdm::TreeId::made_here`]).
+    made: u64,
+    /// What `fn:trace` had written.
+    traces: u64,
+    /// The next count of the place scope the thread is in.
+    count: Option<u64>,
+    /// How much its turn of a divided loop had given and not handed on.
+    given: usize,
+}
+
+impl Mark {
+    fn here(cx: &Cx<'_>) -> Mark {
+        Mark {
+            made: urdr_xdm::TreeId::made_here(),
+            traces: cx.q.traces.get(),
+            count: urdr_xdm::Place::counted(),
+            given: cx.q.apart().given(),
+        }
+    }
+
+    /// Whether the thread has made no tree and written nothing since.
+    fn unseen(&self, cx: &Cx<'_>) -> bool {
+        self.made == urdr_xdm::TreeId::made_here() && self.traces == cx.q.traces.get()
+    }
+
+    /// Puts the thread back: what it made since is dropped by now, what
+    /// it wrote is forgotten, and its counts are as they were.
+    fn back(&self, cx: &Cx<'_>) {
+        cx.q.apart().forget(self.given);
+        cx.q.traces.set(self.traces);
+        urdr_xdm::TreeId::made_here_back(self.made);
+        urdr_xdm::Place::count_back(self.count);
+    }
 }
 
 /// Calls a function item, map or array with evaluated arguments.
@@ -1226,6 +1322,34 @@ fn answered_here(f: &BuiltinFunction) -> bool {
     }
 }
 
+/// Whether a call of `f` reads or writes what every thread of a run
+/// shares beyond the values kept once (the documents the host hands
+/// out, the result documents, the scores of a full-text search, the
+/// programs of the run), or reads or writes outside the run (a file,
+/// another transformation). A turn of a divided loop that runs apart
+/// from the turns before it makes such a call only once they have ended
+/// ([`crate::eval::Query::come_to_front`]), so the call finds what one
+/// thread would have found and leaves what one thread would have left.
+/// A function of [`answered_here`] that is not listed computes its
+/// result from its arguments and from what the thread has to itself.
+fn takes_its_turn(f: &BuiltinFunction) -> bool {
+    match f.namespace {
+        Namespace::Fn => {
+            matches!(
+                f.local,
+                "load-xquery-module" | "transform" | "random-number-generator"
+            ) || crate::documents::FUNCTIONS.contains(&f.local)
+                || crate::resources::FUNCTIONS.contains(&f.local)
+        }
+        Namespace::Urdr => matches!(
+            f.local,
+            "use-accumulators" | "result-document" | "result-documents"
+        ),
+        Namespace::Ft | Namespace::Xpath | Namespace::File => true,
+        Namespace::Map | Namespace::Array | Namespace::Math | Namespace::Validate => false,
+    }
+}
+
 /// The functions of the `fn` namespace that [`higher_order`] evaluates.
 const HIGHER_ORDER: &[&str] = &[
     "for-each",
@@ -1463,6 +1587,12 @@ pub(crate) fn builtin(
     if Known::of(f).is_some_and(|known| known.plain) {
         let args: Vec<Sequence> = args.into_iter().map(Sequence::from).collect();
         return library(f, &args, cx, span).map(|out| out.iter().cloned().collect());
+    }
+    // In a turn of a divided loop, a function that reads or writes what
+    // the whole run shares, or something outside the run, is called
+    // where one thread would call it.
+    if takes_its_turn(f) {
+        cx.q.come_to_front(span)?;
     }
     // Every function treated in a way of its own below is listed in
     // `answered_here`.

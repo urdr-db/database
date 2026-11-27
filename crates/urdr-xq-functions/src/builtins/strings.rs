@@ -322,15 +322,52 @@ thread_local! {
     static REGEXES: RefCell<Kept> = RefCell::new(HashMap::new());
 }
 
+/// The compiled regular expressions of every thread, by pattern and
+/// flags: where a thread that has not compiled a pattern looks before
+/// it compiles it. A query that divides its work between threads starts
+/// them as it goes, and each would otherwise compile every pattern of
+/// the query again.
+static SHARED: std::sync::Mutex<Option<Shared>> = std::sync::Mutex::new(None);
+
+/// What [`SHARED`] holds.
+type Shared = HashMap<(Arc<str>, Arc<str>), Regex>;
+
+/// Most compiled regular expressions the threads keep together.
+const SHARED_REGEXES: usize = 256;
+
+/// `pattern` with `flags` compiled, from the ones any thread compiled
+/// before, or compiled now and kept for the others.
+fn shared(key: &(Arc<str>, Arc<str>)) -> Result<Regex, RegexError> {
+    let lock = || {
+        SHARED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    if let Some(re) = lock().as_ref().and_then(|kept| kept.get(key)) {
+        return Ok(re.clone());
+    }
+    // Compiled outside the lock: two threads may compile one pattern at
+    // the same time, and both get the same thing.
+    let re = Regex::new(&key.0, &key.1)?;
+    let mut kept = lock();
+    let kept = kept.get_or_insert_with(HashMap::new);
+    if kept.len() >= SHARED_REGEXES {
+        kept.clear();
+    }
+    kept.insert(key.clone(), re.clone());
+    Ok(re)
+}
+
 /// `pattern` with `flags`, compiled, or taken from the ones this thread
-/// compiled before. A compiled pattern matches the same way each time,
-/// so reusing it changes no result.
+/// compiled before, or another thread did ([`shared`]). A compiled
+/// pattern matches the same way each time, so reusing it changes no
+/// result.
 pub(super) fn compiled(pattern: &Arc<str>, flags: &Arc<str>) -> Result<Rc<Regex>, RegexError> {
     let key = (pattern.clone(), flags.clone());
     if let Some(re) = REGEXES.with(|kept| kept.borrow().get(&key).cloned()) {
         return Ok(re);
     }
-    let re = Rc::new(Regex::new(pattern, flags)?);
+    let re = Rc::new(shared(&key)?);
     REGEXES.with(|kept| {
         let mut kept = kept.borrow_mut();
         if kept.len() >= KEPT_REGEXES {
@@ -420,5 +457,35 @@ mod tests {
         assert!(REGEXES.with(|kept| kept.borrow().len()) <= KEPT_REGEXES);
         let back = compiled(&s("[^\\p{L}]+"), &s("")).unwrap();
         assert_eq!(back.replace("a, b", " ").unwrap(), "a b");
+    }
+
+    /// A pattern one thread compiled is there for a thread started
+    /// later, and the table they share stays bounded.
+    #[test]
+    fn a_pattern_another_thread_compiled_is_not_compiled_again() {
+        let s = |v: &str| Arc::<str>::from(v);
+        let key = (s("shared-[0-9]+-only-here"), s("i"));
+        let held = |key: &(Arc<str>, Arc<str>)| {
+            SHARED
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|kept| kept.contains_key(key))
+        };
+        assert!(!held(&key));
+        let there = key.clone();
+        std::thread::spawn(move || {
+            let re = compiled(&there.0, &there.1).unwrap();
+            assert!(re.is_match("SHARED-12-only-here").unwrap());
+        })
+        .join()
+        .unwrap();
+        assert!(held(&key));
+        let re = compiled(&key.0, &key.1).unwrap();
+        assert!(re.is_match("shared-7-only-here").unwrap());
+        for n in 0..2 * SHARED_REGEXES {
+            compiled(&s(&format!("y{{{n}}}")), &s("")).unwrap();
+        }
+        assert!(SHARED.lock().unwrap().as_ref().unwrap().len() <= SHARED_REGEXES);
     }
 }

@@ -1997,9 +1997,10 @@ kept is the value for the whole run: a thread that computed another
 gives its own up and takes that one, so a node the value holds is one
 node whoever reads it.
 
-One thread still evaluates a query, so nothing a query gives changes.
-Only the function items of a kept run can be called from several
-threads at once, each call in a run of its own. Instructions per item are the same as
+One thread evaluates a query unless the host lets it use more
+([the turns of a loop on several threads](#the-turns-of-a-loop-on-several-threads)).
+The function items of a kept run can be called from several threads at
+once, each call in a run of its own. Instructions per item are the same as
 before the split ([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
 
 ### Where a tree was made
@@ -2013,7 +2014,7 @@ Where the work of a query is divided between threads (decision
 `query-cores`, "the same on every run"), the trees of one turn of a loop
 are made while those of another are, and a count of the process would
 number them in whatever order the threads happened to run. So a turn
-will make its trees inside a scope (`urdr_xdm::Place::enter`), and a
+makes its trees inside a scope (`urdr_xdm::Place::enter`), and a
 tree made in a scope gets a place: a row of numbers that says where in
 the query it was made.
 
@@ -2035,7 +2036,7 @@ number 812 has the place `812, 4, 2`, and `generate-id` of its root is
 The counts for nodes built in place are there because the same code can
 run two ways. The content of a constructor is built straight into the
 open node where that gives the node a copy would be, and is built apart
-and copied where it does not; and a turn of a divided loop will build
+and copied where it does not; and a turn of a divided loop builds
 into the loop's tree when it is its turn, and apart when it runs ahead
 of an earlier one. Which way it went must not show. Each constructor
 takes exactly one count either way, when it begins, so every tree made
@@ -2055,15 +2056,174 @@ same numbers whatever is made beside it. A tree keeps both in a
 tree with the types `construction preserve` keeps, or an update kept)
 answers with that one's place.
 
-Nothing enters a scope yet: one thread evaluates a query, no tree has a
-place, and every number and name is what it was. The tests enter scopes
-themselves (`tree_places` in the evaluator's tests, for every way a
-query makes a tree). What a divided loop will still have to settle is
-the place of a tree that belongs to the whole run and not to a turn: the
-value of a global variable, a result of a `memo` function, a document
-read with `fn:doc`. Whichever turn asks first makes it, so its place
-must come from what it is, not from that turn. That comes with the step
-that divides loops. A stored document keeps a plain number for now.
+Without `DynamicContext::cores` nothing enters a scope: no tree has a
+place, and every number and name is what it was. With it, each turn of a
+loop that may be divided runs in a scope
+([below](#the-turns-of-a-loop-on-several-threads)). The first number of
+such a place is a tree number of the process, as the numbers always
+were: it says how many trees the process had made before, so two runs
+give the same names when they start from the same count, and the
+numbers after it are the same at every run. A tree that belongs to the
+whole run and not to a turn (the value of a global variable, a result of
+a `memo` function, a document the host parses when `fn:doc` asks for it)
+is made by the turn one thread would make it in, in that turn's scope,
+so its place is the same at every run too. A stored document keeps a
+plain number.
+
+### The turns of a loop on several threads
+
+A host may let a query use several threads (`DynamicContext::cores`,
+decision `query-cores`). `None`, the default, is one thread, and nothing
+on this page before this section changes. With a number, a `for` loop
+over the value of a variable, in a function body that runs from its
+prepared steps, is run by `Run::turns` (`division.rs`):
+
+- Every turn runs in a scope of its own, so the trees it makes have
+  places ([above](#where-a-tree-was-made)).
+- The thread that came to the loop runs turn after turn *in place*, as
+  it always did, and counts how much work the turns are: the checks of
+  the stop signal they make, of which there is one for every turn, every
+  call and every node a path visits. No clock is read.
+- When the turns still to come are expected to be worth it
+  (`DynamicContext::cores_from`, 4,096 checks unless the host says
+  otherwise) and the run may have another thread, it starts helpers for
+  the loop, up to the number of threads the run may still take. They end
+  with the loop.
+- From then on a helper takes the next turn no one has taken and runs
+  it *apart*: it keeps what the turn gives on a *tape*, in order: the
+  items, what `fn:trace` wrote, and at the end the updates the turn
+  asked for. The thread that came to the loop is the *front*. It hands
+  the tapes on in the order of the turns, to whoever takes the loop's
+  items (the open node of a constructor, or the taker of a value), and
+  whenever the earliest turn not yet handed on has not been taken by a
+  helper, it runs that turn itself, in place.
+- The helpers leave a turn for the front. While the front runs a turn
+  in place, each helper runs about one turn too, and those tapes are
+  what the front hands on next. The turn after them is kept for the
+  front, which runs it in place when it gets there. Without that the
+  front would come to a turn a helper is still running and wait, and a
+  loop on two threads would be run by one. When the helpers are further
+  ahead than that already, no turn is kept: the front has tapes enough
+  to hand on.
+
+A loop inside a turn is divided the same way, by the thread that runs
+the turn, which is then the front of that loop.
+
+What cannot be told from the result is which thread ran a turn, and
+whether a turn ran before an earlier one had ended:
+
+- **The order of everything a query gives.** Items, traces and messages
+  reach the taker and the host in the order of the turns. An error the
+  taker raises for an item (an attribute after a child, two attributes
+  of one name) is raised when that item is handed on, so it is the
+  error one thread raises, at the same item. Of two turns that fail, the
+  earlier one's error is raised, after everything before it was handed
+  on. A taker that has enough (`(…)[1]`, `exists(…)`) stops the loop at
+  the item where it would have stopped it.
+- **What is done once for the run.** The first computation of a global
+  variable, a call of `fn:doc`, `fn:collection`, `fn:unparsed-text`,
+  `fn:transform`, `fn:load-xquery-module`, `xpath:evaluate`, a
+  full-text search, a file function, `urdr:result-document`, a call
+  into a kept run: each reads or writes something every turn can see.
+  A turn that runs apart first *comes to the front*: it hands on its
+  tape so far and waits until every earlier turn has ended and been
+  handed on, and its own tape too. Then it is where one thread would
+  be, looks again whether the value is there by now, and goes on. So
+  such a value is computed by the turn one thread computes it in, with
+  its traces at that place, and a later turn that needs it waits for
+  that turn.
+- **Results of `memo` functions.** A turn that waits for every turn
+  before it runs after them, not beside them, so a loop whose every
+  turn came to the front would be run by one thread at a time. The
+  turns of a stylesheet nearly all need the table of a key or of
+  `xsl:number`, which are `memo` results. So a turn that is not at the
+  front and finds no result for a call computes it *ahead of its
+  turn*, at once, and looks afterwards at what the computation did:
+  - It made no tree and wrote nothing, which is so for a table: the
+    result is the same whichever turn computes it, and even when two
+    do at once. It is kept, the first one for every thread, and no
+    turn has waited.
+  - It made a tree or wrote a trace. Then it is the call's result only
+    if no earlier turn has one. The turn comes to the front, with what
+    the computation wrote held back from its tape, and looks again. If
+    an earlier turn has kept a result, that is the call's result, and
+    the turn is put back where it was before the call: what was written
+    is dropped, the trees are dropped, and its counts are as they were.
+    If none has, this computation is the one a single thread would have
+    made here, and what it wrote is given to the tape after all.
+  - It came to a step that needs the front (the first reading of a
+    global variable, say), or it failed. A step that needs the front
+    fails inside a computation ahead of the turn, with an error no
+    `catch` takes. The turn is put back where it was, comes to the
+    front, looks again, and computes there if the result is still
+    missing. A computation that failed for a reason of its own fails
+    again there, now where one thread has it fail. (It may also not
+    fail: one thread may have found a result of an earlier turn here,
+    where the computation ahead was nested too deeply.)
+
+  A result that is kept only when nothing can tell it from another
+  (`memo-unobserved`, every `xsl:function`) is computed where it is
+  called, as on one thread. What tells is counted for the thread
+  (`TreeId::made_here`, with the trees the helpers of its own loops
+  made), so the work of the turn beside it does not stop a result from
+  being kept.
+
+  Whether a call finds its result or computes it now depends on what
+  other threads did, so a computation nothing can tell from none must
+  leave no mark on the places of the trees its turn makes afterwards.
+  It can take counts of the turn's scope without making a tree (a loop
+  inside it that is divided takes one), so when it has made no tree
+  the count is put back (`Place::count_back`).
+- **Limits.** A helper counts nested calls on from the count of the
+  thread that came to the loop, and measures its stack as if that
+  thread's use were on it (`stack::go_on`), so `urdr:LIMT0002` comes at
+  the same depth. It counts the memory it holds on from what that
+  thread held at the loop, so `urdr:LIMT0001` comes for the same turn;
+  what all threads hold together can therefore be more than the limit,
+  by up to the limit for each thread.
+- **Turns that are no longer wanted.** When a turn fails or the taker
+  has enough, the later turns are left: their threads stop at their next
+  look at the clock, as a cancelled query does, and their tapes are
+  dropped. A turn that was waiting to come to the front is let go
+  without having done what it waited to do.
+
+No two threads wait for each other. A thread waits only for a turn
+before its own (to come to the front, or for room when 64 turns are
+begun and not handed on, or when its tape holds 1,024 entries), and the
+earliest turn that has not ended waits for no one. A thread that waits
+still looks at its stop signal every 20 ms, and gives its share of the
+run's threads away while it waits, so the threads of a loop inside a
+turn can use it.
+
+A turn in place and a turn apart compute the same things in the same
+order. They differ in how a node a constructor makes reaches the open
+node of the loop's taker: built straight into it, or built as a tree and
+copied there when the tape is handed on, which is what a value that is
+not built in place always did. So a loop whose turns are all short stays
+on one thread and copies nothing, and the first turns of every loop are
+in place.
+
+A helper is a new thread, which has nothing of what a thread keeps to
+itself. What costs much to work out and is the same for every thread is
+therefore kept for all of them: what each function of a program does
+(`FunctionFacts`, once for the program, which reads every function of a
+stylesheet), and compiled regular expressions (behind each thread's own
+table, one for the process). A helper still builds its own indexes of
+filters (`keyed.rs`) and reads each global variable and `memo` result
+once from the run's table.
+
+What a divided loop does not do yet: a loop over a path or another
+expression is not divided (only a variable's value, which is how the
+XSLT processor writes `xsl:apply-templates` and `xsl:for-each`), nor a
+loop in code that does not run from prepared steps (the body of a query
+outside any function where it has no step, XPath 1.0 compatibility). A
+stylesheet does not ask for cores yet; the server setting and the
+request option come with the next step.
+
+The tests are `divided_loops` in the evaluator's tests, and every test
+that compares the two ways of running a function body
+(`prepared_steps`) now also compares one thread with two and four, with
+threads started for every loop that has two turns.
 
 ## Evaluation (P1-03, decision 27)
 
@@ -2276,9 +2436,13 @@ interrupt at each node it visits, so even a query that has not produced a
 result yet stops within a few hundred nodes. A check counts itself and
 reads one flag; the clock and the host's flag are read at the first check
 and then once every 256 checks. The count is read and written, not added
-to in one step that no other thread could tear: one thread evaluates a
-query, and such an addition cost more than the rest of the check (a
-quarter of a turn of a short loop). A step whose nodes the
+to in one step that no other thread could tear: each thread that
+evaluates a query has a count of its own, and such an addition cost more
+than the rest of the check (a quarter of a turn of a short loop). A
+thread that runs turns of a divided loop
+([below](#the-turns-of-a-loop-on-several-threads)) also has its own copy
+of the flag, so that a check reads one allocation; it learns that the
+query was stopped when it next reads the clock. A step whose nodes the
 tree finds itself (the `descendant` axes of a parsed tree, below) checks
 at each node found, and each time the tree has read 1,024 nodes without
 finding one.

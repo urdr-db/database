@@ -195,8 +195,39 @@ impl<'a> Run<'a> {
         else {
             return Ok(());
         };
-        let interrupt = &self.ctx().interrupt;
         let at = input.span;
+        // The turns of a loop over a variable's value may run on several
+        // threads ([`crate::division`]): a turn in place builds into the
+        // open node, and what a turn apart gave is added item by item.
+        if self.cx.divides()
+            && let StepKind::Place(from) = &input.kind
+            && !(*allowing_empty && self.place(*from).is_empty())
+        {
+            let items = self.place(*from).clone();
+            let each = crate::division::Each {
+                place: *place,
+                position: *position,
+                var,
+                item_ty: item_ty.as_ref(),
+                at,
+                body,
+            };
+            return self
+                .turns(&items, &each, &mut |run, out| {
+                    match out {
+                        crate::division::Out::Here(_) => {
+                            run.build(body, b, w, previous_atomic)?;
+                        }
+                        crate::division::Out::Item(item) => {
+                            b.item(item, previous_atomic, w.copy, w.at)
+                                .map_err(|e| placed(e, &run.cx, w.outer))?;
+                        }
+                    }
+                    Ok(Flow::More)
+                })
+                .map(|_| ());
+        }
+        let interrupt = &self.ctx().interrupt;
         let mut seen = 0usize;
         self.push(input, &mut |run, item| {
             // Each turn is a chance to stop a long-running query.
