@@ -37,6 +37,10 @@ pub(crate) struct Body {
     /// Check `xsl:assert` instructions.
     #[serde(default)]
     assertions: bool,
+    /// Most threads the transformation may use; 0 for the server's
+    /// number.
+    #[serde(default)]
+    cores: u32,
 }
 
 /// A stored document, or a text sent as if it were stored at `path`.
@@ -138,6 +142,7 @@ pub(crate) async fn run(
         initial_mode: body.initial_mode,
         timeout_ms: body.timeout_ms,
         assertions: body.assertions,
+        cores: body.cores,
     };
     let session = api.engine.session(&caller.user);
     let (output, messages) = blocking(move || {

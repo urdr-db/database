@@ -33,7 +33,7 @@ the right the logged-in user must have; without it the call fails with
 | `db.explain(query, options)` | The query's plan as text, without running it. [Explain](queries.md#seeing-how-a-query-runs-explain) |
 
 Options: `context`, `variables`, `language`, `languageVersion`,
-`output`, `parameters`, `timeoutMs`, `signal`
+`output`, `parameters`, `timeoutMs`, `cores`, `signal`
 ([every query option](queries.md#every-query-option)).
 
 ## XSLT
@@ -44,8 +44,8 @@ Options: `context`, `variables`, `language`, `languageVersion`,
 
 `stylesheet` and `options.source` are `{ database, path }` or
 `{ database, path, text }`. Options: `source`, `parameters`,
-`initialTemplate`, `initialMode`, `timeoutMs`, `signal`, `onMessage`,
-`assertions` ([every transform option](xslt.md#every-transform-option)).
+`initialTemplate`, `initialMode`, `timeoutMs`, `cores`, `signal`,
+`onMessage`, `assertions` ([every transform option](xslt.md#every-transform-option)).
 
 ## Databases, collections and documents
 
@@ -145,6 +145,6 @@ Explained in [Users, security and limits](../security.md). All need
 | --- | --- |
 | `DEFAULT_PORT` | `7878` |
 | `CLIENT_VERSION` | The package version, such as `"0.3.1"`. |
-| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 15 }`. |
+| `PROTOCOL_VERSION` | The newest protocol version the client speaks, `{ major: 1, minor: 16 }`. |
 | `MIN_PASSWORD_LENGTH` | `8` |
 | `BULK_IMPORT_BYTES`, `COMPACT_AFTER_IMPORT_BYTES` | 16 MiB: the import size from which bulk mode and compaction start. |

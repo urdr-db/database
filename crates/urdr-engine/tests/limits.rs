@@ -314,4 +314,45 @@ fn the_engine_takes_the_evaluators_number_of_threads_when_none_is_set() {
         ..QueryLimits::default()
     };
     assert_eq!(limits.threads(), three);
+    // A request can ask for fewer, never for more; 0 asks for nothing.
+    let n = |n: usize| std::num::NonZeroUsize::new(n);
+    assert_eq!(limits.threads_for(0), three);
+    assert_eq!(limits.threads_for(1), n(1));
+    assert_eq!(limits.threads_for(2), n(2));
+    assert_eq!(limits.threads_for(3), three);
+    assert_eq!(limits.threads_for(64), three);
+    assert_eq!(limits.threads_for(u32::MAX), three);
+}
+
+#[test]
+fn a_request_for_fewer_threads_gives_the_same() {
+    let (_dir, s) = limited(QueryLimits {
+        cores: std::num::NonZeroUsize::new(4),
+        ..QueryLimits::default()
+    });
+    let query = "declare function local:r($s) { \
+                   for $x in $s return <r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; \
+                 let $r := local:r(1 to 3000) \
+                 return (count($r), string($r[3000]), \
+                         every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+    let run = |cores: u32| -> Vec<Vec<u8>> {
+        let request = QueryRequest {
+            query: query.into(),
+            output_method: Some(OutputMethod::Xml),
+            cores,
+            ..QueryRequest::default()
+        };
+        s.execute(&request, &CancelToken::new())
+            .unwrap()
+            .map(|item| item.unwrap().data)
+            .collect()
+    };
+    let whole = run(0);
+    assert_eq!(
+        whole,
+        [b"3000".to_vec(), b"2460000".to_vec(), b"true".to_vec()]
+    );
+    for cores in [1, 2, 4, 9] {
+        assert_eq!(run(cores), whole, "{cores} threads");
+    }
 }

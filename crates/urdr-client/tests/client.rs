@@ -1183,6 +1183,42 @@ async fn transform_returns_messages_also_when_it_fails() {
 }
 
 #[tokio::test]
+async fn a_request_may_ask_for_fewer_threads() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    // A query and a stylesheet with a loop long enough to be handed to
+    // other threads: the same result for every number asked for
+    // (protocol 1.16).
+    let rows = "declare function local:r($s) { for $x in $s return <r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; let $r := local:r(1 to 3000) return (count($r), string($r[3000]), every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+    let texts = |r: urdr_client::QueryResult| -> Vec<String> {
+        r.items.iter().map(urdr_client::Item::text).collect()
+    };
+    let whole = texts(db.query(&Query::new(rows)).await.unwrap());
+    assert_eq!(whole, ["3000", "2460000", "true"]);
+    for cores in [1, 2, 1000] {
+        let asked = db.query(&Query::new(rows).cores(cores)).await.unwrap();
+        assert_eq!(texts(asked), whole, "{cores} threads");
+    }
+    let sheet = br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+        <xsl:output method="text"/>
+        <xsl:template name="xsl:initial-template">
+          <xsl:variable name="rows" as="element()*">
+            <xsl:for-each select="1 to 3000"><r n="{.}"><xsl:value-of select="sum(for $i in 1 to 40 return $i * .)"/></r></xsl:for-each>
+          </xsl:variable>
+          <xsl:value-of select="count($rows), $rows[3000], every $i in 2 to 3000 satisfies $rows[$i - 1] &lt;&lt; $rows[$i]"/>
+        </xsl:template>
+      </xsl:stylesheet>"#;
+    let t = Transform::sent("dict", "rows.xsl", sheet);
+    let whole = db.transform(&t).await.unwrap()[0].text();
+    assert_eq!(whole, "3000 2460000 true");
+    for cores in [1, 2, 1000] {
+        let asked = db.transform(&t.clone().cores(cores)).await.unwrap()[0].text();
+        assert_eq!(asked, whole, "{cores} threads");
+    }
+}
+
+#[tokio::test]
 async fn transactions_commit_roll_back_and_conflict() {
     let server = start().await;
     let mut db = admin(&server).await;

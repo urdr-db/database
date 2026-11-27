@@ -95,10 +95,11 @@ curl -X PUT -H 'Content-Type: application/xml' -H 'If-Match: "1f40"' --data-bina
  "context": {"database": "dict", "path": "haller/1.xml"},
  "variables": {"word": "všemír"},
  "timeout_ms": 5000,
+ "cores": 1,
  "timezone": "+01:00"}
 ```
 
-Only `query` is required. `language` is `xquery` (the default) or `xpath`. `context` names the document that is the initial context item. `timezone` is the implicit timezone for this query, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it. Without it the server's `timezone` setting holds, which is UTC unless configured (decision `implicit-timezone`). `variables` binds external variables by local name, or `Q{uri}name`. A value can be:
+Only `query` is required. `language` is `xquery` (the default) or `xpath`. `context` names the document that is the initial context item. `cores` is the most threads the query runs the turns of its loops on: without it, or with 0, the server's number holds (`limits.query_cores`), and a request can ask for fewer, never for more. The answer is the same for every number (decision `query-cores`). `timezone` is the implicit timezone for this query, an offset such as `+01:00`, `-05:00` or `Z`: dates and times written without a timezone are taken to be in it, and `current-dateTime()` reports it. Without it the server's `timezone` setting holds, which is UTC unless configured (decision `implicit-timezone`). `variables` binds external variables by local name, or `Q{uri}name`. A value can be:
 - a string, number or boolean;
 - an array, which is a sequence;
 - `null`, which is the empty sequence;
@@ -168,7 +169,7 @@ Every query answer carries `Urdr-Documents-Changed`: how many stored documents a
  "timeout_ms": 5000}
 ```
 
-Only `stylesheet`, with `database` and `path`, is required. Either object may add `"text"`: the document's text, sent instead of stored and read as if stored at its path, so the stylesheet's imports and includes resolve as they would for the stored one. A source may also be only `{"text": "…"}`. Without a source the stylesheet needs an initial template: `initial_template` names one (`main` or `Q{uri}main`), and `initial_mode` picks the mode templates are applied in. `parameters` sets the stylesheet's top-level `xsl:param`s, written as query variables are. `"assertions": true` checks `xsl:assert` instructions, which are off otherwise. Imports, includes and relative `doc()` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Running needs `read` on the stylesheet, its modules and the source.
+Only `stylesheet`, with `database` and `path`, is required. Either object may add `"text"`: the document's text, sent instead of stored and read as if stored at its path, so the stylesheet's imports and includes resolve as they would for the stored one. A source may also be only `{"text": "…"}`. Without a source the stylesheet needs an initial template: `initial_template` names one (`main` or `Q{uri}main`), and `initial_mode` picks the mode templates are applied in. `parameters` sets the stylesheet's top-level `xsl:param`s, written as query variables are. `"assertions": true` checks `xsl:assert` instructions, which are off otherwise. `timeout_ms` and `cores` are as for a query. Imports, includes and relative `doc()` URIs resolve against the stylesheet's path; `/database/path` names a document of any database. Running needs `read` on the stylesheet, its modules and the source.
 
 The answer is the principal result as the stylesheet's output definition writes it, with its media type: `text/html; charset=utf-8` for the `html` method, `application/xml` for `xml`, `text/plain` for `text`. Nothing is stored. A stylesheet that writes more results with `xsl:result-document` gets the header `Urdr-Result-Documents` with their number. `?results=all` answers with every result in JSON instead, the principal one first with an empty `href`:
 
