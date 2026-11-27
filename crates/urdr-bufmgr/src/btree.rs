@@ -1314,7 +1314,9 @@ async fn load_for_redo<'p, B: StorageBackend>(
 ///
 /// Each page starts from its latest full image in the log, or from its copy
 /// on disk if it has none, and every note newer than the page is applied in
-/// log order. Pages freed later in the log are skipped.
+/// log order. A page's state is dropped where the log frees it, since the
+/// page may come back as an undo or status page. Pages freed later in the
+/// log are skipped.
 pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> Result<()> {
     let mut pages: BTreeMap<u64, Box<[u8; PAGE_SIZE]>> = BTreeMap::new();
     for r in &recovered.records {
@@ -1341,6 +1343,12 @@ pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> R
                     page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
                     pages.insert(u64::from_le_bytes(a), page);
                 }
+            }
+            // A freed page's changes so far are void: it may come back
+            // as an undo or status page, which this replay must not
+            // overwrite, or as a tree page, which a split record rebuilds.
+            RecordKind::PAGE_FREE => {
+                pages.remove(&id);
             }
             RecordKind::PAGE_IMAGE if is_tree_page(&r.body[8..]) => {
                 let mut page = zero_page();

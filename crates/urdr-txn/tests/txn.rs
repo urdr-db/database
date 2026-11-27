@@ -373,3 +373,46 @@ fn crashes_keep_acknowledged_commits_only() {
             Ok(())
         });
 }
+
+/// A page freed as an undo page and allocated again as a tree page, both
+/// after the last checkpoint: recovery replays the log of both lives, and
+/// the undo page's old writes must not land on the tree page.
+#[test]
+fn recovery_keeps_a_freed_undo_page_reused_by_a_tree() {
+    let sim = Sim::new(8);
+    let fs = sim.fs();
+    let key = |n: u32| n.to_be_bytes().to_vec();
+    let want = run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let w = db.begin().await.unwrap();
+        for n in 0..200 {
+            t.put(&w, &key(n), &[1; 500]).await.unwrap();
+        }
+        w.commit().await.unwrap();
+        db.checkpoint().await.unwrap();
+        // Undo records holding the old 500-byte values fill several undo
+        // pages, which garbage collection frees once the commit is seen.
+        let w = db.begin().await.unwrap();
+        for n in 0..200 {
+            t.put(&w, &key(n), &[2; 500]).await.unwrap();
+        }
+        w.commit().await.unwrap();
+        let gc = db.collect_garbage().await.unwrap();
+        assert!(gc.undo_pages_freed > 0);
+        // Splits allocate the freed pages again, as tree pages.
+        let w = db.begin().await.unwrap();
+        for n in 200..1200 {
+            t.put(&w, &key(n), &[3; 300]).await.unwrap();
+        }
+        w.commit().await.unwrap();
+        db.trees().flush_log().await.unwrap();
+        t.range(&db, &db.snapshot(), b"", None).await.unwrap()
+    });
+    sim.crash();
+    run(&sim, async {
+        let db = open(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        assert_eq!(t.range(&db, &db.snapshot(), b"", None).await.unwrap(), want);
+    });
+}
