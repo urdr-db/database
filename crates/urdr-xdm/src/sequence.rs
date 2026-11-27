@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::ops::Range;
-use std::sync::{Arc, Weak};
+use std::rc::{Rc, Weak};
 
 use crate::item::Item;
 
@@ -23,7 +23,7 @@ enum Repr {
     One(Item),
     // Invariant: `range` lies within `items` and holds at least two items.
     Many {
-        items: Arc<[Item]>,
+        items: Rc<[Item]>,
         range: Range<usize>,
     },
 }
@@ -39,7 +39,7 @@ impl Sequence {
         Sequence(Repr::One(item.into()))
     }
 
-    fn from_shared(items: Arc<[Item]>, range: Range<usize>) -> Self {
+    fn from_shared(items: Rc<[Item]>, range: Range<usize>) -> Self {
         match range.len() {
             0 => Sequence::empty(),
             1 => match items.get(range.start) {
@@ -99,7 +99,7 @@ impl Sequence {
         let end = start.saturating_add(len).min(n);
         match &self.0 {
             Repr::Many { items, range } => {
-                Sequence::from_shared(Arc::clone(items), range.start + start..range.start + end)
+                Sequence::from_shared(Rc::clone(items), range.start + start..range.start + end)
             }
             _ if start < end => self.clone(),
             _ => Sequence::empty(),
@@ -115,7 +115,7 @@ impl Sequence {
     pub fn identity(&self) -> Option<SequenceIdentity> {
         match &self.0 {
             Repr::Many { items, range } => Some(SequenceIdentity {
-                items: Arc::downgrade(items),
+                items: Rc::downgrade(items),
                 range: range.clone(),
             }),
             _ => None,
@@ -127,7 +127,7 @@ impl Sequence {
     pub(crate) fn storage(&self) -> Option<(usize, Range<usize>)> {
         match &self.0 {
             Repr::Many { items, range } => {
-                Some((Arc::as_ptr(items).cast::<()>().addr(), range.clone()))
+                Some((Rc::as_ptr(items).cast::<()>().addr(), range.clone()))
             }
             _ => None,
         }
@@ -136,7 +136,7 @@ impl Sequence {
     /// [`Self::storage`], if another sequence holds the same storage.
     pub(crate) fn shared_storage(&self) -> Option<(usize, Range<usize>)> {
         match &self.0 {
-            Repr::Many { items, .. } if Arc::strong_count(items) > 1 => self.storage(),
+            Repr::Many { items, .. } if Rc::strong_count(items) > 1 => self.storage(),
             _ => None,
         }
     }
@@ -177,7 +177,7 @@ impl From<Vec<Item>> for Sequence {
                 None => Sequence::empty(),
             },
             n => Sequence(Repr::Many {
-                items: Arc::from(items),
+                items: Rc::from(items),
                 range: 0..n,
             }),
         }
@@ -229,7 +229,7 @@ impl SequenceIdentity {
             Repr::Many { items, range } => {
                 // A weak pointer keeps the allocation it points to, so no
                 // other sequence can be given the same address meanwhile.
-                std::ptr::addr_eq(self.items.as_ptr(), Arc::as_ptr(items)) && self.range == *range
+                std::ptr::addr_eq(self.items.as_ptr(), Rc::as_ptr(items)) && self.range == *range
             }
             _ => false,
         }

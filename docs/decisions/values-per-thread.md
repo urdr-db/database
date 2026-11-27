@@ -176,6 +176,14 @@ after its second part, and the engine's default and the request option
      1.07 s to 0.94 s on two, 1.02 s to 0.65 s on four. So one thread
      gains too, and `odd2odd` is faster on four threads than on one
      for the first time.
+   - **Sequences, maps and arrays.** Done. The storage of a long
+     sequence, of a map (its trie too, when it is a large one) and of
+     an array is held by counts of the thread (`Rc`). No thread but
+     the one that made them wrote these counts any more since step 3,
+     so this takes away the cost of a count that could be shared, not
+     a write that was: measured as above, TEI to HTML 5.08 s to 4.97 s
+     on one thread and level on four, `odd2odd` 0.94 s to 0.92 s on
+     one and 0.73 s to 0.66 s on four.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 
