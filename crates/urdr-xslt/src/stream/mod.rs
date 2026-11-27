@@ -491,8 +491,8 @@ impl Run<'_, '_> {
                 _ => inherited,
             });
         let uri = s.name.uri.as_deref().unwrap_or("");
-        let strip =
-            self.streamer.space.strips(uri, &s.name.local) || self.element_content.holds(&s.name);
+        let strip = self.streamer.space.strips(uri, &s.name.local)
+            || self.element_content.holds(&s.name.as_name_ref());
         (strip, preserve)
     }
 

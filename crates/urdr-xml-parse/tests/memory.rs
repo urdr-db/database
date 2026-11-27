@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use urdr_xdm::{NodeHandle, NodeKind};
 use urdr_xml_parse::{
-    Event, FileResolver, Handler, ParseOptions, Parser, QName, StartElement, TreeBuilder, XmlError,
+    Event, FileResolver, Handler, NameRef, ParseOptions, Parser, StartTag, TreeBuilder, XmlError,
     parse_tree,
 };
 
@@ -47,13 +47,14 @@ struct Recorder {
 }
 
 impl Handler for Recorder {
-    fn start_element(&mut self, start: &StartElement) -> Result<(), XmlError> {
-        self.events.push(Event::StartElement(start.clone()));
+    fn start_element(&mut self, start: &StartTag<'_>) -> Result<(), XmlError> {
+        self.events
+            .push(Event::StartElement(start.to_start_element()));
         Ok(())
     }
 
-    fn end_element(&mut self, name: &QName) -> Result<(), XmlError> {
-        self.events.push(Event::EndElement(name.clone()));
+    fn end_element(&mut self, name: &NameRef<'_>) -> Result<(), XmlError> {
+        self.events.push(Event::EndElement(name.to_qname()));
         Ok(())
     }
 

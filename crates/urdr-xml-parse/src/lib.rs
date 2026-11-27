@@ -35,9 +35,11 @@ mod dtd;
 mod encoding;
 mod error;
 mod parser;
+mod tokenize;
 pub mod tree;
 pub mod uri;
 
+use std::borrow::Cow;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -129,6 +131,147 @@ pub struct StartElement {
     pub empty: bool,
 }
 
+/// An expanded name as the parser has it: borrowed from the document or
+/// from the namespace bindings in scope, so that looking at it copies
+/// nothing. [`NameRef::to_qname`] makes an owned [`QName`] of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NameRef<'a> {
+    /// The prefix as written, if any.
+    pub prefix: Option<&'a str>,
+    /// The local part. Without namespace processing, the whole name.
+    pub local: &'a str,
+    /// The namespace URI; `None` for no namespace or without namespace
+    /// processing.
+    pub uri: Option<&'a str>,
+}
+
+impl NameRef<'_> {
+    /// An owned copy.
+    #[must_use]
+    pub fn to_qname(&self) -> QName {
+        QName {
+            prefix: self.prefix.map(str::to_owned),
+            local: self.local.to_owned(),
+            uri: self.uri.map(str::to_owned),
+        }
+    }
+
+    /// The name as written: `prefix:local` or `local`.
+    #[must_use]
+    pub fn lexical(&self) -> String {
+        match self.prefix {
+            Some(p) => format!("{p}:{}", self.local),
+            None => self.local.to_owned(),
+        }
+    }
+}
+
+impl QName {
+    /// A borrowed view of the name.
+    #[must_use]
+    pub fn as_name_ref(&self) -> NameRef<'_> {
+        NameRef {
+            prefix: self.prefix.as_deref(),
+            local: &self.local,
+            uri: self.uri.as_deref(),
+        }
+    }
+}
+
+/// An attribute of a [`StartTag`], borrowed as [`NameRef`] is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttributeRef<'a> {
+    /// The attribute name.
+    pub name: NameRef<'a>,
+    /// The normalized value (section 3.3.3), with references expanded.
+    /// Borrowed from the document when it needed no change.
+    pub value: Cow<'a, str>,
+    /// The value as written between the quotes (line ends normalized),
+    /// when it contains an entity or character reference.
+    pub raw: Option<Cow<'a, str>>,
+    /// `false` for a default value taken from the DTD.
+    pub specified: bool,
+    /// The type the DTD declares for the attribute; `xml:id` is always
+    /// [`AttributeType::Id`].
+    pub declared: AttributeType,
+}
+
+impl AttributeRef<'_> {
+    /// An owned copy.
+    #[must_use]
+    pub fn to_attribute(&self) -> Attribute {
+        Attribute {
+            name: self.name.to_qname(),
+            value: self.value.clone().into_owned(),
+            raw: self.raw.as_ref().map(|r| r.clone().into_owned()),
+            specified: self.specified,
+            declared: self.declared,
+        }
+    }
+}
+
+impl Attribute {
+    /// A borrowed view of the attribute.
+    #[must_use]
+    pub fn as_attribute_ref(&self) -> AttributeRef<'_> {
+        AttributeRef {
+            name: self.name.as_name_ref(),
+            value: Cow::Borrowed(&self.value),
+            raw: self.raw.as_deref().map(Cow::Borrowed),
+            specified: self.specified,
+            declared: self.declared,
+        }
+    }
+}
+
+/// A namespace declaration of a [`StartTag`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NamespaceRef<'a> {
+    /// The declared prefix; `None` for the default namespace.
+    pub prefix: Option<&'a str>,
+    /// The URI; empty to undeclare the default namespace.
+    pub uri: &'a str,
+}
+
+/// A start tag as [`Parser::read`] hands it to a [`Handler`]: what
+/// [`StartElement`] holds, borrowed where the parser has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartTag<'a> {
+    /// The element name.
+    pub name: NameRef<'a>,
+    /// Attributes in document order, then DTD defaults.
+    pub attributes: &'a [AttributeRef<'a>],
+    /// Namespace declarations on this element, in document order. With
+    /// namespace processing off they stay in `attributes`.
+    pub namespaces: &'a [NamespaceRef<'a>],
+    /// Written as an empty-element tag `<a/>`.
+    pub empty: bool,
+}
+
+impl StartTag<'_> {
+    /// An owned copy.
+    #[must_use]
+    pub fn to_start_element(&self) -> StartElement {
+        StartElement {
+            name: self.name.to_qname(),
+            attributes: self
+                .attributes
+                .iter()
+                .map(AttributeRef::to_attribute)
+                .collect(),
+            namespaces: self
+                .namespaces
+                .iter()
+                .map(|n| NamespaceDecl {
+                    prefix: n.prefix.map(str::to_owned),
+                    uri: n.uri.to_owned(),
+                })
+                .collect(),
+            empty: self.empty,
+        }
+    }
+}
+
 /// One piece of a document.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -195,14 +338,14 @@ pub trait Handler {
     ///
     /// # Errors
     /// Whatever stops the handler; [`Parser::read`] returns it.
-    fn start_element(&mut self, start: &StartElement) -> std::result::Result<(), XmlError>;
+    fn start_element(&mut self, start: &StartTag<'_>) -> std::result::Result<(), XmlError>;
 
     /// An end tag, or the end of an empty-element tag:
     /// [`Event::EndElement`].
     ///
     /// # Errors
     /// As [`Handler::start_element`].
-    fn end_element(&mut self, name: &QName) -> std::result::Result<(), XmlError>;
+    fn end_element(&mut self, name: &NameRef<'_>) -> std::result::Result<(), XmlError>;
 
     /// Character data, as in [`Event::Text`]; calls that follow each
     /// other give the pieces of one text.

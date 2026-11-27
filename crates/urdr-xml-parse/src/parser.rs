@@ -11,14 +11,15 @@ use quick_xml::Reader;
 use quick_xml::events::Event as Raw;
 
 use crate::chars::{
-    is_name, is_ncname, is_referable, is_restricted, is_space, normalize_line_ends,
+    is_name, is_name_start, is_ncname, is_referable, is_restricted, is_space, normalize_line_ends,
 };
 use crate::dtd::{ContentKind, Dtd, DtdReader, Lookup, char_reference, collapse};
 use crate::encoding::{self, Detected};
 use crate::error::{ErrorKind, Result, XmlError, limit, ns, wf};
+use crate::tokenize::{Token, Tokenizer};
 use crate::{
-    Attribute, AttributeType, Budget, Event, Handler, NamespaceDecl, ParseOptions, QName,
-    StartElement, check_pi, parse_declaration,
+    AttributeRef, AttributeType, Budget, Event, Handler, NameRef, NamespaceRef, ParseOptions,
+    StartTag, check_pi, parse_declaration,
 };
 
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
@@ -169,11 +170,11 @@ fn declares_xml11(start: &[u8]) -> bool {
 enum Source<'a> {
     /// A stream: each event is copied into the frame's buffer.
     Stream(Reader<Box<dyn BufRead + 'a>>),
-    /// UTF-8 text held in memory ([`Parser::from_bytes`]): events borrow
-    /// from it, and `input` is what the reader was given, to read a
-    /// construct back as written.
+    /// UTF-8 text held in memory ([`Parser::from_bytes`]), cut by our own
+    /// tokenizer: tokens borrow from it, and `input` is what the
+    /// tokenizer was given, to read a construct back as written.
     Bytes {
-        reader: Reader<&'a [u8]>,
+        reader: Tokenizer<'a>,
         input: &'a [u8],
     },
 }
@@ -182,8 +183,25 @@ impl Source<'_> {
     fn position(&self) -> u64 {
         match self {
             Self::Stream(reader) => reader.buffer_position(),
-            Self::Bytes { reader, .. } => reader.buffer_position(),
+            Self::Bytes { reader, .. } => reader.position() as u64,
         }
+    }
+}
+
+/// The piece `quick-xml` read, as a [`Token`]: the same text.
+pub(crate) fn token<'e>(raw: &'e Raw<'_>) -> Token<'e> {
+    match raw {
+        Raw::Decl(d) => Token::Decl(d),
+        Raw::DocType(d) => Token::DocType(d),
+        Raw::Start(s) => Token::Start(s),
+        Raw::Empty(s) => Token::Empty(s),
+        Raw::End(e) => Token::End(e),
+        Raw::Text(t) => Token::Text(t),
+        Raw::CData(c) => Token::CData(c),
+        Raw::Comment(c) => Token::Comment(c),
+        Raw::PI(p) => Token::Pi(p),
+        Raw::GeneralRef(r) => Token::Ref(r),
+        Raw::Eof => Token::Eof,
     }
 }
 
@@ -213,25 +231,61 @@ enum State {
     Done,
 }
 
+/// An open element. Its name, as written, is kept in [`Parser::names`]
+/// from `at` on, so that an element costs no allocation of its own.
 struct Open {
-    name: QName,
+    /// Where the name starts in [`Parser::names`].
+    at: usize,
+    /// The length of the prefix, when the name has one (with namespace
+    /// processing only).
+    prefix: Option<usize>,
+    /// The element's namespace.
+    uri: Uri,
     ns_mark: usize,
     /// What the DTD lets the content be.
     content: ContentKind,
 }
 
+/// Where the namespace URI of a name is: none, the `xml` namespace, or
+/// the URI of one of [`Parser::bindings`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Uri {
+    None,
+    Xml,
+    Bound(usize),
+}
+
+/// In-scope namespace bindings, innermost last; `None` prefix is the
+/// default namespace, `None` URI undeclares.
+type Bindings = Vec<(Option<String>, Option<String>)>;
+
+impl Uri {
+    fn get(self, bindings: &Bindings) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Xml => Some(XML_NS),
+            Self::Bound(i) => bindings.get(i).and_then(|(_, u)| u.as_deref()),
+        }
+    }
+}
+
 impl Open {
-    /// Whether `raw` is the element's name as its start tag wrote it:
-    /// the prefix, if any, a colon and the local name (without namespace
-    /// processing the whole name is the local name).
-    fn written_as(&self, raw: &str) -> bool {
-        match &self.name.prefix {
-            Some(prefix) => {
-                raw.strip_prefix(prefix.as_str())
-                    .and_then(|rest| rest.strip_prefix(':'))
-                    == Some(self.name.local.as_str())
-            }
-            None => raw == self.name.local,
+    /// The element's name as its start tag wrote it.
+    fn lexical<'n>(&self, names: &'n str) -> &'n str {
+        names.get(self.at..).unwrap_or_default()
+    }
+
+    /// The element's expanded name.
+    fn name<'n>(&self, names: &'n str, bindings: &'n Bindings) -> NameRef<'n> {
+        let lexical = self.lexical(names);
+        let (prefix, local) = match self.prefix {
+            Some(n) => (lexical.get(..n), lexical.get(n + 1..).unwrap_or_default()),
+            None => (None, lexical),
+        };
+        NameRef {
+            prefix,
+            local,
+            uri: self.uri.get(bindings),
         }
     }
 }
@@ -250,9 +304,14 @@ pub struct Parser<'a> {
     doctype_seen: bool,
     standalone: bool,
     elements: Vec<Open>,
+    /// The names of the open elements as written, one after the other
+    /// (see [`Open`]).
+    names: String,
+    /// Room for the vectors of the next start tag.
+    pools: Pools,
     /// In-scope namespace bindings, innermost last; `None` prefix is the
     /// default namespace, `None` URI undeclares.
-    bindings: Vec<(Option<String>, Option<String>)>,
+    bindings: Bindings,
     queue: VecDeque<Event>,
     /// The document declares XML 1.1 and [`ParseOptions::xml11`] is set.
     xml11: bool,
@@ -272,11 +331,10 @@ impl std::fmt::Debug for Parser<'_> {
 trait Sink {
     /// Character data, which may be one piece of a longer text.
     fn text(&mut self, text: Cow<'_, str>) -> Result<()>;
-    /// A start tag. Gives the element's name back: the parser keeps it
-    /// until the end tag.
-    fn start(&mut self, start: StartElement) -> Result<QName>;
+    /// A start tag.
+    fn start(&mut self, start: &StartTag<'_>) -> Result<()>;
     /// An end tag, or the end of an empty-element tag.
-    fn end(&mut self, name: QName) -> Result<()>;
+    fn end(&mut self, name: NameRef<'_>) -> Result<()>;
     /// Any other event. With [`Event::StartEntity`], `location` is where
     /// the entity was loaded from, when it is an external one.
     fn other(&mut self, event: Event, location: Option<&str>) -> Result<()>;
@@ -291,14 +349,14 @@ impl Sink for Queued<'_> {
         Ok(())
     }
 
-    fn start(&mut self, start: StartElement) -> Result<QName> {
-        let name = start.name.clone();
-        self.0.push_back(Event::StartElement(start));
-        Ok(name)
+    fn start(&mut self, start: &StartTag<'_>) -> Result<()> {
+        self.0
+            .push_back(Event::StartElement(start.to_start_element()));
+        Ok(())
     }
 
-    fn end(&mut self, name: QName) -> Result<()> {
-        self.0.push_back(Event::EndElement(name));
+    fn end(&mut self, name: NameRef<'_>) -> Result<()> {
+        self.0.push_back(Event::EndElement(name.to_qname()));
         Ok(())
     }
 
@@ -316,12 +374,11 @@ impl<H: Handler> Sink for Direct<'_, H> {
         self.0.text(&text)
     }
 
-    fn start(&mut self, start: StartElement) -> Result<QName> {
-        self.0.start_element(&start)?;
-        Ok(start.name)
+    fn start(&mut self, start: &StartTag<'_>) -> Result<()> {
+        self.0.start_element(start)
     }
 
-    fn end(&mut self, name: QName) -> Result<()> {
+    fn end(&mut self, name: NameRef<'_>) -> Result<()> {
         self.0.end_element(&name)
     }
 
@@ -466,7 +523,7 @@ impl<'a> Parser<'a> {
         }
         Ok(Self::over(
             Source::Bytes {
-                reader: quick(text),
+                reader: Tokenizer::new(text),
                 input: text,
             },
             Rc::new(RefCell::new(None)),
@@ -501,6 +558,8 @@ impl<'a> Parser<'a> {
             doctype_seen: false,
             standalone: false,
             elements: Vec::new(),
+            names: String::new(),
+            pools: Pools::default(),
             bindings: Vec::new(),
             queue: VecDeque::new(),
             xml11: false,
@@ -633,36 +692,36 @@ impl<'a> Parser<'a> {
         // event as the text has them.
         let mut buf = std::mem::take(&mut frame.buf);
         buf.clear();
-        let (raw, written): (Raw<'_>, Option<&'a [u8]>) = match &mut frame.source {
-            Source::Stream(reader) => (
-                reader.read_event_into(&mut buf).map_err(|e| convert(&e))?,
-                None,
-            ),
+        let streamed;
+        let (raw, written): (Token<'_>, Option<&'a [u8]>) = match &mut frame.source {
+            Source::Stream(reader) => {
+                streamed = reader.read_event_into(&mut buf).map_err(|e| convert(&e))?;
+                (token(&streamed), None)
+            }
             Source::Bytes { reader, input } => {
-                let from = reader.buffer_position();
-                let raw = reader.read_event().map_err(|e| convert(&e))?;
-                let range = usize::try_from(from)
-                    .ok()
-                    .zip(usize::try_from(reader.buffer_position()).ok());
-                (raw, range.and_then(|(from, to)| input.get(from..to)))
+                let from = reader.position();
+                let raw = reader
+                    .next()
+                    .map_err(|e| convert(&quick_xml::Error::from(e)))?;
+                (raw, input.get(from..reader.position()))
             }
         };
-        if document && first && !matches!(raw, Raw::Decl(_) | Raw::Eof) {
+        if document && first && !matches!(raw, Token::Decl(_) | Token::Eof) {
             self.state = State::Prolog;
         }
         let done = match raw {
-            Raw::Eof => self.end_of_entity(sink),
-            Raw::Decl(d) => {
+            Token::Eof => self.end_of_entity(sink),
+            Token::Decl(d) => {
                 if document && first {
                     self.state = State::Prolog;
-                    self.declaration(&d, sink)
+                    self.declaration(d, sink)
                 } else {
                     Err(wf(
                         "an XML declaration is only allowed at the start of the document",
                     ))
                 }
             }
-            Raw::DocType(_) => {
+            Token::DocType(_) => {
                 let seen = match written {
                     Some(written) => written.to_vec(),
                     None => self
@@ -677,14 +736,14 @@ impl<'a> Parser<'a> {
                     Err(_) => Err(crate::error::encoding("the input is not valid UTF-8")),
                 }
             }
-            Raw::Start(s) => self.start(&s, false, sink),
-            Raw::Empty(s) => self.start(&s, true, sink),
-            Raw::End(e) => self.end(&e, sink),
-            Raw::Text(t) => self.text(&t, sink),
-            Raw::CData(c) => self.cdata(&c, sink),
-            Raw::Comment(c) => self.comment(&c, sink),
-            Raw::PI(p) => self.instruction(&p, sink),
-            Raw::GeneralRef(r) => self.reference(&r, sink),
+            Token::Start(s) => self.start(s, false, sink),
+            Token::Empty(s) => self.start(s, true, sink),
+            Token::End(e) => self.end(e, sink),
+            Token::Text(t) => self.text(t, sink),
+            Token::CData(c) => self.cdata(c, sink),
+            Token::Comment(c) => self.comment(c, sink),
+            Token::Pi(p) => self.instruction(p, sink),
+            Token::Ref(r) => self.reference(r, sink),
         };
         // The frame that was read is still where it was, unless its
         // entity has ended.
@@ -848,7 +907,7 @@ impl<'a> Parser<'a> {
             } else {
                 "declared with element content"
             };
-            let message = format!("'{}' is {why} but holds {what}", open.name.lexical());
+            let message = format!("'{}' is {why} but holds {what}", open.lexical(&self.names));
             self.dtd.model.problems.push(message);
         }
     }
@@ -946,7 +1005,7 @@ impl<'a> Parser<'a> {
         if !self.elements.is_empty() {
             return Err(wf(format!(
                 "the element '{}' is not closed",
-                self.elements[self.elements.len() - 1].name.lexical()
+                self.elements[self.elements.len() - 1].lexical(&self.names)
             )));
         }
         if self.state != State::Epilog {
@@ -968,50 +1027,82 @@ impl<'a> Parser<'a> {
             *self.tap.borrow_mut() = None;
         }
         self.state = State::Root;
-        let (name, raw_attrs) = self.split_tag(raw)?;
-        let mut attributes: Vec<(String, String, Option<String>, bool, AttributeType)> = Vec::new();
-        for (attr, value) in raw_attrs {
-            if attributes.iter().any(|a| a.0 == attr) {
+        // Most tags are a name alone, and need no vectors. The vectors of
+        // the others keep their room from one tag to the next.
+        let alone = raw.len() <= self.options.limits.max_name_length && is_name(raw);
+        let mut raw_attrs = Vec::new();
+        let name = if alone {
+            raw
+        } else {
+            raw_attrs = recycle(std::mem::take(&mut self.pools.pairs));
+            self.split_tag(raw, &mut raw_attrs)?
+        };
+        let some = !raw_attrs.is_empty() || self.dtd.attlists.contains_key(name);
+        // The attributes as written, then the DTD's defaults. A value is
+        // borrowed from the tag unless normalizing it changes it.
+        let mut attributes: Vec<Written<'_>> = if some {
+            recycle(std::mem::take(&mut self.pools.written))
+        } else {
+            Vec::new()
+        };
+        for &(attr, value) in &raw_attrs {
+            if attributes.iter().any(|a| a.name == attr) {
                 return Err(wf(format!("the attribute '{attr}' appears twice")));
             }
             check_chars(value, self.xml11, self.frames.len() == 1)?;
-            let literal = self.newlines(value);
-            let mut normalized = String::with_capacity(literal.len());
-            let mut open = Vec::new();
-            self.dtd.att_value(
-                &literal,
-                self.standalone,
-                &mut self.budget,
-                &mut open,
-                &mut normalized,
-            )?;
-            let written = literal.contains('&').then(|| literal.into_owned());
+            // Line ends, tabs and references are what normalizing
+            // changes; XML 1.1 adds line ends outside ASCII.
+            let plain = !value
+                .bytes()
+                .any(|b| matches!(b, b'<' | b'&' | b'\t' | b'\n' | b'\r'))
+                && (!self.xml11 || value.is_ascii());
+            let (normalized, written) = if plain {
+                (Cow::Borrowed(value), None)
+            } else {
+                let literal = self.newlines(value);
+                let mut normalized = String::with_capacity(literal.len());
+                let mut open = Vec::new();
+                self.dtd.att_value(
+                    &literal,
+                    self.standalone,
+                    &mut self.budget,
+                    &mut open,
+                    &mut normalized,
+                )?;
+                let written = literal.contains('&').then_some(literal);
+                (Cow::Owned(normalized), written)
+            };
             // An xml:id value is normalized as an ID is (xml:id 1.0,
             // section 4): whitespace collapsed.
-            let (ty, normalized) = if attr == "xml:id" {
-                (AttributeType::Id, collapse(&normalized))
+            let (declared, value) = if attr == "xml:id" {
+                (AttributeType::Id, collapse_cow(normalized))
             } else {
                 (AttributeType::Cdata, normalized)
             };
-            attributes.push((attr.to_owned(), normalized, written, true, ty));
+            attributes.push(Written {
+                name: attr,
+                value,
+                raw: written,
+                specified: true,
+                declared,
+            });
         }
         let mut problems = Vec::new();
         if let Some(defs) = self.dtd.attlists.get(name) {
             for def in defs {
-                match attributes.iter_mut().find(|a| a.0 == def.name) {
+                match attributes.iter_mut().find(|a| a.name == def.name) {
                     Some(a) => {
-                        if def.tokenized {
-                            let collapsed = collapse(&a.1);
-                            if self.standalone && def.external && collapsed != a.1 {
+                        if def.tokenized && needs_collapse(&a.value) {
+                            if self.standalone && def.external {
                                 problems.push(format!(
                                     "the standalone document relies on the external declaration of attribute '{}' of '{name}' to normalize its value",
                                     def.name
                                 ));
                             }
-                            a.1 = collapsed;
+                            a.value = Cow::Owned(collapse(&a.value));
                         }
-                        if a.4 == AttributeType::Cdata {
-                            a.4 = def.ty;
+                        if a.declared == AttributeType::Cdata {
+                            a.declared = def.ty;
                         }
                     }
                     None => {
@@ -1022,88 +1113,109 @@ impl<'a> Parser<'a> {
                                     def.name
                                 ));
                             }
-                            attributes.push((
-                                def.name.clone(),
-                                default.clone(),
-                                None,
-                                false,
-                                def.ty,
-                            ));
+                            attributes.push(Written {
+                                name: &def.name,
+                                value: Cow::Borrowed(default),
+                                raw: None,
+                                specified: false,
+                                declared: def.ty,
+                            });
                         }
                     }
                 }
             }
         }
-        self.dtd.model.problems.extend(problems);
         if attributes.len() > self.options.limits.max_attributes {
             return Err(limit("too many attributes"));
         }
         let ns_mark = self.bindings.len();
-        let mut namespaces = Vec::new();
-        let (element, attributes) = if self.options.namespaces {
-            let mut plain = Vec::new();
-            for (attr, value, written, specified, ty) in attributes {
-                let prefix = if attr == "xmlns" {
-                    None
-                } else if let Some(p) = attr.strip_prefix("xmlns:") {
-                    Some(p.to_owned())
-                } else {
-                    plain.push((attr, value, written, specified, ty));
+        let (mut namespaces, mut resolved): (Vec<NamespaceRef<'_>>, Vec<AttributeRef<'_>>) =
+            if attributes.is_empty() {
+                (Vec::new(), Vec::new())
+            } else {
+                (
+                    recycle(std::mem::take(&mut self.pools.namespaces)),
+                    recycle(std::mem::take(&mut self.pools.attrs)),
+                )
+            };
+        let (element, uri) = if self.options.namespaces {
+            // Declarations first: they hold for the tag's own names.
+            for a in &attributes {
+                let Some(prefix) = declared_prefix(a.name) else {
                     continue;
                 };
-                self.declare(prefix.as_deref(), &value)?;
-                self.bindings
-                    .push((prefix.clone(), (!value.is_empty()).then(|| value.clone())));
-                namespaces.push(NamespaceDecl { prefix, uri: value });
+                self.declare(prefix, &a.value)?;
+                self.bindings.push((
+                    prefix.map(str::to_owned),
+                    (!a.value.is_empty()).then(|| a.value.clone().into_owned()),
+                ));
             }
-            let element = self.resolve(name, true, true)?;
-            let mut resolved: Vec<Attribute> = Vec::with_capacity(plain.len());
-            for (attr, value, written, specified, declared) in plain {
-                let name = self.resolve(&attr, false, specified)?;
+            let bindings = &self.bindings;
+            namespaces.extend(bindings.get(ns_mark..).unwrap_or_default().iter().map(
+                |(prefix, uri)| NamespaceRef {
+                    prefix: prefix.as_deref(),
+                    uri: uri.as_deref().unwrap_or_default(),
+                },
+            ));
+            let element = resolve(bindings, name, true, true)?;
+            for a in attributes.drain(..) {
+                if declared_prefix(a.name).is_some() {
+                    continue;
+                }
+                let (name, _) = resolve(bindings, a.name, false, a.specified)?;
                 if resolved
                     .iter()
-                    .any(|a| a.name.local == name.local && a.name.uri == name.uri)
+                    .any(|r| r.name.local == name.local && r.name.uri == name.uri)
                 {
                     return Err(ns(format!(
-                        "the attribute '{attr}' appears twice after namespace processing"
+                        "the attribute '{}' appears twice after namespace processing",
+                        a.name
                     )));
                 }
-                resolved.push(Attribute {
+                resolved.push(AttributeRef {
                     name,
-                    value,
-                    raw: written,
-                    specified,
-                    declared,
+                    value: a.value,
+                    raw: a.raw,
+                    specified: a.specified,
+                    declared: a.declared,
                 });
             }
-            (element, resolved)
+            element
         } else {
-            let plain = |n: &str| QName {
-                prefix: None,
-                local: n.to_owned(),
-                uri: None,
-            };
-            let attributes = attributes
-                .into_iter()
-                .map(|(attr, value, written, specified, declared)| Attribute {
-                    name: plain(&attr),
-                    value,
-                    raw: written,
-                    specified,
-                    declared,
-                })
-                .collect();
-            (plain(name), attributes)
+            resolved.extend(attributes.drain(..).map(|a| AttributeRef {
+                name: plain_name(a.name),
+                value: a.value,
+                raw: a.raw,
+                specified: a.specified,
+                declared: a.declared,
+            }));
+            (plain_name(name), Uri::None)
         };
-        let element = sink.start(StartElement {
+        let prefix = element.prefix.map(str::len);
+        sink.start(&StartTag {
             name: element,
-            attributes,
-            namespaces,
+            attributes: &resolved,
+            namespaces: &namespaces,
             empty,
         })?;
         if empty {
-            self.bindings.truncate(ns_mark);
             sink.end(element)?;
+        }
+        if !alone {
+            self.pools.pairs = recycle(raw_attrs);
+        }
+        if some {
+            self.pools.written = recycle(attributes);
+        }
+        if resolved.capacity() > 0 || namespaces.capacity() > 0 {
+            self.pools.attrs = recycle(resolved);
+            self.pools.namespaces = recycle(namespaces);
+        }
+        if !problems.is_empty() {
+            self.dtd.model.problems.extend(problems);
+        }
+        if empty {
+            self.bindings.truncate(ns_mark);
             if self.elements.is_empty() {
                 self.state = State::Epilog;
             }
@@ -1114,8 +1226,12 @@ impl<'a> Parser<'a> {
                 .get(name)
                 .copied()
                 .unwrap_or(ContentKind::Other);
+            let at = self.names.len();
+            self.names.push_str(name);
             self.elements.push(Open {
-                name: element,
+                at,
+                prefix,
+                uri,
                 ns_mark,
                 content,
             });
@@ -1124,51 +1240,62 @@ impl<'a> Parser<'a> {
     }
 
     /// Splits a start tag (without `<`, `/` and `>`) into its name and its
-    /// attributes with their raw values.
-    fn split_tag<'t>(&self, raw: &'t str) -> Result<(&'t str, Vec<(&'t str, &'t str)>)> {
-        // Most tags are a name alone.
-        if raw.len() <= self.options.limits.max_name_length && is_name(raw) {
-            return Ok((raw, Vec::new()));
-        }
-        let end = raw.find(is_space).unwrap_or(raw.len());
-        let name = &raw[..end];
+    /// attributes with their raw values, which go to `attrs`.
+    fn split_tag<'t>(&self, raw: &'t str, attrs: &mut Vec<(&'t str, &'t str)>) -> Result<&'t str> {
+        // Whitespace, `=` and the quotes are ASCII, so every place found
+        // by bytes is between characters.
+        let bytes = raw.as_bytes();
+        let space = |b: &u8| matches!(b, b' ' | b'\t' | b'\n' | b'\r');
+        let end = bytes.iter().position(space).unwrap_or(bytes.len());
+        let name = raw.get(..end).unwrap_or_default();
         self.check_name(name)?;
-        let mut rest = &raw[end..];
-        let mut attrs = Vec::new();
+        let mut at = end;
         loop {
-            let trimmed = rest.trim_start_matches(is_space);
-            let had_space = trimmed.len() < rest.len();
-            rest = trimmed;
-            if rest.is_empty() {
+            let from = at;
+            while bytes.get(at).is_some_and(space) {
+                at += 1;
+            }
+            if at == bytes.len() {
                 break;
             }
-            if !had_space {
+            if at == from {
                 return Err(wf(format!(
                     "whitespace is required between attributes in '<{name}'"
                 )));
             }
-            let end = rest
-                .find(|c: char| is_space(c) || c == '=')
-                .unwrap_or(rest.len());
-            let attr = &rest[..end];
+            let start = at;
+            while bytes.get(at).is_some_and(|b| !space(b) && *b != b'=') {
+                at += 1;
+            }
+            let attr = raw.get(start..at).unwrap_or_default();
             self.check_name(attr)?;
-            rest = rest[end..].trim_start_matches(is_space);
-            rest = rest
-                .strip_prefix('=')
-                .ok_or_else(|| wf(format!("'=' is expected after the attribute '{attr}'")))?
-                .trim_start_matches(is_space);
-            let quote = rest
-                .chars()
-                .next()
-                .filter(|q| *q == '"' || *q == '\'')
-                .ok_or_else(|| wf(format!("the value of '{attr}' must be quoted")))?;
-            let close = rest[1..]
-                .find(quote)
+            while bytes.get(at).is_some_and(space) {
+                at += 1;
+            }
+            if bytes.get(at) != Some(&b'=') {
+                return Err(wf(format!("'=' is expected after the attribute '{attr}'")));
+            }
+            at += 1;
+            while bytes.get(at).is_some_and(space) {
+                at += 1;
+            }
+            let quote = match bytes.get(at) {
+                Some(&q @ (b'"' | b'\'')) => q,
+                _ => return Err(wf(format!("the value of '{attr}' must be quoted"))),
+            };
+            let value_start = at + 1;
+            let close = bytes
+                .get(value_start..)
+                .and_then(|rest| memchr::memchr(quote, rest))
                 .ok_or_else(|| wf(format!("the value of '{attr}' is not closed")))?;
-            attrs.push((attr, &rest[1..=close]));
-            rest = &rest[close + 2..];
+            attrs.push((
+                attr,
+                raw.get(value_start..value_start + close)
+                    .unwrap_or_default(),
+            ));
+            at = value_start + close + 1;
         }
-        Ok((name, attrs))
+        Ok(name)
     }
 
     fn check_name(&self, name: &str) -> Result<()> {
@@ -1207,46 +1334,6 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Resolves a QName against the bindings in scope. `checked` says that
-    /// `name` is known to be a `Name`, as the names written in a tag are
-    /// ([`Parser::split_tag`]); one without a colon is then an NCName.
-    fn resolve(&self, name: &str, element: bool, checked: bool) -> Result<QName> {
-        let (prefix, local) = match name.split_once(':') {
-            Some((p, l)) => (Some(p), l),
-            None => (None, name),
-        };
-        let valid = match prefix {
-            Some(p) => is_ncname(p) && is_ncname(local),
-            None => checked || is_ncname(local),
-        };
-        if !valid {
-            return Err(ns(format!("'{name}' is not a valid qualified name")));
-        }
-        let uri = match prefix {
-            Some("xml") => Some(XML_NS),
-            Some("xmlns") => return Err(ns(format!("'{name}' uses the reserved prefix 'xmlns'"))),
-            Some(p) => match self.binding(Some(p)) {
-                Some(Some(uri)) => Some(uri.as_str()),
-                _ => return Err(ns(format!("the prefix '{p}' is not declared"))),
-            },
-            None if element => self.binding(None).and_then(|u| u.as_deref()),
-            None => None,
-        };
-        Ok(QName {
-            prefix: prefix.map(str::to_owned),
-            local: local.to_owned(),
-            uri: uri.map(str::to_owned),
-        })
-    }
-
-    fn binding(&self, prefix: Option<&str>) -> Option<&Option<String>> {
-        self.bindings
-            .iter()
-            .rev()
-            .find(|(p, _)| p.as_deref() == prefix)
-            .map(|(_, u)| u)
-    }
-
     fn end<S: Sink>(&mut self, raw: &str, sink: &mut S) -> Result<()> {
         let start_depth = self.frames.last().map_or(0, |f| f.start_depth);
         let Some(open) = self.elements.last() else {
@@ -1257,26 +1344,159 @@ impl<'a> Parser<'a> {
                 "the end tag '</{raw}>' closes an element opened outside its entity"
             )));
         }
-        if !open.written_as(raw) {
+        if open.lexical(&self.names) != raw {
             return Err(wf(format!(
                 "the end tag '</{raw}>' does not match '<{}>'",
-                open.name.lexical()
+                open.lexical(&self.names)
             )));
         }
         let Some(open) = self.elements.pop() else {
             return Ok(());
         };
+        sink.end(open.name(&self.names, &self.bindings))?;
         self.bindings.truncate(open.ns_mark);
+        self.names.truncate(open.at);
         if self.elements.is_empty() {
             self.state = State::Epilog;
         }
-        sink.end(open.name)
+        Ok(())
     }
+}
+
+/// An attribute of a start tag before namespace processing: its name as
+/// written (or as the DTD declares it, for a default).
+struct Written<'t> {
+    name: &'t str,
+    value: Cow<'t, str>,
+    raw: Option<Cow<'t, str>>,
+    specified: bool,
+    declared: AttributeType,
+}
+
+/// The vectors a start tag needs, empty, kept with their room for the
+/// next tag. Their items borrow the tag, so they are kept as `'static`
+/// and taken out for a tag with [`recycle`].
+#[derive(Default)]
+struct Pools {
+    pairs: Vec<(&'static str, &'static str)>,
+    written: Vec<Written<'static>>,
+    attrs: Vec<AttributeRef<'static>>,
+    namespaces: Vec<NamespaceRef<'static>>,
+}
+
+/// An empty vector with the room of `v`, for items of the same type with
+/// another lifetime. Collecting a vector's own iterator into items of the
+/// same size reuses its allocation, and there are no items to convert.
+fn recycle<T, U>(mut v: Vec<T>) -> Vec<U> {
+    v.clear();
+    v.into_iter().filter_map(|_| None).collect()
+}
+
+/// The prefix an `xmlns` or `xmlns:p` attribute declares (`None` for the
+/// default namespace), or `None` for another attribute.
+fn declared_prefix(attr: &str) -> Option<Option<&str>> {
+    if attr == "xmlns" {
+        Some(None)
+    } else {
+        attr.strip_prefix("xmlns:").map(Some)
+    }
+}
+
+/// Whether [`collapse`] changes `value`: it has a space at either end,
+/// or two in a row.
+fn needs_collapse(value: &str) -> bool {
+    value.starts_with(' ') || value.ends_with(' ') || value.contains("  ")
+}
+
+/// [`collapse`], without a copy when there is nothing to collapse.
+fn collapse_cow(value: Cow<'_, str>) -> Cow<'_, str> {
+    if needs_collapse(&value) {
+        Cow::Owned(collapse(&value))
+    } else {
+        value
+    }
+}
+
+/// Resolves a QName against the bindings in scope. `checked` says that
+/// `name` is known to be a `Name`, as the names written in a tag are
+/// ([`Parser::split_tag`]); one without a colon is then an NCName.
+fn resolve<'n>(
+    bindings: &'n Bindings,
+    name: &'n str,
+    element: bool,
+    checked: bool,
+) -> Result<(NameRef<'n>, Uri)> {
+    let (prefix, local) = match name.bytes().position(|b| b == b':') {
+        Some(i) => (name.get(..i), name.get(i + 1..).unwrap_or_default()),
+        None => (None, name),
+    };
+    let valid = match prefix {
+        // A Name split at its first colon: the prefix is an NCName when
+        // it is not empty, the local part when it has no colon and starts
+        // as a name does.
+        Some(p) if checked => {
+            !p.is_empty()
+                && !local.as_bytes().contains(&b':')
+                && local.chars().next().is_some_and(is_name_start)
+        }
+        Some(p) => is_ncname(p) && is_ncname(local),
+        None => checked || is_ncname(local),
+    };
+    if !valid {
+        return Err(ns(format!("'{name}' is not a valid qualified name")));
+    }
+    let uri = match prefix {
+        Some("xml") => Uri::Xml,
+        Some("xmlns") => return Err(ns(format!("'{name}' uses the reserved prefix 'xmlns'"))),
+        Some(p) => match binding(bindings, Some(p)) {
+            Some(i) if bindings.get(i).is_some_and(|(_, u)| u.is_some()) => Uri::Bound(i),
+            _ => return Err(ns(format!("the prefix '{p}' is not declared"))),
+        },
+        None if element => match binding(bindings, None) {
+            Some(i) => Uri::Bound(i),
+            None => Uri::None,
+        },
+        None => Uri::None,
+    };
+    Ok((
+        NameRef {
+            prefix,
+            local,
+            uri: uri.get(bindings),
+        },
+        uri,
+    ))
+}
+
+/// A name without namespace processing: all of it is the local name.
+fn plain_name(name: &str) -> NameRef<'_> {
+    NameRef {
+        prefix: None,
+        local: name,
+        uri: None,
+    }
+}
+
+/// The innermost binding of `prefix`.
+fn binding(bindings: &Bindings, prefix: Option<&str>) -> Option<usize> {
+    bindings.iter().rposition(|(p, _)| p.as_deref() == prefix)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recycled_vectors_keep_their_room() {
+        let text = String::from("a b");
+        let mut v: Vec<(&str, &str)> = Vec::with_capacity(8);
+        v.push((&text[..1], &text[2..]));
+        let kept: Vec<(&'static str, &'static str)> = recycle(v);
+        assert!(kept.is_empty());
+        assert!(kept.capacity() >= 8);
+        let again: Vec<Written<'_>> = recycle(Vec::<Written<'static>>::with_capacity(4));
+        assert!(again.capacity() >= 4);
+    }
     use crate::chars::{is_referable, is_restricted};
 
     #[test]
