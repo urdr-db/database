@@ -2,20 +2,14 @@
 
 use std::collections::HashMap;
 
-use urdr_xml_parse::{Event, ParseOptions, Parser, QName};
+use urdr_xml_parse::{
+    ErrorKind, Event, Handler, NameRef, ParseOptions, Parser, StartTag, XmlError,
+};
 
 use crate::error::{NodeStoreError, Result};
 use crate::names::Name;
 use crate::ordpath::OrdPath;
 use crate::record::{Body, Doctype, Record, Segment, XmlDeclaration};
-
-fn name_of(q: QName) -> Name {
-    Name {
-        prefix: q.prefix,
-        local: q.local,
-        uri: q.uri,
-    }
-}
 
 fn bad(what: &str) -> NodeStoreError {
     NodeStoreError::BadEvents(what.to_owned())
@@ -27,6 +21,9 @@ fn tight(mut s: String) -> String {
     s.shrink_to_fit();
     s
 }
+
+/// A name's prefix and namespace URI, and its ID.
+type NameId = (Option<String>, Option<String>, u32);
 
 struct Open {
     label: OrdPath,
@@ -57,15 +54,17 @@ impl Built {
     }
 }
 
-/// Builds a document's records from its events, one event at a time, so
-/// the events need not all be in memory at once. Each event's strings
-/// move into the records.
+/// Builds a document's records from its events, or from the parser's
+/// borrowed tags and text as a [`Handler`] ([`feed`]), one piece at a
+/// time, so the events need not all be in memory at once.
 pub(crate) struct Builder {
     out: Vec<Record>,
     stack: Vec<Open>,
     pending: Vec<Segment>,
     names: Vec<Name>,
-    ids: HashMap<Name, u32>,
+    /// The ID of each name met so far, by local name, then prefix and
+    /// namespace: found from a borrowed name without a copy.
+    ids: HashMap<String, Vec<NameId>>,
     /// How many of `names` [`take`](Self::take) has handed out.
     handed: usize,
 }
@@ -106,15 +105,80 @@ impl Builder {
     }
 
     /// The index of `q` in the names seen so far, adding it if new.
-    fn id(&mut self, q: QName) -> Result<u32> {
-        let n = name_of(q);
-        if let Some(&id) = self.ids.get(&n) {
+    fn id(&mut self, q: NameRef<'_>) -> Result<u32> {
+        let known = self.ids.get(q.local).and_then(|v| {
+            v.iter()
+                .find(|(p, u, _)| p.as_deref() == q.prefix && u.as_deref() == q.uri)
+        });
+        if let Some(&(_, _, id)) = known {
             return Ok(id);
         }
         let id = u32::try_from(self.names.len()).map_err(|_| bad("too many names"))?;
-        self.names.push(n.clone());
-        self.ids.insert(n, id);
+        let prefix = q.prefix.map(str::to_owned);
+        let uri = q.uri.map(str::to_owned);
+        self.names.push(Name {
+            prefix: prefix.clone(),
+            local: q.local.to_owned(),
+            uri: uri.clone(),
+        });
+        self.ids
+            .entry(q.local.to_owned())
+            .or_default()
+            .push((prefix, uri, id));
         Ok(id)
+    }
+
+    /// Adds a start tag.
+    fn start(&mut self, se: &StartTag<'_>) -> Result<()> {
+        self.flush()?;
+        let label = self.next_label()?;
+        let name = self.id(se.name)?;
+        self.out.push(Record {
+            label: Some(label.clone()),
+            body: Body::Element {
+                name,
+                namespaces: se
+                    .namespaces
+                    .iter()
+                    .map(|n| (n.prefix.map(str::to_owned), n.uri.to_owned()))
+                    .collect(),
+                empty: se.empty,
+            },
+        });
+        let mut ord = 1i64;
+        for a in se.attributes {
+            let name = self.id(a.name)?;
+            self.out.push(Record {
+                label: Some(label.child(ord)),
+                body: Body::Attribute {
+                    name,
+                    value: (*a.value).to_owned(),
+                    raw: a.raw.as_deref().map(str::to_owned),
+                    specified: a.specified,
+                },
+            });
+            ord += 2;
+        }
+        self.stack.push(Open { label, next: ord });
+        Ok(())
+    }
+
+    /// Adds an end tag.
+    fn end(&mut self) -> Result<()> {
+        self.flush()?;
+        if self.stack.len() < 2 {
+            return Err(bad("end tag without a start tag"));
+        }
+        self.stack.pop();
+        Ok(())
+    }
+
+    /// Adds a piece of text, joined to the text just before it.
+    fn text(&mut self, t: &str) {
+        match self.pending.last_mut() {
+            Some(Segment::Text(before)) => before.push_str(t),
+            _ => self.pending.push(Segment::Text(t.to_owned())),
+        }
     }
 
     fn next_label(&mut self) -> Result<OrdPath> {
@@ -133,8 +197,14 @@ impl Builder {
         }
         let mut segments = std::mem::take(&mut self.pending);
         // A pushed-to vector holds room for four segments; most text
-        // nodes have one, and a large document has millions of them.
+        // nodes have one, and a large document has millions of them. A
+        // text joined from pieces may have room to spare as well.
         segments.shrink_to_fit();
+        for s in &mut segments {
+            if let Segment::Text(t) = s {
+                t.shrink_to_fit();
+            }
+        }
         let depth = self.stack.len() - 1;
         let has_chars = segments.iter().any(|s| !s.chars().is_empty());
         if has_chars && depth > 0 {
@@ -180,50 +250,33 @@ impl Builder {
                 system_id,
                 internal_subset,
             }))),
-            Event::Text(t) => self.pending.push(Segment::Text(tight(t))),
+            Event::Text(t) => self.text(&t),
             Event::CData(t) => self.pending.push(Segment::CData(tight(t))),
             Event::StartEntity(n) => self.pending.push(Segment::StartEntity(n)),
             Event::EndEntity(n) => self.pending.push(Segment::EndEntity(n)),
             Event::SkippedEntity(n) => self.pending.push(Segment::SkippedEntity(n)),
             Event::StartElement(se) => {
-                self.flush()?;
-                let label = self.next_label()?;
-                let name = self.id(se.name)?;
-                self.out.push(Record {
-                    label: Some(label.clone()),
-                    body: Body::Element {
-                        name,
-                        namespaces: se
-                            .namespaces
-                            .into_iter()
-                            .map(|n| (n.prefix, n.uri))
-                            .collect(),
-                        empty: se.empty,
-                    },
-                });
-                let mut ord = 1i64;
-                for a in se.attributes {
-                    let name = self.id(a.name)?;
-                    self.out.push(Record {
-                        label: Some(label.child(ord)),
-                        body: Body::Attribute {
-                            name,
-                            value: tight(a.value),
-                            raw: a.raw.map(tight),
-                            specified: a.specified,
-                        },
-                    });
-                    ord += 2;
-                }
-                self.stack.push(Open { label, next: ord });
+                let attributes: Vec<_> = se
+                    .attributes
+                    .iter()
+                    .map(urdr_xml_parse::Attribute::as_attribute_ref)
+                    .collect();
+                let namespaces: Vec<_> = se
+                    .namespaces
+                    .iter()
+                    .map(|n| urdr_xml_parse::NamespaceRef {
+                        prefix: n.prefix.as_deref(),
+                        uri: &n.uri,
+                    })
+                    .collect();
+                self.start(&StartTag {
+                    name: se.name.as_name_ref(),
+                    attributes: &attributes,
+                    namespaces: &namespaces,
+                    empty: se.empty,
+                })?;
             }
-            Event::EndElement(_) => {
-                self.flush()?;
-                if self.stack.len() < 2 {
-                    return Err(bad("end tag without a start tag"));
-                }
-                self.stack.pop();
-            }
+            Event::EndElement(_) => self.end()?,
             Event::Comment(c) => {
                 self.flush()?;
                 let label = self.next_label()?;
@@ -263,15 +316,72 @@ pub(crate) fn build(events: &[Event]) -> Result<Built> {
     b.finish()
 }
 
-/// Parses `xml` (namespaces on, no external entities) into records, one
-/// event at a time.
+/// Parses `xml` (namespaces on, no external entities) into records,
+/// with the parser's borrowed tags and text ([`Parser::read`]).
 pub(crate) fn build_xml(xml: &[u8]) -> Result<Built> {
-    let mut parser = Parser::new(xml, ParseOptions::default())?;
+    let mut parser = Parser::from_bytes(xml, ParseOptions::default())?;
     let mut b = Builder::new();
-    while let Some(e) = parser.next_event()? {
-        b.push(e)?;
-    }
+    while feed(&mut parser, &mut b)? {}
     b.finish()
+}
+
+/// Reads the next piece of the document into `builder`, as
+/// [`Parser::read`] does; `false` at the end of the document.
+///
+/// # Errors
+/// The parser's error, or the builder's.
+pub(crate) fn feed(parser: &mut Parser<'_>, builder: &mut Builder) -> Result<bool> {
+    let mut fed = Fed {
+        builder,
+        error: None,
+    };
+    match parser.read(&mut fed) {
+        Ok(more) => Ok(more),
+        Err(e) => Err(fed.error.take().unwrap_or(NodeStoreError::Xml(e))),
+    }
+}
+
+/// A [`Builder`] as a [`Handler`]: a builder's own error is kept here,
+/// and the parser stopped with a placeholder error.
+struct Fed<'b> {
+    builder: &'b mut Builder,
+    error: Option<NodeStoreError>,
+}
+
+impl Fed<'_> {
+    fn keep(&mut self, r: Result<()>) -> std::result::Result<(), XmlError> {
+        r.map_err(|e| {
+            let message = e.to_string();
+            self.error = Some(e);
+            XmlError::new(ErrorKind::Limit, message)
+        })
+    }
+}
+
+impl Handler for Fed<'_> {
+    fn start_element(&mut self, start: &StartTag<'_>) -> std::result::Result<(), XmlError> {
+        let r = self.builder.start(start);
+        self.keep(r)
+    }
+
+    fn end_element(&mut self, _name: &NameRef<'_>) -> std::result::Result<(), XmlError> {
+        let r = self.builder.end();
+        self.keep(r)
+    }
+
+    fn text(&mut self, text: &str) -> std::result::Result<(), XmlError> {
+        self.builder.text(text);
+        Ok(())
+    }
+
+    fn event(
+        &mut self,
+        event: Event,
+        _location: Option<&str>,
+    ) -> std::result::Result<(), XmlError> {
+        let r = self.builder.push(event);
+        self.keep(r)
+    }
 }
 
 /// Gives the records of a new version of a document their labels (U-03).

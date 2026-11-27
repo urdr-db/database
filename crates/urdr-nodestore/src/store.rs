@@ -347,8 +347,9 @@ impl NameTable {
 }
 
 /// A document parsed into the records it is stored as, ready for
-/// [`NodeStore::store_parsed_doc`]. Parsing builds the records one parser
-/// event at a time, so the events are never all in memory, and it needs
+/// [`NodeStore::store_parsed_doc`]. Parsing builds the records from the
+/// parser's borrowed tags and text, piece by piece, so no events are made
+/// and the document is never in memory twice, and it needs
 /// no database, so it can run on another thread.
 #[derive(Debug)]
 pub struct ParsedDocument(Built);
@@ -1365,7 +1366,10 @@ impl<'a> StreamParser<'a> {
     /// [`NodeStoreError::Xml`] if the start of `xml` is not well-formed.
     pub fn new(xml: &'a [u8]) -> Result<Self> {
         Ok(Self {
-            parser: urdr_xml_parse::Parser::new(xml, urdr_xml_parse::ParseOptions::default())?,
+            parser: urdr_xml_parse::Parser::from_bytes(
+                xml,
+                urdr_xml_parse::ParseOptions::default(),
+            )?,
             builder: Some(crate::build::Builder::new()),
         })
     }
@@ -1380,9 +1384,9 @@ impl<'a> StreamParser<'a> {
             return Ok(None);
         };
         while b.finished() < records.max(1) {
-            match self.parser.next_event()? {
-                Some(e) => b.push(e)?,
-                None => {
+            match crate::build::feed(&mut self.parser, b)? {
+                true => {}
+                false => {
                     let b = self
                         .builder
                         .take()
