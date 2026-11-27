@@ -298,6 +298,7 @@ fn elements_with_rising_maps_are_not_built_apart() {
     // One tree for the result, not one more for each element. Trees other
     // tests make at the same time are counted too, so a count is only
     // ever too high: try a few times.
+    let _counting = crate::counting_trees::begin();
     const N: u64 = 20_000;
     for (content, maps) in [
         ("<a>{ $i, $m1 }</a>", N),

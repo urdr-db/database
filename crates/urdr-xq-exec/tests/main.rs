@@ -68,6 +68,39 @@ mod xpath1_compatibility;
 mod xpath_evaluate;
 mod xquery_full_text;
 
+/// Some tests count the trees a query builds, and
+/// `urdr_xdm::TreeId::allocated` counts the trees of every thread. The
+/// tests that build trees on every core for minutes wait while another
+/// test counts.
+mod counting_trees {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static COUNTING: AtomicUsize = AtomicUsize::new(0);
+
+    /// Held by a test while it counts trees.
+    pub(crate) struct Counting(());
+
+    /// Says that a test counts trees from now until the returned value is
+    /// dropped.
+    pub(crate) fn begin() -> Counting {
+        COUNTING.fetch_add(1, Ordering::SeqCst);
+        Counting(())
+    }
+
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            COUNTING.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Returns when no test counts trees.
+    pub(crate) fn wait() {
+        while COUNTING.load(Ordering::SeqCst) > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+}
+
 /// A test file left out of the list above would never be built or run.
 #[test]
 fn every_test_file_is_a_module() {

@@ -1147,7 +1147,7 @@ that Rust or Tokio starts by default is not enough for 200 levels in a
 release build). A host that sets `max_call_depth` gets its count on
 either kind of thread: the QT3 runner, whose thread has a 1 GB stack,
 allows 20,000 levels.
-`crates/urdr-xq-exec/tests/nested_call_limit.rs` runs twenty kinds of
+`crates/urdr-xq-exec/tests/nested_call_limit.rs` runs twenty-one kinds of
 recursion without end on threads whose stack is exactly what they say.
 
 The built-ins that take functions (`for-each`, `filter`, `fold-left`,
@@ -1240,8 +1240,9 @@ own in between, when the namespaces of a copy are kept and inherited
 value of its own first, so that nothing of a body that fails is left in
 the open node.
 
-These operators have steps: literals, local variables, the context item,
-the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
+These operators have steps: literals, local variables, global and
+external variables, the context item, axis steps with their predicates,
+paths, filters, the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
 `fn:exists`, `fn:empty` and `fn:count` of a local variable, FLWOR
 expressions of `let`, `for` and `where` clauses, arithmetic, general and
 value comparisons, `instance of`, a call of a built-in function that the
@@ -1257,6 +1258,37 @@ variables it reads, and runs as described above, with those variables
 bound for it from their places. A body is so prepared whatever it holds,
 and operators get steps one kind at a time. A body whose outermost
 operator has no step is not run from steps.
+
+An axis step walks its axis and hands each node that passes the node
+test on, and every node visited is a chance to stop the query. The
+commonest axes (`self`, `parent`, `attribute`, `child`, `ancestor`,
+`ancestor-or-self`) are walked in the tree directly, without an iterator
+made for the walk (`axis::each`). A step on a reverse axis is read whole
+before its first node is handed on, since its nodes are numbered from
+the nearest and given in document order. A path runs its step with each
+node of its input as the focus and puts what the step gave in document
+order without duplicates, unless it comes so
+([Evaluation](#evaluation-p1-03-decision-27)); a step that gave one
+item, as most paths in a template do, needs no list and no sorting.
+
+A predicate is told apart when the body is prepared, in the order
+`eval::filter` asks each time it starts (`steps::Test`): `[k]` with an
+integer literal, which asks for nothing after the item at that position;
+`[position() le n]`, which asks for nothing after the first `n`; a
+predicate that is never a number, which is asked for its truth alone;
+and any other, of which one number is compared with the position. A
+predicate that reads the context size (`last()`) has the items it is
+asked of collected first, counted against the memory limit at its place.
+The predicates of one step, and those of a filter of a filter, are one
+list, and each begins when the old way begins it. `$v[k]` of a local
+variable takes the item from the variable where it is.
+
+Three shapes keep the old way, because something else may answer them
+first: a path whose step has a predicate `=` and a filter by such a
+predicate, which a table of the values compared may answer the second
+time it runs over the same input (`urdr_xq_exec::keyed`, described under
+[Evaluation](#evaluation-p1-03-decision-27)), and a filter of a variable
+by a position that is computed once (`$s[$i]`, `$s[last()]`).
 
 A `try` runs its whole body before it hands any item on, and a run goes
 on after an error that a clause caught. Every step so puts back what it

@@ -597,7 +597,7 @@ pub(crate) fn step<'a>(input: &'a Op, step: &'a Op, cx: &Cx<'a>, span: Span) -> 
     else {
         return Answer::Plain;
     };
-    if !predicates.iter().any(is_equality) {
+    if !may_answer(step) {
         return Answer::Plain;
     }
     answer(
@@ -613,9 +613,15 @@ pub(crate) fn step<'a>(input: &'a Op, step: &'a Op, cx: &Cx<'a>, span: Span) -> 
     )
 }
 
+/// Whether [`step`] may answer for a path whose step is `step`: an axis
+/// step with a predicate an index answers. It never does for another.
+pub(crate) fn may_answer(step: &Op) -> bool {
+    matches!(&step.kind, OpKind::AxisStep { predicates, .. } if predicates.iter().any(is_equality))
+}
+
 /// Whether `predicate` is a general comparison `=`, the only kind an
 /// index answers.
-fn is_equality(predicate: &Op) -> bool {
+pub(crate) fn is_equality(predicate: &Op) -> bool {
     matches!(
         predicate.kind,
         OpKind::GeneralComparison {

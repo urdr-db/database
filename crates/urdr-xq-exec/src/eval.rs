@@ -1265,7 +1265,7 @@ pub(crate) fn xdm_error(e: &urdr_xdm::XdmError, span: Span) -> DynamicError {
     }
 }
 
-fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
+pub(crate) fn context_node(focus: Option<&Focus>, span: Span) -> R<NodeHandle> {
     match focus.map(|f| &f.item) {
         None => Err(absent(span)),
         Some(Item::Node(n)) => Ok(n.clone()),
@@ -1816,7 +1816,7 @@ pub(crate) fn instance_of(input: &Op, ty: &SeqType, cx: &Cx<'_>) -> R<bool> {
 /// further: of the built-in functions that give a boolean
 /// ([`OpKind::is_boolean`] knows them all, at a comparison of names
 /// each) only the two [`truth`] answers for are counted.
-fn never_a_number(op: &Op) -> bool {
+pub(crate) fn never_a_number(op: &Op) -> bool {
     match &op.kind {
         OpKind::GeneralComparison { .. }
         | OpKind::ValueComparison { .. }
@@ -2612,7 +2612,7 @@ fn boolean<'a>(r: R<bool>) -> Items<'a> {
     }
 }
 
-fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
+pub(crate) fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
     match test {
         NodeTest::AnyKind => true,
         NodeTest::Kind(k) => node.kind() == *k,
@@ -2788,7 +2788,7 @@ fn step_items<'a>(
 
 /// Whether evaluating `step` from a single node gives results that are
 /// already in document order without duplicates.
-fn streams(input: &Op, step: &Op) -> bool {
+pub(crate) fn streams(input: &Op, step: &Op) -> bool {
     let single = matches!(input.kind, OpKind::Root | OpKind::ContextItem);
     let forward = matches!(&step.kind, OpKind::AxisStep { axis, .. } if !axis.is_reverse());
     single && forward
@@ -2843,11 +2843,7 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
                 None => eval(step, inner.with_focus(focus)),
                 Some(count) => counted_step(step, inner.with_focus(focus), count),
             },
-            Ok(_) => fail(DynamicError::w3c(
-                "XPTY0019",
-                "the left side of '/' contains an item that is not a node",
-                span,
-            )),
+            Ok(_) => fail(not_a_node(span)),
             Err(e) => fail(e),
         }
     });
@@ -2868,21 +2864,34 @@ fn path_of<'a>(input: &'a Op, step: &'a Op, cx: Cx<'a>, span: Span, left: bool) 
         return held(items.into_iter(), reservation);
     }
     if nodes != items.len() {
-        return fail(if left {
-            DynamicError::w3c(
-                "XPTY0019",
-                "the left side of '/' contains an item that is not a node",
-                step.span,
-            )
-        } else {
-            DynamicError::w3c(
-                "XPTY0018",
-                "the last step of a path returns both nodes and other items",
-                step.span,
-            )
-        });
+        return fail(mixed_step(left, step.span));
     }
     held(sorted_nodes(items).into_iter().map(Item::Node), reservation)
+}
+
+/// The error of a path whose left side, at `span`, gave an item that is
+/// not a node.
+pub(crate) fn not_a_node(span: Span) -> DynamicError {
+    DynamicError::w3c(
+        "XPTY0019",
+        "the left side of '/' contains an item that is not a node",
+        span,
+    )
+}
+
+/// The error of a path whose step, at `span`, gave both nodes and other
+/// items; `left` when the path is itself the left side of a `/`
+/// ([`path_of`]).
+pub(crate) fn mixed_step(left: bool, span: Span) -> DynamicError {
+    if left {
+        not_a_node(span)
+    } else {
+        DynamicError::w3c(
+            "XPTY0018",
+            "the last step of a path returns both nodes and other items",
+            span,
+        )
+    }
 }
 
 /// `eval(step, cx)` for an axis step, counting in `count` the nodes that
@@ -2929,7 +2938,7 @@ pub(crate) fn sorted_nodes(items: Vec<Item>) -> Vec<NodeHandle> {
 }
 
 /// A positional predicate written as an integer literal: `[3]`.
-fn literal_position(p: &Op) -> Option<usize> {
+pub(crate) fn literal_position(p: &Op) -> Option<usize> {
     match &p.kind {
         OpKind::Literal(v) => match v.payload() {
             Payload::Integer(i) => i.to_string().parse().ok(),
@@ -3020,6 +3029,17 @@ fn focus_free_number(op: &Op, size: bool) -> bool {
     }
 }
 
+/// Whether `input[predicate]` is answered by [`filter`] alone: neither
+/// [`indexed`] nor an index of the values compared
+/// ([`crate::keyed::filter`]) is asked first.
+pub(crate) fn filters_plainly(input: &Op, predicate: &Op) -> bool {
+    !crate::keyed::is_equality(predicate)
+        && !(matches!(
+            input.kind,
+            OpKind::LocalVariable(_) | OpKind::Variable { .. }
+        ) && focus_free_number(predicate, true))
+}
+
 pub(crate) fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Items<'a> {
     if let Some(k) = literal_position(predicate) {
         // Stop pulling input once position k has been seen.
@@ -3091,7 +3111,7 @@ pub(crate) fn filter<'a>(items: Items<'a>, predicate: &'a Op, cx: Cx<'a>) -> Ite
     }))
 }
 
-fn numeric_value(v: &AtomicValue) -> Option<f64> {
+pub(crate) fn numeric_value(v: &AtomicValue) -> Option<f64> {
     match v.payload() {
         Payload::Integer(_) | Payload::Decimal(_) | Payload::Float(_) | Payload::Double(_) => {
             urdr_xsd_types::cast(v, AtomicType::Double, &NoPrefixes)

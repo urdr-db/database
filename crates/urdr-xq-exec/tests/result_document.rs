@@ -239,6 +239,7 @@ fn the_document_has_the_base_uri_it_is_given() {
 fn the_nodes_of_the_result_are_not_built_apart() {
     // One tree for the document. Trees other tests make at the same time
     // are counted too, so a count is only ever too high: try a few times.
+    let _counting = crate::counting_trees::begin();
     const N: u64 = 20_000;
     for body in [
         "<a b='{$i}'><c>{$i}</c></a>",

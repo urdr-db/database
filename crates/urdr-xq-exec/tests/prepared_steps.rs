@@ -96,6 +96,8 @@ fn both_with(q: &str, libraries: &Libraries, dc: impl Fn() -> DynamicContext) ->
 }
 
 fn both_ways(plan: &Op, q: &str, dc: impl Fn() -> DynamicContext) -> Outcome {
+    // These tests build trees on every core for minutes.
+    crate::counting_trees::wait();
     let new = evaluate(plan, &dc());
     let old = evaluate(
         plan,
@@ -146,7 +148,20 @@ const CALLED: &str = "declare function local:none() { () }; \
      declare function local:attr($x) { attribute k { $x } }; \
      declare function local:fails($x) { if ($x = 2) then error(xs:QName('local:two'), 'two') \
        else $x }; \
-     declare function local:same($x) { $x = 'ABC' };";
+     declare function local:same($x) { $x = 'ABC' }; \
+     declare variable $g := (1, 2, 3); \
+     declare variable $g1 := 'abc'; \
+     declare variable $ge := (); \
+     declare variable $gn := <r y='2'><s>1</s><s>2</s><t/></r>; \
+     declare variable $gp := parse-xml('<r y=\"2\"><s>1</s><s>2</s><t><s>3</s></t></r>'); \
+     declare variable $gbad := error(xs:QName('local:g'), 'g'); \
+     declare variable $gbig := (1 to 200000) ! 'xxxxxxxxxx'; \
+     declare variable $gmany := \
+       let $a := '<i/><i/><i/><i/><i/><i/><i/><i/>' \
+       let $b := concat($a, $a, $a, $a, $a, $a, $a, $a) \
+       let $c := concat($b, $b, $b, $b, $b, $b, $b, $b) \
+       return parse-xml('<r>' || concat($c, $c, $c, $c, $c, $c, $c, $c) || '</r>')/r; \
+     declare function local:global() { $g, $g1 };";
 
 /// Expressions that give a value, one for each kind of step and for the
 /// operators that have none yet, alone and one in another.
@@ -430,6 +445,499 @@ const VALUES: &[&str] = &[
     "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { typeswitch ($s) case $v as xs:string return $v = 'ABC' default return () }",
     "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { try { error() } catch * { $s = 'ABC' } }",
     "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { distinct-values(($s, 'ABC', 'x')) }",
+    // Global variables.
+    "$g",
+    "$g1",
+    "$ge",
+    "$gn",
+    "($g, $g1, $ge)",
+    "$g ! (. + 1)",
+    "for $x in $g return $x * 2",
+    "$g = 2",
+    "2 = $g",
+    "$g1 = 'abc'",
+    "$ge = 1",
+    "$g1 || 'x'",
+    "$ge + 1",
+    "let $x := $g return count($x)",
+    "local:many($g)",
+    "local:global()",
+    "<e>{$gn}</e>",
+    "<e>{$g}</e>",
+    "$gn ! @y",
+    "try { $gbad } catch * { $g1 }",
+    "some $x in $g satisfies $x = 2",
+    "typeswitch ($g) case xs:integer+ return $g1 default return $ge",
+    // Axis steps from the context node.
+    "$n ! @x",
+    "$n ! @nope",
+    "$n ! @*",
+    "$n ! b",
+    "$n ! child::node()",
+    "$n ! *",
+    "$n ! self::a",
+    "$n ! self::b",
+    "$n ! self::node()",
+    "$n ! descendant::text()",
+    "$n ! descendant::b",
+    "$n ! descendant-or-self::node()",
+    "$n ! descendant-or-self::*",
+    "$n ! ..",
+    "$n ! b ! ..",
+    "$n ! b ! parent::a",
+    "$n ! b ! parent::b",
+    "$n ! b ! ancestor::*",
+    "$n ! b ! ancestor::node()",
+    "$n ! b ! text() ! ancestor-or-self::node()",
+    "$n ! b ! ancestor-or-self::b",
+    "$n ! b ! preceding-sibling::b",
+    "$n ! b ! following-sibling::*",
+    "$n ! b ! text() ! preceding::node()",
+    "$n ! b ! following::node()",
+    "$n ! @x ! ..",
+    "$n ! @x ! self::attribute()",
+    "$n ! @x ! following-sibling::node()",
+    "$n ! @x ! preceding::node()",
+    "$n ! (@x, b, @x)",
+    "$n ! (b ! ..)",
+    "$n ! b ! (.. ! @x)",
+    "$ns ! self::q ! text()",
+    "$ns ! self::*",
+    "$gn ! s ! following-sibling::t",
+    "$gn ! * ! preceding-sibling::*",
+    "$n ! (@x = '1')",
+    "$n ! (b = 2)",
+    "$n ! (2 = b)",
+    "$n ! (b = b)",
+    "$n ! (@x + 1)",
+    "$n ! b ! (preceding-sibling::b = 1)",
+    "$n ! b ! (if (preceding-sibling::b) then 'later' else 'first')",
+    "$n ! (if (@x) then 'has' else 'none')",
+    "$n ! (if (@nope) then 'has' else 'none')",
+    "$n ! exists(@x)",
+    "$n ! count(b)",
+    "$n ! string(@x)",
+    "$n ! (@x eq '1')",
+    "$n ! (b ! text() ! string(..))",
+    "$n ! b[2]",
+    "$n ! b ! preceding-sibling::b[1]",
+    "<e>{$n ! @x}{$n ! b}</e>",
+    "<e>{$n ! b ! ancestor::*}</e>",
+    "$n ! b ! local:item(preceding-sibling::b)",
+    "$n ! (let $p := b return $p ! ..)",
+    "$n ! (for $c in b return $c ! following-sibling::b)",
+    "$n ! (some $c in b satisfies $c ! (. = 2))",
+    "$n ! (typeswitch (@x) case attribute() return 'a' default return 'd')",
+    "$n ! (try { b ! (. + 1) } catch * { ancestor-or-self::a ! @x })",
+    "$n ! b ! map { 'p': .., 's': following-sibling::b }?*",
+    // Predicates on an axis step: a position, the first few, the truth
+    // of what is never a number, and a value that may be one.
+    "$n ! b[1]",
+    "$n ! b[3]",
+    "$n ! b[0]",
+    "$n ! b[position() le 1]",
+    "$n ! b[position() lt 2]",
+    "$n ! b[position() le 0]",
+    "$n ! b[position() le 5]",
+    "$n ! b[. = 2]",
+    "$n ! b[. = 1][1]",
+    "$n ! b[1][. = 2]",
+    "$n ! b[. = 2][1]",
+    "$n ! b[2][1]",
+    "$n ! b[1][2]",
+    "$n ! b[last()]",
+    "$n ! b[last() - 1]",
+    "$n ! b[position() = last()]",
+    "$n ! b[last()][1]",
+    "$n ! b[1][last()]",
+    "$n ! b[last()][last()]",
+    "$n ! b[position() lt last()][last()]",
+    "$n ! b[position() le 1][last()]",
+    "$n ! b[last()][0]",
+    "$n ! b[text()]",
+    "$n ! b[@nope]",
+    "$n ! b[..]",
+    "$n ! b[../@x]",
+    "$n ! b[../@x][2]",
+    "$n ! b[local:one(0)]",
+    "$n ! b[local:one(1)]",
+    "$n ! b[local:none()]",
+    "$n ! b[$o]",
+    "$n ! b[$o - 3]",
+    "$n ! b[$s]",
+    "$n ! b[$e]",
+    "$n ! b[$n]",
+    "$n ! b['']",
+    "$n ! b[1.0]",
+    "$n ! b[2.5]",
+    "$n ! b[2e0]",
+    "$n ! b[xs:double('NaN')]",
+    "$n ! b[true()]",
+    "$n ! b[false()]",
+    "$n ! b[position()]",
+    "$n ! b[position() = 2]",
+    "$n ! b[position() mod 2]",
+    "$n ! b[not(. = 1)]",
+    "$n ! b[. = 1 or . = 2]",
+    "$n ! b[. = 1 and position() = 1]",
+    "$n ! b[. instance of element(b)]",
+    "$n ! b[some $x in $m satisfies $x = .]",
+    "$n ! b[. is ../b[2]]",
+    "$n ! b[if (. = 1) then 2 else 1]",
+    "$n ! b[($e, 2)]",
+    "$n ! b[(., 1)]",
+    "$n ! b[count(preceding-sibling::b)]",
+    "$n ! b[count(preceding-sibling::b) + 1]",
+    "$n ! self::a[b[2]]",
+    "$n ! self::a[b[3]]",
+    "$n ! self::*[@x = '1']",
+    "$n ! @x[. = '1']",
+    "$n ! @*[1]",
+    "$n ! @*[last()]",
+    "$n ! descendant::b[2]",
+    "$n ! descendant::b[. = 2]",
+    "$n ! descendant::text()[last()]",
+    "$n ! descendant-or-self::*[1]",
+    "$n ! descendant-or-self::*[position() le 2]",
+    "$n ! descendant-or-self::node()[self::text()][2]",
+    // On a reverse axis the nodes are numbered from the nearest and
+    // given in document order.
+    "$n ! b ! text() ! ancestor::*[1]",
+    "$n ! b ! text() ! ancestor::*[2]",
+    "$n ! b ! text() ! ancestor::*[3]",
+    "$n ! b ! text() ! ancestor::*[last()]",
+    "$n ! b ! text() ! ancestor::*[@x]",
+    "$n ! b ! text() ! ancestor::*[@x][1]",
+    "$n ! b ! text() ! ancestor::*[1][@x]",
+    "$n ! b ! text() ! ancestor-or-self::node()[self::b]",
+    "$n ! b ! text() ! ancestor::*[position() le 1]",
+    "$n ! b ! text() ! ancestor::*[position() le 2]",
+    "$n ! b ! text() ! ancestor::node()[position() lt last()]",
+    "$n ! b ! text() ! ancestor::node()[position() lt last()][last()]",
+    "$n ! b ! text() ! ancestor::node()[last()][1]",
+    // Several nodes left by a predicate that reads the size, on a
+    // reverse axis: they come in document order.
+    "$n ! b ! text() ! ancestor::node()[last() gt 1]",
+    "$n ! b ! text() ! ancestor-or-self::node()[position() lt last()]",
+    "$n ! b ! text() ! ancestor-or-self::node()[last() gt 1][. ne '']",
+    "$gn ! t ! preceding-sibling::*[position() le last()]",
+    "$gn ! t ! preceding-sibling::*[last() gt 1][. ne '0']",
+    "$gp//t/s ! ancestor::*[last() gt 1]",
+    // A path from the context item or from the root hands its nodes on
+    // as they come: who takes them reads the focus of the path, not of
+    // its step.
+    "$n ! (for $x in ./b return name(.))",
+    "$n ! (for $x in ./b[. = 2] return (name(.), string($x)))",
+    "$n ! (some $x in ./b satisfies name(.) = 'a')",
+    "$n ! (every $x in ./b satisfies name(.) = 'b')",
+    "$n ! (./b ! name(..), name(.))",
+    "$gp ! (for $x in /r return (name($x), count(.)))",
+    "$gp/r/s ! (for $x in /r return (string(.), name($x)))",
+    "$gp/r/s ! (for $x in /descendant::t return (string(.), name($x)))",
+    "$gp/r/t ! (some $x in /r satisfies name(.) = 't')",
+    "$gp/r/t ! (every $x in /r satisfies name(.) = 'r')",
+    "$gp/r/s ! (/r ! name(.), string(.))",
+    "$gp/r/s ! (for $x in /r[@y] return (string(.), name($x)))",
+    "$gp/r/s ! (for $x in /r/t return (string(.), name($x)))",
+    "$n/b ! (for $x in ./text() return (name(.), string($x)))",
+    // Nothing to filter: the position and the other side of a comparison
+    // are not computed.
+    "$e[$o idiv 0]",
+    "$e[local:fails(2)]",
+    "$e[. = ($o idiv 0)]",
+    "$e[. = local:fails(2)]",
+    "$e/b[. = local:fails(2)]",
+    // A position computed once, and a comparison a table of values may
+    // answer.
+    "$e[$o - 4]",
+    "$m[$o - 3]",
+    "$m[$o - 3.5]",
+    "$m[$o]",
+    "$g[$o - 2]",
+    "$e[. = $o]",
+    "$m[. = $o - 3]",
+    "$ns[. = 't'][1]",
+    "($m[. = 2])[1]",
+    "($m[. = (2, 3)])[last()]",
+    "$n/b[. = '2']/text()",
+    "$n/b[. = ('1', '2')][2]/text()",
+    "$n ! b ! text() ! ancestor-or-self::node()[local:one(0)]",
+    "$n ! b ! text() ! ancestor-or-self::node()[local:one(1)]",
+    "$n ! b ! text() ! ancestor::*[true()]",
+    "$n ! b ! text() ! ancestor::*[position() = 2 or @nope]",
+    "$n ! b ! text() ! preceding::node()[2]",
+    "$n ! b ! text() ! preceding::node()[position() le 2]",
+    "$n ! b ! preceding-sibling::b[. = 1]",
+    "$n ! b ! preceding-sibling::b[last()]",
+    "$n ! b ! preceding-sibling::b[0]",
+    "$gn ! t ! preceding-sibling::*[1]",
+    "$gn ! t ! preceding-sibling::*[2]",
+    "$gn ! t ! preceding-sibling::*[last()]",
+    "$gn ! t ! preceding-sibling::*[. = 1]",
+    "$gn ! t ! preceding-sibling::*[position() = last()][1]",
+    "$gn ! t ! preceding-sibling::*[position() le 1]",
+    "$gn ! t ! preceding-sibling::*[$o - 3]",
+    "$gn ! t ! preceding-sibling::s[. = 2][1]",
+    "$gn ! t ! (preceding-sibling::s[1] = 2)",
+    "$gn ! t ! ..[@y]",
+    "$gn ! t ! parent::r[@y = '2']",
+    "$gn ! t ! parent::r[@y = '3']",
+    "$gn ! t ! parent::*[local:same('ABC')]",
+    "$n ! (if (b[. = 2]) then 1 else 2)",
+    "$n ! (if (b[3]) then 1 else 2)",
+    "$n ! exists(b[3])",
+    "$n ! (b[2] = 2)",
+    "$n ! (b[1] + 1)",
+    "$n ! (for $c in b[position() le 2] return $c ! string())",
+    "$n ! (some $c in b[. = 2] satisfies $c is b[2])",
+    "<e>{$n ! b[2]}</e>",
+    "<e>{$n ! b ! text() ! ancestor::*[1]}</e>",
+    "$n ! b ! local:item(preceding-sibling::b[1])",
+    "$n ! b ! map { 'p': ..[@x], 'f': following-sibling::b[1] }?*",
+    "$n ! (try { b[. + 1 = 3] } catch * { 0 })",
+    "$n/b[position() le 1]",
+    "$n/b/text()[1]",
+    "$n/b/..[@x]",
+    "$n/b/preceding-sibling::b[1]",
+    "$n/b/ancestor::*[1]",
+    "$n/b[2]/preceding-sibling::b[last()]/text()",
+    // Filters.
+    "$m[2]",
+    "$m[0]",
+    "$m[4]",
+    "$e[1]",
+    "$o[1]",
+    "$o[2]",
+    "$m[1][1]",
+    "$m[2][1]",
+    "$m[1][2]",
+    "$m[. gt 1]",
+    "$m[. gt 1][1]",
+    "$m[. gt 1][last()]",
+    "$m[. gt 1][. lt 3]",
+    "$m[last()]",
+    "$m[last()][1]",
+    "$m[last()][last()]",
+    "$m[position() lt last()][last()]",
+    "$m[position() le 2]",
+    "$m[position() lt 3][2]",
+    "$m[position() le 2][last()]",
+    "$m[position() gt 1]",
+    "$m[position() le 0]",
+    "$m[. = 2]",
+    "$m[. = 2][1]",
+    "$m[. = (2, 3)][last()]",
+    "$m[$o - 3]",
+    "$m[$o - 3][1]",
+    "$m[$o]",
+    "$m[local:one(1)]",
+    "$m[local:none()]",
+    "$m[. mod 2]",
+    "$m[.]",
+    "reverse($m)[.]",
+    "$m[3 - .]",
+    "$m[true()]",
+    "$m[false()]",
+    "$m['a']",
+    "$m[()]",
+    "$m[$n]",
+    "$m[$s]",
+    "$m[1.0]",
+    "$m[1.5]",
+    "$m[. ge 2 and . le 2]",
+    "$m[not(. = 2)]",
+    "$m[. instance of xs:integer]",
+    "$m[some $x in $m satisfies $x gt .]",
+    "$m[if (. = 1) then 3 else ()]",
+    "(1 to 10)[. mod 2 eq 0]",
+    "(1 to 10)[. gt 5][2]",
+    "(1 to 10)[position() gt 8]",
+    "(1 to 10)[last()]",
+    "(1 to 10)[last() - 1]",
+    "(1 to 10)[position() = (2, 4)]",
+    "(1 to 10)[position() ge 9][1]",
+    "(1 to 1000000)[3]",
+    "(1 to 1000000)[position() le 2]",
+    "(1 to 1000000)[. gt 5][position() le 2]",
+    "(1, 2, error())[2]",
+    "(1, 2, error())[position() le 2]",
+    "(1, error())[1]",
+    "(1, error())[. gt 0][1]",
+    "(error(), 1)[0]",
+    "(error(), 1)[position() le 0]",
+    "$m[local:fails(.)][1]",
+    "$s[2][error()]",
+    "($n/b)[last()]",
+    "($n/b)[. = 2]",
+    "($n/b)[text()][2]",
+    "($n, $ns)[self::q]",
+    "($n, $ns)[b]",
+    "($n, $ns)[@x][1]",
+    "($n, $ns)[not(@x)][last()]",
+    "$ns[text()]",
+    "$ns[2]",
+    "$ns[3]",
+    "$ns[not(text())]",
+    "$ns[last()]/text()",
+    "$g[2]",
+    "$g[. gt 1]",
+    "$g[last()]",
+    "$g[. gt 1][1]",
+    "$gn/s[2]",
+    "($m, $s)[. instance of xs:string]",
+    "local:many($m)[4]",
+    "local:many($m)[position() le 2]",
+    "local:many($m)[last()]",
+    "local:many($m)[. gt 2]",
+    "(for $i in $m return $i * 2)[2]",
+    "($m ! (. + 1))[last()]",
+    "($m ! (. + 1))[. gt 2][1]",
+    "<e>{$m[2]}</e>",
+    "<e>{$ns[2]}</e>",
+    "<e>{$ns[text()]}{$m[. gt 2]}</e>",
+    "if ($m[. gt 2]) then 1 else 2",
+    "if ($m[. gt 3]) then 1 else 2",
+    "$m[. gt 5] = 1",
+    "$m[2] + 1",
+    "count($m[. ge 2])",
+    "string-join($m[. ge 2] ! string(), '-')",
+    "some $x in $m[. gt 1] satisfies $x = 3",
+    "try { $m[. gt 1] } catch * { 0 }",
+    "let $v := $m[. gt 1] return $v[2]",
+    "for $x in $m[position() gt 1] return $m[$x]",
+    "for $x at $i in $m return $m[$i][. gt 1]",
+    "$m ! $m[position() = last()]",
+    "$m ! (., 4)[last()]",
+    "$m ! (., 4)[. gt 2][1]",
+    "map { 'k': $m[. gt 1] }?k",
+    "typeswitch ($m[2]) case xs:integer return $ns[2] default return ()",
+    "local:many($m[last()])",
+    // A parsed tree finds the descendants of a kind or a name itself.
+    "$gp ! descendant::s",
+    "$gp ! descendant::s[2]",
+    "$gp ! descendant::s[. = 2]",
+    "$gp ! descendant::s[last()]",
+    "$gp ! descendant::s[position() le 2]",
+    "$gp ! descendant::s[..[self::t]]",
+    "$gp ! descendant-or-self::*",
+    "$gp ! descendant-or-self::*[1]",
+    "$gp ! descendant-or-self::*[last()][1]",
+    "$gp ! descendant::text()",
+    "$gp ! descendant::text()[2]",
+    "$gp ! descendant::node()",
+    "$gp ! descendant::nope",
+    "$gp ! descendant::nope[1]",
+    "$gp ! r ! descendant::s[3]",
+    "$gp ! r ! t ! descendant-or-self::*",
+    "$gp//s",
+    "$gp//s[1]",
+    "$gp//t/s",
+    "$gp/r/descendant::s[last()]",
+    "$gp/r/@y",
+    "if ($gp ! descendant::t) then 1 else 2",
+    "if ($gp ! descendant::nope) then 1 else 2",
+    "if ($gp ! descendant::s[4]) then 1 else 2",
+    "<e>{$gp ! descendant::s}</e>",
+    "<e>{$gp ! descendant::s[2]}</e>",
+    "$gp ! descendant::s ! ancestor::*[1]",
+    "$gp ! descendant::s[1] ! following::s",
+    "$gp ! descendant::t ! s ! preceding::s[1]",
+    "($gp ! descendant::s)[2]",
+    "$gp ! (descendant::s = 3)",
+    "$gp ! descendant::s ! (. + 1)",
+    "for $x in $gp ! descendant::s return $x ! ..[self::r]",
+    // The focus is put back after a predicate, a step and a path, also
+    // when they fail.
+    "$n ! (b[. = 2], name(.))",
+    "$n ! (b[last()], name(.))",
+    "$n ! (b[local:one(0)], name(.), position())",
+    "$n ! (b/text(), name(.))",
+    "$n ! (b[2]/.., name(.))",
+    "$n ! ($m[. gt 1], name(.))",
+    "$n ! ($m[last()], name(.))",
+    "$n ! (b ! text() ! ancestor::*[1], name(.))",
+    "$n ! (b ! text() ! ancestor::*[@x][last()], name(.))",
+    "$n ! (try { b[error()] } catch * { name(.) })",
+    "$n ! (try { b[local:fails(2)] } catch * { name(.), position() })",
+    "$n ! (try { b[last() + 'x'] } catch * { name(.) })",
+    "$n ! (try { b ! text() ! ancestor::*[error()] } catch * { name(.) })",
+    "$n ! (try { b/error() } catch * { name(.) })",
+    "$n ! (try { b/(1, .) } catch * { name(.) })",
+    "$n ! (try { $m[error()] } catch * { name(.) })",
+    "$n ! (try { $m[last() + 'x'] } catch * { name(.) })",
+    "$n ! b ! (try { ..[error()] } catch * { name(.) })",
+    // Paths.
+    "$n/b",
+    "$n/@x",
+    "$n/nope",
+    "$e/b",
+    "$n/b/text()",
+    "$n/b/..",
+    "$n/b/../b",
+    "$n/b/../@x",
+    "$n//text()",
+    "$n//b",
+    "$n/descendant-or-self::node()/b",
+    "$n/*/..",
+    "$n/./b",
+    "$n/b/.",
+    "$n/b/string()",
+    "$n/b/(. + 1)",
+    "$n/(b, @x)",
+    "$n/(@x, b, @x)",
+    "($n, $ns)/self::*",
+    "($ns, $n)/self::*",
+    "$ns/self::q/text()",
+    "$n/b/ancestor::*",
+    "$n/b/preceding-sibling::b",
+    "$n/b/following-sibling::b/preceding-sibling::b",
+    "reverse($n/b)/..",
+    "reverse($n/b)/.",
+    "($n/b, $n)/.",
+    "$n/b[1]",
+    "$n/b[2]/text()",
+    "$n/b[. = 2]",
+    "$n/b[. = 2]/..",
+    "$n/b[last()]",
+    "$n/b/last()",
+    "$n/b/position()",
+    "$n/b/(position() = last())",
+    "$n/b[position() lt last()]/text()",
+    "($n/b)[2]",
+    "$n ! (./b)",
+    "$n ! (b/text())",
+    "$n ! (./b/..)",
+    "$n ! b ! (../@x)",
+    "$n ! (b/../b)",
+    "$n/b/local:item(.)/@n",
+    "$n/b/local:one(1)",
+    "$gn/s",
+    "$gn/s/following-sibling::t",
+    "$gn/s/..",
+    "$n/b/$gn/s",
+    "count($n//b)",
+    "exists($n/b)",
+    "empty($n/nope)",
+    "$n/b = 2",
+    "2 = $n/b",
+    "$n/b = $n/b",
+    "$n/@x + 1",
+    "$n/@x eq '1'",
+    "if ($n/b) then 1 else 2",
+    "if ($n/nope) then 1 else 2",
+    "<e>{$n/b}</e>",
+    "<e>{$n/@x}{$n/b/text()}</e>",
+    "$n/b ! string()",
+    "for $c in $n/b return $c/..",
+    "for $c in $n/b return $c/../@x",
+    "let $p := $n/b/.. return $p/b",
+    "some $c in $n/b satisfies $c/.. is $n",
+    "$n/b/(.., .)",
+    "typeswitch ($n/b) case element()+ return $n/@x default return ()",
+    "try { $n/b/(. + 'x') } catch * { $n/b/text() }",
+    "map { 'k': $n/b/text() }?k",
+    "local:many($n/b/..)",
+    "string-join($n/b/text(), '-')",
 ];
 
 /// Expressions that raise an error, in the same kinds of step.
@@ -506,6 +1014,112 @@ const ERRORS: &[&str] = &[
     "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $s + 1 }",
     "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { error() }",
     "<e>{(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $n/@x, $n/@x }}</e>",
+    // A global variable whose value is an error, the first time and
+    // again.
+    "$gbad",
+    "($o, $gbad)",
+    "try { $gbad } catch * { $gbad }",
+    "$g + 1",
+    // An axis step without a context item, and from one that is no node.
+    "@x",
+    "child::b",
+    "..",
+    "ancestor::a",
+    "$m ! @x",
+    "$s ! child::a",
+    "$o ! ..",
+    "$m ! ancestor::node()",
+    "$n ! (b + 1)",
+    "<e>{$n ! b}{$n ! @x}</e>",
+    // A predicate that fails, one whose value has no truth, and the
+    // items before it that are still computed.
+    "$n ! b[error()]",
+    "$n ! b[local:many(1)]",
+    "$n ! b[$m]",
+    "$n ! b[(1, 2)]",
+    "$n ! b[('a', 'b')]",
+    "$n ! b[(1, error())]",
+    "$n ! b[map {}]",
+    "$n ! b[. + 'x']",
+    "$n ! b[local:fails(2)]",
+    "$n ! b[local:fails(.)]",
+    "$n ! b[local:fails(.)][2]",
+    "$n ! b[last() + 'x']",
+    "$n ! b[xs:integer('x')]",
+    "$n ! b[2][error()]",
+    "$n ! b[error()][1]",
+    "$n ! b[position() le 1][error()]",
+    "$n ! b ! text() ! ancestor::*[error()]",
+    "$n ! b ! text() ! ancestor::*[local:fails(2)][1]",
+    "$n ! b ! text() ! ancestor::*[1][local:fails(2)]",
+    "$n ! b ! text() ! ancestor::*[last()][local:fails(2)]",
+    // The position of a filter of a variable is computed once, whatever
+    // the variable holds, and so is the other side of a comparison.
+    "$m[$o idiv 0]",
+    "$m[local:fails(2)]",
+    "$m[. = ($o idiv 0)]",
+    "$n/b[. = local:fails(2)]",
+    "($m[. = 2])[local:fails(2)]",
+    "$n ! b ! text() ! ancestor::*[(1, 2)]",
+    "$n ! descendant::b[local:fails(2)]",
+    "$n ! (b[error()] = 1)",
+    "$n ! (if (b[error()]) then 1 else 2)",
+    "<e>{$n ! b[error()]}</e>",
+    "@x[1]",
+    "b[. = 1]",
+    "ancestor::*[1]",
+    "$m ! b[1]",
+    "$o ! ancestor::*[1]",
+    "$s ! @x[last()]",
+    "$m[error()]",
+    "$m[local:fails(.)]",
+    "$m[local:fails(.)][2]",
+    "$m[local:fails(.)][last()]",
+    "$m[(1, 2)]",
+    "$m[('a', 'b')]",
+    "$m[(1, error())]",
+    "$m[. + 'x']",
+    "$m[map {}]",
+    "$m[[1]]",
+    "$m[$gbad]",
+    "$m[xs:integer('x')]",
+    "$m[. gt 1][error()]",
+    "$m[last()][error()]",
+    "$m[error()][last()]",
+    "$m[2][error()]",
+    "(1, 2, error())[3]",
+    "(1, 2, error())[last()]",
+    "(1, 2, error())[position() le 3]",
+    "(1, 2, error())[. gt 0]",
+    "(1, 'a')[. gt 0]",
+    "($n, 1)[b]",
+    "$ns[. + 1]",
+    "<e>{$m[. gt 1]}{$n/@x}</e>",
+    "if ($m[error()]) then 1 else 2",
+    "$m[error()] = 1",
+    "local:many($m[error()])",
+    "$gp ! descendant::s[error()]",
+    "$gp ! descendant::s[local:fails(.)]",
+    "$gp ! descendant::s[(1, 2)]",
+    "$gp ! descendant::s + 1",
+    // Paths from what is no node, and with a step that gives both nodes
+    // and other items, as the last step and before another.
+    "$m/b",
+    "$s/x",
+    "$o/..",
+    "($n, 1)/b",
+    "(1, $n)/b",
+    "$n/b/(1, .)",
+    "$n/b/(., 1)",
+    "$n/b/(1, .)/x",
+    "$n/b/(if (. = 2) then 1 else .)",
+    "$n/b/(if (. = 2) then 1 else .)/text()",
+    "$n/(b + 1)",
+    "$n/b/error()",
+    "$n/b/$gbad",
+    "$n/b + 1",
+    "<e>{$n/b}{$n/@x}</e>",
+    "$n/b/1/x",
 ];
 
 /// Where the value `{V}` of an expression goes: each is one way a step
@@ -603,26 +1217,43 @@ fn framed_late(body: &str) -> String {
     framed(body).replace("; local:f((), 5,", "; 0, local:f((), 5,")
 }
 
+/// Runs `each` for every one of `cases`, on as many threads as the
+/// machine has cores: the cases are many and do not depend on one
+/// another. A case that panics fails the test.
+fn for_all<T: Sync>(cases: &[T], each: impl Fn(&T) + Sync) {
+    let threads = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..threads.min(8) {
+            scope.spawn(|| {
+                while let Some(case) = cases.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    each(case);
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn every_step_gives_its_value_in_every_place() {
-    for v in VALUES {
+    for_all(VALUES, |v| {
         for place in PLACES {
             // The outcome may be an error, such as the effective boolean
             // value of three numbers: the same one both ways.
             let _ = both(&framed(&place.replace("{V}", v)));
         }
-    }
+    });
 }
 
 #[test]
 fn every_error_is_the_one_it_was_in_every_place() {
-    for e in ERRORS {
+    for_all(ERRORS, |e| {
         for place in PLACES {
             let _ = both(&framed(&place.replace("{V}", e)));
         }
         // And it is an error where the whole value is wanted.
         assert!(both(&framed(e)).is_err(), "{e}");
-    }
+    });
 }
 
 #[test]
@@ -1321,16 +1952,28 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         // Without a lookup around it, which has no step, the map is one.
         "map:size(map { (1 to 200000) ! 'xxxxxxxxxx': 1 })",
         "map:size(map { 'k': (1 to 200000) ! 'xxxxxxxxxx' })",
-        "document { (1 to 40000) ! <i>{.}</i> }/i",
+        "$gbig",
+        "($o, $gbig)",
+        "((1 to 200000) ! 'xxxxxxxxxx')[. ne '']",
+        "((1 to 200000) ! 'xxxxxxxxxx')[last()]",
+        "((1 to 200000) ! 'xxxxxxxxxx')[position() gt 1]",
+        "((1 to 200000) ! 'xxxxxxxxxx')[position() le 150000]",
+        "((1 to 200000) ! 'xxxxxxxxxx')[. ne ''][last()]",
+        "$gbig[position() gt 1][last()]",
+        "$n/b/((1 to 100000) ! 'xxxxxxxxxx')",
+        "$n/((1 to 40000) ! <i>{.}</i>)/self::i",
         "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) \
          { (1 to 200000) ! 'xxxxxxxxxx' }",
     ];
-    let mut refused_at = std::collections::BTreeSet::new();
-    for large in LARGE {
+    let refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    for_all(LARGE, |large| {
         for place in PLACES {
             let q = framed_late(&place.replace("{V}", large));
             if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
-                refused_at.insert((e.span.start, e.span.end));
+                refused_at
+                    .lock()
+                    .unwrap()
+                    .insert((e.span.start, e.span.end));
             }
         }
         // Refused where the whole value is wanted.
@@ -1344,7 +1987,97 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
             "urdr:LIMT0001",
             "{large}"
         );
+    });
+    let refused_at = refused_at.into_inner().unwrap();
+    // Nodes count by their handles alone, since their tree is held
+    // anyway: `$gmany` is an element with 4,096 children in a parsed
+    // tree, whose handles are 160 KB, over a limit of 128 KB. (An element
+    // built by a constructor in the query counts its content as it is
+    // built, and is refused before any step reads it.)
+    let fewer = || DynamicContext {
+        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 17)),
+        ..DynamicContext::default()
+    };
+    const MANY: &[&str] = &[
+        "$gmany ! i",
+        "$gmany ! child::node()",
+        "$gmany/i",
+        "$gmany/i/self::i",
+        "$gmany/i/string()",
+        "$gmany/i/..",
+        "$gmany/i[1]/following-sibling::i/self::i",
+        "$gmany ! *[1] ! following-sibling::i",
+        "$gmany ! *[4096] ! preceding-sibling::i",
+        "$gmany ! *[4096] ! preceding-sibling::i[. eq '']",
+        "$gmany ! *[4096] ! preceding-sibling::i[position() gt 1]",
+        "$gmany ! *[4096] ! preceding-sibling::i[last()]",
+        "$gmany ! *[4096] ! preceding-sibling::i[position() lt last()]",
+        // A path from the context item or the root is not collected.
+        "$gmany ! ./i",
+        "$gmany ! ./i[. eq '']",
+        "$gmany ! ./i[last()]",
+        "$gmany ! /descendant::i",
+        "$gmany ! (./i ! 1)",
+        "$gmany ! *[4096] ! preceding-sibling::i[. eq ''][last()]",
+        "$gmany ! *[4096] ! preceding::i",
+        "$gmany ! i[. eq '']",
+        "$gmany ! i[position() gt 1]",
+        "$gmany ! i[last()]",
+        "$gmany ! i[position() gt 1][last()]",
+        "$gmany ! i[last() - 1][. eq '']",
+        "$gmany ! descendant::i",
+        "$gmany ! descendant::i[. eq '']",
+        "$gmany ! descendant::i[last()]",
+        "$gmany ! descendant-or-self::node()[self::i]",
+        "$gmany/i[. eq '']",
+        "$gmany/i[last()]/preceding-sibling::i",
+        "($gmany ! i)[. eq '']",
+        "($gmany ! i)[position() gt 1]",
+        "($gmany ! i)[last()]",
+        "($gmany ! i)[. eq ''][last()]",
+    ];
+    let nodes_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    for_all(MANY, |many| {
+        for place in PLACES {
+            let q = framed_late(&place.replace("{V}", many));
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, fewer)
+                && e.prefixed_code() == "urdr:LIMT0001"
+            {
+                let at = (e.span.start, e.span.end);
+                nodes_refused_at.lock().unwrap().insert(at);
+            }
+        }
+        let whole = both_with(
+            &framed_late(&format!("let $v := ({many}) return count($v)")),
+            &NO_LIBRARIES,
+            fewer,
+        );
+        assert_eq!(
+            whole.unwrap_err().prefixed_code(),
+            "urdr:LIMT0001",
+            "{many}"
+        );
+    });
+    let nodes_refused_at = nodes_refused_at.into_inner().unwrap();
+    assert!(nodes_refused_at.len() > 20, "{nodes_refused_at:?}");
+    // The input of a step that does not read the size is not collected:
+    // many nodes that come one at a time and give nothing are not counted.
+    for few in ["$gmany ! ./i/self::nope", "$gmany ! ./i/nope"] {
+        for place in PLACES {
+            let _ = both_with(
+                &framed_late(&place.replace("{V}", few)),
+                &NO_LIBRARIES,
+                fewer,
+            );
+        }
+        let q = framed(&format!("count({few})"));
+        assert_eq!(both_with(&q, &NO_LIBRARIES, fewer).unwrap(), "0", "{few}");
     }
+    // The tree itself is under that limit.
+    assert_eq!(
+        both_with(&framed("count($gmany/i[1])"), &NO_LIBRARIES, fewer).unwrap(),
+        "1"
+    );
     // The refusals are told apart by their places: they are not all at
     // the place of the query's body.
     assert!(refused_at.len() > 20, "{refused_at:?}");
@@ -1419,6 +2152,20 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         (
             "typeswitch ($h) case $v as xs:string return string-length($v) default return 2",
             "800000",
+        ),
+        // A predicate whose first item is a node holds, and what comes
+        // after the node is not computed.
+        (
+            "<a><b/></a>/b[(., string-join(tokenize($h, ',')))] ! name()",
+            "\"b\"",
+        ),
+        (
+            "<a><b/></a> ! b[(., string-join(tokenize($h, ',')))][1] ! name()",
+            "\"b\"",
+        ),
+        (
+            "(<a><b/></a> ! b)[(., string-join(tokenize($h, ',')))] ! name()",
+            "\"b\"",
         ),
         ("string-length(document { $h, $h })", "err"),
         ("string-length(document { substring($h, 1, 10) })", "10"),
@@ -1716,6 +2463,80 @@ fn the_focus_is_the_one_of_the_step() {
 }
 
 #[test]
+fn the_axes_from_a_namespace_node_are_those_of_the_old_way() {
+    // XQuery has no namespace axis, so a function is given namespace
+    // nodes only by a host: here as an external variable, read with
+    // XPath. Their tree holds nothing but them, and the axes that leave
+    // one go through its element.
+    let xpath = StaticContext::new(Language::XPath, Version::V3_1);
+    let found = analyze_program(
+        "parse-xml('<r xmlns:p=\"urn:p\"><c xmlns:q=\"urn:q\" a=\"1\"><g/></c></r>')/r/c/namespace::*",
+        &xpath,
+        &NO_LIBRARIES,
+    )
+    .unwrap();
+    let nodes = evaluate_to_sequence(
+        &lower_with(&found.main, &LowerOptions::default()).unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap();
+    assert_eq!(nodes.len(), 3, "p, q and xml");
+    let given = || DynamicContext {
+        variables: [(
+            urdr_xq_plan::VarName {
+                namespace: "".into(),
+                local: "x".into(),
+            },
+            nodes.clone(),
+        )]
+        .into(),
+        ..DynamicContext::default()
+    };
+    for (body, expected) in [
+        ("$v ! .. ! name()", "\"c\"\n\"c\"\n\"c\""),
+        ("$v ! parent::c ! name()", "\"c\"\n\"c\"\n\"c\""),
+        ("$v ! parent::r ! name()", ""),
+        (
+            "$v ! self::node() ! string()",
+            "\"urn:p\"\n\"urn:q\"\n\"http://www.w3.org/XML/1998/namespace\"",
+        ),
+        ("$v[2] ! ancestor::* ! name()", "\"r\"\n\"c\""),
+        ("$v[2] ! ancestor::*[1] ! name()", "\"c\""),
+        ("$v[2] ! ancestor::*[last()] ! name()", "\"r\""),
+        ("$v[2] ! ancestor::*[g] ! name()", "\"c\""),
+        (
+            "$v[2] ! ancestor::node()[position() le 2] ! name()",
+            "\"r\"\n\"c\"",
+        ),
+        (
+            "$v[2] ! ancestor-or-self::node() ! name()",
+            "\"\"\n\"r\"\n\"c\"\n\"q\"",
+        ),
+        ("$v[2] ! ancestor-or-self::node()[2] ! name()", "\"c\""),
+        ("count($v ! child::node())", "0"),
+        ("count($v ! attribute::*)", "0"),
+        ("count($v ! descendant-or-self::node())", "3"),
+        ("$v[1] ! following::node() ! name()", "\"g\""),
+        ("$v[2]/.. ! name()", "\"c\""),
+        ("$v/.. ! name()", "\"c\""),
+        ("$v/ancestor::* ! name()", "\"r\"\n\"c\""),
+        ("$v/../@a ! string()", "\"1\""),
+        ("$v[2]/..[@a] ! name()", "\"c\""),
+        ("$v[self::node()] ! name()", "\"p\"\n\"q\"\n\"xml\""),
+        ("$v[..][last()] ! name()", "\"xml\""),
+        ("if ($v[1] ! ..) then 'T' else 'F'", "\"T\""),
+        ("if ($v[1] ! child::node()) then 'T' else 'F'", "\"F\""),
+    ] {
+        let q = format!(
+            "declare variable $x external; \
+             declare function local:f($v) {{ {body} }}; local:f($x)"
+        );
+        let out = both_with(&q, &NO_LIBRARIES, given).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        assert_eq!(out, expected, "{body}");
+    }
+}
+
+#[test]
 fn attributes_come_first_as_xslt_has_them() {
     // `urdr:attributes-first`, which an XSLT host puts around the content
     // of an element: built into the element under its rules, and called
@@ -1998,6 +2819,58 @@ fn a_cancelled_query_stops_at_the_next_call() {
             "declare function local:one($x) {{ $x + 1 }}; \
              declare function local:item($x) {{ <i>{{$x}}</i> }}; \
              declare function local:f($k) {{ {body} }}; count(local:f(1 to 1000))"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+    }
+    // A parsed tree finds the descendants of a name itself, and each node
+    // it finds is a chance to stop.
+    for body in [
+        "trace(0, 'now'), $d ! descendant::i",
+        "trace(0, 'now'), $d ! descendant::i[. ne '0']",
+        "trace(0, 'now'), $d ! descendant::i[last()]",
+        "trace(0, 'now'), $d ! descendant::i[2000]",
+        "trace(0, 'now'), $d ! descendant-or-self::*[position() le 1500]",
+        "trace(0, 'now'), $d ! descendant::text()",
+        "trace(0, 'now'), $d//i",
+        "<e>{trace(0, 'now'), $d ! descendant::i}</e>",
+    ] {
+        let q = format!(
+            "declare function local:f($d) {{ {body} }}; \
+             count(local:f(parse-xml('<r>' || string-join((1 to 2000) ! '<i>1</i>') || '</r>')))"
+        );
+        let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
+        assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");
+    }
+    // Every node an axis step visits is a chance to stop, with or
+    // without predicates, on a forward axis and a reverse one, walked or
+    // found by the tree. Two thousand nodes follow the host's word.
+    for body in [
+        "trace(0, 'now'), $d ! i",
+        "trace(0, 'now'), $d ! i[. ne '0']",
+        "trace(0, 'now'), $d ! i[last()]",
+        "trace(0, 'now'), $d ! i[2000]",
+        "trace(0, 'now'), $d ! i[position() le 1000]",
+        "trace(0, 'now'), $d ! nope",
+        "trace(0, 'now'), $d ! descendant::i",
+        "trace(0, 'now'), $d ! descendant::i[. ne '0']",
+        "trace(0, 'now'), $d ! descendant::nope",
+        "trace(0, 'now'), $d ! descendant-or-self::node()[self::i]",
+        "trace(0, 'now'), $d/i",
+        "trace(0, 'now'), $d/i/text()",
+        "trace(0, 'now'), $d/i[. ne '0']/..",
+        "<e>{trace(0, 'now'), $d ! i}</e>",
+        "trace(0, 'now'), (if ($d ! nope) then 1 else 2)",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l ! preceding-sibling::i)",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l ! preceding-sibling::i[. ne '0'])",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l ! preceding-sibling::i[last()])",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l ! preceding-sibling::nope)",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l ! preceding-sibling::nope[1])",
+        "let $l := $d ! i[2000] return (trace(0, 'now'), $l/preceding-sibling::i/text())",
+    ] {
+        let q = format!(
+            "declare function local:f($d) {{ {body} }}; \
+             count(local:f(document {{ (1 to 2000) ! <i>{{.}}</i> }}))"
         );
         let e = both_with(&q, &NO_LIBRARIES, cancelling).unwrap_err();
         assert_eq!(e.prefixed_code(), "urdr:CANC0001", "{body}");

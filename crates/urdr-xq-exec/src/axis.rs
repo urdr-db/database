@@ -125,6 +125,65 @@ pub(crate) fn axis(node: &NodeHandle, axis: Axis) -> Box<dyn Iterator<Item = Nod
     }
 }
 
+/// Hands the nodes of `axis` from `node` to `visit`, in the order
+/// [`axis`] gives them, until there are no more or `visit` answers
+/// `false`. The commonest axes are walked here, without an iterator made
+/// for them.
+#[inline]
+pub(crate) fn each<E>(
+    node: &NodeHandle,
+    ax: Axis,
+    mut visit: impl FnMut(NodeHandle) -> Result<bool, E>,
+) -> Result<(), E> {
+    if node.namespace_owner().is_none() {
+        let tree = node.tree();
+        let key = node.key();
+        let wrap = |k: NodeKey| NodeHandle::new(Arc::clone(tree), k);
+        let mut next = match ax {
+            Axis::SelfAxis => {
+                visit(node.clone())?;
+                return Ok(());
+            }
+            Axis::Parent => {
+                if let Some(parent) = tree.parent(key) {
+                    visit(wrap(parent))?;
+                }
+                return Ok(());
+            }
+            Axis::Attribute => tree.first_attribute(key),
+            Axis::Child => tree.first_child(key),
+            Axis::Ancestor => tree.parent(key),
+            Axis::AncestorOrSelf => Some(key),
+            _ => return each_of(axis(node, ax), visit),
+        };
+        while let Some(k) = next {
+            if !visit(wrap(k))? {
+                break;
+            }
+            next = match ax {
+                Axis::Attribute => tree.next_attribute(k),
+                Axis::Child => tree.next_sibling(k),
+                _ => tree.parent(k),
+            };
+        }
+        return Ok(());
+    }
+    each_of(axis(node, ax), visit)
+}
+
+/// [`each`] for the nodes an iterator gives.
+fn each_of<E>(
+    nodes: impl Iterator<Item = NodeHandle>,
+    mut visit: impl FnMut(NodeHandle) -> Result<bool, E>,
+) -> Result<(), E> {
+    for n in nodes {
+        if !visit(n)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// The nodes of `axis` from a namespace node of `element`. Its tree holds
 /// only the element's namespace nodes, so the axes that leave the node go
 /// through the element: it is the parent, and the namespace node comes
