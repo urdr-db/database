@@ -22,7 +22,7 @@ type Tree = Arc<dyn TreeSource>;
 /// The nodes of `axis` from `node`.
 pub(crate) fn axis(node: &NodeHandle, axis: Axis) -> Box<dyn Iterator<Item = NodeHandle>> {
     if let Some((element, _)) = node.namespace_owner() {
-        return namespace_node_axis(node, element.clone(), axis);
+        return namespace_node_axis(node, element, axis);
     }
     let tree = Arc::clone(node.tree());
     let key = node.key();

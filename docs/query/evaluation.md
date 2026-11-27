@@ -2247,9 +2247,20 @@ streamed one, static expressions and a transformation `fn:transform`
 starts stay on one thread. The conformance runners take
 `default_cores()` for the query or transformation of each test
 (`--cores N` says otherwise, `--cores 0` turns the option off), so the
-suites run as a user's query will. No other host sets a number yet; the
-engine, the server setting and the request option come with the next
-steps.
+suites run as a user's query will. No other host sets a number yet.
+The engine, the server setting and the request option wait: measured on
+ten real stylesheets, four threads were slower than one on seven,
+because the threads write the same reference counts (decision
+`values-per-thread`).
+
+That decision changes how a value is held: by counts of the thread that
+works with it, and in a second form where it crosses to another thread
+(`urdr_xdm::sent`: `SentNode`, `SentItem`, `SentSequence`, `SentMap`,
+`SentArray`, made with `to_sent` and read with `to_local`). The form is
+there; nothing uses it yet but the tree of an element's namespace
+nodes, which keeps its element in it. A check build with
+`--cfg urdr_local_values` makes a node handle a value that cannot
+cross threads, and so lists every place where one still does.
 
 The tests are `divided_loops` in the evaluator's tests, and every test
 that compares the two ways of running a function body

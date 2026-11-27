@@ -429,8 +429,9 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
 
     /// For a namespace node that [`NodeHandle::namespace_nodes`] made, its
     /// element and its prefix. `None` for every node of an ordinary tree,
-    /// which is the default.
-    fn namespace_owner(&self, _node: NodeKey) -> Option<(&NodeHandle, &str)> {
+    /// which is the default. The element is in the form that crosses
+    /// threads, because a tree may be read by several.
+    fn namespace_owner(&self, _node: NodeKey) -> Option<(&crate::SentNode, &str)> {
         None
     }
 }
@@ -448,7 +449,7 @@ pub type UnparsedEntity = (Arc<str>, Option<Arc<str>>);
 #[derive(Debug)]
 struct NamespaceNodes {
     id: TreeId,
-    element: NodeHandle,
+    element: crate::SentNode,
     /// `(prefix, uri)`, in the order of the nodes: sorted by prefix for
     /// the namespace axis.
     bindings: Vec<(Arc<str>, Arc<str>)>,
@@ -525,7 +526,7 @@ impl TreeSource for NamespaceNodes {
         a.cmp(&b)
     }
 
-    fn namespace_owner(&self, node: NodeKey) -> Option<(&NodeHandle, &str)> {
+    fn namespace_owner(&self, node: NodeKey) -> Option<(&crate::SentNode, &str)> {
         self.binding(node)
             .map(|(prefix, _)| (&self.element, &**prefix))
     }
@@ -539,16 +540,35 @@ pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// Equality is node identity (XPath `is`), and [`Ord`] is document order. Nodes
 /// of different trees are ordered by [`TreeId`], which is stable for the life of
 /// the trees.
+///
+/// A handle belongs to the thread that works with it. To another thread
+/// it goes as a [`crate::SentNode`] ([`NodeHandle::to_sent`]): decision
+/// `values-per-thread`.
 #[derive(Clone)]
 pub struct NodeHandle {
     tree: Arc<dyn TreeSource>,
     key: NodeKey,
+    /// With `--cfg urdr_local_values` a handle cannot cross threads, so
+    /// the compiler lists every place where one still does. A handle is
+    /// built as it always is otherwise.
+    local: Local,
 }
+
+/// Makes what holds it a value of one thread, in a build with
+/// `--cfg urdr_local_values`; nothing otherwise.
+#[cfg(urdr_local_values)]
+type Local = std::marker::PhantomData<std::rc::Rc<()>>;
+#[cfg(not(urdr_local_values))]
+type Local = std::marker::PhantomData<()>;
 
 impl NodeHandle {
     /// Creates a handle for the node `key` of `tree`.
     pub fn new(tree: Arc<dyn TreeSource>, key: NodeKey) -> Self {
-        Self { tree, key }
+        Self {
+            tree,
+            key,
+            local: std::marker::PhantomData,
+        }
     }
 
     /// The tree the node belongs to.
@@ -562,10 +582,7 @@ impl NodeHandle {
     }
 
     fn sibling(&self, key: Option<NodeKey>) -> Option<NodeHandle> {
-        key.map(|key| NodeHandle {
-            tree: Arc::clone(&self.tree),
-            key,
-        })
+        key.map(|key| NodeHandle::new(Arc::clone(&self.tree), key))
     }
 
     /// The node kind.
@@ -581,7 +598,7 @@ impl NodeHandle {
     /// The parent node. The parent of a namespace node is its element.
     pub fn parent(&self) -> Option<NodeHandle> {
         if let Some((element, _)) = self.namespace_owner() {
-            return Some(element.clone());
+            return Some(element);
         }
         self.sibling(self.tree.parent(self.key))
     }
@@ -591,17 +608,16 @@ impl NodeHandle {
         if let Some((element, _)) = self.namespace_owner() {
             return element.root();
         }
-        NodeHandle {
-            tree: Arc::clone(&self.tree),
-            key: self.tree.root(),
-        }
+        NodeHandle::new(Arc::clone(&self.tree), self.tree.root())
     }
 
     /// For a namespace node of an element (made by
     /// [`namespace_nodes`](Self::namespace_nodes)), the element and the
     /// namespace prefix.
-    pub fn namespace_owner(&self) -> Option<(&NodeHandle, &str)> {
-        self.tree.namespace_owner(self.key)
+    pub fn namespace_owner(&self) -> Option<(NodeHandle, &str)> {
+        self.tree
+            .namespace_owner(self.key)
+            .map(|(element, prefix)| (element.to_local(), prefix))
     }
 
     /// The namespace nodes of an element, in a stable order: one for each
@@ -646,7 +662,7 @@ impl NodeHandle {
         let count = bindings.len() as u64;
         let tree: Arc<dyn TreeSource> = Arc::new(NamespaceNodes {
             id: TreeId::fresh(),
-            element: self.clone(),
+            element: self.to_sent(),
             bindings,
         });
         (0..count)
@@ -777,10 +793,10 @@ impl Ord for NodeHandle {
         match (self.namespace_owner(), other.namespace_owner()) {
             (None, None) => {}
             (Some((e1, p1)), Some((e2, p2))) => {
-                return e1.cmp(e2).then_with(|| p1.cmp(p2));
+                return e1.cmp(&e2).then_with(|| p1.cmp(p2));
             }
-            (Some((element, _)), None) => return after_element(element, other),
-            (None, Some((element, _))) => return after_element(element, self).reverse(),
+            (Some((element, _)), None) => return after_element(&element, other),
+            (None, Some((element, _))) => return after_element(&element, self).reverse(),
         }
         if self.tree.tree_id() != other.tree.tree_id() {
             return crate::place::tree_order(self.tree.as_ref(), other.tree.as_ref());

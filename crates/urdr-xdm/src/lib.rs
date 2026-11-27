@@ -38,6 +38,7 @@ pub mod node;
 pub mod numeric;
 pub mod place;
 pub mod qname;
+pub mod sent;
 pub mod sequence;
 pub mod untyped;
 
@@ -59,5 +60,6 @@ pub use node::{
 pub use numeric::{Decimal, Integer};
 pub use place::{Place, PlaceScope, TreeMark};
 pub use qname::QName;
+pub use sent::{SentArray, SentItem, SentMap, SentNode, SentSequence};
 pub use sequence::{Sequence, SequenceBuilder, SequenceIdentity};
 pub use untyped::strip_type_annotations;

@@ -257,6 +257,66 @@ fn nodes_compare_by_identity_and_document_order() {
 }
 
 #[test]
+fn nodes_sent_to_another_thread_are_the_same_nodes_there() {
+    let t1: Arc<dyn TreeSource> = Arc::new(FlatTree {
+        id: TreeId::fresh(),
+        n: 3,
+    });
+    let t2: Arc<dyn TreeSource> = Arc::new(FlatTree {
+        id: TreeId::fresh(),
+        n: 2,
+    });
+    let nodes: Sequence = [
+        NodeHandle::new(Arc::clone(&t2), NodeKey(2)),
+        NodeHandle::new(Arc::clone(&t1), NodeKey(3)),
+        NodeHandle::new(Arc::clone(&t1), NodeKey(0)),
+    ]
+    .into_iter()
+    .map(Item::Node)
+    .collect();
+    let sent = nodes.to_sent();
+    // What the other thread reads of them, and they themselves sent
+    // back from it.
+    let (read, back) = std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                let there = sent.to_local();
+                let read: Vec<(u64, String)> = there
+                    .iter()
+                    .filter_map(Item::as_node)
+                    .map(|n| (n.key().0, n.string_value()))
+                    .collect();
+                // Identity and document order hold there as here.
+                let node = |at: usize| there.get(at).and_then(Item::as_node);
+                let ordered =
+                    node(1) < node(0) && node(2) == node(1).map(NodeHandle::root).as_ref();
+                (read, ordered.then(|| there.to_sent()))
+            })
+            .join()
+            .expect("the reading thread ends")
+    });
+    assert_eq!(
+        read,
+        [
+            (2, "2".to_owned()),
+            (3, "3".to_owned()),
+            (0, "123".to_owned())
+        ]
+    );
+    let back = back
+        .expect("nodes keep their identity and order")
+        .to_local();
+    assert_eq!(back, nodes);
+    // A map and an array of nodes go the same way.
+    let map: XdmMap = [(AtomicValue::integer(1), nodes.clone())]
+        .into_iter()
+        .collect();
+    let array = XdmArray::from(vec![nodes.clone(), Sequence::empty()]);
+    assert_eq!(map.to_sent().to_local(), map);
+    assert_eq!(array.to_sent().to_local(), array);
+}
+
+#[test]
 fn values_are_small() {
     assert!(
         std::mem::size_of::<Item>() <= 40,

@@ -60,6 +60,11 @@ publish = false
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
+# `urdr_local_values` makes a value of the data model one that cannot
+# cross threads, so that the compiler lists where one does (decision
+# `values-per-thread`). Set with RUSTFLAGS for a check, never in a build
+# that ships.
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(urdr_local_values)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
