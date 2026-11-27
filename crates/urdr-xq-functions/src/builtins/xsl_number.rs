@@ -25,9 +25,13 @@ fn patterns() -> XdmResult<(Rc<Regex>, Rc<Regex>)> {
     PATTERNS
         .with(|p| {
             p.get_or_init(|| {
-                let tokens = Regex::new(r"[\p{Nd}\p{Nl}\p{No}\p{L}]+", "").ok()?;
-                let digits = Regex::new(r"^\p{Nd}+$", "").ok()?;
-                Some((Rc::new(tokens), Rc::new(digits)))
+                // Through the patterns every thread shares: a thread
+                // started for part of a query does not compile them
+                // again.
+                let pattern = |text: &str| super::strings::compiled(&text.into(), &"".into()).ok();
+                let tokens = pattern(r"[\p{Nd}\p{Nl}\p{No}\p{L}]+")?;
+                let digits = pattern(r"^\p{Nd}+$")?;
+                Some((tokens, digits))
             })
             .clone()
         })

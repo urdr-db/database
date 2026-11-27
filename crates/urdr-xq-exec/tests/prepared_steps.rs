@@ -107,6 +107,27 @@ fn both_ways(plan: &Op, q: &str, dc: impl Fn() -> DynamicContext) -> Outcome {
         },
     );
     assert_eq!(new, old, "the two ways differ for\n{q}");
+    // And on several threads what it gives on one
+    // (`DynamicContext::cores`), with threads started for every loop
+    // that has two turns.
+    let on = |threads: usize| {
+        evaluate(
+            plan,
+            &DynamicContext {
+                cores: std::num::NonZeroUsize::new(threads),
+                cores_from: Some(0),
+                ..dc()
+            },
+        )
+    };
+    let one = on(1);
+    for threads in [2, 4] {
+        assert_eq!(
+            on(threads),
+            one,
+            "{threads} threads and one differ for\n{q}"
+        );
+    }
     new
 }
 

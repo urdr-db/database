@@ -57,17 +57,33 @@ static NEXT_TREE: AtomicU64 = AtomicU64::new(1);
 /// other get the same numbers whatever the threads beside it make.
 static PLACED_TREES: AtomicU64 = AtomicU64::new(0);
 
+thread_local! {
+    /// How many identifiers this thread has allocated, with what was
+    /// allocated for it elsewhere ([`TreeId::made_for_here`]).
+    static MADE_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// The bit that marks the identifier of a tree with a place.
 const PLACED: u64 = 1 << 63;
 
 impl TreeId {
     /// Allocates a new identifier, greater than every identifier allocated before it.
     pub fn fresh() -> TreeId {
+        MADE_HERE.set(MADE_HERE.get().wrapping_add(1));
+        TreeId(NEXT_TREE.fetch_add(1, AtomicOrdering::Relaxed))
+    }
+
+    /// Allocates an identifier that no tree gets: the first number of
+    /// the places under a divided piece of work
+    /// ([`Place::for_division`]). It is not counted as a tree this
+    /// thread made ([`TreeId::made_here`]).
+    pub(crate) fn fresh_for_division() -> TreeId {
         TreeId(NEXT_TREE.fetch_add(1, AtomicOrdering::Relaxed))
     }
 
     /// Allocates the identifier of a tree with a place.
     pub(crate) fn fresh_placed() -> TreeId {
+        MADE_HERE.set(MADE_HERE.get().wrapping_add(1));
         TreeId(PLACED | PLACED_TREES.fetch_add(1, AtomicOrdering::Relaxed))
     }
 
@@ -85,6 +101,29 @@ impl TreeId {
         NEXT_TREE
             .load(AtomicOrdering::Relaxed)
             .wrapping_add(PLACED_TREES.load(AtomicOrdering::Relaxed))
+    }
+
+    /// How many identifiers this thread has allocated so far, for trees
+    /// with a place and without, with those other threads allocated for
+    /// it ([`TreeId::made_for_here`]). When this is the same before and
+    /// after a piece of work of this thread, that work made no new tree,
+    /// whatever other threads made meanwhile.
+    #[must_use]
+    pub fn made_here() -> u64 {
+        MADE_HERE.get()
+    }
+
+    /// Counts for this thread `trees` identifiers that other threads
+    /// allocated doing this thread's work, such as the turns of its loop.
+    pub fn made_for_here(trees: u64) {
+        MADE_HERE.set(MADE_HERE.get().wrapping_add(trees));
+    }
+
+    /// Puts this thread's count ([`TreeId::made_here`]) back to `count`,
+    /// which it was earlier: for work whose trees were all dropped and
+    /// which is to count as not done.
+    pub fn made_here_back(count: u64) {
+        MADE_HERE.set(count);
     }
 
     /// The raw identifier value.

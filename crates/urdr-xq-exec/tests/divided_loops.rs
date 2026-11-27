@@ -1,0 +1,583 @@
+//! The turns of a loop on several threads (`DynamicContext::cores`,
+//! decision `query-cores`): a query gives the same items, writes the
+//! same traces in the same order and fails with the same error whether
+//! one thread runs it or four, at every run.
+//!
+//! Every query is run with one thread, which runs each turn in place,
+//! and with two and four threads, both with the evaluator's own measure
+//! of when threads are worth starting and with threads started for every
+//! loop (`DynamicContext::cores_from`), so that turns run apart even
+//! where they are short.
+
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex};
+
+use urdr_xdm::{NodeHandle, Sequence};
+use urdr_xml_serialize::{Method, Params, serialize};
+use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
+use urdr_xq_exec::{
+    AvailableDocuments, DynamicContext, DynamicError, Interrupt, TraceSink, evaluate_to_sequence,
+};
+use urdr_xq_plan::lower;
+use urdr_xq_syntax::{Language, Version};
+
+/// What `fn:trace` wrote, in order.
+#[derive(Debug, Default)]
+struct Traces(Mutex<Vec<String>>);
+
+impl TraceSink for Traces {
+    fn trace(&self, label: &str, value: &Sequence) {
+        let value = serialize(value, &Params::for_method(Method::Adaptive)).unwrap();
+        self.0.lock().unwrap().push(format!("{label}: {value}"));
+    }
+}
+
+/// What a run gave: its result or its error's code, and its traces.
+type Outcome = (Result<String, String>, Vec<String>);
+
+/// How a query is run: on how many threads, and from how much work on
+/// threads are started.
+type Way = (Option<usize>, Option<u64>);
+
+fn outcome_with(q: &str, way: Way, mut dc: DynamicContext) -> Outcome {
+    let mut ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+    ctx.update = true;
+    let module = analyze_query(q, &ctx, &NoModules).unwrap_or_else(|e| panic!("{q}: {e:?}"));
+    let plan = lower(&module).unwrap_or_else(|e| panic!("{q}: {e:?}"));
+    let traces = Arc::new(Traces::default());
+    dc.cores = way.0.and_then(NonZeroUsize::new);
+    dc.cores_from = way.1;
+    dc.trace = Some(Arc::clone(&traces) as Arc<dyn TraceSink>);
+    let result = evaluate_to_sequence(&plan, &dc)
+        .map(|items| {
+            names_from_one(&serialize(&items, &Params::for_method(Method::Adaptive)).unwrap())
+        })
+        .map_err(|e: DynamicError| e.code.to_owned());
+    let written = traces.0.lock().unwrap().clone();
+    (result, written)
+}
+
+/// `text` with the first number of every name `fn:generate-id` gave a
+/// node of a tree with a place (`d7p2p0n0`) replaced by `0`. That number
+/// is how many trees the process had made before the outermost divided
+/// loop began, which the other tests of this process change; the
+/// numbers after it say where in the query the tree was made.
+fn names_from_one(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('d') {
+        let (before, name) = rest.split_at(at + 1);
+        out.push_str(before);
+        let digits = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let boundary = !before[..at].ends_with(|c: char| c.is_ascii_alphanumeric());
+        if boundary && digits > 0 && name[digits..].starts_with('p') {
+            out.push('0');
+            rest = &name[digits..];
+        } else {
+            rest = name;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn outcome(q: &str, way: Way) -> Outcome {
+    outcome_with(q, way, DynamicContext::default())
+}
+
+/// The ways a query is run on more than one thread.
+const WAYS: [Way; 4] = [
+    (Some(2), Some(0)),
+    (Some(4), Some(0)),
+    (Some(4), None),
+    (Some(3), Some(64)),
+];
+
+/// The outcome of `q`, which must be the same on one thread and on
+/// several, three times over.
+fn same_on_every_thread(q: &str) -> Outcome {
+    let one = outcome(q, (Some(1), None));
+    for round in 0..3 {
+        for way in WAYS {
+            assert_eq!(outcome(q, way), one, "{way:?}, round {round}: {q}");
+        }
+    }
+    one
+}
+
+/// [`same_on_every_thread`] for a query that does not look at the names
+/// or the order of the trees it builds: its outcome is also the one a
+/// run without the option has.
+fn same_as_ever(q: &str) -> Outcome {
+    let one = same_on_every_thread(q);
+    assert_eq!(outcome(q, (None, None)), one, "without the option: {q}");
+    one
+}
+
+/// Work for a turn that makes its loop worth dividing by the
+/// evaluator's own measure: a sum the turn computes with a few hundred
+/// steps.
+const WORK: &str = "sum(for $i in 1 to 300 return $i mod 7)";
+
+#[test]
+fn a_loop_gives_its_items_in_the_order_of_its_turns() {
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x at $p in $s return <t n='{{$x}}' p='{{$p}}'>{{ {WORK} + $x }}</t>
+         }};
+         <all>{{ local:each(1 to 60) }}</all>"
+    );
+    let (result, _) = same_as_ever(&q);
+    let result = result.unwrap();
+    assert!(result.contains("<t n=\"60\" p=\"60\">"), "{result}");
+    // The value of a loop that is not built into a node.
+    let q = format!(
+        "declare function local:each($s) {{ for $x in $s return {WORK} + $x }};
+         (sum(local:each(1 to 60)), count(local:each(1 to 7)), local:each(3 to 5))"
+    );
+    let (result, _) = same_as_ever(&q);
+    result.unwrap();
+}
+
+#[test]
+fn traces_are_written_in_the_order_of_the_turns() {
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (trace($x, 'before'), {WORK}, trace($x * 2, 'after'))
+         }};
+         count(local:each(1 to 40))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "120");
+    assert_eq!(traces.len(), 80);
+    assert_eq!(traces[0], "before: 1");
+    assert_eq!(traces[1], "after: 2");
+    assert_eq!(traces[79], "after: 80");
+}
+
+#[test]
+fn the_error_of_the_earlier_turn_is_raised() {
+    // Turns 13 and 31 fail. One thread fails in turn 13 and never
+    // begins turn 14: so nothing later is written.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (
+             trace($x, 'turn')[. lt 0], {WORK}[. lt 0],
+             if ($x = 31) then xs:integer('later')
+             else if ($x = 13) then 1 div 0
+             else $x)
+         }};
+         local:each(1 to 40)"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap_err(), "FOAR0001");
+    assert_eq!(traces.len(), 13);
+    assert_eq!(traces[12], "turn: 13");
+}
+
+#[test]
+fn an_error_of_the_taker_is_raised_where_one_thread_raises_it() {
+    // The attribute turn 20 gives comes after the elements of the turns
+    // before it: XQTY0024, and the turns after it are never asked.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (
+             trace($x, 'turn')[. lt 0], {WORK}[. lt 0],
+             if ($x = 20) then attribute late {{ $x }} else <t>{{ $x }}</t>)
+         }};
+         <all>{{ local:each(1 to 40) }}</all>"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap_err(), "XQTY0024");
+    assert_eq!(traces.len(), 20);
+    // An error a turn raises can be caught around the loop, and the
+    // query goes on.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (trace($x, 'turn')[. lt 0], {WORK}[. lt 0],
+             if ($x = 9) then error(xs:QName('local:nine')) else $x)
+         }};
+         (try {{ local:each(1 to 30) }} catch * {{ 'caught' }}, sum(local:each(1 to 8)))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "\"caught\"\n36");
+    assert_eq!(traces.len(), 9 + 8);
+}
+
+#[test]
+fn a_taker_that_has_enough_stops_the_loop_where_it_would() {
+    // The third item is the first of turn 2: the second turn's first
+    // trace is written and nothing after it.
+    let q = format!(
+        "declare function local:third($s) {{
+           (for $x in $s
+            return (trace($x, 'a')[. lt 0], $x, {WORK}[. lt 0], trace($x, 'b')[. lt 0], -$x))[3]
+         }};
+         local:third(1 to 40)"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "2");
+    assert_eq!(traces, ["a: 1", "b: 1", "a: 2"]);
+    let q = format!(
+        "declare function local:any($s) {{
+           exists(for $x in $s return (trace($x, 'a')[. lt 0], {WORK}[. lt 0], $x[. ge 5]))
+         }};
+         declare function local:first($s) {{
+           head(for $x in $s return (trace($x, 'a')[. lt 0], {WORK}[. lt 0], $x[. ge 5]))
+         }};
+         (local:any(1 to 40), local:first(1 to 40))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "true()\n5");
+    assert_eq!(traces.len(), 10);
+}
+
+#[test]
+fn nodes_are_named_and_ordered_the_same_on_every_thread() {
+    // Each turn makes trees of its own and looks at their names and at
+    // their order among the trees of the other turns.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s
+           let $a := <a n='{{$x}}'/>, $b := <b>{{ {WORK} }}</b>
+           return <t id='{{ generate-id($a) }}' first='{{ $a << $b }}'>{{ $a, $b }}</t>
+         }};
+         let $all := local:each(1 to 30)
+         let $made := for $t in $all return <u/>
+         return (
+           $all/@id/string(),
+           string-join(for $t in ($all | reverse($all)) return $t/a/@n, ' '),
+           every $i in 2 to 30 satisfies $all[$i - 1] << $all[$i],
+           count(distinct-values(($all ! generate-id(.), $made ! generate-id(.)))))"
+    );
+    let (result, _) = same_on_every_thread(&q);
+    let result = result.unwrap();
+    assert!(result.ends_with("true()\n60"), "{result}");
+}
+
+#[test]
+fn a_global_variable_is_computed_by_the_turn_one_thread_computes_it_in() {
+    // Turn 1 does not read the variable and turn 2 is the first that
+    // does: its trace comes after turn 2's own first trace, once, and
+    // every turn sees the same node.
+    let q = format!(
+        "declare variable $g := trace(<g/>, 'computed');
+         declare function local:each($s) {{
+           for $x in $s return (
+             trace($x, 'turn')[. lt 0], {WORK}[. lt 0],
+             if ($x = 1) then 'none' else generate-id($g))
+         }};
+         let $ids := local:each(1 to 30)
+         return (count(distinct-values($ids)), $ids[2] = generate-id($g), $ids[2])"
+    );
+    let (result, traces) = same_on_every_thread(&q);
+    let result = result.unwrap();
+    assert!(result.starts_with("2\ntrue()\n"), "{result}");
+    assert_eq!(traces.len(), 31);
+    assert_eq!(traces[..2], ["turn: 1", "turn: 2"]);
+    assert!(traces[2].starts_with("computed: ") && traces[2].ends_with("<g/>"));
+    assert_eq!(traces[3], "turn: 3");
+}
+
+#[test]
+fn a_loop_inside_a_turn_is_divided_too() {
+    let q = format!(
+        "declare function local:inner($x, $s) {{
+           for $y in $s return (trace($x * 100 + $y, 'in')[. lt 0], <i>{{ {WORK}[. lt 0], $x * $y }}</i>)
+         }};
+         declare function local:outer($s) {{
+           for $x in $s return <o n='{{$x}}'>{{ local:inner($x, 1 to 12) }}</o>
+         }};
+         <all>{{ local:outer(1 to 9) }}</all>"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert!(result.unwrap().contains("<i>108</i></o></all>"));
+    assert_eq!(traces.len(), 9 * 12);
+    assert_eq!(traces[13], "in: 202");
+    // A value that goes through two loops before anything takes it.
+    let q = format!(
+        "declare function local:inner($x, $s) {{ for $y in $s return ({WORK}[. lt 0], $x * $y) }};
+         declare function local:outer($s) {{ for $x in $s return local:inner($x, 1 to 12) }};
+         (sum(local:outer(1 to 9)), (local:outer(1 to 9))[100], count(local:outer(1 to 3)))"
+    );
+    let (result, _) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "3510\n36\n36");
+}
+
+#[test]
+fn a_turn_that_gives_a_great_many_items_is_taken_in_parts() {
+    let q = "declare function local:each($s) { for $x in $s return (1 to 5000) ! ($x * .) };
+             (count(local:each(1 to 6)), (local:each(1 to 6))[29999], sum(local:each(1 to 3)))";
+    let (result, _) = same_as_ever(q);
+    assert_eq!(result.unwrap(), "30000\n29994\n75015000");
+}
+
+#[test]
+fn the_type_of_an_item_is_checked_in_its_turn() {
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x as xs:integer at $p in $s return (trace($p, 'turn')[. lt 0], {WORK}[. lt 0], $x)
+         }};
+         local:each((1 to 10, 'eleven', 12 to 20))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    assert_eq!(result.unwrap_err(), "XPTY0004");
+    assert_eq!(traces.len(), 10);
+}
+
+#[test]
+fn the_updates_of_the_turns_are_applied_in_their_order() {
+    let q = format!(
+        "declare updating function local:fill($into, $s) {{
+           for $x in $s return insert node <i n='{{ $x }}'>{{ {WORK}[. lt 0] }}</i> as last into $into
+         }};
+         copy $c := <c/> modify local:fill($c, 1 to 30) return string-join($c/i/@n, ' ')"
+    );
+    let (result, _) = same_as_ever(&q);
+    let expected: Vec<String> = (1..=30).map(|n| n.to_string()).collect();
+    assert_eq!(result.unwrap(), format!("\"{}\"", expected.join(" ")));
+}
+
+#[test]
+fn calls_nest_as_deeply_in_a_turn_as_on_one_thread() {
+    // 150 levels inside each turn, 30 above the loop: within the 200 a
+    // thread counts. 180 inside are too many, on every thread alike.
+    let q = |inside: u32| {
+        format!(
+            "declare function local:down($n) {{ if ($n = 0) then 0 else 1 + local:down($n - 1) }};
+             declare function local:each($s) {{ for $x in $s return local:down({inside}) + $x }};
+             declare function local:above($n) {{
+               if ($n = 0) then sum(local:each(1 to 12)) else local:above($n - 1)
+             }};
+             local:above(30)"
+        )
+    };
+    let on_a_big_stack = |q: String| {
+        std::thread::Builder::new()
+            .stack_size(256 << 20)
+            .spawn(move || same_as_ever(&q).0)
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    assert_eq!(on_a_big_stack(q(150)).unwrap(), "1878");
+    assert_eq!(on_a_big_stack(q(180)).unwrap_err(), "LIMT0002");
+}
+
+/// Gives one document and remembers which threads asked for it.
+#[derive(Debug)]
+struct Asked {
+    doc: NodeHandle,
+    by: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+impl AvailableDocuments for Asked {
+    fn doc(&self, _uri: &str) -> Result<NodeHandle, DynamicError> {
+        self.by.lock().unwrap().push(std::thread::current().id());
+        Ok(self.doc.clone())
+    }
+
+    fn collection(&self, _uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        Ok(Vec::new())
+    }
+
+    fn uri_collection(&self, _uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn turns_run_on_other_threads_and_ask_the_host_in_their_order() {
+    let doc = match evaluate_to_sequence(
+        &lower(
+            &analyze_query(
+                "document { <d>7</d> }",
+                &StaticContext::new(Language::XQuery, Version::V3_1),
+                &NoModules,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap()
+    .as_slice()
+    {
+        [urdr_xdm::Item::Node(n)] => n.clone(),
+        other => panic!("{other:?}"),
+    };
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (trace($x, 'turn')[. lt 0], {WORK}[. lt 0], $x * xs:integer(doc('d')/d))
+         }};
+         sum(local:each(1 to 40))"
+    );
+    let run = |way: Way| {
+        let asked = Arc::new(Asked {
+            doc: doc.clone(),
+            by: Mutex::default(),
+        });
+        let dc = DynamicContext {
+            documents: Some(Arc::clone(&asked) as Arc<dyn AvailableDocuments>),
+            ..DynamicContext::default()
+        };
+        let out = outcome_with(&q, way, dc);
+        let mut by = asked.by.lock().unwrap().clone();
+        assert_eq!(by.len(), 40);
+        by.dedup();
+        by.sort_by_key(|id| format!("{id:?}"));
+        by.dedup();
+        (out, by.len())
+    };
+    let (one, threads) = run((Some(1), None));
+    assert_eq!(one.0.as_deref(), Ok("5740"));
+    assert_eq!(threads, 1);
+    for way in WAYS {
+        let (several, threads) = run(way);
+        assert_eq!(several, one, "{way:?}");
+        assert!(threads > 1, "{way:?}: every turn ran on one thread");
+    }
+}
+
+#[test]
+fn a_query_that_is_stopped_stops_on_every_thread() {
+    // The turns never end by themselves; the time limit ends them, and
+    // the loop with them, soon after it has passed.
+    let q = "declare function local:spin($n) { if ($n lt 0) then 0 else local:spin($n + 1) - 1 };
+             declare function local:long($x) { sum(for $i in 1 to 100000000 return $i mod $x) };
+             declare function local:each($s) { for $x in $s return local:long($x) };
+             sum(local:each(1 to 16))";
+    for way in [(Some(4), Some(0)), (Some(4), None), (Some(1), None)] {
+        let began = std::time::Instant::now();
+        let dc = DynamicContext {
+            interrupt: Interrupt::with(Some(began + std::time::Duration::from_millis(300)), None),
+            ..DynamicContext::default()
+        };
+        let (result, _) = outcome_with(q, way, dc);
+        assert_eq!(result.unwrap_err(), "TIME0001", "{way:?}");
+        assert!(
+            began.elapsed() < std::time::Duration::from_secs(20),
+            "{way:?}: stopped after {:?}",
+            began.elapsed()
+        );
+    }
+}
+
+/// A function whose results are kept with their new nodes
+/// (`%Q{urn:urdr:internal}memo`).
+const MEMO: &str = "declare %Q{urn:urdr:internal}memo function";
+
+/// A `memo` result that holds a new node is computed by the turn one
+/// thread would compute it in, whichever turn asked first: the node has
+/// the same name on every thread, and every turn gets the same node. A
+/// turn that asks before its turn has come computes ahead and then finds
+/// that an earlier turn has the result.
+#[test]
+fn a_memo_result_with_new_nodes_is_the_one_a_single_thread_keeps() {
+    let q = format!(
+        "{MEMO} local:made($k) {{ <made k='{{$k}}'>{{ {WORK} }}</made> }};
+         declare function local:each($s) {{
+           for $x in $s
+           let $m := local:made($x mod 3)
+           return <t n='{{$x}}' id='{{generate-id($m)}}' own='{{generate-id(<own/>)}}'
+                     same='{{$m is local:made($x mod 3)}}'/>
+         }};
+         let $all := local:each(1 to 40)
+         return <all ids='{{count(distinct-values($all/@id))}}'>{{$all}}</all>"
+    );
+    let (result, _) = same_on_every_thread(&q);
+    let result = result.unwrap();
+    assert!(result.contains("ids=\"3\""), "{result}");
+    assert!(!result.contains("same=\"false\""), "{result}");
+}
+
+/// A `memo` result without a new node is computed by whichever turn
+/// asks first, and by two at once. Whether a turn found it or computed
+/// it leaves no mark: the trees the turn makes afterwards have the same
+/// names, though computing the result divides a loop of its own, which
+/// takes a count of the turn.
+#[test]
+fn a_memo_result_without_new_nodes_leaves_no_mark_on_its_turn() {
+    let q = format!(
+        "{MEMO} local:table($k) {{
+           let $s := 1 to 20 return sum(for $i in $s return $i * $k) + {WORK}
+         }};
+         declare %Q{{urn:urdr:internal}}memo-unobserved function local:quiet($k) {{
+           let $s := 1 to 5 return count(for $i in $s return $i + $k)
+         }};
+         declare function local:each($s) {{
+           for $x in $s
+           return <t n='{{$x}}' v='{{local:table($x mod 4)}}' q='{{local:quiet($x mod 2)}}'
+                     after='{{generate-id(<own/>)}}'/>
+         }};
+         <all>{{ local:each(1 to 40) }}</all>"
+    );
+    let (result, _) = same_on_every_thread(&q);
+    assert!(result.unwrap().contains("<t n=\"40\""));
+}
+
+/// What computing a `memo` result writes is written once, by the turn
+/// one thread would compute it in: a turn that computed ahead and then
+/// found the result of an earlier turn has written nothing.
+#[test]
+fn a_memo_result_that_writes_is_written_once_in_its_turn() {
+    let q = format!(
+        "{MEMO} local:said($k) {{ trace($k, 'made')[. lt 0], {WORK} + $k }};
+         declare function local:each($s) {{
+           for $x in $s return (trace($x, 'turn')[. lt 0], local:said($x mod 3) + $x)
+         }};
+         sum(local:each(1 to 30))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    result.unwrap();
+    assert_eq!(traces.len(), 33, "{traces:?}");
+    assert_eq!(
+        traces[..6],
+        [
+            "turn: 1", "made: 1", "turn: 2", "made: 2", "turn: 3", "made: 0"
+        ],
+        "{traces:?}"
+    );
+}
+
+/// A `memo` computation that comes to a step only the front may take
+/// (here the first reading of a global variable) is given up when a turn
+/// made it ahead of its turn, and made again at the front: what it had
+/// written by then is not written twice.
+#[test]
+fn a_memo_computation_that_needs_the_front_is_made_there() {
+    let q = format!(
+        "declare variable $late := <late>{{ {WORK} }}</late>;
+         {MEMO} local:needs($k) {{
+           trace($k, 'before')[. lt 0], <n k='{{$k}}' late='{{generate-id($late)}}'/>
+         }};
+         declare function local:each($s) {{
+           for $x in $s return <t n='{{$x}}' id='{{generate-id(local:needs($x mod 3))}}'/>
+         }};
+         <all>{{ local:each(1 to 30) }}</all>"
+    );
+    let (result, traces) = same_on_every_thread(&q);
+    result.unwrap();
+    assert_eq!(traces, ["before: 1", "before: 2", "before: 0"]);
+}
+
+/// A `memo` computation that fails ahead of its turn fails where one
+/// thread would have it fail, and a turn that catches the error goes on.
+#[test]
+fn a_memo_computation_that_fails_fails_in_its_turn() {
+    let q = format!(
+        "{MEMO} local:fails($k) {{
+           if ($k eq 1) then xs:integer('no') else <ok k='{{$k}}'>{{ {WORK} }}</ok>
+         }};
+         declare function local:each($s) {{
+           for $x in $s
+           return try {{ generate-id(local:fails($x mod 3)) }} catch * {{ 'caught' }}
+         }};
+         declare function local:plain($s) {{
+           for $x in $s return generate-id(local:fails($x mod 3))
+         }};
+         (string-join(local:each(1 to 30), ' '), local:plain(2 to 30))"
+    );
+    let (result, _) = same_on_every_thread(&q);
+    assert_eq!(result.unwrap_err(), "FORG0001");
+}

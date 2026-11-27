@@ -121,6 +121,10 @@ pub(crate) struct Query<'a> {
     pub(crate) keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
     /// The functions the program declares.
     pub(crate) functions: Arc<[urdr_xq_plan::UserFunction]>,
+    /// What those functions do ([`urdr_xq_plan::FunctionFacts`]), worked
+    /// out when a thread first asks and then the same for every thread:
+    /// finding out reads every function of the program.
+    pub(crate) facts: Arc<std::sync::OnceLock<urdr_xq_plan::FunctionFacts>>,
     /// The main module's namespaces and decimal formats.
     pub(crate) scope: Arc<StaticScope>,
     /// The static base URI.
@@ -209,6 +213,9 @@ pub(crate) struct Wide {
     /// ([`crate::Transformer::transform_kept`]). Their function items can
     /// be called as long as this run's state lives.
     pub(crate) kept: Held<Vec<crate::KeptRun>>,
+    /// How many more threads may work on the run right now
+    /// ([`DynamicContext::cores`]).
+    permits: Arc<crate::division::Permits>,
 }
 
 /// What one thread keeps for one program of its run: what is read too
@@ -263,6 +270,9 @@ pub(crate) struct Shared {
     /// The lists of frames of calls that have ended, for the calls to
     /// come.
     pub(crate) spare: crate::prepared::Spare,
+    /// The turn of a divided loop this thread runs apart, if it runs
+    /// one, and what the turn has given so far ([`crate::division`]).
+    apart: Rc<crate::division::Apart>,
 }
 
 impl std::ops::Deref for Shared {
@@ -292,6 +302,7 @@ pub(crate) struct ResultDocuments {
 pub(crate) struct Program {
     globals: Arc<Held<HashMap<VarName, Sequence>>>,
     functions: Arc<[urdr_xq_plan::UserFunction]>,
+    facts: Arc<std::sync::OnceLock<urdr_xq_plan::FunctionFacts>>,
     scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
     collation: Collation,
@@ -310,6 +321,7 @@ impl Program {
         Program {
             globals: Arc::default(),
             functions: Arc::clone(&parts.functions),
+            facts: Arc::default(),
             scope: Arc::clone(&parts.scope),
             base_uri: parts.base_uri.clone(),
             collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
@@ -350,7 +362,11 @@ pub(crate) fn find_collation(
 
 impl Shared {
     /// The state of a new run.
-    fn new(program: Program, pending: Rc<RefCell<PendingUpdates>>) -> Shared {
+    fn new(
+        program: Program,
+        pending: Rc<RefCell<PendingUpdates>>,
+        cores: Option<std::num::NonZeroUsize>,
+    ) -> Shared {
         let wide = Arc::new(Wide {
             now: std::sync::OnceLock::new(),
             scores: Held::default(),
@@ -363,6 +379,7 @@ impl Shared {
             memos: Held::default(),
             result_documents: Held::default(),
             kept: Held::default(),
+            permits: Arc::new(crate::division::Permits::new(cores)),
         });
         Shared::of(wide, pending)
     }
@@ -380,7 +397,19 @@ impl Shared {
             reads_size: Rc::default(),
             pending,
             spare: crate::prepared::Spare::default(),
+            apart: Rc::default(),
         }
+    }
+
+    /// How many more threads may work on the run right now.
+    pub(crate) fn permits(&self) -> &Arc<crate::division::Permits> {
+        &self.wide.permits
+    }
+
+    /// The turn of a divided loop this thread runs apart, if it runs
+    /// one.
+    pub(crate) fn apart(&self) -> &Rc<crate::division::Apart> {
+        &self.apart
     }
 
     /// The result kept for the call `key` of a `memo` function, if there
@@ -436,6 +465,7 @@ impl Shared {
             known: program.globals,
             keyed: local.keyed,
             functions: program.functions,
+            facts: program.facts,
             scope: program.scope,
             base_uri: program.base_uri,
             collation: program.collation,
@@ -452,6 +482,36 @@ impl Shared {
 }
 
 impl Query<'_> {
+    /// Before a step that writes to what the whole run shares, or
+    /// outside the run: waits until this thread is where one thread
+    /// would be when it takes that step
+    /// ([`crate::division::Apart::come_to_front`]). The caller then looks
+    /// again whether the step is still to be done. On a thread that runs
+    /// no turn of a divided loop apart this is one read.
+    ///
+    /// # Errors
+    /// The stop error of the query, or of a turn no longer wanted.
+    #[inline]
+    pub(crate) fn come_to_front(&self, span: Span) -> R<()> {
+        if !self.apart.records() {
+            return Ok(());
+        }
+        self.apart.come_to_front(self.ctx, span)
+    }
+
+    /// Writes what `fn:trace` was given: to the host
+    /// ([`DynamicContext::trace`]), or, in a turn of a divided loop that
+    /// runs apart, onto the turn's tape, from which it reaches the host
+    /// in the order one thread would have written.
+    pub(crate) fn trace(&self, label: &str, value: &Sequence) {
+        self.traces.set(self.traces.get() + 1);
+        if self.apart.records() {
+            self.apart.trace(label, value);
+        } else if let Some(t) = &self.ctx.trace {
+            t.trace(label, value);
+        }
+    }
+
     /// The value of the global variable `name`, if it was computed. A
     /// value this thread has read before is found without a lock; one
     /// that another thread computed is found once in the run's table and
@@ -495,6 +555,112 @@ impl Query<'_> {
         uri: &str,
     ) -> Result<Collation, urdr_collation::CollationError> {
         find_collation(&self.collations, uri)
+    }
+}
+
+/// What a thread needs to go on with the work of another at one place of
+/// a query, for the turns of a divided loop ([`crate::division`]): the
+/// run, the program whose code runs, the context and the variables of the
+/// call the loop is in, and what the other thread counts for itself.
+pub(crate) struct Seed {
+    wide: Arc<Wide>,
+    program: usize,
+    focus: Option<Focus>,
+    env: Env,
+    scope: Option<Arc<StaticScope>>,
+    xpath1: Option<bool>,
+    collation: Option<Collation>,
+    /// How deeply the calls are nested.
+    depth: usize,
+    /// [`Shared::guards`].
+    guards: Vec<String>,
+    /// For each program of the run, the variables being computed
+    /// ([`Query::evaluating`]) and [`Query::lookup`].
+    locals: Vec<(Vec<VarName>, Option<Item>)>,
+    /// The frame of the call the loop is in.
+    frame: Vec<Sequence>,
+    /// How much of its stack the thread has in use.
+    stack: Option<crate::stack::Used>,
+    /// The place of the loop, under which each turn makes its trees.
+    under: urdr_xdm::Place,
+}
+
+impl Seed {
+    /// How much of its stack the other thread had in use.
+    pub(crate) fn stack(&self) -> Option<crate::stack::Used> {
+        self.stack
+    }
+
+    /// The place of the loop.
+    pub(crate) fn under(&self) -> &urdr_xdm::Place {
+        &self.under
+    }
+
+    /// The context and the frame for this thread to go on with, under
+    /// its own dynamic context `ctx`: a state of the run of its own that
+    /// has read nothing yet, counts its calls on from the other
+    /// thread's, and knows which variables and guards that thread is in
+    /// the middle of. `None` if the program is gone, which it is not
+    /// while the other thread runs it.
+    pub(crate) fn grow<'h>(&self, ctx: &'h DynamicContext) -> Option<(Cx<'h>, Vec<Sequence>)> {
+        let shared = Shared::of(Arc::clone(&self.wide), Rc::default());
+        shared.depth.set(self.depth);
+        shared
+            .guards
+            .borrow_mut()
+            .extend(self.guards.iter().cloned());
+        shared
+            .locals
+            .borrow_mut()
+            .extend(self.locals.iter().map(|(evaluating, lookup)| Local {
+                evaluating: Rc::new(RefCell::new(evaluating.clone())),
+                lookup: Rc::new(RefCell::new(lookup.clone())),
+                ..Local::default()
+            }));
+        let program = shared.program(self.program)?;
+        let cx = Cx {
+            q: Rc::new(shared.query(ctx, self.program, program)),
+            focus: self.focus.clone(),
+            env: self.env.clone(),
+            scope: self.scope.clone(),
+            xpath1: self.xpath1,
+            collation: self.collation.clone(),
+        };
+        Some((cx, self.frame.clone()))
+    }
+}
+
+impl Cx<'_> {
+    /// What another thread needs to go on from here, in a call whose
+    /// frame is `frame`, with the turns of the loop at `under`.
+    pub(crate) fn seed(&self, frame: &[Sequence], under: urdr_xdm::Place) -> Seed {
+        let q = &self.q;
+        Seed {
+            wide: Arc::clone(&q.shared.wide),
+            program: q.program,
+            focus: self.focus.clone(),
+            env: self.env.clone(),
+            scope: self.scope.clone(),
+            xpath1: self.xpath1,
+            collation: self.collation.clone(),
+            depth: q.depth.get(),
+            guards: q.guards.borrow().iter().cloned().collect(),
+            locals: q
+                .shared
+                .locals
+                .borrow()
+                .iter()
+                .map(|local| {
+                    (
+                        local.evaluating.borrow().clone(),
+                        local.lookup.borrow().clone(),
+                    )
+                })
+                .collect(),
+            frame: frame.to_vec(),
+            stack: crate::stack::used(),
+            under,
+        }
     }
 }
 
@@ -783,10 +949,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
     }
 
     fn trace(&self, label: &str, value: &Sequence) {
-        self.0.traces.set(self.0.traces.get() + 1);
-        if let Some(t) = &self.0.ctx.trace {
-            t.trace(label, value);
-        }
+        self.0.trace(label, value);
     }
 
     fn resource_bytes(&self, uri: &str) -> Option<Vec<u8>> {
@@ -985,7 +1148,7 @@ fn start<'a>(
     forget_gone_runs();
     let parts = Parts::of(op);
     let program = Program::new(&parts, ctx.context_item.clone(), None);
-    let shared = Shared::new(program.clone(), pending);
+    let shared = Shared::new(program.clone(), pending, ctx.cores);
     let cx = Cx {
         q: Rc::new(shared.query(ctx, 0, program)),
         focus: None,
@@ -1337,6 +1500,7 @@ impl<'a> Cx<'a> {
                 known: Arc::clone(&q.known),
                 keyed: Rc::default(),
                 functions: Arc::clone(&q.functions),
+                facts: Arc::clone(&q.facts),
                 scope: Arc::clone(&q.scope),
                 base_uri: q.base_uri.clone(),
                 collation: q.collation.clone(),
@@ -1380,6 +1544,9 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
     };
     if !home.is_of_run(cx) {
         let kept = kept(home.run).ok_or_else(other_query)?;
+        // The kept run records nothing for a divided loop of this one:
+        // a turn that runs apart goes into it where one thread would.
+        cx.q.come_to_front(span)?;
         let shared = kept.here();
         let program = shared.program(home.program).ok_or_else(other_query)?;
         // The kept run has a context of its own, and with it a stop
@@ -2655,6 +2822,13 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
             format!("the value of {name} depends on itself"),
             span,
         ));
+    }
+    // In a turn of a divided loop the variable is computed by the turn
+    // one thread would compute it in: an earlier turn may have done so
+    // by the time this one has come to the front.
+    cx.q.come_to_front(span)?;
+    if let Some(v) = cx.q.global(name) {
+        return Ok(v.iter().cloned().collect());
     }
     cx.q.evaluating.borrow_mut().push(name.clone());
     let value = global_value(name, source, cx, span);
