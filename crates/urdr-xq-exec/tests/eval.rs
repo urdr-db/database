@@ -508,6 +508,85 @@ fn interrupts_stop_evaluation() {
     assert_eq!(err.prefixed_code(), "urdr:TIME0001");
 }
 
+/// The first check of an interrupt looks at the clock and at the flag of
+/// its host, and then every 256th: a flag set after the first check is
+/// seen by the 257th, not before and not later.
+#[test]
+fn an_interrupt_looks_at_its_host_at_the_first_check_and_every_256th() {
+    use urdr_xq_exec::Interrupt;
+    let span = urdr_xq_syntax::Span::default();
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let interrupt = Interrupt::with(None, Some(Arc::clone(&flag)));
+    interrupt.check(span).unwrap();
+    flag.store(true, AtomicOrdering::Relaxed);
+    for n in 2..=256 {
+        assert!(interrupt.check(span).is_ok(), "check {n}");
+    }
+    let err = interrupt.check(span).unwrap_err();
+    assert_eq!(err.prefixed_code(), "urdr:CANC0001");
+    // Once stopped it stays stopped, at every check.
+    assert_eq!(
+        interrupt.check(span).unwrap_err().prefixed_code(),
+        "urdr:CANC0001"
+    );
+    // A copy counts with the interrupt it was copied from.
+    let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let interrupt = Interrupt::with(None, Some(Arc::clone(&flag)));
+    let copy = interrupt.clone();
+    interrupt.check(span).unwrap();
+    flag.store(true, AtomicOrdering::Relaxed);
+    for n in 2..=256 {
+        let which = if n % 2 == 0 { &copy } else { &interrupt };
+        assert!(which.check(span).is_ok(), "check {n}");
+    }
+    assert!(copy.check(span).is_err());
+    // A time limit that has passed stops the first check.
+    let late = Interrupt::with(Some(std::time::Instant::now()), None);
+    assert_eq!(
+        late.check(span).unwrap_err().prefixed_code(),
+        "urdr:TIME0001"
+    );
+}
+
+/// Without a memory limit a reservation counts nothing and never fails,
+/// whatever is asked of it and whether or not the query was stopped. With
+/// a limit it counts, gives back what it held when it is dropped, and
+/// fails once the query is stopped.
+#[test]
+fn a_reservation_counts_only_under_a_memory_limit() {
+    use urdr_xq_exec::{Interrupt, StopReason};
+    let span = urdr_xq_syntax::Span::default();
+    let free = Interrupt::new();
+    let mut a = free.reserve(usize::MAX / 2, span).unwrap();
+    let mut b = free.reserve(usize::MAX / 2, span).unwrap();
+    a.grow(usize::MAX / 4, span).unwrap();
+    b.grow(usize::MAX / 4, span).unwrap();
+    free.stop(StopReason::Cancelled);
+    a.grow(1, span).unwrap();
+    assert!(free.reserve(1, span).is_ok());
+    drop((a, b));
+
+    let limited = Interrupt::with_memory_limit(None, None, Some(100));
+    let mut a = limited.reserve(60, span).unwrap();
+    {
+        let _b = limited.reserve(40, span).unwrap();
+    }
+    // What `_b` held is free again.
+    a.grow(40, span).unwrap();
+    drop(a);
+    let mut c = limited.reserve(100, span).unwrap();
+    assert_eq!(
+        c.grow(1, span).unwrap_err().prefixed_code(),
+        "urdr:LIMT0001"
+    );
+    // The query is stopped now, so nothing more can be reserved.
+    drop(c);
+    assert_eq!(
+        limited.reserve(1, span).unwrap_err().prefixed_code(),
+        "urdr:LIMT0001"
+    );
+}
+
 #[test]
 fn a_memory_limit_stops_a_query_that_holds_too_much() {
     use urdr_xq_exec::Interrupt;

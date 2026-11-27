@@ -572,7 +572,8 @@ const TIMED_OUT: u8 = 2;
 const OUT_OF_MEMORY: u8 = 3;
 
 /// How often [`Interrupt::check`] reads the clock: once every this many
-/// calls, so a check stays a single atomic load most of the time.
+/// calls, so a check stays a count and the read of one flag most of the
+/// time.
 const CLOCK_EVERY: u32 = 256;
 
 #[derive(Debug, Default)]
@@ -637,7 +638,7 @@ impl Interrupt {
     /// limit; the query is then stopped.
     pub fn reserve(&self, bytes: usize, span: Span) -> Result<Reservation, DynamicError> {
         let mut r = Reservation {
-            interrupt: self.clone(),
+            interrupt: self.0.memory_limit.is_some().then(|| self.clone()),
             bytes: 0,
         };
         r.grow(bytes, span)?;
@@ -687,7 +688,14 @@ impl Interrupt {
     /// # Errors
     /// The stop reason, as an error raised at `span`.
     pub fn check(&self, span: Span) -> Result<(), DynamicError> {
-        let stopped = if self.0.calls.fetch_add(1, Ordering::Relaxed) % CLOCK_EVERY == 0 {
+        // The count is read and then written, not added to in one step.
+        // An addition that no other thread can tear is the most costly
+        // instruction of a check, and one thread evaluates a query. Were
+        // two threads to check the same interrupt at once, some checks
+        // would go uncounted and the clock would be read a little later.
+        let calls = self.0.calls.load(Ordering::Relaxed);
+        self.0.calls.store(calls.wrapping_add(1), Ordering::Relaxed);
+        let stopped = if calls % CLOCK_EVERY == 0 {
             self.reason()
         } else {
             match self.0.stop.load(Ordering::Relaxed) {
@@ -717,7 +725,11 @@ impl Interrupt {
 /// Bytes counted against a query's memory limit, given back on drop.
 #[derive(Debug)]
 pub struct Reservation {
-    interrupt: Interrupt,
+    /// The interrupt of a query that has a memory limit. A query without
+    /// one counts nothing, so its reservations hold nothing: taking and
+    /// giving back a share in the interrupt for each of them would cost
+    /// more than everything else a reservation does.
+    interrupt: Option<Interrupt>,
     bytes: usize,
 }
 
@@ -728,16 +740,19 @@ impl Reservation {
     /// `urdr:LIMT0001` at `span` if that takes the query over its memory
     /// limit; the query is then stopped.
     pub fn grow(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
-        let state = &self.interrupt.0;
+        let Some(interrupt) = &self.interrupt else {
+            return Ok(());
+        };
+        let state = &interrupt.0;
         let Some(limit) = state.memory_limit else {
             return Ok(());
         };
         self.bytes += bytes;
         let used = state.memory_used.fetch_add(bytes, Ordering::Relaxed) + bytes;
         if used > limit {
-            self.interrupt.stop(StopReason::OutOfMemory);
+            interrupt.stop(StopReason::OutOfMemory);
         }
-        self.interrupt.check_stopped(span)
+        interrupt.check_stopped(span)
     }
 }
 
@@ -747,7 +762,10 @@ impl Reservation {
     /// `false`. For memory a query can do without, such as an index
     /// that only saves time.
     pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
-        let state = &self.interrupt.0;
+        let Some(interrupt) = &self.interrupt else {
+            return true;
+        };
+        let state = &interrupt.0;
         let Some(limit) = state.memory_limit else {
             return true;
         };
@@ -763,10 +781,12 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.interrupt
-            .0
-            .memory_used
-            .fetch_sub(self.bytes, Ordering::Relaxed);
+        if let Some(interrupt) = &self.interrupt {
+            interrupt
+                .0
+                .memory_used
+                .fetch_sub(self.bytes, Ordering::Relaxed);
+        }
     }
 }
 

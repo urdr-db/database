@@ -155,12 +155,12 @@ const CALLED: &str = "declare function local:none() { () }; \
      declare variable $gn := <r y='2'><s>1</s><s>2</s><t/></r>; \
      declare variable $gp := parse-xml('<r y=\"2\"><s>1</s><s>2</s><t><s>3</s></t></r>'); \
      declare variable $gbad := error(xs:QName('local:g'), 'g'); \
-     declare variable $gbig := (1 to 200000) ! 'xxxxxxxxxx'; \
+     declare variable $gbig := (1 to 25000) ! 'xxxxxxxxxx'; \
      declare variable $gmany := \
        let $a := '<i/><i/><i/><i/><i/><i/><i/><i/>' \
        let $b := concat($a, $a, $a, $a, $a, $a, $a, $a) \
        let $c := concat($b, $b, $b, $b, $b, $b, $b, $b) \
-       return parse-xml('<r>' || concat($c, $c, $c, $c, $c, $c, $c, $c) || '</r>')/r; \
+       return parse-xml('<r>' || $c || '</r>')/r; \
      declare function local:global() { $g, $g1 };";
 
 /// Expressions that give a value, one for each kind of step and for the
@@ -1978,42 +1978,49 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 20)),
         ..DynamicContext::default()
     };
-    // Two megabytes of text, and forty thousand elements.
+    // A limit of 128 KiB for the values that are put in every place, so
+    // that the many queries of this test stay short: each value is twice
+    // the limit or more, as 2 MB were of a limit of 1 MiB.
+    let tight = || DynamicContext {
+        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 17)),
+        ..DynamicContext::default()
+    };
+    // A quarter of a megabyte of text, and five thousand elements.
     const LARGE: &[&str] = &[
-        "string-join((1 to 200000) ! 'xxxxxxxxxx')",
-        "(1 to 40000) ! <i>{.}</i>",
-        "for $i in 1 to 200000 return 'xxxxxxxxxx'",
-        "let $x := (1 to 200000) ! 'xxxxxxxxxx' return count($x)",
-        "local:many((1 to 100000) ! 'xxxxxxxxxx')",
-        "try { (1 to 200000) ! 'xxxxxxxxxx' } catch * { 0 }",
-        "try { error() } catch * { (1 to 200000) ! 'xxxxxxxxxx' }",
-        "typeswitch ($o) case xs:integer return (1 to 200000) ! 'xxxxxxxxxx' default return ()",
-        "typeswitch ((1 to 200000) ! 'xxxxxxxxxx') case xs:string+ return 1 default return ()",
-        "typeswitch ((1 to 200000) ! 'xxxxxxxxxx') case $v as xs:string+ return $v default return ()",
-        "map { 'k': (1 to 200000) ! 'xxxxxxxxxx' }?k",
-        "map { (1 to 200000) ! 'xxxxxxxxxx': 1 }?*",
+        "string-join((1 to 25000) ! 'xxxxxxxxxx')",
+        "(1 to 5000) ! <i>{.}</i>",
+        "for $i in 1 to 25000 return 'xxxxxxxxxx'",
+        "let $x := (1 to 25000) ! 'xxxxxxxxxx' return count($x)",
+        "local:many((1 to 12500) ! 'xxxxxxxxxx')",
+        "try { (1 to 25000) ! 'xxxxxxxxxx' } catch * { 0 }",
+        "try { error() } catch * { (1 to 25000) ! 'xxxxxxxxxx' }",
+        "typeswitch ($o) case xs:integer return (1 to 25000) ! 'xxxxxxxxxx' default return ()",
+        "typeswitch ((1 to 25000) ! 'xxxxxxxxxx') case xs:string+ return 1 default return ()",
+        "typeswitch ((1 to 25000) ! 'xxxxxxxxxx') case $v as xs:string+ return $v default return ()",
+        "map { 'k': (1 to 25000) ! 'xxxxxxxxxx' }?k",
+        "map { (1 to 25000) ! 'xxxxxxxxxx': 1 }?*",
         // Without a lookup around it, which has no step, the map is one.
-        "map:size(map { (1 to 200000) ! 'xxxxxxxxxx': 1 })",
-        "map:size(map { 'k': (1 to 200000) ! 'xxxxxxxxxx' })",
+        "map:size(map { (1 to 25000) ! 'xxxxxxxxxx': 1 })",
+        "map:size(map { 'k': (1 to 25000) ! 'xxxxxxxxxx' })",
         "$gbig",
         "($o, $gbig)",
-        "((1 to 200000) ! 'xxxxxxxxxx')[. ne '']",
-        "((1 to 200000) ! 'xxxxxxxxxx')[last()]",
-        "((1 to 200000) ! 'xxxxxxxxxx')[position() gt 1]",
-        "((1 to 200000) ! 'xxxxxxxxxx')[position() le 150000]",
-        "((1 to 200000) ! 'xxxxxxxxxx')[. ne ''][last()]",
+        "((1 to 25000) ! 'xxxxxxxxxx')[. ne '']",
+        "((1 to 25000) ! 'xxxxxxxxxx')[last()]",
+        "((1 to 25000) ! 'xxxxxxxxxx')[position() gt 1]",
+        "((1 to 25000) ! 'xxxxxxxxxx')[position() le 18750]",
+        "((1 to 25000) ! 'xxxxxxxxxx')[. ne ''][last()]",
         "$gbig[position() gt 1][last()]",
-        "$n/b/((1 to 100000) ! 'xxxxxxxxxx')",
-        "$n/((1 to 40000) ! <i>{.}</i>)/self::i",
+        "$n/b/((1 to 12500) ! 'xxxxxxxxxx')",
+        "$n/((1 to 5000) ! <i>{.}</i>)/self::i",
         "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) \
-         { (1 to 200000) ! 'xxxxxxxxxx' }",
+         { (1 to 25000) ! 'xxxxxxxxxx' }",
     ];
     let refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
     let main_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
     for_all(&numbered(LARGE), |(turn, large)| {
         for place in PLACES {
             let q = framed_late(&place.replace("{V}", large));
-            if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, tight) {
                 refused_at
                     .lock()
                     .unwrap()
@@ -2023,7 +2030,7 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         // And as the body of the query, whose items the host counts.
         for place in main_places(*turn) {
             let q = mained(&place.replace("{V}", large));
-            if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, tight) {
                 main_refused_at
                     .lock()
                     .unwrap()
@@ -2034,7 +2041,7 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         let whole = both_with(
             &framed_late(&format!("let $v := ({large}) return count($v)")),
             &NO_LIBRARIES,
-            limited,
+            tight,
         );
         assert_eq!(
             whole.unwrap_err().prefixed_code(),
@@ -2044,12 +2051,12 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
     });
     let refused_at = refused_at.into_inner().unwrap();
     // Nodes count by their handles alone, since their tree is held
-    // anyway: `$gmany` is an element with 4,096 children in a parsed
-    // tree, whose handles are 160 KB, over a limit of 128 KB. (An element
+    // anyway: `$gmany` is an element with 512 children in a parsed
+    // tree, whose handles are 20 KB, over a limit of 16 KiB. (An element
     // built by a constructor in the query counts its content as it is
     // built, and is refused before any step reads it.)
     let fewer = || DynamicContext {
-        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 17)),
+        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 14)),
         ..DynamicContext::default()
     };
     const MANY: &[&str] = &[
@@ -2061,19 +2068,19 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         "$gmany/i/..",
         "$gmany/i[1]/following-sibling::i/self::i",
         "$gmany ! *[1] ! following-sibling::i",
-        "$gmany ! *[4096] ! preceding-sibling::i",
-        "$gmany ! *[4096] ! preceding-sibling::i[. eq '']",
-        "$gmany ! *[4096] ! preceding-sibling::i[position() gt 1]",
-        "$gmany ! *[4096] ! preceding-sibling::i[last()]",
-        "$gmany ! *[4096] ! preceding-sibling::i[position() lt last()]",
+        "$gmany ! *[512] ! preceding-sibling::i",
+        "$gmany ! *[512] ! preceding-sibling::i[. eq '']",
+        "$gmany ! *[512] ! preceding-sibling::i[position() gt 1]",
+        "$gmany ! *[512] ! preceding-sibling::i[last()]",
+        "$gmany ! *[512] ! preceding-sibling::i[position() lt last()]",
         // A path from the context item or the root is not collected.
         "$gmany ! ./i",
         "$gmany ! ./i[. eq '']",
         "$gmany ! ./i[last()]",
         "$gmany ! /descendant::i",
         "$gmany ! (./i ! 1)",
-        "$gmany ! *[4096] ! preceding-sibling::i[. eq ''][last()]",
-        "$gmany ! *[4096] ! preceding::i",
+        "$gmany ! *[512] ! preceding-sibling::i[. eq ''][last()]",
+        "$gmany ! *[512] ! preceding::i",
         "$gmany ! i[. eq '']",
         "$gmany ! i[position() gt 1]",
         "$gmany ! i[last()]",

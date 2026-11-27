@@ -2150,8 +2150,12 @@ A running query can be stopped from outside through
 `DynamicContext::interrupt`: the client cancels it (`urdr:CANC0001`) or
 its time limit passes (`urdr:TIME0001`). Every axis step checks the
 interrupt at each node it visits, so even a query that has not produced a
-result yet stops within a few hundred nodes. The check is one atomic
-read; the clock is read once every 256 checks. A step whose nodes the
+result yet stops within a few hundred nodes. A check counts itself and
+reads one flag; the clock and the host's flag are read at the first check
+and then once every 256 checks. The count is read and written, not added
+to in one step that no other thread could tear: one thread evaluates a
+query, and such an addition cost more than the rest of the check (a
+quarter of a turn of a short loop). A step whose nodes the
 tree finds itself (the `descendant` axes of a parsed tree, below) checks
 at each node found, and each time the tree has read 1,024 nodes without
 finding one.
@@ -2160,7 +2164,9 @@ Every value the evaluator collects (a `let` binding, function arguments,
 the right side of a general comparison, the input of `last()`) counts
 against the query's memory limit while it is collected, so a runaway
 query such as `let $x := 1 to 3000000000 return count($x)` stops with
-`urdr:LIMT0001` instead of exhausting memory. `count`, `exists`, `empty`,
+`urdr:LIMT0001` instead of exhausting memory. A query that has no memory
+limit counts nothing, and what it collects keeps no share in the
+interrupt. `count`, `exists`, `empty`,
 `head`, `subsequence` and `codepoints-to-string` read their first argument
 as a stream and need no memory for it.
 
