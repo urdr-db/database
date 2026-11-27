@@ -108,8 +108,10 @@ pub(crate) const MEMORY_LIMIT: usize = 256 * 1024 * 1024;
 pub(crate) const CALL_DEPTH: usize = 20_000;
 
 /// The engine's processor.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UrdrProcessor {
+    /// The threads the query of a test may use.
+    cores: crate::Cores,
     /// Parsed source documents by file.
     documents: HashMap<(PathBuf, Option<String>), Result<Arc<Tree>, String>>,
     /// Schemas built from environments' schema documents, by files.
@@ -365,11 +367,33 @@ fn plan_error(e: urdr_xq_plan::PlanError) -> Failure {
     }
 }
 
+impl Default for UrdrProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UrdrProcessor {
-    /// A processor with an empty document cache.
+    /// A processor with an empty document cache. The query of a test
+    /// may use as many threads as a query sent to a server may when
+    /// nobody set a number ([`crate::Cores::engine_default`]).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cores: crate::Cores::engine_default(),
+            documents: HashMap::new(),
+            schemas: HashMap::new(),
+            validated: HashMap::new(),
+            namespaces: Vec::new(),
+        }
+    }
+
+    /// The same processor with `cores` threads for the query of a test
+    /// instead of the engine's default.
+    #[must_use]
+    pub fn with_cores(mut self, cores: crate::Cores) -> Self {
+        self.cores = cores;
+        self
     }
 
     fn document(&mut self, file: &Path) -> Result<NodeHandle, String> {
@@ -531,6 +555,9 @@ impl UrdrProcessor {
             sc.variables.push(ExpandedName::new("", *name));
         }
         let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
+        // An expression of the catalog is not what is under test, so it
+        // stays on one thread whatever the processor was told: a check
+        // must not differ with the machine it runs on.
         let mut dc = DynamicContext {
             context_item,
             interrupt: Interrupt::with_memory_limit(
@@ -565,6 +592,7 @@ impl UrdrProcessor {
         sc.namespaces.extend(self.namespaces.iter().cloned());
         sc.base_uri = base_uri.map(str::to_owned);
         let (plan, _) = Self::compile(expr, &sc, &Modules::default())?;
+        // On one thread, as every expression of the catalog (`xpath`).
         let dc = DynamicContext {
             interrupt: Interrupt::with_memory_limit(
                 Some(Instant::now() + TIME_LIMIT),
@@ -624,6 +652,8 @@ impl UrdrProcessor {
                 Some(MEMORY_LIMIT),
             ),
             max_call_depth: Some(CALL_DEPTH),
+            // The query of the test runs as a user's query does.
+            cores: self.cores.0,
             // A test may ask for another default language.
             default_language: request
                 .test_set

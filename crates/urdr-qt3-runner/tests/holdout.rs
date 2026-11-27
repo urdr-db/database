@@ -20,6 +20,7 @@ fn info(selection: Selection) -> RunInfo {
         spec: "XQ31".into(),
         qt3_commit: "test".into(),
         selection: selection.to_string(),
+        cores: None,
     }
 }
 

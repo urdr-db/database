@@ -26,6 +26,7 @@ pub mod xqftts;
 pub mod xquts;
 pub mod xslt;
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 pub use catalog::{
@@ -41,6 +42,50 @@ pub use run::{
 };
 pub use spec::{Spec, spec_matches};
 pub use urdr::UrdrProcessor;
+
+/// How many threads the query or transformation of a test may use
+/// (`urdr_xq_exec::DynamicContext::cores`). The suites run as a query a
+/// user sends runs, so a processor that was told nothing takes
+/// [`Cores::engine_default`]; `--cores N` of the binaries says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cores(pub Option<NonZeroUsize>);
+
+impl Cores {
+    /// The option left off: a query runs as it did before a loop could
+    /// run its turns on several threads.
+    pub const OFF: Cores = Cores(None);
+
+    /// What a host takes when nobody set a number
+    /// ([`urdr_xq_exec::default_cores`]): the machine's cores, at most
+    /// four, and off where the machine cannot say how many it has.
+    #[must_use]
+    pub fn engine_default() -> Self {
+        Cores(urdr_xq_exec::default_cores())
+    }
+
+    /// The value of `--cores N`: `0` leaves the option off, and any
+    /// other number is that many threads (`1` is one thread with the
+    /// option on, which names the trees a query makes by their places).
+    ///
+    /// # Errors
+    /// A value that is not a whole number.
+    pub fn from_arg(value: &str) -> Result<Self, String> {
+        let n: usize = value
+            .parse()
+            .map_err(|_| "--cores takes a number of threads, or 0 for off".to_owned())?;
+        Ok(Cores(NonZeroUsize::new(n)))
+    }
+}
+
+impl std::fmt::Display for Cores {
+    /// `off`, or the number of threads: what a report says of its run.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Some(n) => write!(f, "{n}"),
+            None => f.write_str("off"),
+        }
+    }
+}
 
 /// The `w3c/qt3tests` commit this runner is pinned to.
 pub const QT3_COMMIT: &str = include_str!("../qt3-commit.txt").trim_ascii();

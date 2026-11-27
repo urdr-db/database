@@ -1,13 +1,19 @@
 //! Runs the XQuery Update Test Suite (XQUTS) and writes reports.
 //!
 //! ```text
-//! urdr-xquts [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--stub]
+//! urdr-xquts [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--cores N] [--stub]
 //! ```
 //!
 //! Tests run on the engine with the Update feature on
 //! ([`UrdrXqutsProcessor`]), on in-memory documents. `--set` selects test
 //! groups by the start of their name (`Minimal Conformance / InsertExpressions`).
 //! `--stub` uses the stub processor, which fails every applicable test.
+//!
+//! The query of a test may use as many threads as one sent to a
+//! server may when nobody set a number: the machine's cores, at most
+//! four. `--cores N` sets another number, and `--cores 0` runs every
+//! test as it ran before a loop could use several threads. The reports
+//! name the number.
 //!
 //! The run stops after `--budget` seconds (15 minutes by default): cases
 //! not run by then count as errors. Cases that take more than two seconds
@@ -23,9 +29,9 @@ use urdr_qt3_runner::xquts::{
     UrdrXqutsProcessor, XQUTS_COMMIT, XqutsCatalog, XqutsProcessor, XqutsRunOptions,
     XqutsStubProcessor, run_xquts_catalog, select_xquts, xquts_dir,
 };
-use urdr_qt3_runner::{Detail, RunInfo, Selection, write_suite_reports};
+use urdr_qt3_runner::{Cores, Detail, RunInfo, Selection, write_suite_reports};
 
-const USAGE: &str = "usage: urdr-xquts [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--stub]";
+const USAGE: &str = "usage: urdr-xquts [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--cores N] [--stub]";
 
 struct Args {
     out: PathBuf,
@@ -33,6 +39,7 @@ struct Args {
     sets: Vec<String>,
     selection: Selection,
     budget: Duration,
+    cores: Cores,
     stub: bool,
 }
 
@@ -43,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
         sets: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
+        cores: Cores::engine_default(),
         stub: false,
     };
     let mut it = std::env::args().skip(1);
@@ -62,6 +70,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--budget takes a number of seconds".to_owned())?;
                 args.budget = Duration::from_secs(secs);
             }
+            "--cores" => args.cores = Cores::from_arg(&value()?)?,
             "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -107,7 +116,7 @@ fn run() -> ExitCode {
     let mut processor: Box<dyn XqutsProcessor> = if args.stub {
         Box::new(XqutsStubProcessor)
     } else {
-        Box::new(UrdrXqutsProcessor::new())
+        Box::new(UrdrXqutsProcessor::new().with_cores(args.cores))
     };
     let mut options = XqutsRunOptions {
         group_prefixes: args.sets,
@@ -135,6 +144,8 @@ fn run() -> ExitCode {
         spec: "XQUF30".to_owned(),
         qt3_commit: XQUTS_COMMIT.to_owned(),
         selection: args.selection.to_string(),
+        // The stub runs nothing.
+        cores: (!args.stub).then(|| args.cores.to_string()),
     };
     match write_suite_reports(&args.out, "XQUTS", &info, &results, detail) {
         Ok(t) => {

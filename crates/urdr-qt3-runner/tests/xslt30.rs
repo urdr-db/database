@@ -186,6 +186,7 @@ fn filters_cases_and_writes_reports() {
         spec: "XSLT30".into(),
         qt3_commit: "test".into(),
         selection: "all".into(),
+        cores: None,
     };
     let totals = write_suite_reports(&dir, "XSLT 3.0", &info, &results, Detail::Full).unwrap();
     assert_eq!(totals.pass, 1);

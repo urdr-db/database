@@ -34,7 +34,7 @@ Results are compared as for XQUTS: the serialized result and the expected file a
 cargo run --release -p urdr-qt3-runner --bin urdr-xqftts -- --out target/xqftts-report
 ```
 
-Options as for the XQUTS runner: `--out`, `--suite`, `--set PREFIX` (test groups by the start of their name, such as `MinimalConformance / Examples`), `--select all|visible|holdout` (the QT3 holdout rule and seed), `--budget SECS` and `--stub`. Reports are written per test group, in the QT3 format.
+Options as for the XQUTS runner: `--out`, `--suite`, `--set PREFIX` (test groups by the start of their name, such as `MinimalConformance / Examples`), `--select all|visible|holdout` (the QT3 holdout rule and seed), `--budget SECS` and `--stub`. Reports are written per test group, in the QT3 format. `--cores N` sets how many threads the query of a test may use (the machine's cores, at most four, when it is not given; `0` turns the option off), as for QT3.
 
 ### Where Urdr stands
 

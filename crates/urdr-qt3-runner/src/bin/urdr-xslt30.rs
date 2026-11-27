@@ -1,13 +1,19 @@
 //! Runs the W3C XSLT 3.0 test suite and writes reports.
 //!
 //! ```text
-//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select WHICH] [--budget SECS] [--stub]
+//! urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select WHICH] [--budget SECS] [--cores N] [--stub]
 //! ```
 //!
 //! Tests run on `urdr-xslt` ([`UrdrXsltProcessor`]). Until the template
 //! engine exists (X-02) it only compiles stylesheets, so only tests that
 //! expect a static error can pass. `--stub` uses the stub processor, which
 //! fails every applicable test.
+//!
+//! The transformation of a test may use as many threads as one sent to a
+//! server may when nobody set a number: the machine's cores, at most
+//! four. `--cores N` sets another number, and `--cores 0` runs every
+//! test as it ran before a loop could use several threads. The reports
+//! name the number.
 //!
 //! The run stops after `--budget` seconds (15 minutes by default): cases
 //! not run by then count as errors. Cases that take more than two seconds
@@ -24,9 +30,9 @@ use urdr_qt3_runner::xslt::{
     UrdrXsltProcessor, XSLT30_COMMIT, XsltCatalog, XsltProcessor, XsltRunOptions,
     XsltStubProcessor, run_xslt_catalog, select_xslt, xslt30_dir,
 };
-use urdr_qt3_runner::{Detail, RunInfo, Selection, write_suite_reports};
+use urdr_qt3_runner::{Cores, Detail, RunInfo, Selection, write_suite_reports};
 
-const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select all|visible|holdout] [--budget SECS] [--stub]";
+const USAGE: &str = "usage: urdr-xslt30 [--out DIR] [--suite DIR] [--set PREFIX]... [--case NAME]... [--select all|visible|holdout] [--budget SECS] [--cores N] [--stub]";
 
 struct Args {
     out: PathBuf,
@@ -35,6 +41,7 @@ struct Args {
     cases: Vec<String>,
     selection: Selection,
     budget: Duration,
+    cores: Cores,
     stub: bool,
 }
 
@@ -46,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
         cases: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
+        cores: Cores::engine_default(),
         stub: false,
     };
     let mut it = std::env::args().skip(1);
@@ -66,6 +74,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--budget takes a number of seconds".to_owned())?;
                 args.budget = Duration::from_secs(secs);
             }
+            "--cores" => args.cores = Cores::from_arg(&value()?)?,
             "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -111,7 +120,7 @@ fn run() -> ExitCode {
     let mut processor: Box<dyn XsltProcessor> = if args.stub {
         Box::new(XsltStubProcessor)
     } else {
-        Box::new(UrdrXsltProcessor::new())
+        Box::new(UrdrXsltProcessor::new().with_cores(args.cores))
     };
     let mut options = XsltRunOptions {
         set_prefixes: args.sets,
@@ -147,6 +156,8 @@ fn run() -> ExitCode {
         spec: "XSLT30".to_owned(),
         qt3_commit: XSLT30_COMMIT.to_owned(),
         selection: args.selection.to_string(),
+        // The stub runs nothing.
+        cores: (!args.stub).then(|| args.cores.to_string()),
     };
     match write_suite_reports(&args.out, "XSLT 3.0", &info, &results, detail) {
         Ok(t) => {

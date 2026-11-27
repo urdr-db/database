@@ -9,8 +9,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use urdr_qt3_runner::{
-    Assertion, Catalog, Detail, Execution, Outcome, Processor, QueryValue, RunInfo, RunOptions,
-    Spec, StubProcessor, TestRequest, qt3_dir, run_catalog, testdata_required, write_reports,
+    Assertion, Catalog, Cores, Detail, Execution, Outcome, Processor, QueryValue, RunInfo,
+    RunOptions, Spec, StubProcessor, TestRequest, qt3_dir, run_catalog, testdata_required,
+    write_reports,
 };
 
 /// A value made of `count` items whose string value is `text`.
@@ -149,6 +150,7 @@ fn info(processor: &str) -> RunInfo {
         spec: "XQ31".into(),
         qt3_commit: "test".into(),
         selection: "all".into(),
+        cores: Some(Cores::OFF.to_string()),
     }
 }
 
@@ -167,6 +169,36 @@ fn writes_json_and_html_per_set() {
     assert_eq!(json["counts"]["pass"], totals.pass);
     let html = std::fs::read_to_string(dir.join("mini.html")).unwrap();
     assert!(html.contains("count-fail"));
+    // Every report says how many threads a query of the run could use.
+    assert_eq!(json["run"]["cores"], "off");
+    assert!(html.contains("Tests: all · Cores: off · "), "{html}");
+    let index = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(index.contains("Tests: all · Cores: off · "), "{index}");
+    // And nothing where the runner does not decide it.
+    let unknown = RunInfo {
+        cores: None,
+        ..info("fake")
+    };
+    let dir = scratch_dir("mini-report-no-cores");
+    write_reports(&dir, &unknown, &results, Detail::Full).unwrap();
+    let index = std::fs::read_to_string(dir.join("index.html")).unwrap();
+    assert!(!index.contains("Cores"), "{index}");
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("index.json")).unwrap()).unwrap();
+    assert!(json["run"].get("cores").is_none());
+}
+
+#[test]
+fn cores_are_read_from_the_command_line() {
+    assert_eq!(Cores::from_arg("0"), Ok(Cores::OFF));
+    assert_eq!(Cores::from_arg("0").unwrap().to_string(), "off");
+    let three = Cores::from_arg("3").unwrap();
+    assert_eq!(three.0.map(std::num::NonZeroUsize::get), Some(3));
+    assert_eq!(three.to_string(), "3");
+    assert!(Cores::from_arg("many").is_err());
+    assert!(Cores::from_arg("-1").is_err());
+    // Told nothing, a processor takes what the engine's hosts take.
+    assert_eq!(Cores::engine_default().0, urdr_xq_exec::default_cores());
 }
 
 #[test]

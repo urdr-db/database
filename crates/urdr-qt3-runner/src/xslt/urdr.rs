@@ -32,18 +32,39 @@ use super::catalog::{Initial, XPathCheck, XsltAssertion, XsltParam};
 use super::run::{TARGET_FEATURES, XsltProcessor, XsltRequest, XsltRun};
 
 /// Runs test cases on `urdr-xslt`.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UrdrXsltProcessor {
+    /// The threads the transformation of a test may use.
+    cores: crate::Cores,
     /// The schema the last stylesheet imported, in scope for the
     /// assertions on its results.
     schema: Option<Arc<xsd::Schema>>,
 }
 
+impl Default for UrdrXsltProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UrdrXsltProcessor {
-    /// A new processor.
+    /// A new processor. The transformation of a test may use as many
+    /// threads as one a server runs may when nobody set a number
+    /// ([`crate::Cores::engine_default`]).
     #[must_use]
     pub fn new() -> Self {
-        Self { schema: None }
+        Self {
+            cores: crate::Cores::engine_default(),
+            schema: None,
+        }
+    }
+
+    /// The same processor with `cores` threads for the transformation
+    /// of a test instead of the engine's default.
+    #[must_use]
+    pub fn with_cores(mut self, cores: crate::Cores) -> Self {
+        self.cores = cores;
+        self
     }
 }
 
@@ -686,6 +707,9 @@ fn xpath_reading(
         },
     )
     .map_err(|e| format!("err:{}: {}", e.code, e.message))?;
+    // An expression of the catalog is not what is under test, so it
+    // stays on one thread whatever the processor was told: a check must
+    // not differ with the machine it runs on.
     let mut dc = DynamicContext {
         context_item,
         documents: reading.map(|(_, documents)| documents),
@@ -1253,7 +1277,9 @@ impl UrdrXsltProcessor {
             // `output/@tree="no"`: the raw result, without building
             // a result tree from it (XSLT 3.0, section 2.3.6).
             raw,
-            cores: None,
+            // The transformation of the test runs as a user's does.
+            // One test runs at a time, so there is no count to share.
+            cores: self.cores.0,
             shared_cores: None,
         };
         if let (Some(streamer), Some((bytes, uri, external))) = (streamer, streamed) {

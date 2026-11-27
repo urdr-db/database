@@ -41,17 +41,38 @@ use super::catalog::{Compare, XqutsCatalog, XqutsOutput, XqutsState};
 use super::run::{STATIC_TYPING, XQUTS_FEATURES, XqutsProcessor, XqutsRequest};
 
 /// The engine's XQUTS processor.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UrdrXqutsProcessor {
+    /// The threads the query of a test may use.
+    cores: crate::Cores,
     /// The catalog's schemas, compiled on first use, by ID.
     schemas: HashMap<String, Result<Arc<xsd::Schema>, String>>,
 }
 
+impl Default for UrdrXqutsProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UrdrXqutsProcessor {
-    /// A new processor.
+    /// A new processor. The query of a test may use as many threads as
+    /// a query sent to a server may when nobody set a number
+    /// ([`crate::Cores::engine_default`]).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cores: crate::Cores::engine_default(),
+            schemas: HashMap::new(),
+        }
+    }
+
+    /// The same processor with `cores` threads for the query of a test
+    /// instead of the engine's default.
+    #[must_use]
+    pub fn with_cores(mut self, cores: crate::Cores) -> Self {
+        self.cores = cores;
+        self
     }
 
     /// The catalog's schema `id`, compiled.
@@ -210,6 +231,8 @@ fn run_state(
         ),
         max_call_depth: Some(CALL_DEPTH),
         version: sc.version,
+        // The query of the test runs as a user's query does.
+        cores: processor.cores.0,
         ..DynamicContext::default()
     };
     for input in &state.inputs {
