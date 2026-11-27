@@ -20,6 +20,10 @@ use crate::output::output_settings;
 use urdr_xml_serialize::Params;
 
 /// How to run a transformation.
+///
+/// The options hold values (the context item, the parameters), and a
+/// value belongs to one thread (decision `values-per-thread`): make the
+/// options on the thread that runs the transformation.
 #[derive(Debug, Default)]
 pub struct TransformOptions {
     /// Where to start; `None` calls `xsl:initial-template` if the
@@ -134,8 +138,19 @@ pub trait PackageDocuments: std::fmt::Debug + Send + Sync {
 /// document node, and its warnings, a mode's `warning-on-no-match` and
 /// `warning-on-multiple-match` (section 6.6.1), in the order they were
 /// made.
+///
+/// A host may read them on another thread than the transformation's, so
+/// a message is kept in the form that crosses threads (decision
+/// `values-per-thread`) and is a value of the thread that takes it.
 #[derive(Debug, Default)]
-pub struct Messages(std::sync::Mutex<Vec<Note>>);
+pub struct Messages(std::sync::Mutex<Vec<Kept>>);
+
+/// A [`Note`] as [`Messages`] keeps it.
+#[derive(Debug)]
+enum Kept {
+    Message(urdr_xdm::SentSequence),
+    Warning(String),
+}
 
 /// One message or warning of a transformation.
 #[derive(Debug, Clone)]
@@ -147,7 +162,7 @@ pub enum Note {
 }
 
 impl Messages {
-    fn notes(&self) -> std::sync::MutexGuard<'_, Vec<Note>> {
+    fn notes(&self) -> std::sync::MutexGuard<'_, Vec<Kept>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -155,7 +170,12 @@ impl Messages {
 
     /// The messages and warnings so far, in order, leaving none.
     pub fn take_all(&self) -> Vec<Note> {
-        std::mem::take(&mut *self.notes())
+        let kept = std::mem::take(&mut *self.notes());
+        let note = |kept| match kept {
+            Kept::Message(m) => Note::Message(m.to_local()),
+            Kept::Warning(w) => Note::Warning(w),
+        };
+        kept.into_iter().map(note).collect()
     }
 
     /// The messages so far, leaving none; warnings stay.
@@ -163,11 +183,11 @@ impl Messages {
         let mut notes = self.notes();
         let mut out = Vec::new();
         notes.retain(|n| match n {
-            Note::Message(m) => {
-                out.push(m.clone());
+            Kept::Message(m) => {
+                out.push(m.to_local());
                 false
             }
-            Note::Warning(_) => true,
+            Kept::Warning(_) => true,
         });
         out
     }
@@ -177,11 +197,11 @@ impl Messages {
         let mut notes = self.notes();
         let mut out = Vec::new();
         notes.retain(|n| match n {
-            Note::Warning(w) => {
+            Kept::Warning(w) => {
                 out.push(w.clone());
                 false
             }
-            Note::Message(_) => true,
+            Kept::Message(_) => true,
         });
         out
     }
@@ -190,7 +210,7 @@ impl Messages {
 impl urdr_xq_exec::TraceSink for Messages {
     fn trace(&self, label: &str, value: &Sequence) {
         if label == crate::generate::MESSAGE_LABEL {
-            self.notes().push(Note::Message(value.clone()));
+            self.notes().push(Kept::Message(value.to_sent()));
         } else if label == crate::generate::WARNING_LABEL {
             let text = value
                 .iter()
@@ -201,7 +221,7 @@ impl urdr_xq_exec::TraceSink for Messages {
                 })
                 .collect::<Vec<_>>()
                 .join(" ");
-            self.notes().push(Note::Warning(text));
+            self.notes().push(Kept::Warning(text));
         }
     }
 }
@@ -478,18 +498,20 @@ pub(crate) fn run_with(
         strip_inputs(&mut options);
     }
     let mut variables = HashMap::new();
+    // The stylesheet keeps its static values in the form that crosses
+    // threads; this run reads them as its own.
+    let mut statics = urdr_xdm::Reading::new();
     for (i, ((uri, local), required)) in prepared.params.iter().enumerate() {
         // A static parameter keeps the value it had when the stylesheet
         // was compiled.
         let key = (uri.clone(), local.clone());
-        let value = stylesheet
-            .statics
-            .values
-            .get(&key)
-            .or_else(|| options.params.get(&key));
+        let value = match stylesheet.statics.values.get(&key) {
+            Some(kept) => Some(kept.to_local_in(&mut statics)),
+            None => options.params.get(&key).cloned(),
+        };
         match value {
             Some(v) => {
-                variables.insert(var_name(GEN_NS, &crate::generate::param_var(i)), v.clone());
+                variables.insert(var_name(GEN_NS, &crate::generate::param_var(i)), v);
             }
             None if *required => {
                 return Err(XsltError::new(
@@ -1134,9 +1156,10 @@ impl PackageDocuments for StrippedPackageDocuments {
 }
 
 /// Untyped copies of trees, one for each tree, so that nodes of one tree
-/// stay identical.
+/// stay identical. Every thread of a transformation reads them, so a
+/// copy is kept as its tree, not as a node of one thread.
 #[derive(Debug, Default)]
-struct Stripper(std::sync::Mutex<HashMap<urdr_xdm::TreeId, urdr_xdm::NodeHandle>>);
+struct Stripper(std::sync::Mutex<HashMap<urdr_xdm::TreeId, Arc<dyn urdr_xdm::TreeSource>>>);
 
 impl Stripper {
     fn node(&self, n: &urdr_xdm::NodeHandle) -> urdr_xdm::NodeHandle {
@@ -1145,11 +1168,11 @@ impl Stripper {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let root = trees.entry(id).or_insert_with(|| {
+        let tree = trees.entry(id).or_insert_with(|| {
             let root = urdr_xdm::NodeHandle::new(Arc::clone(n.tree()), n.tree().root());
-            urdr_xdm::strip_type_annotations(&root)
+            Arc::clone(urdr_xdm::strip_type_annotations(&root).tree())
         });
-        urdr_xdm::NodeHandle::new(Arc::clone(root.tree()), n.key())
+        urdr_xdm::NodeHandle::new(Arc::clone(tree), n.key())
     }
 }
 

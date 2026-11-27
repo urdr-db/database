@@ -26,7 +26,7 @@ use urdr_xq_syntax::ast::{Expr, SequenceType};
 use crate::error::{Location, Result, XsltError};
 use crate::names::{self, ElementSyntax, Role, STANDARD_ATTRIBUTES, XSLT_NS};
 use crate::package::{Component, ComponentKind, PackageLoader, Visibility};
-use crate::static_eval::{self, StaticScope};
+use crate::static_eval::{self, KeptStatics, StaticScope};
 use crate::tree::{self, Element, Node, Pos, SourceMap, XName};
 use crate::xpath::{
     AvtPart, NameContext, XPathText, parse_avt, resolve_names, resolve_qname, resolve_type_names,
@@ -340,8 +340,11 @@ pub struct Stylesheet {
     /// Top-level declarations in import precedence order, lowest first,
     /// and in document order within a precedence.
     pub declarations: Vec<Declaration>,
-    /// Values of the static parameters and variables.
-    pub statics: StaticScope,
+    /// Values of the static parameters and variables, in the form that
+    /// crosses threads: a compiled stylesheet is kept for other requests
+    /// ([`crate::StylesheetCache`]), and each run reads them as values of
+    /// its own thread.
+    pub statics: KeptStatics,
     /// Settings of the principal module's root element.
     pub settings: Arc<Settings>,
     /// Whether the principal module is a package (`xsl:package`).
@@ -456,6 +459,7 @@ pub fn read_stylesheet(text: &[u8], uri: &str, options: &CompileOptions<'_>) -> 
         crate::streamability::check(&c.out)?;
     }
     c.out.kept.extend(c.kept.drain(..).map(Arc::new));
+    c.out.statics = c.statics.kept();
     Ok(c.out)
 }
 
@@ -523,6 +527,7 @@ fn used_package(
     let mut imports = crate::schema::highest(std::mem::take(&mut c.schema_imports));
     crate::schema::join(&mut imports, std::mem::take(&mut c.out.schema_imports));
     c.out.schema_imports = imports;
+    c.out.statics = c.statics.kept();
     Ok(c.out)
 }
 
@@ -580,6 +585,10 @@ struct Compiler<'a, 'o> {
     /// items, which later static expressions call. The compiled
     /// stylesheet takes them over ([`Stylesheet::kept`]).
     kept: Vec<urdr_xq_exec::KeptRun>,
+    /// The static variables and parameters declared so far, with the
+    /// modules read so far. The compiled stylesheet keeps the values
+    /// ([`Stylesheet::statics`]).
+    statics: StaticScope,
 }
 
 fn err(code: &str, message: impl Into<String>) -> XsltError {
@@ -871,8 +880,9 @@ impl<'a, 'o> Compiler<'a, 'o> {
             packages,
             uses,
             kept: Vec::new(),
+            statics: StaticScope::default(),
         };
-        c.out.statics.values.clone_from(&options.static_params);
+        c.statics.values.clone_from(&options.static_params);
         c.out.ignore_disable_output_escaping = options.ignore_disable_output_escaping;
         c
     }
@@ -916,10 +926,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             None => (uri, None),
         };
         let file = self.out.sources.add(uri, Arc::from(text));
-        self.out
-            .statics
-            .modules
-            .insert(uri.to_owned(), Arc::from(text));
+        self.statics.modules.insert(uri.to_owned(), Arc::from(text));
         let resolver = self.options.loader.map(|loader| EntityLoader { loader });
         let mut root = tree::read_module(
             text,
@@ -1189,7 +1196,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                         let v = static_eval::evaluate(
                             expr,
                             &settings.names,
-                            &self.out.statics,
+                            &self.statics,
                             Some(&settings.base_uri),
                             &self.options.static_host,
                         )
@@ -1234,7 +1241,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
         let v = static_eval::evaluate(
             expr,
             &settings.names,
-            &self.out.statics,
+            &self.statics,
             Some(&settings.base_uri),
             &self.options.static_host,
         )
@@ -1353,7 +1360,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
                 let (value, run) = static_eval::evaluate_keeping(
                     expr,
                     &settings.names,
-                    &self.out.statics,
+                    &self.statics,
                     Some(&settings.base_uri),
                     &self.options.static_host,
                 )
@@ -1388,7 +1395,6 @@ impl<'a, 'o> Compiler<'a, 'o> {
             Some((_, was_param))
                 if *was_param != is_param
                     || self
-                        .out
                         .statics
                         .values
                         .get(&key)
@@ -1409,7 +1415,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
         }
         self.static_depth
             .insert(key.clone(), (self.imported, is_param));
-        self.out.statics.values.insert(key, value);
+        self.statics.values.insert(key, value);
         Ok(())
     }
 
@@ -1486,8 +1492,7 @@ impl<'a, 'o> Compiler<'a, 'o> {
             .load(document)
             .map_err(|m| self.at(err("XTSE0165", m), pos))?;
         let file = self.out.sources.add(document, Arc::from(text.as_slice()));
-        self.out
-            .statics
+        self.statics
             .modules
             .insert(document.to_owned(), Arc::from(text.as_slice()));
         let resolver = EntityLoader { loader };

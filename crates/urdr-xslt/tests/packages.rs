@@ -378,7 +378,7 @@ fn each_package_has_its_own_decimal_formats_and_namespace_aliases() {
 #[derive(Debug)]
 struct Docs {
     rules: std::sync::Arc<urdr_xslt::SpaceRules>,
-    parsed: std::sync::Mutex<std::collections::HashMap<String, urdr_xdm::NodeHandle>>,
+    parsed: std::sync::Mutex<std::collections::HashMap<String, urdr_xdm::SentNode>>,
 }
 
 /// The one document there is: three whitespace text nodes in `r`.
@@ -388,7 +388,7 @@ impl urdr_xq_exec::AvailableDocuments for Docs {
     fn doc(&self, uri: &str) -> Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
         let mut parsed = self.parsed.lock().unwrap();
         if let Some(n) = parsed.get(uri) {
-            return Ok(n.clone());
+            return Ok(n.to_local());
         }
         let options = urdr_xml_parse::ParseOptions {
             base_uri: Some(uri),
@@ -397,7 +397,7 @@ impl urdr_xq_exec::AvailableDocuments for Docs {
         let n = urdr_xslt::parse_source(SPACED.as_bytes(), options, &self.rules)
             .unwrap()
             .root_handle();
-        parsed.insert(uri.to_owned(), n.clone());
+        parsed.insert(uri.to_owned(), n.to_sent());
         Ok(n)
     }
 

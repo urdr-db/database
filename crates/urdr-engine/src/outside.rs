@@ -48,7 +48,7 @@ use urdr_xq_exec::{DynamicError, FileData, FileEntry, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
 /// What reading an XML file gave.
-type Parsed = Result<NodeHandle, DynamicError>;
+type Parsed = Result<urdr_xdm::SentNode, DynamicError>;
 
 /// The files one query may read, and the XML documents it has read.
 #[derive(Debug)]
@@ -186,13 +186,19 @@ impl Outside {
     pub(crate) fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, _)) = docs.get(uri) {
-            return got.clone();
+            return got
+                .as_ref()
+                .map(urdr_xdm::SentNode::to_local)
+                .map_err(Clone::clone);
         }
         let (got, held) = match self.parse(uri) {
             Ok((node, held)) => (Ok(node), held),
             Err(e) => (Err(e), None),
         };
-        docs.insert(uri.to_owned(), (got.clone(), held));
+        // Kept in the form that crosses threads: the threads of a query
+        // read the same table.
+        let kept = got.as_ref().map(NodeHandle::to_sent).map_err(Clone::clone);
+        docs.insert(uri.to_owned(), (kept, held));
         got
     }
 

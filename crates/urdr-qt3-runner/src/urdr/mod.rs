@@ -856,7 +856,9 @@ impl UrdrProcessor {
                 let value = self.collection_query(q, sc.base_uri.as_deref(), reader)?;
                 items.extend(value.iter().cloned());
             }
-            available.collections.insert(c.uri.clone(), items);
+            available
+                .collections
+                .insert(c.uri.clone(), items.iter().map(Item::to_sent).collect());
         }
         for s in &env.sources {
             let Some(file) = &s.file else {
@@ -879,14 +881,14 @@ impl UrdrProcessor {
                     && let Ok(u) = urdr_xq_functions::builtins::resolve_uri(uri, base)
                 {
                     available.files.insert(u.clone(), file.clone());
-                    available.documents.insert(u, doc.clone());
+                    available.documents.insert(u, doc.to_sent());
                 }
                 available.files.insert(uri.clone(), file.clone());
-                available.documents.insert(uri.clone(), doc.clone());
+                available.documents.insert(uri.clone(), doc.to_sent());
             }
             available
                 .documents
-                .insert(available::file_uri(file), doc.clone());
+                .insert(available::file_uri(file), doc.to_sent());
             match s.role.as_deref() {
                 Some(".") => dc.context_item = Some(Item::Node(doc)),
                 Some(role) => {

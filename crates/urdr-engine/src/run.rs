@@ -75,7 +75,15 @@ pub(crate) fn execute(
         cancel,
         place,
     )?;
-    let items: Vec<Item> = sequence.iter().cloned().collect();
+    // The caller may pull the items on another thread: they wait in the
+    // form that crosses threads, and each is read where it is serialized.
+    let items: Vec<urdr_xdm::SentItem> = {
+        let mut sending = urdr_xdm::Sending::new();
+        sequence
+            .iter()
+            .map(|item| item.to_sent_in(&mut sending))
+            .collect()
+    };
     let cancel = cancel.clone();
     let params = Arc::new(params);
     let mut returned: u64 = 0;
@@ -88,7 +96,7 @@ pub(crate) fn execute(
             over = true;
             return Some(Err(cancelled()));
         }
-        let serialized = serialize_item(item, &params);
+        let serialized = serialize_item(item.to_local(), &params);
         if let (Ok(s), Some(max)) = (&serialized, limits.result_size) {
             returned = returned.saturating_add(s.data.len() as u64);
             if returned > max {

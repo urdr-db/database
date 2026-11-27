@@ -742,6 +742,71 @@ fn static_transformations_nest_only_so_deep() {
 }
 
 #[test]
+fn every_thread_reads_the_static_values_of_a_compiled_stylesheet() {
+    // A compiled stylesheet is kept for other requests, which run on
+    // other threads: the values its static variables were given are the
+    // same there, whatever they hold.
+    let main = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="factor" static="yes" select="3"/>
+             <xsl:variable name="many" static="yes" select="(1 to 300) ! string(.)"/>
+             <xsl:variable name="held" static="yes"
+                 select="map {{ 'many': $many, 'pair': [$many, $factor] }}"/>
+             <xsl:variable name="module" static="yes" select="doc('')/*"/>
+             <xsl:variable name="times" static="yes" select="function($n) {{ $n * $factor }}"/>
+             <xsl:template name="main">
+               <xsl:sequence select="$factor, count($many), $many[300],
+                   count($held?many), $held?pair?1[7], $held?pair?2,
+                   count($module/*:variable), $module/*:variable[1]/@name/string(),
+                   $module/*:variable[1] is $module/*[1],
+                   $times(14)"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let run = |s: &urdr_xslt::Stylesheet| {
+        let r = urdr_xslt::transform(
+            s,
+            urdr_xslt::TransformOptions {
+                entry: Some(urdr_xslt::Entry::Template((
+                    String::new(),
+                    "main".to_owned(),
+                ))),
+                raw: true,
+                ..urdr_xslt::TransformOptions::default()
+            },
+        )
+        .unwrap();
+        let params = urdr_xml_serialize::Params {
+            method: urdr_xml_serialize::Method::Adaptive,
+            item_separator: Some(" ".to_owned()),
+            ..urdr_xml_serialize::Params::default()
+        };
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap()
+    };
+    let s = read_stylesheet(
+        main.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    let expected = r#"3 300 "300" 300 "7" 3 5 "factor" true() 42"#;
+    assert_eq!(run(&s), expected);
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..4).map(|_| scope.spawn(|| run(&s))).collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap(), expected);
+        }
+    });
+    // And of a copy of the stylesheet, as the cache hands out.
+    let copy = s.clone();
+    drop(s);
+    assert_eq!(
+        std::thread::spawn(move || run(&copy)).join().unwrap(),
+        expected
+    );
+}
+
+#[test]
 fn a_static_variable_s_function_reads_other_static_variables() {
     // No transformation here: the functions belong to the runs of the
     // static expressions, which the compiled stylesheet keeps.

@@ -272,7 +272,7 @@ pub fn transform(request: &TransformRequest) -> Result<TransformReport, Transfor
 struct Documents {
     files: HashMap<String, String>,
     needed: Mutex<Vec<String>>,
-    parsed: Mutex<HashMap<String, NodeHandle>>,
+    parsed: Mutex<HashMap<String, urdr_xdm::SentNode>>,
     space: SpaceRules,
 }
 
@@ -294,7 +294,7 @@ impl AvailableDocuments for Documents {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(n) = parsed.get(uri) {
-            return Ok(n.clone());
+            return Ok(n.to_local());
         }
         let Some(text) = self.files.get(uri) else {
             let mut needed = self
@@ -316,7 +316,7 @@ impl AvailableDocuments for Documents {
         )
         .map_err(|e| unavailable(format!("{uri} is not well-formed: {}", e.message())))?;
         let node = tree.root_handle();
-        parsed.insert(uri.to_owned(), node.clone());
+        parsed.insert(uri.to_owned(), node.to_sent());
         Ok(node)
     }
 

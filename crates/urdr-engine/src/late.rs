@@ -80,7 +80,10 @@ impl Pins {
 }
 
 /// What reading a document late gave, and the memory it holds.
-type Read = (Result<NodeHandle, DynamicError>, Option<Reservation>);
+type Read = (
+    Result<urdr_xdm::SentNode, DynamicError>,
+    Option<Reservation>,
+);
 
 /// The documents one query reads late, and the snapshots it pinned.
 pub(crate) struct LateReads {
@@ -143,7 +146,10 @@ impl LateReads {
         let key = (db.to_owned(), path.to_owned());
         let mut docs = self.docs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((got, _)) = docs.get(&key) {
-            return got.clone();
+            return got
+                .as_ref()
+                .map(urdr_xdm::SentNode::to_local)
+                .map_err(Clone::clone);
         }
         let (got, held) = match self.read(db, path) {
             Ok((doc, size)) => {
@@ -155,12 +161,18 @@ impl LateReads {
                 };
                 let root = doc.root();
                 let tree: Arc<dyn TreeSource> = doc as Arc<dyn TreeSource>;
-                (Ok(NodeHandle::new(tree, root)), held)
+                (Ok(urdr_xdm::SentNode::new(tree, root)), held)
             }
             Err(e) => (Err(late_error(db, path, uri, &e)), None),
         };
-        docs.insert(key, (got.clone(), held));
-        got
+        // Kept in the form that crosses threads: the threads of a query
+        // read the same table.
+        let node = got
+            .as_ref()
+            .map(urdr_xdm::SentNode::to_local)
+            .map_err(Clone::clone);
+        docs.insert(key, (got, held));
+        node
     }
 
     /// Reads document `path` of database `db` as the user may, in the

@@ -2859,13 +2859,15 @@ fn deterministic_and_cached_functions_keep_their_results() {
     );
     let s = read_stylesheet(text.as_bytes(), "file:///s.xsl", &CompileOptions::default()).unwrap();
     let sink = std::sync::Arc::new(urdr_xslt::Messages::default());
-    let options = TransformOptions {
-        messages: Some(sink.clone()),
-        ..TransformOptions::default()
-    };
+    let messages = sink.clone();
     // The recursion is 80 calls deep, which needs more stack than a
-    // test thread has in a debug build.
+    // test thread has in a debug build. The options are made on the
+    // thread that runs: they hold values, which belong to one thread.
     let run = move || {
+        let options = TransformOptions {
+            messages: Some(messages),
+            ..TransformOptions::default()
+        };
         let result = transform(&s, options).unwrap().principal;
         let params = urdr_xml_serialize::Params {
             omit_xml_declaration: true,

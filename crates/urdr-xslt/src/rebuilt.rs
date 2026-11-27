@@ -107,7 +107,9 @@ struct Rebuilt {
     interrupt: Interrupt,
     xml11: bool,
     /// The copy of each tree read so far, with the memory it counts as.
-    built: Mutex<HashMap<TreeId, (NodeHandle, Reservation)>>,
+    /// Every thread of a transformation reads them, so a copy is kept
+    /// in the form that crosses threads.
+    built: Mutex<HashMap<TreeId, (urdr_xdm::SentNode, Reservation)>>,
 }
 
 impl std::fmt::Debug for Rebuilt {
@@ -129,7 +131,7 @@ impl Rebuilt {
         let id = n.tree().tree_id();
         let mut built = self.built.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some((copy, _)) = built.get(&id) {
-            return Ok(copy.clone());
+            return Ok(copy.to_local());
         }
         let uri = n
             .tree()
@@ -168,7 +170,7 @@ impl Rebuilt {
         )
         .map_err(|e| failed(e.message()))?;
         let copy = tree.root_handle();
-        built.insert(id, (copy.clone(), held));
+        built.insert(id, (copy.to_sent(), held));
         Ok(copy)
     }
 }
