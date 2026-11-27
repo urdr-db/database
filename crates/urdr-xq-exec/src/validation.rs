@@ -14,7 +14,7 @@ use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, XdmMap};
+use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, SentNode, XdmMap};
 use urdr_xml_parse::{ParseOptions, parse_tree};
 use urdr_xml_validate::rng::{self, NoResources};
 use urdr_xml_validate::schematron;
@@ -28,12 +28,13 @@ use crate::eval::{Cx, R, atomize_all};
 /// How many loaded schemas the cache keeps.
 const CACHED: usize = 16;
 
-/// What a schema was given as, to find it in the cache.
+/// What a schema was given as, to find it in the cache. Every thread
+/// reads the cache, so a node is in the form that crosses threads.
 #[derive(Clone, PartialEq, Eq)]
 enum Key {
-    Rng(NodeHandle),
+    Rng(SentNode),
     Rnc(String),
-    Schematron(NodeHandle),
+    Schematron(SentNode),
 }
 
 enum Loaded {
@@ -212,7 +213,7 @@ fn rng_schema(arg: &[Item], options: Option<&XdmMap>, span: Span) -> R<Arc<rng::
         })?
     } else {
         let node = schema_node(arg, span)?;
-        cached(Key::Rng(node.clone()), || {
+        cached(Key::Rng(node.to_sent()), || {
             rng::load(&node)
                 .map(|s| Loaded::Rng(Arc::new(s)))
                 .map_err(|e| schema_error(e.to_string(), span))
@@ -226,7 +227,7 @@ fn rng_schema(arg: &[Item], options: Option<&XdmMap>, span: Span) -> R<Arc<rng::
 
 fn schematron_schema(arg: &[Item], span: Span) -> R<Arc<schematron::Schema>> {
     let node = schema_node(arg, span)?;
-    let loaded = cached(Key::Schematron(node.clone()), || {
+    let loaded = cached(Key::Schematron(node.to_sent()), || {
         let root = match node.kind() {
             NodeKind::Document => node
                 .children()

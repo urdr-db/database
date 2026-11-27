@@ -554,6 +554,21 @@ pub struct NodeHandle {
     local: Local,
 }
 
+/// What a value of one thread may hold behind a pointer: anything, in a
+/// build with `--cfg urdr_local_values`; otherwise only what crosses
+/// threads, as long as values still do.
+#[cfg(urdr_local_values)]
+pub trait ThreadBound {}
+#[cfg(urdr_local_values)]
+impl<T: ?Sized> ThreadBound for T {}
+/// What a value of one thread may hold behind a pointer: anything, in a
+/// build with `--cfg urdr_local_values`; otherwise only what crosses
+/// threads, as long as values still do.
+#[cfg(not(urdr_local_values))]
+pub trait ThreadBound: Send + Sync {}
+#[cfg(not(urdr_local_values))]
+impl<T: Send + Sync + ?Sized> ThreadBound for T {}
+
 /// Makes what holds it a value of one thread, in a build with
 /// `--cfg urdr_local_values`; nothing otherwise.
 #[cfg(urdr_local_values)]
@@ -759,13 +774,80 @@ impl NodeHandle {
 // A namespace node of an element is identified by its element and prefix,
 // not by the tree that [`NodeHandle::namespace_nodes`] made for it.
 
-impl PartialEq for NodeHandle {
-    fn eq(&self, other: &Self) -> bool {
-        match (self.namespace_owner(), other.namespace_owner()) {
-            (None, None) => self.key == other.key && self.tree.tree_id() == other.tree.tree_id(),
-            (Some(a), Some(b)) => a == b,
+/// A node as its tree and its key in it: what a handle and its sent form
+/// ([`crate::SentNode`]) both are, for the identity and the order they
+/// share.
+#[derive(Clone, Copy)]
+pub(crate) struct At<'a>(pub(crate) &'a dyn TreeSource, pub(crate) NodeKey);
+
+impl<'a> At<'a> {
+    /// For a namespace node, its element and its prefix.
+    fn owner(self) -> Option<(At<'a>, &'a str)> {
+        let (element, prefix) = self.0.namespace_owner(self.1)?;
+        Some((At(element.tree().as_ref(), element.key()), prefix))
+    }
+
+    /// Node identity (XPath `is`).
+    pub(crate) fn is(self, other: At<'_>) -> bool {
+        match (self.owner(), other.owner()) {
+            (None, None) => self.1 == other.1 && self.0.tree_id() == other.0.tree_id(),
+            (Some((a, p)), Some((b, q))) => p == q && a.is(b),
             _ => false,
         }
+    }
+
+    /// Hashes what [`At::is`] compares.
+    pub(crate) fn hash<H: Hasher>(self, state: &mut H) {
+        match self.owner() {
+            Some((element, prefix)) => {
+                element.hash(state);
+                prefix.hash(state);
+            }
+            None => {
+                self.0.tree_id().hash(state);
+                self.1.hash(state);
+            }
+        }
+    }
+
+    /// Document order. An element's namespace nodes come right after the
+    /// element, ordered by prefix, and before its attributes and children.
+    pub(crate) fn order(self, other: At<'_>) -> Ordering {
+        match (self.owner(), other.owner()) {
+            (None, None) => {}
+            (Some((e1, p1)), Some((e2, p2))) => {
+                return e1.order(e2).then_with(|| p1.cmp(p2));
+            }
+            (Some((element, _)), None) => return element.before_its_namespaces(other),
+            (None, Some((element, _))) => return element.before_its_namespaces(self).reverse(),
+        }
+        if self.0.tree_id() != other.0.tree_id() {
+            return crate::place::tree_order(self.0, other.0);
+        }
+        self.0.compare(self.1, other.1)
+    }
+
+    /// The order of a namespace node of this element relative to `other`,
+    /// which is not a namespace node: after the element, before
+    /// everything that follows the element.
+    fn before_its_namespaces(self, other: At<'_>) -> Ordering {
+        if self.is(other) {
+            Ordering::Greater
+        } else {
+            self.order(other)
+        }
+    }
+}
+
+impl NodeHandle {
+    pub(crate) fn at(&self) -> At<'_> {
+        At(self.tree.as_ref(), self.key)
+    }
+}
+
+impl PartialEq for NodeHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.at().is(other.at())
     }
 }
 
@@ -773,16 +855,7 @@ impl Eq for NodeHandle {}
 
 impl Hash for NodeHandle {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self.namespace_owner() {
-            Some((element, prefix)) => {
-                element.hash(state);
-                prefix.hash(state);
-            }
-            None => {
-                self.tree.tree_id().hash(state);
-                self.key.hash(state);
-            }
-        }
+        self.at().hash(state);
     }
 }
 
@@ -790,29 +863,7 @@ impl Ord for NodeHandle {
     /// Document order. An element's namespace nodes come right after the
     /// element, ordered by prefix, and before its attributes and children.
     fn cmp(&self, other: &Self) -> Ordering {
-        match (self.namespace_owner(), other.namespace_owner()) {
-            (None, None) => {}
-            (Some((e1, p1)), Some((e2, p2))) => {
-                return e1.cmp(&e2).then_with(|| p1.cmp(p2));
-            }
-            (Some((element, _)), None) => return after_element(&element, other),
-            (None, Some((element, _))) => return after_element(&element, self).reverse(),
-        }
-        if self.tree.tree_id() != other.tree.tree_id() {
-            return crate::place::tree_order(self.tree.as_ref(), other.tree.as_ref());
-        }
-        self.tree.compare(self.key, other.key)
-    }
-}
-
-/// The order of a namespace node of `element` relative to `other`, which
-/// is not a namespace node: after the element, before everything that
-/// follows the element.
-fn after_element(element: &NodeHandle, other: &NodeHandle) -> Ordering {
-    if element == other {
-        Ordering::Greater
-    } else {
-        element.cmp(other)
+        self.at().order(other.at())
     }
 }
 

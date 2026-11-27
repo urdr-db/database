@@ -16,7 +16,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use urdr_xdm::{
-    AtomicType, AtomicValue, FunctionItem, Item, Payload, QName, Sequence, XdmArray, XdmMap,
+    AtomicType, AtomicValue, FunctionItem, Item, Payload, QName, SentItem, Sequence, XdmArray,
+    XdmMap,
 };
 use urdr_xq_functions::{BuiltinFunction, Namespace};
 use urdr_xq_plan::{FunctionRef, InlineFunction, ItemTest, LookupKey, Op, Param, SeqType, Span};
@@ -1657,7 +1658,8 @@ pub(crate) fn builtin(
         return result_document(args, cx, span);
     }
     if f.namespace == Namespace::Urdr && f.local == "result-documents" {
-        return Ok(cx.q.result_documents.lock().finished.clone());
+        let known = cx.q.result_documents.lock();
+        return Ok(known.finished.iter().map(SentItem::to_local).collect());
     }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
@@ -2219,7 +2221,10 @@ fn raise(mut args: Vec<Vec<Item>>, span: Span) -> DynamicError {
         code: "FOER0000",
         message: description.unwrap_or_else(|| format!("error raised by fn:error: {code}")),
         span,
-        raised: Some(Box::new(crate::RaisedError { code, value })),
+        raised: Some(Box::new(crate::RaisedError {
+            code,
+            value: value.to_sent(),
+        })),
         global: false,
         module: None,
     }
@@ -2883,7 +2888,7 @@ fn copy_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
         if let (Item::Node(c), Item::Node(o)) = (c, o)
             && c != o
         {
-            map.insert(c.clone(), o.clone());
+            map.insert(c.to_sent(), o.to_sent());
         }
     }
     copies
@@ -2913,7 +2918,7 @@ fn accumulator_original(args: &[Vec<Item>], cx: &Cx<'_>) -> Vec<Item> {
 /// copy among `n` and its ancestors, if there is one.
 fn original_of(
     n: &urdr_xdm::NodeHandle,
-    map: &std::collections::HashMap<urdr_xdm::NodeHandle, urdr_xdm::NodeHandle>,
+    map: &std::collections::HashMap<urdr_xdm::SentNode, urdr_xdm::SentNode>,
 ) -> Option<urdr_xdm::NodeHandle> {
     if map.is_empty() {
         return None;
@@ -2923,8 +2928,8 @@ fn original_of(
     let mut path = Vec::new();
     let mut at = n.clone();
     loop {
-        if let Some(o) = map.get(&at) {
-            let mut node = o.clone();
+        if let Some(o) = map.get(&at.to_sent()) {
+            let mut node = o.to_local();
             for step in path.iter().rev() {
                 node = match step {
                     Step::Child(i) => node.children().nth(*i)?,
@@ -3021,7 +3026,7 @@ fn result_document(mut args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> R<Vec<I
         ));
     }
     known.uris.insert(uri);
-    known.finished.extend(result.iter().cloned());
+    known.finished.extend(result.iter().map(Item::to_sent));
     Ok(result)
 }
 

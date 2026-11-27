@@ -14,6 +14,12 @@ use crate::sequence::Sequence;
 pub struct XdmArray(Arc<Vec<Sequence>>);
 
 impl XdmArray {
+    /// Where the members are kept, if another array holds the same
+    /// storage.
+    pub(crate) fn shared_storage(&self) -> Option<usize> {
+        (Arc::strong_count(&self.0) > 1).then(|| Arc::as_ptr(&self.0).addr())
+    }
+
     /// The empty array.
     pub fn new() -> Self {
         Self::default()

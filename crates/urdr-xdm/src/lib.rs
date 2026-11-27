@@ -50,16 +50,17 @@ pub use array::XdmArray;
 pub use atomic::{AtomicType, AtomicValue, Payload, PayloadKind, XS_NAMESPACE};
 pub use datetime::{DateTime, Duration};
 pub use error::{XdmError, XdmResult};
-pub use function::FunctionItem;
+pub use function::{FunctionBody, FunctionItem, SentFunction, SentFunctionBody};
 pub use ids::IdIndex;
 pub use item::Item;
 pub use map::{MapKey, XdmMap};
 pub use node::{
-    NodeHandle, NodeKey, NodeKind, Scan, TreeId, TreeSource, UnparsedEntity, XML_NAMESPACE,
+    NodeHandle, NodeKey, NodeKind, Scan, ThreadBound, TreeId, TreeSource, UnparsedEntity,
+    XML_NAMESPACE,
 };
 pub use numeric::{Decimal, Integer};
 pub use place::{Place, PlaceScope, TreeMark};
 pub use qname::QName;
-pub use sent::{SentArray, SentItem, SentMap, SentNode, SentSequence};
+pub use sent::{Crossed, Reading, Sending, SentArray, SentItem, SentMap, SentNode, SentSequence};
 pub use sequence::{Sequence, SequenceBuilder, SequenceIdentity};
 pub use untyped::strip_type_annotations;

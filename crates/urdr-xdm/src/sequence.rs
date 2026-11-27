@@ -122,6 +122,25 @@ impl Sequence {
         }
     }
 
+    /// Where the items are kept, and which of them are this sequence's:
+    /// `None` for the empty sequence and single items.
+    pub(crate) fn storage(&self) -> Option<(usize, Range<usize>)> {
+        match &self.0 {
+            Repr::Many { items, range } => {
+                Some((Arc::as_ptr(items).cast::<()>().addr(), range.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// [`Self::storage`], if another sequence holds the same storage.
+    pub(crate) fn shared_storage(&self) -> Option<(usize, Range<usize>)> {
+        match &self.0 {
+            Repr::Many { items, .. } if Arc::strong_count(items) > 1 => self.storage(),
+            _ => None,
+        }
+    }
+
     /// The concatenation of two sequences.
     pub fn concat(&self, other: &Sequence) -> Sequence {
         if self.is_empty() {
@@ -214,6 +233,19 @@ impl SequenceIdentity {
             }
             _ => false,
         }
+    }
+}
+
+impl SequenceIdentity {
+    /// The sequence, while something still holds its storage.
+    pub fn sequence(&self) -> Option<Sequence> {
+        let items = self.items.upgrade()?;
+        Some(Sequence::from_shared(items, self.range.clone()))
+    }
+
+    /// Whether something still holds the storage.
+    pub fn lives(&self) -> bool {
+        self.items.strong_count() > 0
     }
 }
 

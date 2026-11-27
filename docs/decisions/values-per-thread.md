@@ -86,12 +86,33 @@ after its second part, and the engine's default and the request option
    ```sh
    RUSTFLAGS='--cfg urdr_local_values' cargo check --workspace --keep-going
    ```
-3. **Every crossing uses the form.** The turns of a divided loop (the
-   items, the variables of the call, what a turn gives), the tables a
-   run shares (global variables, memo results, filter indexes), function
-   items, kept runs, the values a compiled stylesheet holds, the engine's
-   caches. No behaviour changes, and each pull request leaves fewer
-   places in the check build.
+3. **Every crossing uses the form.** No behaviour changes, and each
+   pull request leaves fewer places in the check build.
+   - **The evaluator** (`urdr-xq-exec`). Done; the check build passes
+     the crate and its tests. What crosses there:
+     - *A divided loop*: the loop's items, the variables of the call
+       and the dynamic context go to the helpers in the sent form
+       (`Seed`), and each helper reads them as values of its own; what
+       a turn gives (its items, traces and updates) comes back on a
+       tape of sent values.
+     - *The run's tables* (`Wide`): the values of global variables, the
+       results of `memo` functions, compiled `xpath:evaluate`
+       expressions, what a program was started with, filter indexes,
+       `ft:score` scores, result documents.
+     - *Kept runs*: the run keeps its dynamic context in the sent form,
+       and each thread that calls into it has a context of its own
+       (`evaluate_kept` takes the context by value).
+     - *Function items*: the body says how it crosses
+       (`FunctionBody::to_sent`, `SentFunctionBody::to_local`); an
+       inline function takes the variables it closed over along.
+     - *Errors*: the value `fn:error` was given (`$err:value`) is kept
+       in the sent form, so an error may go to any thread.
+     - *Pending updates* have a sent form (`SentUpdates`), and a
+       Schematron schema keeps the nodes of its `let` elements in it.
+   - **The stylesheet processor, the engine and the runners**: the
+     values a compiled stylesheet holds, kept documents, what a host
+     hands to a transformation and gets back, the engine's caches.
+     Next.
 4. **Helper threads that live as long as the run**, so that a thread
    reads a shared value into its own form once and not for every loop
    it helps with.
@@ -104,7 +125,42 @@ after its second part, and the engine's default and the request option
 ## What a value costs to send
 
 `to_sent` and `to_local` walk the whole value, and a map is hashed
-again when it is read. So a value is sent where it is kept, once, and a
-reader keeps what it read: a thread's own table of the global variables
-it has read is what makes a key table cost one reading per thread, not
-one per lookup.
+again when it is read. Three things keep that from being paid where it
+buys nothing.
+
+- **One thread pays nothing.** A run keeps the values of its variables
+  and the results of its `memo` functions to itself, and the run's
+  tables stay empty, until another thread may read them: when the
+  first loop of the run is divided, or when the run has ended and is
+  kept. Then the thread writes what it has into the tables once
+  (`Shared::open`), and from then on every thread writes there what it
+  keeps. A query that one thread runs from beginning to end never
+  makes the sent form of anything but an error's value.
+- **A long sequence crosses once.** Each thread of a run keeps which
+  sequences it has sent and read, each with its sent form
+  (`urdr_xdm::Crossed`). Sending the same sequence again gives the
+  form made the first time; reading the same form again gives the
+  sequence made of it then, with the same storage, so what a thread
+  knows about a sequence by its storage (an index over it) stays
+  known. A form that comes back to the thread that made it is the
+  sequence it was made of. Nothing lives longer for it: a pair is
+  forgotten when the side it was made from is gone.
+- **What a value holds twice is sent once.** Within one sending
+  (`Sending`) and one reading (`Reading`), storage that is held in
+  several places (a sequence in two variables, a map in two arrays,
+  the variables two inline functions closed over) takes its other form
+  once and is shared again on the other side. Without that a chain of
+  inline functions that each close over the one before would double
+  with every link.
+
+A reader keeps what it read: a thread's own table of the global
+variables it has read is what makes a key table cost one reading per
+thread, not one per lookup.
+
+## What is not the same on the other side
+
+Nodes are: a node is its tree and its key, and the tree is not copied.
+Atomic values are. A map, an array and a sequence are equal to what
+was sent and have storage of their own. A function item is a new item
+(XPath has no way to ask whether two function items are the same
+one); the clones of one item within one value stay clones of one item.

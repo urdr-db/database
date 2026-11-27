@@ -269,7 +269,7 @@ fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         .take(limit.unwrap_or(usize::MAX))
         .map(|(i, score)| {
             let n = units[i].clone();
-            let best = scores.entry(n.clone()).or_insert(score);
+            let best = scores.entry(n.to_sent()).or_insert(score);
             *best = best.max(score);
             Item::Node(n)
         })
@@ -300,7 +300,7 @@ pub(crate) fn indexed(
         .into_iter()
         .take(limit.unwrap_or(usize::MAX))
         .map(|(n, score)| {
-            let best = scores.entry(n.clone()).or_insert(score);
+            let best = scores.entry(n.to_sent()).or_insert(score);
             *best = best.max(score);
             Item::Node(n)
         })
@@ -356,7 +356,12 @@ fn score(arg: &[Item], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         [Item::Node(n)] => n,
         _ => return Err(type_error("ft:score takes one node", span)),
     };
-    let score = cx.q.scores.lock().get(node).copied().unwrap_or(0.0);
+    let score =
+        cx.q.scores
+            .lock()
+            .get(&node.to_sent())
+            .copied()
+            .unwrap_or(0.0);
     Ok(vec![Item::Atomic(AtomicValue::double(score))])
 }
 

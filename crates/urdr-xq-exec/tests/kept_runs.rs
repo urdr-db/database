@@ -34,7 +34,7 @@ fn plan(q: &str) -> Op {
 
 /// What the query `q` gives, in a run that is kept.
 fn keep_with(q: &str, dc: DynamicContext) -> (Sequence, KeptRun) {
-    evaluate_kept(Arc::new(plan(q)), Arc::new(dc)).unwrap_or_else(|e| panic!("{q}: {e:?}"))
+    evaluate_kept(Arc::new(plan(q)), dc).unwrap_or_else(|e| panic!("{q}: {e:?}"))
 }
 
 fn keep(q: &str) -> (Sequence, KeptRun) {
@@ -461,6 +461,9 @@ fn nested_calls_are_counted_across_the_runs() {
 /// a run of its own with `$f` bound to `f`.
 fn call_at_once(f: &Sequence, calling: &str, threads: usize) -> Vec<Result<String, String>> {
     let start = std::sync::Barrier::new(threads);
+    // A value goes to another thread in its sent form, and is read there
+    // as a value of that thread.
+    let f = &f.to_sent();
     std::thread::scope(|scope| {
         let all: Vec<_> = (0..threads)
             .map(|_| {
@@ -470,7 +473,7 @@ fn call_at_once(f: &Sequence, calling: &str, threads: usize) -> Vec<Result<Strin
                     .stack_size(64 << 20)
                     .spawn_scoped(scope, || {
                         start.wait();
-                        call(f, calling)
+                        call(&f.to_local(), calling)
                     })
                     .unwrap()
             })
@@ -499,6 +502,26 @@ fn a_kept_run_is_called_from_any_thread() {
     assert_eq!(call(&f, "$f(1)"), Err("XPTY0004".into()));
     for answer in call_at_once(&f, "$f(1)", 2) {
         assert_eq!(answer, Err("XPTY0004".into()));
+    }
+}
+
+/// A function item that closed over values goes to another thread with
+/// them: the sequence, the map and the function it holds are values of
+/// the thread that calls it (decision `values-per-thread`).
+#[test]
+fn an_inline_function_is_called_with_what_it_closed_over_on_any_thread() {
+    let (f, _kept) = keep(
+        "declare variable $base := (1 to 100);
+         let $xs := (1 to 300)
+         let $m := map { 'a': $xs, 'b': [ $xs, 'x' ] }
+         let $g := function($i) { $xs[$i] + count($m?a) + count($m?b?1) + count($base) }
+         return (function($i) { $g($i) + $g(1) }, $g(?), $m)",
+    );
+    let calling = "$f[1](5), $f[2](7), count($f[3]?a), $f[3]?b?2";
+    let own = call(&f, calling);
+    assert_eq!(own, Ok("1406 707 300 x".into()));
+    for answer in call_at_once(&f, calling, 4) {
+        assert_eq!(answer, own);
     }
 }
 
@@ -596,7 +619,7 @@ fn a_run_that_fails_is_not_kept() {
         Arc::new(plan(
             "declare function local:g($x) { $x }; (local:g#1, error())",
         )),
-        Arc::new(DynamicContext::default()),
+        DynamicContext::default(),
     )
     .unwrap_err();
     assert_eq!(e.code, "FOER0000");

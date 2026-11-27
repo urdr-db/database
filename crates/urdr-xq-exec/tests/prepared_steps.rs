@@ -2914,7 +2914,7 @@ fn the_body_of_a_query_gives_the_same_whichever_way_the_host_runs_it() {
             assert_eq!(evaluate(&plan, &dc()).unwrap(), expected, "{q}");
             let (items, _) = evaluate_updating(&plan, &dc()).unwrap();
             assert_eq!(serialized(&items), expected, "{q}");
-            let (items, _run) = evaluate_kept(Arc::clone(&plan), Arc::new(dc())).unwrap();
+            let (items, _run) = evaluate_kept(Arc::clone(&plan), dc()).unwrap();
             assert_eq!(serialized(&items), expected, "{q}");
             let dc = dc();
             let items: Vec<Item> = urdr_xq_exec::evaluate(&plan, &dc)
