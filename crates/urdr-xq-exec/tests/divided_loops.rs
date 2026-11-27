@@ -368,14 +368,14 @@ fn calls_nest_as_deeply_in_a_turn_as_on_one_thread() {
 /// Gives one document and remembers which threads asked for it.
 #[derive(Debug)]
 struct Asked {
-    doc: NodeHandle,
+    doc: urdr_xdm::SentNode,
     by: Mutex<Vec<std::thread::ThreadId>>,
 }
 
 impl AvailableDocuments for Asked {
     fn doc(&self, _uri: &str) -> Result<NodeHandle, DynamicError> {
         self.by.lock().unwrap().push(std::thread::current().id());
-        Ok(self.doc.clone())
+        Ok(self.doc.to_local())
     }
 
     fn collection(&self, _uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
@@ -415,7 +415,7 @@ fn turns_run_on_other_threads_and_ask_the_host_in_their_order() {
     );
     let run = |way: Way| {
         let asked = Arc::new(Asked {
-            doc: doc.clone(),
+            doc: doc.to_sent(),
             by: Mutex::default(),
         });
         let dc = DynamicContext {
@@ -503,7 +503,7 @@ fn the_hosts_count_over_all_queries_holds_threads_back() {
     );
     let run = |free: Option<usize>| {
         let asked = Arc::new(Asked {
-            doc: doc.clone(),
+            doc: doc.to_sent(),
             by: Mutex::default(),
         });
         let shared = free.map(SharedCores::new);
@@ -674,4 +674,58 @@ fn a_memo_computation_that_fails_fails_in_its_turn() {
     );
     let (result, _) = same_on_every_thread(&q);
     assert_eq!(result.unwrap_err(), "FORG0001");
+}
+
+/// Every kind of value goes from one thread to another and is the same
+/// value there (decision `values-per-thread`): the items of the loop,
+/// the variables of the call around it, what a turn gives, and the
+/// value of an error a turn raises. Function items are called on the
+/// thread they came to, with the variables they closed over.
+#[test]
+fn values_of_every_kind_cross_between_the_threads() {
+    let q = format!(
+        "declare function local:each($fs, $xs, $m) {{
+           for $f at $p in $fs
+           let $r := $f($p) + count(({WORK})[. lt 0])
+           return (
+             $r,
+             map {{ 'p': $p, 'xs': $xs[position() le 3] }},
+             [ $p, $m?b?2, $xs[last()] ],
+             function($k) {{ $k + $r + count($xs) }},
+             $m?a[$p]
+           )
+         }};
+         let $xs := (1 to 300)
+         let $m := map {{ 'a': $xs, 'b': [ $xs, 'x' ] }}
+         let $add := function($i) {{ $i + count($xs) }}
+         let $fs := (function($i) {{ $add($i) + $m?a[2] }}, $add(?), sum#1, for $n in (2, 3) return function($i) {{ $i * $n }})
+         return local:each(($fs, $fs), $xs, $m) ! (
+           typeswitch (.)
+             case map(*) return (?p, ?xs)
+             case array(*) return ?*
+             case function(*) return .(1)
+             default return .
+         )"
+    );
+    let (result, _) = same_as_ever(&q);
+    let result = result.unwrap();
+    assert!(
+        result.starts_with("303\n1\n1\n2\n3\n1\n\"x\"\n300\n604\n1\n"),
+        "{result}"
+    );
+    // The value of an error that leaves the loop, raised in a turn that
+    // another thread may run.
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s
+           return if ($x eq 37)
+             then error(xs:QName('local:stop'), 'stop',
+                        ($x, map {{ 'f': function($k) {{ $k * $x }}, 'all': $s }}))
+             else {WORK} + $x
+         }};
+         try {{ sum(local:each(1 to 60)) }}
+         catch local:stop {{ $err:value[1], $err:value[2]?f(2), count($err:value[2]?all) }}"
+    );
+    let (result, _) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), "37\n74\n60");
 }

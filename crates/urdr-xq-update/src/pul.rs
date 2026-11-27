@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, TreeId};
+use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, SentNode, TreeId};
 
 use crate::error::UpdateError;
 
@@ -220,7 +220,143 @@ pub struct TreeEdits {
     pub nodes: HashMap<NodeKey, NodeEdits>,
 }
 
+/// A pending update list in the form that crosses from one thread to
+/// another (decision `values-per-thread`): its nodes as
+/// [`urdr_xdm::SentNode`].
+#[derive(Debug, Clone)]
+pub struct SentUpdates {
+    primitives: Vec<SentPrimitive>,
+    no_inherit: bool,
+    revalidation: Option<Revalidation>,
+}
+
+/// A [`Primitive`] with its nodes in the form that crosses threads.
+#[derive(Debug, Clone)]
+enum SentPrimitive {
+    Insert(SentNode, InsertPlace, Vec<SentNode>),
+    InsertAttributes(SentNode, Vec<SentNode>),
+    Delete(SentNode),
+    ReplaceNode(SentNode, Vec<SentNode>),
+    ReplaceValue(SentNode, String),
+    ReplaceElementContent(SentNode, String),
+    Rename(SentNode, QName),
+    Put(SentNode, String),
+    DeleteDocument(String),
+    RenameDocument(String, String),
+}
+
+fn sent(nodes: &[NodeHandle]) -> Vec<SentNode> {
+    nodes.iter().map(NodeHandle::to_sent).collect()
+}
+
+fn local(nodes: &[SentNode]) -> Vec<NodeHandle> {
+    nodes.iter().map(SentNode::to_local).collect()
+}
+
+impl Primitive {
+    fn to_sent(&self) -> SentPrimitive {
+        match self {
+            Self::Insert {
+                target,
+                place,
+                content,
+            } => SentPrimitive::Insert(target.to_sent(), *place, sent(content)),
+            Self::InsertAttributes { target, attributes } => {
+                SentPrimitive::InsertAttributes(target.to_sent(), sent(attributes))
+            }
+            Self::Delete { target } => SentPrimitive::Delete(target.to_sent()),
+            Self::ReplaceNode {
+                target,
+                replacement,
+            } => SentPrimitive::ReplaceNode(target.to_sent(), sent(replacement)),
+            Self::ReplaceValue { target, value } => {
+                SentPrimitive::ReplaceValue(target.to_sent(), value.clone())
+            }
+            Self::ReplaceElementContent { target, text } => {
+                SentPrimitive::ReplaceElementContent(target.to_sent(), text.clone())
+            }
+            Self::Rename { target, name } => SentPrimitive::Rename(target.to_sent(), name.clone()),
+            Self::Put { node, uri } => SentPrimitive::Put(node.to_sent(), uri.clone()),
+            Self::DeleteDocument { uri } => SentPrimitive::DeleteDocument(uri.clone()),
+            Self::RenameDocument { uri, to } => {
+                SentPrimitive::RenameDocument(uri.clone(), to.clone())
+            }
+        }
+    }
+}
+
+impl SentPrimitive {
+    fn to_local(&self) -> Primitive {
+        match self {
+            Self::Insert(target, place, content) => Primitive::Insert {
+                target: target.to_local(),
+                place: *place,
+                content: local(content),
+            },
+            Self::InsertAttributes(target, attributes) => Primitive::InsertAttributes {
+                target: target.to_local(),
+                attributes: local(attributes),
+            },
+            Self::Delete(target) => Primitive::Delete {
+                target: target.to_local(),
+            },
+            Self::ReplaceNode(target, replacement) => Primitive::ReplaceNode {
+                target: target.to_local(),
+                replacement: local(replacement),
+            },
+            Self::ReplaceValue(target, value) => Primitive::ReplaceValue {
+                target: target.to_local(),
+                value: value.clone(),
+            },
+            Self::ReplaceElementContent(target, text) => Primitive::ReplaceElementContent {
+                target: target.to_local(),
+                text: text.clone(),
+            },
+            Self::Rename(target, name) => Primitive::Rename {
+                target: target.to_local(),
+                name: name.clone(),
+            },
+            Self::Put(node, uri) => Primitive::Put {
+                node: node.to_local(),
+                uri: uri.clone(),
+            },
+            Self::DeleteDocument(uri) => Primitive::DeleteDocument { uri: uri.clone() },
+            Self::RenameDocument(uri, to) => Primitive::RenameDocument {
+                uri: uri.clone(),
+                to: to.clone(),
+            },
+        }
+    }
+}
+
+impl SentUpdates {
+    /// The list, for the thread that calls this: the same primitives in
+    /// the same order.
+    #[must_use]
+    pub fn to_local(&self) -> PendingUpdates {
+        PendingUpdates {
+            primitives: self
+                .primitives
+                .iter()
+                .map(SentPrimitive::to_local)
+                .collect(),
+            no_inherit: self.no_inherit,
+            revalidation: self.revalidation.clone(),
+        }
+    }
+}
+
 impl PendingUpdates {
+    /// The list in the form that crosses threads.
+    #[must_use]
+    pub fn to_sent(&self) -> SentUpdates {
+        SentUpdates {
+            primitives: self.primitives.iter().map(Primitive::to_sent).collect(),
+            no_inherit: self.no_inherit,
+            revalidation: self.revalidation.clone(),
+        }
+    }
+
     /// An empty list.
     #[must_use]
     pub fn new() -> Self {

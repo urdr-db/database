@@ -294,29 +294,27 @@ fn prepared_bodies_nest_as_deeply_as_the_old_way() {
 fn a_thread_that_says_nothing_has_the_count_of_200() {
     let (_, query, _) = RECURSIONS[0];
     // `local:f(N)` is N + 1 calls, one in another.
-    let at = move |n: usize, dc: DynamicContext| {
+    // A dynamic context is made on the thread that runs the query.
+    let at = move |n: usize, most: Option<usize>| {
         let q = recursion(query, n);
-        on_thread(64 * MIB, move || run_with(&q, &dc))
+        on_thread(64 * MIB, move || {
+            let dc = DynamicContext {
+                max_call_depth: most,
+                ..DynamicContext::default()
+            };
+            run_with(&q, &dc)
+        })
     };
-    assert_eq!(at(199, DynamicContext::default()), Ok("199".to_owned()));
-    assert_eq!(
-        at(200, DynamicContext::default()),
-        Err("LIMT0002".to_owned())
-    );
+    assert_eq!(at(199, None), Ok("199".to_owned()));
+    assert_eq!(at(200, None), Err("LIMT0002".to_owned()));
     // The host's own count, as before.
-    let counted = |most: usize| DynamicContext {
-        max_call_depth: Some(most),
-        ..DynamicContext::default()
-    };
+    let counted = Some;
     assert_eq!(at(49, counted(50)), Ok("49".to_owned()));
     assert_eq!(at(50, counted(50)), Err("LIMT0002".to_owned()));
     assert_eq!(at(400, counted(500)), Ok("400".to_owned()));
     // What another thread said is not said for this one.
     on_stated_thread(64 * MIB, || ());
-    assert_eq!(
-        at(200, DynamicContext::default()),
-        Err("LIMT0002".to_owned())
-    );
+    assert_eq!(at(200, None), Err("LIMT0002".to_owned()));
 }
 
 #[test]
@@ -324,24 +322,29 @@ fn a_count_applies_beside_the_measured_stack() {
     let (_, query, _) = RECURSIONS[0];
     let at = move |n: usize, most: usize| {
         let q = recursion(query, n);
-        let dc = DynamicContext {
-            max_call_depth: Some(most),
-            ..DynamicContext::default()
-        };
-        on_stated_thread(64 * MIB, move || run_with(&q, &dc))
+        on_stated_thread(64 * MIB, move || {
+            let dc = DynamicContext {
+                max_call_depth: Some(most),
+                ..DynamicContext::default()
+            };
+            run_with(&q, &dc)
+        })
     };
     // The count stops what the stack would allow.
     assert_eq!(at(49, 50), Ok("49".to_owned()));
     assert_eq!(at(50, 50), Err("LIMT0002".to_owned()));
     // And the stack stops what the count would allow.
     let levels = on_stated_thread(16 * MIB, || deepest(0));
-    let dc = DynamicContext {
-        max_call_depth: Some(1_000_000),
-        ..DynamicContext::default()
-    };
     let q = recursion(query, levels * 2);
+    let beyond_the_stack = move || {
+        let dc = DynamicContext {
+            max_call_depth: Some(1_000_000),
+            ..DynamicContext::default()
+        };
+        run_with(&q, &dc)
+    };
     assert_eq!(
-        on_stated_thread(16 * MIB, move || run_with(&q, &dc)),
+        on_stated_thread(16 * MIB, beyond_the_stack),
         Err("LIMT0002".to_owned())
     );
 }

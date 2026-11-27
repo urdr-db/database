@@ -484,3 +484,52 @@ fn document_versions_as_events_with_origins() {
     .edits();
     assert!(document_version(&edits[0]).is_err());
 }
+
+/// A list that crosses to another thread asks for the same updates in the
+/// same order there (decision `values-per-thread`).
+#[test]
+fn a_list_sent_to_another_thread_is_the_same_list_there() {
+    let d = doc("<r a='1'><x/><y>old</y><z/></r>");
+    let r = d.children().next().unwrap();
+    let kids: Vec<NodeHandle> = r.children().collect();
+    let pul = list(vec![
+        Primitive::Insert {
+            target: kids[0].clone(),
+            place: InsertPlace::Before,
+            content: vec![fragment("<new/>"), text("t")],
+        },
+        Primitive::InsertAttributes {
+            target: r.clone(),
+            attributes: vec![attr("b", "2")],
+        },
+        Primitive::ReplaceElementContent {
+            target: kids[1].clone(),
+            text: "new".into(),
+        },
+        Primitive::Rename {
+            target: kids[0].clone(),
+            name: QName::local("first"),
+        },
+        Primitive::Delete {
+            target: kids[2].clone(),
+        },
+        Primitive::ReplaceValue {
+            target: r.attributes().next().unwrap(),
+            value: "one".into(),
+        },
+    ]);
+    let sent = pul.to_sent();
+    let root = d.to_sent();
+    let there = std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                let read = sent.to_local();
+                assert_eq!(read.primitives().len(), 6);
+                run(&root.to_local(), read)
+            })
+            .join()
+            .unwrap()
+    });
+    assert_eq!(there, run(&d, pul));
+    assert!(there.contains("<new/>t<first/><y>new</y>"), "{there}");
+}

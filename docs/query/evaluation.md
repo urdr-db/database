@@ -2256,11 +2256,32 @@ because the threads write the same reference counts (decision
 That decision changes how a value is held: by counts of the thread that
 works with it, and in a second form where it crosses to another thread
 (`urdr_xdm::sent`: `SentNode`, `SentItem`, `SentSequence`, `SentMap`,
-`SentArray`, made with `to_sent` and read with `to_local`). The form is
-there; nothing uses it yet but the tree of an element's namespace
-nodes, which keeps its element in it. A check build with
-`--cfg urdr_local_values` makes a node handle a value that cannot
-cross threads, and so lists every place where one still does.
+`SentArray`, `SentFunction`, made with `to_sent` and read with
+`to_local`). A check build with `--cfg urdr_local_values` makes a node
+handle a value that cannot cross threads, and so lists every place
+where one still does.
+
+The evaluator uses the form wherever a value goes from one thread to
+another, and the check build passes it. A divided loop sends its items,
+the variables of the call around it and the dynamic context to its
+helpers, and a helper sends back what its turns give. The tables a run
+shares hold sent values: global variables, results of `memo` functions,
+compiled `xpath:evaluate` expressions, filter indexes, scores, result
+documents. A kept run keeps its dynamic context that way, and each
+thread that calls into it has its own. The value of an error
+(`$err:value`) is kept that way too, so an error may be handed to any
+thread.
+
+Making the form reads the whole value, so it is made only where another
+thread can read it. A run that one thread works on keeps its variables
+and memo results to itself; the run's tables are filled when its first
+loop is divided, or when it has ended and is kept, and from then on by
+every thread. A thread also keeps which long sequences it has sent and
+read (`urdr_xdm::Crossed`): each crosses once, and a thread that reads
+the same one again gets the sequence it already has, so an index it
+built over that sequence stays in use. On the other side a node is the
+same node; a map, an array and a function item are copies, which no
+expression can tell from the originals.
 
 The tests are `divided_loops` in the evaluator's tests, and every test
 that compares the two ways of running a function body

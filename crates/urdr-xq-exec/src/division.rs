@@ -70,9 +70,9 @@ use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use urdr_xdm::{Item, Place, PlaceScope, Sequence};
+use urdr_xdm::{Item, Place, PlaceScope, Reading, SentItem, SentSequence, Sequence};
 use urdr_xq_plan::{LocalVar, SeqType, Span};
-use urdr_xq_update::PendingUpdates;
+use urdr_xq_update::SentUpdates;
 
 use crate::eval::{Cx, Seed};
 use crate::prepared::{Flow, Run};
@@ -106,14 +106,16 @@ const TURNS: u64 = 128;
 /// signal again.
 const TICK: Duration = Duration::from_millis(20);
 
-/// What a turn that runs apart gives, in the order it gave it.
+/// What a turn that runs apart gives, in the order it gave it. A tape
+/// goes from the thread that ran the turn to the front, so its values
+/// are in the form that crosses threads (decision `values-per-thread`).
 pub(crate) enum Entry {
     /// An item of its value.
-    Item(Item),
+    Item(SentItem),
     /// What `fn:trace` wrote: the label and the value.
-    Trace(Box<str>, Sequence),
+    Trace(Box<str>, SentSequence),
     /// The updates it asked for (XQuery Update), all at the turn's end.
-    Updates(PendingUpdates),
+    Updates(SentUpdates),
 }
 
 /// A count of threads that are free to be started.
@@ -279,7 +281,7 @@ impl Apart {
         self.at_front.set(false);
         self.tape
             .borrow_mut()
-            .push(Entry::Trace(label.into(), value.clone()));
+            .push(Entry::Trace(label.into(), value.to_sent()));
     }
 
     /// Records an item of the turn's value. A full tape is handed on
@@ -288,7 +290,7 @@ impl Apart {
         self.at_front.set(false);
         let full = {
             let mut tape = self.tape.borrow_mut();
-            tape.push(Entry::Item(item));
+            tape.push(Entry::Item(item.to_sent()));
             tape.len() >= TAPE
         };
         if full {
@@ -630,6 +632,7 @@ impl<'a> Run<'a> {
     ) -> R<Flow> {
         let ctx = self.ctx();
         let cores = ctx.cores.map_or(1, std::num::NonZeroUsize::get);
+        let all = items;
         let items = items.as_slice();
         let mut scope = Place::enter_turns_here();
         let mut work = 0u64;
@@ -640,7 +643,7 @@ impl<'a> Run<'a> {
                 let helpers = permits.take((cores - 1).min(rest - 1));
                 if helpers > 0 {
                     let under = scope.place();
-                    return self.divided(items, turn, each, taker, &under, &mut scope, helpers);
+                    return self.divided(all, turn, each, taker, &under, &mut scope, helpers);
                 }
             }
             let before = ctx.interrupt.checks();
@@ -660,7 +663,7 @@ impl<'a> Run<'a> {
     #[inline(never)]
     fn divided(
         &mut self,
-        items: &[Item],
+        items: &Sequence,
         first: usize,
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
@@ -686,20 +689,34 @@ impl<'a> Run<'a> {
             permits: Arc::clone(&permits),
             made: AtomicU64::new(0),
         });
-        let seed = self.cx.seed(self.frame_of_call(), under.clone());
+        // Other threads read the run's tables from now on, and take
+        // the loop's items and the variables of this call in the form
+        // that crosses threads: one sending, so that a sequence the
+        // call holds in several variables is sent once.
+        self.cx.q.open();
+        let (seed, sent) = {
+            let q = std::rc::Rc::clone(&self.cx.q);
+            let mut sending = q.sending();
+            let sent = items.to_sent_in(&mut sending);
+            let seed = self
+                .cx
+                .seed(self.frame_of_call(), under.clone(), &mut sending);
+            (seed, sent)
+        };
+        let items = items.as_slice();
         let stack = crate::stack::size_to_go_on(seed.stack());
         let flow = std::thread::scope(|threads| {
             for _ in 0..helpers {
                 // Each helper has a context of its own, so that it
                 // counts its own checks of the stop signal.
-                let mut own = ctx.clone();
-                own.interrupt = ctx.interrupt.for_part(Arc::clone(&left));
+                let interrupt = ctx.interrupt.for_part(Arc::clone(&left));
                 let (lp, seed, permits) = (Arc::clone(&lp), &seed, Arc::clone(&permits));
+                let sent = sent.as_slice();
                 let started = std::thread::Builder::new()
                     .name("urdr-turns".into())
                     .stack_size(stack)
                     .spawn_scoped(threads, move || {
-                        help(&own, seed, &lp, items, each);
+                        help(interrupt, seed, &lp, sent, each);
                         permits.give(1);
                     });
                 // A thread that cannot be started is done without: the
@@ -816,15 +833,22 @@ impl<'a> Run<'a> {
 
     /// Hands on what a turn that ran apart gave.
     fn replay(&mut self, tape: Vec<Entry>, taker: Taker<'_, 'a>) -> R<Flow> {
-        for entry in tape {
+        let crossed = std::rc::Rc::clone(&self.cx.q.crossed);
+        for entry in &tape {
             match entry {
                 Entry::Item(item) => {
+                    let item = item.to_local_in(&mut Reading::with(&crossed));
                     if taker(self, Out::Item(item))? == Flow::Stop {
                         return Ok(Flow::Stop);
                     }
                 }
-                Entry::Trace(label, value) => self.cx.q.trace(&label, &value),
-                Entry::Updates(updates) => self.cx.q.pending.borrow_mut().merge(updates),
+                Entry::Trace(label, value) => {
+                    let value = value.to_local_in(&mut Reading::with(&crossed));
+                    self.cx.q.trace(label, &value);
+                }
+                Entry::Updates(updates) => {
+                    self.cx.q.pending.borrow_mut().merge(updates.to_local());
+                }
             }
         }
         Ok(Flow::More)
@@ -855,11 +879,26 @@ fn worth(from: u64, work: u64, done: usize, rest: usize) -> bool {
 
 /// What a helper does: turn after turn of the loop `lp`, apart, until no
 /// turn is left for it.
-fn help(ctx: &DynamicContext, seed: &Seed, lp: &Arc<Loop>, items: &[Item], each: &Each<'_>) {
+fn help(
+    interrupt: crate::Interrupt,
+    seed: &Seed,
+    lp: &Arc<Loop>,
+    items: &[SentItem],
+    each: &Each<'_>,
+) {
     crate::stack::go_on(seed.stack());
-    let Some((cx, frame)) = seed.grow(ctx) else {
+    // What the thread that came to the loop sent, as values of this
+    // thread: the dynamic context, the variables of the call, and each
+    // turn's item when the turn is taken.
+    let shared = seed.state();
+    let crossed = std::rc::Rc::clone(&shared.crossed);
+    let mut reading = Reading::with(&crossed);
+    let mut ctx = seed.context(&mut reading);
+    ctx.interrupt = interrupt;
+    let Some((cx, frame)) = seed.grow(shared, &ctx, &mut reading) else {
         return;
     };
+    drop(reading);
     let made = urdr_xdm::TreeId::made_here();
     let apart = std::rc::Rc::clone(cx.q.apart());
     // The thread that came to the loop waits for this one's turns: were
@@ -871,7 +910,8 @@ fn help(ctx: &DynamicContext, seed: &Seed, lp: &Arc<Loop>, items: &[Item], each:
         *apart.turn.borrow_mut() = Some((Arc::clone(lp), turn));
         apart.at_front.set(false);
         scope.turn(turn_number(turn));
-        let out = run.begin_turn(each, &items[turn], turn).and_then(|()| {
+        let item = items[turn].to_local_in(&mut Reading::with(&crossed));
+        let out = run.begin_turn(each, &item, turn).and_then(|()| {
             run.push(each.body, &mut |run, item| {
                 run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
             })
@@ -880,7 +920,7 @@ fn help(ctx: &DynamicContext, seed: &Seed, lp: &Arc<Loop>, items: &[Item], each:
         let mut tape = std::mem::take(&mut *apart.tape.borrow_mut());
         let updates = std::mem::take(&mut *run.cx.q.pending.borrow_mut());
         if !updates.is_empty() {
-            tape.push(Entry::Updates(updates));
+            tape.push(Entry::Updates(updates.to_sent()));
         }
         *apart.turn.borrow_mut() = None;
         lp.done(turn, tape, out);

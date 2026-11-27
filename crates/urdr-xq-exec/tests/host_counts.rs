@@ -23,7 +23,7 @@ use urdr_xq_syntax::{Language, Version};
 /// is asked for nodes.
 #[derive(Debug, Default)]
 struct Host {
-    docs: Vec<NodeHandle>,
+    docs: Vec<urdr_xdm::SentNode>,
     counts: HashMap<usize, usize>,
     sizes: HashMap<String, Result<usize, &'static str>>,
     nodes_asked: AtomicUsize,
@@ -36,6 +36,7 @@ impl Host {
                 parse_tree(x.as_bytes(), ParseOptions::default())
                     .unwrap()
                     .root_handle()
+                    .to_sent()
             })
             .to_vec();
         Self {
@@ -59,7 +60,12 @@ impl IndexResults for Host {
         let found: Vec<NodeHandle> = self
             .docs
             .iter()
-            .flat_map(|d| d.children().flat_map(|r| r.children().collect::<Vec<_>>()))
+            .map(urdr_xdm::SentNode::to_local)
+            .flat_map(|d| {
+                d.children()
+                    .flat_map(|r| r.children().collect::<Vec<_>>())
+                    .collect::<Vec<_>>()
+            })
             .collect();
         Some(Box::new(found.into_iter()))
     }
@@ -77,7 +83,7 @@ impl AvailableDocuments for Host {
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
         self.nodes_asked.fetch_add(1, Ordering::Relaxed);
         match uri {
-            Some("c") | None => Ok(self.docs.clone()),
+            Some("c") | None => Ok(self.docs.iter().map(urdr_xdm::SentNode::to_local).collect()),
             Some(other) => Err(no(other, "FODC0002")),
         }
     }

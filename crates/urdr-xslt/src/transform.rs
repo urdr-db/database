@@ -649,12 +649,10 @@ pub(crate) fn run_with(
         evaluate_to_document(&prepared.plan, &dc, options.base_output_uri.as_deref())
     } else if let Some(keep) = keep.filter(|_| options.raw) {
         // The kept run needs the plan for as long as it lives.
-        urdr_xq_exec::evaluate_kept(Arc::new(prepared.plan.clone()), Arc::new(dc)).map(
-            |(value, run)| {
-                *keep = Some(run);
-                value
-            },
-        )
+        urdr_xq_exec::evaluate_kept(Arc::new(prepared.plan.clone()), dc).map(|(value, run)| {
+            *keep = Some(run);
+            value
+        })
     } else {
         evaluate_to_sequence(&prepared.plan, &dc)
     }

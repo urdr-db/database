@@ -167,22 +167,24 @@ fn scans_of_another_document_fall_back() {
     let rewritten = use_path_index(plan("//e"));
     /// Answers only for document `a`.
     #[derive(Debug)]
-    struct OnlyA(urdr_xdm::TreeId, Vec<NodeHandle>);
+    struct OnlyA(urdr_xdm::TreeId, Vec<urdr_xdm::SentNode>);
     impl IndexResults for OnlyA {
         fn scan(
             &self,
             _: usize,
             root: &NodeHandle,
         ) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
-            (root.tree().tree_id() == self.0)
-                .then(|| Box::new(self.1.iter().cloned()) as Box<dyn Iterator<Item = NodeHandle>>)
+            (root.tree().tree_id() == self.0).then(|| {
+                let nodes = self.1.iter().map(urdr_xdm::SentNode::to_local);
+                Box::new(nodes) as Box<dyn Iterator<Item = NodeHandle>>
+            })
         }
     }
     let a_root = a.root_handle();
     let e = a_root.children().next().unwrap().children().next().unwrap();
     let ctx = DynamicContext {
         context_item: Some(Item::Node(b.root_handle())),
-        index: Some(Arc::new(OnlyA(a_root.tree().tree_id(), vec![e]))),
+        index: Some(Arc::new(OnlyA(a_root.tree().tree_id(), vec![e.to_sent()]))),
         ..DynamicContext::default()
     };
     assert_eq!(evaluate_to_sequence(&rewritten, &ctx).unwrap().len(), 2);

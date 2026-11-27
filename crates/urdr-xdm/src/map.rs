@@ -182,6 +182,11 @@ impl Default for Repr {
 }
 
 impl XdmMap {
+    /// Where the entries are kept, if another map holds the same storage.
+    pub(crate) fn shared_storage(&self) -> Option<usize> {
+        (Arc::strong_count(&self.0) > 1).then(|| Arc::as_ptr(&self.0).addr())
+    }
+
     /// The empty map.
     pub fn new() -> Self {
         Self::default()

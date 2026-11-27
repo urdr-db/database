@@ -535,7 +535,7 @@ fn evaluate_with(
             .map(|value| (value, None))
             .map_err(failed);
     }
-    let (value, run) = urdr_xq_exec::evaluate_kept(Arc::new(plan), Arc::new(dc)).map_err(failed)?;
+    let (value, run) = urdr_xq_exec::evaluate_kept(Arc::new(plan), dc).map_err(failed)?;
     let run = crate::call::holds_function(&value).then_some(run);
     Ok((value, run))
 }

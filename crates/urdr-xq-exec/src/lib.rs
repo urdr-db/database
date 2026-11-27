@@ -50,6 +50,7 @@ mod prepared;
 mod random;
 mod resources;
 mod schema_xpath;
+mod sent;
 mod stack;
 mod steps;
 mod update;
@@ -106,8 +107,10 @@ pub struct DynamicError {
 pub struct RaisedError {
     /// The error code.
     pub code: urdr_xdm::QName,
-    /// The error object (`$err:value` in a `catch` clause).
-    pub value: Sequence,
+    /// The error object (`$err:value` in a `catch` clause), in the form
+    /// that crosses threads: an error is handed from the thread that
+    /// raised it to whoever asked for the query.
+    pub value: urdr_xdm::SentSequence,
 }
 
 impl fmt::Debug for RaisedError {
@@ -1471,7 +1474,7 @@ pub struct KeptRun(#[allow(dead_code)] std::sync::Arc<eval::Kept>);
 /// The first dynamic error; nothing is kept then.
 pub fn evaluate_kept(
     plan: std::sync::Arc<Op>,
-    context: std::sync::Arc<DynamicContext>,
+    context: DynamicContext,
 ) -> Result<(Sequence, KeptRun), DynamicError> {
     eval::run_kept(plan, context)
 }

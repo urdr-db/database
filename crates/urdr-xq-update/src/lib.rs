@@ -28,5 +28,6 @@ mod typed;
 pub use apply::{Applied, DocumentVersion, apply, document_version, rebuild};
 pub use error::UpdateError;
 pub use pul::{
-    InsertPlace, NodeEdits, PendingUpdates, Primitive, Revalidate, Revalidation, TreeEdits,
+    InsertPlace, NodeEdits, PendingUpdates, Primitive, Revalidate, Revalidation, SentUpdates,
+    TreeEdits,
 };

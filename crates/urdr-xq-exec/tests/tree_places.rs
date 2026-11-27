@@ -36,10 +36,11 @@ fn in_turn(division: &Place, turn: u64, q: &'static str) -> Sequence {
     let under = division.then(turn);
     std::thread::spawn(move || {
         let _scope = Place::enter(&under);
-        run(q)
+        run(q).to_sent()
     })
     .join()
     .unwrap()
+    .to_local()
 }
 
 /// The numbers of the place of each node in `seq`; a node without a

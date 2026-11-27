@@ -55,7 +55,9 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Sequence, SequenceIdentity};
+use urdr_xdm::{
+    AtomicType, AtomicValue, Item, NodeHandle, SentNode, SentSequence, Sequence, SequenceIdentity,
+};
 use urdr_xq_plan::{Axis, FunctionFacts, NodeTest, Op, OpKind, Reads, Span};
 
 use crate::eval::{Cx, Focus, atomize, axis_step_counted, eval, global_sequence, sorted_nodes};
@@ -192,11 +194,62 @@ enum Stage {
 
 /// An index a thread of the run built, with the values its input read
 /// then ([`Known::state`]): another thread whose input reads the same
-/// values takes it in place of building its own.
+/// values takes it in place of building its own. Every thread reads
+/// it, so the values are in the form that crosses threads (decision
+/// `values-per-thread`).
+#[derive(Clone)]
 pub(crate) struct SharedIndex {
-    state: Vec<Dep>,
-    input: Sequence,
+    state: Vec<SentDep>,
+    input: SentSequence,
     index: Arc<KeyIndex>,
+}
+
+/// A [`Dep`] in the form that crosses threads.
+#[derive(Clone)]
+enum SentDep {
+    Absent,
+    Empty,
+    Node(SentNode),
+    /// A sequence of several items, by its sent form: a thread that read
+    /// that form has the sequence, and knows it by its storage again.
+    Many(SentSequence),
+    Other,
+}
+
+impl Dep {
+    /// The value in the form that crosses threads.
+    fn to_sent(&self, cx: &Cx<'_>) -> SentDep {
+        match self {
+            Dep::Absent => SentDep::Absent,
+            Dep::Empty => SentDep::Empty,
+            Dep::Node(n) => SentDep::Node(n.to_sent()),
+            // A sequence that is gone is not met again.
+            Dep::Many(id) => id.sequence().map_or(SentDep::Other, |sequence| {
+                SentDep::Many(sequence.to_sent_in(&mut cx.q.sending()))
+            }),
+            Dep::Other => SentDep::Other,
+        }
+    }
+}
+
+impl SentDep {
+    /// The value as this thread knows it: a sequence only if the thread
+    /// has read it, since it is one the thread holds that is asked
+    /// about.
+    fn to_local(&self, cx: &Cx<'_>) -> Dep {
+        match self {
+            SentDep::Absent => Dep::Absent,
+            SentDep::Empty => Dep::Empty,
+            SentDep::Node(n) => Dep::Node(n.to_local()),
+            SentDep::Many(sent) => {
+                let known = cx.q.crossed.borrow().local(sent);
+                known
+                    .and_then(|sequence| sequence.identity())
+                    .map_or(Dep::Other, Dep::Many)
+            }
+            SentDep::Other => Dep::Other,
+        }
+    }
 }
 
 /// The indexes the threads of a run share, by program and site
@@ -210,9 +263,12 @@ fn shared(id: usize, shape: &Shape, cx: &Cx<'_>) -> Option<(Sequence, Arc<KeyInd
     if !cx.shares_indexes() {
         return None;
     }
-    let all = cx.q.indexes.lock();
-    let found = all.get(&(cx.q.program, id))?;
-    same(&shape.reads, &found.state, cx).then(|| (found.input.clone(), Arc::clone(&found.index)))
+    let found = cx.q.indexes.lock().get(&(cx.q.program, id)).cloned()?;
+    let state: Vec<Dep> = found.state.iter().map(|dep| dep.to_local(cx)).collect();
+    same(&shape.reads, &state, cx).then(|| {
+        let input = found.input.to_local_in(&mut cx.q.reading());
+        (input, found.index)
+    })
 }
 
 /// Gives the index this thread built for the site `id` to the other
@@ -224,16 +280,21 @@ fn share(id: usize, state: &[Dep], input: &Sequence, index: &Arc<KeyIndex>, cx: 
         return;
     }
     let key = (cx.q.program, id);
+    {
+        let all = cx.q.indexes.lock();
+        if all.len() >= MAX_INDEXES && !all.contains_key(&key) {
+            return;
+        }
+    }
+    // Made before the table is locked: it reads all of the input.
+    let shared = SharedIndex {
+        state: state.iter().map(|dep| dep.to_sent(cx)).collect(),
+        input: input.to_sent_in(&mut cx.q.sending()),
+        index: Arc::clone(index),
+    };
     let mut all = cx.q.indexes.lock();
     if all.len() < MAX_INDEXES || all.contains_key(&key) {
-        all.insert(
-            key,
-            SharedIndex {
-                state: state.to_vec(),
-                input: input.clone(),
-                index: Arc::clone(index),
-            },
-        );
+        all.insert(key, shared);
     }
 }
 

@@ -16,7 +16,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use urdr_collation::Collation;
 
-use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, NodeKind, Payload, QName, Sequence};
+use urdr_xdm::{
+    AtomicType, AtomicValue, Crossed, Item, NodeHandle, NodeKind, Payload, QName, Reading, Sending,
+    SentItem, SentNode, SentSequence, Sequence,
+};
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
     Axis, Catch, Comparison, ContextItemDecl, ItemTest, NamedCases, NodeOrder, NodeTest, Op,
@@ -96,15 +99,28 @@ pub(crate) type MemoKey = (usize, usize, Vec<MemoItem>);
 /// atomic value by its type and value (`op:same-key`), so that
 /// `1` and `1.0` stay apart.
 #[derive(Clone, PartialEq, Eq, Hash)]
-pub(crate) enum MemoItem {
+pub(crate) enum MemoItem<N = NodeHandle> {
     /// The end of one argument's items.
     End,
-    Node(urdr_xdm::NodeHandle),
+    Node(N),
     Atomic(
         urdr_xdm::AtomicType,
         Option<urdr_xdm::SchemaTypeId>,
         urdr_xdm::MapKey,
     ),
+}
+
+/// A [`MemoKey`] in the run's table, which every thread reads: its
+/// nodes in the form that crosses threads.
+type SentMemoKey = (usize, usize, Vec<MemoItem<SentNode>>);
+
+fn sent_memo_key(key: &MemoKey) -> SentMemoKey {
+    let items = key.2.iter().map(|item| match item {
+        MemoItem::End => MemoItem::End,
+        MemoItem::Node(n) => MemoItem::Node(n.to_sent()),
+        MemoItem::Atomic(ty, schema, value) => MemoItem::Atomic(*ty, *schema, value.clone()),
+    });
+    (key.0, key.1, items.collect())
 }
 
 pub(crate) struct Query<'a> {
@@ -114,8 +130,8 @@ pub(crate) struct Query<'a> {
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
     /// Values of global variables computed so far, for every thread of
     /// the run: each is evaluated once, so a constructed node keeps its
-    /// identity.
-    known: Arc<Held<HashMap<VarName, Sequence>>>,
+    /// identity. Filled once the run is open ([`Wide::open`]).
+    known: Arc<Held<HashMap<VarName, SentSequence>>>,
     /// Filters this program answers from indexes of their input
     /// ([`crate::keyed`]).
     pub(crate) keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
@@ -133,9 +149,12 @@ pub(crate) struct Query<'a> {
     pub(crate) collation: Collation,
     /// Collations the host defines, as `(uri, known)`.
     collations: Collations,
-    /// The initial context item: the caller's, or the one the program
-    /// declares.
-    pub(crate) context_item: Arc<Held<Option<Item>>>,
+    /// The initial context item, as this thread has it: the caller's,
+    /// or the one the program declares. `None` until the program has
+    /// set it, or this thread has read it from the run's.
+    context_item: Rc<RefCell<Option<Option<Item>>>>,
+    /// [`Program::context_item`].
+    run_context_item: Arc<Held<Option<Option<SentItem>>>>,
     /// Global variables whose values are being computed, to find one
     /// that depends on itself through a function call (`XQDY0054`).
     evaluating: Rc<RefCell<Vec<VarName>>>,
@@ -144,12 +163,8 @@ pub(crate) struct Query<'a> {
     /// the number, since a function index means something only within its
     /// own program.
     pub(crate) program: usize,
-    /// The context item the caller gives: the host's for the query, the
-    /// `context-item` option for a loaded module.
-    host_item: Option<Item>,
-    /// For a loaded module, the values of its external variables (the
-    /// `variables` option); `None` reads the host's.
-    externals: Option<Arc<HashMap<VarName, Sequence>>>,
+    /// What the program was started with.
+    given: Rc<Given>,
     /// For an expression `xpath:evaluate` compiled: what
     /// `fn:function-lookup` asks when it finds no function itself (the
     /// `function-lookup` option of the latest call).
@@ -172,12 +187,27 @@ impl std::ops::Deref for Query<'_> {
 /// every item: what is read that often is in [`Shared`], which one thread
 /// has to itself.
 pub(crate) struct Wide {
+    /// Whether another thread than the one that began the run may read
+    /// these tables: from when the first loop of the run is divided
+    /// ([`crate::division`]), or the run has ended and is kept
+    /// ([`Kept`]).
+    ///
+    /// What a table holds is in the form that crosses threads
+    /// (decision `values-per-thread`), and making that form of a value
+    /// reads all of it. So until the run is open the thread that began
+    /// it keeps the values of its variables, the results of its `memo`
+    /// functions and what its programs were started with to itself
+    /// ([`Shared`], [`Local`]), and a run that one thread works on from
+    /// beginning to end never makes the form. [`Shared::open`] writes
+    /// what the thread has into the tables; from then on every thread
+    /// writes there what it keeps.
+    open: std::sync::atomic::AtomicBool,
     /// The current date and time, fixed for the whole run. Read on first
     /// use, so a query that never asks for it never reads the clock.
     now: std::sync::OnceLock<urdr_xdm::DateTime>,
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
-    pub(crate) scores: Held<HashMap<urdr_xdm::NodeHandle, f64>>,
+    pub(crate) scores: Held<HashMap<SentNode, f64>>,
     /// The accumulators applicable to a tree, for the trees whose
     /// accumulators `urdr:use-accumulators` restricted; every
     /// accumulator applies to the others.
@@ -185,7 +215,7 @@ pub(crate) struct Wide {
     /// Copies that keep the accumulator values of their originals
     /// (`urdr:copy-accumulators`): each copied node, by the node it was
     /// copied from.
-    pub(crate) copies: Held<HashMap<NodeHandle, NodeHandle>>,
+    pub(crate) copies: Held<HashMap<SentNode, SentNode>>,
     /// Which run of the process this is. Function items keep the number
     /// too, since a program number means something only within its own
     /// run: an item can outlive the run that made it, as a value the host
@@ -195,16 +225,17 @@ pub(crate) struct Wide {
     programs: Held<Vec<Program>>,
     /// Expressions `xpath:evaluate` has compiled, as function items, by
     /// expression and static context; shared by every program of the
-    /// run.
-    pub(crate) compiled: Held<HashMap<String, Item>>,
+    /// run. Filled once the run is open.
+    compiled: Held<HashMap<String, SentItem>>,
     /// Thesauri and stop-word lists read by `contains text`, shared by
     /// every program of the run.
     pub(crate) ft: crate::xqft::FtCache,
     /// Results of functions declared with `memo`
     /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
     /// arguments: the first result kept for a call is its result for
-    /// every thread, so a node it holds has one identity.
-    memos: Held<HashMap<MemoKey, Sequence>>,
+    /// every thread, so a node it holds has one identity. Filled once
+    /// the run is open.
+    memos: Held<HashMap<SentMemoKey, SentSequence>>,
     /// The result documents finished so far in this run
     /// (`urdr:result-document`), shared by every program of the run.
     pub(crate) result_documents: Held<ResultDocuments>,
@@ -234,6 +265,54 @@ struct Local {
     evaluating: Rc<RefCell<Vec<VarName>>>,
     /// [`Query::lookup`].
     lookup: Rc<RefCell<Option<Item>>>,
+    /// [`Query::context_item`].
+    context_item: Rc<RefCell<Option<Option<Item>>>>,
+    /// [`Query::given`]: set by the thread that starts the program, read
+    /// from the run's by any other when it first looks at the program.
+    given: Rc<std::cell::OnceCell<Rc<Given>>>,
+}
+
+/// What a program was started with, as one thread has it.
+#[derive(Default)]
+struct Given {
+    /// The context item the caller gives: the host's for the query, the
+    /// `context-item` option for a loaded module.
+    host_item: Option<Item>,
+    /// For a loaded module, the values of its external variables (the
+    /// `variables` option); `None` reads the host's.
+    externals: Option<HashMap<VarName, Sequence>>,
+}
+
+/// [`Given`], in the form that crosses threads.
+struct SentGiven {
+    host_item: Option<SentItem>,
+    externals: Option<Vec<(VarName, SentSequence)>>,
+}
+
+impl Given {
+    fn to_sent<'a>(&'a self, sending: &mut Sending<'a>) -> SentGiven {
+        SentGiven {
+            host_item: self.host_item.as_ref().map(|i| i.to_sent_in(sending)),
+            externals: self.externals.as_ref().map(|all| {
+                all.iter()
+                    .map(|(name, value)| (name.clone(), value.to_sent_in(sending)))
+                    .collect()
+            }),
+        }
+    }
+}
+
+impl SentGiven {
+    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Given {
+        Given {
+            host_item: self.host_item.as_ref().map(|i| i.to_local_in(reading)),
+            externals: self.externals.as_ref().map(|all| {
+                all.iter()
+                    .map(|(name, value)| (name.clone(), value.to_local_in(reading)))
+                    .collect()
+            }),
+        }
+    }
 }
 
 /// The state of one run as one thread sees it: the caches and counters
@@ -258,6 +337,14 @@ pub(crate) struct Shared {
     /// as they are in the run's table ([`Wide::memos`]). A call finds
     /// its result here without a lock.
     memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
+    /// The expressions `xpath:evaluate` compiled that this thread has
+    /// kept or read so far ([`Wide::compiled`]).
+    compiled: Rc<RefCell<HashMap<String, Item>>>,
+    /// The long sequences this thread has sent to the other threads of
+    /// the run or read from them, each with its sent form: a sequence
+    /// crosses once however often it is handed over, and is the same
+    /// sequence each time it is read.
+    pub(crate) crossed: Rc<RefCell<Crossed>>,
     /// How many times `fn:trace` has written so far in this run, for
     /// [`urdr_xq_plan::Memo::Unobserved`]. A call of
     /// `urdr:result-document` counts too.
@@ -296,7 +383,7 @@ pub(crate) struct ResultDocuments {
     /// The URIs that are taken.
     pub(crate) uris: HashSet<String>,
     /// What each call was given.
-    pub(crate) finished: Vec<Item>,
+    pub(crate) finished: Vec<SentItem>,
 }
 
 /// One program of a run: what [`Query`] holds that differs between
@@ -304,24 +391,22 @@ pub(crate) struct ResultDocuments {
 /// the clones share the values of the program's variables.
 #[derive(Clone)]
 pub(crate) struct Program {
-    globals: Arc<Held<HashMap<VarName, Sequence>>>,
+    globals: Arc<Held<HashMap<VarName, SentSequence>>>,
     functions: Arc<[urdr_xq_plan::UserFunction]>,
     facts: Arc<std::sync::OnceLock<urdr_xq_plan::FunctionFacts>>,
     scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
     collation: Collation,
     collations: Collations,
-    context_item: Arc<Held<Option<Item>>>,
-    host_item: Option<Item>,
-    externals: Option<Arc<HashMap<VarName, Sequence>>>,
+    /// The initial context item, once the program has set it and the
+    /// run is open.
+    context_item: Arc<Held<Option<Option<SentItem>>>>,
+    /// What the program was started with, once the run is open.
+    given: Arc<std::sync::OnceLock<SentGiven>>,
 }
 
 impl Program {
-    fn new(
-        parts: &Parts<'_>,
-        host_item: Option<Item>,
-        externals: Option<HashMap<VarName, Sequence>>,
-    ) -> Self {
+    fn new(parts: &Parts<'_>) -> Self {
         Program {
             globals: Arc::default(),
             functions: Arc::clone(&parts.functions),
@@ -331,8 +416,7 @@ impl Program {
             collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
             collations: Arc::clone(&parts.collations),
             context_item: Arc::default(),
-            host_item,
-            externals: externals.map(Arc::new),
+            given: Arc::default(),
         }
     }
 }
@@ -365,9 +449,16 @@ pub(crate) fn find_collation(
 }
 
 impl Shared {
-    /// The state of a new run.
-    fn new(program: Program, pending: Rc<RefCell<PendingUpdates>>, ctx: &DynamicContext) -> Shared {
+    /// The state of a new run, whose first program is `program`,
+    /// started with `given`.
+    fn new(
+        program: Program,
+        given: Given,
+        pending: Rc<RefCell<PendingUpdates>>,
+        ctx: &DynamicContext,
+    ) -> Shared {
         let wide = Arc::new(Wide {
+            open: std::sync::atomic::AtomicBool::new(false),
             now: std::sync::OnceLock::new(),
             scores: Held::default(),
             accumulators: Held::default(),
@@ -385,7 +476,127 @@ impl Shared {
             )),
             indexes: Held::default(),
         });
-        Shared::of(wide, pending)
+        let shared = Shared::of(wide, pending);
+        shared.begin(0, given);
+        shared
+    }
+
+    /// Says what program `p`, which this thread starts, was started
+    /// with.
+    fn begin(&self, p: usize, given: Given) {
+        if self.is_open()
+            && let Some(program) = self.program(p)
+        {
+            let sent = given.to_sent(&mut Sending::with(&self.crossed));
+            let _ = program.given.set(sent);
+        }
+        let _ = self.local(p).given.set(Rc::new(given));
+    }
+
+    /// Whether another thread may read the run's tables
+    /// ([`Wide::open`]).
+    #[inline]
+    pub(crate) fn is_open(&self) -> bool {
+        self.wide.open.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Opens the run to other threads: writes into its tables what this
+    /// thread, the only one so far, has kept to itself. Nothing to do
+    /// for a run that is open.
+    pub(crate) fn open(&self) {
+        if self.is_open() {
+            return;
+        }
+        let locals = self.locals.borrow().clone();
+        let globals: Vec<_> = locals.iter().map(|l| l.globals.borrow()).collect();
+        let context_items: Vec<_> = locals.iter().map(|l| l.context_item.borrow()).collect();
+        let (memo, compiled) = (self.memo.borrow(), self.compiled.borrow());
+        // One sending, so that what two variables share is shared in
+        // the tables too.
+        let mut sending = Sending::with(&self.crossed);
+        for (p, local) in locals.iter().enumerate() {
+            let Some(program) = self.program(p) else {
+                continue;
+            };
+            if let Some(given) = local.given.get() {
+                let sent = given.to_sent(&mut sending);
+                let _ = program.given.set(sent);
+            }
+            if let Some(item) = &*context_items[p] {
+                let sent = item.as_ref().map(|i| i.to_sent_in(&mut sending));
+                program.context_item.lock().get_or_insert(sent);
+            }
+            let mut known = program.globals.lock();
+            for (name, value) in globals[p].iter() {
+                if !known.contains_key(name) {
+                    known.insert(name.clone(), value.to_sent_in(&mut sending));
+                }
+            }
+        }
+        {
+            let mut memos = self.memos.lock();
+            for (key, result) in memo.iter() {
+                memos
+                    .entry(sent_memo_key(key))
+                    .or_insert_with(|| result.to_sent_in(&mut sending));
+            }
+        }
+        {
+            let mut all = self.wide.compiled.lock();
+            for (key, f) in compiled.iter() {
+                if !all.contains_key(key) {
+                    all.insert(key.clone(), f.to_sent_in(&mut sending));
+                }
+            }
+        }
+        self.wide
+            .open
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A sending by this thread, which keeps what it sends of the run's
+    /// long sequences.
+    pub(crate) fn sending(&self) -> Sending<'_> {
+        Sending::with(&self.crossed)
+    }
+
+    /// A reading by this thread, which keeps what it reads of the run's
+    /// long sequences.
+    pub(crate) fn reading(&self) -> Reading<'_> {
+        Reading::with(&self.crossed)
+    }
+
+    /// The expression `xpath:evaluate` compiled for `key`, if the run
+    /// has it.
+    pub(crate) fn compiled(&self, key: &str) -> Option<Item> {
+        if let Some(found) = self.compiled.borrow().get(key) {
+            return Some(found.clone());
+        }
+        if !self.is_open() {
+            return None;
+        }
+        let sent = self.wide.compiled.lock().get(key).cloned()?;
+        let found = sent.to_local_in(&mut self.reading());
+        self.compiled
+            .borrow_mut()
+            .insert(key.to_owned(), found.clone());
+        Some(found)
+    }
+
+    /// Keeps `f` as what `xpath:evaluate` compiled for `key`, unless
+    /// `limit` expressions are kept already.
+    pub(crate) fn keep_compiled(&self, key: String, f: &Item, limit: usize) {
+        if self.compiled.borrow().len() >= limit {
+            return;
+        }
+        if self.is_open() {
+            let sent = f.to_sent_in(&mut self.sending());
+            let mut all = self.wide.compiled.lock();
+            if all.len() < limit {
+                all.insert(key.clone(), sent);
+            }
+        }
+        self.compiled.borrow_mut().insert(key, f.clone());
     }
 
     /// The state of the run `wide` for a thread that has none yet: it
@@ -397,6 +608,8 @@ impl Shared {
             depth: Rc::default(),
             guards: Rc::default(),
             memo: Rc::default(),
+            compiled: Rc::default(),
+            crossed: Rc::default(),
             traces: Rc::default(),
             reads_size: Rc::default(),
             pending,
@@ -423,7 +636,11 @@ impl Shared {
         if let Some(found) = self.memo.borrow().get(key) {
             return Some(found.clone());
         }
-        let found = self.memos.lock().get(key).cloned()?;
+        if !self.is_open() {
+            return None;
+        }
+        let sent = self.memos.lock().get(&sent_memo_key(key)).cloned()?;
+        let found = sent.to_local_in(&mut self.reading());
         self.memo.borrow_mut().insert(key.clone(), found.clone());
         Some(found)
     }
@@ -433,13 +650,27 @@ impl Shared {
     /// another thread kept one first, that one, which every thread
     /// returns, so a node the result holds has one identity for the run.
     pub(crate) fn keep_memo(&self, key: MemoKey, result: Sequence) -> Option<Sequence> {
-        let other = match self.memos.lock().entry(key.clone()) {
+        if !self.is_open() {
+            // No other thread has made the call: the first result this
+            // thread kept is its result.
+            return match self.memo.borrow_mut().entry(key) {
+                std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().clone()),
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(result);
+                    None
+                }
+            };
+        }
+        // Made before the table is locked: it reads all of the result.
+        let sent = result.to_sent_in(&mut self.sending());
+        let first = match self.memos.lock().entry(sent_memo_key(&key)) {
             std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().clone()),
             std::collections::hash_map::Entry::Vacant(free) => {
-                free.insert(result.clone());
+                free.insert(sent);
                 None
             }
         };
+        let other = first.map(|first| first.to_local_in(&mut self.reading()));
         let kept = other.clone().unwrap_or(result);
         self.memo.borrow_mut().insert(key, kept);
         other
@@ -463,6 +694,12 @@ impl Shared {
     /// context `ctx`.
     fn query<'a>(&self, ctx: &'a DynamicContext, p: usize, program: Program) -> Query<'a> {
         let local = self.local(p);
+        // A thread that did not start the program reads what it was
+        // started with from the run, which is open then.
+        let given = Rc::clone(local.given.get_or_init(|| {
+            let sent = program.given.get();
+            Rc::new(sent.map_or_else(Given::default, |sent| sent.to_local(&mut self.reading())))
+        }));
         Query {
             ctx,
             globals: local.globals,
@@ -474,11 +711,11 @@ impl Shared {
             base_uri: program.base_uri,
             collation: program.collation,
             collations: program.collations,
-            context_item: program.context_item,
+            context_item: local.context_item,
+            run_context_item: program.context_item,
             evaluating: local.evaluating,
             program: p,
-            host_item: program.host_item,
-            externals: program.externals,
+            given,
             lookup: local.lookup,
             shared: self.clone(),
         }
@@ -531,7 +768,11 @@ impl Query<'_> {
     /// [`Self::global`] for a value this thread has not read yet.
     #[inline(never)]
     fn global_of_run(&self, name: &VarName) -> Option<Sequence> {
-        let value = self.known.lock().get(name).cloned()?;
+        if !self.is_open() {
+            return None;
+        }
+        let sent = self.known.lock().get(name).cloned()?;
+        let value = sent.to_local_in(&mut self.reading());
         self.globals
             .borrow_mut()
             .insert(name.clone(), value.clone());
@@ -543,14 +784,62 @@ impl Query<'_> {
     /// another thread kept one first. Every thread then reads that one,
     /// so a node the value holds has one identity for the whole run.
     fn keep_global(&self, name: &VarName, value: Sequence) -> Sequence {
-        let kept = self
-            .known
-            .lock()
-            .entry(name.clone())
-            .or_insert(value)
-            .clone();
+        if !self.is_open() {
+            // No other thread has the variable: the first value this
+            // thread kept is its value.
+            let mut globals = self.globals.borrow_mut();
+            return globals.entry(name.clone()).or_insert(value).clone();
+        }
+        let kept = {
+            // Made before the table is locked: it reads all of the
+            // value.
+            let sent = value.to_sent_in(&mut self.sending());
+            let first = match self.known.lock().entry(name.clone()) {
+                std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().clone()),
+                std::collections::hash_map::Entry::Vacant(free) => {
+                    free.insert(sent);
+                    None
+                }
+            };
+            match first {
+                Some(first) => first.to_local_in(&mut self.reading()),
+                None => value,
+            }
+        };
         self.globals.borrow_mut().insert(name.clone(), kept.clone());
         kept
+    }
+
+    /// The program's initial context item.
+    pub(crate) fn context_item(&self) -> Option<Item> {
+        if let Some(item) = &*self.context_item.borrow() {
+            return item.clone();
+        }
+        // The program has not set it yet, or another thread did: then
+        // the run is open and has it.
+        let sent = self.run_context_item.lock().clone()?;
+        let item = sent.map(|i| i.to_local_in(&mut self.reading()));
+        *self.context_item.borrow_mut() = Some(item.clone());
+        item
+    }
+
+    /// Sets the program's initial context item.
+    fn set_context_item(&self, item: Option<Item>) {
+        if self.is_open() {
+            let sent = item.as_ref().map(|i| i.to_sent_in(&mut self.sending()));
+            *self.run_context_item.lock() = Some(sent);
+        }
+        *self.context_item.borrow_mut() = Some(item);
+    }
+
+    /// The context item the program's caller gave.
+    pub(crate) fn host_item(&self) -> Option<&Item> {
+        self.given.host_item.as_ref()
+    }
+
+    /// For a loaded module, the values of its external variables.
+    pub(crate) fn externals(&self) -> Option<&HashMap<VarName, Sequence>> {
+        self.given.externals.as_ref()
     }
 
     /// The collation `uri` names (see [`find_collation`]).
@@ -568,9 +857,11 @@ impl Query<'_> {
 /// call the loop is in, and what the other thread counts for itself.
 pub(crate) struct Seed {
     wide: Arc<Wide>,
+    /// The dynamic context of the run.
+    context: crate::sent::SentContext,
     program: usize,
-    focus: Option<Focus>,
-    env: Env,
+    focus: Option<crate::sent::SentFocus>,
+    env: crate::sent::SentEnv,
     scope: Option<Arc<StaticScope>>,
     xpath1: Option<bool>,
     collation: Option<Collation>,
@@ -580,9 +871,9 @@ pub(crate) struct Seed {
     guards: Vec<String>,
     /// For each program of the run, the variables being computed
     /// ([`Query::evaluating`]) and [`Query::lookup`].
-    locals: Vec<(Vec<VarName>, Option<Item>)>,
+    locals: Vec<(Vec<VarName>, Option<SentItem>)>,
     /// The frame of the call the loop is in.
-    frame: Vec<Sequence>,
+    frame: Vec<SentSequence>,
     /// How much of its stack the thread has in use.
     stack: Option<crate::stack::Used>,
     /// The place of the loop, under which each turn makes its trees.
@@ -600,14 +891,29 @@ impl Seed {
         &self.under
     }
 
-    /// The context and the frame for this thread to go on with, under
-    /// its own dynamic context `ctx`: a state of the run of its own that
-    /// has read nothing yet, counts its calls on from the other
-    /// thread's, and knows which variables and guards that thread is in
-    /// the middle of. `None` if the program is gone, which it is not
-    /// while the other thread runs it.
-    pub(crate) fn grow<'h>(&self, ctx: &'h DynamicContext) -> Option<(Cx<'h>, Vec<Sequence>)> {
-        let shared = Shared::of(Arc::clone(&self.wide), Rc::default());
+    /// A state of the run for this thread to go on with, which has read
+    /// nothing yet.
+    pub(crate) fn state(&self) -> Shared {
+        Shared::of(Arc::clone(&self.wide), Rc::default())
+    }
+
+    /// The dynamic context of the run, for this thread.
+    pub(crate) fn context<'s>(&'s self, reading: &mut Reading<'s>) -> DynamicContext {
+        self.context.to_local(reading)
+    }
+
+    /// The context and the frame for this thread to go on with, in its
+    /// own state of the run `shared` ([`Self::state`]) and under its own
+    /// dynamic context `ctx` ([`Self::context`]): the state counts its
+    /// calls on from the other thread's, and knows which variables and
+    /// guards that thread is in the middle of. `None` if the program is
+    /// gone, which it is not while the other thread runs it.
+    pub(crate) fn grow<'h, 's>(
+        &'s self,
+        shared: Shared,
+        ctx: &'h DynamicContext,
+        reading: &mut Reading<'s>,
+    ) -> Option<(Cx<'h>, Vec<Sequence>)> {
         shared.depth.set(self.depth);
         shared
             .guards
@@ -618,32 +924,42 @@ impl Seed {
             .borrow_mut()
             .extend(self.locals.iter().map(|(evaluating, lookup)| Local {
                 evaluating: Rc::new(RefCell::new(evaluating.clone())),
-                lookup: Rc::new(RefCell::new(lookup.clone())),
+                lookup: Rc::new(RefCell::new(
+                    lookup.as_ref().map(|item| item.to_local_in(reading)),
+                )),
                 ..Local::default()
             }));
         let program = shared.program(self.program)?;
         let cx = Cx {
             q: Rc::new(shared.query(ctx, self.program, program)),
-            focus: self.focus.clone(),
-            env: self.env.clone(),
+            focus: self.focus.as_ref().map(|focus| focus.to_local(reading)),
+            env: self.env.to_local(reading),
             scope: self.scope.clone(),
             xpath1: self.xpath1,
             collation: self.collation.clone(),
         };
-        Some((cx, self.frame.clone()))
+        let frame = self.frame.iter().map(|v| v.to_local_in(reading)).collect();
+        Some((cx, frame))
     }
 }
 
 impl Cx<'_> {
     /// What another thread needs to go on from here, in a call whose
-    /// frame is `frame`, with the turns of the loop at `under`.
-    pub(crate) fn seed(&self, frame: &[Sequence], under: urdr_xdm::Place) -> Seed {
+    /// frame is `frame`, with the turns of the loop at `under`. The
+    /// values are sent as part of `sending`.
+    pub(crate) fn seed<'s>(
+        &'s self,
+        frame: &'s [Sequence],
+        under: urdr_xdm::Place,
+        sending: &mut Sending<'s>,
+    ) -> Seed {
         let q = &self.q;
         Seed {
             wide: Arc::clone(&q.shared.wide),
+            context: crate::sent::SentContext::of(q.ctx, sending),
             program: q.program,
-            focus: self.focus.clone(),
-            env: self.env.clone(),
+            focus: self.focus.as_ref().map(|focus| focus.to_sent(sending)),
+            env: self.env.to_sent(sending),
             scope: self.scope.clone(),
             xpath1: self.xpath1,
             collation: self.collation.clone(),
@@ -657,11 +973,11 @@ impl Cx<'_> {
                 .map(|local| {
                     (
                         local.evaluating.borrow().clone(),
-                        local.lookup.borrow().clone(),
+                        local.lookup.borrow().as_ref().map(Item::to_sent),
                     )
                 })
                 .collect(),
-            frame: frame.to_vec(),
+            frame: frame.iter().map(|v| v.to_sent_in(sending)).collect(),
             stack: crate::stack::used(),
             under,
         }
@@ -963,12 +1279,12 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
 
 /// Local variable bindings: an immutable list, innermost first.
 #[derive(Clone, Default)]
-pub(crate) struct Env(Option<Arc<Frame>>);
+pub(crate) struct Env(pub(crate) Option<Arc<Frame>>);
 
 pub(crate) struct Frame {
-    id: u32,
-    value: Sequence,
-    next: Env,
+    pub(crate) id: u32,
+    pub(crate) value: Sequence,
+    pub(crate) next: Env,
 }
 
 impl Env {
@@ -1071,12 +1387,7 @@ impl<'a> Cx<'a> {
     fn initial(&self) -> Cx<'a> {
         Cx {
             q: Rc::clone(&self.q),
-            focus: self
-                .q
-                .context_item
-                .lock()
-                .clone()
-                .map(|i| Focus::sized(i, 1, 1)),
+            focus: self.q.context_item().map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
             scope: None,
             xpath1: None,
@@ -1151,8 +1462,12 @@ fn start<'a>(
 ) -> R<(&'a Op, Cx<'a>)> {
     forget_gone_runs();
     let parts = Parts::of(op);
-    let program = Program::new(&parts, ctx.context_item.clone(), None);
-    let shared = Shared::new(program.clone(), pending, ctx);
+    let program = Program::new(&parts);
+    let given = Given {
+        host_item: ctx.context_item.clone(),
+        externals: None,
+    };
+    let shared = Shared::new(program.clone(), given, pending, ctx);
     let cx = Cx {
         q: Rc::new(shared.query(ctx, 0, program)),
         focus: None,
@@ -1170,9 +1485,9 @@ fn start<'a>(
 fn set_context_item(decl: Option<&ContextItemDecl>, cx: &Cx<'_>, span: Span) -> R<()> {
     let item = match decl {
         Some(decl) => initial_context_item(decl, cx, span)?,
-        None => cx.q.host_item.clone(),
+        None => cx.q.host_item().cloned(),
     };
-    *cx.q.context_item.lock() = item;
+    cx.q.set_context_item(item);
     Ok(())
 }
 
@@ -1188,12 +1503,17 @@ pub(crate) fn start_program<'a>(
     span: Span,
 ) -> R<Cx<'a>> {
     let parts = Parts::of(plan);
-    let program = Program::new(&parts, host_item, Some(externals));
+    let program = Program::new(&parts);
     let p = {
         let mut programs = cx.q.programs.lock();
         programs.push(program.clone());
         programs.len() - 1
     };
+    let given = Given {
+        host_item,
+        externals: Some(externals),
+    };
+    cx.q.shared.begin(p, given);
     let inner = Cx {
         q: Rc::new(cx.q.view(p, program)),
         focus: None,
@@ -1286,8 +1606,10 @@ pub(crate) struct Kept {
     /// ([`Shared::reads_size`], [`crate::keyed`]), which stay true only
     /// while no operator of the plan gives its place to another.
     _plan: Arc<Op>,
-    /// The dynamic context the run had.
-    context: Arc<DynamicContext>,
+    /// The dynamic context the run had, in the form that crosses
+    /// threads: each thread that calls into the run has it as a context
+    /// of its own ([`Here::context`]).
+    context: crate::sent::SentContext,
     /// What every thread shares of the run's state. What a thread has to
     /// itself of it is in the thread's own table ([`HERE`]).
     wide: Arc<Wide>,
@@ -1306,6 +1628,8 @@ struct Here {
     /// The run, to tell when it is gone.
     kept: std::sync::Weak<Kept>,
     shared: Shared,
+    /// The run's dynamic context.
+    context: Rc<DynamicContext>,
 }
 
 thread_local! {
@@ -1370,19 +1694,25 @@ fn kept(run: u64) -> Option<Arc<Kept>> {
 }
 
 impl Kept {
-    /// This thread's own state of the run: the one it has, or a new one
-    /// for a thread that calls into the run for the first time.
-    fn here(self: &Arc<Kept>) -> Shared {
+    /// This thread's own state of the run and its dynamic context: the
+    /// ones it has, or new ones for a thread that calls into the run for
+    /// the first time.
+    fn here(self: &Arc<Kept>) -> (Shared, Rc<DynamicContext>) {
         forget_gone_runs();
         let run = self.wide.run;
         let known = HERE
-            .try_with(|here| Some(here.try_borrow().ok()?.get(&run)?.shared.clone()))
+            .try_with(|here| {
+                let here = here.try_borrow().ok()?;
+                let own = here.get(&run)?;
+                Some((own.shared.clone(), Rc::clone(&own.context)))
+            })
             .ok()
             .flatten();
-        if let Some(shared) = known {
-            return shared;
+        if let Some(own) = known {
+            return own;
         }
         let shared = Shared::of(Arc::clone(&self.wide), Rc::default());
+        let context = Rc::new(self.context.to_local(&mut shared.reading()));
         // Where the thread's table is gone the call runs all the same,
         // with a state that ends with it.
         let _ = HERE.try_with(|here| {
@@ -1392,29 +1722,30 @@ impl Kept {
                     Here {
                         kept: Arc::downgrade(self),
                         shared: shared.clone(),
+                        context: Rc::clone(&context),
                     },
                 );
             }
         });
-        shared
+        (shared, context)
     }
 }
 
 /// Runs the plan to completion and keeps the run
 /// ([`crate::evaluate_kept`]).
-pub(crate) fn run_kept(
-    plan: Arc<Op>,
-    context: Arc<DynamicContext>,
-) -> R<(Sequence, crate::KeptRun)> {
+pub(crate) fn run_kept(plan: Arc<Op>, context: DynamicContext) -> R<(Sequence, crate::KeptRun)> {
+    let context = Rc::new(context);
     let (items, shared) = {
         let (body, cx) = start(&plan, &context, Rc::default())?;
         let shared = cx.q.shared.clone();
         let (items, _held) = collected_body(&plan, body, cx, &context)?;
         (items, shared)
     };
+    // From now on any thread may call into the run.
+    shared.open();
     let kept = Arc::new(Kept {
         _plan: plan,
-        context,
+        context: crate::sent::SentContext::of(&context, &mut shared.sending()),
         wide: Arc::clone(&shared.wide),
     });
     KEPT.lock().insert(kept.wide.run, Arc::downgrade(&kept));
@@ -1428,6 +1759,7 @@ pub(crate) fn run_kept(
                 Here {
                     kept: Arc::downgrade(&kept),
                     shared,
+                    context,
                 },
             );
         }
@@ -1446,9 +1778,12 @@ pub(crate) enum Within<'a> {
 
 /// A call into a kept run, from where it is entered to where it is left.
 pub(crate) struct Entered {
-    kept: Arc<Kept>,
-    /// The calling thread's own state of the kept run.
+    /// Holds the run for as long as the call is in it.
+    _kept: Arc<Kept>,
+    /// The calling thread's own state of the kept run, and the run's
+    /// dynamic context as that thread has it.
     shared: Shared,
+    context: Rc<DynamicContext>,
     /// The program of the kept run, and its number there.
     program: Program,
     p: usize,
@@ -1470,7 +1805,7 @@ impl Within<'_> {
             Within::Run(cx) => cx.clone(),
             Within::Kept(entered) => Cx {
                 q: Rc::new(entered.shared.query(
-                    &entered.kept.context,
+                    &entered.context,
                     entered.p,
                     entered.program.clone(),
                 )),
@@ -1509,11 +1844,11 @@ impl<'a> Cx<'a> {
                 base_uri: q.base_uri.clone(),
                 collation: q.collation.clone(),
                 collations: Arc::clone(&q.collations),
-                context_item: Arc::clone(&q.context_item),
+                context_item: Rc::clone(&q.context_item),
+                run_context_item: Arc::clone(&q.run_context_item),
                 evaluating: Rc::clone(&q.evaluating),
                 program: q.program,
-                host_item: q.host_item.clone(),
-                externals: q.externals.clone(),
+                given: Rc::clone(&q.given),
                 lookup: Rc::clone(&q.lookup),
                 shared,
             }),
@@ -1551,7 +1886,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
         // The kept run records nothing for a divided loop of this one:
         // a turn that runs apart goes into it where one thread would.
         cx.q.come_to_front(span)?;
-        let shared = kept.here();
+        let (shared, context) = kept.here();
         let program = shared.program(home.program).ok_or_else(other_query)?;
         // The kept run has a context of its own, and with it a stop
         // signal of its own, which the caller's host may not hold.
@@ -1559,8 +1894,9 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
         let depth = shared.depth.get();
         shared.depth.set(depth.max(cx.q.depth.get()));
         return Ok(Within::Kept(Entered {
-            kept,
+            _kept: kept,
             shared,
+            context,
             program,
             p: home.program,
             depth,
@@ -1585,7 +1921,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
 /// `XPDY0002`.
 fn initial_context_item(decl: &ContextItemDecl, cx: &Cx<'_>, span: Span) -> R<Option<Item>> {
     let host = if decl.external {
-        cx.q.host_item.clone()
+        cx.q.host_item().cloned()
     } else {
         None
     };
@@ -1612,7 +1948,7 @@ fn initial_context_item(decl: &ContextItemDecl, cx: &Cx<'_>, span: Span) -> R<Op
             let message = "the context item does not match its declared type";
             // A loaded module's caller gave the wrong item (F&O 3.1,
             // section 16.3.2).
-            if from_host && cx.q.externals.is_some() {
+            if from_host && cx.q.externals().is_some() {
                 return Err(DynamicError::w3c("FOQM0005", message, span));
             }
             return Err(type_error(message, span));
@@ -2905,7 +3241,7 @@ pub(crate) fn global_sequence(
 
 /// Computes a global variable's value and checks its type.
 fn global_value(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
-    let supplied = match &cx.q.externals {
+    let supplied = match cx.q.externals() {
         Some(values) => values.get(name),
         None => cx.ctx().variables.get(name),
     };
@@ -2915,7 +3251,7 @@ fn global_value(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> 
                 let value: Vec<Item> = v.iter().cloned().collect();
                 // A loaded module's caller gave a value of the wrong type
                 // (F&O 3.1, section 16.3.2).
-                if cx.q.externals.is_some()
+                if cx.q.externals().is_some()
                     && let Some(ty) = ty
                     && !matches_type(&value, ty)
                 {
@@ -4791,7 +5127,7 @@ pub(crate) fn caught_values<'a>(
     cx: &Cx<'a>,
 ) -> ([Sequence; 7], Option<&'a dyn crate::ErrorPlaces>) {
     let (code, value) = match &error.raised {
-        Some(r) => (r.code.clone(), r.value.clone()),
+        Some(r) => (r.code.clone(), r.value.to_local_in(&mut cx.q.reading())),
         None => (
             if error.namespace == crate::FILE_NAMESPACE {
                 QName::new(Some(crate::FILE_NAMESPACE), Some("file"), error.code)
@@ -5164,6 +5500,11 @@ mod tests {
         let second = cx.q.keep_global(&name, string("second"));
         assert_eq!(text(&second), text(&string("first")));
         assert_eq!(text(&cx.q.global(&name).unwrap()), text(&string("first")));
+        // The thread has the value to itself until the run is opened to
+        // other threads, and then the run's table has it.
+        assert!(cx.q.known.lock().is_empty());
+        cx.q.open();
+        assert_eq!(cx.q.known.lock().len(), 1);
         // The same run as a thread sees it that has read nothing yet.
         let other = Shared {
             locals: Rc::default(),
@@ -5204,6 +5545,13 @@ mod tests {
         assert!(own.memo(&key(7)).is_none());
         assert!(own.keep_memo(key(7), string("first")).is_none());
         assert_eq!(text(&own.memo(&key(7)).unwrap()), text(&string("first")));
+        let given_up = own.keep_memo(key(7), string("again")).unwrap();
+        assert_eq!(text(&given_up), text(&string("first")));
+        // The thread has the result to itself until the run is opened to
+        // other threads, and then the run's table has it.
+        assert!(own.memos.lock().is_empty());
+        own.open();
+        assert_eq!(own.memos.lock().len(), 1);
         // The same run as a thread sees it that has made no call yet.
         let other = Shared::of(Arc::clone(&own.wide), Rc::default());
         assert!(other.memo.borrow().is_empty());
@@ -5257,7 +5605,7 @@ mod tests {
                 kind: OpKind::Empty,
                 span: Span { start: 0, end: 0 },
             };
-            run_kept(Arc::new(plan), Arc::default()).map(|(_, kept)| kept)
+            run_kept(Arc::new(plan), DynamicContext::default()).map(|(_, kept)| kept)
         };
         let here = || HERE.with(|all| all.borrow().len());
         // A thread of its own, whose table no other test fills.
@@ -5289,7 +5637,7 @@ mod tests {
             kind: OpKind::Empty,
             span: Span { start: 0, end: 0 },
         };
-        let (_, run) = run_kept(Arc::new(plan), Arc::default()).unwrap();
+        let (_, run) = run_kept(Arc::new(plan), DynamicContext::default()).unwrap();
         let number = run.0.wide.run;
         let (drop_it, dropped) = std::sync::mpsc::channel::<()>();
         let (entered, has_entered) = std::sync::mpsc::channel::<()>();
@@ -5300,8 +5648,8 @@ mod tests {
             let again = kept(number).unwrap().here();
             assert_eq!(here(), 1);
             // One state, which shares the run's.
-            assert!(Rc::ptr_eq(&first.locals, &again.locals));
-            assert!(Arc::ptr_eq(&first.wide, &kept(number).unwrap().wide));
+            assert!(Rc::ptr_eq(&first.0.locals, &again.0.locals));
+            assert!(Arc::ptr_eq(&first.0.wide, &kept(number).unwrap().wide));
             drop((first, again));
             entered.send(()).unwrap();
             dropped.recv().unwrap();

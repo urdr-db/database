@@ -314,6 +314,18 @@ fn nodes_sent_to_another_thread_are_the_same_nodes_there() {
     let array = XdmArray::from(vec![nodes.clone(), Sequence::empty()]);
     assert_eq!(map.to_sent().to_local(), map);
     assert_eq!(array.to_sent().to_local(), array);
+    // The sent form of a node is the node for identity, hashing and
+    // document order, so a table every thread reads may be keyed by it.
+    let handles: Vec<&NodeHandle> = nodes.iter().filter_map(Item::as_node).collect();
+    for a in &handles {
+        for b in &handles {
+            let (sent_a, sent_b) = (a.to_sent(), b.to_sent());
+            assert_eq!(sent_a == sent_b, a == b);
+            assert_eq!(sent_a.cmp(&sent_b), a.cmp(b));
+            assert_eq!(sent_a == **b, a == b);
+        }
+        assert_eq!(hash_of(&a.to_sent()), hash_of(*a));
+    }
 }
 
 #[test]

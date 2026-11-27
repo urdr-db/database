@@ -86,11 +86,13 @@ struct Let {
 }
 
 /// A variable's value: an expression, or (without `value`) the let
-/// element's own content.
+/// element's own content. A schema is read by every thread that
+/// validates against it, so the nodes are in the form that crosses
+/// threads.
 #[derive(Debug)]
 enum LetValue {
     Expr(Arc<dyn CompiledXPath>),
-    Nodes(Vec<NodeHandle>),
+    Nodes(Vec<urdr_xdm::SentNode>),
 }
 
 #[derive(Debug)]
@@ -557,7 +559,7 @@ impl<'a> Reader<'a> {
                     if let Some(e) = elements(l).find_map(|c| xslt_error(&c)) {
                         return Err(e);
                     }
-                    LetValue::Nodes(l.children().collect())
+                    LetValue::Nodes(l.children().map(|c| c.to_sent()).collect())
                 }
             };
             let q = QName::new(None, None, name.trim());
@@ -1425,7 +1427,7 @@ fn bind(lets: &[Let], context: &Item, vars: &mut Bindings, at: &str) -> R<()> {
                 message: format!("let ${}: {e}", l.name.local_name()),
                 location: Some(at.to_owned()),
             })?,
-            LetValue::Nodes(n) => n.iter().cloned().map(Item::Node).collect(),
+            LetValue::Nodes(n) => n.iter().map(|n| Item::Node(n.to_local())).collect(),
         };
         vars.push((l.name.clone(), v));
     }
