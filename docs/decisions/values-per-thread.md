@@ -184,6 +184,32 @@ after its second part, and the engine's default and the request option
      a write that was: measured as above, TEI to HTML 5.08 s to 4.97 s
      on one thread and level on four, `odd2odd` 0.94 s to 0.92 s on
      one and 0.73 s to 0.66 s on four.
+   - **Function items.** Done. A function item and its body are held
+     by counts of the thread (`FunctionItem::new` takes an
+     `Rc<dyn FunctionBody>`); the sent form keeps its shared counts.
+     With the three kinds switched, the ten stylesheets on one, two
+     and four threads, fastest transformation in ms, before (step 4)
+     and after:
+
+     | | one | two | four |
+     |---|---|---|---|
+     | `odd2odd` | 1010 / 910 | 1023 / 901 | 1027 / 622 |
+     | `odd2relax` | 751 / 674 | 831 / 758 | 637 / 354 |
+     | TEI to HTML | 5191 / 5060 | 4971 / 4254 | 2754 / 1959 |
+     | identity | 200 / 202 | 206 / 202 | 200 / 196 |
+     | group | 1080 / 937 | 1138 / 1003 | 1132 / 881 |
+     | sort | 1322 / 1313 | 1318 / 1336 | 1310 / 1286 |
+     | keys | 129 / 121 | 215 / 204 | 128 / 117 |
+     | number | 580 / 565 | 1563 / 1498 | 920 / 659 |
+     | templates | 189 / 166 | 216 / 190 | 156 / 75 |
+     | stream | 6 / 6 | 6 / 6 | 6 / 6 |
+
+     On four threads nine of the ten are level with one thread or
+     faster; `number` is 17% slower, and on two threads `number` and
+     `keys` are much slower than on one. Those two have loops of very
+     many short turns, and what is left there is not a count: each
+     turn is handed from thread to thread by itself (about two system
+     calls a turn). That is the next thing to change.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 

@@ -8,6 +8,7 @@
 //! that has the value and read on the one that takes it.
 
 use std::any::Any;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use urdr_xdm::{
@@ -187,8 +188,8 @@ impl FunctionBody for Callable {
 }
 
 impl SentFunctionBody for SentCallable {
-    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Arc<dyn FunctionBody> {
-        Arc::new(match self {
+    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Rc<dyn FunctionBody> {
+        Rc::new(match self {
             SentCallable::Builtin(f) => Callable::Builtin(f),
             SentCallable::User(home, index, signature) => {
                 Callable::User(*home, *index, Arc::clone(signature))

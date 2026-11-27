@@ -709,7 +709,7 @@ mod tests {
         let mut map = XdmMap::new();
         map.insert(AtomicValue::string("k"), long.clone());
         let array = XdmArray::from(vec![long.clone(), long.clone()]);
-        let function = FunctionItem::new(None, 0, Arc::new(()));
+        let function = FunctionItem::new(None, 0, std::rc::Rc::new(()));
         let all: Sequence = [
             Item::Array(array.clone()),
             Item::Map(map.clone()),

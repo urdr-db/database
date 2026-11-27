@@ -8,7 +8,7 @@
 //! numbers come from SplitMix64, which is fast and statistically sound but
 //! not meant for cryptography.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use urdr_xdm::{AtomicValue, FunctionItem, Item, QName, Sequence, XdmMap};
 use urdr_xq_plan::Span;
@@ -59,7 +59,7 @@ pub(crate) fn state_map(state: u64) -> XdmMap {
         Sequence::one(Item::Function(FunctionItem::new(
             None::<QName>,
             0,
-            Arc::new(Callable::RandomNext(state)),
+            Rc::new(Callable::RandomNext(state)),
         ))),
     );
     m.insert(
@@ -67,7 +67,7 @@ pub(crate) fn state_map(state: u64) -> XdmMap {
         Sequence::one(Item::Function(FunctionItem::new(
             None::<QName>,
             1,
-            Arc::new(Callable::RandomPermute(state)),
+            Rc::new(Callable::RandomPermute(state)),
         ))),
     );
     m
