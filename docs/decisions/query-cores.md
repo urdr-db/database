@@ -66,8 +66,9 @@ The steps, each a pull request of its own:
    what all threads of a run share
    ([evaluation](../query/evaluation.md#the-state-of-a-run)). Done; one
    thread still evaluates a query.
-2. A run that ended and is kept can be called from any thread, and a
-   thread can join a run another thread started.
+2. A run that ended and is kept can be called from any thread, each
+   thread with a state of its own for it. Done; a thread will join a
+   run that is still going in the same way.
 3. Trees are numbered by their place in the query.
 4. Messages, traces and result documents are recorded and replayed.
 5. Loops are divided, behind a host option, with the locks above. Every

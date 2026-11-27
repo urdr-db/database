@@ -1836,14 +1836,14 @@ supported in the static expressions of a stylesheet, and the ended run
 is kept in memory instead of being started again for each call).
 `evaluate_kept(plan, context)` gives the result of
 `evaluate_to_sequence` and a `KeptRun`. While that lives, a call of a
-function item of the run, from any run on the same thread, goes into the
+function item of the run, from any run on any thread, goes into the
 kept run (`eval::in_program`): the function runs with the dynamic
 context the run had (its documents, its permissions, its stop signal and
 limits), reads the global variables as the run left them, each still
 computed once, so a node one of them holds is the same node at every
 call, and its errors are placed at the call. The count of nested calls
-goes on from the caller's, and returns to where the kept run's was when
-the call leaves. The caller's stop signal is looked at before the call
+goes on from the caller's, and returns to where the thread's count in
+the kept run was when the call leaves. The caller's stop signal is looked at before the call
 goes in; inside, the kept run's own applies, so a host that wants one
 limit for both gives both runs the same `Interrupt`.
 
@@ -1852,9 +1852,21 @@ until the `KeptRun` is dropped; then its items are refused again like
 those of any other run. A function item still holds only the numbers of
 its run and program, never the run, so a run that holds its own items
 (in a global variable, say) is not kept alive by them, and no ring can
-form. The thread keeps a table of its kept runs by number, without
-holding them. A `KeptRun` cannot go to another thread, and an item sent
-to one is refused there.
+form. The process keeps a table of the kept runs by number, without
+holding them.
+
+A `KeptRun` may go to another thread, and the items of its run are
+called from any thread, also from several at once. What a kept run
+holds is the part of its state that every thread shares
+([the state of a run](#the-state-of-a-run)). A thread that calls into
+it gets a state of its own for it at the first call (`eval::Kept::here`)
+and goes on with that one at every later call, so the tables it built
+and the variables it has read are there again. Two threads that both
+need a variable no one has read, or the same result of a `memo`
+function, may both compute it; the first value kept is the one both
+get, so a node in it is one node for every thread. A thread lets its
+own state of a run go when the run is dropped on it, or else the next
+time it starts a run or calls into a kept one, or when it ends.
 
 `fn:transform` hands runs over through `Transformer::transform_kept`,
 which the evaluator calls: a processor that evaluated a transformation
@@ -1955,20 +1967,20 @@ What one thread has to itself (`eval::Shared`, and `eval::Local` for
 each program of the run) is everything a query touches for every item,
 and everything that belongs to the call that is running: the count of
 nested calls, the frames of ended calls kept for the next ones, the
-tables of filters answered from an index of their input, the results of
-`memo` functions, which global variables are being computed, the
-`function-lookup` value of the latest `xpath:evaluate`. For now it also
-has the count of messages, the result documents and the pending
-updates, which a later step keeps for each turn of a divided loop.
-These are plain cells without a lock, as before.
+tables of filters answered from an index of their input, which global
+variables are being computed, the `function-lookup` value of the latest
+`xpath:evaluate`. For now it also has the count of messages and the
+pending updates, which a later step keeps for each turn of a divided
+loop. These are plain cells without a lock, as before.
 
 What every thread of a run shares (`eval::Wide`, and `eval::Program`
 for each program) is what one part of a query puts in and every other
 part must find: the date and time of the run, the run's number, its
 programs, the initial context item of each, the values of the global
-variables, the expressions `xpath:evaluate` compiled, the scores of
-`ft:search`, the thesauri and stop words read, and which accumulators
-apply to which tree. Each table is behind a lock (`held::Held`) that is
+variables, the results of `memo` functions, the expressions
+`xpath:evaluate` compiled, the scores of `ft:search`, the thesauri and
+stop words read, which accumulators apply to which tree, the result
+documents written, and the runs it keeps. Each table is behind a lock (`held::Held`) that is
 taken for one read or one write and never while code of the query runs,
 so no thread can hold one while it waits for another. None is on a path
 a query takes for every item. The compiler checks that this part may be
@@ -1976,15 +1988,16 @@ used from several threads, and a test says so
 (`what_a_run_shares_may_be_used_by_several_threads`), so a table that
 held something one thread must keep to itself would not build.
 
-A global variable is in both. The run keeps its value once it is
-computed, and each thread keeps the values it has read, so the second
-read of a variable takes no lock. The first value kept for a variable
-is its value for the whole run: a thread that computed another would
-give its own up and take that one, so a node the value holds is one
+A global variable is in both, and so is a result of a `memo` function.
+The run keeps the value once it is computed, and each thread keeps the
+values it has read, so the second read takes no lock. The first value
+kept is the value for the whole run: a thread that computed another
+gives its own up and takes that one, so a node the value holds is one
 node whoever reads it.
 
-One thread still evaluates a query, so no lock is ever waited for and
-nothing a query gives changes. Instructions per item are the same as
+One thread still evaluates a query, so nothing a query gives changes.
+Only the function items of a kept run can be called from several
+threads at once, each call in a run of its own. Instructions per item are the same as
 before the split ([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
 
 ## Evaluation (P1-03, decision 27)

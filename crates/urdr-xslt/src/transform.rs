@@ -429,7 +429,7 @@ pub fn run(
 
 /// [`run`] for a raw result (`options.raw`) that may hold functions of
 /// the stylesheet: the run is kept, so that they can be called for as
-/// long as the [`KeptRun`] lives, on this thread. The run holds a copy
+/// long as the [`KeptRun`] lives, on any thread. The run holds a copy
 /// of the plan and everything it computed, so drop it when the result
 /// holds no function. `None` when the result is not raw.
 ///
