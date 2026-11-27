@@ -140,6 +140,10 @@ A definition has:
 A node whose value does not fit the type (`'x'` for an integer) is simply
 left out of that index. An expression that raises an error refuses the
 store of the document, so a broken definition cannot silently miss data.
+This includes a key that calls a function which calls itself without
+end: it stops with `urdr:INDX0001` and the store is refused, instead of
+using up the stack and stopping the whole server, as it could in
+earlier versions.
 
 A range index is used by queries whose context is a document of its
 collection, where its answer is exact; `\explain` shows a `RangeScan`

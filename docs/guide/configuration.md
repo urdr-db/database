@@ -180,6 +180,7 @@ These cannot be changed yet:
 | Time from connecting to logging in | 30 s |
 | Size of each result frame sent | 256 KiB, or the client's own limit if smaller |
 | Outgoing frames queued per connection | 32 |
+| How deeply function calls may nest | as deep as the 16 MiB stack of a query thread allows: about 1,200 levels of a plain recursive function, fewer when each level does more |
 | Length of a document or element name | about 950 bytes |
 | How deeply elements may nest | about 120 to 400 levels, depending on how many siblings each level has |
 
@@ -188,6 +189,22 @@ The last two come from how storage cuts data into entries of about 1 KB
 to fit into one entry whole. Real documents stay far below them (TEI
 editions nest about 10 to 40 levels). A document over them is refused
 with `urdr:STOR0001` rather than stored damaged.
+
+The limit on nested function calls is there so that a function that
+calls itself without end stops with a clear error instead of crashing
+the server. Each call needs a little memory on the thread's **stack**,
+a fixed scratch area every thread has, like the height of a stack of
+plates on a tray. The server measures how much of the stack is left at
+each call and stops a query with `urdr:LIMT0002` before it runs out,
+so the depth you get depends on how much each level holds, not on a
+fixed count. In earlier versions the limit was a count of 200 calls. The
+same holds for templates in a stylesheet and for key expressions of a
+range index (there the error is `urdr:INDX0001`). Stylesheets and
+XPath that Studio runs offline in the browser still stop at a count of
+200 nested calls, also with `urdr:LIMT0002`. A program that embeds
+the engine through the Rust API gets the same by calling
+`urdr_engine::set_thread_stack` on each thread that runs queries; a
+thread that does not say keeps the old count of 200.
 
 An open transaction (see [Changing documents](updates.md)) that no step
 has used for **five minutes** is rolled back; `transaction_idle_time`
