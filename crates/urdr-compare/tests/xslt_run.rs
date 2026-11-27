@@ -1,6 +1,8 @@
 //! `urdr_compare::xslt`: a transformation run again with the compiled
 //! stylesheet kept gives what a fresh run gives, and a changed stylesheet
-//! is compiled again (X-02, decision `stylesheet-cache`).
+//! is compiled again (X-02, decision `stylesheet-cache`); and a
+//! transformation gives the same on several threads as on one (decision
+//! `query-cores`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use urdr_compare::xslt::{Job, run, run_kept};
@@ -41,6 +43,7 @@ fn a_kept_stylesheet_runs_as_a_fresh_one() {
         initial_template: None,
         params: Vec::new(),
         root: dir.path().to_path_buf(),
+        cores: None,
     };
     assert_eq!(text(&job, None), "a,b");
 
@@ -55,4 +58,77 @@ fn a_kept_stylesheet_runs_as_a_fresh_one() {
     std::fs::write(&xsl, stylesheet(" ")).unwrap();
     assert_eq!(text(&job, Some(&kept)), "a b");
     assert_eq!(text(&job, None), "a b");
+}
+
+/// A stylesheet whose `xsl:for-each` has turns long enough to be divided
+/// between threads: each makes a tree, names a node of it, writes a
+/// message and sorts.
+const MANY_TURNS: &str = r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="xml" indent="no"/>
+  <xsl:template match="/">
+    <out>
+      <xsl:for-each select="1 to 300">
+        <xsl:variable name="made" as="element()"><e n="{.}"/></xsl:variable>
+        <xsl:message select="."/>
+        <turn id="{generate-id($made)}" at="{position()}"
+              sum="{sum(sort(for $i in 1 to 400 return ($i * .) mod 97))}"/>
+      </xsl:for-each>
+    </out>
+  </xsl:template>
+</xsl:stylesheet>"#;
+
+#[test]
+fn several_threads_give_what_one_gives() {
+    let dir = tempfile::tempdir().unwrap();
+    let xsl = dir.path().join("s.xsl");
+    let source = dir.path().join("d.xml");
+    std::fs::write(&xsl, MANY_TURNS).unwrap();
+    std::fs::write(&source, SOURCE).unwrap();
+    let on = |cores: usize| {
+        let job = Job {
+            stylesheet: xsl.clone(),
+            source: Some(source.clone()),
+            initial_template: None,
+            params: Vec::new(),
+            root: dir.path().to_path_buf(),
+            cores: std::num::NonZeroUsize::new(cores),
+        };
+        let (output, _) = run(&job).unwrap();
+        (
+            String::from_utf8(output.principal).unwrap(),
+            output.messages,
+        )
+    };
+    // The text with what each `id` has after the number of its tree
+    // (`d7`), or with nothing of it.
+    let cut = |text: &str, keep: bool| -> String {
+        text.split(" id=\"")
+            .map(|part| {
+                let Some((id, rest)) = part.split_once('"') else {
+                    return part.to_owned();
+                };
+                let after = id
+                    .trim_start_matches('d')
+                    .trim_start_matches(|c: char| c.is_ascii_digit());
+                format!("{} {rest}", if keep { after } else { "" })
+            })
+            .collect()
+    };
+    // A tree made in a turn is named by the number of the loop's first
+    // tree, which counts the trees the process made before and so
+    // differs from run to run in one process, and then by its turn: the
+    // same for every number of threads.
+    let (one, messages) = on(1);
+    assert_eq!(messages, 300);
+    assert_eq!(one.matches("<turn ").count(), 300);
+    for cores in [2, 4, 4] {
+        let (several, m) = on(cores);
+        assert_eq!(m, messages, "{cores} threads");
+        assert_eq!(cut(&several, true), cut(&one, true), "{cores} threads");
+    }
+    // Without the option a tree is named by when it was made, so only
+    // what `generate-id` gives differs.
+    let (plain, plain_messages) = on(0);
+    assert_eq!(plain_messages, messages);
+    assert_eq!(cut(&plain, false), cut(&one, false));
 }

@@ -2,7 +2,7 @@
 """Compares Urdr's XSLT engine with Saxon-HE on DH workloads.
 
 Usage: compare.py --saxon-cp CP --urdr BIN --root DIR [--only NAME,...] [--repeat N]
-                  [--again N] [--timeout S] [--json OUT] [--markdown OUT]
+                  [--again N] [--cores N] [--timeout S] [--json OUT] [--markdown OUT]
 
 Each workload runs once cold on Saxon (a fresh JVM: wall clock, and Saxon's own
 compile and execution times), N times in one JVM on Saxon (-repeat; the fastest
@@ -12,6 +12,9 @@ process, as a server asked for the same transformation again and again: Saxon
 with -repeat:N, Urdr with --repeat N, which keeps the compiled stylesheet as the
 server does. The fastest run after the first is "again". Outputs are compared
 after canonicalization: one line per tag, indentation and timestamps ignored.
+Urdr runs on one thread with no loop divided, or on the N threads of
+--cores N (urdr-xslt-run --cores). Saxon-HE evaluates a transformation on one
+thread.
 setup.sh prepares DIR; see docs/testing/xslt-comparison.md.
 """
 import argparse, json, os, re, subprocess, sys, time, difflib
@@ -66,10 +69,12 @@ def saxon(cp, xsl, src, params, out, repeat, timeout):
     return r
 
 
-def urdr(binary, root, xsl, src, params, out, timeout, repeat=1):
+def urdr(binary, root, xsl, src, params, out, timeout, repeat=1, cores=None):
     """One process. With repeat > 1: the runs after the first, which had the
-    compiled stylesheet at hand."""
+    compiled stylesheet at hand. With cores: on that many threads."""
     cmd = [binary, "--root", root, "--xsl", xsl, "--source", src, "--out", out]
+    if cores is not None:
+        cmd += ["--cores", str(cores)]
     if repeat > 1:
         cmd += ["--repeat", str(repeat)]
     cmd += [f"{k}={v}" for k, v in params.items()]
@@ -107,9 +112,9 @@ def canonical(path, method):
     # Run times differ between runs.
     text = re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)?", "DATETIME", text)
     # generate-id() values and the processor's name are each processor's
-    # own (Saxon d123e45, Urdr d1n45), and an empty tag may be written
-    # `<br/>` or `<br />`.
-    text = re.sub(r"\bd\d+[en]\d+\b", "GENERATED-ID", text)
+    # own (Saxon d123e45, Urdr d1n45, or d1p1p3p0n45 for a node made in a
+    # turn of a loop), and an empty tag may be written `<br/>` or `<br />`.
+    text = re.sub(r"\bd\d+(?:p\d+)*[en]\d+\b", "GENERATED-ID", text)
     text = re.sub(r"SAXON HE [\d.]+|Urdr [\d.]+", "PROCESSOR", text)
     text = text.replace(" />", "/>")
     # One line per tag; whitespace-only text (indentation) is ignored, as
@@ -140,6 +145,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=3)
     ap.add_argument("--again", type=int, default=0,
                     help="also run each side N times in one process (N >= 2)")
+    ap.add_argument("--cores", type=int,
+                    help="threads for Urdr (urdr-xslt-run --cores N)")
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--skip-saxon", action="store_true")
     ap.add_argument("--json")
@@ -168,7 +175,7 @@ def main():
             r["saxon_warm"] = saxon(a.saxon_cp, xsl_p, src_p, params, s_out, a.repeat, a.timeout)
         runs = []
         for _ in range(a.repeat):
-            u = urdr(a.urdr, root, xsl_p, src_p, params, u_out, a.timeout)
+            u = urdr(a.urdr, root, xsl_p, src_p, params, u_out, a.timeout, cores=a.cores)
             runs.append(u)
             if "error" in u:
                 break
@@ -177,7 +184,7 @@ def main():
         if a.again > 1 and "error" not in runs[-1]:
             if not a.skip_saxon:
                 r["saxon_again"] = saxon(a.saxon_cp, xsl_p, src_p, params, s_out, a.again, a.timeout)
-            r["urdr_again"] = urdr(a.urdr, root, xsl_p, src_p, params, u_out, a.timeout, a.again)
+            r["urdr_again"] = urdr(a.urdr, root, xsl_p, src_p, params, u_out, a.timeout, a.again, cores=a.cores)
         results[name] = r
         ok = [u for u in runs if "error" not in u]
         ub = min((u["total_ms"] for u in ok), default=None)

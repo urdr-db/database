@@ -50,6 +50,8 @@ target/release/urdr-xslt-run --root DIR --xsl S.xsl --source D.xml --out R.xml n
 
 It prints the time of each phase as JSON on standard error. With `--repeat N` it runs N times in the one process and prints a line for each run; from the second run on, `compile_ms` is the time to read the stylesheet's texts and find them unchanged, and `prepare_ms` the time to look the plan up. `fn:doc` and `fn:unparsed-text` read only files under `--root`.
 
+A transformation runs on one thread, as the server runs one today. `--cores N` lets it use N threads (decision [`query-cores`](../decisions/query-cores.md)), and `compare.py --cores N` passes that on. Each JSON line names the number as `cores`, 0 without the option, so a measurement says which one it is. The output is the same for every N; without the option only the names `fn:generate-id` gives nodes made inside a loop differ, which the comparison of outputs ignores. Saxon-HE evaluates a transformation on one thread.
+
 ## Comparing outputs
 
 Two outputs match when they are byte for byte the same, or when they are the same after canonicalization: one line per tag, whitespace-only text (indentation) left out, and date-times replaced, since each run writes its own time. Serializers may indent differently, and write an empty tag as `<br/>` or `<br />`, so neither is counted as a difference. The values of `generate-id()` (Saxon's `d123e45`, Urðr's `d1n45`) and the processor's name, which TEI to HTML writes into a comment, are each processor's own and are masked too.
