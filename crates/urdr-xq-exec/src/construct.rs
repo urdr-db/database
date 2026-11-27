@@ -78,10 +78,9 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>, risen: &mut Vec<Item>) -> R<Option
             copy,
             copy_base,
         } => {
-            b.tree.start_document().map_err(|e| xml_error(&e, span))?;
-            b.frames.push(Frame::document());
+            b.document_opens(span)?;
             b.content(content, cx, *copy)?;
-            b.end(span)?;
+            b.document_closes(span)?;
             b.copied_base(copy_base.as_deref(), cx)?;
         }
         OpKind::AttributeConstructor { name, value } => {
@@ -713,6 +712,21 @@ fn lookup<'s>(scope: &'s [Binding], prefix: &str) -> Option<&'s str> {
 fn bind(scope: &mut Vec<Binding>, prefix: &str, uri: &str) {
     scope.retain(|(p, _)| &**p != prefix);
     scope.push((Arc::from(prefix), Arc::from(uri)));
+}
+
+/// What the open node was before the content of a document constructor
+/// was built as its children ([`Builder::document_within_opens`]).
+pub(crate) struct Within {
+    /// The open node's frame.
+    open: usize,
+    /// Whether it was a document node.
+    was: bool,
+    /// Its [`Lead`].
+    lead: Option<Box<Lead>>,
+    /// The construction mode of its constructor.
+    outside: (bool, bool),
+    /// Whether it was the result tree.
+    result: bool,
 }
 
 pub(crate) struct Builder<'c> {
@@ -1351,6 +1365,79 @@ impl<'c> Builder<'c> {
                     && scope.strip_keeps_ids == self.keep_ids))
     }
 
+    /// Starts a document node as the root of the tree, for a document
+    /// constructor written at `span`.
+    pub(crate) fn document_opens(&mut self, span: Span) -> R<()> {
+        self.tree
+            .start_document()
+            .map_err(|e| xml_error(&e, span))?;
+        self.frames.push(Frame::document());
+        Ok(())
+    }
+
+    /// Ends the document node [`Self::document_opens`] started.
+    pub(crate) fn document_closes(&mut self, span: Span) -> R<()> {
+        self.end(span)
+    }
+
+    /// Whether the content of a document constructor in code under
+    /// `scope` may be built as the children of the open node
+    /// ([`Self::walk`]): there is an open node, and the content's nodes
+    /// may be built into it ([`Self::builds_as`]).
+    pub(crate) fn takes_document(&self, scope: &urdr_xq_plan::StaticScope) -> bool {
+        !self.frames.is_empty() && self.builds_as(scope)
+    }
+
+    /// Makes the open node take what a document node takes, for the
+    /// content of a document constructor that code under `cx` builds as
+    /// its children ([`Self::walk`]): no attribute, no namespace node,
+    /// and no rules of a [`Lead`]. What it returns goes to
+    /// [`Self::document_within_closes`] when the content is there.
+    #[inline(always)]
+    pub(crate) fn document_within_opens(&mut self, cx: &Cx<'_>) -> Within {
+        let open = self.frames.len().saturating_sub(1);
+        let (was, lead) = match self.frames.last_mut() {
+            Some(f) => (std::mem::replace(&mut f.document, true), f.lead.take()),
+            None => (false, None),
+        };
+        if lead.is_some() {
+            self.leads -= 1;
+        }
+        // Its content is copied into it under its own mode, and it is
+        // not the result tree that the open node may be.
+        let outside = self.mode_of(cx);
+        let result = std::mem::take(&mut self.result);
+        Within {
+            open,
+            was,
+            lead,
+            outside,
+            result,
+        }
+    }
+
+    /// Gives the open node back what [`Self::document_within_opens`]
+    /// took from it.
+    #[inline(always)]
+    pub(crate) fn document_within_closes(&mut self, within: Within) {
+        let Within {
+            open,
+            was,
+            lead,
+            outside,
+            result,
+        } = within;
+        self.result = result;
+        self.set_mode(outside);
+        if lead.is_some() {
+            self.leads += 1;
+        }
+        if let Some(f) = self.frames.get_mut(open) {
+            f.document = was;
+            f.lead = lead;
+        }
+    }
+
     /// Makes the construction mode of the code `cx` runs the builder's,
     /// for a node that code constructs, and returns the mode to give
     /// back to [`Self::set_mode`] when the node is closed.
@@ -1452,13 +1539,7 @@ impl<'c> Builder<'c> {
                     self.walk(body, &inner, outer, copy, at, previous_atomic)
                 }
                 OpKind::Collation { uri, body } => {
-                    let collation = match uri {
-                        None => urdr_collation::Collation::codepoint(),
-                        Some(u) => {
-                            cx.q.find_collation(u)
-                                .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span))?
-                        }
-                    };
+                    let collation = crate::eval::collation_named(uri.as_deref(), cx, span)?;
                     let inner = Cx {
                         collation: Some(collation),
                         ..cx.clone()
@@ -1486,38 +1567,14 @@ impl<'c> Builder<'c> {
                     content,
                     copy: within,
                     ..
-                } if within.preserve
-                    && within.inherit
-                    && !self.frames.is_empty()
-                    && self.builds_as(cx.scope()) =>
-                {
+                } if within.preserve && within.inherit && self.takes_document(cx.scope()) => {
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
                         .map_err(|e| placed(e, cx, outer))?;
-                    let open = self.frames.len() - 1;
-                    let (was, lead) = match self.frames.last_mut() {
-                        Some(f) => (std::mem::replace(&mut f.document, true), f.lead.take()),
-                        None => (false, None),
-                    };
-                    if lead.is_some() {
-                        self.leads -= 1;
-                    }
-                    // Its content is copied into it under its own mode,
-                    // and it is not the result tree that the open node
-                    // may be.
-                    let outside = self.mode_of(cx);
-                    let result = std::mem::take(&mut self.result);
+                    let open = self.document_within_opens(cx);
                     let mut atomic = false;
                     self.walk(content, cx, &cx.scope, *within, content.span, &mut atomic)?;
-                    self.result = result;
-                    self.set_mode(outside);
-                    if lead.is_some() {
-                        self.leads += 1;
-                    }
-                    if let Some(f) = self.frames.get_mut(open) {
-                        f.document = was;
-                        f.lead = lead;
-                    }
+                    self.document_within_closes(open);
                     Ok(())
                 }
                 OpKind::ElementConstructor { .. } => {

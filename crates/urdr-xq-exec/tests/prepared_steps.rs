@@ -17,7 +17,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use urdr_xdm::{AtomicValue, Item, Sequence};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{ModuleResolver, StaticContext, analyze_program};
-use urdr_xq_exec::{DynamicContext, DynamicError, Interrupt, TraceSink, evaluate_to_sequence};
+use urdr_xq_exec::{
+    DynamicContext, DynamicError, ErrorPlace, ErrorPlaces, Interrupt, TraceSink,
+    evaluate_to_sequence,
+};
+use urdr_xq_plan::Span;
 use urdr_xq_plan::{LowerOptions, ModulePlace, Op, OpKind, UserFunction, lower_with};
 use urdr_xq_syntax::{Language, Version};
 
@@ -141,7 +145,8 @@ const CALLED: &str = "declare function local:none() { () }; \
      declare function local:items($x) { for $i in $x return local:item($i) }; \
      declare function local:attr($x) { attribute k { $x } }; \
      declare function local:fails($x) { if ($x = 2) then error(xs:QName('local:two'), 'two') \
-       else $x };";
+       else $x }; \
+     declare function local:same($x) { $x = 'ABC' };";
 
 /// Expressions that give a value, one for each kind of step and for the
 /// operators that have none yet, alone and one in another.
@@ -336,6 +341,95 @@ const VALUES: &[&str] = &[
     // A range is compared by its bounds.
     "$o = (1 to 100000000000)",
     "(1 to 100000000000) = $m",
+    // `try` and `catch`.
+    "try { $m } catch * { $s }",
+    "try { $o div 0 } catch * { $err:code, $err:description, $err:value, $err:module, $err:line-number, $err:column-number, $err:additional }",
+    "try { error(xs:QName('local:x'), 'msg', $m) } catch local:x { $err:value, $err:description }",
+    "try { $m ! (10 idiv (. - 2)) } catch err:FOAR0001 { 'zero' } catch * { 'other' }",
+    "try { $s + 1 } catch err:FOAR0001 { 'zero' } catch err:XPTY0004 | err:FORG0001 { 'type' }",
+    "try { try { $s + 1 } catch err:FOAR0001 { 'zero' } } catch * { 'outer' }",
+    "try { local:fails(2) } catch * { $err:code }",
+    "try { local:fact(3) } catch * { 0 }",
+    "try { <e>{$n/@x, $n/@x}</e> } catch * { <caught>{$err:code}</caught> }",
+    "<e>{try { $m, error() } catch * { <c/>, $o }}</e>",
+    "try { $o } catch * { error() }",
+    "try { $e } catch * { 1 }",
+    "for $x in $m return try { 10 idiv ($x - 2) } catch * { $x }",
+    "$m ! (try { 10 idiv (. - 2) } catch * { . }, .)",
+    "try { $m ! (10 idiv (. - 2)) } catch * { $m }, $o",
+    "let $x := try { error() } catch * { $m } return ($x, $o)",
+    "try { local:many(local:fails(2)) } catch * { ($o, $m) }",
+    "(try { local:one(local:fails(2)) } catch * { $o }) + local:one($o)",
+    "try { $ns ! (let $x := name(.) return local:fails(2)) } catch * { $ns ! name(.) }",
+    "for $x in $m return (try { <e>{local:fails($x)}</e> } catch * { <c>{$x}</c> }, $x)",
+    "try { local:one($s) } catch * { local:one($o) }",
+    "try { (# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { error() } } catch * { $s = 'ABC' }",
+    // `typeswitch`.
+    "typeswitch ($n) case $a as element(a) return name($a) case element(b) return 'b' default return 'd'",
+    "typeswitch ($ns) case $v as element()+ return count($v) default $d return count($d)",
+    "typeswitch ($e) case empty-sequence() return 'none' default return 'some'",
+    "typeswitch ($s) case xs:integer | xs:string return 'is' default $d return $d",
+    "typeswitch ($s) case xs:integer return 'i' default $d return ($d, $d)",
+    "typeswitch ($n/b[1]) case element(a) return 'a' case element(b) return 'b' case element(c) return 'c' default return 'd'",
+    "$ns ! (typeswitch (.) case element(p) return 'p' case element(q) return 'q' case $x as node() return name($x) default return 'd')",
+    "($ns, $n, $o, $n/b) ! (typeswitch (.) case element(p) return 'p' case element(b) return 'b' case $x as element() return name($x) default return 'd')",
+    "<e>{typeswitch ($n) case $a as element(a) return (<w>{$a/b}</w>, $a/@x) default return ()}</e>",
+    "<e>{$ns ! (typeswitch (.) case element(p) return <P/> case element(q) return local:item($o) default return ())}</e>",
+    "<e>{typeswitch ($o) case $v as xs:integer return attribute a { $v } default return ()}</e>",
+    "typeswitch ($m) case $v as xs:integer+ return ($v, $v) default return ()",
+    "typeswitch ($o) case $v as xs:integer return typeswitch ($s) case $w as xs:string return ($v, $w) default return $v default return ()",
+    "typeswitch (local:many($o)) case $v as xs:integer return 'one' case $v as xs:integer+ return count($v) default return ()",
+    // `some` and `every`.
+    "every $x in $m satisfies $x lt $o",
+    "some $x in $m, $y in $m satisfies $x + $y = 6",
+    "every $x in $m, $y in ($x, $o) satisfies $y ge $x",
+    "some $x in $e satisfies error()",
+    "every $x in $e satisfies error()",
+    "some $x as xs:integer in $m satisfies $x = 2",
+    "every $x in $ns satisfies name($x) = ('p', 'q')",
+    "$m ! (some $x in $m satisfies $x gt .)",
+    "some $x in $m satisfies (every $y in $m satisfies $y le $x)",
+    "every $x in $m satisfies $x",
+    "some $x in local:many($m) satisfies local:one($x) = 4",
+    "(some $x in $m satisfies $x = 2, typeswitch ($o) case $x as xs:integer return $x default return 0)",
+    // Maps.
+    "map { 'a': $o }",
+    "map { 'a': $o, 'b': $m, $s: $n }?*",
+    "map { $o: $s }",
+    "map { $n/b[1]: 1 }",
+    "map { }",
+    "map { 'a': map { 'b': $m } }?a?b",
+    "map:size(map { 1: $e, 2: $m })",
+    "let $k := map { 'x': $ns } return count($k?x)",
+    "map { local:one($o): local:many($m) }?6",
+    "$m ! map { .: . * 2 }?*",
+    // Document nodes.
+    "document { $ns, $s }",
+    "document { local:items($m) }",
+    "document { for $x in $m return <i>{$x}</i> }/i[2]",
+    "<e>{document { <a/>, $s, <b>{$o}</b> }}</e>",
+    "<e>{$o, document { $s }, $o}</e>",
+    "<e>{document { document { <a/> } }}</e>",
+    "count(document { $e }/node())",
+    "let $d := document { <r>{$m ! <i>{.}</i>}</r> } return $d/r/i[last()]",
+    "<e>{attribute a { 1 }, document { 'x' }}</e>",
+    "document { $n/b } instance of document-node()",
+    "<e>{document { $m ! <i>{.}</i> }, document { () }, document { $s }}</e>",
+    "<e>{if ($o) then document { local:item($s) } else ()}</e>",
+    "document { typeswitch ($o) case xs:integer return <i/> default return () }",
+    "document { try { local:fails(2) } catch * { <c/> } }",
+    // A default collation of its own.
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $s = 'ABC', $s eq 'ABC', compare($s, 'ABC') }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $m ! ($s = 'ABC') }, $s = 'ABC'",
+    "<e>{(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { if ($s = 'ABC') then <same/> else <other/> }}</e>",
+    "for $x in (# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { ($s, 'ABC') } return $x = 'abc'",
+    "((# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { ($s, 'ABC') }) ! (. = 'abc')",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { local:same($s), $s = 'ABC' }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { (# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) { $s = 'ABC' }, $s = 'ABC' }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { some $x in ('X', 'ABC') satisfies $x = $s }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { typeswitch ($s) case $v as xs:string return $v = 'ABC' default return () }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { try { error() } catch * { $s = 'ABC' } }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { distinct-values(($s, 'ABC', 'x')) }",
 ];
 
 /// Expressions that raise an error, in the same kinds of step.
@@ -384,6 +478,34 @@ const ERRORS: &[&str] = &[
     "text { map { 'a': 1 } }",
     "<e>{attribute a { $n }, attribute a { 1 }}</e>",
     "$n/b[error()]",
+    "try { error() } catch err:XPTY0004 { 1 }",
+    "try { $s + 1 } catch * { error(xs:QName('local:again')) }",
+    "try { $m ! (10 idiv (. - 2)) } catch * { $m + 1 }",
+    "try { $o } catch * { 1 }, error()",
+    "try { error(xs:QName('local:x')) } catch local:y { 1 } catch err:* { 2 }",
+    "typeswitch ($s + 1) case xs:integer return 1 default return 2",
+    "typeswitch ($o) case xs:integer return error() default return 2",
+    "typeswitch ($s) case xs:integer return 1 default $d return $d + 1",
+    "<e>{typeswitch ($n) case $a as element(a) return ($a/@x, $a/@x) default return ()}</e>",
+    "some $x in $m satisfies $x + $s",
+    "every $x as xs:string in $m satisfies true()",
+    "some $x in ($m, error()) satisfies $x = 9",
+    "some $x in $m satisfies ($x, $x)",
+    "every $x in $m satisfies local:fails($x)",
+    "map { $m: 1 }",
+    "map { $e: 1 }",
+    "map { $s: 1, 'abc': 2 }",
+    "map { 'a': error() }",
+    "map { error(): 1 }",
+    "map { $n: 1, '12': 2 }",
+    "document { $n/@x }",
+    "document { error() }",
+    "<e>{document { $n/@x }}</e>",
+    "<e>{document { <a/>, error() }}</e>",
+    "<e>{document { map { 1: 1 } }}</e>",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $s + 1 }",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { error() }",
+    "<e>{(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { $n/@x, $n/@x }}</e>",
 ];
 
 /// Where the value `{V}` of an expression goes: each is one way a step
@@ -435,6 +557,32 @@ const PLACES: &[&str] = &[
     "({V})[1]",
     "exists(({V}))",
     "head(({V}))",
+    // The body and the handler of a `try`, and what follows one.
+    "try { {V} } catch * { 'caught', $err:code }",
+    "try { error(xs:QName('local:raised')) } catch * { {V} }",
+    "try { {V} } catch err:XPTY0004 { 'type' }",
+    "(try { {V} } catch * { 0 }, $o, $m)",
+    "<r>{try { {V} } catch * { <caught/> }}</r>",
+    // The operand and the results of a `typeswitch`.
+    "typeswitch (({V})) case xs:integer return 'i' case element() return 'e' case empty-sequence() return 'none' default $d return count($d)",
+    "typeswitch (({V})) case element(a) return 'a' case element(e) return 'e' case element(i) return 'i' default return 'd'",
+    "typeswitch ($o) case $v as xs:integer return ({V}) default return ()",
+    "typeswitch ($s) case xs:integer return 0 default $d return ($d, {V})",
+    "<r>{typeswitch ($o) case xs:integer return ({V}) default return ()}</r>",
+    // What a quantifier ranges over, and its condition.
+    "some $v in ({V}) satisfies $v = 2",
+    "every $v in ({V}) satisfies string($v) != ''",
+    "some $v in $m satisfies ({V})",
+    // A key and a value of a map.
+    "map { 'k': ({V}) }?k",
+    "map { ({V}): 1 }?*",
+    "count(map { 1: ({V}), 2: ({V}) }?*)",
+    // The content of a document node, alone and in an element.
+    "<r>{document { {V} }}</r>",
+    "document { <s>{{V}}</s> }/s/node()",
+    // Under a default collation of its own.
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { {V} }",
+    "<r>{(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/html-ascii-case-insensitive #) { {V} }}</r>",
 ];
 
 /// The code of an error raised as `local:{name}`, as a host reads it.
@@ -444,6 +592,15 @@ fn local(name: &str) -> String {
 
 fn framed(body: &str) -> String {
     FRAME.replace("{D}", CALLED).replace("{B}", body)
+}
+
+/// [`framed`], with the call as the second item of the query's result.
+/// A call that is the whole body of the query runs before the host
+/// starts to collect the result, and a query stopped by then is reported
+/// at the place of its body; an item of a sequence is computed when the
+/// host asks for it, so an error of a stopped query keeps its own place.
+fn framed_late(body: &str) -> String {
+    framed(body).replace("; local:f((), 5,", "; 0, local:f((), 5,")
 }
 
 #[test]
@@ -513,6 +670,94 @@ fn the_answers_are_what_they_were() {
             "let $x := <p:e>{if ($o) then <c/> else ()}</p:e> return $x/c ! in-scope-prefixes(.)",
             "\"xml\"\n\"p\"",
         ),
+        ("try { $m } catch * { $s }", "1\n2\n3"),
+        (
+            "try { $m ! (10 idiv (. - 2)) } catch err:FOAR0001 { 'zero' } catch * { 'other' }",
+            "\"zero\"",
+        ),
+        (
+            "try { error(xs:QName('local:x'), 'msg', $m) } catch local:x { $err:value, $err:description }",
+            "1\n2\n3\n\"msg\"",
+        ),
+        (
+            "for $x in $m return try { 10 idiv ($x - 2) } catch * { $x }",
+            "-10\n2\n10",
+        ),
+        (
+            "$m ! (try { 10 idiv (. - 2) } catch * { . }, .)",
+            "-10\n1\n2\n2\n10\n3",
+        ),
+        (
+            "(try { local:one(local:fails(2)) } catch * { $o }) + local:one($o)",
+            "11",
+        ),
+        (
+            "<e>{try { $m, error() } catch * { <c/>, $o }}</e>",
+            "<e><c/>5</e>",
+        ),
+        (
+            "($ns, $n, $o, $n/b) ! (typeswitch (.) case element(p) return 'p' \
+             case element(b) return 'b' case $x as element() return name($x) \
+             default return 'd')",
+            "\"p\"\n\"q\"\n\"a\"\n\"d\"\n\"b\"\n\"b\"",
+        ),
+        (
+            "typeswitch ($ns) case $v as element()+ return count($v) default $d return count($d)",
+            "2",
+        ),
+        (
+            "typeswitch ($s) case xs:integer return 'i' default $d return ($d, $d)",
+            "\"abc\"\n\"abc\"",
+        ),
+        (
+            "<e>{typeswitch ($o) case $v as xs:integer return attribute a { $v } \
+             default return ()}</e>",
+            "<e a=\"5\"/>",
+        ),
+        ("every $x in $m satisfies $x lt $o", "true()"),
+        ("some $x in $m, $y in $m satisfies $x + $y = 6", "true()"),
+        (
+            "every $x in $m, $y in ($x, $o) satisfies $y ge $x",
+            "true()",
+        ),
+        ("some $x in $e satisfies error()", "false()"),
+        ("every $x in $e satisfies error()", "true()"),
+        (
+            "$m ! (some $x in $m satisfies $x gt .)",
+            "true()\ntrue()\nfalse()",
+        ),
+        ("map { 'a': map { 'b': $m } }?a?b", "1\n2\n3"),
+        ("map:size(map { 1: $e, 2: $m })", "2"),
+        (
+            "map { local:one($o): local:many($m) }?6",
+            "1\n2\n3\n1\n2\n3",
+        ),
+        ("map { $n/b[1]: 1 }?*", "1"),
+        ("document { $ns, $s }", "<p/><q>t</q>abc"),
+        (
+            "<e>{document { <a/>, $s, <b>{$o}</b> }}</e>",
+            "<e><a/>abc<b>5</b></e>",
+        ),
+        ("<e>{$o, document { $s }, $o}</e>", "<e>5abc5</e>"),
+        ("<e>{document { document { <a/> } }}</e>", "<e><a/></e>"),
+        (
+            "<e>{attribute a { 1 }, document { 'x' }}</e>",
+            "<e a=\"1\">x</e>",
+        ),
+        ("count(document { $e }/node())", "0"),
+        // After a document node the open element takes attributes again.
+        (
+            "<e>{document { () }, attribute a { 1 }}</e>",
+            "<e a=\"1\"/>",
+        ),
+        (
+            "<e>{if ($o) then (document { () }, attribute a { 1 }) else ()}</e>",
+            "<e a=\"1\"/>",
+        ),
+        (
+            "let $d := document { <r>{$m ! <i>{.}</i>}</r> } return $d/r/i[last()]",
+            "<i>3</i>",
+        ),
         // A shallow copy, as an XSLT host makes it, has the base URI of
         // its original.
         (
@@ -520,6 +765,22 @@ fn the_answers_are_what_they_were() {
              let $c := (# urdr:copy-base-uri #) { ($b, element c { <d/> }) } \
              return string(base-uri($c))",
             "\"http://example.org/x/\"",
+        ),
+        // So has a document node made for one, alone and among the
+        // content of an element (where it gives its children, which
+        // have the base of the element then).
+        (
+            "let $b := <a xml:base='http://example.org/x/'><b/></a>/b \
+             let $c := (# urdr:copy-base-uri #) { ($b, document { <d/> }) } \
+             return (string(base-uri($c)), string(base-uri($c/d)))",
+            "\"http://example.org/x/\"\n\"http://example.org/x/\"",
+        ),
+        (
+            "let $b := <a xml:base='http://example.org/x/'><b/></a>/b \
+             let $e := <e xml:base='http://example.org/y/'>{ \
+               (# urdr:copy-base-uri #) { ($b, document { <d/> }) } }</e> \
+             return string(base-uri($e/d))",
+            "\"http://example.org/y/\"",
         ),
     ] {
         assert_eq!(value(&framed(body)), expected, "{body}");
@@ -536,9 +797,77 @@ fn the_answers_are_what_they_were() {
         ("<e>{map { 'a': 1 }}</e>", "err:XQTY0105"),
         (".", "err:XPDY0002"),
         ("for $x in $m return local:fails($x)", two.as_str()),
+        ("try { error() } catch err:XPTY0004 { 1 }", "err:FOER0000"),
+        ("try { local:fails(2) } catch err:* { 1 }", two.as_str()),
+        ("try { $s + 1 } catch * { $m + 1 }", "err:XPTY0004"),
+        (
+            "typeswitch ($s) case xs:integer return 1 default $d return $d + 1",
+            "err:XPTY0004",
+        ),
+        (
+            "every $x as xs:string in $m satisfies true()",
+            "err:XPTY0004",
+        ),
+        ("some $x in $m satisfies ($x, $x)", "err:FORG0006"),
+        ("map { $m: 1 }", "err:XPTY0004"),
+        ("map { $s: 1, 'abc': 2 }", "err:XQDY0137"),
+        ("map { $n: 1, '12': 2 }", "err:XQDY0137"),
+        ("document { $n/@x }", "err:XPTY0004"),
+        ("<e>{document { $n/@x }}</e>", "err:XPTY0004"),
+        ("<e>{'x', document { 'y' }, $n/@x}</e>", "err:XQTY0024"),
+        (
+            "<e>{typeswitch ($n) case $a as element(a) return (<w>{$a/b}</w>, $a/@x) \
+             default return ()}</e>",
+            "err:XQTY0024",
+        ),
     ] {
         assert_eq!(error(&framed(body)), code, "{body}");
     }
+    // A default collation of its own, which the functions it calls do
+    // not have, and which whoever takes its items does not have either.
+    for (body, expected) in [
+        (
+            "{ $s = 'ABC', $s eq 'ABC', compare($s, 'ABC') }",
+            "true()\ntrue()\n0",
+        ),
+        (
+            "{ $m ! ($s = 'ABC') }, $s = 'ABC'",
+            "true()\ntrue()\ntrue()\nfalse()",
+        ),
+        ("{ local:same($s), $s = 'ABC' }", "false()\ntrue()"),
+        ("{ some $x in ('X', 'ABC') satisfies $x = $s }", "true()"),
+        ("{ try { error() } catch * { $s = 'ABC' } }", "true()"),
+        ("{ distinct-values(($s, 'ABC', 'x')) }", "\"abc\"\n\"x\""),
+    ] {
+        let body = format!("(# urdr:default-collation {CASELESS} #) {body}");
+        assert_eq!(value(&framed(&body)), expected, "{body}");
+    }
+    assert_eq!(
+        value(&framed(&format!(
+            "for $x in (# urdr:default-collation {CASELESS} #) {{ ($s, 'ABC') }} return $x = 'abc'"
+        ))),
+        "true()\nfalse()"
+    );
+    assert_eq!(
+        value(&framed(&format!(
+            "<e>{{(# urdr:default-collation {CASELESS} #) {{ \
+             if ($s = 'ABC') then <same/> else <other/> }}}}</e>"
+        ))),
+        "<e><same/></e>"
+    );
+    assert_eq!(
+        value(&framed(&format!(
+            "<e>{{(# urdr:default-collation {CASELESS} #) {{ <a/> }}, $s = 'ABC'}}</e>"
+        ))),
+        "<e><a/>false</e>"
+    );
+    assert_eq!(
+        value(&framed(&format!(
+            "<e>{{((# urdr:default-collation {CASELESS} #) {{ <a/>, <b/> }}) ! \
+             (if ($s = 'ABC') then <same/> else <other/>)}}</e>"
+        ))),
+        "<e><other/><other/></e>"
+    );
 }
 
 #[test]
@@ -561,6 +890,34 @@ fn nothing_is_computed_that_was_not_computed_before() {
         ),
         ("(($m, error()) ! (. * 2)) = 2", "true()"),
         ("some $x in ($m, error()) satisfies $x = 1", "true()"),
+        ("every $x in ($m, error()) satisfies $x gt 1", "false()"),
+        (
+            "some $x in $m, $y in ($x, error()) satisfies $y = 1",
+            "true()",
+        ),
+        (
+            "some $x in $m satisfies (if ($x = 2) then true() else if ($x = 3) then error() else false())",
+            "true()",
+        ),
+        // The result of a case is read as far as it is needed; the body
+        // of a `try` runs whole.
+        (
+            "(typeswitch ($o) case xs:integer return ($m, error()) default return ()) = 1",
+            "true()",
+        ),
+        ("(try { $m, error() } catch * { 0 }) = 1", "false()"),
+        ("exists(try { ($o, error()) } catch * { () })", "false()"),
+        ("(try { error() } catch * { ($m, error()) }) = 1", "true()"),
+        (
+            "typeswitch ($o) case xs:string return error() default return 'd'",
+            "\"d\"",
+        ),
+        ("exists(document { $m })", "true()"),
+        (
+            "head((# urdr:default-collation {C} #) { ($m, error()) })",
+            "1",
+        ),
+        ("map { 'a': $o }?b", ""),
         // A mapping that reads the size, whose input is collected first.
         (
             "boolean($ns ! (if (position() = last()) then error() else .))",
@@ -589,6 +946,7 @@ fn nothing_is_computed_that_was_not_computed_before() {
         ("error() + $e", "err"),
         ("$e eq error()", ""),
     ] {
+        let body = &body.replace("{C}", CASELESS);
         match both(&framed(body)) {
             Ok(v) => assert_eq!(v, expected, "{body}"),
             Err(_) => assert_eq!("err", expected, "{body}"),
@@ -657,6 +1015,53 @@ fn the_first_error_is_the_one_raised() {
         (
             "<e>{local:items(($o, error(xs:QName('local:a'))))}{map { 1: 1 }}</e>",
             "a",
+        ),
+        // A key before its value, an entry before the next, the check
+        // of a key before the value is computed.
+        (
+            "map { error(xs:QName('local:a')): error(xs:QName('local:b')) }",
+            "a",
+        ),
+        (
+            "map { 'k': error(xs:QName('local:a')), error(xs:QName('local:b')): 1 }",
+            "a",
+        ),
+        (
+            "map { 'k': 1, 'k': error(xs:QName('local:a')) }",
+            "err:XQDY0137",
+        ),
+        ("map { $m: error(xs:QName('local:a')) }", "err:XPTY0004"),
+        // The operand before a result, the body before a handler, a
+        // sequence before the condition.
+        (
+            "typeswitch (error(xs:QName('local:a'))) case xs:integer return \
+             error(xs:QName('local:b')) default return 1",
+            "a",
+        ),
+        (
+            "try { error(xs:QName('local:a')) } catch * { error(xs:QName('local:b')) }",
+            "b",
+        ),
+        (
+            "try { error(xs:QName('local:a')) } catch local:b { 1 }",
+            "a",
+        ),
+        (
+            "some $x in error(xs:QName('local:a')) satisfies error(xs:QName('local:b'))",
+            "a",
+        ),
+        (
+            "some $x in (1, error(xs:QName('local:a'))) satisfies error(xs:QName('local:b'))",
+            "b",
+        ),
+        (
+            "some $x as xs:string in ($o, error(xs:QName('local:a'))) satisfies true()",
+            "err:XPTY0004",
+        ),
+        ("document { error(xs:QName('local:a')), $n/@x }", "a"),
+        (
+            "document { $n/@x, error(xs:QName('local:a')) }",
+            "err:XPTY0004",
         ),
     ] {
         let expected = if expected.contains(':') {
@@ -730,6 +1135,20 @@ const IN_A_MODULE: &[&str] = &[
     "let $a := map { 1: 1 } return <e>{$a}</e>",
     "<e>{$o}</e>",
     "<e>{$m ! <i>{.}</i>}</e>",
+    // The steps a module's code has under its own default collation.
+    "try { $m + 1 } catch * { $err:code, $err:module, $s = 'ABC' }",
+    "try { m:fails(2) } catch err:NONE { 0 }",
+    "try { m:fails(2) } catch * { error($err:code, 'again') }",
+    "typeswitch ($n) case element(a) return m:item($s) default return ()",
+    "typeswitch ($s) case $v as xs:string return $v = 'ABC' default return ()",
+    "some $x in $m satisfies $s = 'ABC'",
+    "every $x in $m satisfies m:fails($x)",
+    "map { $s: $s = 'ABC' }?*",
+    "document { m:items($m) }",
+    "document { $n/@x }",
+    "<e>{document { m:items($m), $s = 'ABC' }}</e>",
+    "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) \
+     { $s = 'ABC', m:items($o) }",
 ];
 
 /// Where the main module puts the value `{V}` of the call.
@@ -892,15 +1311,31 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         "for $i in 1 to 200000 return 'xxxxxxxxxx'",
         "let $x := (1 to 200000) ! 'xxxxxxxxxx' return count($x)",
         "local:many((1 to 100000) ! 'xxxxxxxxxx')",
+        "try { (1 to 200000) ! 'xxxxxxxxxx' } catch * { 0 }",
+        "try { error() } catch * { (1 to 200000) ! 'xxxxxxxxxx' }",
+        "typeswitch ($o) case xs:integer return (1 to 200000) ! 'xxxxxxxxxx' default return ()",
+        "typeswitch ((1 to 200000) ! 'xxxxxxxxxx') case xs:string+ return 1 default return ()",
+        "typeswitch ((1 to 200000) ! 'xxxxxxxxxx') case $v as xs:string+ return $v default return ()",
+        "map { 'k': (1 to 200000) ! 'xxxxxxxxxx' }?k",
+        "map { (1 to 200000) ! 'xxxxxxxxxx': 1 }?*",
+        // Without a lookup around it, which has no step, the map is one.
+        "map:size(map { (1 to 200000) ! 'xxxxxxxxxx': 1 })",
+        "map:size(map { 'k': (1 to 200000) ! 'xxxxxxxxxx' })",
+        "document { (1 to 40000) ! <i>{.}</i> }/i",
+        "(# urdr:default-collation http://www.w3.org/2005/xpath-functions/collation/codepoint #) \
+         { (1 to 200000) ! 'xxxxxxxxxx' }",
     ];
+    let mut refused_at = std::collections::BTreeSet::new();
     for large in LARGE {
         for place in PLACES {
-            let q = framed(&place.replace("{V}", large));
-            let _ = both_with(&q, &NO_LIBRARIES, limited);
+            let q = framed_late(&place.replace("{V}", large));
+            if let Err(e) = both_with(&q, &NO_LIBRARIES, limited) {
+                refused_at.insert((e.span.start, e.span.end));
+            }
         }
         // Refused where the whole value is wanted.
         let whole = both_with(
-            &framed(&format!("let $v := ({large}) return count($v)")),
+            &framed_late(&format!("let $v := ({large}) return count($v)")),
             &NO_LIBRARIES,
             limited,
         );
@@ -910,6 +1345,9 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
             "{large}"
         );
     }
+    // The refusals are told apart by their places: they are not all at
+    // the place of the query's body.
+    assert!(refused_at.len() > 20, "{refused_at:?}");
     // And a value under the limit is not.
     assert_eq!(
         both_with(
@@ -948,8 +1386,44 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         ("'zzz' = tokenize($h, ',')", "err"),
         ("tokenize($h, ',') = 'zzz'", "false()"),
         ("for $x in tokenize($h, ',') return ()", ""),
+        // The limit is not an error a query can catch.
+        ("try { concat($h, $h) } catch * { 0 }", "err"),
+        ("try { string-length($h) } catch * { 0 }", "800000"),
+        (
+            "try { error() } catch * { string-join(tokenize($h, ',')) }",
+            "err",
+        ),
+        ("try { error() } catch * { tokenize($h, ',') }", "err"),
+        (
+            "try { error() } catch * { tokenize($h, ',') ! string() }",
+            "err",
+        ),
+        (
+            "some $x in tokenize($h, ',') satisfies $x = 'zzz'",
+            "false()",
+        ),
+        (
+            "every $x in tokenize($h, ',') satisfies $x = 'aaa'",
+            "false()",
+        ),
+        (
+            "some $x in (let $t := tokenize($h, ',') return $t) satisfies $x = 'zzz'",
+            "err",
+        ),
+        ("map { 'k': tokenize($h, ',') }?k = 'zzz'", "err"),
+        ("map { concat($h, $h): 1 }?*", "err"),
+        (
+            "typeswitch (tokenize($h, ',')) case xs:string+ return 1 default return 2",
+            "err",
+        ),
+        (
+            "typeswitch ($h) case $v as xs:string return string-length($v) default return 2",
+            "800000",
+        ),
+        ("string-length(document { $h, $h })", "err"),
+        ("string-length(document { substring($h, 1, 10) })", "10"),
     ] {
-        let q = format!("declare function local:f($h) {{ {body} }}; local:f(.)");
+        let q = format!("declare function local:f($h) {{ {body} }}; local:f(.)[1], ()");
         match both_with(&q, &NO_LIBRARIES, given) {
             Ok(v) => assert_eq!(v, expected, "{body}"),
             Err(e) => {
@@ -990,6 +1464,25 @@ fn calls_are_counted_against_the_nesting_limit_as_before() {
         "declare function local:g($x) { <g>{$x}</g> }; \
          declare function local:f($n) { if ($n = 0) then () else <f>{local:g(local:f($n - 1))}</f> }; \
          count(local:f(N)//g)",
+        // The limit is not an error a query can catch.
+        "declare function local:f($n) { if ($n = 0) then 0 else \
+           try { 1 + local:f($n - 1) } catch * { -1 } }; local:f(N)",
+        "declare function local:f($n) { if ($n = 0) then 0 else \
+           try { error() } catch * { 1 + local:f($n - 1) } }; local:f(N)",
+        "declare function local:f($n) { typeswitch ($n) case xs:integer return \
+           if ($n = 0) then 0 else 1 + local:f($n - 1) default return () }; local:f(N)",
+        "declare function local:f($n) { typeswitch (if ($n = 0) then () else local:f($n - 1)) \
+           case empty-sequence() return 0 default $d return $d + 1 }; local:f(N)",
+        "declare function local:f($n) { if ($n = 0) then true() else \
+           some $x in (1, 2) satisfies local:f($n - 1) }; local:f(N)",
+        "declare function local:f($n) { if ($n = 0) then true() else \
+           every $x in local:f($n - 1) satisfies $x }; local:f(N)",
+        "declare function local:f($n) { if ($n = 0) then map { } else \
+           map { 'k': local:f($n - 1) } }; count(local:f(N))",
+        "declare function local:f($n) { document { if ($n = 0) then () else \
+           <a>{local:f($n - 1)}</a> } }; count(local:f(N)//a)",
+        "declare function local:f($n) { <a>{ if ($n = 0) then () else \
+           document { local:f($n - 1) } }</a> }; count(local:f(N)//a)",
     ];
     // Forty calls, one in another, need more stack than a test thread
     // has in a build without optimization.
@@ -1084,15 +1577,62 @@ fn every_variable_has_a_place_of_its_own() {
             "<e>{for $x in (for $y in $m return <i>{$y}</i>) return <j>{$x}</j>}</e>",
             "<e><j><i>1</i></j><j><i>2</i></j><j><i>3</i></j></e>",
         ),
-        // A function that calls itself has a frame for each call.
+        // The variables of a case, a handler and a quantifier.
+        (
+            "for $x in (try { for $y in $m return $y * 10 } catch * { 0 }) return $x + 1",
+            "11\n21\n31",
+        ),
+        (
+            "typeswitch ($m) case $v as xs:integer+ return \
+             (for $v in $v return $v * 2, count($v)) default return ()",
+            "2\n4\n6\n3",
+        ),
+        (
+            "some $x in $m satisfies (some $x in ($x + 1) satisfies $x = 4)",
+            "true()",
+        ),
+        (
+            "try { error(xs:QName('local:a'), 'A') } catch * { \
+             try { error(xs:QName('local:b'), 'B') } catch * { $err:description }, \
+             $err:description }",
+            "\"B\"\n\"A\"",
+        ),
+        (
+            "for $x in $m return (typeswitch ($x) case $x as xs:integer return $x * 10 \
+             default return (), $x)",
+            "10\n1\n20\n2\n30\n3",
+        ),
+        (
+            "for $x in (typeswitch ($m) case $v as xs:integer+ return $v default return ()) \
+             return (typeswitch ($x) case $v as xs:integer return $v + 1 default return ())",
+            "2\n3\n4",
+        ),
+        (
+            "(some $x in $m satisfies $x = 3, every $x in $m satisfies $x = 3, \
+             for $x in $m return $x)",
+            "true()\nfalse()\n1\n2\n3",
+        ),
+        (
+            "for $x in $m return (some $y in $m satisfies $y gt $x, $x)",
+            "true()\n1\ntrue()\n2\nfalse()\n3",
+        ),
+        // A function that calls itself has a frame for each call, also
+        // after an error was caught inside it.
         ("local:walk(3)", "3\n2\n1\n0\n1\n2\n3"),
+        ("local:caught(3)", "3\n2\n1\n\"two\"\n1\n2\n3"),
     ] {
         let q = FRAME
             .replace(
                 "{D}",
                 "declare function local:walk($n) { \
                    if ($n = 0) then 0 else \
-                   let $before := $n return ($before, local:walk($n - 1), $before) };",
+                   let $before := $n return ($before, local:walk($n - 1), $before) }; \
+                 declare function local:raises($n) { \
+                   if ($n = 0) then error(xs:QName('local:two'), 'two') else \
+                   let $before := $n return ($before, local:raises($n - 1)) }; \
+                 declare function local:caught($n) { \
+                   if ($n = 0) then try { local:raises(4) } catch * { $err:description } else \
+                   let $before := $n return ($before, local:caught($n - 1), $before) };",
             )
             .replace("{B}", body);
         assert_eq!(value(&q), expected, "{body}");
@@ -1124,6 +1664,30 @@ fn the_focus_is_the_one_of_the_step() {
             "1\n1\n2\n3",
         ),
         ("($m ! .) = 2 and (($m ! (. * 2)) = 6)", "true()"),
+        // The steps that pass the focus on, and a focus that is the one
+        // it was after an error was caught under another.
+        (
+            "$m ! (typeswitch (.) case $v as xs:integer return . + $v default return ())",
+            "2\n4\n6",
+        ),
+        (
+            "$ns ! (some $x in $m satisfies name(.) = 'q')",
+            "false()\ntrue()",
+        ),
+        ("$ns ! map { 'n': name(.) }?n", "\"p\"\n\"q\""),
+        ("$ns ! document { . }/*/name()", "\"p\"\n\"q\""),
+        (
+            "$ns ! (try { $m ! (if (. = 2) then error() else .) } catch * { name(.) }, name(.))",
+            "\"p\"\n\"p\"\n\"q\"\n\"q\"",
+        ),
+        (
+            "$m ! (try { local:name-of-focus() } catch * { . })",
+            "1\n2\n3",
+        ),
+        (
+            "<e>{$ns ! document { <i n='{name(.)}'/>, position() }}</e>",
+            "<e><i n=\"p\"/>1<i n=\"q\"/>2</e>",
+        ),
         // In the content of an element too.
         ("<e>{$m ! <i/>, .}</e>", "err"),
         (
@@ -1217,6 +1781,47 @@ fn attributes_come_first_as_xslt_has_them() {
                 first("attribute a { 1 }, text { $e }, attribute b { 2 }, text { $s }")
             ),
             "<e a=\"1\" b=\"2\">abc</e>",
+        ),
+        // A document node in the content gives its children, which end
+        // the attributes; while they are built the rules are not theirs.
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first("attribute a { 1 }, document { <f/> }, attribute b { 2 }")
+            ),
+            "err:XTDE0410",
+        ),
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first(
+                    "attribute a { 1 }, attribute a { 2 }, document { <f>{local:attr(1)}</f>, 'x' }"
+                )
+            ),
+            "<e a=\"2\"><f k=\"1\"/>x</e>",
+        ),
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first("document { <f/>, attribute a { 1 } }")
+            ),
+            "err:XPTY0004",
+        ),
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first(
+                    "typeswitch ($o) case xs:integer return (local:attr(1), local:attr(2)) default return ()"
+                )
+            ),
+            "<e k=\"2\"/>",
+        ),
+        (
+            format!(
+                "<e>{{{}}}</e>",
+                first("try { local:attr(1), local:attr(2) } catch * { () }")
+            ),
+            "<e k=\"2\"/>",
         ),
     ] {
         match both(&framed(&body)) {
@@ -1381,6 +1986,13 @@ fn a_cancelled_query_stops_at_the_next_call() {
         "trace(0, 'now'), $k ! local:one(.)",
         "<e>{trace(0, 'now'), $k ! local:item(.)}</e>",
         "let $x := trace(0, 'now') return $k ! (local:one(.) + $x)",
+        // A turn of a quantifier is a chance to stop too, and the stop is
+        // not an error a query can catch.
+        "trace(0, 'now'), (some $x in $k satisfies $x lt 0)",
+        "try { trace(0, 'now'), $k ! local:one(.) } catch * { 0 }",
+        "trace(0, 'now'), $k ! (typeswitch (.) case xs:integer return local:one(.) default return ())",
+        "trace(0, 'now'), $k ! map { 'k': local:one(.) }",
+        "<e>{trace(0, 'now'), $k ! document { local:item(.) }}</e>",
     ] {
         let q = format!(
             "declare function local:one($x) {{ $x + 1 }}; \
@@ -1402,6 +2014,11 @@ fn maps_rise_out_of_an_element_as_an_xslt_host_has_them() {
         "<e>{local:rises($m)}</e>",
         "<e>{for $x in $m return (map { '#rise': $x }, <i>{$x}</i>)}</e>",
         "<e>{map { 'other': 1 }}</e>",
+        "document { map { '#rise': 1 }, $o }",
+        "<e>{document { $o, map { '#rise': 1 } }}</e>",
+        "<e>{typeswitch ($o) case xs:integer return map { '#rise': $o } default return ()}</e>",
+        "<e>{try { error() } catch * { map { '#rise': $o } }}</e>",
+        "<e>{local:rises($m), document { local:rises($o) }}</e>",
     ];
     let declared =
         format!("{CALLED} declare function local:rises($x) {{ $x ! map {{ '#rise': . }} }};");
@@ -1454,6 +2071,15 @@ fn copied_nodes_keep_the_namespaces_the_prolog_says() {
         "let $y := <y xmlns:v='urn:v'><z/></y> \
          let $x := <e xmlns:u='urn:u'>{$y/z}</e> return $x/z ! in-scope-prefixes(.)",
         "let $x := <p:e>{($o, <c/>)}</p:e> return $x/c ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{document { <c/> }}</e> return $x/c ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{document { local:item($o) }}</e> \
+         return $x/i ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{typeswitch ($o) case xs:integer return <c/> \
+         default return ()}</e> return $x/c ! in-scope-prefixes(.)",
+        "let $x := <e xmlns:u='urn:u'>{try { <c/> } catch * { () }}</e> \
+         return $x/c ! in-scope-prefixes(.)",
+        "let $y := <y xmlns:v='urn:v'><z/></y> \
+         let $x := <e xmlns:u='urn:u'>{document { $y/z }}</e> return $x/z ! in-scope-prefixes(.)",
     ];
     let mut seen = std::collections::BTreeSet::new();
     for mode in [
@@ -1485,4 +2111,203 @@ fn copied_nodes_keep_the_namespaces_the_prolog_says() {
     }
     // The modes are told apart by these bodies.
     assert!(seen.len() > BODIES.len(), "{seen:?}");
+}
+
+#[test]
+fn a_document_node_of_another_module_is_copied_under_both_modes() {
+    // A library module makes a document node under its own
+    // `copy-namespaces` mode, and the main module, which keeps and
+    // inherits, puts it into an element. The node is copied twice: into
+    // the document under the module's mode, where `no-preserve` drops
+    // the namespace it does not use, and out of it under the main
+    // module's, where it inherits the namespace of the element. Only a
+    // document constructor that keeps and inherits itself gives its
+    // content to the element directly.
+    for (mode, expected) in [
+        ("preserve, inherit", "\"u\"\n\"v\"\n\"xml\""),
+        ("preserve, no-inherit", "\"u\"\n\"v\"\n\"xml\""),
+        ("no-preserve, inherit", "\"u\"\n\"xml\""),
+        ("no-preserve, no-inherit", "\"u\"\n\"xml\""),
+    ] {
+        let library: &'static str = Box::leak(
+            format!(
+                "module namespace c = 'urn:c'; \
+                 declare copy-namespaces {mode}; \
+                 declare function c:doc($n) {{ document {{ $n }} }}; \
+                 declare function c:late($n) {{ if (exists($n)) then document {{ $n }} else () }};"
+            )
+            .into_boxed_str(),
+        );
+        let libraries = Libraries(Box::leak(Box::new([("urn:c", library)])));
+        for call in ["c:doc($y/z)", "c:late($y/z)", "(1, c:doc($y/z))[2]"] {
+            let body = format!(
+                "let $y := <y xmlns:v='urn:v'><z/></y> \
+                 let $x := <e xmlns:u='urn:u'>{{ {call} }}</e> \
+                 return sort($x/z ! in-scope-prefixes(.))"
+            );
+            for q in [
+                format!("import module namespace c = 'urn:c'; {body}"),
+                format!(
+                    "import module namespace c = 'urn:c'; \
+                     declare function local:main() {{ {body} }}; local:main()"
+                ),
+            ] {
+                assert_eq!(
+                    both_with(&q, &libraries, DynamicContext::default).unwrap(),
+                    expected,
+                    "{mode}: {q}"
+                );
+            }
+        }
+    }
+}
+
+/// The places of a host that wrote the query up to offset `known` itself
+/// and generated the rest.
+#[derive(Debug)]
+struct Written {
+    known: u32,
+}
+
+impl ErrorPlaces for Written {
+    fn place(&self, span: Span) -> Option<ErrorPlace> {
+        (span.start < self.known).then(|| ErrorPlace {
+            module: "urn:written".into(),
+            line: span.start,
+            column: span.end - span.start,
+        })
+    }
+}
+
+#[test]
+fn a_handler_learns_the_place_of_the_error_from_the_host() {
+    // `$err:module`, `$err:line-number` and `$err:column-number` are what
+    // the host says of the place the error was raised at, and an error
+    // that a handler raises where the host knows no place stays an error
+    // of the place the caught one was raised at.
+    const BODIES: &[&str] = &[
+        "try { $s + 1 } catch * { $err:module, $err:line-number, $err:column-number }",
+        "try { local:fails(2) } catch * { $err:module, $err:line-number, $err:column-number }",
+        "try { $s + 1 } catch * { error($err:code, 'again') }",
+        "try { $s + 1 } catch * { error(xs:QName('local:other')) }",
+        "try { $s + 1 } catch * { $m ! error($err:code, 'again') }",
+        "try { $s + 1 } catch * { <e>{error($err:code, 'again')}</e> }",
+        "try { $s + 1 } catch * { local:fails(2) }",
+        "<e>{try { $s + 1 } catch * { 'x', $n/@x }}</e>",
+        "(try { $s + 1 } catch * { $m }) ! error(xs:QName('local:taker'))",
+        "for $x in (try { $s + 1 } catch * { $m }) return error(xs:QName('local:taker'))",
+        "try { try { $s + 1 } catch * { error($err:code, 'again') } } catch * { $err:line-number }",
+        "try { $s + 1 } catch err:XPTY0004 { try { error() } catch * { $err:line-number }, \
+         $err:line-number }",
+    ];
+    for body in BODIES {
+        let q = framed(body);
+        let length = u32::try_from(q.len()).unwrap();
+        let start = u32::try_from(q.find(body).unwrap()).unwrap();
+        // The host knows every place, none, the `try` and its body but
+        // not the handler, and the declarations before the body only.
+        let middle = start + u32::try_from(body.find(" catch").unwrap()).unwrap();
+        for known in [length, 0, middle, start] {
+            let _ = both_with(&q, &NO_LIBRARIES, || DynamicContext {
+                error_places: Some(Arc::new(Written { known })),
+                ..DynamicContext::default()
+            });
+        }
+    }
+    let run = |body: &str, written: usize| {
+        let q = framed(body);
+        let start = q.find(body).unwrap();
+        let known = u32::try_from(start + written).unwrap();
+        (
+            both_with(&q, &NO_LIBRARIES, || DynamicContext {
+                error_places: Some(Arc::new(Written { known })),
+                ..DynamicContext::default()
+            }),
+            u32::try_from(start).unwrap(),
+        )
+    };
+    // The addition is seven bytes after the start of the body.
+    let body = "try { $s + 1 } catch * { $err:module, $err:line-number, $err:column-number }";
+    let (told, start) = run(body, body.len());
+    assert_eq!(told.unwrap(), format!("\"urn:written\"\n{}\n6", start + 6));
+    let (untold, _) = run(body, 0);
+    assert_eq!(untold.unwrap(), "");
+    // Raised again by generated code: the error is one of the addition.
+    let body = "try { $s + 1 } catch * { error($err:code, 'again') }";
+    let (again, start) = run(body, 14);
+    let again = again.unwrap_err();
+    assert_eq!(again.message, "again");
+    assert_eq!(again.span.start, start + 6);
+    // Raised again by code the host wrote: an error of that code.
+    let (again, start) = run(body, body.len());
+    assert_eq!(again.unwrap_err().span.start, start + 25);
+    // An error of whoever takes the handler's items is not the handler's.
+    let body = "(try { $s + 1 } catch * { $m }) ! error(xs:QName('local:taker'))";
+    let (taker, start) = run(body, 15);
+    assert_eq!(taker.unwrap_err().span.start, start + 34);
+}
+
+#[test]
+fn a_default_collation_goes_with_the_code_and_not_with_the_items() {
+    // A library module compares without case and the main module by
+    // codepoint. Items handed from one to the other are compared under
+    // the collation of the code that compares them, whichever side
+    // computes them and however late.
+    let library: &'static str = Box::leak(
+        format!(
+            "module namespace l = 'urn:l'; \
+             declare default collation '{CASELESS}'; \
+             declare variable $l:v := 'A' = 'a'; \
+             declare function l:all() {{ ('A', 'a', 'b') }}; \
+             declare function l:pick() {{ ('A', 'a', 'b')[. = 'a'] }}; \
+             declare function l:picked() {{ for $x in ('A', 'a', 'b') where $x = 'a' return $x }}; \
+             declare function l:each($f) {{ for $x in ('A', 'a', 'b') where $f($x) return $x }}; \
+             declare function l:inline() {{ function() {{ 'A' = 'a' }} }}; \
+             declare function l:call($f) {{ $f() }}; \
+             declare function l:tried() {{ try {{ error() }} catch * {{ 'A' = 'a' }} }}; \
+             declare function l:switched($x) {{ typeswitch ($x) case xs:string return $x = 'a' \
+               default return () }}; \
+             declare function l:some($x) {{ some $y in $x satisfies $y = 'a' }};"
+        )
+        .into_boxed_str(),
+    );
+    let libraries = Libraries(Box::leak(Box::new([("urn:l", library)])));
+    for (body, expected) in [
+        ("count(l:pick())", "2"),
+        ("count(l:picked())", "2"),
+        ("count(l:all()[. = 'a'])", "1"),
+        ("count(l:each(function($x) { $x = 'a' }))", "1"),
+        ("count(for $x in l:pick() where $x = 'A' return $x)", "1"),
+        ("count(for $x in l:picked() where $x = 'A' return $x)", "1"),
+        ("l:picked() ! (. = 'A')", "true()\nfalse()"),
+        ("l:inline()()", "true()"),
+        ("l:call(function() { 'A' = 'a' })", "false()"),
+        ("$l:v", "true()"),
+        ("l:tried(), 'A' = 'a'", "true()\nfalse()"),
+        (
+            "l:switched('A'), l:some('A'), 'A' = 'a'",
+            "true()\ntrue()\nfalse()",
+        ),
+        ("some $x in l:all() satisfies $x = 'B'", "false()"),
+        (
+            "<e>{l:picked() ! <i>{. = 'A'}</i>}</e>",
+            "<e><i>true</i><i>false</i></e>",
+        ),
+    ] {
+        // From the body of the query, and from a function of the main
+        // module, whose body runs from steps too.
+        for q in [
+            format!("import module namespace l = 'urn:l'; {body}"),
+            format!(
+                "import module namespace l = 'urn:l'; \
+                 declare function local:main() {{ {body} }}; local:main()"
+            ),
+        ] {
+            assert_eq!(
+                both_with(&q, &libraries, DynamicContext::default).unwrap(),
+                expected,
+                "{q}"
+            );
+        }
+    }
 }

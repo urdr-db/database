@@ -20,8 +20,8 @@ use urdr_xdm::AtomicValue;
 use urdr_xq_functions::BuiltinFunction;
 
 use urdr_xq_plan::{
-    ArithOp, Clause, Comparison, CopyNamespaces, LocalVar, NodeName, Occurrence, Op, OpKind,
-    SeqType, Span, StaticScope, UserFunction,
+    ArithOp, Catch, Clause, Comparison, CopyNamespaces, ErrorTest, LocalVar, NamedCases, NodeName,
+    Occurrence, Op, OpKind, SeqType, Span, StaticScope, TypeCase, UserFunction,
 };
 
 use crate::functions::ArgumentRule;
@@ -41,8 +41,8 @@ impl Body {
     pub(crate) fn runs(&self) -> bool {
         let mut step = &self.root;
         // The code of a library module is its body in its own static
-        // context.
-        while let StepKind::Scope { body, .. } = &step.kind {
+        // context, with its own default collation.
+        while let StepKind::Scope { body, .. } | StepKind::Collation { body, .. } = &step.kind {
             step = body;
         }
         !matches!(step.kind, StepKind::Old { .. })
@@ -66,6 +66,39 @@ pub(crate) enum Holds {
     Empty,
     /// `fn:count`.
     Count,
+}
+
+/// One case of a `typeswitch`, or its default.
+pub(crate) struct Case {
+    /// The types; the case matches if any does. The default has none.
+    pub(crate) types: Vec<SeqType>,
+    /// The place of the case variable.
+    pub(crate) place: Option<usize>,
+    /// The result.
+    pub(crate) body: Step,
+}
+
+/// One `catch` clause.
+pub(crate) struct Handler {
+    /// The error names it catches.
+    pub(crate) tests: Vec<ErrorTest>,
+    /// The places of `$err:code` and the other variables, in the order
+    /// of [`Catch::vars`].
+    pub(crate) places: Vec<usize>,
+    /// The handler.
+    pub(crate) body: Step,
+}
+
+/// One variable of a quantified expression.
+pub(crate) struct Ranging {
+    /// The variable's place in the frame.
+    pub(crate) place: usize,
+    /// The variable.
+    pub(crate) var: LocalVar,
+    /// The declared type.
+    pub(crate) ty: Option<SeqType>,
+    /// The sequence it ranges over.
+    pub(crate) input: Step,
 }
 
 /// What a [`Step`] does. Each kind but [`StepKind::Old`] is the operator
@@ -258,12 +291,58 @@ pub(crate) enum StepKind {
     },
     /// A text node constructor: its content.
     Text(Box<Step>),
+    /// A document constructor that copies no base URI.
+    Document {
+        /// The content.
+        content: Box<Step>,
+        /// The `copy-namespaces` mode for copied nodes.
+        copy: CopyNamespaces,
+    },
+    /// `map { key: value, … }`: the entries.
+    Map(Vec<(Step, Step)>),
+    /// `some $v in input satisfies cond`, or `every`.
+    Quantified {
+        /// `true` for `every`.
+        every: bool,
+        /// The variables, in order.
+        bindings: Vec<Ranging>,
+        /// The condition.
+        satisfies: Box<Step>,
+    },
+    /// `typeswitch (operand) case … default …`.
+    Typeswitch {
+        /// The value the cases are tried on.
+        operand: Box<Step>,
+        /// The cases, in order.
+        cases: Vec<Case>,
+        /// The table of the cases that each match one element of one
+        /// name ([`NamedCases`]).
+        named: Option<Arc<NamedCases>>,
+        /// The default.
+        default: Box<Case>,
+    },
+    /// `try { body } catch …`.
+    TryCatch {
+        /// The body, which runs whole before any of its items is handed
+        /// on.
+        body: Box<Step>,
+        /// The clauses, in order.
+        catches: Vec<Handler>,
+    },
     /// The code of a library module: `body` in the static context
     /// `scope`. An error that leaves it is marked with the module.
     Scope {
         /// The static context.
         scope: Arc<StaticScope>,
         /// The code.
+        body: Box<Step>,
+    },
+    /// `body` with another default collation; `None` is the codepoint
+    /// collation.
+    Collation {
+        /// The collation URI.
+        uri: Option<Arc<str>>,
+        /// The expression.
         body: Box<Step>,
     },
 }
@@ -289,6 +368,8 @@ impl StepKind {
                 | StepKind::InstanceOf { .. }
                 | StepKind::Call { .. }
                 | StepKind::UserCall { .. }
+                | StepKind::Map(_)
+                | StepKind::Quantified { .. }
         )
     }
 
@@ -303,10 +384,12 @@ impl StepKind {
                 | StepKind::Let { .. }
                 | StepKind::For { .. }
                 | StepKind::SimpleMap { .. }
+                | StepKind::Typeswitch { .. }
                 | StepKind::Scope { .. }
+                | StepKind::Collation { .. }
                 | StepKind::UserCall { .. }
                 | StepKind::Call { lead: true, .. }
-        )
+        ) || matches!(self, StepKind::Document { copy, .. } if copy.preserve && copy.inherit)
     }
 }
 
@@ -497,8 +580,70 @@ impl Places<'_> {
                 value: value.iter().map(|v| self.step(v)).collect(),
             },
             OpKind::TextConstructor(content) => StepKind::Text(self.boxed(content)),
+            OpKind::DocumentConstructor {
+                content,
+                copy,
+                copy_base: None,
+            } => StepKind::Document {
+                content: self.boxed(content),
+                copy: *copy,
+            },
+            OpKind::MapConstructor(entries) => StepKind::Map(
+                entries
+                    .iter()
+                    .map(|(k, v)| (self.step(k), self.step(v)))
+                    .collect(),
+            ),
+            OpKind::Quantified {
+                every,
+                bindings,
+                satisfies,
+            } => {
+                let outer = self.scope.len();
+                let bindings = bindings
+                    .iter()
+                    .map(|(var, ty, input)| {
+                        // A sequence is computed before its variable is
+                        // in scope.
+                        let input = self.step(input);
+                        Ranging {
+                            place: self.bind(var),
+                            var: var.clone(),
+                            ty: ty.clone(),
+                            input,
+                        }
+                    })
+                    .collect();
+                let satisfies = self.boxed(satisfies);
+                self.scope.truncate(outer);
+                StepKind::Quantified {
+                    every: *every,
+                    bindings,
+                    satisfies,
+                }
+            }
+            OpKind::Typeswitch {
+                operand,
+                cases,
+                named,
+                default_var,
+                default,
+            } => StepKind::Typeswitch {
+                operand: self.boxed(operand),
+                cases: cases.iter().map(|c| self.case(c)).collect(),
+                named: named.clone(),
+                default: Box::new(self.case_of(&[], default_var.as_ref(), default)),
+            },
+            OpKind::TryCatch { body, catches } => StepKind::TryCatch {
+                body: self.boxed(body),
+                catches: catches.iter().map(|c| self.handler(c)).collect(),
+            },
             OpKind::Scope { scope, body } => StepKind::Scope {
                 scope: Arc::clone(scope),
+                body: self.boxed(body),
+            },
+            OpKind::Collation { uri, body } => StepKind::Collation {
+                uri: uri.clone(),
                 body: self.boxed(body),
             },
             _ => self.old(op),
@@ -506,6 +651,38 @@ impl Places<'_> {
         Step {
             kind,
             span: op.span,
+        }
+    }
+
+    /// A case of a `typeswitch`.
+    fn case(&mut self, case: &TypeCase) -> Case {
+        self.case_of(&case.types, case.var.as_ref(), &case.ret)
+    }
+
+    /// A case of a `typeswitch` or its default: the variable is in scope
+    /// in the result only.
+    fn case_of(&mut self, types: &[SeqType], var: Option<&LocalVar>, ret: &Op) -> Case {
+        let outer = self.scope.len();
+        let place = var.map(|v| self.bind(v));
+        let body = self.step(ret);
+        self.scope.truncate(outer);
+        Case {
+            types: types.to_vec(),
+            place,
+            body,
+        }
+    }
+
+    /// A `catch` clause: its variables are in scope in the handler only.
+    fn handler(&mut self, catch: &Catch) -> Handler {
+        let outer = self.scope.len();
+        let places = catch.vars.iter().map(|v| self.bind(v)).collect();
+        let body = self.step(&catch.body);
+        self.scope.truncate(outer);
+        Handler {
+            tests: catch.tests.clone(),
+            places,
+            body,
         }
     }
 

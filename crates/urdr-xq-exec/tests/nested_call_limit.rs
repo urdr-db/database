@@ -152,6 +152,25 @@ const RECURSIONS: &[(&str, &str, &str)] = &[
            string(<a>{ local:f($n - 1) }</a>) }; string-length(local:f(N))",
         "0",
     ),
+    (
+        "in a typeswitch",
+        "declare function local:f($n) { typeswitch ($n) case xs:string return 0
+           default $d return if ($d = 0) then 0 else local:f($d - 1) }; local:f(N)",
+        "0",
+    ),
+    (
+        "in a quantifier",
+        "declare function local:f($n) { if ($n = 0) then 0 else
+           if (some $x in 1 satisfies local:f($n - 1) = 0) then 0 else 1 }; local:f(N)",
+        "0",
+    ),
+    (
+        "in a document node",
+        "declare function local:f($n) {
+           document { if ($n = 0) then () else <a>{ local:f($n - 1) }</a> } };
+         count(local:f(N)//a)",
+        "N",
+    ),
 ];
 
 fn recursion(query: &str, n: usize) -> String {
@@ -207,7 +226,7 @@ fn every_kind_of_recursion_stops_before_the_stack_runs_out() {
 #[test]
 fn calls_nest_as_deeply_as_the_stack_allows() {
     // More than the 200 of a thread that says nothing. A level of this
-    // function takes about 80 KB in a debug build.
+    // function takes about 19 KB in a debug build.
     let (_, query, _) = RECURSIONS[0];
     let q = recursion(query, 1000);
     assert_eq!(
@@ -236,6 +255,10 @@ fn prepared_bodies_nest_as_deeply_as_the_old_way() {
         "in a FLWOR expression",
         "in a simple map",
         "in try",
+        "in a map and an array",
+        "in a typeswitch",
+        "in a quantifier",
+        "in a document node",
     ] {
         let which = RECURSIONS
             .iter()

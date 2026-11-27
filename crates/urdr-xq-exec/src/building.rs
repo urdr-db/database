@@ -105,6 +105,29 @@ impl<'a> Run<'a> {
                     self.cx.scope = outer;
                     out.map_err(|e| e.raised_in(scope.module.as_ref()))
                 }
+                StepKind::Collation { .. } => self.build_collation(step, b, w, previous_atomic),
+                // The case is chosen as `push` chooses it; its result is
+                // built here like the branch of a conditional.
+                StepKind::Typeswitch {
+                    operand,
+                    cases,
+                    named,
+                    default,
+                } => {
+                    step = self.case(operand, cases, named.as_deref(), default)?;
+                    continue;
+                }
+                // A document node in the content gives its children, so
+                // its content is built as the children of the open node.
+                StepKind::Document {
+                    content,
+                    copy: within,
+                } if within.preserve && within.inherit && b.takes_document(self.cx.scope()) => {
+                    *previous_atomic = false;
+                    b.leading_ends(w.copy, w.at)
+                        .map_err(|e| placed(e, &self.cx, w.outer))?;
+                    self.build_document(content, *within, b)
+                }
                 StepKind::Element { .. } => {
                     *previous_atomic = false;
                     b.leading_ends(w.copy, w.at)
@@ -234,6 +257,50 @@ impl<'a> Run<'a> {
         .map(|_| ())
     }
 
+    /// [`Self::build`] for an expression with a default collation of its
+    /// own. Not part of `build`, whose frame every level of a recursion
+    /// through a constructor pays for.
+    #[inline(never)]
+    fn build_collation(
+        &mut self,
+        step: &Step,
+        b: &mut Builder<'_>,
+        w: &Walk<'_>,
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        let StepKind::Collation { uri, body } = &step.kind else {
+            return Ok(());
+        };
+        let collation = crate::eval::collation_named(uri.as_deref(), &self.cx, step.span)?;
+        let outer = self.cx.collation.replace(collation);
+        let out = self.build(body, b, w, previous_atomic);
+        self.cx.collation = outer;
+        out
+    }
+
+    /// [`Self::build`] for a document constructor whose content is built
+    /// as the children of the open node, under its own `copy-namespaces`
+    /// mode `within`.
+    #[inline(never)]
+    fn build_document(
+        &mut self,
+        content: &Step,
+        within: CopyNamespaces,
+        b: &mut Builder<'_>,
+    ) -> R<()> {
+        let open = b.document_within_opens(&self.cx);
+        let mut atomic = false;
+        let outer = self.cx.scope.clone();
+        let w = Walk {
+            outer: &outer,
+            copy: within,
+            at: content.span,
+        };
+        self.build(content, b, &w, &mut atomic)?;
+        b.document_within_closes(open);
+        Ok(())
+    }
+
     /// [`Self::build`] for an attribute or a text constructor.
     #[inline]
     fn build_node(
@@ -352,7 +419,10 @@ impl<'a> Run<'a> {
     }
 
     /// Adds one operand of an element constructor's content, as
-    /// [`Builder::content`] does.
+    /// [`Builder::content`] does. Part of [`Self::element`], so that an
+    /// element in the content of another takes one frame of the stack
+    /// and not two.
+    #[inline(always)]
     fn content(&mut self, step: &Step, b: &mut Builder<'_>, copy: CopyNamespaces) -> R<()> {
         match &step.kind {
             StepKind::Empty => Ok(()),
@@ -440,12 +510,21 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The element of the [`StepKind::Element`] `step` as a tree of its
-    /// own, as [`crate::construct::construct`] makes it. The maps that
-    /// rose out of its content are left in `risen`.
-    pub(crate) fn element_alone(&mut self, step: &Step, risen: &mut Vec<Item>) -> R<Item> {
-        let mut b = Builder::new(&self.cx, step.span)?;
-        self.element(step, &mut b, false)?;
-        b.finished(risen, step.span)
+    /// The element of the [`StepKind::Element`] `step`, or the document
+    /// of the [`StepKind::Document`] `step`, as a tree of its own, as
+    /// [`crate::construct::construct`] makes it. The maps that rose out
+    /// of its content are left in `risen`.
+    pub(crate) fn tree_alone(&mut self, step: &Step, risen: &mut Vec<Item>) -> R<Item> {
+        let span = step.span;
+        let mut b = Builder::new(&self.cx, span)?;
+        match &step.kind {
+            StepKind::Document { content, copy } => {
+                b.document_opens(span)?;
+                self.content(content, &mut b, *copy)?;
+                b.document_closes(span)?;
+            }
+            _ => self.element(step, &mut b, false)?,
+        }
+        b.finished(risen, span)
     }
 }

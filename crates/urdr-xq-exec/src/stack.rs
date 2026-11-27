@@ -3,8 +3,8 @@
 //!
 //! Every nested call takes stack, and a stack that overflows aborts the
 //! whole process. How much one level takes depends on what the function
-//! does between being called and calling again: 6 to 22 KB in a release
-//! build and 35 to 150 KB in a debug build, for the seventeen kinds of
+//! does between being called and calling again: 2.5 to 22 KB in a release
+//! build and 14 to 150 KB in a debug build, for the twenty kinds of
 //! recursion in `tests/nested_call_limit.rs`. A count of levels therefore
 //! protects a stack only if it is set for the costliest kind, and then
 //! stops the others long before they need to stop. So a thread that knows

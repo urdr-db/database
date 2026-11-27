@@ -1102,14 +1102,14 @@ and half of a stack that has less than twice that). The reserve is for
 what one function body puts on the stack before it calls again: a body
 nested as deeply as the parser accepts takes up to 1.7 MiB in a release
 build. A query so nests its calls as deeply as the stack allows: on a
-16 MiB stack, in a release build, about 4,000 levels of a function that
-adds one to its own result, about 5,600 of one that builds an element
+16 MiB stack, in a release build, about 4,200 levels of a function that
+adds one to its own result, about 5,500 of one that builds an element
 around its own call and about 700 of one that calls itself inside a map
 and an array, where the count allows 200 of each. And a function whose
 levels are large stops in time, which a count cannot promise: one level
-takes from 2.5 to 20 KB in a release build and from 14 to 150 KB in a
+takes from 2.5 to 22 KB in a release build and from 14 to 150 KB in a
 debug build, by what the function does between being called and calling
-again, so 200 levels are anything from 0.5 to 4 MiB (3 to 30 MiB in a
+again, so 200 levels are anything from 0.5 to 4.4 MiB (3 to 30 MiB in a
 debug build). A body that runs from its prepared steps
 ([prepared function bodies](#prepared-function-bodies)) takes less stack
 for a level than the same body did before: the first of these functions
@@ -1147,7 +1147,7 @@ that Rust or Tokio starts by default is not enough for 200 levels in a
 release build). A host that sets `max_call_depth` gets its count on
 either kind of thread: the QT3 runner, whose thread has a 1 GB stack,
 allows 20,000 levels.
-`crates/urdr-xq-exec/tests/nested_call_limit.rs` runs seventeen kinds of
+`crates/urdr-xq-exec/tests/nested_call_limit.rs` runs twenty kinds of
 recursion without end on threads whose stack is exactly what they say.
 
 The built-ins that take functions (`for-each`, `filter`, `fold-left`,
@@ -1226,7 +1226,13 @@ library module and calls of declared functions are gone through, and an
 element, attribute or text constructor found there writes into the tree
 that is being built. `urdr:attributes-first` of one argument, which XSLT
 puts around the content of the elements it makes, is gone through under
-its rules too.
+its rules too. So are the case of a `typeswitch` that is taken and an
+expression under a default collation of its own. A document constructor
+found there gives its children to the open node without a tree of its
+own in between, when the namespaces of a copy are kept and inherited
+(the defaults). A `try` is not gone through: its body is built as a
+value of its own first, so that nothing of a body that fails is left in
+the open node.
 
 These operators have steps: literals, local variables, the context item,
 the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
@@ -1234,13 +1240,25 @@ the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
 expressions of `let`, `for` and `where` clauses, arithmetic, general and
 value comparisons, `instance of`, a call of a built-in function that the
 library answers from its arguments, a call of a declared function, the
-simple map, the code of a library module, and element, attribute and
-text constructors whose name is written in the query. Every other
+simple map, the code of a library module, element, attribute and text
+constructors whose name is written in the query, `try` with its `catch`
+clauses, `typeswitch`, `some` and `every`, map constructors, document
+constructors and an expression under a default collation of its own
+(the code of a module whose default collation is not the query's, and
+the `urdr:default-collation` pragma). Every other
 operator is kept as it is (`StepKind::Old`) with the list of the
 variables it reads, and runs as described above, with those variables
 bound for it from their places. A body is so prepared whatever it holds,
 and operators get steps one kind at a time. A body whose outermost
 operator has no step is not run from steps.
+
+A `try` runs its whole body before it hands any item on, and a run goes
+on after an error that a clause caught. Every step so puts back what it
+changed (the focus, the static context, the collation, the frames of
+the calls it made) when it fails as when it ends. The variables of a
+`catch` clause have places like any other. An error no clause may catch
+(the memory limit, the time limit, a cancellation) leaves the `try` as
+it is.
 
 Only function bodies run this way so far; the body of the query itself
 runs as before. And only under the rules of version 3.1 without XPath
@@ -1259,6 +1277,18 @@ function body, an argument, an operand, a condition, a `let`, a loop,
 the content of an element, an attribute value, the code of a module) and
 compares the whole answer, or the whole error, with what
 `old_evaluation` gives.
+
+An error that stops the query (the memory limit, the time limit, a
+cancellation) names the expression where it was found. The old way
+named an expression around it in some shapes: where the value of a call
+or of a `try` was collected, the stop was found a second time when the
+collecting began, and that second error, at the place of the collecting
+expression, was the one raised. The steps count before they run, so
+they named the first place from the start, and the two ways differed
+there without a test that saw it. Now a collecting expression of the
+old way raises the error its stream begins with (`eval::reservation`),
+both ways name the same place, and the test of the memory limit
+compares the places.
 
 When this came in (26 Nov 2026), a template of a stylesheet cost 29%
 fewer instructions, a call from one function's body to another 32% fewer

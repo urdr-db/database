@@ -32,11 +32,11 @@ pub(crate) type R<T> = Result<T, DynamicError>;
 /// Collects `items`, counting each against the query's memory limit. The
 /// items stay counted while the returned reservation lives.
 pub(crate) fn collect(
-    items: Items<'_>,
+    mut items: Items<'_>,
     ctx: &DynamicContext,
     span: Span,
 ) -> R<(Vec<Item>, Reservation)> {
-    let mut held = ctx.interrupt.reserve(0, span)?;
+    let mut held = reservation(&mut items, ctx, span)?;
     let mut out = Vec::new();
     for item in items {
         let item = item?;
@@ -44,6 +44,33 @@ pub(crate) fn collect(
         out.push(item);
     }
     Ok((out, held))
+}
+
+/// A reservation to count the items of `items` in, for an expression at
+/// `span`. A stream is often made by running part of its expression at
+/// once: a call runs before what it returned is handed on. If that
+/// stopped the query (the memory limit, the time limit, a cancellation),
+/// the stream begins with the error that says where, and that error is
+/// the one to raise, not one at `span`.
+#[inline]
+fn reservation(items: &mut Items<'_>, ctx: &DynamicContext, span: Span) -> R<Reservation> {
+    match ctx.interrupt.reserve(0, span) {
+        Ok(held) => Ok(held),
+        Err(stopped) => Err(first_stop(items, stopped)),
+    }
+}
+
+/// The error to raise when the query was `stopped` before `items` were
+/// collected: the one `items` begins with if it is the same stop.
+#[cold]
+#[inline(never)]
+fn first_stop(items: &mut Items<'_>, stopped: DynamicError) -> DynamicError {
+    match items.next() {
+        Some(Err(first)) if first.namespace == stopped.namespace && first.code == stopped.code => {
+            first
+        }
+        _ => stopped,
+    }
 }
 
 /// Hands out collected items, keeping them counted until it is dropped.
@@ -1384,8 +1411,8 @@ fn few_of(asked: bool, op: &Op, cx: &Cx<'_>) -> R<Few> {
 }
 
 /// [`collect`] for [`few`].
-fn collect_few(items: Items<'_>, ctx: &DynamicContext, span: Span) -> R<Few> {
-    let mut held = ctx.interrupt.reserve(0, span)?;
+fn collect_few(mut items: Items<'_>, ctx: &DynamicContext, span: Span) -> R<Few> {
+    let mut held = reservation(&mut items, ctx, span)?;
     let mut one = None;
     let mut out = Vec::new();
     for item in items {
@@ -1977,12 +2004,9 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
             },
         ),
         OpKind::Collation { uri, body } => {
-            let collation = match uri {
-                None => Collation::codepoint(),
-                Some(u) => match cx.q.find_collation(u) {
-                    Ok(c) => c,
-                    Err(e) => return fail(DynamicError::w3c("FOCH0002", e.to_string(), span)),
-                },
+            let collation = match collation_named(uri.as_deref(), &cx, span) {
+                Ok(c) => c,
+                Err(e) => return fail(e),
             };
             eval(
                 body,
@@ -4278,12 +4302,13 @@ pub(crate) fn type_case<'a>(
 /// the case that matches it, or else the cases still to be tried in
 /// order. Each case of the table matches one element of its name and
 /// nothing else, so for an element of another name, and for a value that
-/// is not one element, those are the cases after the table's.
-pub(crate) fn named_case<'a>(
+/// is not one element, those are the cases after the table's. `cases`
+/// are the cases of the typeswitch in the form the caller runs them.
+pub(crate) fn named_case<'a, C>(
     named: &NamedCases,
-    cases: &'a [TypeCase],
+    cases: &'a [C],
     value: &[Item],
-) -> (Option<&'a TypeCase>, &'a [TypeCase]) {
+) -> (Option<&'a C>, &'a [C]) {
     let rest = cases.get(named.count..).unwrap_or_default();
     let found = match value {
         [Item::Node(n)] if n.kind() == NodeKind::Element => n.name().and_then(|name| {
@@ -4295,36 +4320,40 @@ pub(crate) fn named_case<'a>(
     (found, rest)
 }
 
-/// Whether a catch clause's name tests match the error.
-fn catches(c: &Catch, e: &DynamicError) -> bool {
+/// The default collation an [`OpKind::Collation`] written at `span`
+/// names: `None` is the codepoint collation.
+pub(crate) fn collation_named(uri: Option<&str>, cx: &Cx<'_>, span: Span) -> R<Collation> {
+    match uri {
+        None => Ok(Collation::codepoint()),
+        Some(u) => {
+            cx.q.find_collation(u)
+                .map_err(|e| DynamicError::w3c("FOCH0002", e.to_string(), span))
+        }
+    }
+}
+
+/// Whether the name tests of a catch clause match the error.
+pub(crate) fn catches(tests: &[urdr_xq_plan::ErrorTest], e: &DynamicError) -> bool {
     let (namespace, code) = e.code_name();
-    c.tests.iter().any(|(ns, local)| {
+    tests.iter().any(|(ns, local)| {
         ns.as_deref().is_none_or(|ns| ns == namespace) && local.as_deref().is_none_or(|l| l == code)
     })
 }
 
-fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
-    // The whole body runs before anything is returned, so that an error
-    // anywhere in it is caught.
-    match few(body, &cx) {
-        Ok(Few::None) => empty(),
-        Ok(Few::One(item)) => one(item),
-        Ok(Few::Many(v)) => from_vec(v),
-        Err(e) => caught(e, clauses, cx),
-    }
+/// Whether a `catch` clause may catch `error` at all. Urdr's own errors
+/// (stopped queries, limits, missing features) are never caught: a query
+/// must not be able to hide them.
+pub(crate) fn may_be_caught(error: &DynamicError) -> bool {
+    !(error.global || (error.raised.is_none() && error.namespace == crate::URDR_NAMESPACE))
 }
 
-/// What a `try` gives whose body raised `error`: the value of the first
-/// clause that catches it, or the error.
-fn caught<'a>(error: DynamicError, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
-    // Urdr's own errors (stopped queries, limits, missing features) are
-    // never caught: a query must not be able to hide them.
-    if error.global || (error.raised.is_none() && error.namespace == crate::URDR_NAMESPACE) {
-        return fail(error);
-    }
-    let Some(clause) = clauses.iter().find(|c| catches(c, &error)) else {
-        return fail(error);
-    };
+/// What the variables of a `catch` clause are bound to for `error`, in
+/// the order of [`Catch::vars`], and the places of the main module's
+/// text if the error was raised in it ([`caught_again`]).
+pub(crate) fn caught_values<'a>(
+    error: &DynamicError,
+    cx: &Cx<'a>,
+) -> ([Sequence; 7], Option<&'a dyn crate::ErrorPlaces>) {
     let (code, value) = match &error.raised {
         Some(r) => (r.code.clone(), r.value.clone()),
         None => (
@@ -4342,7 +4371,7 @@ fn caught<'a>(error: DynamicError, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a
     // time. (An error that left a scope of the main module, such as a
     // pragma's, is marked as raised in no module with a place.)
     let places = match (&cx.q.ctx.error_places, cx.q.program) {
-        (Some(places), 0) if error.module().is_none() => Some(places),
+        (Some(places), 0) if error.module().is_none() => Some(&**places),
         _ => None,
     };
     let place = places.and_then(|p| p.place(error.span));
@@ -4363,25 +4392,54 @@ fn caught<'a>(error: DynamicError, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a
         column,
         Sequence::empty(),
     ];
+    (bound, places)
+}
+
+/// An error `e` of a `catch` clause that caught an error raised at
+/// `origin`. A clause may raise the error again under another code, as
+/// code the host generates does: raised where the host knows no place,
+/// it stays an error of the place it was first raised in.
+pub(crate) fn caught_again(
+    mut e: DynamicError,
+    places: &dyn crate::ErrorPlaces,
+    origin: Span,
+) -> DynamicError {
+    if e.module().is_none() && places.place(e.span).is_none() {
+        e.span = origin;
+    }
+    e
+}
+
+fn try_catch<'a>(body: &'a Op, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
+    // The whole body runs before anything is returned, so that an error
+    // anywhere in it is caught.
+    match few(body, &cx) {
+        Ok(Few::None) => empty(),
+        Ok(Few::One(item)) => one(item),
+        Ok(Few::Many(v)) => from_vec(v),
+        Err(e) => caught(e, clauses, cx),
+    }
+}
+
+/// What a `try` gives whose body raised `error`: the value of the first
+/// clause that catches it, or the error.
+fn caught<'a>(error: DynamicError, clauses: &'a [Catch], cx: Cx<'a>) -> Items<'a> {
+    if !may_be_caught(&error) {
+        return fail(error);
+    }
+    let Some(clause) = clauses.iter().find(|c| catches(&c.tests, &error)) else {
+        return fail(error);
+    };
+    let (bound, places) = caught_values(&error, &cx);
     let mut env = cx.env.clone();
     for (v, value) in clause.vars.iter().zip(bound) {
         env = env.bind(v.id, value);
     }
     let value = eval(&clause.body, cx.with_env(env));
-    // A clause may raise the error again under another code, as code the
-    // host generates does: raised where the host knows no place, it stays
-    // an error of the place it was first raised in.
     match places {
         Some(places) => {
             let origin = error.span;
-            Box::new(value.map(move |r| {
-                r.map_err(|mut e| {
-                    if e.module().is_none() && places.place(e.span).is_none() {
-                        e.span = origin;
-                    }
-                    e
-                })
-            }))
+            Box::new(value.map(move |r| r.map_err(|e| caught_again(e, places, origin))))
         }
         _ => value,
     }
