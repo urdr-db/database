@@ -53,6 +53,7 @@ mod schema_xpath;
 mod simple_content;
 mod single_values;
 mod static_scope;
+mod tree_places;
 mod truth_values;
 mod typed;
 mod typed_update;

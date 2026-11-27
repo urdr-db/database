@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::annotation::TypeAnnotation;
 use crate::atomic::AtomicType;
 use crate::node::{NodeHandle, NodeKey, NodeKind, TreeId, TreeSource, UnparsedEntity};
+use crate::place::{Place, TreeMark};
 use crate::qname::QName;
 
 /// The node `node` in a copy of its tree without type annotations, or
@@ -25,7 +26,7 @@ pub fn strip_type_annotations(node: &NodeHandle) -> NodeHandle {
         return node.clone();
     }
     let stripped = Untyped {
-        id: TreeId::fresh(),
+        mark: TreeMark::fresh(),
         inner: Arc::clone(tree),
     };
     NodeHandle::new(Arc::new(stripped), node.key())
@@ -68,13 +69,17 @@ fn is_typed(tree: &dyn TreeSource) -> bool {
 /// A tree seen without its type annotations.
 #[derive(Debug)]
 struct Untyped {
-    id: TreeId,
+    mark: TreeMark,
     inner: Arc<dyn TreeSource>,
 }
 
 impl TreeSource for Untyped {
     fn tree_id(&self) -> TreeId {
-        self.id
+        self.mark.id()
+    }
+
+    fn place(&self) -> Option<&Place> {
+        self.mark.place()
     }
 
     fn root(&self) -> NodeKey {

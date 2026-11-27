@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use urdr_xdm::{
     AtomicType, AtomicValue, Item, NodeHandle, NodeKey, NodeKind, QName, Sequence, TreeId,
-    TreeSource, TypeAnnotation,
+    TreeMark, TreeSource, TypeAnnotation,
 };
 
 use super::components::{
@@ -147,7 +147,7 @@ fn run(
             let inner = Arc::clone(node.tree());
             let added = Added::new(&inner, Vec::new());
             let tree: Arc<dyn TreeSource> = Arc::new(ValidatedTree {
-                id: TreeId::fresh(),
+                mark: TreeMark::fresh(),
                 inner,
                 info: std::mem::take(&mut v.info),
                 added,
@@ -196,7 +196,7 @@ fn run(
     let inner = Arc::clone(node.tree());
     let added = Added::new(&inner, std::mem::take(&mut v.defaulted));
     let tree: Arc<dyn TreeSource> = Arc::new(ValidatedTree {
-        id: TreeId::fresh(),
+        mark: TreeMark::fresh(),
         inner,
         info: std::mem::take(&mut v.info),
         added,
@@ -217,7 +217,7 @@ fn run(
 /// keep their types. Comments and processing instructions are left out, as
 /// by default (bug 13935).
 struct Subtree {
-    id: TreeId,
+    mark: TreeMark,
     inner: Arc<dyn TreeSource>,
     root: NodeKey,
     /// For the tree a type alternative's test sees (§3.12.4): the
@@ -228,7 +228,7 @@ struct Subtree {
 
 impl fmt::Debug for Subtree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Subtree({:?})", self.id)
+        write!(f, "Subtree({:?})", self.mark.id())
     }
 }
 
@@ -251,7 +251,11 @@ impl Subtree {
 
 impl TreeSource for Subtree {
     fn tree_id(&self) -> TreeId {
-        self.id
+        self.mark.id()
+    }
+
+    fn place(&self) -> Option<&urdr_xdm::Place> {
+        self.mark.place()
     }
 
     fn root(&self) -> NodeKey {
@@ -607,7 +611,7 @@ impl Validator<'_> {
                 continue;
             };
             let root: Arc<dyn TreeSource> = Arc::new(Subtree {
-                id: TreeId::fresh(),
+                mark: TreeMark::fresh(),
                 inner: Arc::clone(tree),
                 root: node.key(),
                 childless: None,
@@ -714,7 +718,7 @@ impl Validator<'_> {
             }
         }
         let tree: Arc<dyn TreeSource> = Arc::new(Subtree {
-            id: TreeId::fresh(),
+            mark: TreeMark::fresh(),
             inner: Arc::clone(node.tree()),
             root: node.key(),
             childless: Some(attributes),
@@ -2058,7 +2062,7 @@ fn stripped_string_value(
 /// A tree that validation produced: the input's nodes with what
 /// validation found about each.
 struct ValidatedTree {
-    id: TreeId,
+    mark: TreeMark,
     inner: Arc<dyn TreeSource>,
     info: HashMap<NodeKey, NodeInfo>,
     added: Added,
@@ -2186,7 +2190,7 @@ impl ValidatedTree {
 impl fmt::Debug for ValidatedTree {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ValidatedTree")
-            .field("id", &self.id)
+            .field("id", &self.mark.id())
             .field("nodes", &self.info.len())
             .finish_non_exhaustive()
     }
@@ -2194,7 +2198,11 @@ impl fmt::Debug for ValidatedTree {
 
 impl TreeSource for ValidatedTree {
     fn tree_id(&self) -> TreeId {
-        self.id
+        self.mark.id()
+    }
+
+    fn place(&self) -> Option<&urdr_xdm::Place> {
+        self.mark.place()
     }
 
     fn root(&self) -> NodeKey {

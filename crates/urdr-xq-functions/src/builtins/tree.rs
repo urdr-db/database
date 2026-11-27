@@ -172,7 +172,13 @@ fn generate_id(node: &NodeHandle) -> String {
         let hex: String = prefix.bytes().map(|b| format!("{b:02x}")).collect();
         return format!("{}x{hex}", generate_id(element));
     }
-    format!("d{}n{}", node.tree().tree_id().get(), node.key().0)
+    // The tree's part comes from where the tree was made when a query's
+    // work is divided, so that it is the same at every run.
+    format!(
+        "{}n{}",
+        urdr_xdm::place::tree_name(node.tree().as_ref()),
+        node.key().0
+    )
 }
 
 /// `fn:lang($testlang, $node)`: whether the language declared by the
