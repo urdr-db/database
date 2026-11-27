@@ -220,6 +220,10 @@ pub(crate) struct Wide {
     /// ([`crate::keyed`]), for the threads that have not: a thread
     /// started for a loop would otherwise build each again.
     pub(crate) indexes: Held<crate::keyed::SharedIndexes>,
+    /// What the run has measured of the loops it divided: whether
+    /// several threads were faster there than one
+    /// ([`crate::division::Sites`]).
+    pub(crate) sites: Held<crate::division::Sites>,
 }
 
 /// What one thread keeps for one program of its run: what is read too
@@ -384,6 +388,7 @@ impl Shared {
                 ctx.shared_cores.clone(),
             )),
             indexes: Held::default(),
+            sites: Held::default(),
         });
         Shared::of(wide, pending)
     }

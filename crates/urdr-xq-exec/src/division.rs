@@ -65,10 +65,10 @@
 //! ([`urdr_xdm::Place::skip`]).
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use urdr_xdm::{Item, Place, PlaceScope, Sequence};
 use urdr_xq_plan::{LocalVar, SeqType, Span};
@@ -101,6 +101,16 @@ const REST: u64 = 4096;
 /// divided: below it, recording a turn and handing it on costs more
 /// than the turn.
 const TURNS: u64 = 128;
+
+/// How many checks of the stop signal the thread that came to a loop
+/// makes on its own, with the clock read before and after, before
+/// threads are started for the loop: the pace the divided loop is then
+/// held against ([`Pace`]).
+const ALONE: u64 = 1024;
+
+/// The shortest time a loop has been divided for before it is judged:
+/// threads that were just started have done little yet.
+const JUDGED_FROM: Duration = Duration::from_millis(2);
 
 /// How long a thread waits for another before it looks at its own stop
 /// signal again.
@@ -431,6 +441,71 @@ pub(crate) struct Each<'s> {
     pub(crate) body: &'s Step,
 }
 
+/// How fast one thread ran the turns of a loop before threads were
+/// started for it: so many checks of the stop signal in so many
+/// nanoseconds. A divided loop is held against it, because several
+/// threads are not always faster than one: turns that write to what the
+/// run shares wait for each other, and turns that read the same
+/// document count its node handles on one counter, which every thread
+/// then waits for.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Pace {
+    checks: u64,
+    ns: u64,
+}
+
+impl Pace {
+    /// How long one thread would take for `work` checks, in
+    /// nanoseconds.
+    fn alone(self, work: u64) -> u64 {
+        let ns = u128::from(work) * u128::from(self.ns) / u128::from(self.checks.max(1));
+        u64::try_from(ns).unwrap_or(u64::MAX)
+    }
+}
+
+/// Whether work that one thread would take `alone` nanoseconds for, and
+/// that took `ns` on several, pays for its threads: it must be a fifth
+/// faster at least. Anything less is within what the measure is off by,
+/// and the threads are better left to another loop or another query.
+fn pays(alone: u64, ns: u64) -> bool {
+    u128::from(alone) * 5 >= u128::from(ns) * 6
+}
+
+/// What a run has measured of one loop, over every time it was divided.
+#[derive(Debug, Default)]
+pub(crate) struct Site {
+    /// How long one thread would have taken, by its pace before each
+    /// division.
+    alone: u64,
+    /// How long the divided loop took.
+    ns: u64,
+    /// Threads did not pay here: the loop is not divided again in this
+    /// run.
+    no: bool,
+}
+
+/// What a run has measured of its loops, by the address of the step
+/// each one's turns run.
+pub(crate) type Sites = HashMap<usize, Site>;
+
+/// The pace a divided loop is held against, and from when.
+struct Judge {
+    pace: Pace,
+    since: Instant,
+}
+
+/// What [`Run::turns`] knows of the pace of the thread that runs it.
+enum Alone {
+    /// Nothing: the loop has not been worth dividing so far.
+    Unasked,
+    /// It is being measured: the clock and the work when that began.
+    Timing(Instant, u64),
+    /// It is known; `None` where the host says threads are always
+    /// worth starting ([`DynamicContext::cores_from`] 0), and nothing is
+    /// measured.
+    Known(Option<Pace>),
+}
+
 /// What [`Run::turns`] asks of the loop it runs.
 pub(crate) enum Out<'o> {
     /// Run the body for the turn that was just begun, in place: its
@@ -488,6 +563,17 @@ struct Turns {
     /// still ran and wait: so that turn is kept for the front, which
     /// then works as much as a helper does.
     kept: Option<usize>,
+    /// How many checks of the stop signal the turns that ended since
+    /// the loop was divided made, on whichever thread.
+    work: u64,
+    /// How many turns ended since the loop was divided.
+    ended: usize,
+    /// The number of ended turns from which the loop is judged next.
+    judge_at: usize,
+    /// The loop was not faster on its threads than on one
+    /// ([`Loop::judge`]): the helpers take no more turns, and the front
+    /// runs the rest in place.
+    alone: bool,
 }
 
 /// A loop whose turns several threads run: what they tell each other.
@@ -503,6 +589,9 @@ pub(crate) struct Loop {
     /// ends: the thread that came to the loop counts them as its own
     /// ([`urdr_xdm::TreeId::made_for_here`]).
     made: AtomicU64,
+    /// What the loop is held against, unless the host says threads are
+    /// always worth starting.
+    judge: Option<Judge>,
 }
 
 impl Loop {
@@ -525,7 +614,7 @@ impl Loop {
     fn claim(&self) -> Option<usize> {
         let mut turns = self.lock();
         loop {
-            if turns.over || turns.next >= turns.len {
+            if turns.over || turns.alone || turns.next >= turns.len {
                 return None;
             }
             if turns.next - turns.front < WINDOW {
@@ -542,12 +631,15 @@ impl Loop {
         }
     }
 
-    /// A helper's turn has ended.
-    fn done(&self, turn: usize, tape: Vec<Entry>, out: R<()>) {
+    /// A helper's turn has ended, having made `work` checks of the stop
+    /// signal.
+    fn done(&self, turn: usize, tape: Vec<Entry>, out: R<()>, work: u64) {
         let mut turns = self.lock();
         if turns.over {
             return;
         }
+        turns.work += work;
+        turns.ended += 1;
         let at = turn - turns.front;
         if let Some(slot) = turns.slots.get_mut(at) {
             *slot = Slot::Done { tape, out };
@@ -588,6 +680,30 @@ impl Loop {
             // A turn that waits still stops with its query, and when it
             // is no longer wanted.
             ctx.interrupt.look(span)?;
+        }
+    }
+
+    /// Looks whether the loop is faster on its threads than the thread
+    /// that came to it was alone, once enough turns have ended for that
+    /// to be seen, and again after as many more. A loop that is not
+    /// stands its helpers down: they end the turns they run and take no
+    /// more. The result is the same either way; only the time differs.
+    fn judge(&self, turns: &mut Turns) {
+        let Some(judge) = &self.judge else {
+            return;
+        };
+        if turns.alone || turns.ended < turns.judge_at {
+            return;
+        }
+        turns.judge_at = turns.ended + 4 * (turns.helpers + 1);
+        let ns = judge.since.elapsed();
+        if ns < JUDGED_FROM {
+            return;
+        }
+        let ns = u64::try_from(ns.as_nanos()).unwrap_or(u64::MAX);
+        if !pays(judge.pace.alone(turns.work), ns) {
+            turns.alone = true;
+            self.changed.notify_all();
         }
     }
 
@@ -633,14 +749,50 @@ impl<'a> Run<'a> {
         let items = items.as_slice();
         let mut scope = Place::enter_turns_here();
         let mut work = 0u64;
+        let mut divide = cores > 1;
+        let mut alone = Alone::Unasked;
         for turn in 0..items.len() {
             let rest = items.len() - turn;
-            if cores > 1 && rest >= 2 && worth(ctx.cores_from.unwrap_or(REST), work, turn, rest) {
-                let permits = self.cx.q.permits();
-                let helpers = permits.take((cores - 1).min(rest - 1));
-                if helpers > 0 {
-                    let under = scope.place();
-                    return self.divided(items, turn, each, taker, &under, &mut scope, helpers);
+            let from = ctx.cores_from.unwrap_or(REST);
+            if divide && rest >= 2 && worth(from, work, turn, rest) {
+                // Before threads are started the pace of this thread
+                // alone is taken, over the next turns: what the loop is
+                // held against once it is divided.
+                match alone {
+                    Alone::Unasked if from == 0 => alone = Alone::Known(None),
+                    Alone::Unasked
+                        if self
+                            .cx
+                            .q
+                            .sites
+                            .lock()
+                            .get(&site(each))
+                            .is_some_and(|s| s.no) =>
+                    {
+                        divide = false;
+                    }
+                    Alone::Unasked => alone = Alone::Timing(Instant::now(), work),
+                    Alone::Timing(since, at) if work - at >= ALONE => {
+                        let ns = u64::try_from(since.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                        alone = Alone::Known(Some(Pace {
+                            checks: work - at,
+                            ns,
+                        }));
+                    }
+                    Alone::Timing(..) | Alone::Known(_) => {}
+                }
+                if let Alone::Known(pace) = alone {
+                    let permits = self.cx.q.permits();
+                    let helpers = permits.take((cores - 1).min(rest - 1));
+                    if helpers > 0 {
+                        let under = scope.place();
+                        let turns = Divided {
+                            first: turn,
+                            helpers,
+                            pace,
+                        };
+                        return self.divided(items, turns, each, taker, &under, &mut scope);
+                    }
                 }
             }
             let before = ctx.interrupt.checks();
@@ -656,18 +808,21 @@ impl<'a> Run<'a> {
 
     /// [`Self::turns`] from turn `first` on, with `helpers` threads
     /// started for the loop, whose shares of the run are taken already.
-    #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn divided(
         &mut self,
         items: &[Item],
-        first: usize,
+        how: Divided,
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
         under: &Place,
         scope: &mut PlaceScope,
-        helpers: usize,
     ) -> R<Flow> {
+        let Divided {
+            first,
+            helpers,
+            pace,
+        } = how;
         let ctx = self.ctx();
         let permits = Arc::clone(self.cx.q.permits());
         let left = Left::inside(ctx.interrupt.part_of().cloned());
@@ -680,11 +835,19 @@ impl<'a> Run<'a> {
                 over: false,
                 helpers,
                 kept: None,
+                work: 0,
+                ended: 0,
+                judge_at: 4 * (helpers + 1),
+                alone: false,
             }),
             changed: Condvar::new(),
             left: Arc::clone(&left),
             permits: Arc::clone(&permits),
             made: AtomicU64::new(0),
+            judge: pace.map(|pace| Judge {
+                pace,
+                since: Instant::now(),
+            }),
         });
         let seed = self.cx.seed(self.frame_of_call(), under.clone());
         let stack = crate::stack::size_to_go_on(seed.stack());
@@ -715,6 +878,23 @@ impl<'a> Run<'a> {
         // Every helper has ended. A call around this loop made the trees
         // its turns made, whichever thread ran them.
         urdr_xdm::TreeId::made_for_here(lp.made.load(Ordering::Relaxed));
+        if let Some(judge) = &lp.judge {
+            // What the run knows of this loop now: one that did not
+            // pay, here or over all the times it was divided, is not
+            // divided again.
+            let ns = u64::try_from(judge.since.elapsed().as_nanos()).unwrap_or(u64::MAX);
+            let (work, stood_down) = {
+                let turns = lp.lock();
+                (turns.work, turns.alone)
+            };
+            let mut sites = self.cx.q.sites.lock();
+            let known = sites.entry(site(each)).or_default();
+            known.alone = known.alone.saturating_add(judge.pace.alone(work));
+            known.ns = known.ns.saturating_add(ns);
+            known.no |= stood_down
+                || (known.ns >= u64::try_from(JUDGED_FROM.as_nanos()).unwrap_or(u64::MAX)
+                    && !pays(known.alone, known.ns));
+        }
         flow
     }
 
@@ -759,12 +939,16 @@ impl<'a> Run<'a> {
                 let next = turn + turns.helpers + 1;
                 turns.kept = (next >= turns.next && next < turns.len).then_some(next);
                 drop(turns);
+                let before = ctx.interrupt.checks();
                 scope.turn(turn_number(turn));
                 self.begin_turn(each, &items[turn], turn)?;
                 if taker(self, Out::Here(scope))? == Flow::Stop {
                     return Ok(Flow::Stop);
                 }
                 turns = lp.lock();
+                turns.work += u64::from(ctx.interrupt.checks().wrapping_sub(before));
+                turns.ended += 1;
+                lp.judge(&mut turns);
                 turns.slots.pop_front();
                 turns.front += 1;
                 lp.changed.notify_all();
@@ -784,6 +968,7 @@ impl<'a> Run<'a> {
                         return Err(error);
                     }
                     turns = lp.lock();
+                    lp.judge(&mut turns);
                     turns.slots.pop_front();
                     turns.front += 1;
                     lp.changed.notify_all();
@@ -833,6 +1018,22 @@ impl<'a> Run<'a> {
 
 /// The number of turn `turn` (from 0) in the places of its trees. Zero is
 /// left free.
+/// What [`Run::turns`] found when it divided a loop.
+struct Divided {
+    /// The first turn that is run divided.
+    first: usize,
+    /// How many threads are started, whose shares of the run are taken
+    /// already.
+    helpers: usize,
+    /// The pace of this thread alone, if it was measured.
+    pace: Option<Pace>,
+}
+
+/// What a run knows a loop by ([`Sites`]).
+fn site(each: &Each<'_>) -> usize {
+    std::ptr::from_ref(each.body).addr()
+}
+
 fn turn_number(turn: usize) -> u64 {
     u64::try_from(turn).unwrap_or(u64::MAX).saturating_add(1)
 }
@@ -871,6 +1072,7 @@ fn help(ctx: &DynamicContext, seed: &Seed, lp: &Arc<Loop>, items: &[Item], each:
         *apart.turn.borrow_mut() = Some((Arc::clone(lp), turn));
         apart.at_front.set(false);
         scope.turn(turn_number(turn));
+        let before = ctx.interrupt.checks();
         let out = run.begin_turn(each, &items[turn], turn).and_then(|()| {
             run.push(each.body, &mut |run, item| {
                 run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
@@ -883,7 +1085,8 @@ fn help(ctx: &DynamicContext, seed: &Seed, lp: &Arc<Loop>, items: &[Item], each:
             tape.push(Entry::Updates(updates));
         }
         *apart.turn.borrow_mut() = None;
-        lp.done(turn, tape, out);
+        let work = u64::from(ctx.interrupt.checks().wrapping_sub(before));
+        lp.done(turn, tape, out, work);
     }
     lp.made.fetch_add(
         urdr_xdm::TreeId::made_here().wrapping_sub(made),
