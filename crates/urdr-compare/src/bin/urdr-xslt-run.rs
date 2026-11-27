@@ -3,7 +3,8 @@
 //!
 //! ```text
 //! urdr-xslt-run --xsl S.xsl [--source D.xml] [--it NAME] [--root DIR]
-//!               [--out FILE] [--repeat N] [--stack MB] [name=value ...]
+//!               [--out FILE] [--repeat N] [--stack MB] [--cores N]
+//!               [name=value ...]
 //! ```
 //!
 //! With `--repeat N` the transformation runs N times in this process,
@@ -18,6 +19,13 @@
 //! says otherwise. The thread says what it has, as the server's threads
 //! do (`urdr_xq_exec::set_thread_stack`), so templates and functions may
 //! nest as deeply as that stack allows.
+//!
+//! The transformation runs on one thread with no loop divided, as the
+//! server runs one, unless `--cores N` lets it use `N` threads (decision
+//! `query-cores`). Each line printed names the number as `cores`, 0
+//! without the option, so that a measurement says which one it is. The
+//! result is the same for every `N`; without the option only the names
+//! `fn:generate-id` gives nodes made inside a loop differ.
 //!
 //! On Linux the program allocates with mimalloc, as the server does
 //! (decision `memory-allocator`), so that a time measured here is the
@@ -63,6 +71,7 @@ fn main_on_thread() {
         initial_template: None,
         params: Vec::new(),
         root: PathBuf::from("/"),
+        cores: None,
     };
     let mut out = None;
     let mut repeat = 1usize;
@@ -82,6 +91,10 @@ fn main_on_thread() {
                 value();
             }
             "--repeat" => repeat = value().parse().unwrap_or_else(|_| fail("bad --repeat")),
+            "--cores" => {
+                let n: usize = value().parse().unwrap_or_else(|_| fail("bad --cores"));
+                job.cores = std::num::NonZeroUsize::new(n);
+            }
             p => match p.split_once('=') {
                 Some((k, v)) => job.params.push((k.to_owned(), v.to_owned())),
                 None => fail(&format!("unknown argument {p}")),
@@ -93,7 +106,7 @@ fn main_on_thread() {
         match run_kept(&job, &kept) {
             Ok((output, phases)) => {
                 eprintln!(
-                    "{{\"run\":{i},\"compile_ms\":{:.1},\"prepare_ms\":{:.1},\"parse_ms\":{:.1},\"transform_ms\":{:.1},\"serialize_ms\":{:.1},\"total_ms\":{:.1},\"bytes\":{},\"documents\":{},\"messages\":{}}}",
+                    "{{\"run\":{i},\"compile_ms\":{:.1},\"prepare_ms\":{:.1},\"parse_ms\":{:.1},\"transform_ms\":{:.1},\"serialize_ms\":{:.1},\"total_ms\":{:.1},\"bytes\":{},\"documents\":{},\"messages\":{},\"cores\":{}}}",
                     ms(phases.compile),
                     ms(phases.prepare),
                     ms(phases.parse),
@@ -103,6 +116,7 @@ fn main_on_thread() {
                     output.principal.len(),
                     output.documents.len(),
                     output.messages,
+                    job.cores.map_or(0, std::num::NonZeroUsize::get),
                 );
                 if i + 1 == repeat
                     && let Some(out) = &out

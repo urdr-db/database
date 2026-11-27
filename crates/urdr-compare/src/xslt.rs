@@ -56,6 +56,12 @@ pub struct Job {
     pub params: Vec<(String, String)>,
     /// The folder `fn:doc` and `fn:unparsed-text` may read.
     pub root: PathBuf,
+    /// How many threads the transformation may use
+    /// (`urdr_xslt::TransformOptions::cores`, decision `query-cores`);
+    /// `None` runs it on one, with nothing divided. The result is the
+    /// same for every number; without one, only the names `fn:generate-id`
+    /// gives nodes made inside a loop differ.
+    pub cores: Option<std::num::NonZeroUsize>,
 }
 
 /// The serialized results of one run.
@@ -149,6 +155,7 @@ pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), E
             documents: Some(Arc::clone(&files) as Arc<dyn AvailableDocuments>),
             messages: Some(Arc::clone(&messages)),
             base_output_uri: job.source.as_ref().map(|s| file_uri(s)),
+            cores: job.cores,
             ..TransformOptions::default()
         },
     )
