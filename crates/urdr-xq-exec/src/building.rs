@@ -493,6 +493,11 @@ impl<'a> Run<'a> {
     /// The node of the [`StepKind::Attribute`] or [`StepKind::Text`]
     /// `step` as a tree of its own, as [`crate::construct::construct`]
     /// makes it; a text constructor of no content gives no node.
+    ///
+    /// Never inlined, like [`Self::tree_alone`]: who hands the node on
+    /// ([`Run::push`]) is still on the stack while everything that takes
+    /// the node runs, and must not hold what building it needed.
+    #[inline(never)]
     pub(crate) fn node_alone(&mut self, step: &Step) -> R<Option<Item>> {
         let span = step.span;
         let b = Builder::new(&self.cx, span)?;
@@ -514,6 +519,12 @@ impl<'a> Run<'a> {
     /// of the [`StepKind::Document`] `step`, as a tree of its own, as
     /// [`crate::construct::construct`] makes it. The maps that rose out
     /// of its content are left in `risen`.
+    ///
+    /// Never inlined: who hands the node on ([`Run::push`]) is still on
+    /// the stack while everything that takes the node runs, a function
+    /// that calls itself among it. Inlined, building held 2 KB of every
+    /// such level.
+    #[inline(never)]
     pub(crate) fn tree_alone(&mut self, step: &Step, risen: &mut Vec<Item>) -> R<Item> {
         let span = step.span;
         let mut b = Builder::new(&self.cx, span)?;

@@ -27,7 +27,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicValue, Item, Sequence};
+use urdr_xdm::{AtomicValue, Item, NodeHandle, Sequence};
 use urdr_xq_functions::ops;
 use urdr_xq_plan::{
     Axis, Comparison, LocalVar, NamedCases, NodeTest, Op, SeqType, Span, UserFunction,
@@ -703,19 +703,6 @@ impl<'a> Run<'a> {
     ) -> R<Flow> {
         let node = eval::context_node(self.cx.focus.as_ref(), span)?;
         let interrupt = &self.ctx().interrupt;
-        // A tree that keeps its nodes in document order finds the
-        // descendants of a kind or a name itself.
-        if let Some(found) = crate::axis::scan(&node, axis, test) {
-            for n in found {
-                interrupt.check(span)?;
-                if let Some(n) = n
-                    && sink(self, Item::Node(n))? == Flow::Stop
-                {
-                    return Ok(Flow::Stop);
-                }
-            }
-            return Ok(Flow::More);
-        }
         if axis.is_reverse() {
             let mut held = interrupt.reserve(0, span)?;
             let mut nodes = Vec::new();
@@ -735,8 +722,65 @@ impl<'a> Run<'a> {
             }
             return Ok(Flow::More);
         }
+        self.walk(&node, axis, test, span, sink)
+    }
+
+    /// Hands to `sink` the nodes `test` selects on `axis` from `node`,
+    /// in the order of the axis, until `sink` has enough. Every node
+    /// visited is a chance to stop the query.
+    #[inline]
+    fn walk(
+        &mut self,
+        node: &NodeHandle,
+        axis: Axis,
+        test: &NodeTest,
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        if matches!(axis, Axis::Descendant | Axis::DescendantOrSelf) {
+            return self.walk_below(node, axis, test, span, sink);
+        }
+        let interrupt = &self.ctx().interrupt;
         let mut flow = Flow::More;
-        crate::axis::each(&node, axis, |n| {
+        crate::axis::each(node, axis, |n| {
+            interrupt.check(span)?;
+            if eval::matches(&n, test) {
+                flow = sink(self, Item::Node(n))?;
+            }
+            Ok::<_, DynamicError>(flow == Flow::More)
+        })?;
+        Ok(flow)
+    }
+
+    /// [`Self::walk`] for the `descendant` and `descendant-or-self`
+    /// axes. A tree that keeps its nodes in document order finds the
+    /// descendants of a kind or a name itself ([`crate::axis::scan`]).
+    ///
+    /// Never inlined: what the search needs would be held by every step
+    /// on another axis too, for as long as its takers run.
+    #[inline(never)]
+    fn walk_below(
+        &mut self,
+        node: &NodeHandle,
+        axis: Axis,
+        test: &NodeTest,
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let interrupt = &self.ctx().interrupt;
+        if let Some(found) = crate::axis::scan(node, axis, test) {
+            for n in found {
+                interrupt.check(span)?;
+                if let Some(n) = n
+                    && sink(self, Item::Node(n))? == Flow::Stop
+                {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::More);
+        }
+        let mut flow = Flow::More;
+        crate::axis::each(node, axis, |n| {
             interrupt.check(span)?;
             if eval::matches(&n, test) {
                 flow = sink(self, Item::Node(n))?;
@@ -760,29 +804,8 @@ impl<'a> Run<'a> {
         sink: Sink<'_, 'a>,
     ) -> R<Flow> {
         let node = eval::context_node(self.cx.focus.as_ref(), span)?;
-        let interrupt = &self.ctx().interrupt;
-        let mut nodes = |run: &mut Self, sink: Sink<'_, 'a>| -> R<Flow> {
-            if let Some(found) = crate::axis::scan(&node, axis, test) {
-                for n in found {
-                    interrupt.check(span)?;
-                    if let Some(n) = n
-                        && sink(run, Item::Node(n))? == Flow::Stop
-                    {
-                        return Ok(Flow::Stop);
-                    }
-                }
-                return Ok(Flow::More);
-            }
-            let mut flow = Flow::More;
-            crate::axis::each(&node, axis, |n| {
-                interrupt.check(span)?;
-                if eval::matches(&n, test) {
-                    flow = sink(run, Item::Node(n))?;
-                }
-                Ok::<_, DynamicError>(flow == Flow::More)
-            })?;
-            Ok(flow)
-        };
+        let mut nodes =
+            |run: &mut Self, sink: Sink<'_, 'a>| run.walk(&node, axis, test, span, sink);
         let whole = axis.is_reverse().then_some(span);
         self.through(predicates, &mut nodes, whole, sink)
     }
@@ -807,7 +830,28 @@ impl<'a> Run<'a> {
     /// at its place, before any predicate after it begins. With `whole`,
     /// what passes is collected, counted there, and handed on from the
     /// last to the first, as a step on a reverse axis gives its nodes.
+    #[inline]
     fn through(
+        &mut self,
+        predicates: &[Predicate],
+        give: Giver<'_, 'a>,
+        whole: Option<Span>,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        if whole.is_none() && !predicates.iter().any(Predicate::sized) {
+            return self.passing(predicates, give, sink);
+        }
+        self.through_collected(predicates, give, whole, sink)
+    }
+
+    /// [`Self::through`] where something is collected: a predicate reads
+    /// the context size, or what passes is handed on from the last to
+    /// the first.
+    ///
+    /// Never inlined: the lists it keeps would be held by every step
+    /// that collects nothing too, for as long as its takers run.
+    #[inline(never)]
+    fn through_collected(
         &mut self,
         predicates: &[Predicate],
         give: Giver<'_, 'a>,
@@ -1255,7 +1299,11 @@ impl<'a> Run<'a> {
     /// own, as `eval` gives it. A text constructor of no content gives
     /// none, and after an element or a document come the maps that rose
     /// out of its content.
-    #[inline]
+    ///
+    /// Never inlined, and what builds the node is not inlined into it:
+    /// this is on the stack while everything that takes the node runs,
+    /// so it holds as little as it can.
+    #[inline(never)]
     fn push_node(&mut self, step: &Step, sink: Sink<'_, 'a>) -> R<Flow> {
         if !matches!(
             step.kind,
