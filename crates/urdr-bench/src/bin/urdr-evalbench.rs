@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F]
-//!                [--untimed N] [--out FILE] [--old] [--list]
+//!                [--untimed N] [--out FILE] [--old] [--cores N] [--list]
 //! ```
 //!
 //! Each case is one small query or stylesheet that does the same thing for
@@ -31,11 +31,15 @@
 //!   function bodies were prepared (`DynamicContext::old_evaluation`), to
 //!   compare the two ways in one build. The stylesheet cases take no notice
 //!   of it.
+//! - `--cores N` lets each case use N threads (`DynamicContext::cores`,
+//!   decision `query-cores`); without it a case runs as it did before the
+//!   option. `--cores 1` shows what the option costs by itself.
 //!
 //! It uses mimalloc, as the server does (decision `memory-allocator`), on
 //! Linux, where the benchmark runs: mimalloc is built from C, and the
 //! cross-target clippy jobs cannot compile it.
 
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
@@ -51,7 +55,7 @@ use urdr_xslt::{CompileOptions, Entry, TransformOptions};
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--untimed N] [--out FILE] [--old] [--list]";
+const USAGE: &str = "usage: urdr-evalbench <work-dir> [--case NAME] [--runs N] [--scale F] [--untimed N] [--out FILE] [--old] [--cores N] [--list]";
 
 /// The stack of the server's query threads (`urdr_server::QUERY_THREAD_STACK`).
 const STACK: usize = 16 << 20;
@@ -249,6 +253,7 @@ struct Args {
     untimed: Option<usize>,
     out: Option<PathBuf>,
     old: bool,
+    cores: Option<NonZeroUsize>,
     list: bool,
 }
 
@@ -261,6 +266,7 @@ fn parse_args() -> Result<Args, String> {
         untimed: None,
         out: None,
         old: false,
+        cores: None,
         list: false,
     };
     let mut work = None;
@@ -280,6 +286,9 @@ fn parse_args() -> Result<Args, String> {
                 args.untimed = Some(value()?.parse().map_err(|_| "bad --untimed".to_owned())?);
             }
             "--old" => args.old = true,
+            "--cores" => {
+                args.cores = Some(value()?.parse().map_err(|_| "bad --cores".to_owned())?);
+            }
             "--list" => args.list = true,
             _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
             _ if work.is_none() => work = Some(PathBuf::from(a)),
@@ -319,17 +328,25 @@ fn plan(query: &str) -> Result<Op, String> {
     lower(&module).map_err(|e| e.to_string())
 }
 
-fn context(doc: Option<&Item>, old: bool) -> DynamicContext {
+/// How the cases are run: `--old` and `--cores`.
+#[derive(Clone, Copy, Default)]
+struct How {
+    old: bool,
+    cores: Option<NonZeroUsize>,
+}
+
+fn context(doc: Option<&Item>, how: How) -> DynamicContext {
     DynamicContext {
         context_item: doc.cloned(),
-        old_evaluation: old,
+        old_evaluation: how.old,
+        cores: how.cores,
         ..DynamicContext::default()
     }
 }
 
 /// How many items `select` gives over the document.
 fn count(select: &str, doc: &Item) -> Result<usize, String> {
-    let seq = evaluate_to_sequence(&plan(select)?, &context(Some(doc), false))
+    let seq = evaluate_to_sequence(&plan(select)?, &context(Some(doc), How::default()))
         .map_err(|e| e.to_string())?;
     Ok(seq.len())
 }
@@ -344,7 +361,7 @@ struct Ready<'a> {
 fn ready<'a>(
     case: &Case,
     scale: f64,
-    old: bool,
+    how: How,
     doc: Option<&'a Item>,
 ) -> Result<Ready<'a>, String> {
     let document = || doc.ok_or_else(|| "no document".to_owned());
@@ -361,7 +378,7 @@ fn ready<'a>(
             Ok(Ready {
                 items: turns * each,
                 run: Box::new(move || {
-                    let seq = evaluate_to_sequence(&plan, &context(None, old))
+                    let seq = evaluate_to_sequence(&plan, &context(None, how))
                         .map_err(|e| e.to_string())?;
                     if seq.len() == turns {
                         Ok(())
@@ -378,7 +395,7 @@ fn ready<'a>(
             Ok(Ready {
                 items,
                 run: Box::new(move || {
-                    evaluate_to_sequence(&plan, &context(Some(doc), old))
+                    evaluate_to_sequence(&plan, &context(Some(doc), how))
                         .map(drop)
                         .map_err(|e| e.to_string())
                 }),
@@ -403,6 +420,7 @@ fn ready<'a>(
                         &prepared,
                         TransformOptions {
                             context_item: Some(doc.clone()),
+                            cores: how.cores,
                             ..TransformOptions::default()
                         },
                     )
@@ -439,8 +457,16 @@ fn measure(args: &Args) -> Result<Vec<Measured>, String> {
     };
     let mut out = Vec::new();
     for case in cases {
-        let mut ready = ready(case, args.scale, args.old, doc.as_ref())
-            .map_err(|e| format!("{}: {e}", case.name))?;
+        let mut ready = ready(
+            case,
+            args.scale,
+            How {
+                old: args.old,
+                cores: args.cores,
+            },
+            doc.as_ref(),
+        )
+        .map_err(|e| format!("{}: {e}", case.name))?;
         // The first run fills caches (of the document, of the plan) and is
         // not measured.
         (ready.run)().map_err(|e| format!("{}: {e}", case.name))?;

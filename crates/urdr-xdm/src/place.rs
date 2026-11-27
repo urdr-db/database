@@ -110,7 +110,11 @@ impl Place {
     #[inline]
     pub fn skip() {
         if IN_SCOPE.with(Cell::get) {
-            let _ = next_in_scope();
+            SCOPE.with(|scope| {
+                if let Some(scope) = scope.borrow_mut().as_mut() {
+                    scope.next += 1;
+                }
+            });
         }
     }
 
@@ -121,7 +125,9 @@ impl Place {
     #[must_use = "the scope ends when this is dropped"]
     pub fn enter(under: &Place) -> PlaceScope {
         entered(Scope {
-            under: under.clone(),
+            under: Some(under.clone()),
+            more: [0; 2],
+            more_len: 0,
             turn: None,
             next: 0,
         })
@@ -135,10 +141,45 @@ impl Place {
     #[must_use = "the scope ends when this is dropped"]
     pub fn enter_turns(under: &Place) -> PlaceScope {
         entered(Scope {
-            under: under.clone(),
+            under: Some(under.clone()),
+            more: [0; 2],
+            more_len: 0,
             turn: Some(0),
             next: 0,
         })
+    }
+
+    /// [`Self::enter_turns`] under the place [`Self::for_division`]
+    /// would give here, which is taken as that function takes it but
+    /// written out only when it is needed: for a tree a turn makes, for
+    /// a piece of work divided inside a turn, or when it is asked for
+    /// ([`PlaceScope::place`]). Most loops need none of the three, and
+    /// their turns then cost no row of numbers at all.
+    #[must_use = "the scope ends when this is dropped"]
+    pub fn enter_turns_here() -> PlaceScope {
+        let scope = SCOPE.with(|current| {
+            let mut current = current.borrow_mut();
+            let (under, more, more_len) = match current.as_mut() {
+                None => (None, [TreeId::fresh_for_division().get(), 0], 1),
+                Some(outer) => {
+                    let under = Some(outer.place());
+                    let count = outer.next;
+                    outer.next += 1;
+                    match outer.turn {
+                        Some(turn) => (under, [turn, count], 2),
+                        None => (under, [count, 0], 1),
+                    }
+                }
+            };
+            Scope {
+                under,
+                more,
+                more_len,
+                turn: Some(0),
+                next: 0,
+            }
+        });
+        entered(scope)
     }
 }
 
@@ -156,7 +197,14 @@ fn entered(scope: Scope) -> PlaceScope {
 /// What a thread counts in the scope it is in.
 #[derive(Debug)]
 struct Scope {
-    under: Place,
+    /// The place the scope is under is these numbers and then the first
+    /// `more_len` of `more`: a scope entered where another was
+    /// ([`Place::enter_turns_here`]) is under that one's place, its turn
+    /// and its count, and the three are put into one row only when
+    /// something asks for the place ([`Self::place`]).
+    under: Option<Place>,
+    more: [u64; 2],
+    more_len: u8,
     /// The turn that runs, in a scope for the turns of divided work
     /// ([`Place::enter_turns`]): its number comes after those of `under`.
     turn: Option<u64>,
@@ -172,28 +220,37 @@ thread_local! {
     static IN_SCOPE: Cell<bool> = const { Cell::new(false) };
 }
 
+impl Scope {
+    /// The numbers of the place the scope is under.
+    fn under(&self) -> impl Iterator<Item = u64> + '_ {
+        let under = self.under.as_ref().map_or(&[][..], Place::numbers);
+        let more = &self.more[..usize::from(self.more_len)];
+        under.iter().chain(more).copied()
+    }
+
+    /// The place the scope is under, written out once and kept.
+    fn place(&mut self) -> Place {
+        if self.more_len > 0 || self.under.is_none() {
+            self.under = Some(Place(self.under().collect()));
+            self.more_len = 0;
+        }
+        self.under.clone().unwrap_or_else(|| Place::new(&[]))
+    }
+
+    /// The next place in the scope.
+    fn next(&mut self) -> Place {
+        let place = Place(self.under().chain(self.turn).chain([self.next]).collect());
+        self.next += 1;
+        place
+    }
+}
+
 /// The next place of the scope this thread is in, if it is in one.
 fn next_in_scope() -> Option<Place> {
     if !IN_SCOPE.with(Cell::get) {
         return None;
     }
-    SCOPE.with(|scope| {
-        let mut scope = scope.borrow_mut();
-        let scope = scope.as_mut()?;
-        let place = match scope.turn {
-            None => scope.under.then(scope.next),
-            Some(turn) => {
-                let under = scope.under.numbers();
-                let mut numbers = Vec::with_capacity(under.len() + 2);
-                numbers.extend_from_slice(under);
-                numbers.push(turn);
-                numbers.push(scope.next);
-                Place(Arc::from(numbers))
-            }
-        };
-        scope.next += 1;
-        Some(place)
-    })
+    SCOPE.with(|scope| scope.borrow_mut().as_mut().map(Scope::next))
 }
 
 /// A stretch of a thread's work in which the trees it makes get places
@@ -213,6 +270,19 @@ impl PlaceScope {
     #[must_use]
     pub fn counted(&self) -> u64 {
         SCOPE.with(|scope| scope.borrow().as_ref().map_or(0, |scope| scope.next))
+    }
+
+    /// The place this scope is under: the one it was entered with, or
+    /// the one [`Place::enter_turns_here`] took for it. Call it while
+    /// this is the scope the thread is in.
+    #[must_use]
+    pub fn place(&self) -> Place {
+        SCOPE.with(|scope| {
+            scope
+                .borrow_mut()
+                .as_mut()
+                .map_or_else(|| Place::new(&[]), Scope::place)
+        })
     }
 
     /// Begins turn `turn` of the divided work this scope was entered for
@@ -578,6 +648,66 @@ mod tests {
         assert_eq!(TreeId::made_here(), made + 5);
         TreeId::made_here_back(made);
         assert_eq!(TreeId::made_here(), made);
+    }
+
+    /// The places of the trees a loop inside a loop makes, with the
+    /// place of each loop taken by `enter` and written out at once
+    /// (`eager`) or only when it is needed.
+    fn places_of_nested_turns(eager: bool) -> Vec<Vec<u64>> {
+        let enter = || {
+            if eager {
+                Place::enter_turns(&Place::for_division())
+            } else {
+                Place::enter_turns_here()
+            }
+        };
+        let mut places = Vec::new();
+        let mut note = |t: Marked| places.push(t.place().unwrap().numbers()[1..].to_vec());
+        let _all = Place::enter(&Place::new(&[5]));
+        note(tree());
+        let mut outer = enter();
+        for turn in 0..3 {
+            outer.turn(turn);
+            Place::skip();
+            note(tree());
+            let mut inner = enter();
+            for turn in 0..2 {
+                inner.turn(turn);
+                // A turn that makes no tree, one that makes two, and a
+                // loop inside it that makes none.
+                if turn == 1 {
+                    note(tree());
+                    drop(enter());
+                    note(tree());
+                }
+            }
+            drop(inner);
+            note(tree());
+            // What takes the items of a turn makes its trees outside.
+            note(outer.outside(tree));
+        }
+        let under = outer.place().numbers().to_vec();
+        drop(outer);
+        note(tree());
+        places.push(under);
+        places
+    }
+
+    #[test]
+    fn a_place_written_out_late_is_the_one_taken_at_once() {
+        let late = places_of_nested_turns(false);
+        assert_eq!(late, places_of_nested_turns(true));
+        assert_eq!(late[0], [0]);
+        // Turn 1 of the loop at count 1, its inner loop at count 2, the
+        // inner loop's turn 1, the tree at count 0 there.
+        assert!(late.contains(&vec![1, 1, 2, 1, 0]), "{late:?}");
+        // Outside any scope the loop's place is a number of its own.
+        let scope = Place::enter_turns_here();
+        let under = scope.place();
+        assert_eq!(under.numbers().len(), 1);
+        let first = tree();
+        assert_eq!(first.place().unwrap().numbers()[..1], *under.numbers());
+        assert_eq!(first.place().unwrap().numbers()[1..], [0, 0]);
     }
 
     #[test]

@@ -77,6 +77,8 @@ fn node_options(o: &TransformOptions, node: NodeHandle) -> TransformOptions {
         transformer: o.transformer.clone(),
         modules: o.modules.clone(),
         validation_schemas: o.validation_schemas.clone(),
+        // One run for each node, on one thread
+        // ([`TransformOptions::cores`]).
         ..TransformOptions::default()
     }
 }

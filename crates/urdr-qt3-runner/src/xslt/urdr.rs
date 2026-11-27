@@ -1253,6 +1253,8 @@ impl UrdrXsltProcessor {
             // `output/@tree="no"`: the raw result, without building
             // a result tree from it (XSLT 3.0, section 2.3.6).
             raw,
+            cores: None,
+            shared_cores: None,
         };
         if let (Some(streamer), Some((bytes, uri, external))) = (streamer, streamed) {
             let mut out = Vec::new();
