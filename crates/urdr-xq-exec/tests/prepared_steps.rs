@@ -1282,9 +1282,16 @@ fn for_all<T: Sync>(cases: &[T], each: impl Fn(&T) + Sync) {
     });
 }
 
-#[test]
-fn every_step_gives_its_value_in_every_place() {
-    for_all(&numbered(VALUES), |(turn, v)| {
+/// Every eighth of [`VALUES`], from the `part`-th on, in every place.
+/// The eight parts are tests of their own, which the runner starts side
+/// by side: each query runs five times (`both_ways`), and all the values
+/// in one test took more than a minute beside the other tests.
+fn every_step_gives_its_value_in_every_place(part: usize) {
+    let values: Vec<_> = numbered(VALUES)
+        .into_iter()
+        .filter(|(turn, _)| turn % 8 == part)
+        .collect();
+    for_all(&values, |(turn, v)| {
         for place in PLACES {
             // The outcome may be an error, such as the effective boolean
             // value of three numbers: the same one both ways.
@@ -1294,6 +1301,46 @@ fn every_step_gives_its_value_in_every_place() {
             let _ = both(&mained(&place.replace("{V}", v)));
         }
     });
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_1_of_8() {
+    every_step_gives_its_value_in_every_place(0);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_2_of_8() {
+    every_step_gives_its_value_in_every_place(1);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_3_of_8() {
+    every_step_gives_its_value_in_every_place(2);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_4_of_8() {
+    every_step_gives_its_value_in_every_place(3);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_5_of_8() {
+    every_step_gives_its_value_in_every_place(4);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_6_of_8() {
+    every_step_gives_its_value_in_every_place(5);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_7_of_8() {
+    every_step_gives_its_value_in_every_place(6);
+}
+
+#[test]
+fn every_step_gives_its_value_in_every_place_8_of_8() {
+    every_step_gives_its_value_in_every_place(7);
 }
 
 #[test]
@@ -1993,19 +2040,26 @@ fn the_code_of_a_library_module_runs_in_its_own_context() {
     );
 }
 
+/// A context whose query may hold `bytes` of memory.
+fn limited_to(bytes: usize) -> DynamicContext {
+    DynamicContext {
+        interrupt: Interrupt::with_memory_limit(None, None, Some(bytes)),
+        ..DynamicContext::default()
+    }
+}
+
+// The three tests that follow were one. Each query of theirs runs five
+// times (`both_ways`), and together they took more than a minute, so
+// each part is a test of its own that the runner starts beside the
+// others.
+
 #[test]
 fn a_value_over_the_memory_limit_is_refused_where_it_was() {
-    let limited = || DynamicContext {
-        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 20)),
-        ..DynamicContext::default()
-    };
+    let limited = || limited_to(1 << 20);
     // A limit of 128 KiB for the values that are put in every place, so
     // that the many queries of this test stay short: each value is twice
     // the limit or more, as 2 MB were of a limit of 1 MiB.
-    let tight = || DynamicContext {
-        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 17)),
-        ..DynamicContext::default()
-    };
+    let tight = || limited_to(1 << 17);
     // A quarter of a megabyte of text, and five thousand elements.
     const LARGE: &[&str] = &[
         "string-join((1 to 25000) ! 'xxxxxxxxxx')",
@@ -2070,16 +2124,40 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
             "{large}"
         );
     });
+    // The refusals are told apart by their places: they are not all at
+    // the place of the query's body.
     let refused_at = refused_at.into_inner().unwrap();
+    assert!(refused_at.len() > 20, "{refused_at:?}");
+    let main_refused_at = main_refused_at.into_inner().unwrap();
+    assert!(main_refused_at.len() > 20, "{main_refused_at:?}");
+    // And a value under the limit is not.
+    assert_eq!(
+        both_with(
+            &framed("count((1 to 1000) ! 'xxxxxxxxxx')"),
+            &NO_LIBRARIES,
+            limited
+        )
+        .unwrap(),
+        "1000"
+    );
+    // A range is compared by its bounds, not item by item.
+    for body in ["$o = (1 to 100000000000)", "(1 to 100000000000) = $m"] {
+        assert_eq!(
+            both_with(&framed(body), &NO_LIBRARIES, limited).unwrap(),
+            "true()",
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn many_nodes_over_the_memory_limit_are_refused_where_they_were() {
     // Nodes count by their handles alone, since their tree is held
     // anyway: `$gmany` is an element with 512 children in a parsed
     // tree, whose handles are 20 KB, over a limit of 16 KiB. (An element
     // built by a constructor in the query counts its content as it is
     // built, and is refused before any step reads it.)
-    let fewer = || DynamicContext {
-        interrupt: Interrupt::with_memory_limit(None, None, Some(1 << 14)),
-        ..DynamicContext::default()
-    };
+    let fewer = || limited_to(1 << 14);
     const MANY: &[&str] = &[
         "$gmany ! i",
         "$gmany ! child::node()",
@@ -2119,6 +2197,7 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         "($gmany ! i)[. eq ''][last()]",
     ];
     let nodes_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let main_refused_at = std::sync::Mutex::new(std::collections::BTreeSet::new());
     for_all(&numbered(MANY), |(turn, many)| {
         for place in PLACES {
             let q = framed_late(&place.replace("{V}", many));
@@ -2169,38 +2248,24 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         both_with(&framed("count($gmany/i[1])"), &NO_LIBRARIES, fewer).unwrap(),
         "1"
     );
-    // The refusals are told apart by their places: they are not all at
-    // the place of the query's body.
-    assert!(refused_at.len() > 20, "{refused_at:?}");
+    // Where the nodes are the body of the query, the refusals are told
+    // apart by their places too.
     let main_refused_at = main_refused_at.into_inner().unwrap();
     assert!(main_refused_at.len() > 20, "{main_refused_at:?}");
-    // And a value under the limit is not.
-    assert_eq!(
-        both_with(
-            &framed("count((1 to 1000) ! 'xxxxxxxxxx')"),
-            &NO_LIBRARIES,
-            limited
-        )
-        .unwrap(),
-        "1000"
-    );
-    // A range is compared by its bounds, not item by item.
-    for body in ["$o = (1 to 100000000000)", "(1 to 100000000000) = $m"] {
-        assert_eq!(
-            both_with(&framed(body), &NO_LIBRARIES, limited).unwrap(),
-            "true()",
-            "{body}"
-        );
-    }
+}
+
+#[test]
+fn a_value_a_call_makes_too_large_is_refused() {
     // A value that a call makes too large out of arguments that are
-    // not: 800,000 characters in 200,000 words are under the limit, and
-    // twice the text, or the words as items of their own, are over it.
+    // not: 800,000 characters in 200,000 words are under the limit of
+    // 1 MiB, and twice the text, or the words as items of their own, are
+    // over it.
     let words = "aaa,".repeat(200_000);
     let given = || DynamicContext {
         context_item: Some(Item::Atomic(AtomicValue::string(words.as_str()))),
-        ..limited()
+        ..limited_to(1 << 20)
     };
-    for (body, expected) in [
+    const CASES: &[(&str, &str)] = &[
         ("string-length($h)", "800000"),
         ("string-length(concat($h, $h))", "err"),
         ("let $x := concat($h, $h) return 1", "err"),
@@ -2262,16 +2327,17 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
         ),
         ("string-length(document { $h, $h })", "err"),
         ("string-length(document { substring($h, 1, 10) })", "10"),
-    ] {
+    ];
+    for_all(CASES, |(body, expected)| {
         let q = format!("declare function local:f($h) {{ {body} }}; local:f(.)[1], ()");
         match both_with(&q, &NO_LIBRARIES, given) {
-            Ok(v) => assert_eq!(v, expected, "{body}"),
+            Ok(v) => assert_eq!(&v, expected, "{body}"),
             Err(e) => {
-                assert_eq!("err", expected, "{body}: {e:?}");
+                assert_eq!(&"err", expected, "{body}: {e:?}");
                 assert_eq!(e.prefixed_code(), "urdr:LIMT0001", "{body}");
             }
         }
-    }
+    });
 }
 
 #[test]
