@@ -167,9 +167,7 @@ after its second part, and the engine's default and the request option
      shared count once. `NodeHandle` is no longer `Send` or `Sync`, and
      with it no item, sequence, map, array or function item is: the
      compiler now refuses in every build what the check build of step 2
-     listed. The shared counts that still hold such values (sequences,
-     maps, arrays, function items) are allowed for now
-     (`arc_with_non_send_sync` in the workspace lints) and go next.
+     listed.
      Measured (4 cores, transformation time, before and after): TEI to
      HTML 5.27 s to 5.10 s on one thread, 4.54 s to 4.12 s on two,
      2.64 s to 2.09 s on four; `odd2odd` 0.98 s to 0.87 s on one,
@@ -210,6 +208,16 @@ after its second part, and the engine's default and the request option
      many short turns, and what is left there is not a count: each
      turn is handed from thread to thread by itself (about two system
      calls a turn). That is the next thing to change.
+   - **Variable bindings.** Done. The list of a call's local
+     variables (`eval::Env`) was the last shared count that held
+     values of one thread; it is a count of the thread now, and
+     clippy's `arc_with_non_send_sync` finds no other in the
+     workspace.
+   - **Names and strings** are not changed: an atomic value and a
+     name are the same thing in a plan, in a value and in the sent
+     form, so they keep the count that may be shared. Whether the
+     threads meet on those counts often enough to matter is measured
+     once the loops of short turns are changed.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 

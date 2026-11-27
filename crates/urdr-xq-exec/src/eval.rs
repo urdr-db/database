@@ -1307,7 +1307,7 @@ impl urdr_xq_functions::builtins::Context for FunctionContext<'_> {
 
 /// Local variable bindings: an immutable list, innermost first.
 #[derive(Clone, Default)]
-pub(crate) struct Env(pub(crate) Option<Arc<Frame>>);
+pub(crate) struct Env(pub(crate) Option<Rc<Frame>>);
 
 pub(crate) struct Frame {
     pub(crate) id: u32,
@@ -1318,7 +1318,7 @@ pub(crate) struct Frame {
 impl Env {
     /// A list with `id` bound to `value` in front of this one.
     pub(crate) fn bind(&self, id: u32, value: Sequence) -> Env {
-        Env(Some(Arc::new(Frame {
+        Env(Some(Rc::new(Frame {
             id,
             value,
             next: self.clone(),
