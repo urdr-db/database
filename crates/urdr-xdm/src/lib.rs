@@ -55,7 +55,7 @@ pub use ids::IdIndex;
 pub use item::Item;
 pub use map::{MapKey, XdmMap};
 pub use node::{
-    NodeHandle, NodeKey, NodeKind, Scan, ThreadBound, TreeId, TreeSource, UnparsedEntity,
+    LocalTree, NodeHandle, NodeKey, NodeKind, Scan, TreeId, TreeSource, UnparsedEntity,
     XML_NAMESPACE,
 };
 pub use numeric::{Decimal, Integer};

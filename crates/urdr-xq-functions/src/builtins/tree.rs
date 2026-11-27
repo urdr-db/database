@@ -10,7 +10,6 @@
 //! `fn:idref('a1')` finds the attributes that refer to it.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 use urdr_xdm::{Item, NodeHandle, NodeKind, Sequence, XML_NAMESPACE, XdmResult};
 
@@ -283,7 +282,7 @@ fn ids(arg: &Sequence, node: &Sequence, f: &str) -> XdmResult<Sequence> {
                     index.element_with_id(w)
                 }
             })
-            .map(|k| NodeHandle::new(Arc::clone(tree), k))
+            .map(|k| root.other(k))
             .collect();
         out.sort();
         out.dedup();

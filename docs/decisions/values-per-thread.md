@@ -77,15 +77,11 @@ after its second part, and the engine's default and the request option
    in it, so identity and document order hold on every thread; a map
    keeps the order of its entries. Done.
 2. **The check build.** With `--cfg urdr_local_values` a node handle
-   cannot cross threads, and so no item, sequence, map or array can.
-   The build then fails at every place where one still does, and those
-   places are the list of what is left. It is never a build that ships;
-   without the flag a value is built as before. Done; since step 3
-   was finished it passes the workspace with its tests.
-
-   ```sh
-   RUSTFLAGS='--cfg urdr_local_values' cargo check --workspace --all-targets --keep-going
-   ```
+   could not cross threads, and so no item, sequence, map or array
+   could. The build then failed at every place where one still did, and
+   those places were the list of what was left. Done, and gone with
+   step 5: a node handle now cannot cross threads in any build, so the
+   ordinary build is that check.
 3. **Every crossing uses the form.** No behaviour changes, and each
    pull request leaves fewer places in the check build.
    - **The evaluator** (`urdr-xq-exec`). Done; the check build passes
@@ -160,6 +156,26 @@ after its second part, and the engine's default and the request option
 5. **The counts change**, one kind of value at a time (node handles
    first, then sequences, maps and arrays, function items, names and
    strings), each measured on one thread and on four.
+   - **Node handles.** Done. A thread holds a tree once by the count
+     all threads share (`urdr_xdm::LocalTree`), and its handles count
+     that hold: a clone of a handle writes memory only its thread
+     writes. Whatever makes many handles of one tree makes them from a
+     hold (`LocalTree::node`, `NodeHandle::other`); a node that arrives
+     alone, such as a sent node being read, finds the hold its thread
+     has by the last few trees it asked for (`NodeHandle::of`), so a
+     thread that reads a thousand nodes of one document takes the
+     shared count once. `NodeHandle` is no longer `Send` or `Sync`, and
+     with it no item, sequence, map, array or function item is: the
+     compiler now refuses in every build what the check build of step 2
+     listed. The shared counts that still hold such values (sequences,
+     maps, arrays, function items) are allowed for now
+     (`arc_with_non_send_sync` in the workspace lints) and go next.
+     Measured (4 cores, transformation time, before and after): TEI to
+     HTML 5.27 s to 5.10 s on one thread, 4.54 s to 4.12 s on two,
+     2.64 s to 2.09 s on four; `odd2odd` 0.98 s to 0.87 s on one,
+     1.07 s to 0.94 s on two, 1.02 s to 0.65 s on four. So one thread
+     gains too, and `odd2odd` is faster on four threads than on one
+     for the first time.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 

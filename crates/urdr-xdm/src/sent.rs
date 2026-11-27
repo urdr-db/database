@@ -296,9 +296,10 @@ impl SentNode {
         self.key
     }
 
-    /// The node, for the thread that calls this.
+    /// The node, for the thread that calls this. A thread that reads
+    /// many nodes of one tree takes its hold on the tree once.
     pub fn to_local(&self) -> NodeHandle {
-        NodeHandle::new(Arc::clone(&self.tree), self.key)
+        NodeHandle::of(&self.tree, self.key)
     }
 }
 

@@ -31,7 +31,7 @@ struct FunctionInner {
 }
 
 /// What the runtime keeps as the body of a function item.
-pub trait FunctionBody: Any + crate::node::ThreadBound {
+pub trait FunctionBody: Any {
     /// The body itself, to downcast.
     fn as_any(&self) -> &dyn Any;
 

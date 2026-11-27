@@ -60,11 +60,6 @@ publish = false
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 missing_debug_implementations = "warn"
-# `urdr_local_values` makes a value of the data model one that cannot
-# cross threads, so that the compiler lists where one does (decision
-# `values-per-thread`). Set with RUSTFLAGS for a check, never in a build
-# that ships.
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(urdr_local_values)'] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
@@ -76,6 +71,12 @@ unwrap_used = "warn"
 # request can turn them back on.
 collapsible_if = "allow"
 manual_is_multiple_of = "allow"
+# A value of the data model belongs to one thread since its node handles
+# count for their thread (decision `values-per-thread`, step 5), so the
+# shared counts that still hold values hold what cannot be sent. They
+# change to counts of the thread one kind of value at a time; the lint
+# comes back on with the last of them.
+arc_with_non_send_sync = "allow"
 
 [profile.release]
 lto = "thin"

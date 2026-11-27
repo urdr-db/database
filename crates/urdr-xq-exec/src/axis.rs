@@ -12,21 +12,19 @@
 //! a test of a kind or a name: [`scan`] asks the tree for the next node
 //! that passes it.
 
-use std::sync::Arc;
-
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, Scan, TreeSource};
+use urdr_xdm::{LocalTree, NodeHandle, NodeKey, NodeKind, Scan};
 use urdr_xq_plan::{Axis, NodeTest};
 
-type Tree = Arc<dyn TreeSource>;
+type Tree = LocalTree;
 
 /// The nodes of `axis` from `node`.
 pub(crate) fn axis(node: &NodeHandle, axis: Axis) -> Box<dyn Iterator<Item = NodeHandle>> {
     if let Some((element, _)) = node.namespace_owner() {
         return namespace_node_axis(node, element, axis);
     }
-    let tree = Arc::clone(node.tree());
+    let tree = node.local_tree().clone();
     let key = node.key();
-    let wrap = move |t: &Tree, k: NodeKey| NodeHandle::new(Arc::clone(t), k);
+    let wrap = move |t: &Tree, k: NodeKey| t.node(k);
     match axis {
         Axis::SelfAxis => Box::new(std::iter::once(node.clone())),
         Axis::Child => {
@@ -136,9 +134,9 @@ pub(crate) fn each<E>(
     mut visit: impl FnMut(NodeHandle) -> Result<bool, E>,
 ) -> Result<(), E> {
     if node.namespace_owner().is_none() {
-        let tree = node.tree();
+        let tree = node.local_tree();
         let key = node.key();
-        let wrap = |k: NodeKey| NodeHandle::new(Arc::clone(tree), k);
+        let wrap = |k: NodeKey| tree.node(k);
         let mut next = match ax {
             Axis::SelfAxis => {
                 visit(node.clone())?;
@@ -245,7 +243,7 @@ fn siblings(tree: Tree, first: Option<NodeKey>) -> impl Iterator<Item = (Tree, N
     std::iter::from_fn(move || {
         let k = next?;
         next = tree.next_sibling(k);
-        Some((Arc::clone(&tree), k))
+        Some((tree.clone(), k))
     })
 }
 
@@ -299,7 +297,7 @@ pub(crate) fn scan<'a>(node: &NodeHandle, axis: Axis, test: &'a NodeTest) -> Opt
                     && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
             }));
     Some(Scanned {
-        tree: Arc::clone(node.tree()),
+        tree: node.local_tree().clone(),
         origin: node.key(),
         own,
         after: Some(node.key()),
@@ -330,14 +328,14 @@ impl Iterator for Scanned<'_> {
     fn next(&mut self) -> Option<Option<NodeHandle>> {
         if self.own {
             self.own = false;
-            return Some(Some(NodeHandle::new(Arc::clone(&self.tree), self.origin)));
+            return Some(Some(self.tree.node(self.origin)));
         }
         let after = self.after?;
         let (kind, namespace, local) = (self.kind, self.namespace, self.local);
         match (self.tree).next_below(self.origin, after, kind, namespace, local, SCAN) {
             Scan::Found(key) => {
                 self.after = Some(key);
-                Some(Some(NodeHandle::new(Arc::clone(&self.tree), key)))
+                Some(Some(self.tree.node(key)))
             }
             Scan::Paused(key) => {
                 self.after = Some(key);
@@ -382,7 +380,7 @@ impl Iterator for Descendants {
     fn next(&mut self) -> Option<NodeHandle> {
         let current = self.next?;
         self.next = self.successor(current);
-        Some(NodeHandle::new(Arc::clone(&self.tree), current))
+        Some(self.tree.node(current))
     }
 }
 
@@ -395,7 +393,7 @@ fn following(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
     if is_attribute_like(&tree, key) {
         if let Some(parent) = tree.parent(key) {
             start.push(Descendants {
-                tree: Arc::clone(&tree),
+                tree: tree.clone(),
                 origin: parent,
                 next: tree.first_child(parent),
             });
@@ -408,11 +406,11 @@ fn following(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
         n = tree.parent(k);
     }
     let rest = chain.into_iter().flat_map({
-        let tree = Arc::clone(&tree);
+        let tree = tree.clone();
         move |a| {
-            let tree2 = Arc::clone(&tree);
-            siblings(Arc::clone(&tree), tree.next_sibling(a)).flat_map(move |(_, s)| Descendants {
-                tree: Arc::clone(&tree2),
+            let tree2 = tree.clone();
+            siblings(tree.clone(), tree.next_sibling(a)).flat_map(move |(_, s)| Descendants {
+                tree: tree2.clone(),
                 origin: s,
                 next: Some(s),
             })
@@ -422,7 +420,7 @@ fn following(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
         .into_iter()
         .flatten()
         .chain(rest)
-        .map(move |h| (Arc::clone(&tree), h.key()))
+        .map(move |h| (tree.clone(), h.key()))
 }
 
 /// The `preceding` axis, in reverse document order, on a tree without
@@ -443,7 +441,7 @@ fn preceding(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
         chain.push(k);
         n = tree.parent(k);
     }
-    let t = Arc::clone(&tree);
+    let t = tree.clone();
     chain
         .into_iter()
         .flat_map(move |a| {
@@ -458,10 +456,10 @@ fn preceding(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
                     c = t.next_sibling(k);
                 }
             }
-            let t = Arc::clone(&t);
+            let t = t.clone();
             before.into_iter().rev().flat_map(move |s| {
                 let subtree: Vec<NodeKey> = Descendants {
-                    tree: Arc::clone(&t),
+                    tree: t.clone(),
                     origin: s,
                     next: Some(s),
                 }
@@ -470,12 +468,14 @@ fn preceding(tree: Tree, key: NodeKey) -> impl Iterator<Item = (Tree, NodeKey)> 
                 subtree.into_iter().rev()
             })
         })
-        .map(move |k| (Arc::clone(&tree), k))
+        .map(move |k| (tree.clone(), k))
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+    use std::sync::Arc;
 
     use urdr_xml_parse::{ParseOptions, parse_tree};
 
