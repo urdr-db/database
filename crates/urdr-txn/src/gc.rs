@@ -114,7 +114,7 @@ impl<F: Fs + Clone> Database<F> {
     /// Removes the record `key` of tree `tree` if it is a deletion marker
     /// committed at or before `horizon` and no transaction is writing it.
     async fn remove_tombstone(&self, tree: u64, key: &[u8], horizon: u64) -> Result<bool> {
-        let lock = (tree, key.to_vec());
+        let lock = self.inner.lock_id(tree, key);
         {
             let mut s = self.inner.state.borrow_mut();
             if s.locks.contains_key(&lock) {
@@ -122,7 +122,7 @@ impl<F: Fs + Clone> Database<F> {
             }
             // Hold the record while reading and deleting it, so no writer
             // slips in between.
-            s.locks.insert(lock.clone(), GC_LOCK_OWNER);
+            s.locks.insert(lock, GC_LOCK_OWNER);
         }
         let r = self.remove_tombstone_locked(tree, key, horizon).await;
         self.inner.state.borrow_mut().locks.remove(&lock);
