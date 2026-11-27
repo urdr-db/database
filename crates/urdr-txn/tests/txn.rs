@@ -374,6 +374,295 @@ fn crashes_keep_acknowledged_commits_only() {
         });
 }
 
+// ---------------------------------------------------------------------------
+// Sorted puts.
+
+type Rows = Vec<(Vec<u8>, Vec<u8>)>;
+
+async fn all(db: &Database<SimFs>, t: &VTree, s: &urdr_txn::Snapshot) -> Rows {
+    t.range(db, s, b"", None).await.unwrap()
+}
+
+/// One transaction's writes to two trees: a loop of `put` on one, the same
+/// writes as one `put_sorted` on the other. Each tree must look the same
+/// to every snapshot, before and after the transaction ends.
+async fn sorted_against_single(h: urdr_sim::SimHandle, fs: SimFs) {
+    let db = create(&fs).await;
+    let single = VTree::named(&db, "single").await.unwrap();
+    let sorted = VTree::named(&db, "sorted").await.unwrap();
+    let key = |n: u64| format!("key{n:05}").into_bytes();
+    let space = 50 + h.random_below(1500);
+    // Committed history: puts and deletes over a few transactions, large
+    // values among them so that undo records spill over several pages.
+    let mut snapshots = Vec::new();
+    for round in 0..4u64 {
+        let w = db.begin().await.unwrap();
+        for _ in 0..h.random_below(300) {
+            let k = key(h.random_below(space));
+            if h.random_below(5) == 0 {
+                single.delete(&w, &k).await.unwrap();
+                sorted.delete(&w, &k).await.unwrap();
+            } else {
+                let v = vec![round as u8; h.random_below(600) as usize];
+                single.put(&w, &k, &v).await.unwrap();
+                sorted.put(&w, &k, &v).await.unwrap();
+            }
+        }
+        w.commit().await.unwrap();
+        snapshots.push(db.snapshot());
+    }
+    let w = db.begin().await.unwrap();
+    // Some keys this transaction wrote already.
+    for _ in 0..h.random_below(40) {
+        let k = key(h.random_below(space));
+        single.put(&w, &k, b"own").await.unwrap();
+        sorted.put(&w, &k, b"own").await.unwrap();
+    }
+    let mut batch: std::collections::BTreeMap<Vec<u8>, Vec<u8>> = Default::default();
+    for _ in 0..h.random_below(2500) {
+        let k = key(h.random_below(space));
+        batch.insert(k, vec![9; h.random_below(400) as usize]);
+    }
+    let items: Vec<(&[u8], &[u8])> = batch
+        .iter()
+        .map(|(k, v)| (k.as_slice(), v.as_slice()))
+        .collect();
+    for (k, v) in &items {
+        single.put(&w, k, v).await.unwrap();
+    }
+    sorted.put_sorted(&w, &items).await.unwrap();
+    assert_eq!(
+        all(&db, &sorted, w.snapshot()).await,
+        all(&db, &single, w.snapshot()).await
+    );
+    for s in &snapshots {
+        assert_eq!(all(&db, &sorted, s).await, all(&db, &single, s).await);
+    }
+    let commit = h.random_below(2) == 0;
+    if commit {
+        w.commit().await.unwrap();
+    } else {
+        w.abort().await.unwrap();
+    }
+    let now = db.snapshot();
+    let want = all(&db, &single, &now).await;
+    assert_eq!(all(&db, &sorted, &now).await, want);
+    if !commit {
+        assert_eq!(want, all(&db, &single, &snapshots[3]).await);
+    }
+    for s in &snapshots {
+        assert_eq!(all(&db, &sorted, s).await, all(&db, &single, s).await);
+    }
+}
+
+#[test]
+fn put_sorted_writes_what_a_loop_of_puts_writes() {
+    for seed in 1..=24 {
+        let sim = Sim::new(seed);
+        let (h, fs) = (sim.handle(), sim.fs());
+        run(&sim, sorted_against_single(h, fs));
+    }
+}
+
+#[test]
+fn put_sorted_conflicts_and_refuses_as_put_does() {
+    let sim = Sim::new(6);
+    let fs = sim.fs();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let items: [(&[u8], &[u8]); 3] = [(b"a", b"1"), (b"k", b"2"), (b"z", b"3")];
+        let a = db.begin().await.unwrap();
+        let b = db.begin().await.unwrap();
+        t.put(&a, b"k", b"a").await.unwrap();
+        // Another running transaction holds `k`.
+        assert!(matches!(
+            t.put_sorted(&b, &items).await,
+            Err(TxnError::WriteConflict)
+        ));
+        a.commit().await.unwrap();
+        // `b`'s snapshot predates the commit that wrote `k`.
+        assert!(matches!(
+            t.put_sorted(&b, &items).await,
+            Err(TxnError::WriteConflict)
+        ));
+        b.abort().await.unwrap();
+        let s = db.snapshot();
+        assert_eq!(all(&db, &t, &s).await, vec![(b"k".to_vec(), b"a".to_vec())]);
+
+        let c = db.begin().await.unwrap();
+        let unsorted: [(&[u8], &[u8]); 2] = [(b"b", b"1"), (b"a", b"2")];
+        assert!(t.put_sorted(&c, &unsorted).await.is_err());
+        let repeated: [(&[u8], &[u8]); 2] = [(b"a", b"1"), (b"a", b"2")];
+        assert!(t.put_sorted(&c, &repeated).await.is_err());
+        let max = VTree::max_value(1);
+        let big = vec![7; max + 1];
+        let too_large: [(&[u8], &[u8]); 2] = [(b"a", b"1"), (b"b", &big)];
+        assert!(matches!(
+            t.put_sorted(&c, &too_large).await,
+            Err(TxnError::TooLarge { .. })
+        ));
+        // Nothing of the refused batches was written.
+        assert_eq!(
+            all(&db, &t, c.snapshot()).await,
+            vec![(b"k".to_vec(), b"a".to_vec())]
+        );
+        t.put_sorted(&c, &items).await.unwrap();
+        c.commit().await.unwrap();
+        assert_eq!(
+            all(&db, &t, &db.snapshot()).await,
+            items
+                .iter()
+                .map(|(k, v)| (k.to_vec(), v.to_vec()))
+                .collect::<Rows>()
+        );
+    });
+}
+
+#[test]
+fn reopen_rolls_back_an_uncommitted_sorted_put() {
+    let sim = Sim::new(7);
+    let fs = sim.fs();
+    let key = |n: u32| n.to_be_bytes().to_vec();
+    run(&sim, async {
+        let db = create(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let w = db.begin().await.unwrap();
+        let base: Rows = (0..3000)
+            .step_by(3)
+            .map(|n| (key(n), vec![1; 200]))
+            .collect();
+        let items: Vec<(&[u8], &[u8])> = base
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        t.put_sorted(&w, &items).await.unwrap();
+        w.commit().await.unwrap();
+        db.checkpoint().await.unwrap();
+        // Overwrites every third key and adds the rest, then never commits.
+        let w = db.begin().await.unwrap();
+        let next: Rows = (0..3000).map(|n| (key(n), vec![2; 150])).collect();
+        let items: Vec<(&[u8], &[u8])> = next
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        t.put_sorted(&w, &items).await.unwrap();
+        db.trees().flush_log().await.unwrap();
+        std::mem::forget(w);
+    });
+    sim.crash();
+    run(&sim, async {
+        let db = open(&fs).await;
+        let t = VTree::named(&db, "t").await.unwrap();
+        let got = all(&db, &t, &db.snapshot()).await;
+        assert_eq!(got.len(), 1000);
+        assert!(got.iter().all(|(_, v)| v == &vec![1; 200]));
+        assert_eq!(t.tree().get(db.trees(), &key(1)).await.unwrap(), None);
+    });
+}
+
+#[test]
+fn crashes_keep_sorted_puts_whole() {
+    Runner::new("txn-crash-sorted")
+        .faults(FaultConfig::default())
+        .run(|sim| {
+            let fs = sim.fs();
+            let h = sim.handle();
+            h.block_on(async {
+                create(&fs).await;
+            })
+            .map_err(|e| e.to_string())?;
+            // The keys each transaction's batch wrote, by the value it
+            // wrote to all of them.
+            let batches: std::rc::Rc<
+                std::cell::RefCell<std::collections::BTreeMap<u32, Vec<u32>>>,
+            > = Default::default();
+            for round in 0..3u32 {
+                let b2 = std::rc::Rc::clone(&batches);
+                let fs2 = fs.clone();
+                let h2 = h.clone();
+                let worker = h.spawn(async move {
+                    let Ok(db) = Database::open(&fs2, Path::new(DIR), config(16)).await else {
+                        return;
+                    };
+                    let Ok(t) = VTree::named(&db, "t").await else {
+                        return;
+                    };
+                    for i in 0..30u32 {
+                        let Ok(w) = db.begin().await else { return };
+                        let val = round * 1000 + i;
+                        let mut keys: Vec<u32> = (0..1 + h2.random_below(300))
+                            .map(|_| h2.random_below(2000) as u32)
+                            .collect();
+                        keys.sort_unstable();
+                        keys.dedup();
+                        b2.borrow_mut().insert(val, keys.clone());
+                        let keys: Vec<[u8; 4]> = keys.iter().map(|k| k.to_be_bytes()).collect();
+                        let v = val.to_le_bytes();
+                        let items: Vec<(&[u8], &[u8])> =
+                            keys.iter().map(|k| (k.as_slice(), v.as_slice())).collect();
+                        if t.put_sorted(&w, &items).await.is_err() {
+                            return;
+                        }
+                        if h2.random_chance(0.2) {
+                            if w.abort().await.is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if w.commit().await.is_err() {
+                            return;
+                        }
+                        if h2.random_chance(0.05) && db.checkpoint().await.is_err() {
+                            return;
+                        }
+                    }
+                });
+                let wait = h.random_below(15_000_000);
+                h.block_on(h.sleep(std::time::Duration::from_nanos(wait)))
+                    .map_err(|e| e.to_string())?;
+                drop(worker);
+                sim.crash();
+                let got = h
+                    .block_on(async {
+                        let db = Database::open(&fs, Path::new(DIR), config(16)).await?;
+                        let t = VTree::named(&db, "t").await?;
+                        t.range(&db, &db.snapshot(), b"", None).await
+                    })
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                let got: std::collections::BTreeMap<u32, u32> = got
+                    .into_iter()
+                    .map(|(k, v)| {
+                        (
+                            u32::from_be_bytes(k.try_into().unwrap()),
+                            u32::from_le_bytes(v.try_into().unwrap()),
+                        )
+                    })
+                    .collect();
+                // A batch that survives survives whole: each of its keys
+                // holds its value or that of a later batch.
+                let batches = batches.borrow();
+                for g in got.values() {
+                    let keys = batches
+                        .get(g)
+                        .ok_or(format!("round {round}: unknown value {g}"))?;
+                    for k in keys {
+                        let now = got
+                            .get(k)
+                            .ok_or(format!("round {round}: batch {g} lost key {k}"))?;
+                        if now < g {
+                            return Err(format!(
+                                "round {round}: batch {g} survives without key {k}"
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(())
+        });
+}
+
 /// A page freed as an undo page and allocated again as a tree page, both
 /// after the last checkpoint: recovery replays the log of both lives, and
 /// the undo page's old writes must not land on the tree page.

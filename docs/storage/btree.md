@@ -202,6 +202,21 @@ storing one 170 KB file into a 1 GB dictionary went from about 2.2 s to
 about 1.8 s: the value index's 2,400 or so leaf reads still took about a
 second.
 
+## Sorted puts
+
+`BTree::put_sorted(t, items)` stores a batch of entries as a loop of `put`
+would, but it walks from the root once for each leaf the keys fall in, not
+once for each key. Under the leaf's latch it checks the page once, then
+puts the keys that follow while the leaf covers them and they fit. Each
+put still logs its own `BTREE_PUT` record, so the log, recovery and the
+page images are as for `put`. The page LSN is set once, to the last
+record's, which is safe because the latch is held from the first record
+to there, so the page cannot be written back in between. When a key does
+not fit, the leaf is split as `put` would split it and the walk starts
+again from that key. The keys may come in any order; sorted, each leaf is
+visited once. `BTree::get_sorted(t, keys)` reads values the same way, one
+walk for each leaf.
+
 ## Bulk loads
 
 `BulkLoad` fills an empty tree from keys in strictly increasing order
@@ -266,6 +281,14 @@ still allocated. Nothing may use either tree meanwhile: `urdr-txn`'s
 - **Replacing:** a bulk-loaded tree replaces a 3,000-key tree under its
   root; the freed pages take a tree as big again without the file
   growing, and the new contents survive a crash.
+- **Sorted puts:** over 40 seeds, 12 batches of up to 400 entries, some
+  large enough to split a leaf every few puts, some unsorted with repeats,
+  go into one tree with `put_sorted` and into another with a loop of
+  `put`; the trees must hold the same entries after each batch and after
+  recovery from the log alone, and `get_sorted` must agree. The simulation
+  runs again with tasks that also put sorted batches of up to 80 keys, and
+  the crash suite runs again with batches of up to 120 keys, which a crash
+  may cut at any point.
 - **Reading ahead:** the simulation runs again with tasks that read ahead
   the keys they are about to use. Over a 256-page cache, a 20,000-key tree
   whose pages another tree pushed out reads its leaves for 40 scattered

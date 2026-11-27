@@ -64,6 +64,22 @@ the key in the table and in the transaction until it ends, so a
 transaction that writes millions of keys, such as replacing a 1 GB
 document, holds them all in memory (decision `write-lock-copies`).
 
+**Sorted writes.** `VTree::put_sorted(txn, items)` writes a batch of
+records in strictly increasing key order as a loop of `put` would, for
+index entries that arrive sorted. It works through up to 1,024 records at
+a time (`SORTED_CHUNK`). It claims every record of the chunk and reads
+their older versions one leaf at a time (`BTree::get_sorted`), with the
+same conflict check as `put`. It appends all their undo records, packing
+those that fit on the tail undo page into one logged write of the records
+and one of the page's used count (`Database::append_undos`). Then it
+writes the new versions one leaf at a time (`BTree::put_sorted`). Every
+undo record is in place before any record changes, as for `put`, so a
+crash anywhere in a batch rolls back exactly the records it changed. The
+formats are unchanged. The value index writes its entries this way. Loading
+XMark at scale 1 (104 MB, `urdr-storebench`, four runs each) went from
+about 10.5 s to 8.8 s: storing the document from 7.0 s to 5.8 s, and the
+checkpoint from 1.9 s to 1.3 s, because the log is about 80 MB smaller.
+
 **Commit** takes a timestamp, writes it into the status slot and makes the
 log durable. That status record is logged after every change of the
 transaction, so once it is durable, all of them are. Commits that arrive
@@ -333,7 +349,15 @@ abort and drop, size limits, reopen after a crash with an uncommitted
 transaction, and a crash suite: a worker commits and aborts random
 writes, a crash at a random moment drops, tears and reorders unsynced
 writes, three times per seed; every acknowledged commit must survive and
-nothing of an unfinished transaction may.
+nothing of an unfinished transaction may. Sorted writes: over 24 seeds,
+one transaction writes a batch of up to 2,500 records with `put_sorted`
+to one tree and with a loop of `put` to another, over committed history
+with large values and deletes, and over records it wrote itself. Every
+snapshot, older or its own, must see the same in both trees, before and
+after a commit or an abort. Sorted writes conflict and refuse keys out of
+order, repeated keys and values too large, writing nothing. A crash
+before the commit rolls back a 3,000-record batch. A crash suite of
+sorted batches requires that each batch survives whole or not at all.
 
 `crates/urdr-txn/tests/gc.rs`: a property test runs random transactions
 (writes, deletes, aborts), holds and drops snapshots and collects garbage

@@ -830,9 +830,12 @@ impl<F: Fs + Clone> ValueEntries<F> {
         let write = async |batch: &mut Vec<(Vec<u8>, Vec<u8>)>| -> Result<()> {
             let keys: Vec<&[u8]> = batch.iter().map(|(k, _)| k.as_slice()).collect();
             values.entries.prefetch(txn.database(), &keys).await?;
-            for (k, v) in batch.drain(..) {
-                values.entries.put(txn, &k, &v).await?;
-            }
+            let items: Vec<(&[u8], &[u8])> = batch
+                .iter()
+                .map(|(k, v)| (k.as_slice(), v.as_slice()))
+                .collect();
+            values.entries.put_sorted(txn, &items).await?;
+            batch.clear();
             Ok(())
         };
         self.each(async |k, v| {
@@ -1020,9 +1023,11 @@ impl<F: Fs + Clone> ValueIndex<F> {
         let entries = entries_of(paths, doc).await?;
         let keys: Vec<&[u8]> = entries.iter().map(|(k, _)| k.as_slice()).collect();
         self.entries.prefetch(txn.database(), &keys).await?;
-        for (k, v) in &entries {
-            self.entries.put(txn, k, v).await?;
-        }
+        let items: Vec<(&[u8], &[u8])> = entries
+            .iter()
+            .map(|(k, v)| (k.as_slice(), v.as_slice()))
+            .collect();
+        self.entries.put_sorted(txn, &items).await?;
         Ok(())
     }
 
