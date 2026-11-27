@@ -171,8 +171,13 @@ against the time and memory limits of your request. A stylesheet that
 does this is compiled again on every run, because the server does not
 track what that transformation read. If the transformation returns a
 function (`"delivery-format": "raw"`), the static expressions after it
-can call the function; at run time the function is gone, and calling it
-raises `XPTY0004`.
+can call the function, and so can the templates when the stylesheet
+runs.
+
+A static variable can hold a function of its own too, for example
+`<xsl:variable name="times" static="yes" select="function($n) { $n *
+$factor }"/>`, and templates can call it. A stylesheet with such a
+variable is compiled again on every run as well.
 
 ## Calling a stylesheet from a query (`fn:transform`)
 

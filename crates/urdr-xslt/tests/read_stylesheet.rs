@@ -594,9 +594,123 @@ fn a_function_a_transformation_returned_can_be_called() {
     };
     // The transformation calls a function it gets from another one.
     assert_eq!(run("now").unwrap(), "true()\nfalse()");
-    // The runs behind static values end with the compilation: the
-    // compiled stylesheet may run on any thread, and they may not.
-    assert_eq!(run("later").unwrap_err(), "XPTY0004");
+    // The compiled stylesheet keeps the runs behind its static values,
+    // so the function a static variable holds answers at run time too.
+    assert_eq!(run("later").unwrap(), "true()");
+}
+
+/// A package that gets a function from a transformation in a static
+/// variable and offers a function that calls it at run time.
+struct BelowPackage(String);
+
+impl urdr_xslt::PackageLoader for BelowPackage {
+    fn versions(&self, name: &str) -> Vec<String> {
+        if name == "urn:below" {
+            vec!["1".to_owned()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn load(&self, name: &str, _version: &str) -> Result<(String, Vec<u8>), String> {
+        if name == "urn:below" {
+            Ok((
+                "file:///s/below.xsl".to_owned(),
+                self.0.clone().into_bytes(),
+            ))
+        } else {
+            Err(format!("no package {name}"))
+        }
+    }
+}
+
+#[test]
+fn a_static_variable_s_function_answers_wherever_the_stylesheet_runs() {
+    const GET: &str = "transform(map { 'stylesheet-location': 'functions.xsl', \
+        'initial-template': QName('', 'get'), 'delivery-format': 'raw' })?output";
+    let functions = format!(
+        r#"<xsl:stylesheet {XSL} xmlns:f="f" version="3.0">
+             <xsl:variable name="limit" select="10"/>
+             <xsl:template name="get"><xsl:sequence select="f:below#1"/></xsl:template>
+             <xsl:function name="f:below">
+               <xsl:param name="n"/>
+               <xsl:sequence select="$n lt $limit"/>
+             </xsl:function>
+           </xsl:stylesheet>"#
+    );
+    let host = Arc::new(Runs(std::sync::Mutex::new(HashMap::from([(
+        "file:///s/functions.xsl",
+        functions,
+    )]))));
+    let package = BelowPackage(format!(
+        r#"<xsl:package {XSL} xmlns:p="urn:p" name="urn:below" package-version="1" version="3.0">
+             <xsl:variable name="below" static="yes" select="{GET}"/>
+             <xsl:function name="p:below" visibility="public">
+               <xsl:param name="n"/>
+               <xsl:sequence select="$below($n)"/>
+             </xsl:function>
+           </xsl:package>"#
+    ));
+    // A static variable's own inline function, one that calls the
+    // transformation's, and the function of a used package, whose static
+    // variable is evaluated again when the stylesheet runs.
+    let main = format!(
+        r#"<xsl:stylesheet {XSL} xmlns:p="urn:p" version="3.0">
+             <xsl:use-package name="urn:below"/>
+             <xsl:variable name="below" static="yes" select="{GET}"/>
+             <xsl:variable name="twice" static="yes" select="function($n) {{ 2 * $n }}"/>
+             <xsl:variable name="both" static="yes"
+                 select="function($n) {{ $below($n) and $below($twice($n)) }}"/>
+             <xsl:template name="main">
+               <xsl:sequence select="$below(9), $below(10), $twice(4), $both(4), $both(6),
+                   p:below(1), p:below(11)"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let options = CompileOptions {
+        loader: Some(&*host),
+        packages: Some(&package),
+        static_host: StaticHost {
+            transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+            ..StaticHost::default()
+        },
+        ..CompileOptions::default()
+    };
+    let s = read_stylesheet(main.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let run = |s: &urdr_xslt::Stylesheet| {
+        let r = urdr_xslt::transform(
+            s,
+            urdr_xslt::TransformOptions {
+                entry: Some(urdr_xslt::Entry::Template((
+                    String::new(),
+                    "main".to_owned(),
+                ))),
+                raw: true,
+                transformer: Some(Arc::clone(&host) as Arc<dyn urdr_xq_exec::Transformer>),
+                ..urdr_xslt::TransformOptions::default()
+            },
+        )
+        .map_err(|e| e.code().to_owned())?;
+        let params = urdr_xml_serialize::Params {
+            method: urdr_xml_serialize::Method::Adaptive,
+            item_separator: Some(" ".to_owned()),
+            ..urdr_xml_serialize::Params::default()
+        };
+        Ok::<_, String>(urdr_xml_serialize::serialize(&r.principal, &params).unwrap())
+    };
+    const EXPECTED: &str = "true() false() 8 true() false() true() false()";
+    assert_eq!(run(&s).unwrap(), EXPECTED);
+    // On another thread, and on two at once.
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..2).map(|_| scope.spawn(|| run(&s))).collect();
+        for t in threads {
+            assert_eq!(t.join().unwrap().unwrap(), EXPECTED);
+        }
+    });
+    // A copy keeps the runs when the stylesheet it was made of is gone.
+    let copy = s.clone();
+    drop(s);
+    assert_eq!(run(&copy).unwrap(), EXPECTED);
 }
 
 #[test]
@@ -625,4 +739,76 @@ fn static_transformations_nest_only_so_deep() {
     };
     let error = read_stylesheet(itself.as_bytes(), "file:///s/itself.xsl", &options).unwrap_err();
     assert_eq!(error.code(), "LIMT0002", "{error:?}");
+}
+
+#[test]
+fn a_static_variable_s_function_reads_other_static_variables() {
+    // No transformation here: the functions belong to the runs of the
+    // static expressions, which the compiled stylesheet keeps.
+    let main = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="factor" static="yes" select="3"/>
+             <xsl:variable name="times" static="yes" select="function($n) {{ $n * $factor }}"/>
+             <xsl:variable name="twice" static="yes" select="function($n) {{ 2 * $n }}"/>
+             <xsl:variable name="both" static="yes" select="function($n) {{ $twice($times($n)) }}"/>
+             <xsl:template name="main">
+               <xsl:sequence select="$twice(4), $times(4), $both(4)"/>
+             </xsl:template>
+           </xsl:stylesheet>"#
+    );
+    let run = |s: &urdr_xslt::Stylesheet| {
+        let r = urdr_xslt::transform(
+            s,
+            urdr_xslt::TransformOptions {
+                entry: Some(urdr_xslt::Entry::Template((
+                    String::new(),
+                    "main".to_owned(),
+                ))),
+                raw: true,
+                ..urdr_xslt::TransformOptions::default()
+            },
+        )
+        .unwrap();
+        let params = urdr_xml_serialize::Params {
+            method: urdr_xml_serialize::Method::Adaptive,
+            item_separator: Some(" ".to_owned()),
+            ..urdr_xml_serialize::Params::default()
+        };
+        urdr_xml_serialize::serialize(&r.principal, &params).unwrap()
+    };
+    let s = read_stylesheet(
+        main.as_bytes(),
+        "file:///s/main.xsl",
+        &CompileOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(run(&s), "8 12 24");
+
+    // Such a stylesheet is not kept for the next run: a call into its
+    // runs reads and stops as the request that compiled it does. One
+    // whose static variables hold no function is kept as before.
+    let cache = StylesheetCache::new(4);
+    let compiled = cache
+        .compile(
+            main.as_bytes(),
+            "file:///s/main.xsl",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(run(&compiled.stylesheet), "8 12 24");
+    assert!(cache.is_empty());
+    let plain = format!(
+        r#"<xsl:stylesheet {XSL} version="3.0">
+             <xsl:variable name="factor" static="yes" select="3"/>
+             <xsl:template name="main"><xsl:sequence select="$factor"/></xsl:template>
+           </xsl:stylesheet>"#
+    );
+    cache
+        .compile(
+            plain.as_bytes(),
+            "file:///s/plain.xsl",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(cache.len(), 1);
 }

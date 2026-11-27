@@ -22,6 +22,10 @@
 //! compiled form depends on the parameter values as well as the texts.
 //! Neither is a stylesheet whose static expressions ran `fn:transform`:
 //! what that transformation read is not among the texts compared.
+//! Nor is one with a static variable whose value holds a function: the
+//! compiled stylesheet keeps the run behind it (`Stylesheet::kept`), and
+//! a call into that run reads with the access, and stops by the signal
+//! and limits, of the request that compiled it.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -319,8 +323,12 @@ impl StylesheetCache {
         let packages = packages.map_or_else(Vec::new, |r| {
             r.seen.into_inner().unwrap_or_else(PoisonError::into_inner)
         });
+        // The runs a stylesheet keeps are those of this compilation: with
+        // the access of its caller and that caller's stop signal. Another
+        // request must not call into them.
+        let keeps_runs = !s.kept.is_empty();
         let c = Arc::new(Compiled::new(s, modules, packages));
-        if watched.is_some_and(|w| w.called.load(Ordering::Relaxed)) {
+        if keeps_runs || watched.is_some_and(|w| w.called.load(Ordering::Relaxed)) {
             return Ok(c);
         }
         let mut entries = self.lock();
