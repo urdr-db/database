@@ -170,7 +170,7 @@ fn generate_id(node: &NodeHandle) -> String {
     // in hexadecimal UTF-8), as node identity is.
     if let Some((element, prefix)) = node.namespace_owner() {
         let hex: String = prefix.bytes().map(|b| format!("{b:02x}")).collect();
-        return format!("{}x{hex}", generate_id(element));
+        return format!("{}x{hex}", generate_id(&element));
     }
     // The tree's part comes from where the tree was made when a query's
     // work is divided, so that it is the same at every run.

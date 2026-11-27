@@ -139,6 +139,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`validate-host-schemas`](validate-host-schemas.md) | 2026-11-25 | XQuery `validate` falls back to the schemas the host has loaded for a node no in-scope schema declares; names in the query still need `import schema` |
 | [`validate-request`](validate-request.md) | 2026-11-21 | Clients check a text against its schema without storing it with `Validate` (protocol 1.1); issues name their node by path |
 | [`validation-functions`](validation-functions.md) | 2026-11-21 | Queries run RELAX NG, Schematron and DTD validation with Urdr functions in `urn:urdr:validate` |
+| [`values-per-thread`](values-per-thread.md) | 2026-11-27 | A value of the data model is counted by the thread that works with it and takes a second form to cross threads, because shared counts made four threads slower than one; the engine's default of four cores waits for it |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
 | [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); revisit when multi-GB documents are stored or replaced short of memory |
