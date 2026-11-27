@@ -554,11 +554,11 @@ fn invoke_prepared(
     for (p, value) in f.params.iter().zip(args.iter_mut()) {
         *value = parameter(p, std::mem::take(value), cx, span)?;
     }
-    if args.len() < body.places {
-        args.resize(body.places, Sequence::empty());
-    }
-    let out = crate::prepared::Run::new(body_context(cx, Env::default()), args).body(body)?;
-    returned(out, f.ret.as_ref(), span)
+    let frames = cx.q.spare.frames(args, body.places);
+    let mut run = crate::prepared::Run::new(body_context(cx, Env::default()), frames);
+    let out = run.body(body);
+    cx.q.spare.keep(run.frame);
+    returned(out?, f.ret.as_ref(), span)
 }
 
 /// The context the body of a function runs in: no focus, the module's

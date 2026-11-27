@@ -23,6 +23,7 @@
 //! `single`, [`Run::few`], [`Run::argument`], [`Run::atom`] and
 //! [`Run::truth`] are the functions of those names.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -68,6 +69,91 @@ pub(crate) enum Flow {
 /// context of the expression whose items these are.
 pub(crate) type Sink<'s, 'a> = &'s mut dyn FnMut(&mut Run<'a>, Item) -> R<Flow>;
 
+/// The lists of frames of runs that have ended, kept empty for the runs
+/// to come. One table serves every program of a run of a query.
+///
+/// A call from step to step adds its frame to the list of the [`Run`] it
+/// is in. That list begins as the arguments of the run's first call, with
+/// room for those only, and would be moved to a larger block again and
+/// again as the calls nest. So a list that has to grow for the first
+/// time takes the block of a list an earlier run has grown, which has the
+/// room already. A run whose list never grows takes nothing from the
+/// table and gives nothing to it.
+#[derive(Clone, Default)]
+pub(crate) struct Spare(Rc<RefCell<Vec<Vec<Sequence>>>>);
+
+impl Spare {
+    /// How many lists are kept.
+    const LISTS: usize = 16;
+
+    /// The room a list is given when it grows for the first time, in
+    /// places. A list with less room is not kept.
+    const ROOM: usize = 64;
+
+    /// The longest list that is kept, in places. A longer one, which a
+    /// deep recursion leaves, goes back to the allocator.
+    const PLACES: usize = 4096;
+
+    /// The list of frames for a run that begins with a call whose
+    /// arguments are `args` and whose body has `places` places: the
+    /// arguments, then empty places. Give it back with [`Self::keep`]
+    /// when the run has ended. A run that ends with an error need not:
+    /// its list goes back to the allocator, and the next run that grows
+    /// makes a new one.
+    #[inline]
+    pub(crate) fn frames(&self, mut args: Vec<Sequence>, places: usize) -> Vec<Sequence> {
+        if args.capacity() < places {
+            self.room(&mut args, places);
+        }
+        if args.len() < places {
+            args.resize(places, Sequence::empty());
+        }
+        args
+    }
+
+    /// Makes room in `frames` for `places` places in all. Call it when
+    /// the list has less.
+    #[inline(never)]
+    pub(crate) fn room(&self, frames: &mut Vec<Sequence>, places: usize) {
+        if frames.capacity() < Self::ROOM
+            && let Some(mut kept) = self.taken()
+        {
+            kept.append(frames);
+            *frames = kept;
+        }
+        if frames.capacity() < places {
+            frames.reserve(places.max(Self::ROOM).saturating_sub(frames.len()));
+        }
+    }
+
+    /// A list that was kept, which is the caller's now.
+    fn taken(&self) -> Option<Vec<Sequence>> {
+        self.0.try_borrow_mut().ok()?.pop()
+    }
+
+    /// Keeps `frames`, the list of a run that has ended, for a later
+    /// run, if it has grown. The values left in it are dropped here.
+    #[inline]
+    pub(crate) fn keep(&self, frames: Vec<Sequence>) {
+        if frames.capacity() >= Self::ROOM {
+            self.kept(frames);
+        }
+    }
+
+    #[inline(never)]
+    fn kept(&self, mut frames: Vec<Sequence>) {
+        frames.clear();
+        if frames.capacity() > Self::PLACES {
+            return;
+        }
+        if let Ok(mut lists) = self.0.try_borrow_mut()
+            && lists.len() < Self::LISTS
+        {
+            lists.push(frames);
+        }
+    }
+}
+
 /// One run of prepared bodies: a call from code run the old way, and the
 /// calls from step to step inside it.
 pub(crate) struct Run<'a> {
@@ -85,7 +171,7 @@ pub(crate) struct Run<'a> {
 impl<'a> Run<'a> {
     /// A run for a call whose arguments, converted to the parameters'
     /// types, are the first places of `frame`, which has every place of
-    /// the body. `cx` is the context of the body
+    /// the body ([`Spare::frames`]). `cx` is the context of the body
     /// ([`crate::functions::body_context`]).
     pub(crate) fn new(cx: Cx<'a>, frame: Vec<Sequence>) -> Self {
         Run { cx, frame, base: 0 }
@@ -1168,6 +1254,10 @@ impl<'a> Run<'a> {
         span: Span,
         inside: impl FnOnce(&mut Self, &Body) -> R<T>,
     ) -> R<T> {
+        // The arguments take the first places of the body.
+        if self.frame.capacity() < top + body.places {
+            self.cx.q.spare.room(&mut self.frame, top + body.places);
+        }
         for a in args {
             let value = self.argument(a)?;
             self.frame.push(value);
@@ -1200,4 +1290,94 @@ impl<'a> Run<'a> {
 
 pub(crate) fn integer(n: usize) -> Sequence {
     Sequence::one(AtomicValue::integer(i64::try_from(n).unwrap_or(i64::MAX)))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use super::*;
+
+    fn lengths(frames: &[Sequence]) -> Vec<usize> {
+        frames.iter().map(Sequence::len).collect()
+    }
+
+    /// A list that never grew is the list of the arguments, and is not
+    /// kept.
+    #[test]
+    fn a_list_with_room_for_its_body_is_left_alone() {
+        let spare = Spare::default();
+        spare.keep(Vec::with_capacity(Spare::ROOM));
+        let args = vec![integer(1), Sequence::empty()];
+        let block = args.as_ptr();
+        let frames = spare.frames(args, 2);
+        assert_eq!(frames.as_ptr(), block);
+        assert_eq!(lengths(&frames), [1, 0]);
+        spare.keep(frames);
+        assert_eq!(spare.0.borrow().len(), 1);
+    }
+
+    /// A list that has to grow is given room for more than the body that
+    /// asks, and a list that was kept comes back empty of what the run
+    /// before left in it, with the arguments first and every place of the
+    /// body, and with the room it had.
+    #[test]
+    fn a_kept_list_comes_back_with_its_room_and_without_its_values() {
+        let spare = Spare::default();
+        let mut first = spare.frames(vec![integer(1)], 3);
+        assert_eq!(lengths(&first), [1, 0, 0]);
+        assert!(first.capacity() >= Spare::ROOM);
+        // What nested calls and a `let` leave behind.
+        first[2] = integer(7);
+        first.resize(100, integer(9));
+        let (block, room) = (first.as_ptr(), first.capacity());
+        spare.keep(first);
+
+        let second = spare.frames(vec![integer(2), Sequence::empty()], 4);
+        assert_eq!(lengths(&second), [1, 0, 0, 0]);
+        assert_eq!((second.as_ptr(), second.capacity()), (block, room));
+        // That list is in use: the next run gets one of its own.
+        let third = spare.frames(vec![integer(3)], 2);
+        assert_eq!(lengths(&third), [1, 0]);
+        assert_ne!(third.as_ptr(), block);
+    }
+
+    /// A nested call that needs room takes a kept list too, and keeps the
+    /// frames below it; a list that has grown before grows on its own.
+    #[test]
+    fn a_list_takes_a_kept_one_the_first_time_it_grows() {
+        let spare = Spare::default();
+        let kept = Vec::with_capacity(Spare::ROOM);
+        let block = kept.as_ptr();
+        spare.keep(kept);
+        spare.keep(Vec::with_capacity(Spare::ROOM));
+
+        let mut frames = vec![integer(1), Sequence::empty()];
+        spare.room(&mut frames, 5);
+        assert_eq!(lengths(&frames), [1, 0]);
+        assert_eq!(spare.0.borrow().len(), 1);
+        frames.resize(Spare::ROOM, Sequence::empty());
+        spare.room(&mut frames, Spare::ROOM + 3);
+        assert!(frames.capacity() >= Spare::ROOM + 3);
+        assert_eq!(frames.len(), Spare::ROOM);
+        assert_eq!(frames[0].len(), 1);
+        // The second kept list was not taken, and the first is the one
+        // that was kept last.
+        assert_eq!(spare.0.borrow().len(), 1);
+        assert_eq!(spare.0.borrow()[0].as_ptr(), block);
+    }
+
+    /// The table has a bound: on how many lists, and on how long a list
+    /// it keeps.
+    #[test]
+    fn the_lists_kept_are_bounded() {
+        let spare = Spare::default();
+        spare.keep(Vec::with_capacity(Spare::PLACES + 1));
+        spare.keep(Vec::with_capacity(Spare::ROOM - 1));
+        assert!(spare.0.borrow().is_empty());
+        for _ in 0..Spare::LISTS + 5 {
+            spare.keep(vec![integer(1); Spare::ROOM]);
+        }
+        assert_eq!(spare.0.borrow().len(), Spare::LISTS);
+        assert!(spare.0.borrow().iter().all(Vec::is_empty));
+    }
 }
