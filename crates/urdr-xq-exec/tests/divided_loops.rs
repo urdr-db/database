@@ -729,3 +729,113 @@ fn values_of_every_kind_cross_between_the_threads() {
     let (result, _) = same_as_ever(&q);
     assert_eq!(result.unwrap(), "37\n74\n60");
 }
+
+/// The threads that help with a run go from loop to loop (decision
+/// `values-per-thread`, step 4): however many of its loops are divided,
+/// one after another, the run has no more threads than it may have.
+/// Before, every divided loop started threads of its own.
+#[test]
+fn the_helpers_of_a_run_go_from_loop_to_loop() {
+    let doc = match evaluate_to_sequence(
+        &lower(
+            &analyze_query(
+                "document { <d>7</d> }",
+                &StaticContext::new(Language::XQuery, Version::V3_1),
+                &NoModules,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap()
+    .as_slice()
+    {
+        [urdr_xdm::Item::Node(n)] => n.clone(),
+        other => panic!("{other:?}"),
+    };
+    // Thirty loops, each with eight turns that all ask the host.
+    let q = format!(
+        "declare variable $g := (1 to 300) ! string(.);
+         declare function local:each($s, $k) {{
+           for $x in $s
+           return ({WORK}[. lt 0], $x * $k * xs:integer(doc('d')/d) + count($g[. = string($x)]))
+         }};
+         sum(for $k in 1 to 30 return sum(local:each(1 to 8, $k)))"
+    );
+    let run = |way: Way| {
+        let asked = Arc::new(Asked {
+            doc: doc.to_sent(),
+            by: Mutex::default(),
+        });
+        let dc = DynamicContext {
+            documents: Some(Arc::clone(&asked) as Arc<dyn AvailableDocuments>),
+            ..DynamicContext::default()
+        };
+        let out = outcome_with(&q, way, dc);
+        let mut by = asked.by.lock().unwrap().clone();
+        assert_eq!(by.len(), 30 * 8);
+        by.sort_by_key(|id| format!("{id:?}"));
+        by.dedup();
+        (out, by.len())
+    };
+    let (one, threads) = run((Some(1), None));
+    assert_eq!(one.0.as_deref(), Ok("117420"));
+    assert_eq!(threads, 1);
+    for way in WAYS {
+        let (several, threads) = run(way);
+        assert_eq!(several, one, "{way:?}");
+        let cores = way.0.unwrap();
+        assert!(threads > 1, "{way:?}: every turn ran on one thread");
+        assert!(
+            threads <= cores,
+            "{way:?}: {threads} threads ran the turns of a run that may have {cores}"
+        );
+    }
+}
+
+/// A helper goes on to the next loop with what it has read and built,
+/// and without what the last loop left it in the middle of: a turn that
+/// was no longer wanted, a turn that failed, a variable or a `memo`
+/// result it was computing. So loop after loop gives what one thread
+/// gives, whatever the loops before did.
+#[test]
+fn a_helper_goes_on_as_one_thread_would_whatever_the_last_loop_did() {
+    let q = format!(
+        "declare variable $rows := for $i in 1 to 400 return <r k='{{$i mod 9}}' n='{{$i}}'/>;
+         declare variable $late := sum(for $i in 1 to 200 return $i);
+         {MEMO} local:of($k) {{ <of k='{{$k}}'>{{ count($rows[@k = string($k)]) }}</of> }};
+         declare function local:first($s, $from) {{
+           head(for $x in $s return ({WORK}[. lt 0], $x[. ge $from]))
+         }};
+         declare function local:fails($s, $at) {{
+           try {{
+             sum(for $x in $s
+                 return ({WORK}[. lt 0], if ($x eq $at) then error(xs:QName('local:e'), 'no', $x) else $x))
+           }} catch * {{ -$err:value }}
+         }};
+         declare function local:counts($s, $k) {{
+           for $x in $s
+           return ({WORK}[. lt 0], count($rows[@k = string(($x + $k) mod 9)]) + xs:integer(local:of($x mod 4)))
+         }};
+         declare function local:nested($s, $k) {{
+           for $x in $s return sum(local:counts($s[. le $x], $k)) + $late
+         }};
+         for $k in 1 to 6
+         return (
+           local:first(1 to 30, $k * 3),
+           local:fails(1 to 20, $k + 4),
+           sum(local:counts(1 to 12, $k)),
+           string-join(local:nested(1 to 4, $k) ! string(.), ' '),
+           generate-id(local:of($k mod 4)) eq generate-id(local:of($k mod 4))
+         )"
+    );
+    let (result, _) = same_as_ever(&q);
+    let result = result.unwrap();
+    let lines: Vec<&str> = result.lines().collect();
+    assert_eq!(lines.len(), 30, "{result}");
+    assert_eq!(&lines[..3], ["3", "-5", "1072"], "{result}");
+    assert_eq!(lines[3], "\"20190 20280 20370 20458\"", "{result}");
+    assert_eq!(lines[4], "true()", "{result}");
+    assert_eq!(&lines[25..28], ["18", "-10", "1069"], "{result}");
+}

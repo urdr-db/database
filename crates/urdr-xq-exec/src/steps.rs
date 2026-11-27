@@ -58,6 +58,20 @@ pub(crate) struct Step {
     pub(crate) span: Span,
 }
 
+/// What a `for` loop computes for one item: the part of
+/// [`StepKind::For`] that a turn of the loop needs. It is held by a
+/// count of its own, so that a thread that helps with the loop
+/// ([`crate::division`]) holds it for as long as it runs the loop's
+/// turns, whatever becomes of the steps around it.
+pub(crate) struct Turn {
+    /// The variable.
+    pub(crate) var: LocalVar,
+    /// The declared type of one item.
+    pub(crate) item_ty: Option<SeqType>,
+    /// What follows the clause.
+    pub(crate) body: Step,
+}
+
 /// A predicate of an axis step or of a filter, told apart as
 /// [`crate::eval::filter`] tells them apart each time it starts.
 pub(crate) struct Predicate {
@@ -272,18 +286,14 @@ pub(crate) enum StepKind {
         place: usize,
         /// The place of the position variable.
         position: Option<usize>,
-        /// The variable.
-        var: LocalVar,
         /// The declared type.
         ty: Option<SeqType>,
-        /// The declared type of one item.
-        item_ty: Option<SeqType>,
         /// `allowing empty`.
         allowing_empty: bool,
         /// The sequence.
         input: Box<Step>,
-        /// What follows.
-        body: Box<Step>,
+        /// The variable and what follows.
+        turn: Arc<Turn>,
     },
     /// `lhs op rhs` on numbers, dates and durations.
     Arithmetic {
@@ -998,21 +1008,23 @@ impl Places<'_> {
                 let input = self.boxed(input);
                 let place = self.bind(var);
                 let position = position.as_ref().map(|p| self.bind(p));
-                let body = Box::new(self.clauses(rest, ret));
+                let body = self.clauses(rest, ret);
                 Step {
                     span: input.span,
                     kind: StepKind::For {
                         place,
                         position,
-                        var: var.clone(),
-                        item_ty: ty.as_ref().map(|t| SeqType {
-                            item: t.item.clone(),
-                            occurrence: Occurrence::One,
-                        }),
                         ty: ty.clone(),
                         allowing_empty: *allowing_empty,
                         input,
-                        body,
+                        turn: Arc::new(Turn {
+                            var: var.clone(),
+                            item_ty: ty.as_ref().map(|t| SeqType {
+                                item: t.item.clone(),
+                                occurrence: Occurrence::One,
+                            }),
+                            body,
+                        }),
                     },
                 }
             }
