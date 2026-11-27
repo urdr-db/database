@@ -133,13 +133,11 @@ pub(crate) fn size_to_go_on(used: Option<Used>) -> usize {
 /// calls nested there count as if they were nested here: the stack is
 /// taken to have the other thread's size and to be in use as far as it
 /// was there. Without `used` the thread says nothing, as the other one
-/// did, and the count of levels goes on instead (`Query::enter`).
+/// did, and the count of levels goes on instead (`Query::enter`): what
+/// it said when it went on with earlier work no longer holds.
 pub(crate) fn go_on(used: Option<Used>) {
-    let Some(used) = used else {
-        return;
-    };
     STACK.with(|stack| {
-        stack.set(Some(Stack {
+        stack.set(used.map(|used| Stack {
             size: used.size,
             top: address().saturating_add(used.used),
         }));

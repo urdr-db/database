@@ -6,7 +6,16 @@
 //! [`Run::turns`]: one turn after another on the thread that came to the
 //! loop, until the turns have shown that they take long enough for other
 //! threads to be worth starting, and from then on by that thread and by
-//! helpers started for the loop and ended with it.
+//! the helpers of the run.
+//!
+//! The helpers are threads of the run, not of the loop ([`Helpers`],
+//! decision `values-per-thread`, step 4): the first loop that is divided
+//! starts them, and they wait for the next one until the last evaluation
+//! in the run has ended ([`Using`]). A helper so keeps what it has made
+//! for itself from loop to loop: its tables of the run, its dynamic
+//! context and its readings of the long values that came to it. A loop
+//! hands the helpers its turns as jobs ([`Job`]) that own all they need,
+//! and takes back the jobs no helper has begun when it ends.
 //!
 //! # What must not be seen
 //!
@@ -71,12 +80,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use urdr_xdm::{Item, Place, PlaceScope, Reading, SentItem, SentSequence, Sequence};
-use urdr_xq_plan::{LocalVar, SeqType, Span};
+use urdr_xq_plan::Span;
 use urdr_xq_update::SentUpdates;
 
-use crate::eval::{Cx, Seed};
+use crate::eval::{Cx, Seed, Shared};
 use crate::prepared::{Flow, Run};
-use crate::steps::Step;
+use crate::steps::Turn;
 use crate::{DynamicContext, DynamicError, Left, StopReason};
 
 type R<T> = Result<T, DynamicError>;
@@ -423,14 +432,40 @@ pub(crate) struct Each<'s> {
     pub(crate) place: usize,
     /// The place of the position variable.
     pub(crate) position: Option<usize>,
-    /// The variable.
-    pub(crate) var: &'s LocalVar,
-    /// The declared type of one item.
-    pub(crate) item_ty: Option<&'s SeqType>,
     /// Where the input is written.
     pub(crate) at: Span,
-    /// What a turn computes.
-    pub(crate) body: &'s Step,
+    /// The variable, the declared type of one item, and what a turn
+    /// computes.
+    pub(crate) turn: &'s Arc<Turn>,
+}
+
+/// [`Each`], as a helper holds it: for as long as it runs the loop's
+/// turns.
+struct Held {
+    place: usize,
+    position: Option<usize>,
+    at: Span,
+    turn: Arc<Turn>,
+}
+
+impl Held {
+    fn of(each: &Each<'_>) -> Held {
+        Held {
+            place: each.place,
+            position: each.position,
+            at: each.at,
+            turn: Arc::clone(each.turn),
+        }
+    }
+
+    fn each(&self) -> Each<'_> {
+        Each {
+            place: self.place,
+            position: self.position,
+            at: self.at,
+            turn: &self.turn,
+        }
+    }
 }
 
 /// What [`Run::turns`] asks of the loop it runs.
@@ -483,6 +518,11 @@ struct Turns {
     over: bool,
     /// How many helpers the loop has.
     helpers: usize,
+    /// How many of them have not ended their work for the loop: the
+    /// thread that came to the loop waits for them before it goes on.
+    working: usize,
+    /// One of them panicked.
+    panicked: bool,
     /// The turn the helpers leave for the front. While the front runs a
     /// turn in place each helper runs about one turn too, and their
     /// tapes are what the front finds next. Were the turn after those
@@ -593,6 +633,21 @@ impl Loop {
         }
     }
 
+    /// Waits until every helper has ended its work for the loop, which
+    /// has ended; `untaken` of them never began. Says whether one
+    /// panicked.
+    fn wait_for_helpers(&self, untaken: usize) -> bool {
+        let mut turns = self.lock();
+        turns.working = turns.working.saturating_sub(untaken);
+        while turns.working > 0 {
+            turns = self
+                .changed
+                .wait(turns)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        turns.panicked
+    }
+
     /// Ends the loop. One that ended early leaves the turns that still
     /// run.
     fn end(&self, whole: bool) {
@@ -612,7 +667,12 @@ impl<'a> Run<'a> {
     fn begin_turn(&mut self, each: &Each<'_>, item: &Item, turn: usize) -> R<()> {
         // Each turn is a chance to stop a long-running query.
         self.ctx().interrupt.check(each.at)?;
-        crate::flwor::check(std::slice::from_ref(item), each.item_ty, each.var, each.at)?;
+        crate::flwor::check(
+            std::slice::from_ref(item),
+            each.turn.item_ty.as_ref(),
+            &each.turn.var,
+            each.at,
+        )?;
         self.set(each.place, Sequence::one(item.clone()));
         if let Some(p) = each.position {
             self.set(p, crate::prepared::integer(turn + 1));
@@ -673,6 +733,7 @@ impl<'a> Run<'a> {
     ) -> R<Flow> {
         let ctx = self.ctx();
         let permits = Arc::clone(self.cx.q.permits());
+        let pool = Arc::clone(self.cx.q.helpers());
         let left = Left::inside(ctx.interrupt.part_of().cloned());
         let lp = Arc::new(Loop {
             turns: Mutex::new(Turns {
@@ -682,6 +743,8 @@ impl<'a> Run<'a> {
                 slots: VecDeque::new(),
                 over: false,
                 helpers,
+                working: helpers,
+                panicked: false,
                 kept: None,
             }),
             changed: Condvar::new(),
@@ -701,36 +764,42 @@ impl<'a> Run<'a> {
             let seed = self
                 .cx
                 .seed(self.frame_of_call(), under.clone(), &mut sending);
-            (seed, sent)
+            (Arc::new(seed), sent)
         };
         let items = items.as_slice();
         let stack = crate::stack::size_to_go_on(seed.stack());
-        let flow = std::thread::scope(|threads| {
-            for _ in 0..helpers {
-                // Each helper has a context of its own, so that it
-                // counts its own checks of the stop signal.
-                let interrupt = ctx.interrupt.for_part(Arc::clone(&left));
-                let (lp, seed, permits) = (Arc::clone(&lp), &seed, Arc::clone(&permits));
-                let sent = sent.as_slice();
-                let started = std::thread::Builder::new()
-                    .name("urdr-turns".into())
-                    .stack_size(stack)
-                    .spawn_scoped(threads, move || {
-                        help(interrupt, seed, &lp, sent, each);
-                        permits.give(1);
-                    });
-                // A thread that cannot be started is done without: the
-                // turns it would have run are run by the others.
-                if started.is_err() {
-                    self.cx.q.permits().give(1);
-                }
-            }
-            let flow = self.front(&lp, items, each, taker, scope);
-            lp.end(matches!(flow, Ok(Flow::More)));
-            flow
+        let jobs = (0..helpers).map(|_| Job {
+            seed: Arc::clone(&seed),
+            lp: Arc::clone(&lp),
+            items: sent.clone(),
+            each: Held::of(each),
+            // Each helper has a stop signal of its own, so that it
+            // counts its own checks of it.
+            interrupt: ctx.interrupt.for_part(Arc::clone(&left)),
         });
-        // Every helper has ended. A call around this loop made the trees
-        // its turns made, whichever thread ran them.
+        if !pool.hire(jobs, stack) {
+            // No evaluation is known to be in the run, so no thread
+            // would be ended for it: the turns run here.
+            permits.give(helpers);
+            let mut turns = lp.lock();
+            (turns.helpers, turns.working) = (0, 0);
+        }
+        let flow = {
+            // Were this thread to panic, the helpers would go on with
+            // turns no one takes.
+            let _ended_if_unwound = EndIfUnwound(&lp);
+            self.front(&lp, items, each, taker, scope)
+        };
+        lp.end(matches!(flow, Ok(Flow::More)));
+        // A job no helper has taken is taken back. The helpers that took
+        // one are waited for: a call around this loop made the trees its
+        // turns made, whichever thread ran them.
+        let untaken = pool.withdraw(&lp);
+        permits.give(untaken);
+        assert!(
+            !lp.wait_for_helpers(untaken),
+            "a thread that helped with a loop of the query panicked"
+        );
         urdr_xdm::TreeId::made_for_here(lp.made.load(Ordering::Relaxed));
         flow
     }
@@ -751,8 +820,8 @@ impl<'a> Run<'a> {
         loop {
             if turns.over {
                 // Only this thread ends the loop, but for a helper that
-                // panicked: the panic is raised here when the threads
-                // are joined.
+                // panicked: the panic is raised here when the helpers
+                // have been waited for.
                 return Err(DynamicError::stopped(StopReason::Cancelled, each.at));
             }
             if turns.front >= turns.len {
@@ -877,42 +946,275 @@ fn worth(from: u64, work: u64, done: usize, rest: usize) -> bool {
         && work.saturating_mul(rest) / done >= from
 }
 
-/// What a helper does: turn after turn of the loop `lp`, apart, until no
-/// turn is left for it.
-fn help(
+/// What a helper is asked to do: the turns of one loop that no other
+/// thread takes. Everything in it is in the form that crosses threads,
+/// or shared by a count: the helper lives longer than the loop.
+struct Job {
+    /// What the thread that came to the loop was doing there.
+    seed: Arc<Seed>,
+    lp: Arc<Loop>,
+    /// The loop's items.
+    items: SentSequence,
+    each: Held,
+    /// The helper's stop signal for this loop.
     interrupt: crate::Interrupt,
-    seed: &Seed,
-    lp: &Arc<Loop>,
-    items: &[SentItem],
-    each: &Each<'_>,
-) {
+}
+
+/// What a helper has to itself of the run it helps with, from the first
+/// loop to the last: its state of the run, with what it has read of the
+/// run's tables and what it has built, and the run's dynamic context as
+/// a context of its own.
+struct Own {
+    shared: Shared,
+    ctx: DynamicContext,
+}
+
+/// The threads that help with the divided loops of one run (decision
+/// `values-per-thread`, step 4).
+///
+/// A helper is started when a loop needs one and none is free, and then
+/// waits for the next loop: so it reads what the run shares into values
+/// of its own once ([`Own`]), not for every loop, and a loop that is
+/// divided does not start threads again. The helpers end when no
+/// evaluation is in the run any more ([`Using`]): a run that has ended
+/// and is kept has no threads waiting for it.
+#[derive(Default)]
+pub(crate) struct Helpers {
+    hired: Mutex<Hired>,
+    /// Told when a job waits for a helper, and when the helpers are to
+    /// end.
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Hired {
+    /// How many evaluations are in the run ([`Using`]).
+    users: usize,
+    /// The jobs no helper has taken yet.
+    jobs: VecDeque<Job>,
+    /// Which helpers go on: one started under an earlier number ends
+    /// when it has no job.
+    round: u64,
+    /// How many helpers of this round are not at a job: each takes one
+    /// of `jobs` before another helper is started.
+    free: usize,
+    /// The stack each helper of this round has.
+    stack: usize,
+    /// The helpers started and not joined yet.
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+
+/// An evaluation that is in a run: the thread that began the run, until
+/// it lets go of its state of the run, or a call into a kept run, until
+/// it returns. The run's helpers end when the last one is dropped.
+pub(crate) struct Using(Arc<Helpers>);
+
+impl Drop for Using {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
+impl Helpers {
+    fn lock(&self) -> MutexGuard<'_, Hired> {
+        // Nothing is written halfway under the lock.
+        self.hired.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// An evaluation enters the run.
+    pub(crate) fn enter(self: &Arc<Self>) -> Using {
+        self.lock().users += 1;
+        Using(Arc::clone(self))
+    }
+
+    /// An evaluation leaves the run. The last one ends the helpers and
+    /// waits until they are gone: none of them is at a job then, since a
+    /// job lasts no longer than the loop it is for.
+    fn leave(&self) {
+        let ended = {
+            let mut hired = self.lock();
+            hired.users = hired.users.saturating_sub(1);
+            if hired.users > 0 {
+                return;
+            }
+            hired.round += 1;
+            hired.free = 0;
+            std::mem::take(&mut hired.threads)
+        };
+        if ended.is_empty() {
+            return;
+        }
+        self.changed.notify_all();
+        for thread in ended {
+            // A helper that panicked has said so to its loop.
+            let _ = thread.join();
+        }
+    }
+
+    /// Gives `jobs` to the helpers, each of whom needs a stack of
+    /// `stack` bytes, and starts helpers for the jobs no free one will
+    /// take. `false`, with no job given, when no evaluation is in the
+    /// run.
+    fn hire(self: &Arc<Self>, jobs: impl Iterator<Item = Job>, stack: usize) -> bool {
+        let mut hired = self.lock();
+        if hired.users == 0 {
+            return false;
+        }
+        if stack > hired.stack {
+            // A helper goes on with the calls of the thread it helps as
+            // if they were nested on its own stack
+            // ([`crate::stack::go_on`]), so it needs as much stack as
+            // that thread has. The helpers there are have less: they
+            // end, and new ones are started.
+            hired.round += 1;
+            hired.free = 0;
+            hired.stack = stack;
+        }
+        hired.jobs.extend(jobs);
+        while hired.free < hired.jobs.len() {
+            let (helpers, round) = (Arc::clone(self), hired.round);
+            let started = std::thread::Builder::new()
+                .name("urdr-turns".into())
+                .stack_size(hired.stack)
+                .spawn(move || helpers.work(round));
+            // A thread that cannot be started is done without: its job
+            // waits for a helper that becomes free, or is taken back
+            // when the loop ends.
+            let Ok(thread) = started else {
+                break;
+            };
+            hired.threads.push(thread);
+            hired.free += 1;
+        }
+        drop(hired);
+        self.changed.notify_all();
+        true
+    }
+
+    /// How many helpers were started and are not known to be gone, and
+    /// how many evaluations are in the run.
+    #[cfg(test)]
+    pub(crate) fn started_and_users(&self) -> (usize, usize) {
+        let hired = self.lock();
+        (hired.threads.len(), hired.users)
+    }
+
+    /// Takes back the jobs of the loop `lp` that no helper has taken,
+    /// and says how many there were.
+    fn withdraw(&self, lp: &Arc<Loop>) -> usize {
+        let mut hired = self.lock();
+        let before = hired.jobs.len();
+        hired.jobs.retain(|job| !Arc::ptr_eq(&job.lp, lp));
+        before - hired.jobs.len()
+    }
+
+    /// The next job for a helper of round `round`, which waits for one;
+    /// `None` when the helper is to end.
+    fn next(&self, round: u64) -> Option<Job> {
+        let mut hired = self.lock();
+        loop {
+            if hired.round != round {
+                return None;
+            }
+            if let Some(job) = hired.jobs.pop_front() {
+                hired.free = hired.free.saturating_sub(1);
+                return Some(job);
+            }
+            hired = self
+                .changed
+                .wait(hired)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// What a helper does from when it is started: one job after
+    /// another, with one state of the run for all of them.
+    fn work(&self, round: u64) {
+        let mut own: Option<Own> = None;
+        while let Some(job) = self.next(round) {
+            let _working = Working {
+                helpers: self,
+                round,
+                lp: &job.lp,
+            };
+            if own.is_none() {
+                own = job.seed.begin().map(|(shared, ctx)| Own { shared, ctx });
+            }
+            if let Some(own) = &mut own {
+                help(own, &job);
+            }
+        }
+    }
+}
+
+/// A helper at a job, from when it took the job until it has ended its
+/// work for the job's loop.
+struct Working<'j> {
+    helpers: &'j Helpers,
+    round: u64,
+    lp: &'j Loop,
+}
+
+impl Drop for Working<'_> {
+    fn drop(&mut self) {
+        // A helper that panics is gone, and the thread that came to the
+        // loop must not wait for its turns for ever.
+        let panicked = std::thread::panicking();
+        if panicked {
+            self.lp.end(false);
+        } else {
+            // Free for the next loop before the thread that came to
+            // this one goes on to it.
+            let mut hired = self.helpers.lock();
+            if hired.round == self.round {
+                hired.free += 1;
+            }
+        }
+        self.lp.permits.give(1);
+        let mut turns = self.lp.lock();
+        turns.working = turns.working.saturating_sub(1);
+        turns.panicked |= panicked;
+        drop(turns);
+        self.lp.changed.notify_all();
+    }
+}
+
+/// What a helper does for one loop: turn after turn of the loop, apart,
+/// until no turn is left for it.
+fn help(own: &mut Own, job: &Job) {
+    let Job {
+        seed,
+        lp,
+        items,
+        each,
+        interrupt,
+    } = job;
     crate::stack::go_on(seed.stack());
+    own.ctx.interrupt = interrupt.clone();
+    let (shared, ctx) = (&own.shared, &own.ctx);
+    let each = each.each();
     // What the thread that came to the loop sent, as values of this
-    // thread: the dynamic context, the variables of the call, and each
-    // turn's item when the turn is taken.
-    let shared = seed.state();
+    // thread: the variables of the call, and each turn's item when the
+    // turn is taken. A long sequence this thread has read for an earlier
+    // loop is the one it has ([`urdr_xdm::Crossed`]).
     let crossed = std::rc::Rc::clone(&shared.crossed);
     let mut reading = Reading::with(&crossed);
-    let mut ctx = seed.context(&mut reading);
-    ctx.interrupt = interrupt;
-    let Some((cx, frame)) = seed.grow(shared, &ctx, &mut reading) else {
+    let Some((cx, frame)) = seed.grow(shared, ctx, &mut reading) else {
         return;
     };
     drop(reading);
     let made = urdr_xdm::TreeId::made_here();
     let apart = std::rc::Rc::clone(cx.q.apart());
-    // The thread that came to the loop waits for this one's turns: were
-    // this one to panic, it would wait for ever.
-    let _ended_if_unwound = EndIfUnwound(lp);
     let mut run = Run::new(cx, frame);
     let mut scope = Place::enter_turns(seed.under());
+    let items = items.as_slice();
     while let Some(turn) = lp.claim() {
         *apart.turn.borrow_mut() = Some((Arc::clone(lp), turn));
         apart.at_front.set(false);
         scope.turn(turn_number(turn));
         let item = items[turn].to_local_in(&mut Reading::with(&crossed));
-        let out = run.begin_turn(each, &item, turn).and_then(|()| {
-            run.push(each.body, &mut |run, item| {
+        let out = run.begin_turn(&each, &item, turn).and_then(|()| {
+            run.push(&each.turn.body, &mut |run, item| {
                 run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
             })
             .map(|_| ())
@@ -931,7 +1233,7 @@ fn help(
     );
 }
 
-/// Ends a loop when the helper that holds this panics.
+/// Ends a loop when the thread that came to it panics.
 struct EndIfUnwound<'l>(&'l Loop);
 
 impl Drop for EndIfUnwound<'_> {

@@ -247,6 +247,14 @@ pub(crate) struct Wide {
     /// How many more threads may work on the run right now
     /// ([`DynamicContext::cores`]).
     permits: Arc<crate::division::Permits>,
+    /// The threads that help with the run's divided loops, from the
+    /// first such loop until no evaluation is in the run any more
+    /// ([`crate::division::Using`]).
+    helpers: Arc<crate::division::Helpers>,
+    /// The dynamic context of the run in the form that crosses threads,
+    /// from when its first loop is divided: a helper reads it once, as
+    /// a context of its own for all the loops it helps with.
+    context: std::sync::OnceLock<crate::sent::SentContext>,
     /// The indexes the threads of the run have built for its filters
     /// ([`crate::keyed`]), for the threads that have not: a thread
     /// started for a loop would otherwise build each again.
@@ -364,6 +372,11 @@ pub(crate) struct Shared {
     /// The turn of a divided loop this thread runs apart, if it runs
     /// one, and what the turn has given so far ([`crate::division`]).
     apart: Rc<crate::division::Apart>,
+    /// For the thread that began the run: that its evaluation is in the
+    /// run, until the last clone of this state is dropped or the run
+    /// has ended and is kept. The run's helper threads end when no
+    /// evaluation is in it.
+    using: Option<Rc<crate::division::Using>>,
 }
 
 impl std::ops::Deref for Shared {
@@ -474,9 +487,14 @@ impl Shared {
                 ctx.cores,
                 ctx.shared_cores.clone(),
             )),
+            helpers: Arc::default(),
+            context: std::sync::OnceLock::new(),
             indexes: Held::default(),
         });
-        let shared = Shared::of(wide, pending);
+        let mut shared = Shared::of(wide, pending);
+        // The evaluation that begins the run is in it until the last of
+        // this state is dropped.
+        shared.using = Some(Rc::new(shared.wide.helpers.enter()));
         shared.begin(0, given);
         shared
     }
@@ -615,12 +633,18 @@ impl Shared {
             pending,
             spare: crate::prepared::Spare::default(),
             apart: Rc::default(),
+            using: None,
         }
     }
 
     /// How many more threads may work on the run right now.
     pub(crate) fn permits(&self) -> &Arc<crate::division::Permits> {
         &self.wide.permits
+    }
+
+    /// The threads that help with the run's divided loops.
+    pub(crate) fn helpers(&self) -> &Arc<crate::division::Helpers> {
+        &self.wide.helpers
     }
 
     /// The turn of a divided loop this thread runs apart, if it runs
@@ -857,9 +881,11 @@ impl Query<'_> {
 /// call the loop is in, and what the other thread counts for itself.
 pub(crate) struct Seed {
     wide: Arc<Wide>,
-    /// The dynamic context of the run.
-    context: crate::sent::SentContext,
     program: usize,
+    /// Whether the code is not the run's own, so that it has tables of
+    /// its own where the run knows things by the address of an operator
+    /// ([`Cx::apart`]).
+    apart: bool,
     focus: Option<crate::sent::SentFocus>,
     env: crate::sent::SentEnv,
     scope: Option<Arc<StaticScope>>,
@@ -892,43 +918,40 @@ impl Seed {
     }
 
     /// A state of the run for this thread to go on with, which has read
-    /// nothing yet.
-    pub(crate) fn state(&self) -> Shared {
-        Shared::of(Arc::clone(&self.wide), Rc::default())
-    }
-
-    /// The dynamic context of the run, for this thread.
-    pub(crate) fn context<'s>(&'s self, reading: &mut Reading<'s>) -> DynamicContext {
-        self.context.to_local(reading)
+    /// nothing yet, and the run's dynamic context as a context of this
+    /// thread: what a helper keeps from the first loop it helps with to
+    /// the last. `None` before a loop of the run was divided.
+    pub(crate) fn begin(&self) -> Option<(Shared, DynamicContext)> {
+        let shared = Shared::of(Arc::clone(&self.wide), Rc::default());
+        let context = self.wide.context.get()?.to_local(&mut shared.reading());
+        Some((shared, context))
     }
 
     /// The context and the frame for this thread to go on with, in its
-    /// own state of the run `shared` ([`Self::state`]) and under its own
-    /// dynamic context `ctx` ([`Self::context`]): the state counts its
-    /// calls on from the other thread's, and knows which variables and
-    /// guards that thread is in the middle of. `None` if the program is
-    /// gone, which it is not while the other thread runs it.
+    /// own state of the run `shared` and under its own dynamic context
+    /// `ctx` ([`Self::begin`]): the state counts its calls on from the
+    /// other thread's, and knows which variables and guards that thread
+    /// is in the middle of. What the state knew of those from an earlier
+    /// loop is replaced; what the thread has read and built stays. `None`
+    /// if the program is gone, which it is not while the other thread
+    /// runs it.
     pub(crate) fn grow<'h, 's>(
         &'s self,
-        shared: Shared,
+        shared: &Shared,
         ctx: &'h DynamicContext,
         reading: &mut Reading<'s>,
     ) -> Option<(Cx<'h>, Vec<Sequence>)> {
         shared.depth.set(self.depth);
-        shared
-            .guards
-            .borrow_mut()
-            .extend(self.guards.iter().cloned());
-        shared
-            .locals
-            .borrow_mut()
-            .extend(self.locals.iter().map(|(evaluating, lookup)| Local {
-                evaluating: Rc::new(RefCell::new(evaluating.clone())),
-                lookup: Rc::new(RefCell::new(
-                    lookup.as_ref().map(|item| item.to_local_in(reading)),
-                )),
-                ..Local::default()
-            }));
+        {
+            let mut guards = shared.guards.borrow_mut();
+            guards.clear();
+            guards.extend(self.guards.iter().cloned());
+        }
+        for (p, (evaluating, lookup)) in self.locals.iter().enumerate() {
+            let local = shared.local(p);
+            local.evaluating.borrow_mut().clone_from(evaluating);
+            *local.lookup.borrow_mut() = lookup.as_ref().map(|item| item.to_local_in(reading));
+        }
         let program = shared.program(self.program)?;
         let cx = Cx {
             q: Rc::new(shared.query(ctx, self.program, program)),
@@ -939,7 +962,7 @@ impl Seed {
             collation: self.collation.clone(),
         };
         let frame = self.frame.iter().map(|v| v.to_local_in(reading)).collect();
-        Some((cx, frame))
+        Some((if self.apart { cx.apart() } else { cx }, frame))
     }
 }
 
@@ -954,10 +977,15 @@ impl Cx<'_> {
         sending: &mut Sending<'s>,
     ) -> Seed {
         let q = &self.q;
+        // Read by every helper once, from the run.
+        q.shared
+            .wide
+            .context
+            .get_or_init(|| crate::sent::SentContext::of(q.ctx, sending));
         Seed {
             wide: Arc::clone(&q.shared.wide),
-            context: crate::sent::SentContext::of(q.ctx, sending),
             program: q.program,
+            apart: !Rc::ptr_eq(&q.keyed, &q.shared.local(q.program).keyed),
             focus: self.focus.as_ref().map(|focus| focus.to_sent(sending)),
             env: self.env.to_sent(sending),
             scope: self.scope.clone(),
@@ -1735,12 +1763,16 @@ impl Kept {
 /// ([`crate::evaluate_kept`]).
 pub(crate) fn run_kept(plan: Arc<Op>, context: DynamicContext) -> R<(Sequence, crate::KeptRun)> {
     let context = Rc::new(context);
-    let (items, shared) = {
+    let (items, mut shared) = {
         let (body, cx) = start(&plan, &context, Rc::default())?;
         let shared = cx.q.shared.clone();
         let (items, _held) = collected_body(&plan, body, cx, &context)?;
         (items, shared)
     };
+    // The evaluation has ended, and its helper threads with it: a call
+    // into the kept run is in it for as long as the call lasts
+    // ([`Entered`]).
+    shared.using = None;
     // From now on any thread may call into the run.
     shared.open();
     let kept = Arc::new(Kept {
@@ -1790,6 +1822,9 @@ pub(crate) struct Entered {
     /// How deeply the kept run's calls were nested when this one came
     /// in, to which the count returns when it leaves.
     depth: usize,
+    /// The call is in the kept run: the run's helper threads end when no
+    /// call is.
+    _using: crate::division::Using,
 }
 
 impl Drop for Entered {
@@ -1893,6 +1928,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
         cx.q.ctx.interrupt.check(span)?;
         let depth = shared.depth.get();
         shared.depth.set(depth.max(cx.q.depth.get()));
+        let using = shared.helpers().enter();
         return Ok(Within::Kept(Entered {
             _kept: kept,
             shared,
@@ -1900,6 +1936,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
             program,
             p: home.program,
             depth,
+            _using: using,
         }));
     }
     let program = cx.q.program(home.program).ok_or_else(other_query)?;
@@ -5474,6 +5511,93 @@ mod tests {
         fn shared<T: Send + Sync>() {}
         shared::<Wide>();
         shared::<Program>();
+    }
+
+    /// The plan of the query `q`.
+    fn plan_of(q: &str) -> Op {
+        let module = urdr_xq_analyze::analyze_query(
+            q,
+            &urdr_xq_analyze::StaticContext::new(
+                urdr_xq_syntax::Language::XQuery,
+                urdr_xq_syntax::Version::V3_1,
+            ),
+            &urdr_xq_analyze::NoModules,
+        )
+        .unwrap();
+        urdr_xq_plan::lower(&module).unwrap()
+    }
+
+    /// A query whose function divides a loop each of the five times it
+    /// is called, under [`several`].
+    const LOOPS: &str = "declare function local:each($s) {
+           for $x in $s return sum(for $i in 1 to 300 return $i mod 7) + $x
+         };
+         sum(for $k in 1 to 5 return sum(local:each(1 to 8)))";
+
+    /// A context under which every loop is divided among four threads.
+    fn several() -> DynamicContext {
+        DynamicContext {
+            cores: std::num::NonZeroUsize::new(4),
+            cores_from: Some(0),
+            ..DynamicContext::default()
+        }
+    }
+
+    /// The helper threads of a run live from the first loop that is
+    /// divided to the end of the evaluation, and not longer: when the
+    /// thread that began the run lets go of it, no thread holds anything
+    /// of the run.
+    #[test]
+    fn the_helpers_of_a_run_end_with_its_evaluation() {
+        let plan = plan_of(LOOPS);
+        let context = several();
+        let (body, cx) = start(&plan, &context, Rc::default()).unwrap();
+        let wide = Arc::clone(&cx.q.shared.wide);
+        assert_eq!(wide.helpers.started_and_users(), (0, 1));
+        let (items, held) = collected_body(&plan, body, cx, &context).unwrap();
+        assert!(format!("{items:?}").contains("36300"), "{items:?}");
+        drop(held);
+        // Every state of the run is gone with the evaluation, the
+        // helpers' too: this is the last holder of what the run shared.
+        assert_eq!(wide.helpers.started_and_users(), (0, 0));
+        assert_eq!(Arc::strong_count(&wide), 1);
+    }
+
+    /// While the evaluation lasts the helpers wait for the next loop: a
+    /// run with five divided loops has started three threads at most,
+    /// which have read the run's dynamic context once.
+    #[test]
+    fn the_helpers_of_a_run_wait_for_its_next_loop() {
+        let plan = plan_of(LOOPS);
+        let context = several();
+        let (body, cx) = start(&plan, &context, Rc::default()).unwrap();
+        // The state the thread keeps holds the evaluation in the run.
+        let shared = cx.q.shared.clone();
+        collected_body(&plan, body, cx, &context).unwrap();
+        let (started, users) = shared.helpers().started_and_users();
+        assert!((1..=3).contains(&started), "{started} helpers were started");
+        assert_eq!(users, 1);
+        assert!(shared.wide.context.get().is_some());
+        let wide = Arc::clone(&shared.wide);
+        drop(shared);
+        assert_eq!(wide.helpers.started_and_users(), (0, 0));
+        assert_eq!(Arc::strong_count(&wide), 1);
+    }
+
+    /// A run that has ended and is kept has no helper threads: they
+    /// ended with the evaluation. A thread holds its own state of the
+    /// kept run, and no other thread holds anything of it.
+    #[test]
+    fn a_kept_run_has_no_helpers_waiting() {
+        let (items, kept) = run_kept(Arc::new(plan_of(LOOPS)), several()).unwrap();
+        assert_eq!(items.len(), 1);
+        let wide = Arc::clone(&kept.0.wide);
+        assert_eq!(wide.helpers.started_and_users(), (0, 0));
+        // The kept run, this thread's own state of it, and this test.
+        assert_eq!(Arc::strong_count(&wide), 3);
+        drop(kept);
+        forget_gone_runs();
+        assert_eq!(Arc::strong_count(&wide), 1);
     }
 
     /// A global variable has the first value kept for it, for every

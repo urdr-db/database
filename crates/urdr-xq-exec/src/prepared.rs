@@ -612,16 +612,15 @@ impl<'a> Run<'a> {
         let StepKind::For {
             place,
             position,
-            var,
             ty,
-            item_ty,
             allowing_empty,
             input,
-            body,
+            turn,
         } = &step.kind
         else {
             return Ok(Flow::More);
         };
+        let (var, item_ty, body) = (&turn.var, &turn.item_ty, &turn.body);
         let at = input.span;
         // The turns of a loop over a variable's value may run on several
         // threads ([`crate::division`]).
@@ -633,10 +632,8 @@ impl<'a> Run<'a> {
             let each = crate::division::Each {
                 place: *place,
                 position: *position,
-                var,
-                item_ty: item_ty.as_ref(),
                 at,
-                body,
+                turn,
             };
             return self.turns(&items, &each, &mut |run, out| match out {
                 // Whoever takes the items is not part of the turn.

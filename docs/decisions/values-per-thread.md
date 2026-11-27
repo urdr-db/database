@@ -131,9 +131,32 @@ after its second part, and the engine's default and the request option
      - *The hosts of the test runners and the offline validator*: the
        documents and collections of a test environment, and the
        documents parsed for a transformation in the browser.
-4. **Helper threads that live as long as the run**, so that a thread
-   reads a shared value into its own form once and not for every loop
-   it helps with.
+4. **Helper threads that live as long as the run.** Done. A helper
+   was a thread started for one loop and ended with it, so it read the
+   run's dynamic context, its global variables and its `memo` results
+   into values of its own for every loop it helped with, and built its
+   indexes again. Now a run keeps its helpers
+   (`division::Helpers`): one is started when a loop needs a thread
+   and none is free, and then waits for the next loop with everything
+   it has read and built. What it was in the middle of for the last
+   loop (the calls it counted, the variables being computed) is
+   replaced by what the next loop sends.
+   - The helpers end when no evaluation is in the run any more
+     (`division::Using`): the thread that began the run has let go of
+     it, and no call into it as a kept run is going on. So a run that
+     has ended and is kept has no thread waiting for it, and a call
+     into it that divides a loop starts its own.
+   - What a loop gives its helpers is owned by a count or in the sent
+     form: the turn's steps (`steps::Turn`), the call's variables, the
+     loop's items. The run's dynamic context is sent once for the run.
+   - The thread that came to a loop still waits, when the loop ends,
+     until every helper has stopped working for it.
+   - Measured on the TEI stylesheets (4 cores, transformation time,
+     before and after): TEI to HTML 5.2 s on one thread both times,
+     4.75 s and 4.55 s on two, 2.65 s on four both times; `odd2odd`
+     level on one and on four. By itself the step gains little, as
+     expected: the threads still write the shared counts, which is
+     what step 5 ends.
 5. **The counts change**, one kind of value at a time (node handles
    first, then sequences, maps and arrays, function items, names and
    strings), each measured on one thread and on four.

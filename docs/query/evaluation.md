@@ -2095,9 +2095,11 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   call and every node a path visits. No clock is read.
 - When the turns still to come are expected to be worth it
   (`DynamicContext::cores_from`, 4,096 checks unless the host says
-  otherwise) and the run may have another thread, it starts helpers for
-  the loop, up to the number of threads the run may still take. They end
-  with the loop.
+  otherwise) and the run may have another thread, it asks helpers for
+  the loop, up to the number of threads the run may still take. A
+  helper is a thread of the run: it is started when a loop needs one
+  and none is free, and when the loop ends it waits for the run's next
+  loop (`division::Helpers`).
 - From then on a helper takes the next turn no one has taken and runs
   it *apart*: it keeps what the turn gives on a *tape*, in order: the
   items, what `fn:trace` wrote, and at the end the updates the turn
@@ -2212,7 +2214,21 @@ not built in place always did. So a loop whose turns are all short stays
 on one thread and copies nothing, and the first turns of every loop are
 in place.
 
-A helper is a new thread, which has nothing of what a thread keeps to
+A helper keeps what a thread keeps to itself from loop to loop: the
+run's dynamic context as a context of its own, the global variables and
+`memo` results it has read, the long sequences that were sent to it,
+and the indexes it has built. What the last loop left it in the middle
+of (the depth of its calls, the variables being computed, the guards)
+is replaced by what the next loop sends. The helpers end when no
+evaluation is in the run any more: when the thread that began the run
+lets go of it, and, for a run that is kept, when no call into it is
+going on (`division::Using`). A kept run therefore has no thread
+waiting for it; a call into it that divides a loop starts helpers,
+which end with the call. What a loop hands to a helper it owns or holds
+by a count (the steps of a turn are a `steps::Turn`), since the helper
+lives longer than the loop.
+
+A helper that is started has nothing yet of what a thread keeps to
 itself. What costs much to work out and is the same for every thread is
 therefore kept for all of them: what each function of a program does
 (`FunctionFacts`, once for the program, which reads every function of a
@@ -2262,9 +2278,10 @@ handle a value that cannot cross threads, and so lists every place
 where one still does.
 
 The evaluator uses the form wherever a value goes from one thread to
-another, and the check build passes it. A divided loop sends its items,
-the variables of the call around it and the dynamic context to its
-helpers, and a helper sends back what its turns give. The tables a run
+another, and the check build passes it. A divided loop sends its items
+and the variables of the call around it to its helpers, the run sends
+its dynamic context once, and a helper sends back what its turns give.
+The tables a run
 shares hold sent values: global variables, results of `memo` functions,
 compiled `xpath:evaluate` expressions, filter indexes, scores, result
 documents. A kept run keeps its dynamic context that way, and each
