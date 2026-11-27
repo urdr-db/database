@@ -2,7 +2,7 @@
 //! its program is, which is the run that made it
 //! (`function_items_of_another_run`). A host can keep a run that has
 //! ended (`evaluate_kept`), and then its function items are called from
-//! any run on the same thread, inside the kept run: what `fn:transform`
+//! any run on any thread, inside the kept run: what `fn:transform`
 //! returns with raw delivery, and the value of one static expression of a
 //! stylesheet read by a later one (maintainer's decisions of 26 Nov 2026,
 //! "Support it" and "Keep the ended run in memory").
@@ -457,16 +457,120 @@ fn nested_calls_are_counted_across_the_runs() {
         .unwrap();
 }
 
+/// What `calling` gives on `threads` threads that start together, each in
+/// a run of its own with `$f` bound to `f`.
+fn call_at_once(f: &Sequence, calling: &str, threads: usize) -> Vec<Result<String, String>> {
+    let start = std::sync::Barrier::new(threads);
+    std::thread::scope(|scope| {
+        let all: Vec<_> = (0..threads)
+            .map(|_| {
+                // 64 MiB hold the 200 levels a thread of a test may nest
+                // its calls, in a debug build.
+                std::thread::Builder::new()
+                    .stack_size(64 << 20)
+                    .spawn_scoped(scope, || {
+                        start.wait();
+                        call(f, calling)
+                    })
+                    .unwrap()
+            })
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    })
+}
+
 #[test]
-fn a_kept_run_is_of_its_thread() {
-    let (f, _kept) = keep("declare function local:g($x) { $x + 1 }; local:g#1");
-    assert_eq!(call(&f, "$f(1)"), Ok("2".into()));
-    let there = f.clone();
-    let elsewhere = std::thread::spawn(move || call(&there, "$f(1)"))
-        .join()
-        .unwrap();
-    assert_eq!(elsewhere, Err("XPTY0004".into()));
-    assert_eq!(call(&f, "$f(1)"), Ok("2".into()));
+fn a_kept_run_is_called_from_any_thread() {
+    fn shared<T: Send + Sync>() {}
+    shared::<KeptRun>();
+    let (f, kept) = keep(
+        "declare variable $base := 100;
+         declare function local:g($x) { $x + $base };
+         local:g#1",
+    );
+    assert_eq!(call(&f, "$f(1)"), Ok("101".into()));
+    for answer in call_at_once(&f, "sum((1 to 50) ! $f(.))", 4) {
+        assert_eq!(answer, Ok("6275".into()));
+    }
+    assert_eq!(call(&f, "$f(2)"), Ok("102".into()));
+    // The run may be let go on another thread than the one that kept it,
+    // and then no thread reaches it, also not one that has called it.
+    std::thread::spawn(move || drop(kept)).join().unwrap();
+    assert_eq!(call(&f, "$f(1)"), Err("XPTY0004".into()));
+    for answer in call_at_once(&f, "$f(1)", 2) {
+        assert_eq!(answer, Err("XPTY0004".into()));
+    }
+}
+
+/// A variable of a kept run that no one has read yet is computed by the
+/// thread that reads it first, and has that one value for every thread:
+/// the node it builds is the same node wherever it is asked for.
+#[test]
+fn a_variable_of_a_kept_run_has_one_value_for_every_thread() {
+    for _ in 0..40 {
+        let (f, _kept) = keep(
+            "declare variable $made := <made>{(1 to 200) ! <m/>}</made>;
+             declare function local:made() { $made };
+             local:made#0",
+        );
+        let ids = call_at_once(&f, "generate-id($f()) || ' ' || count($f()/m)", 4);
+        let first = ids[0].clone().unwrap();
+        assert!(first.ends_with(" 200"), "{first}");
+        for id in &ids {
+            assert_eq!(id.as_ref(), Ok(&first));
+        }
+        // And for the thread that kept the run, which reads it last.
+        assert_eq!(
+            call(&f, "generate-id($f()) || ' ' || count($f()/m)"),
+            Ok(first)
+        );
+    }
+}
+
+/// The same for what a `memo` function has returned: the first result
+/// kept for its arguments is the one every thread gets.
+#[test]
+fn a_memo_function_of_a_kept_run_has_one_result_for_every_thread() {
+    for _ in 0..40 {
+        let (f, _kept) = keep(
+            "declare %Q{urn:urdr:internal}memo function local:made($n) {
+               <made>{(1 to $n) ! <m/>}</made>
+             };
+             local:made#1",
+        );
+        let ids = call_at_once(&f, "generate-id($f(200)) || ' ' || count($f(200)/m)", 4);
+        let first = ids[0].clone().unwrap();
+        assert!(first.ends_with(" 200"), "{first}");
+        for id in &ids {
+            assert_eq!(id.as_ref(), Ok(&first));
+        }
+        assert_eq!(
+            call(&f, "generate-id($f(200)) || ' ' || count($f(200)/m)"),
+            Ok(first)
+        );
+        // Other arguments, another result.
+        assert_ne!(
+            call(&f, "generate-id($f(3))"),
+            call(&f, "generate-id($f(200))")
+        );
+    }
+}
+
+/// Nested calls are counted for each thread: four threads that are each
+/// 150 levels deep in a kept run are within the 200 a thread may nest,
+/// which they would not be if they counted together.
+#[test]
+fn threads_in_a_kept_run_count_their_calls_apart() {
+    let (f, _kept) = keep(
+        "declare function local:down($n) { if ($n = 0) then 0 else 1 + local:down($n - 1) };
+         local:down#1",
+    );
+    for answer in call_at_once(&f, "sum((1 to 20) ! $f(150))", 4) {
+        assert_eq!(answer, Ok("3000".into()));
+    }
+    for answer in call_at_once(&f, "$f(250)", 4) {
+        assert_eq!(answer, Err("LIMT0002".into()));
+    }
 }
 
 #[test]

@@ -14,7 +14,7 @@ pub(crate) struct Held<T>(Mutex<T>);
 
 impl<T> Held<T> {
     /// `value` behind a lock.
-    pub(crate) fn new(value: T) -> Self {
+    pub(crate) const fn new(value: T) -> Self {
         Held(Mutex::new(value))
     }
 

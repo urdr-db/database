@@ -727,14 +727,15 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
         items.push(crate::eval::MemoItem::End);
     }
     let key = keyed.then(|| (cx.q.program, i, items));
+    let returned = |kept: &Sequence| match kept.as_slice() {
+        [] => Returned::Single(None),
+        [item] => Returned::Single(Some(item.clone())),
+        items => Returned::List(items.to_vec()),
+    };
     if let Some(key) = &key
-        && let Some(found) = cx.q.memo.borrow().get(key)
+        && let Some(found) = cx.q.memo(key)
     {
-        return Ok(match found.as_slice() {
-            [] => Returned::Single(None),
-            [item] => Returned::Single(Some(item.clone())),
-            items => Returned::List(items.to_vec()),
-        });
+        return Ok(returned(&found));
     }
     // What a call can be observed to do besides returning: new nodes
     // (counted on every thread, so work elsewhere can only stop a result
@@ -750,7 +751,11 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
             Returned::Single(Some(item)) => Sequence::one(item.clone()),
             Returned::List(items) => Sequence::from(items.clone()),
         };
-        cx.q.memo.borrow_mut().insert(key, kept);
+        // Another thread may have kept a result for this call first:
+        // that one is the call's result for the whole run.
+        if let Some(first) = cx.q.keep_memo(key, kept) {
+            return Ok(returned(&first));
+        }
     }
     Ok(out)
 }
@@ -1522,7 +1527,7 @@ pub(crate) fn builtin(
         return result_document(args, cx, span);
     }
     if f.namespace == Namespace::Urdr && f.local == "result-documents" {
-        return Ok(cx.q.result_documents.borrow().finished.clone());
+        return Ok(cx.q.result_documents.lock().finished.clone());
     }
     let hof = match f.namespace {
         Namespace::Fn => higher_order(f.local, &args, cx, span),
@@ -2672,7 +2677,7 @@ fn transform(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         })?;
     // What the result holds of those runs can be called for as long as
     // this run's state lives.
-    cx.q.kept.borrow_mut().extend(kept);
+    cx.q.kept.lock().extend(kept);
     // `post-process` is applied here, where function items can be
     // called: each result goes through it with its key.
     let post = options.get(&urdr_xdm::AtomicValue::string("post-process"));
@@ -2877,7 +2882,7 @@ fn result_document(mut args: Vec<Vec<Item>>, cx: &Cx<'_>, span: Span) -> R<Vec<I
     // Reusing a kept result of a function that made this call would
     // skip the note.
     cx.q.traces.set(cx.q.traces.get() + 1);
-    let mut known = cx.q.result_documents.borrow_mut();
+    let mut known = cx.q.result_documents.lock();
     if known.uris.contains(&uri) {
         return Err(DynamicError::w3c(
             "XTDE1490",

@@ -1201,21 +1201,29 @@ pub fn evaluate_to_document(
 /// A function item that runs a program's code (a reference to a declared
 /// function, an inline function, and partial applications and coerced
 /// items of them) can be called only where its program is: in the run
-/// that made it. While a `KeptRun` lives, any run on the same thread can
-/// call the items of that run as well. Such a call runs inside the kept
-/// run: with the dynamic context it had (its documents, its permissions,
-/// its stop signal and limits), with its global variables as they are,
-/// each still computed once, and with its own count of nested calls
-/// carried on from the caller's.
+/// that made it. While a `KeptRun` lives, any run on any thread can call
+/// the items of that run as well. Such a call runs inside the kept run:
+/// with the dynamic context it had (its documents, its permissions, its
+/// stop signal and limits), with its global variables as they are, each
+/// with one value for every thread, and with the calling thread's count
+/// of nested calls there carried on from the caller's.
 ///
-/// Dropping it ends that: a call then fails with `XPTY0004`, as it does
-/// for any run that was not kept. A function item holds no reference to
-/// its run, so the items of a kept run may be held anywhere, by the run
-/// itself too, without keeping it alive. It cannot be sent to another
-/// thread, and its items cannot be called on another one.
+/// Dropping it ends that, on whichever thread it is dropped: a call then
+/// fails with `XPTY0004`, as it does for any run that was not kept. A
+/// function item holds no reference to its run, so the items of a kept
+/// run may be held anywhere, by the run itself too, without keeping it
+/// alive.
+///
+/// Several threads may call into one kept run at the same time. Each has
+/// tables of its own for what it works out on the way; a variable no one
+/// has read yet, or a result of a `memo` function, may then be computed
+/// by more than one of them, and the first value kept is the one all of
+/// them get. A thread that called into a run holds its own tables for it
+/// until the run is dropped and the thread next starts a run or calls
+/// into a kept one, or ends.
 #[derive(Debug)]
 #[must_use = "the run's function items can be called only while this lives"]
-pub struct KeptRun(#[allow(dead_code)] std::rc::Rc<eval::Kept>);
+pub struct KeptRun(#[allow(dead_code)] std::sync::Arc<eval::Kept>);
 
 /// Runs a plan to completion and collects the result, like
 /// [`evaluate_to_sequence`], and keeps the run: the function items in the

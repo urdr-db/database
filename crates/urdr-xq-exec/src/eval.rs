@@ -196,6 +196,19 @@ pub(crate) struct Wide {
     /// Thesauri and stop-word lists read by `contains text`, shared by
     /// every program of the run.
     pub(crate) ft: crate::xqft::FtCache,
+    /// Results of functions declared with `memo`
+    /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
+    /// arguments: the first result kept for a call is its result for
+    /// every thread, so a node it holds has one identity.
+    memos: Held<HashMap<MemoKey, Sequence>>,
+    /// The result documents finished so far in this run
+    /// (`urdr:result-document`), shared by every program of the run.
+    pub(crate) result_documents: Held<ResultDocuments>,
+    /// The runs that ended and are kept for this one: those of the
+    /// transformations `fn:transform` ran for it
+    /// ([`crate::Transformer::transform_kept`]). Their function items can
+    /// be called as long as this run's state lives.
+    pub(crate) kept: Held<Vec<crate::KeptRun>>,
 }
 
 /// What one thread keeps for one program of its run: what is read too
@@ -230,17 +243,14 @@ pub(crate) struct Shared {
     /// circularity such as an accumulator rule that reads its own
     /// accumulator.
     pub(crate) guards: Rc<RefCell<HashSet<String>>>,
-    /// Results of functions declared with `memo`
-    /// ([`urdr_xq_plan::UserFunction::memo`]), by program, function and
-    /// arguments.
-    pub(crate) memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
+    /// Results of `memo` functions this thread has kept or read so far,
+    /// as they are in the run's table ([`Wide::memos`]). A call finds
+    /// its result here without a lock.
+    memo: Rc<RefCell<HashMap<MemoKey, Sequence>>>,
     /// How many times `fn:trace` has written so far in this run, for
     /// [`urdr_xq_plan::Memo::Unobserved`]. A call of
     /// `urdr:result-document` counts too.
     pub(crate) traces: Rc<std::cell::Cell<u64>>,
-    /// The result documents finished so far in this run
-    /// (`urdr:result-document`), shared by every program of the run.
-    pub(crate) result_documents: Rc<RefCell<ResultDocuments>>,
     /// Whether each operator a focus is made for reads the context size,
     /// by the operator's address: finding out walks the operator's whole
     /// tree, and a predicate or a path step is given a focus each time it
@@ -250,11 +260,6 @@ pub(crate) struct Shared {
     /// The pending update list the run's updating expressions add to
     /// (XQuery Update), shared by every program of the run.
     pub(crate) pending: Rc<RefCell<PendingUpdates>>,
-    /// The runs that ended and are kept for this one: those of the
-    /// transformations `fn:transform` ran for it
-    /// ([`crate::Transformer::transform_kept`]). Their function items can
-    /// be called as long as this run's state lives.
-    pub(crate) kept: Rc<RefCell<Vec<crate::KeptRun>>>,
     /// The lists of frames of calls that have ended, for the calls to
     /// come.
     pub(crate) spare: crate::prepared::Spare,
@@ -346,28 +351,65 @@ pub(crate) fn find_collation(
 impl Shared {
     /// The state of a new run.
     fn new(program: Program, pending: Rc<RefCell<PendingUpdates>>) -> Shared {
+        let wide = Arc::new(Wide {
+            now: std::sync::OnceLock::new(),
+            scores: Held::default(),
+            accumulators: Held::default(),
+            copies: Held::default(),
+            run: next_run(),
+            programs: Held::new(vec![program]),
+            compiled: Held::default(),
+            ft: Held::default(),
+            memos: Held::default(),
+            result_documents: Held::default(),
+            kept: Held::default(),
+        });
+        Shared::of(wide, pending)
+    }
+
+    /// The state of the run `wide` for a thread that has none yet: it
+    /// shares what the run shares, and has read and counted nothing.
+    fn of(wide: Arc<Wide>, pending: Rc<RefCell<PendingUpdates>>) -> Shared {
         Shared {
-            wide: Arc::new(Wide {
-                now: std::sync::OnceLock::new(),
-                scores: Held::default(),
-                accumulators: Held::default(),
-                copies: Held::default(),
-                run: next_run(),
-                programs: Held::new(vec![program]),
-                compiled: Held::default(),
-                ft: Held::default(),
-            }),
+            wide,
             locals: Rc::default(),
             depth: Rc::default(),
             guards: Rc::default(),
             memo: Rc::default(),
             traces: Rc::default(),
-            result_documents: Rc::default(),
             reads_size: Rc::default(),
             pending,
-            kept: Rc::default(),
             spare: crate::prepared::Spare::default(),
         }
+    }
+
+    /// The result kept for the call `key` of a `memo` function, if there
+    /// is one. A result this thread has kept or read before is found
+    /// without a lock.
+    pub(crate) fn memo(&self, key: &MemoKey) -> Option<Sequence> {
+        if let Some(found) = self.memo.borrow().get(key) {
+            return Some(found.clone());
+        }
+        let found = self.memos.lock().get(key).cloned()?;
+        self.memo.borrow_mut().insert(key.clone(), found.clone());
+        Some(found)
+    }
+
+    /// Keeps `result` as the result of the call `key` of a `memo`
+    /// function. `None` when it is the call's result from now on; when
+    /// another thread kept one first, that one, which every thread
+    /// returns, so a node the result holds has one identity for the run.
+    pub(crate) fn keep_memo(&self, key: MemoKey, result: Sequence) -> Option<Sequence> {
+        let other = match self.memos.lock().entry(key.clone()) {
+            std::collections::hash_map::Entry::Occupied(kept) => Some(kept.get().clone()),
+            std::collections::hash_map::Entry::Vacant(free) => {
+                free.insert(result.clone());
+                None
+            }
+        };
+        let kept = other.clone().unwrap_or(result);
+        self.memo.borrow_mut().insert(key, kept);
+        other
     }
 
     /// What this thread keeps for program `p` of the run.
@@ -940,6 +982,7 @@ fn start<'a>(
     ctx: &'a DynamicContext,
     pending: Rc<RefCell<PendingUpdates>>,
 ) -> R<(&'a Op, Cx<'a>)> {
+    forget_gone_runs();
     let parts = Parts::of(op);
     let program = Program::new(&parts, ctx.context_item.clone(), None);
     let shared = Shared::new(program.clone(), pending);
@@ -1078,43 +1121,116 @@ pub(crate) struct Kept {
     _plan: Arc<Op>,
     /// The dynamic context the run had.
     context: Arc<DynamicContext>,
-    /// The run's state.
+    /// What every thread shares of the run's state. What a thread has to
+    /// itself of it is in the thread's own table ([`HERE`]).
+    wide: Arc<Wide>,
+}
+
+/// The kept runs of the process, by their number ([`Wide::run`]). A
+/// function item holds only the number of its run, so that keeping a run
+/// and holding its items never form a ring; whoever holds the
+/// [`crate::KeptRun`] decides how long the run lives.
+static KEPT: Held<std::collections::BTreeMap<u64, std::sync::Weak<Kept>>> =
+    Held::new(std::collections::BTreeMap::new());
+
+/// What one thread has to itself of a kept run: the state it ended the
+/// run with, or began when it first called into it.
+struct Here {
+    /// The run, to tell when it is gone.
+    kept: std::sync::Weak<Kept>,
     shared: Shared,
 }
 
 thread_local! {
-    /// The kept runs of this thread, by their number ([`Shared::run`]). A
-    /// function item holds only the number of its run, so that keeping a
-    /// run and holding its items never form a ring; whoever holds the
-    /// [`crate::KeptRun`] decides how long the run lives.
-    static KEPT: RefCell<HashMap<u64, std::rc::Weak<Kept>>> = RefCell::default();
+    /// This thread's own state of the kept runs it ran or called into,
+    /// by their number, so that a later call goes on where the last one
+    /// stopped: with the tables it built and the variables it has read.
+    static HERE: RefCell<HashMap<u64, Here>> = RefCell::default();
+}
+
+/// Lets go of what this thread kept for runs that are gone. A run can be
+/// dropped on another thread than one that called into it, which then
+/// still has its own state of it; it looks here whenever it starts a
+/// run or enters a kept one.
+fn forget_gone_runs() {
+    // Nothing to do where the thread's table is already gone, or in use.
+    // What is let go is dropped outside the table: it may hold the last
+    // of a run that the gone run kept, which then looks here itself.
+    let gone: Vec<Here> = HERE
+        .try_with(|here| {
+            let mut here = here.try_borrow_mut().ok()?;
+            if here.is_empty() {
+                return None;
+            }
+            Some(
+                here.extract_if(|_, own| own.kept.strong_count() == 0)
+                    .map(|(_, own)| own)
+                    .collect(),
+            )
+        })
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    drop(gone);
 }
 
 impl Drop for Kept {
     fn drop(&mut self) {
-        // Nothing to do where the thread's table is already gone, or in
-        // use: an entry of a run that is gone finds nothing.
-        let _ = KEPT.try_with(|all| {
-            if let Ok(mut all) = all.try_borrow_mut() {
-                all.remove(&self.shared.run);
-            }
-        });
+        KEPT.lock().remove(&self.wide.run);
+        // The thread's own state of the run holds what the run shares
+        // and does not own the run, so it is taken out before it is
+        // dropped: dropping it inside the table would find the table in
+        // use if it held the last of a run that this run keeps.
+        let own = HERE
+            .try_with(|here| here.try_borrow_mut().ok()?.remove(&self.wide.run))
+            .ok()
+            .flatten();
+        drop(own);
     }
 }
 
 impl std::fmt::Debug for Kept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KeptRun")
-            .field("run", &self.shared.run)
+            .field("run", &self.wide.run)
             .finish_non_exhaustive()
     }
 }
 
-/// The kept run with the number `run`, if this thread holds one.
-fn kept(run: u64) -> Option<Rc<Kept>> {
-    KEPT.try_with(|all| all.try_borrow().ok()?.get(&run)?.upgrade())
-        .ok()
-        .flatten()
+/// The kept run with the number `run`, if there is one.
+fn kept(run: u64) -> Option<Arc<Kept>> {
+    KEPT.lock().get(&run)?.upgrade()
+}
+
+impl Kept {
+    /// This thread's own state of the run: the one it has, or a new one
+    /// for a thread that calls into the run for the first time.
+    fn here(self: &Arc<Kept>) -> Shared {
+        forget_gone_runs();
+        let run = self.wide.run;
+        let known = HERE
+            .try_with(|here| Some(here.try_borrow().ok()?.get(&run)?.shared.clone()))
+            .ok()
+            .flatten();
+        if let Some(shared) = known {
+            return shared;
+        }
+        let shared = Shared::of(Arc::clone(&self.wide), Rc::default());
+        // Where the thread's table is gone the call runs all the same,
+        // with a state that ends with it.
+        let _ = HERE.try_with(|here| {
+            if let Ok(mut here) = here.try_borrow_mut() {
+                here.insert(
+                    run,
+                    Here {
+                        kept: Arc::downgrade(self),
+                        shared: shared.clone(),
+                    },
+                );
+            }
+        });
+        shared
+    }
 }
 
 /// Runs the plan to completion and keeps the run
@@ -1129,16 +1245,24 @@ pub(crate) fn run_kept(
         let (items, _held) = collected_body(&plan, body, cx, &context)?;
         (items, shared)
     };
-    let kept = Rc::new(Kept {
+    let kept = Arc::new(Kept {
         _plan: plan,
         context,
-        shared,
+        wide: Arc::clone(&shared.wide),
     });
-    // Where the thread's table is gone the run is kept all the same; its
-    // items are then not found, and say so.
-    let _ = KEPT.try_with(|all| {
-        if let Ok(mut all) = all.try_borrow_mut() {
-            all.insert(kept.shared.run, Rc::downgrade(&kept));
+    KEPT.lock().insert(kept.wide.run, Arc::downgrade(&kept));
+    // The thread goes on with the state it ended the run with. Where its
+    // table is gone the run is kept all the same, and a call into it
+    // begins a state of its own.
+    let _ = HERE.try_with(|here| {
+        if let Ok(mut here) = here.try_borrow_mut() {
+            here.insert(
+                kept.wide.run,
+                Here {
+                    kept: Arc::downgrade(&kept),
+                    shared,
+                },
+            );
         }
     });
     Ok((Sequence::from(items), crate::KeptRun(kept)))
@@ -1155,7 +1279,9 @@ pub(crate) enum Within<'a> {
 
 /// A call into a kept run, from where it is entered to where it is left.
 pub(crate) struct Entered {
-    kept: Rc<Kept>,
+    kept: Arc<Kept>,
+    /// The calling thread's own state of the kept run.
+    shared: Shared,
     /// The program of the kept run, and its number there.
     program: Program,
     p: usize,
@@ -1166,7 +1292,7 @@ pub(crate) struct Entered {
 
 impl Drop for Entered {
     fn drop(&mut self) {
-        self.kept.shared.depth.set(self.depth);
+        self.shared.depth.set(self.depth);
     }
 }
 
@@ -1176,7 +1302,7 @@ impl Within<'_> {
         match self {
             Within::Run(cx) => cx.clone(),
             Within::Kept(entered) => Cx {
-                q: Rc::new(entered.kept.shared.query(
+                q: Rc::new(entered.shared.query(
                     &entered.kept.context,
                     entered.p,
                     entered.program.clone(),
@@ -1230,10 +1356,11 @@ impl<'a> Cx<'a> {
 
 /// The program at `home`, to call into.
 ///
-/// A program of another run can be called into while that run is kept on
-/// this thread ([`crate::evaluate_kept`]). The call then runs inside the
-/// kept run: with its dynamic context, the values of its variables as
-/// they are, and its count of nested calls going on from the caller's.
+/// A program of another run can be called into while that run is kept
+/// ([`crate::evaluate_kept`]), from any thread. The call then runs inside
+/// the kept run: with its dynamic context, the values of its variables as
+/// they are, and the thread's count of nested calls there going on from
+/// the caller's.
 ///
 /// # Errors
 /// `XPTY0004` for a program of a run that is not kept: its programs, with
@@ -1253,14 +1380,16 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
     };
     if !home.is_of_run(cx) {
         let kept = kept(home.run).ok_or_else(other_query)?;
-        let program = kept.shared.program(home.program).ok_or_else(other_query)?;
+        let shared = kept.here();
+        let program = shared.program(home.program).ok_or_else(other_query)?;
         // The kept run has a context of its own, and with it a stop
         // signal of its own, which the caller's host may not hold.
         cx.q.ctx.interrupt.check(span)?;
-        let depth = kept.shared.depth.get();
-        kept.shared.depth.set(depth.max(cx.q.depth.get()));
+        let depth = shared.depth.get();
+        shared.depth.set(depth.max(cx.q.depth.get()));
         return Ok(Within::Kept(Entered {
             kept,
+            shared,
             program,
             p: home.program,
             depth,
@@ -4878,6 +5007,43 @@ mod tests {
         assert!(other.program(1).is_none());
     }
 
+    /// A call of a `memo` function has the first result kept for it, for
+    /// every thread of the run: a second result is given up for the
+    /// first, and a thread that has not made the call yet finds that
+    /// result in the run's table and keeps it.
+    #[test]
+    fn a_memo_call_has_the_first_result_kept_for_it() {
+        let plan = Op {
+            kind: OpKind::Empty,
+            span: Span { start: 0, end: 0 },
+        };
+        let context = DynamicContext::default();
+        let (_, cx) = start(&plan, &context, Rc::default()).unwrap();
+        let string = |s: &str| Sequence::one(Item::Atomic(AtomicValue::string(s)));
+        let text = |s: &Sequence| s.iter().map(|i| format!("{i:?}")).collect::<String>();
+        let key = |function: usize| -> MemoKey { (0, function, vec![MemoItem::End]) };
+        let own = &cx.q.shared;
+        assert!(own.memo(&key(7)).is_none());
+        assert!(own.keep_memo(key(7), string("first")).is_none());
+        assert_eq!(text(&own.memo(&key(7)).unwrap()), text(&string("first")));
+        // The same run as a thread sees it that has made no call yet.
+        let other = Shared::of(Arc::clone(&own.wide), Rc::default());
+        assert!(other.memo.borrow().is_empty());
+        let given_up = other.keep_memo(key(7), string("second")).unwrap();
+        assert_eq!(text(&given_up), text(&string("first")));
+        // It has the first result from then on, without the run's table.
+        assert_eq!(other.memo.borrow().len(), 1);
+        assert_eq!(text(&other.memo(&key(7)).unwrap()), text(&string("first")));
+        // A third thread reads it from the run's table, and keeps it.
+        let third = Shared::of(Arc::clone(&own.wide), Rc::default());
+        assert_eq!(text(&third.memo(&key(7)).unwrap()), text(&string("first")));
+        assert_eq!(third.memo.borrow().len(), 1);
+        // Another function's call is another call.
+        assert!(third.memo(&key(8)).is_none());
+        assert!(third.keep_memo(key(8), string("eighth")).is_none());
+        assert_eq!(text(&own.memo(&key(8)).unwrap()), text(&string("eighth")));
+    }
+
     /// What a thread keeps for a program of its run is the same each
     /// time it looks at that program, and another program has its own.
     #[test]
@@ -4903,10 +5069,11 @@ mod tests {
         assert!(Rc::ptr_eq(&cx.q.lookup, &a.lookup));
     }
 
-    /// The thread's table of kept runs has a run for as long as its
-    /// `KeptRun` lives, and no longer.
+    /// A kept run is in the table of the process while it is kept, and a
+    /// thread has its own state of it from when it ran it or first called
+    /// into it until the run is let go.
     #[test]
-    fn a_run_that_is_let_go_leaves_the_table() {
+    fn a_run_that_is_let_go_leaves_the_tables() {
         let keep = || {
             let plan = Op {
                 kind: OpKind::Empty,
@@ -4914,19 +5081,60 @@ mod tests {
             };
             run_kept(Arc::new(plan), Arc::default()).map(|(_, kept)| kept)
         };
-        let table = || KEPT.with(|all| all.borrow().len());
+        let here = || HERE.with(|all| all.borrow().len());
         // A thread of its own, whose table no other test fills.
         std::thread::spawn(move || {
-            assert_eq!(table(), 0);
+            assert_eq!(here(), 0);
             let one = keep().unwrap();
             let two = keep().unwrap();
-            assert_eq!(table(), 2);
+            let (first, second) = (one.0.wide.run, two.0.wide.run);
+            assert_eq!(here(), 2);
+            assert!(kept(first).is_some() && kept(second).is_some());
             drop(one);
-            assert_eq!(table(), 1);
+            assert_eq!(here(), 1);
+            assert!(kept(first).is_none() && kept(second).is_some());
             drop(two);
-            assert_eq!(table(), 0);
+            assert_eq!(here(), 0);
+            assert!(kept(second).is_none());
         })
         .join()
         .unwrap();
+    }
+
+    /// A thread that called into a run another thread keeps has a state
+    /// of its own for it, the same one at every call. When the run is let
+    /// go elsewhere, the thread lets its state go the next time it starts
+    /// a run or enters a kept one.
+    #[test]
+    fn a_thread_lets_go_of_a_run_that_was_dropped_elsewhere() {
+        let plan = Op {
+            kind: OpKind::Empty,
+            span: Span { start: 0, end: 0 },
+        };
+        let (_, run) = run_kept(Arc::new(plan), Arc::default()).unwrap();
+        let number = run.0.wide.run;
+        let (drop_it, dropped) = std::sync::mpsc::channel::<()>();
+        let (entered, has_entered) = std::sync::mpsc::channel::<()>();
+        let other = std::thread::spawn(move || {
+            let here = || HERE.with(|all| all.borrow().len());
+            assert_eq!(here(), 0);
+            let first = kept(number).unwrap().here();
+            let again = kept(number).unwrap().here();
+            assert_eq!(here(), 1);
+            // One state, which shares the run's.
+            assert!(Rc::ptr_eq(&first.locals, &again.locals));
+            assert!(Arc::ptr_eq(&first.wide, &kept(number).unwrap().wide));
+            drop((first, again));
+            entered.send(()).unwrap();
+            dropped.recv().unwrap();
+            assert!(kept(number).is_none());
+            assert_eq!(here(), 1);
+            forget_gone_runs();
+            assert_eq!(here(), 0);
+        });
+        has_entered.recv().unwrap();
+        drop(run);
+        drop_it.send(()).unwrap();
+        other.join().unwrap();
     }
 }

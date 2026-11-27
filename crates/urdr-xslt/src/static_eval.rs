@@ -436,9 +436,8 @@ pub fn evaluate(
 /// until the stylesheet is compiled. A function `fn:transform` returned
 /// to the expression is kept with it.
 ///
-/// The run cannot leave its thread, so a compiled stylesheet does not
-/// hold it: when the transformation runs, a call of such a function is
-/// `XPTY0004`.
+/// A compiled stylesheet does not hold the run: when the transformation
+/// runs, a call of such a function is `XPTY0004`.
 ///
 /// # Errors
 /// As [`evaluate`].
