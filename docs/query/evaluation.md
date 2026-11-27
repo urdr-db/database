@@ -1102,14 +1102,14 @@ and half of a stack that has less than twice that). The reserve is for
 what one function body puts on the stack before it calls again: a body
 nested as deeply as the parser accepts takes up to 1.7 MiB in a release
 build. A query so nests its calls as deeply as the stack allows: on a
-16 MiB stack, in a release build, about 4,000 levels of a function that
-adds one to its own result, about 5,600 of one that builds an element
+16 MiB stack, in a release build, about 4,200 levels of a function that
+adds one to its own result, about 5,500 of one that builds an element
 around its own call and about 700 of one that calls itself inside a map
 and an array, where the count allows 200 of each. And a function whose
 levels are large stops in time, which a count cannot promise: one level
-takes from 2.5 to 20 KB in a release build and from 14 to 150 KB in a
+takes from 2.5 to 22 KB in a release build and from 14 to 150 KB in a
 debug build, by what the function does between being called and calling
-again, so 200 levels are anything from 0.5 to 4 MiB (3 to 30 MiB in a
+again, so 200 levels are anything from 0.5 to 4.4 MiB (3 to 30 MiB in a
 debug build). A body that runs from its prepared steps
 ([prepared function bodies](#prepared-function-bodies)) takes less stack
 for a level than the same body did before: the first of these functions
