@@ -1,7 +1,7 @@
 //! Runs the QT3 suite and writes reports.
 //!
 //! ```text
-//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--exact-spec] [--stub]
+//! urdr-qt3 [--spec XQ31] [--out DIR] [--suite DIR] [--set PREFIX]... [--select WHICH] [--budget SECS] [--cores N] [--exact-spec] [--stub]
 //! ```
 //!
 //! A test written only for earlier versions of the language (`XQ10` or
@@ -10,6 +10,12 @@
 //!
 //! Tests run on the Urdr query engine ([`UrdrProcessor`]); `--stub` uses
 //! the stub processor instead, which fails every applicable test.
+//!
+//! The query of a test may use as many threads as one sent to a
+//! server may when nobody set a number: the machine's cores, at most
+//! four. `--cores N` sets another number, and `--cores 0` runs every
+//! test as it ran before a loop could use several threads. The reports
+//! name the number.
 //!
 //! The run stops after `--budget` seconds (15 minutes by default): cases
 //! not run by then count as errors. Cases that take more than two seconds
@@ -22,11 +28,11 @@ use std::time::Duration;
 
 use urdr_qt3_runner::holdout::seed_from_env;
 use urdr_qt3_runner::{
-    Catalog, Detail, Processor, QT3_COMMIT, RunInfo, RunOptions, Selection, Spec, StubProcessor,
-    UrdrProcessor, qt3_dir, run_catalog, select, write_reports,
+    Catalog, Cores, Detail, Processor, QT3_COMMIT, RunInfo, RunOptions, Selection, Spec,
+    StubProcessor, UrdrProcessor, qt3_dir, run_catalog, select, write_reports,
 };
 
-const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--exact-spec] [--stub]";
+const USAGE: &str = "usage: urdr-qt3 [--spec XQ31|XP31|...] [--out DIR] [--suite DIR] [--set PREFIX]... [--select all|visible|holdout] [--budget SECS] [--cores N] [--exact-spec] [--stub]";
 
 struct Args {
     spec: Spec,
@@ -35,6 +41,7 @@ struct Args {
     sets: Vec<String>,
     selection: Selection,
     budget: Duration,
+    cores: Cores,
     exact_spec: bool,
     stub: bool,
 }
@@ -47,6 +54,7 @@ fn parse_args() -> Result<Args, String> {
         sets: Vec::new(),
         selection: Selection::All,
         budget: Duration::from_secs(15 * 60),
+        cores: Cores::engine_default(),
         exact_spec: false,
         stub: false,
     };
@@ -68,6 +76,7 @@ fn parse_args() -> Result<Args, String> {
                     .map_err(|_| "--budget takes a number of seconds".to_owned())?;
                 args.budget = Duration::from_secs(secs);
             }
+            "--cores" => args.cores = Cores::from_arg(&value()?)?,
             "--exact-spec" => args.exact_spec = true,
             "--stub" => args.stub = true,
             "-h" | "--help" => return Err(USAGE.into()),
@@ -114,7 +123,7 @@ fn run() -> ExitCode {
     let mut processor: Box<dyn Processor> = if args.stub {
         Box::new(StubProcessor)
     } else {
-        Box::new(UrdrProcessor::new())
+        Box::new(UrdrProcessor::new().with_cores(args.cores))
     };
     let mut options = RunOptions::new(args.spec);
     options.set_prefixes = args.sets;
@@ -141,6 +150,8 @@ fn run() -> ExitCode {
         spec: args.spec.to_string(),
         qt3_commit: QT3_COMMIT.to_owned(),
         selection: args.selection.to_string(),
+        // The stub runs nothing.
+        cores: (!args.stub).then(|| args.cores.to_string()),
     };
     match write_reports(&args.out, &info, &results, detail) {
         Ok(t) => {

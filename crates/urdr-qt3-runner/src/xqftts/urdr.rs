@@ -37,17 +37,38 @@ use super::catalog::{AuxKind, Compare, XqfttsCase, XqfttsCatalog, XqfttsOutput};
 use super::run::{XqfttsProcessor, XqfttsRequest};
 
 /// The engine's XQFTTS processor.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct UrdrXqfttsProcessor {
+    /// The threads the query of a test may use.
+    cores: crate::Cores,
     /// Parsed source documents by file.
     documents: HashMap<std::path::PathBuf, NodeHandle>,
 }
 
+impl Default for UrdrXqfttsProcessor {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl UrdrXqfttsProcessor {
-    /// A new processor.
+    /// A new processor. The query of a test may use as many threads as
+    /// a query sent to a server may when nobody set a number
+    /// ([`crate::Cores::engine_default`]).
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            cores: crate::Cores::engine_default(),
+            documents: HashMap::new(),
+        }
+    }
+
+    /// The same processor with `cores` threads for the query of a test
+    /// instead of the engine's default.
+    #[must_use]
+    pub fn with_cores(mut self, cores: crate::Cores) -> Self {
+        self.cores = cores;
+        self
     }
 
     fn source(&mut self, file: &Path) -> Result<NodeHandle, String> {
@@ -145,6 +166,8 @@ impl XqfttsProcessor for UrdrXqfttsProcessor {
             ),
             max_call_depth: Some(CALL_DEPTH),
             version: sc.version,
+            // The query of the test runs as a user's query does.
+            cores: self.cores.0,
             ..DynamicContext::default()
         };
         for input in &case.inputs {

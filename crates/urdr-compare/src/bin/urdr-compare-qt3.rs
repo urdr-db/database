@@ -166,6 +166,8 @@ fn try_run() -> Result<(), String> {
         spec: args.spec.to_string(),
         qt3_commit: QT3_COMMIT.to_owned(),
         selection: args.selection.to_string(),
+        // The server under test decides how many threads a query uses.
+        cores: None,
     };
     let t = write_reports(&args.out, &info, &results, detail)
         .map_err(|e| format!("cannot write report: {e}"))?;

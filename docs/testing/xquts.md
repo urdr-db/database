@@ -32,7 +32,7 @@ Results are compared as XML: the serialized result and the expected file are bot
 cargo run --release -p urdr-qt3-runner --bin urdr-xquts -- --out target/xquts-report
 ```
 
-Options as for the XSLT 3.0 runner: `--out`, `--suite`, `--set PREFIX` (test groups by the start of their name, such as `Minimal Conformance / InsertExpressions`), `--select all|visible|holdout` (the QT3 holdout rule and seed), `--budget SECS` and `--stub`. Reports are written per test group, in the QT3 format.
+Options as for the XSLT 3.0 runner: `--out`, `--suite`, `--set PREFIX` (test groups by the start of their name, such as `Minimal Conformance / InsertExpressions`), `--select all|visible|holdout` (the QT3 holdout rule and seed), `--budget SECS` and `--stub`. Reports are written per test group, in the QT3 format. `--cores N` sets how many threads the query of a test may use (the machine's cores, at most four, when it is not given; `0` turns the option off), as for QT3.
 
 ### Which tests apply
 

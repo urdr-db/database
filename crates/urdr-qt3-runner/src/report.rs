@@ -90,6 +90,11 @@ pub struct RunInfo {
     pub qt3_commit: String,
     /// Which tests: `all`, `visible` or `holdout`.
     pub selection: String,
+    /// The threads a test's query or transformation could use
+    /// ([`crate::Cores`]): `off` or the number. `None` where the runner
+    /// does not decide it: a stub, or a server asked over the network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cores: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -136,12 +141,17 @@ fn header(out: &mut String, suite: &str, title: &str, run: &RunInfo) {
     let _ = write!(
         out,
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>{t}</title><style>{STYLE}</style></head><body>\
-<h1>{t}</h1><p>Processor: {p} · Spec: {s} · Tests: {sel} · {suite} commit <code>{c}</code></p>",
+<h1>{t}</h1><p>Processor: {p} · Spec: {s} · Tests: {sel}{cores} · {suite} commit <code>{c}</code></p>",
         suite = esc(suite),
         t = esc(title),
         p = esc(&run.processor),
         s = esc(&run.spec),
         sel = esc(&run.selection),
+        cores = run
+            .cores
+            .as_ref()
+            .map(|n| format!(" · Cores: {}", esc(n)))
+            .unwrap_or_default(),
         c = esc(&run.qt3_commit),
     );
 }
