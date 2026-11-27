@@ -23,7 +23,6 @@
 //! text resource at its URI, words separated by white space. Urdr has
 //! no default thesaurus and no default stop words.
 
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -50,7 +49,7 @@ pub(crate) struct FtResources {
 }
 
 /// The shared cache of a run.
-pub(crate) type FtCache = std::rc::Rc<RefCell<FtResources>>;
+pub(crate) type FtCache = crate::held::Held<FtResources>;
 
 /// The largest weight, in absolute value (`FTDY0016` beyond it).
 const MAX_WEIGHT: f64 = 1000.0;
@@ -447,7 +446,7 @@ fn thesauri(t: &FtThesaurusOption, cx: &Cx<'_>, span: Span) -> R<Option<Arc<Vec<
 
 fn load_thesaurus(uri: &str, cx: &Cx<'_>, span: Span) -> R<Arc<Thesaurus>> {
     let cache = &cx.q.ft;
-    if let Some(t) = cache.borrow().thesauri.get(uri) {
+    if let Some(t) = cache.lock().thesauri.get(uri) {
         return Ok(Arc::clone(t));
     }
     let missing = || {
@@ -461,7 +460,7 @@ fn load_thesaurus(uri: &str, cx: &Cx<'_>, span: Span) -> R<Arc<Thesaurus>> {
     let doc = documents.doc(uri).map_err(|_| missing())?;
     let t = Arc::new(read_thesaurus(&doc));
     cache
-        .borrow_mut()
+        .lock()
         .thesauri
         .insert(uri.to_owned(), Arc::clone(&t));
     Ok(t)
@@ -547,7 +546,7 @@ fn words_of(s: &FtStopWords, cx: &Cx<'_>, span: Span) -> R<Vec<String>> {
 
 fn load_stop_words(uri: &str, cx: &Cx<'_>, span: Span) -> R<Arc<Vec<String>>> {
     let cache = &cx.q.ft;
-    if let Some(t) = cache.borrow().stop_words.get(uri) {
+    if let Some(t) = cache.lock().stop_words.get(uri) {
         return Ok(Arc::clone(t));
     }
     let missing = || {
@@ -561,7 +560,7 @@ fn load_stop_words(uri: &str, cx: &Cx<'_>, span: Span) -> R<Arc<Vec<String>>> {
     let text = documents.unparsed_text(uri, None).map_err(|_| missing())?;
     let words = Arc::new(text.split_whitespace().map(str::to_owned).collect());
     cache
-        .borrow_mut()
+        .lock()
         .stop_words
         .insert(uri.to_owned(), Arc::clone(&words));
     Ok(words)

@@ -99,13 +99,13 @@ pub(crate) fn evaluate(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Ite
     let key = cache_key(expression, &options, cx);
     let cached = key
         .as_ref()
-        .and_then(|k| cx.q.compiled.borrow().get(k).cloned());
+        .and_then(|k| cx.q.compiled.lock().get(k).cloned());
     let compiled = match cached {
         Some(f) => f,
         None => {
             let f = compile(expression, &options, cx, span)?;
             if let Some(k) = key {
-                let mut cache = cx.q.compiled.borrow_mut();
+                let mut cache = cx.q.compiled.lock();
                 if cache.len() < CACHE_LIMIT {
                     cache.insert(k, f.clone());
                 }

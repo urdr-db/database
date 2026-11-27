@@ -1904,7 +1904,8 @@ program asks it when it has found no function itself, and returns the
 one function or nothing it gives (anything else is `XPTY0004`). The
 value belongs to the call and not to the compiled expression: it is not
 part of the key beyond being there or not, and each call puts its value
-into the expression's program (`Program::lookup`, `eval::set_lookup`),
+into the expression's program (`eval::set_lookup`; the thread keeps it
+for that program, see [the state of a run](#the-state-of-a-run)),
 where `function_lookup` reads it. Only that program has it: a function
 of the caller that looks a name up, called from the expression, runs in
 the caller's program and asks nobody, and an expression evaluated
@@ -1941,6 +1942,50 @@ The plan shows a reference as `Variable $name external` or
 `Variable $name`, with its default or initializer below it.
 
 A schema import still fails with `urdr:NIMP0001`.
+
+### The state of a run
+
+While a query runs, the evaluator keeps things beside the plan: the
+values of the global variables computed so far, the tables it built for
+filters, how deeply calls are nested. A query will be allowed to use
+several cores (decision `query-cores`), so this state is of two kinds,
+and the types say which is which.
+
+What one thread has to itself (`eval::Shared`, and `eval::Local` for
+each program of the run) is everything a query touches for every item,
+and everything that belongs to the call that is running: the count of
+nested calls, the frames of ended calls kept for the next ones, the
+tables of filters answered from an index of their input, the results of
+`memo` functions, which global variables are being computed, the
+`function-lookup` value of the latest `xpath:evaluate`. For now it also
+has the count of messages, the result documents and the pending
+updates, which a later step keeps for each turn of a divided loop.
+These are plain cells without a lock, as before.
+
+What every thread of a run shares (`eval::Wide`, and `eval::Program`
+for each program) is what one part of a query puts in and every other
+part must find: the date and time of the run, the run's number, its
+programs, the initial context item of each, the values of the global
+variables, the expressions `xpath:evaluate` compiled, the scores of
+`ft:search`, the thesauri and stop words read, and which accumulators
+apply to which tree. Each table is behind a lock (`held::Held`) that is
+taken for one read or one write and never while code of the query runs,
+so no thread can hold one while it waits for another. None is on a path
+a query takes for every item. The compiler checks that this part may be
+used from several threads, and a test says so
+(`what_a_run_shares_may_be_used_by_several_threads`), so a table that
+held something one thread must keep to itself would not build.
+
+A global variable is in both. The run keeps its value once it is
+computed, and each thread keeps the values it has read, so the second
+read of a variable takes no lock. The first value kept for a variable
+is its value for the whole run: a thread that computed another would
+give its own up and take that one, so a node the value holds is one
+node whoever reads it.
+
+One thread still evaluates a query, so no lock is ever waited for and
+nothing a query gives changes. Instructions per item are the same as
+before the split ([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
 
 ## Evaluation (P1-03, decision 27)
 

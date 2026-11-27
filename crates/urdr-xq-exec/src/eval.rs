@@ -25,6 +25,7 @@ use urdr_xq_plan::{
 use urdr_xq_update::PendingUpdates;
 use urdr_xsd_types::NoPrefixes;
 
+use crate::held::Held;
 use crate::{DynamicContext, DynamicError, ERR_NAMESPACE, Items, Reservation, axis, item_size};
 
 pub(crate) type R<T> = Result<T, DynamicError>;
@@ -108,9 +109,13 @@ pub(crate) enum MemoItem {
 
 pub(crate) struct Query<'a> {
     pub(crate) ctx: &'a DynamicContext,
-    /// Values of global variables computed so far: each is evaluated once,
-    /// so a constructed node keeps its identity.
+    /// Values of global variables this thread has read so far, as they
+    /// are in `known`. A read finds the value here without a lock.
     globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    /// Values of global variables computed so far, for every thread of
+    /// the run: each is evaluated once, so a constructed node keeps its
+    /// identity.
+    known: Arc<Held<HashMap<VarName, Sequence>>>,
     /// Filters this program answers from indexes of their input
     /// ([`crate::keyed`]).
     pub(crate) keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
@@ -126,7 +131,7 @@ pub(crate) struct Query<'a> {
     collations: Collations,
     /// The initial context item: the caller's, or the one the program
     /// declares.
-    pub(crate) context_item: Rc<RefCell<Option<Item>>>,
+    pub(crate) context_item: Arc<Held<Option<Item>>>,
     /// Global variables whose values are being computed, to find one
     /// that depends on itself through a function call (`XQDY0054`).
     evaluating: Rc<RefCell<Vec<VarName>>>,
@@ -140,7 +145,7 @@ pub(crate) struct Query<'a> {
     host_item: Option<Item>,
     /// For a loaded module, the values of its external variables (the
     /// `variables` option); `None` reads the host's.
-    externals: Option<Rc<HashMap<VarName, Sequence>>>,
+    externals: Option<Arc<HashMap<VarName, Sequence>>>,
     /// For an expression `xpath:evaluate` compiled: what
     /// `fn:function-lookup` asks when it finds no function itself (the
     /// `function-lookup` option of the latest call).
@@ -157,29 +162,70 @@ impl std::ops::Deref for Query<'_> {
     }
 }
 
-/// What every program of one run shares: its caches and counters, and
-/// its programs. None of it borrows from the plan or the dynamic context,
-/// so it can outlive the evaluation that made it ([`Kept`]). Cheap to
-/// clone; the clones share everything.
-#[derive(Clone)]
-pub(crate) struct Shared {
-    /// How deeply function calls are nested right now, counted across
-    /// every program of the run.
-    depth: Rc<std::cell::Cell<usize>>,
+/// What every thread of one run shares: the tables that a value put in
+/// by one part of the query must be found in by every other part. Each
+/// is behind a lock ([`Held`]), and none is on a path a query takes for
+/// every item: what is read that often is in [`Shared`], which one thread
+/// has to itself.
+pub(crate) struct Wide {
     /// The current date and time, fixed for the whole run. Read on first
     /// use, so a query that never asks for it never reads the clock.
-    now: Rc<std::cell::OnceCell<urdr_xdm::DateTime>>,
+    now: std::sync::OnceLock<urdr_xdm::DateTime>,
     /// The best score `ft:search` gave each node it found, for
     /// `ft:score`.
-    pub(crate) scores: Rc<RefCell<HashMap<urdr_xdm::NodeHandle, f64>>>,
+    pub(crate) scores: Held<HashMap<urdr_xdm::NodeHandle, f64>>,
     /// The accumulators applicable to a tree, for the trees whose
     /// accumulators `urdr:use-accumulators` restricted; every
     /// accumulator applies to the others.
-    pub(crate) accumulators: Rc<RefCell<HashMap<urdr_xdm::TreeId, Arc<[String]>>>>,
+    pub(crate) accumulators: Held<HashMap<urdr_xdm::TreeId, Arc<[String]>>>,
     /// Copies that keep the accumulator values of their originals
     /// (`urdr:copy-accumulators`): each copied node, by the node it was
     /// copied from.
-    pub(crate) copies: Rc<RefCell<HashMap<NodeHandle, NodeHandle>>>,
+    pub(crate) copies: Held<HashMap<NodeHandle, NodeHandle>>,
+    /// Which run of the process this is. Function items keep the number
+    /// too, since a program number means something only within its own
+    /// run: an item can outlive the run that made it, as a value the host
+    /// passes on to another evaluation ([`Home`]).
+    pub(crate) run: u64,
+    /// Every program of the run, by number.
+    programs: Held<Vec<Program>>,
+    /// Expressions `xpath:evaluate` has compiled, as function items, by
+    /// expression and static context; shared by every program of the
+    /// run.
+    pub(crate) compiled: Held<HashMap<String, Item>>,
+    /// Thesauri and stop-word lists read by `contains text`, shared by
+    /// every program of the run.
+    pub(crate) ft: crate::xqft::FtCache,
+}
+
+/// What one thread keeps for one program of its run: what is read too
+/// often to be behind a lock, or belongs to the call that is running.
+#[derive(Clone, Default)]
+struct Local {
+    /// [`Query::globals`].
+    globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
+    /// [`Query::keyed`].
+    keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
+    /// [`Query::evaluating`].
+    evaluating: Rc<RefCell<Vec<VarName>>>,
+    /// [`Query::lookup`].
+    lookup: Rc<RefCell<Option<Item>>>,
+}
+
+/// The state of one run as one thread sees it: the caches and counters
+/// the thread has to itself, and what it shares with every other thread
+/// of the run ([`Wide`]). None of it borrows from the plan or the dynamic
+/// context, so it can outlive the evaluation that made it ([`Kept`]).
+/// Cheap to clone; the clones share everything.
+#[derive(Clone)]
+pub(crate) struct Shared {
+    /// What every thread of the run shares.
+    wide: Arc<Wide>,
+    /// What this thread keeps for each program of the run, by number.
+    locals: Rc<RefCell<Vec<Local>>>,
+    /// How deeply function calls are nested right now, counted across
+    /// every program of the run.
+    depth: Rc<std::cell::Cell<usize>>,
     /// The keys of the `urdr:guard` calls being evaluated, to find a
     /// circularity such as an accumulator rule that reads its own
     /// accumulator.
@@ -201,23 +247,9 @@ pub(crate) struct Shared {
     /// runs. The operators are borrowed for `'a`, so no address is reused
     /// by another operator while the run can read this table.
     pub(crate) reads_size: Rc<RefCell<HashMap<usize, bool, BuildHasherDefault<AddressHasher>>>>,
-    /// Which run of the process this is. Function items keep the number
-    /// too, since a program number means something only within its own
-    /// run: an item can outlive the run that made it, as a value the host
-    /// passes on to another evaluation ([`Home`]).
-    pub(crate) run: u64,
-    /// Every program of the run, by number.
-    programs: Rc<RefCell<Vec<Program>>>,
     /// The pending update list the run's updating expressions add to
     /// (XQuery Update), shared by every program of the run.
     pub(crate) pending: Rc<RefCell<PendingUpdates>>,
-    /// Expressions `xpath:evaluate` has compiled, as function items, by
-    /// expression and static context; shared by every program of the
-    /// run.
-    pub(crate) compiled: Rc<RefCell<HashMap<String, Item>>>,
-    /// Thesauri and stop-word lists read by `contains text`, shared by
-    /// every program of the run.
-    pub(crate) ft: crate::xqft::FtCache,
     /// The runs that ended and are kept for this one: those of the
     /// transformations `fn:transform` ran for it
     /// ([`crate::Transformer::transform_kept`]). Their function items can
@@ -226,6 +258,14 @@ pub(crate) struct Shared {
     /// The lists of frames of calls that have ended, for the calls to
     /// come.
     pub(crate) spare: crate::prepared::Spare,
+}
+
+impl std::ops::Deref for Shared {
+    type Target = Wide;
+
+    fn deref(&self) -> &Wide {
+        &self.wide
+    }
 }
 
 /// The result documents a run has finished: what `urdr:result-document`
@@ -241,21 +281,19 @@ pub(crate) struct ResultDocuments {
 }
 
 /// One program of a run: what [`Query`] holds that differs between
-/// programs. Cheap to clone; the clones share their caches.
+/// programs and is the same for every thread of the run. Cheap to clone;
+/// the clones share the values of the program's variables.
 #[derive(Clone)]
 pub(crate) struct Program {
-    globals: Rc<RefCell<HashMap<VarName, Sequence>>>,
-    keyed: Rc<RefCell<crate::keyed::KeyedCache>>,
+    globals: Arc<Held<HashMap<VarName, Sequence>>>,
     functions: Arc<[urdr_xq_plan::UserFunction]>,
     scope: Arc<StaticScope>,
     base_uri: Option<Arc<str>>,
     collation: Collation,
     collations: Collations,
-    context_item: Rc<RefCell<Option<Item>>>,
-    evaluating: Rc<RefCell<Vec<VarName>>>,
+    context_item: Arc<Held<Option<Item>>>,
     host_item: Option<Item>,
-    externals: Option<Rc<HashMap<VarName, Sequence>>>,
-    lookup: Rc<RefCell<Option<Item>>>,
+    externals: Option<Arc<HashMap<VarName, Sequence>>>,
 }
 
 impl Program {
@@ -265,18 +303,15 @@ impl Program {
         externals: Option<HashMap<VarName, Sequence>>,
     ) -> Self {
         Program {
-            globals: Rc::default(),
-            keyed: Rc::default(),
+            globals: Arc::default(),
             functions: Arc::clone(&parts.functions),
             scope: Arc::clone(&parts.scope),
             base_uri: parts.base_uri.clone(),
             collation: parts.collation.clone().unwrap_or_else(Collation::codepoint),
             collations: Arc::clone(&parts.collations),
-            context_item: Rc::default(),
-            evaluating: Rc::default(),
+            context_item: Arc::default(),
             host_item,
-            externals: externals.map(Rc::new),
-            lookup: Rc::default(),
+            externals: externals.map(Arc::new),
         }
     }
 }
@@ -312,50 +347,106 @@ impl Shared {
     /// The state of a new run.
     fn new(program: Program, pending: Rc<RefCell<PendingUpdates>>) -> Shared {
         Shared {
+            wide: Arc::new(Wide {
+                now: std::sync::OnceLock::new(),
+                scores: Held::default(),
+                accumulators: Held::default(),
+                copies: Held::default(),
+                run: next_run(),
+                programs: Held::new(vec![program]),
+                compiled: Held::default(),
+                ft: Held::default(),
+            }),
+            locals: Rc::default(),
             depth: Rc::default(),
-            now: Rc::default(),
-            scores: Rc::default(),
-            accumulators: Rc::default(),
-            copies: Rc::default(),
             guards: Rc::default(),
             memo: Rc::default(),
             traces: Rc::default(),
             result_documents: Rc::default(),
             reads_size: Rc::default(),
-            run: next_run(),
-            programs: Rc::new(RefCell::new(vec![program])),
             pending,
-            compiled: Rc::default(),
-            ft: Rc::default(),
             kept: Rc::default(),
             spare: crate::prepared::Spare::default(),
         }
     }
 
+    /// What this thread keeps for program `p` of the run.
+    fn local(&self, p: usize) -> Local {
+        let mut locals = self.locals.borrow_mut();
+        if locals.len() <= p {
+            locals.resize_with(p + 1, Local::default);
+        }
+        locals[p].clone()
+    }
+
+    /// Program `p` of the run, if it has one.
+    fn program(&self, p: usize) -> Option<Program> {
+        self.programs.lock().get(p).cloned()
+    }
+
     /// Program `p` of the run, which is `program`, seen with the dynamic
     /// context `ctx`.
     fn query<'a>(&self, ctx: &'a DynamicContext, p: usize, program: Program) -> Query<'a> {
+        let local = self.local(p);
         Query {
             ctx,
-            globals: program.globals,
-            keyed: program.keyed,
+            globals: local.globals,
+            known: program.globals,
+            keyed: local.keyed,
             functions: program.functions,
             scope: program.scope,
             base_uri: program.base_uri,
             collation: program.collation,
             collations: program.collations,
             context_item: program.context_item,
-            evaluating: program.evaluating,
+            evaluating: local.evaluating,
             program: p,
             host_item: program.host_item,
             externals: program.externals,
-            lookup: program.lookup,
+            lookup: local.lookup,
             shared: self.clone(),
         }
     }
 }
 
 impl Query<'_> {
+    /// The value of the global variable `name`, if it was computed. A
+    /// value this thread has read before is found without a lock; one
+    /// that another thread computed is found once in the run's table and
+    /// then kept by this thread too.
+    #[inline]
+    fn global(&self, name: &VarName) -> Option<Sequence> {
+        if let Some(v) = self.globals.borrow().get(name) {
+            return Some(v.clone());
+        }
+        self.global_of_run(name)
+    }
+
+    /// [`Self::global`] for a value this thread has not read yet.
+    #[inline(never)]
+    fn global_of_run(&self, name: &VarName) -> Option<Sequence> {
+        let value = self.known.lock().get(name).cloned()?;
+        self.globals
+            .borrow_mut()
+            .insert(name.clone(), value.clone());
+        Some(value)
+    }
+
+    /// Keeps `value` as the value of the global variable `name` and
+    /// returns the value the variable has from now on: `value`, unless
+    /// another thread kept one first. Every thread then reads that one,
+    /// so a node the value holds has one identity for the whole run.
+    fn keep_global(&self, name: &VarName, value: Sequence) -> Sequence {
+        let kept = self
+            .known
+            .lock()
+            .entry(name.clone())
+            .or_insert(value)
+            .clone();
+        self.globals.borrow_mut().insert(name.clone(), kept.clone());
+        kept
+    }
+
     /// The collation `uri` names (see [`find_collation`]).
     pub(crate) fn find_collation(
         &self,
@@ -774,7 +865,7 @@ impl<'a> Cx<'a> {
             focus: self
                 .q
                 .context_item
-                .borrow()
+                .lock()
                 .clone()
                 .map(|i| Focus::sized(i, 1, 1)),
             env: Env::default(),
@@ -871,7 +962,7 @@ fn set_context_item(decl: Option<&ContextItemDecl>, cx: &Cx<'_>, span: Span) -> 
         Some(decl) => initial_context_item(decl, cx, span)?,
         None => cx.q.host_item.clone(),
     };
-    *cx.q.context_item.borrow_mut() = item;
+    *cx.q.context_item.lock() = item;
     Ok(())
 }
 
@@ -889,7 +980,7 @@ pub(crate) fn start_program<'a>(
     let parts = Parts::of(plan);
     let program = Program::new(&parts, host_item, Some(externals));
     let p = {
-        let mut programs = cx.q.programs.borrow_mut();
+        let mut programs = cx.q.programs.lock();
         programs.push(program.clone());
         programs.len() - 1
     };
@@ -910,10 +1001,8 @@ pub(crate) fn start_program<'a>(
 /// option of `xpath:evaluate`, for the expression compiled into that
 /// program. It stays until the next call sets another.
 pub(crate) fn set_lookup(home: Home, more: Item, cx: &Cx<'_>) {
-    if home.run == cx.q.run
-        && let Some(program) = cx.q.programs.borrow().get(home.program)
-    {
-        *program.lookup.borrow_mut() = Some(more);
+    if home.run == cx.q.run && home.program < cx.q.programs.lock().len() {
+        *cx.q.local(home.program).lookup.borrow_mut() = Some(more);
     }
 }
 
@@ -1119,13 +1208,14 @@ impl<'a> Cx<'a> {
             q: Rc::new(Query {
                 ctx: q.ctx,
                 globals: Rc::clone(&q.globals),
+                known: Arc::clone(&q.known),
                 keyed: Rc::default(),
                 functions: Arc::clone(&q.functions),
                 scope: Arc::clone(&q.scope),
                 base_uri: q.base_uri.clone(),
                 collation: q.collation.clone(),
                 collations: Arc::clone(&q.collations),
-                context_item: Rc::clone(&q.context_item),
+                context_item: Arc::clone(&q.context_item),
                 evaluating: Rc::clone(&q.evaluating),
                 program: q.program,
                 host_item: q.host_item.clone(),
@@ -1165,10 +1255,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
         let kept = kept(home.run).ok_or_else(other_query)?;
         let program = kept
             .shared
-            .programs
-            .borrow()
-            .get(home.program)
-            .cloned()
+            .program(home.program)
             .ok_or_else(other_query)?;
         // The kept run has a context of its own, and with it a stop
         // signal of its own, which the caller's host may not hold.
@@ -1182,12 +1269,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
             depth,
         }));
     }
-    let program =
-        cx.q.programs
-            .borrow()
-            .get(home.program)
-            .cloned()
-            .ok_or_else(other_query)?;
+    let program = cx.q.program(home.program).ok_or_else(other_query)?;
     Ok(Within::Run(Cx {
         q: Rc::new(cx.q.view(home.program, program)),
         focus: None,
@@ -2438,7 +2520,7 @@ pub(crate) fn eval<'a>(op: &'a Op, cx: Cx<'a>) -> Items<'a> {
 /// The value of a global variable, computed once per query with the
 /// initial context item as focus.
 fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
-    if let Some(v) = cx.q.globals.borrow().get(name) {
+    if let Some(v) = cx.q.global(name) {
         return Ok(v.iter().cloned().collect());
     }
     if cx.q.evaluating.borrow().contains(name) {
@@ -2455,10 +2537,8 @@ fn variable(name: &VarName, source: &VarSource, cx: &Cx<'_>, span: Span) -> R<Ve
         e.global = true;
         e
     })?;
-    cx.q.globals
-        .borrow_mut()
-        .insert(name.clone(), Sequence::from(value.clone()));
-    Ok(value)
+    let kept = cx.q.keep_global(name, Sequence::from(value));
+    Ok(kept.iter().cloned().collect())
 }
 
 /// An argument of a call of a declared function. A variable passes its
@@ -2512,16 +2592,13 @@ pub(crate) fn global_sequence(
     cx: &Cx<'_>,
     span: Span,
 ) -> R<Sequence> {
-    if let Some(v) = cx.q.globals.borrow().get(name) {
-        return Ok(v.clone());
+    if let Some(v) = cx.q.global(name) {
+        return Ok(v);
     }
     let value = variable(name, source, cx, span)?;
     Ok(cx
         .q
-        .globals
-        .borrow()
-        .get(name)
-        .cloned()
+        .global(name)
         .unwrap_or_else(|| Sequence::from(value)))
 }
 
@@ -4750,6 +4827,87 @@ fn listed(op: &Op, cx: &Cx<'_>) -> R<Vec<Item>> {
 mod tests {
     #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
     use super::*;
+
+    /// What a run shares between its threads may go to another thread
+    /// and be used from several at once. The compiler checks it here for
+    /// every table and every value in them; a table that held something
+    /// one thread must keep to itself would not compile.
+    #[test]
+    fn what_a_run_shares_may_be_used_by_several_threads() {
+        fn shared<T: Send + Sync>() {}
+        shared::<Wide>();
+        shared::<Program>();
+    }
+
+    /// A global variable has the first value kept for it, for every
+    /// thread of the run: a second value is given up for the first, and
+    /// a thread that has not read the variable yet finds that value in
+    /// the run's table.
+    #[test]
+    fn a_global_variable_has_the_first_value_kept_for_it() {
+        let plan = Op {
+            kind: OpKind::Empty,
+            span: Span { start: 0, end: 0 },
+        };
+        let context = DynamicContext::default();
+        let (_, cx) = start(&plan, &context, Rc::default()).unwrap();
+        let name = VarName {
+            namespace: Arc::from(""),
+            local: Arc::from("v"),
+        };
+        let string = |s: &str| Sequence::one(Item::Atomic(AtomicValue::string(s)));
+        let text = |s: &Sequence| s.iter().map(|i| format!("{i:?}")).collect::<String>();
+        assert!(cx.q.global(&name).is_none());
+        let first = cx.q.keep_global(&name, string("first"));
+        assert_eq!(text(&first), text(&string("first")));
+        let second = cx.q.keep_global(&name, string("second"));
+        assert_eq!(text(&second), text(&string("first")));
+        assert_eq!(text(&cx.q.global(&name).unwrap()), text(&string("first")));
+        // The same run as a thread sees it that has read nothing yet.
+        let other = Shared {
+            locals: Rc::default(),
+            ..cx.q.shared.clone()
+        };
+        let program = other.program(0).unwrap();
+        let q = other.query(&context, 0, program);
+        assert!(q.globals.borrow().is_empty());
+        assert_eq!(text(&q.global(&name).unwrap()), text(&string("first")));
+        // It keeps the value from then on, and reads it without the table.
+        assert_eq!(q.globals.borrow().len(), 1);
+        // A variable of another name is not known.
+        let other_name = VarName {
+            namespace: Arc::from("urn:x"),
+            local: Arc::from("v"),
+        };
+        assert!(q.global(&other_name).is_none());
+        // A program the run does not have.
+        assert!(other.program(1).is_none());
+    }
+
+    /// What a thread keeps for a program of its run is the same each
+    /// time it looks at that program, and another program has its own.
+    #[test]
+    fn a_thread_keeps_one_state_for_each_program_of_its_run() {
+        let plan = Op {
+            kind: OpKind::Empty,
+            span: Span { start: 0, end: 0 },
+        };
+        let context = DynamicContext::default();
+        let (_, cx) = start(&plan, &context, Rc::default()).unwrap();
+        let shared = &cx.q.shared;
+        let a = shared.local(0);
+        let far = shared.local(3);
+        let b = shared.local(0);
+        assert!(Rc::ptr_eq(&a.globals, &b.globals));
+        assert!(Rc::ptr_eq(&a.keyed, &b.keyed));
+        assert!(Rc::ptr_eq(&a.evaluating, &b.evaluating));
+        assert!(Rc::ptr_eq(&a.lookup, &b.lookup));
+        assert!(!Rc::ptr_eq(&a.globals, &far.globals));
+        assert!(Rc::ptr_eq(&far.lookup, &shared.local(3).lookup));
+        // The query's own state is that of program 0.
+        assert!(Rc::ptr_eq(&cx.q.globals, &a.globals));
+        assert!(Rc::ptr_eq(&cx.q.lookup, &a.lookup));
+    }
 
     /// The thread's table of kept runs has a run for as long as its
     /// `KeptRun` lives, and no longer.

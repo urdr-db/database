@@ -41,6 +41,7 @@ mod file;
 mod flwor;
 mod fulltext;
 mod functions;
+mod held;
 mod keyed;
 mod load;
 mod prepared;
