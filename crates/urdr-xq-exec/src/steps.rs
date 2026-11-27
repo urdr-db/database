@@ -506,6 +506,26 @@ fn has_path_steps(input: &Op, step: &Op) -> bool {
         }
 }
 
+/// Prepares the body `body` of a query whose functions are `functions`:
+/// a body without parameters. `None` where its outermost operator has no
+/// step, so that the body is not run from steps ([`Body::runs`]); that
+/// operator, which is the whole body, is then not copied.
+pub(crate) fn prepare_main(body: &Op, functions: &[UserFunction]) -> Option<Body> {
+    let mut places = Places {
+        scope: Vec::new(),
+        count: 0,
+        functions,
+        outermost: Some(body),
+        unstepped: false,
+    };
+    let root = places.step(body);
+    let body = Body {
+        places: places.count,
+        root,
+    };
+    (!places.unstepped && body.runs()).then_some(body)
+}
+
 /// Prepares the body `body` of `f`, a function of `functions`.
 pub(crate) fn prepare(f: &UserFunction, body: &Op, functions: &[UserFunction]) -> Body {
     let mut places = Places {
@@ -517,6 +537,8 @@ pub(crate) fn prepare(f: &UserFunction, body: &Op, functions: &[UserFunction]) -
             .collect(),
         count: f.params.len(),
         functions,
+        outermost: None,
+        unstepped: false,
     };
     let root = places.step(body);
     Body {
@@ -534,6 +556,11 @@ struct Places<'f> {
     scope: Vec<(u32, usize)>,
     count: usize,
     functions: &'f [UserFunction],
+    /// The outermost operator of the body of a query
+    /// ([`prepare_main`]).
+    outermost: Option<&'f Op>,
+    /// [`Self::outermost`] has no step.
+    unstepped: bool,
 }
 
 impl Places<'_> {
@@ -558,7 +585,16 @@ impl Places<'_> {
     }
 
     /// `op` as an operator run the old way.
-    fn old(&self, op: &Op) -> StepKind {
+    fn old(&mut self, op: &Op) -> StepKind {
+        // The body of a query whose outermost operator has no step is
+        // not run from steps: nothing would read the copy.
+        if self
+            .outermost
+            .is_some_and(|outermost| std::ptr::eq(outermost, op))
+        {
+            self.unstepped = true;
+            return StepKind::Empty;
+        }
         let seen = std::cell::RefCell::new(Vec::new());
         urdr_xq_plan::any_operator(op, &|o| {
             if let OpKind::LocalVariable(v) = &o.kind {

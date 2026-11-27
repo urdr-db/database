@@ -1147,8 +1147,7 @@ pub fn evaluate_updating(
     context: &DynamicContext,
 ) -> Result<(Sequence, urdr_xq_update::PendingUpdates), DynamicError> {
     let pending = std::rc::Rc::default();
-    let items = eval::run_updating(plan, context, std::rc::Rc::clone(&pending));
-    let (items, _held) = eval::collect(items, context, plan.span)?;
+    let (items, _held) = eval::run_collected(plan, context, std::rc::Rc::clone(&pending))?;
     Ok((Sequence::from(items), pending.take()))
 }
 
@@ -1223,6 +1222,6 @@ pub fn evaluate_kept(
 /// # Errors
 /// The first dynamic error.
 pub fn evaluate_to_sequence(plan: &Op, context: &DynamicContext) -> Result<Sequence, DynamicError> {
-    let (items, _held) = eval::collect(evaluate(plan, context), context, plan.span)?;
+    let (items, _held) = eval::run_collected(plan, context, std::rc::Rc::default())?;
     Ok(Sequence::from(items))
 }

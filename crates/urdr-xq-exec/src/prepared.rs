@@ -57,6 +57,17 @@ pub(crate) fn body<'f>(f: &'f UserFunction, functions: &[UserFunction]) -> Optio
         .get_or_make(|| crate::steps::prepare(f, op, functions))
 }
 
+/// The steps of the body `op` of a query whose functions are
+/// `functions`, for a run under `ctx`. `None` where such a run does not
+/// run from steps ([`runs`]) and where the outermost operator of the
+/// body has no step.
+pub(crate) fn main(op: &Op, functions: &[UserFunction], ctx: &DynamicContext) -> Option<Body> {
+    if !runs(ctx) {
+        return None;
+    }
+    crate::steps::prepare_main(op, functions)
+}
+
 /// What the taker of a sequence's items says after each one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Flow {
@@ -1769,6 +1780,92 @@ mod tests {
 
     fn lengths(frames: &[Sequence]) -> Vec<usize> {
         frames.iter().map(Sequence::len).collect()
+    }
+
+    /// The body of the query `q` and its functions.
+    fn planned(q: &str) -> (Op, std::sync::Arc<[UserFunction]>) {
+        use urdr_xq_analyze::{NoModules, StaticContext, analyze_program};
+        use urdr_xq_syntax::{Language, Version};
+        let ctx = StaticContext::new(Language::XQuery, Version::V3_1);
+        let program = analyze_program(q, &ctx, &NoModules).unwrap();
+        let plan = urdr_xq_plan::lower(&program.main).unwrap();
+        match plan.kind {
+            urdr_xq_plan::OpKind::Program {
+                body, functions, ..
+            } => (*body, functions),
+            _ => (plan, std::sync::Arc::from(Vec::new())),
+        }
+    }
+
+    /// The body of a query has steps when its outermost operator has
+    /// one, with a place for each of its variables, whether the query
+    /// has declarations or not.
+    #[test]
+    fn the_body_of_a_query_has_steps_where_its_outermost_operator_has_one() {
+        let ctx = DynamicContext::default();
+        for (q, places) in [
+            ("for $i in 1 to 3 return $i + 1", 1),
+            ("let $a := 1 let $b := (2, 3) return ($a, $b)", 2),
+            ("<a>{1 + 1}</a>", 0),
+            (
+                "declare function local:one($x) { $x + 1 }; \
+                 for $i in 1 to 3 let $j := local:one($i) return $j",
+                2,
+            ),
+            ("declare namespace p = 'urn:p'; <p:a/>/self::p:a", 0),
+            // An operator without a step inside the body, here a sort,
+            // does not keep the body from having steps.
+            (
+                "for $i in 1 to 3 return (for $j in $i order by $j return $j)",
+                1,
+            ),
+        ] {
+            let (body, functions) = planned(q);
+            let steps = main(&body, &functions, &ctx).unwrap_or_else(|| panic!("{q}"));
+            assert_eq!(steps.places, places, "{q}");
+            assert!(steps.runs(), "{q}");
+        }
+        // No step yet for a sort, a lookup and a set operation.
+        for q in [
+            "for $i in (3, 1, 2) order by $i return $i",
+            "map { 'a': 1 }?a",
+            "(<a/>, <b/>) union <c/>",
+            "declare function local:one($x) { $x + 1 }; (1, 2)[local:one(.) = 2]",
+        ] {
+            let (body, functions) = planned(q);
+            assert!(main(&body, &functions, &ctx).is_none(), "{q}");
+        }
+    }
+
+    /// The old way, XPath 1.0 compatibility mode and the older versions
+    /// of the language make no steps for the body of a query.
+    #[test]
+    fn only_a_run_under_the_3_1_rules_has_steps_for_the_body_of_a_query() {
+        use urdr_xq_syntax::Version;
+        let (body, functions) = planned("for $i in 1 to 3 return $i + 1");
+        let steps = |ctx: DynamicContext| main(&body, &functions, &ctx).is_some();
+        assert!(steps(DynamicContext::default()));
+        assert!(!steps(DynamicContext {
+            old_evaluation: true,
+            ..DynamicContext::default()
+        }));
+        assert!(!steps(DynamicContext {
+            xpath1_compatibility: true,
+            ..DynamicContext::default()
+        }));
+        for version in [Version::V1_0, Version::V3_0] {
+            assert!(
+                !steps(DynamicContext {
+                    version,
+                    ..DynamicContext::default()
+                }),
+                "{version:?}"
+            );
+        }
+        assert!(steps(DynamicContext {
+            version: Version::V4_0,
+            ..DynamicContext::default()
+        }));
     }
 
     /// A list that never grew is the list of the arguments, and is not
