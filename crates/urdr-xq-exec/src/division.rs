@@ -116,24 +116,18 @@ pub(crate) enum Entry {
     Updates(PendingUpdates),
 }
 
-/// How many more threads may work on a run right now. The thread that
-/// began the run is not counted. A thread that waits for another gives
-/// its share away meanwhile and takes it back when it goes on, without
-/// waiting for one to be free: so for a moment a thread more than
-/// [`DynamicContext::cores`] can be at work, and then fewer are started.
+/// A count of threads that are free to be started.
 #[derive(Debug, Default)]
-pub(crate) struct Permits(AtomicIsize);
+struct Free(AtomicIsize);
 
-impl Permits {
-    /// For a run that up to `cores` threads may work on.
-    pub(crate) fn new(cores: Option<std::num::NonZeroUsize>) -> Permits {
-        let more = cores.map_or(0, |n| n.get() - 1);
-        Permits(AtomicIsize::new(
-            isize::try_from(more).unwrap_or(isize::MAX),
+impl Free {
+    fn of(threads: usize) -> Free {
+        Free(AtomicIsize::new(
+            isize::try_from(threads).unwrap_or(isize::MAX),
         ))
     }
 
-    /// Takes up to `most` shares and says how many it got.
+    /// Takes up to `most` and says how many it got.
     fn take(&self, most: usize) -> usize {
         let most = isize::try_from(most).unwrap_or(isize::MAX);
         let mut free = self.0.load(Ordering::Relaxed);
@@ -154,20 +148,93 @@ impl Permits {
         }
     }
 
-    /// Gives `shares` back.
-    fn give(&self, shares: usize) {
+    /// Gives `threads` back.
+    fn give(&self, threads: usize) {
         self.0.fetch_add(
-            isize::try_from(shares).unwrap_or(isize::MAX),
+            isize::try_from(threads).unwrap_or(isize::MAX),
             Ordering::Relaxed,
         );
+    }
+}
+
+/// The threads all the queries of a host may start together, beyond the
+/// one each of them runs on (decision `query-cores`). A host that runs
+/// many queries at once gives each the same count in
+/// [`DynamicContext::shared_cores`]: a query then starts a thread for a
+/// loop only while one is free here, and gives it back when the loop
+/// ends. A query never waits for one; it runs the turns on the threads
+/// it has, with the same result. So the count holds whatever
+/// [`DynamicContext::cores`] the queries have, also for the queries and
+/// transformations a query starts itself.
+#[derive(Debug)]
+pub struct SharedCores(Free);
+
+impl SharedCores {
+    /// A count of `threads` threads.
+    #[must_use]
+    pub fn new(threads: usize) -> Arc<SharedCores> {
+        Arc::new(SharedCores(Free::of(threads)))
+    }
+
+    /// How many threads are free to be started right now.
+    #[must_use]
+    pub fn free(&self) -> usize {
+        usize::try_from(self.0.0.load(Ordering::Relaxed)).unwrap_or(0)
+    }
+}
+
+/// How many more threads may work on a run right now. The thread that
+/// began the run is not counted. A thread that waits for another gives
+/// its share away meanwhile and takes it back when it goes on, without
+/// waiting for one to be free: so for a moment a thread more than
+/// [`DynamicContext::cores`] can be at work, and then fewer are started.
+/// The host's count over all queries ([`SharedCores`]) is not lent: no
+/// more threads than it allows are ever started.
+#[derive(Debug, Default)]
+pub(crate) struct Permits {
+    free: Free,
+    /// The host's count over all its queries, if it keeps one.
+    all: Option<Arc<SharedCores>>,
+}
+
+impl Permits {
+    /// For a run that up to `cores` threads may work on, under the
+    /// host's count `all`.
+    pub(crate) fn new(
+        cores: Option<std::num::NonZeroUsize>,
+        all: Option<Arc<SharedCores>>,
+    ) -> Permits {
+        Permits {
+            free: Free::of(cores.map_or(0, |n| n.get() - 1)),
+            all,
+        }
+    }
+
+    /// Takes up to `most` shares and says how many it got.
+    fn take(&self, most: usize) -> usize {
+        let own = self.free.take(most);
+        let Some(all) = &self.all else {
+            return own;
+        };
+        let got = all.0.take(own);
+        self.free.give(own - got);
+        got
+    }
+
+    /// Gives `shares` back.
+    fn give(&self, shares: usize) {
+        self.free.give(shares);
+        if let Some(all) = &self.all {
+            all.0.give(shares);
+        }
     }
 
     /// Runs `wait`, which waits for another thread, with this thread's
     /// share given away meanwhile.
     fn lent<T>(&self, wait: impl FnOnce() -> T) -> T {
-        self.0.fetch_add(1, Ordering::Relaxed);
+        self.free.0.fetch_add(1, Ordering::Relaxed);
         let out = wait();
-        self.0.fetch_sub(1, Ordering::Relaxed);
+        self.free.0.fetch_sub(1, Ordering::Relaxed);
         out
     }
 }
@@ -564,8 +631,7 @@ impl<'a> Run<'a> {
         let ctx = self.ctx();
         let cores = ctx.cores.map_or(1, std::num::NonZeroUsize::get);
         let items = items.as_slice();
-        let under = Place::for_division();
-        let mut scope = Place::enter_turns(&under);
+        let mut scope = Place::enter_turns_here();
         let mut work = 0u64;
         for turn in 0..items.len() {
             let rest = items.len() - turn;
@@ -573,6 +639,7 @@ impl<'a> Run<'a> {
                 let permits = self.cx.q.permits();
                 let helpers = permits.take((cores - 1).min(rest - 1));
                 if helpers > 0 {
+                    let under = scope.place();
                     return self.divided(items, turn, each, taker, &under, &mut scope, helpers);
                 }
             }
@@ -840,5 +907,11 @@ impl Cx<'_> {
     #[inline]
     pub(crate) fn divides(&self) -> bool {
         self.q.ctx.cores.is_some()
+    }
+
+    /// Whether more than one thread may work on the run, so that what
+    /// one of them builds is worth giving to the others.
+    pub(crate) fn shares_indexes(&self) -> bool {
+        self.q.ctx.cores.is_some_and(|n| n.get() > 1)
     }
 }

@@ -98,6 +98,24 @@ pub struct TransformOptions {
     /// `fn:parse-xml` reads documents that declare XML 1.1 by its rules.
     /// Pair it with [`crate::CompileOptions::xml11`].
     pub xml11: bool,
+    /// How many threads the transformation may use (decision
+    /// `query-cores`, `urdr_xq_exec::DynamicContext::cores`); `None`
+    /// runs it on one, as before. With a number the result is the same
+    /// for every number, at every run. A host with no number of its own
+    /// takes `urdr_xq_exec::default_cores()`.
+    ///
+    /// Three kinds of run stay on one thread whatever is given here: a
+    /// streamed transformation, which runs the engine once for each
+    /// node and writes as it goes; static expressions; and a
+    /// transformation that `fn:transform` starts, which runs on the
+    /// thread that called it, so that nesting does not multiply the
+    /// threads.
+    pub cores: Option<std::num::NonZeroUsize>,
+    /// The host's count of the threads all its queries and
+    /// transformations may start together
+    /// (`urdr_xq_exec::DynamicContext::shared_cores`); `None` leaves the
+    /// transformation to [`Self::cores`] alone.
+    pub shared_cores: Option<Arc<urdr_xq_exec::SharedCores>>,
 }
 
 /// A host's documents for the code of a used package: what
@@ -595,6 +613,8 @@ pub(crate) fn run_with(
         },
         document_sets,
         max_call_depth: options.max_call_depth,
+        cores: options.cores,
+        shared_cores: options.shared_cores.clone(),
         interrupt: options.interrupt.clone(),
         // A 1.0 stylesheet runs its expressions with XPath 1.0
         // compatibility. An element with another `[xsl:]version` has its

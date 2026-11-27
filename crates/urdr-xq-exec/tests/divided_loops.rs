@@ -16,7 +16,8 @@ use urdr_xdm::{NodeHandle, Sequence};
 use urdr_xml_serialize::{Method, Params, serialize};
 use urdr_xq_analyze::{NoModules, StaticContext, analyze_query};
 use urdr_xq_exec::{
-    AvailableDocuments, DynamicContext, DynamicError, Interrupt, TraceSink, evaluate_to_sequence,
+    AvailableDocuments, DynamicContext, DynamicError, Interrupt, SharedCores, TraceSink,
+    evaluate_to_sequence,
 };
 use urdr_xq_plan::lower;
 use urdr_xq_syntax::{Language, Version};
@@ -437,6 +438,99 @@ fn turns_run_on_other_threads_and_ask_the_host_in_their_order() {
         assert_eq!(several, one, "{way:?}");
         assert!(threads > 1, "{way:?}: every turn ran on one thread");
     }
+}
+
+/// A filter by key over a long sequence is answered from an index
+/// (`docs/query/evaluation.md`, filters by key). The threads of a run
+/// share the indexes they build, and a thread takes one only for the
+/// sequence it was built over: here the turns filter two sequences by
+/// turns through one filter, and each count is the one a single thread
+/// finds.
+#[test]
+fn an_index_one_thread_built_answers_the_others_for_the_same_input() {
+    let q = format!(
+        "declare variable $a := for $i in 1 to 600 return <r k='{{$i mod 7}}'/>;
+         declare variable $b := for $i in 1 to 900 return <r k='{{$i mod 11}}'/>;
+         declare function local:in($all, $k) {{ count($all[@k = $k]) }};
+         declare function local:each($s) {{
+           for $x in $s
+           return (
+             {WORK}[. lt 0],
+             local:in($a, string($x mod 7)),
+             local:in(if ($x mod 2 eq 0) then $a else $b, string($x mod 5)),
+             local:in($b, string($x mod 11))
+           )
+         }};
+         let $counts := local:each(1 to 60)
+         return (sum($counts), string-join($counts[position() le 12], ' '))"
+    );
+    let (result, _) = same_as_ever(&q);
+    assert_eq!(
+        result.unwrap(),
+        "15082\n\"86 82 82 86 86 82 86 82 82 86 86 82\""
+    );
+}
+
+/// A host that runs many queries gives them one count of the threads
+/// they may start together (`DynamicContext::shared_cores`). A query
+/// starts no more threads than are free there, gives each back when its
+/// loop ends, and has the same outcome with fewer.
+#[test]
+fn the_hosts_count_over_all_queries_holds_threads_back() {
+    let doc = match evaluate_to_sequence(
+        &lower(
+            &analyze_query(
+                "document { <d>7</d> }",
+                &StaticContext::new(Language::XQuery, Version::V3_1),
+                &NoModules,
+            )
+            .unwrap(),
+        )
+        .unwrap(),
+        &DynamicContext::default(),
+    )
+    .unwrap()
+    .as_slice()
+    {
+        [urdr_xdm::Item::Node(n)] => n.clone(),
+        other => panic!("{other:?}"),
+    };
+    let q = format!(
+        "declare function local:each($s) {{
+           for $x in $s return (trace($x, 'turn')[. lt 0], {WORK}[. lt 0], $x * xs:integer(doc('d')/d))
+         }};
+         sum(local:each(1 to 40))"
+    );
+    let run = |free: Option<usize>| {
+        let asked = Arc::new(Asked {
+            doc: doc.clone(),
+            by: Mutex::default(),
+        });
+        let shared = free.map(SharedCores::new);
+        let dc = DynamicContext {
+            documents: Some(Arc::clone(&asked) as Arc<dyn AvailableDocuments>),
+            shared_cores: shared.clone(),
+            ..DynamicContext::default()
+        };
+        let out = outcome_with(&q, (Some(4), Some(0)), dc);
+        // Every thread the loop started has ended and is free again.
+        assert_eq!(shared.map(|s| s.free()), free);
+        let mut by = asked.by.lock().unwrap().clone();
+        by.sort_by_key(|id| format!("{id:?}"));
+        by.dedup();
+        (out, by.len())
+    };
+    let (alone, threads) = run(None);
+    assert_eq!(alone.0.as_deref(), Ok("5740"));
+    assert!(threads > 1);
+    let (none_free, threads) = run(Some(0));
+    assert_eq!(none_free, alone);
+    assert_eq!(threads, 1, "a thread was started though none was free");
+    let (one_free, threads) = run(Some(1));
+    assert_eq!(one_free, alone);
+    assert!(threads <= 2, "{threads} threads ran turns with one free");
+    let (many_free, _) = run(Some(64));
+    assert_eq!(many_free, alone);
 }
 
 #[test]

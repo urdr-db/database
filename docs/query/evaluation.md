@@ -2028,6 +2028,15 @@ the query it was made.
   begins and not when its tree is finished, and one for every node a
   constructor builds straight into the tree of another
   (`Place::skip`).
+- A loop's place is taken when the loop begins and written out as a row
+  of numbers only when something needs the row
+  (`Place::enter_turns_here`): a tree one of its turns makes, a loop
+  inside a turn, or helpers that are started for it. Most loops of a
+  stylesheet need none of the three (their turns build nodes into an
+  open node and call templates), and then a turn costs two writes and
+  no memory. Before that, one thread with the option on paid 6% on a
+  stylesheet of small templates (`xslt-templates` of `urdr-evalbench`);
+  now it pays 1.5%.
 
 So a tree that takes the third count of turn 4 of a loop that took the
 number 812 has the place `812, 4, 2`, and `generate-id` of its root is
@@ -2208,17 +2217,35 @@ itself. What costs much to work out and is the same for every thread is
 therefore kept for all of them: what each function of a program does
 (`FunctionFacts`, once for the program, which reads every function of a
 stylesheet), and compiled regular expressions (behind each thread's own
-table, one for the process). A helper still builds its own indexes of
-filters (`keyed.rs`) and reads each global variable and `memo` result
-once from the run's table.
+table, one for the process), and the indexes that answer filters by
+key (`keyed.rs`): a thread that builds one gives it to the run, with the values its input read, and a thread
+that comes to the same filter with the same values takes it in place of
+building its own. A run that only one thread may work on shares nothing.
+Without that, a query whose function filters a long sequence inside a
+loop that is entered again and again (QT3's `app-Demos/itunes`) built
+the index anew on every helper, and took 4.4 s on four threads where it
+takes 2.5 s on one; now it takes 2.5 s on four. A helper still reads
+each global variable and `memo` result once from the run's table.
+
+A host that runs many queries at once gives them all one count of the
+threads they may start together (`DynamicContext::shared_cores`,
+`urdr_xq_exec::SharedCores`). A loop then gets a helper only while one
+is free there, and gives it back when it ends. No query waits for a
+thread: it runs its turns on the threads it has, with the same result.
+A thread that waits lends its share to its own run only, never from the
+host's count, so that count holds strictly. `urdr_xq_exec::default_cores`
+is the number a host takes when it was told none: the machine's cores,
+at most four.
 
 What a divided loop does not do yet: a loop over a path or another
 expression is not divided (only a variable's value, which is how the
 XSLT processor writes `xsl:apply-templates` and `xsl:for-each`), nor a
 loop in code that does not run from prepared steps (the body of a query
 outside any function where it has no step, XPath 1.0 compatibility). A
-stylesheet does not ask for cores yet; the server setting and the
-request option come with the next step.
+transformation takes its number in `TransformOptions::cores`; a
+streamed one, static expressions and a transformation `fn:transform`
+starts stay on one thread. No host sets a number yet; the engine, the
+server setting and the request option come with the next steps.
 
 The tests are `divided_loops` in the evaluator's tests, and every test
 that compares the two ways of running a function body

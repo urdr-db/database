@@ -216,6 +216,10 @@ pub(crate) struct Wide {
     /// How many more threads may work on the run right now
     /// ([`DynamicContext::cores`]).
     permits: Arc<crate::division::Permits>,
+    /// The indexes the threads of the run have built for its filters
+    /// ([`crate::keyed`]), for the threads that have not: a thread
+    /// started for a loop would otherwise build each again.
+    pub(crate) indexes: Held<crate::keyed::SharedIndexes>,
 }
 
 /// What one thread keeps for one program of its run: what is read too
@@ -362,11 +366,7 @@ pub(crate) fn find_collation(
 
 impl Shared {
     /// The state of a new run.
-    fn new(
-        program: Program,
-        pending: Rc<RefCell<PendingUpdates>>,
-        cores: Option<std::num::NonZeroUsize>,
-    ) -> Shared {
+    fn new(program: Program, pending: Rc<RefCell<PendingUpdates>>, ctx: &DynamicContext) -> Shared {
         let wide = Arc::new(Wide {
             now: std::sync::OnceLock::new(),
             scores: Held::default(),
@@ -379,7 +379,11 @@ impl Shared {
             memos: Held::default(),
             result_documents: Held::default(),
             kept: Held::default(),
-            permits: Arc::new(crate::division::Permits::new(cores)),
+            permits: Arc::new(crate::division::Permits::new(
+                ctx.cores,
+                ctx.shared_cores.clone(),
+            )),
+            indexes: Held::default(),
         });
         Shared::of(wide, pending)
     }
@@ -1148,7 +1152,7 @@ fn start<'a>(
     forget_gone_runs();
     let parts = Parts::of(op);
     let program = Program::new(&parts, ctx.context_item.clone(), None);
-    let shared = Shared::new(program.clone(), pending, ctx.cores);
+    let shared = Shared::new(program.clone(), pending, ctx);
     let cx = Cx {
         q: Rc::new(shared.query(ctx, 0, program)),
         focus: None,

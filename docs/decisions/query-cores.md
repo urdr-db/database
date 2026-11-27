@@ -118,4 +118,22 @@ The steps, each a pull request of its own:
    count for all threads, which would never pass the limit but would
    let a query near it fail on four threads and pass on one.
 6. The server setting and the request option with their caps, in every
-   tool.
+   tool. The maintainer chose (27 Nov 2026) that a query uses the
+   machine's cores, at most four, when nobody set a number
+   (`urdr_xq_exec::default_cores`), over leaving it off until someone
+   asks: a server setting and a request can lower it to one. In parts:
+   1. What the default needs of the evaluator. Done: a host's count of
+      threads over all its queries (`SharedCores`); threads share the
+      filter indexes they build, without which one QT3 case took 4.4 s
+      on four threads and 2.5 s on one; a loop's place is written out
+      only when needed, which brings what one thread pays with the
+      option on from 6% to 1.5% on a stylesheet of small templates and
+      leaves queries that build no nodes in loops at nothing; the
+      option in `TransformOptions`. With a build that forces the
+      option, the QT3 and XSLT 3.0 suites pass the same cases on four
+      threads as without, also with threads started for every loop,
+      where one case (QT3 `app-Demos/raytracer`) runs out of the
+      runner's ten seconds.
+   2. The conformance runners take the default and a `--cores` option.
+   3. The engine and the server settings.
+   4. The request option, in the protocol and every tool.

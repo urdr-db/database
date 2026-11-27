@@ -394,6 +394,10 @@ pub fn call_transform_kept(
         modules: host.modules(&stylesheet.settings.base_uri),
         validation_schemas: Vec::new(),
         xml11: false,
+        // On the thread that called `fn:transform`
+        // ([`TransformOptions::cores`]).
+        cores: None,
+        shared_cores: None,
     };
     if host.documents_keep_whitespace() {
         crate::rebuild_documents(stylesheet, &mut options);

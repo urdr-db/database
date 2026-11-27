@@ -34,6 +34,7 @@ mod compat;
 mod construct;
 mod division;
 pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
+pub use division::SharedCores;
 pub use flwor::ORDER_KEYS;
 mod documents;
 mod eval;
@@ -257,6 +258,22 @@ impl fmt::Display for DynamicError {
 
 impl std::error::Error for DynamicError {}
 
+/// Most threads [`default_cores`] gives a query.
+const DEFAULT_CORES: usize = 4;
+
+/// How many threads a query may use when its host was told no number
+/// ([`DynamicContext::cores`]): as many as the machine runs at once, up
+/// to four (decision `query-cores`). On a machine with one core that is
+/// one thread, which gives the same result as four give elsewhere.
+/// `None` where the machine does not say how many threads it runs, as
+/// in WebAssembly, where none can be started: a query then runs as it
+/// does without the option.
+#[must_use]
+pub fn default_cores() -> Option<std::num::NonZeroUsize> {
+    let machine = std::thread::available_parallelism().ok()?;
+    std::num::NonZeroUsize::new(machine.get().min(DEFAULT_CORES))
+}
+
 /// The parts of the dynamic context supplied from outside the query.
 #[derive(Debug, Clone, Default)]
 pub struct DynamicContext {
@@ -369,7 +386,13 @@ pub struct DynamicContext {
     /// not always by the same thread. What the host only answers from
     /// (an index scan, a collation, a schema) may be asked by several
     /// threads at once.
+    ///
+    /// A host that has no number of its own takes [`default_cores`].
     pub cores: Option<std::num::NonZeroUsize>,
+    /// The host's count of the threads all its queries may start
+    /// together under [`Self::cores`]; `None` leaves each query to its
+    /// own number. See [`SharedCores`].
+    pub shared_cores: Option<Arc<SharedCores>>,
     /// How much work the turns still to come of a loop must be for
     /// threads to be started for them under [`Self::cores`], in checks of
     /// the stop signal, of which a turn makes one when it begins and one

@@ -39,11 +39,21 @@
 //! or the input, a memory limit the index would pass) falls back to
 //! testing each item, which gives the result and the errors the query
 //! would have had without the index.
+//!
+//! Each thread of a run keeps what it knows of its filters to itself
+//! ([`KeyedCache`]), since that is read for every item. Where several
+//! threads may work on the run (`DynamicContext::cores`), a thread that
+//! builds an index also gives it to the run ([`SharedIndexes`]), and a
+//! thread that comes to a filter it has no index for looks there before
+//! it builds one: it takes the index if its input reads the values the
+//! index was built with. A thread started for the turns of a loop would
+//! otherwise build every index its turns use again.
 
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, NodeHandle, Sequence, SequenceIdentity};
 use urdr_xq_plan::{Axis, FunctionFacts, NodeTest, Op, OpKind, Reads, Span};
@@ -176,8 +186,55 @@ enum Stage {
     /// items of a computed input that have a key.
     Built {
         input: Sequence,
-        index: Rc<KeyIndex>,
+        index: Arc<KeyIndex>,
     },
+}
+
+/// An index a thread of the run built, with the values its input read
+/// then ([`Known::state`]): another thread whose input reads the same
+/// values takes it in place of building its own.
+pub(crate) struct SharedIndex {
+    state: Vec<Dep>,
+    input: Sequence,
+    index: Arc<KeyIndex>,
+}
+
+/// The indexes the threads of a run share, by program and site
+/// ([`crate::eval::Wide::indexes`]). A run that one thread works on
+/// puts nothing here.
+pub(crate) type SharedIndexes = HashMap<(usize, usize), SharedIndex>;
+
+/// The index another thread built for the site `id`, if its input read
+/// the values it reads where `cx` evaluates.
+fn shared(id: usize, shape: &Shape, cx: &Cx<'_>) -> Option<(Sequence, Arc<KeyIndex>)> {
+    if !cx.shares_indexes() {
+        return None;
+    }
+    let all = cx.q.indexes.lock();
+    let found = all.get(&(cx.q.program, id))?;
+    same(&shape.reads, &found.state, cx).then(|| (found.input.clone(), Arc::clone(&found.index)))
+}
+
+/// Gives the index this thread built for the site `id` to the other
+/// threads of the run, if there can be any. The table holds at most
+/// [`MAX_INDEXES`] sites; an index of a site it has replaces the one
+/// there.
+fn share(id: usize, state: &[Dep], input: &Sequence, index: &Arc<KeyIndex>, cx: &Cx<'_>) {
+    if !cx.shares_indexes() {
+        return;
+    }
+    let key = (cx.q.program, id);
+    let mut all = cx.q.indexes.lock();
+    if all.len() < MAX_INDEXES || all.contains_key(&key) {
+        all.insert(
+            key,
+            SharedIndex {
+                state: state.to_vec(),
+                input: input.clone(),
+                index: Arc::clone(index),
+            },
+        );
+    }
 }
 
 impl Known {
@@ -648,7 +705,7 @@ fn answer<'a>(id: usize, site: Site<'a>, cx: &Cx<'a>) -> Answer<'a> {
 
     // Decide what to do without holding the cache: computing the input
     // and its keys may evaluate other filters.
-    let (shape, state, work, built) = {
+    let (shape, state, work, built) = 'decided: {
         let mut guard = cache.borrow_mut();
         let c = &mut *guard;
         match c.sites.get_mut(&id) {
@@ -663,10 +720,30 @@ fn answer<'a>(id: usize, site: Site<'a>, cx: &Cx<'a>) -> Answer<'a> {
                     c.sites.insert(id, Entry::Never);
                     return Answer::Plain;
                 };
-                let mut known = Known::new(Rc::new(shape), Vec::new(), Stage::Short);
-                let answer = known.restate(held.is_some(), cx);
-                c.sites.insert(id, Entry::Known(known));
-                return answer;
+                let shape = Rc::new(shape);
+                // Another thread of the run may have the index already.
+                let found = (c.built < MAX_INDEXES)
+                    .then(|| shared(id, &shape, cx))
+                    .flatten();
+                let Some((input, index)) = found else {
+                    let mut known = Known::new(shape, Vec::new(), Stage::Short);
+                    let answer = known.restate(held.is_some(), cx);
+                    c.sites.insert(id, Entry::Known(known));
+                    return answer;
+                };
+                c.sites.insert(
+                    id,
+                    Entry::Known(Known::new(
+                        Rc::clone(&shape),
+                        state(&shape.reads, cx).collect(),
+                        Stage::Built {
+                            input: input.clone(),
+                            index: Arc::clone(&index),
+                        },
+                    )),
+                );
+                c.built += 1;
+                (shape, Vec::new(), None, Some((input, index)))
             }
             Some(Entry::Known(known)) => {
                 if known.skip > 0 {
@@ -704,13 +781,24 @@ fn answer<'a>(id: usize, site: Site<'a>, cx: &Cx<'a>) -> Answer<'a> {
                         Rc::clone(&known.shape),
                         Vec::new(),
                         None,
-                        Some((input.clone(), Rc::clone(index))),
+                        Some((input.clone(), Arc::clone(index))),
                     ),
                     Stage::Seen { work, tried } => {
                         if c.built >= MAX_INDEXES || !pays(work.get(), *tried) {
                             return Answer::Watch(Rc::clone(work));
                         }
                         let work = Rc::clone(work);
+                        // Another thread of the run may have built the
+                        // index since this one looked.
+                        if let Some((input, index)) = shared(id, &known.shape, cx) {
+                            let shape = Rc::clone(&known.shape);
+                            known.stage = Stage::Built {
+                                input: input.clone(),
+                                index: Arc::clone(&index),
+                            };
+                            c.built += 1;
+                            break 'decided (shape, Vec::new(), None, Some((input, index)));
+                        }
                         // While the input and its keys are computed, the
                         // site is evaluated the plain way if it is
                         // reached again (through a function they call),
@@ -775,7 +863,7 @@ fn indexed<'a>(
     site: Site<'a>,
     shape: &Rc<Shape>,
     state: &[Dep],
-    built: Option<(Sequence, Rc<KeyIndex>)>,
+    built: Option<(Sequence, Arc<KeyIndex>)>,
     held: Option<Sequence>,
     limit: usize,
     cx: &Cx<'a>,
@@ -838,7 +926,8 @@ fn indexed<'a>(
                     (Sequence::from(kept), index)
                 }
             };
-            let index = Rc::new(index);
+            let index = Arc::new(index);
+            share(id, state, &input, &index, cx);
             let mut c = cache.borrow_mut();
             c.sites.insert(
                 id,
@@ -847,7 +936,7 @@ fn indexed<'a>(
                     state.to_vec(),
                     Stage::Built {
                         input: input.clone(),
-                        index: Rc::clone(&index),
+                        index: Arc::clone(&index),
                     },
                 )),
             );

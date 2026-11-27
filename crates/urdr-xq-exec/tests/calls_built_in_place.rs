@@ -331,50 +331,92 @@ fn a_failed_call_leaves_nothing_behind() {
     );
 }
 
-#[test]
-fn construction_and_copy_namespaces_modes_decide_as_before() {
+/// Fewer parents than [`FRAMES`], for there are many modes. The last
+/// two build the parent of the call under a construction mode of their
+/// own, which may differ from the one the function's body has.
+const MODE_FRAMES: [&str; 5] = [
+    FRAMES[1],
+    FRAMES[3],
+    FRAMES[6],
+    "LET (# urdr:construction preserve #) { <b>{ X }</b> }",
+    "LET (# urdr:construction strip #) { <b>{ X }</b> }",
+];
+
+/// Every content in every one of [`MODE_FRAMES`] under one construction
+/// mode and one copy-namespaces mode. Each of the eight pairs of modes
+/// is a test of its own: together they ask some 29,000 queries, which
+/// took more than a minute one after another, and the runner starts
+/// tests side by side.
+fn modes_decide_as_before(construction: &str, preserve: &str, inherit: &str) {
     let source = "let $s := <s:src xmlns:s='urn:s' xmlns:q='urn:qq' a='1'><s:k/></s:src> return ";
-    // Fewer parents, for there are many modes. The last two build the
-    // parent of the call under a construction mode of their own, which
-    // may differ from the one the function's body has.
-    let frames = [
-        FRAMES[1],
-        FRAMES[3],
-        FRAMES[6],
-        "LET (# urdr:construction preserve #) { <b>{ X }</b> }",
-        "LET (# urdr:construction strip #) { <b>{ X }</b> }",
-    ];
-    for construction in ["strip", "preserve"] {
-        for preserve in ["preserve", "no-preserve"] {
-            for inherit in ["inherit", "no-inherit"] {
-                let setters = format!(
-                    "declare construction {construction}; \
-                     declare copy-namespaces {preserve}, {inherit};"
-                );
-                for frame in frames {
-                    for content in NAMESPACED {
-                        let _ = both_under(&setters, frame, content);
-                    }
-                    for content in [
-                        format!("{source}<e>{{ $s, <f><g/></f> }}</e>"),
-                        format!("{source}($s, <e xmlns:w='urn:w'><f/></e>)"),
-                        // The modes of one constructor in the body, set
-                        // by pragma.
-                        "(# urdr:construction preserve #) { <e xmlns:w='urn:w'><f/></e> }"
-                            .to_owned(),
-                        "(# urdr:construction strip #) { <e xmlns:w='urn:w'><f/></e> }".to_owned(),
-                        format!(
-                            "(# urdr:copy-namespaces no-preserve, no-inherit #) \
-                             {{ {source}<e xmlns:w='urn:w'>{{ $s, $one ! <f>{{ $s/* }}</f> }}</e> }}"
-                        ),
-                    ] {
-                        both_under(&setters, frame, &content)
-                            .unwrap_or_else(|e| panic!("{setters} {frame} with {content}: {e}"));
-                    }
-                }
-            }
+    let setters = format!(
+        "declare construction {construction}; \
+         declare copy-namespaces {preserve}, {inherit};"
+    );
+    for frame in MODE_FRAMES {
+        for content in NAMESPACED {
+            let _ = both_under(&setters, frame, content);
+        }
+        for content in [
+            format!("{source}<e>{{ $s, <f><g/></f> }}</e>"),
+            format!("{source}($s, <e xmlns:w='urn:w'><f/></e>)"),
+            // The modes of one constructor in the body, set by pragma.
+            "(# urdr:construction preserve #) { <e xmlns:w='urn:w'><f/></e> }".to_owned(),
+            "(# urdr:construction strip #) { <e xmlns:w='urn:w'><f/></e> }".to_owned(),
+            format!(
+                "(# urdr:copy-namespaces no-preserve, no-inherit #) \
+                 {{ {source}<e xmlns:w='urn:w'>{{ $s, $one ! <f>{{ $s/* }}</f> }}</e> }}"
+            ),
+        ] {
+            both_under(&setters, frame, &content)
+                .unwrap_or_else(|e| panic!("{setters} {frame} with {content}: {e}"));
         }
     }
+}
+
+#[test]
+fn construction_strip_with_preserve_inherit_decides_as_before() {
+    modes_decide_as_before("strip", "preserve", "inherit");
+}
+
+#[test]
+fn construction_strip_with_preserve_no_inherit_decides_as_before() {
+    modes_decide_as_before("strip", "preserve", "no-inherit");
+}
+
+#[test]
+fn construction_strip_with_no_preserve_inherit_decides_as_before() {
+    modes_decide_as_before("strip", "no-preserve", "inherit");
+}
+
+#[test]
+fn construction_strip_with_no_preserve_no_inherit_decides_as_before() {
+    modes_decide_as_before("strip", "no-preserve", "no-inherit");
+}
+
+#[test]
+fn construction_preserve_with_preserve_inherit_decides_as_before() {
+    modes_decide_as_before("preserve", "preserve", "inherit");
+}
+
+#[test]
+fn construction_preserve_with_preserve_no_inherit_decides_as_before() {
+    modes_decide_as_before("preserve", "preserve", "no-inherit");
+}
+
+#[test]
+fn construction_preserve_with_no_preserve_inherit_decides_as_before() {
+    modes_decide_as_before("preserve", "no-preserve", "inherit");
+}
+
+#[test]
+fn construction_preserve_with_no_preserve_no_inherit_decides_as_before() {
+    modes_decide_as_before("preserve", "no-preserve", "no-inherit");
+}
+
+#[test]
+fn a_construction_mode_decides_the_type_of_a_copy_as_before() {
+    let frames = MODE_FRAMES;
     // Under `construction strip` an element a function constructs is
     // untyped, and stays so when its copy goes into a parent built under
     // `preserve`.
