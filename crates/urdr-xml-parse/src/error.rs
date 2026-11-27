@@ -32,7 +32,10 @@ pub struct XmlError {
 }
 
 impl XmlError {
-    pub(crate) fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
+    /// An error of `kind` with `message`, at offset 0. The parser makes
+    /// its own; a [`Handler`](crate::Handler) makes one to stop reading.
+    #[must_use]
+    pub fn new(kind: ErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),

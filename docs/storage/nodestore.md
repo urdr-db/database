@@ -46,9 +46,20 @@ marker record with its element depth. Reading a document gives back the
 exact parser events it was stored from.
 
 Storing a document builds its records straight from the parser, one
-event at a time, moving each event's strings into the records, so the
-parser's events are never all in memory (`ParsedDocument::parse`). That
-needs no database, so the server parses on the caller's thread and frees
+piece at a time, as a handler of `Parser::read` over the bytes in memory:
+names and text are looked at where the parser has them, borrowed, and
+copied only into the records that keep them, so the parser's events are
+never made, let alone all kept in memory (`ParsedDocument::parse`,
+`StreamParser`). Building the records of the 100 MB XMark document this
+way runs at about 105 MB/s, against 61 MB/s through owned events. Each
+label is built in place from its parent's, without a temporary buffer,
+and the pieces of a text node are joined in one reused buffer, so its
+characters take a single allocation of their exact size. The parser is
+now a little under half of that time; most of the rest is allocating
+each record's strings and freeing them. Storing the whole document
+(`urdr-storebench`, no extra indexes) takes about 9.5 s, against 11.1 s
+before; most of that is now the database writes and the automatic
+path-value index, not parsing. That needs no database, so the server parses on the caller's thread and frees
 the document's text before handing the records to the database's thread;
 names get their dictionary IDs there (`NodeStore::store_parsed_doc`). The
 records of the whole document stay in memory until it is stored, because
