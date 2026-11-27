@@ -735,6 +735,7 @@ fn content_reached_through_a_loop_is_not_built_apart() {
     // One tree for the result, not one more for each `a`. Trees other
     // tests make at the same time are counted too, so a count is only
     // ever too high: try a few times.
+    let _counting = crate::counting_trees::begin();
     const N: u64 = 20_000;
     for content in [
         "if ($i mod 2 = 0) then <a b='{$i}'><c>{$i}</c></a> else ($i ! <d/>)",

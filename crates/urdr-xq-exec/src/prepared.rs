@@ -29,11 +29,13 @@ use std::sync::Arc;
 
 use urdr_xdm::{AtomicValue, Item, Sequence};
 use urdr_xq_functions::ops;
-use urdr_xq_plan::{Comparison, LocalVar, NamedCases, Op, SeqType, Span, UserFunction};
+use urdr_xq_plan::{
+    Axis, Comparison, LocalVar, NamedCases, NodeTest, Op, SeqType, Span, UserFunction,
+};
 
 use crate::eval::{self, Cx, Env, Few, Focus, Right};
 use crate::functions::{self, Returned};
-use crate::steps::{Body, Case, Handler, Holds, Ranging, Step, StepKind};
+use crate::steps::{Body, Case, Handler, Holds, Predicate, Ranging, Step, StepKind, Test};
 use crate::{DynamicContext, DynamicError, Reservation, atomic_size, item_size};
 
 type R<T> = Result<T, DynamicError>;
@@ -68,6 +70,10 @@ pub(crate) enum Flow {
 /// run in the state its giver was asked in: the focus and the static
 /// context of the expression whose items these are.
 pub(crate) type Sink<'s, 'a> = &'s mut dyn FnMut(&mut Run<'a>, Item) -> R<Flow>;
+
+/// What hands the items a predicate is asked of to the taker it is
+/// given, and says whether the taker wants more.
+type Giver<'g, 'a> = &'g mut dyn for<'s> FnMut(&mut Run<'a>, Sink<'s, 'a>) -> R<Flow>;
 
 /// The lists of frames of runs that have ended, kept empty for the runs
 /// to come. One table serves every program of a run of a query.
@@ -372,6 +378,10 @@ impl<'a> Run<'a> {
         match &step.kind {
             StepKind::Old { op, reads } => self.with_old(reads, |cx| eval::argument(op, cx)),
             StepKind::Place(place) => Ok(self.place(*place).clone()),
+            // The value is shared, not copied on every reference.
+            StepKind::Global { name, source } => {
+                eval::global_sequence(name, source, &self.cx, step.span)
+            }
             _ => self.few(step).map(Sequence::from),
         }
     }
@@ -390,6 +400,9 @@ impl<'a> Run<'a> {
                 Some(f) => Few::One(f.item.clone()),
                 None => return Err(eval::absent(span)),
             },
+            StepKind::Global { name, source } => {
+                Few::from(eval::global_sequence(name, source, &self.cx, span)?)
+            }
             StepKind::And(..)
             | StepKind::Or(..)
             | StepKind::Truth { .. }
@@ -493,6 +506,26 @@ impl<'a> Run<'a> {
                 StepKind::For { .. } => self.push_for(step, sink),
                 StepKind::SimpleMap { .. } => self.push_map(step, sink),
                 StepKind::Place(place) => self.push_place(*place, sink),
+                StepKind::Axis {
+                    axis,
+                    test,
+                    predicates,
+                } => {
+                    if predicates.is_empty() {
+                        self.push_axis(*axis, test, step.span, sink)
+                    } else {
+                        self.push_tested(*axis, test, predicates, step.span, sink)
+                    }
+                }
+                StepKind::Filter { input, predicates } => self.push_filter(input, predicates, sink),
+                StepKind::PlaceAt { place, at } => {
+                    let item = at.checked_sub(1).and_then(|i| self.place(*place).get(i));
+                    match item.cloned() {
+                        Some(item) => sink(self, item),
+                        None => Ok(Flow::More),
+                    }
+                }
+                StepKind::Path { .. } => self.push_path(step, sink),
                 StepKind::Scope { scope, body } => self.push_scope(scope, body, sink),
                 StepKind::Collation { .. } => self.push_collation(step, sink),
                 // The result of the case chosen is the value of the
@@ -653,6 +686,395 @@ impl<'a> Run<'a> {
             }
         }
         Ok(Flow::More)
+    }
+
+    /// [`Self::push`] for an axis step without a predicate, as
+    /// [`eval::axis_step`] gives its nodes: every node visited is a
+    /// chance to stop the query, and a reverse axis is read whole before
+    /// its first node is handed on, since its nodes come in document
+    /// order.
+    #[inline(never)]
+    fn push_axis(
+        &mut self,
+        axis: Axis,
+        test: &NodeTest,
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let node = eval::context_node(self.cx.focus.as_ref(), span)?;
+        let interrupt = &self.ctx().interrupt;
+        // A tree that keeps its nodes in document order finds the
+        // descendants of a kind or a name itself.
+        if let Some(found) = crate::axis::scan(&node, axis, test) {
+            for n in found {
+                interrupt.check(span)?;
+                if let Some(n) = n
+                    && sink(self, Item::Node(n))? == Flow::Stop
+                {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::More);
+        }
+        if axis.is_reverse() {
+            let mut held = interrupt.reserve(0, span)?;
+            let mut nodes = Vec::new();
+            crate::axis::each(&node, axis, |n| {
+                interrupt.check(span)?;
+                if eval::matches(&n, test) {
+                    let item = Item::Node(n);
+                    held.grow(item_size(&item), span)?;
+                    nodes.push(item);
+                }
+                Ok::<_, DynamicError>(true)
+            })?;
+            for item in nodes.into_iter().rev() {
+                if sink(self, item)? == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::More);
+        }
+        let mut flow = Flow::More;
+        crate::axis::each(&node, axis, |n| {
+            interrupt.check(span)?;
+            if eval::matches(&n, test) {
+                flow = sink(self, Item::Node(n))?;
+            }
+            Ok::<_, DynamicError>(flow == Flow::More)
+        })?;
+        Ok(flow)
+    }
+
+    /// [`Self::push`] for an axis step with predicates, as
+    /// [`eval::axis_step`] gives its nodes: the predicates number the
+    /// nodes in the order of the axis, and what passes on a reverse axis
+    /// is read whole and handed on in document order.
+    #[inline(never)]
+    fn push_tested(
+        &mut self,
+        axis: Axis,
+        test: &NodeTest,
+        predicates: &[Predicate],
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let node = eval::context_node(self.cx.focus.as_ref(), span)?;
+        let interrupt = &self.ctx().interrupt;
+        let mut nodes = |run: &mut Self, sink: Sink<'_, 'a>| -> R<Flow> {
+            if let Some(found) = crate::axis::scan(&node, axis, test) {
+                for n in found {
+                    interrupt.check(span)?;
+                    if let Some(n) = n
+                        && sink(run, Item::Node(n))? == Flow::Stop
+                    {
+                        return Ok(Flow::Stop);
+                    }
+                }
+                return Ok(Flow::More);
+            }
+            let mut flow = Flow::More;
+            crate::axis::each(&node, axis, |n| {
+                interrupt.check(span)?;
+                if eval::matches(&n, test) {
+                    flow = sink(run, Item::Node(n))?;
+                }
+                Ok::<_, DynamicError>(flow == Flow::More)
+            })?;
+            Ok(flow)
+        };
+        let whole = axis.is_reverse().then_some(span);
+        self.through(predicates, &mut nodes, whole, sink)
+    }
+
+    /// [`Self::push`] for a filter, as [`eval::filter`] gives the items
+    /// that pass each predicate in turn.
+    #[inline(never)]
+    fn push_filter(
+        &mut self,
+        input: &Step,
+        predicates: &[Predicate],
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let mut items = |run: &mut Self, sink: Sink<'_, 'a>| run.push(input, sink);
+        self.through(predicates, &mut items, None, sink)
+    }
+
+    /// Hands to `sink` the items of `give` that pass every one of
+    /// `predicates`, in the order [`eval::filter`] does its work when
+    /// the filters are made one around the other: a predicate that reads
+    /// the context size has the items it is asked of collected, counted
+    /// at its place, before any predicate after it begins. With `whole`,
+    /// what passes is collected, counted there, and handed on from the
+    /// last to the first, as a step on a reverse axis gives its nodes.
+    fn through(
+        &mut self,
+        predicates: &[Predicate],
+        give: Giver<'_, 'a>,
+        whole: Option<Span>,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let Some(first) = predicates.iter().position(Predicate::sized) else {
+            let Some(span) = whole else {
+                return self.passing(predicates, give, sink);
+            };
+            let mut held = self.ctx().interrupt.reserve(0, span)?;
+            let mut items = Vec::new();
+            self.passing(predicates, give, &mut |_, item| {
+                held.grow(item_size(&item), span)?;
+                items.push(item);
+                Ok(Flow::More)
+            })?;
+            for item in items.into_iter().rev() {
+                if sink(self, item)? == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::More);
+        };
+        let (before, sized) = (&predicates[..first], &predicates[first]);
+        let mut held = self.ctx().interrupt.reserve(0, sized.span)?;
+        let mut items = Vec::new();
+        self.passing(before, give, &mut |_, item| {
+            held.grow(item_size(&item), sized.span)?;
+            items.push(item);
+            Ok(Flow::More)
+        })?;
+        // Counted until the last of them has been tested.
+        let mut collected = Some((items, held));
+        let mut tested = |run: &mut Self, sink: Sink<'_, 'a>| -> R<Flow> {
+            let Some((items, _held)) = collected.take() else {
+                return Ok(Flow::More);
+            };
+            let size = items.len();
+            for (i, item) in items.into_iter().enumerate() {
+                if run.tested(sized, Focus::sized(item, i + 1, size), sink)? == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+            }
+            Ok(Flow::More)
+        };
+        self.through(&predicates[first + 1..], &mut tested, whole, sink)
+    }
+
+    /// [`Self::through`] for predicates of which none reads the context
+    /// size: each item is tested as it comes, and a predicate that
+    /// selects by position stops `give` once it has seen enough.
+    fn passing(
+        &mut self,
+        predicates: &[Predicate],
+        give: Giver<'_, 'a>,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        let Some((last, before)) = predicates.split_last() else {
+            return give(self, sink);
+        };
+        // What the taker said last: a predicate that has seen enough
+        // stops the giver, not the taker.
+        let mut flow = Flow::More;
+        match &last.test {
+            Test::At(0) | Test::First(0) => {}
+            Test::At(k) => {
+                let mut seen = 0;
+                self.passing(before, give, &mut |run, item| {
+                    seen += 1;
+                    if seen < *k {
+                        return Ok(Flow::More);
+                    }
+                    flow = sink(run, item)?;
+                    Ok(Flow::Stop)
+                })?;
+            }
+            Test::First(n) => {
+                let mut seen = 0;
+                self.passing(before, give, &mut |run, item| {
+                    seen += 1;
+                    flow = sink(run, item)?;
+                    Ok(if seen < *n { flow } else { Flow::Stop })
+                })?;
+            }
+            Test::Truth { .. } | Test::Value { .. } => {
+                let mut position = 0;
+                flow = self.passing(before, give, &mut |run, item| {
+                    position += 1;
+                    run.tested(last, Focus::new(item, position), sink)
+                })?;
+            }
+        }
+        Ok(flow)
+    }
+
+    /// Hands the item of `focus` to `sink` if it passes `predicate`,
+    /// which runs with it as the focus.
+    fn tested(&mut self, predicate: &Predicate, focus: Focus, sink: Sink<'_, 'a>) -> R<Flow> {
+        let position = focus.position;
+        let outer = self.cx.focus.replace(focus);
+        let keep = match &predicate.test {
+            Test::At(k) => Ok(position == *k),
+            Test::First(n) => Ok(position <= *n),
+            Test::Truth { step, .. } => self.truth(step, step.span),
+            Test::Value { step, .. } => self.selects(step, position, predicate.span),
+        };
+        // Every step puts the focus back, so this is the item tested.
+        let inner = std::mem::replace(&mut self.cx.focus, outer);
+        if !keep? {
+            return Ok(Flow::More);
+        }
+        match inner {
+            Some(focus) => sink(self, focus.item),
+            None => Ok(Flow::More),
+        }
+    }
+
+    /// Whether the value of the predicate `step`, written at `span`,
+    /// selects the item at `position`, as `eval::predicate_truth` reads
+    /// a stream: one number selects by position, anything else by its
+    /// effective boolean value, and after an atomic value the stream is
+    /// asked for one item more, which there must not be.
+    #[inline(never)]
+    fn selects(&mut self, step: &Step, position: usize, span: Span) -> R<bool> {
+        let mut first = None;
+        let mut second = false;
+        let read = self.push(step, &mut |_, item| {
+            if first.is_some() {
+                second = true;
+                return Ok(Flow::Stop);
+            }
+            let decided = !matches!(item, Item::Atomic(_));
+            first = Some(item);
+            Ok(if decided { Flow::Stop } else { Flow::More })
+        });
+        match first {
+            None => read.map(|_| false),
+            Some(Item::Atomic(_)) if second || read.is_err() => Err(eval::ebv_error(span)),
+            Some(Item::Atomic(a)) => match eval::numeric_value(&a) {
+                #[allow(clippy::cast_precision_loss)] // Positions beyond 2^53 are unreachable.
+                Some(n) => Ok(n == position as f64),
+                None => eval::item_truth(&Item::Atomic(a), span),
+            },
+            Some(item) => eval::item_truth(&item, span),
+        }
+    }
+
+    /// [`Self::push`] for a path, as `eval::path_of` gives its items:
+    /// the step runs with each node of the input as the focus, and what
+    /// it gives is collected and, where it is nodes, put in document
+    /// order without duplicates, unless it comes so
+    /// ([`eval::streams`]).
+    #[inline(never)]
+    fn push_path(&mut self, step: &Step, sink: Sink<'_, 'a>) -> R<Flow> {
+        let StepKind::Path {
+            input,
+            step: each,
+            sized,
+            streams,
+            left,
+        } = &step.kind
+        else {
+            return Ok(Flow::More);
+        };
+        let span = step.span;
+        if *streams {
+            return self.path_each(input, each, *sized, span, sink);
+        }
+        // A step that reads the context size has its input collected
+        // before anything else is counted.
+        let source = if *sized {
+            Some(self.collect(input, span)?)
+        } else {
+            None
+        };
+        let mut held = self.ctx().interrupt.reserve(0, span)?;
+        // One item, as most paths in a template give, needs no list and
+        // no sorting.
+        let mut one = None;
+        let mut items = Vec::new();
+        {
+            let mut take = |_: &mut Self, item: Item| -> R<Flow> {
+                held.grow(item_size(&item), span)?;
+                if !items.is_empty() {
+                    items.push(item);
+                } else if let Some(first) = one.take() {
+                    items.extend([first, item]);
+                } else {
+                    one = Some(item);
+                }
+                Ok(Flow::More)
+            };
+            match source {
+                Some((from, _held)) => {
+                    let size = from.len();
+                    for (i, item) in from.into_iter().enumerate() {
+                        self.path_focus(each, Focus::sized(item, i + 1, size), span, &mut take)?;
+                    }
+                }
+                None => {
+                    self.path_each(input, each, false, span, &mut take)?;
+                }
+            }
+        }
+        if let Some(item) = one {
+            return sink(self, item);
+        }
+        let nodes = items.iter().filter(|i| matches!(i, Item::Node(_))).count();
+        if nodes == 0 {
+            return self.hand(Few::from(items), sink);
+        }
+        if nodes != items.len() {
+            return Err(eval::mixed_step(*left, each.span));
+        }
+        for node in eval::sorted_nodes(items) {
+            if sink(self, Item::Node(node))? == Flow::Stop {
+                return Ok(Flow::Stop);
+            }
+        }
+        Ok(Flow::More)
+    }
+
+    /// Runs the step `each` of a path at `span` with every item of
+    /// `input` as the focus, as `eval::focuses` gives them.
+    fn path_each(
+        &mut self,
+        input: &Step,
+        each: &Step,
+        sized: bool,
+        span: Span,
+        sink: Sink<'_, 'a>,
+    ) -> R<Flow> {
+        if sized {
+            let (items, _held) = self.collect(input, span)?;
+            let size = items.len();
+            for (i, item) in items.into_iter().enumerate() {
+                if self.path_focus(each, Focus::sized(item, i + 1, size), span, sink)? == Flow::Stop
+                {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::More);
+        }
+        let mut position = 0;
+        self.push(input, &mut |run, item| {
+            position += 1;
+            run.path_focus(each, Focus::new(item, position), span, sink)
+        })
+    }
+
+    /// Runs the step `each` of a path at `span` with `focus`, which must
+    /// be a node. Whoever takes its items is given them under the focus
+    /// the path was asked in.
+    fn path_focus(&mut self, each: &Step, focus: Focus, span: Span, sink: Sink<'_, 'a>) -> R<Flow> {
+        if !matches!(focus.item, Item::Node(_)) {
+            return Err(eval::not_a_node(span));
+        }
+        let mut outer = self.cx.focus.replace(focus);
+        let flow = self.push(each, &mut |run, item| {
+            std::mem::swap(&mut run.cx.focus, &mut outer);
+            let flow = sink(run, item);
+            std::mem::swap(&mut run.cx.focus, &mut outer);
+            flow
+        });
+        self.cx.focus = outer;
+        flow
     }
 
     /// [`Self::push`] for the code of a library module. The taker is

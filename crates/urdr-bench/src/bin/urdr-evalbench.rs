@@ -146,6 +146,19 @@ const CASES: &[Case] = &[
         },
     },
     Case {
+        name: "paths",
+        what: "a call of a declared function with paths, axis steps and predicates",
+        work: Work::Loop {
+            query: "declare function local:p($n, $i) { \
+                    if ($n/b[@k]/@k = '1' and $n/b[2]/parent::a[@x]) \
+                    then $n/b[last()]/preceding-sibling::b[1] ! string(.) else $i }; \
+                    let $e := <a x=\"1\"><b k=\"1\">1</b><b>2</b><c/></a> \
+                    for $i in 1 to TURNS return local:p($e, $i)",
+            per_turn: 0.2,
+            each: 1,
+        },
+    },
+    Case {
         name: "construct",
         what: "an element with an attribute and a child, constructed",
         work: Work::Loop {

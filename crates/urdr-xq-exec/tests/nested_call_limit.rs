@@ -171,6 +171,12 @@ const RECURSIONS: &[(&str, &str, &str)] = &[
          count(local:f(N)//a)",
         "N",
     ),
+    (
+        "in a predicate of a step",
+        "declare function local:f($n) { if ($n = 0) then 0 else
+           <a/> ! self::a[local:f($n - 1) le 1] ! 1 }; local:f(N)",
+        "1",
+    ),
 ];
 
 fn recursion(query: &str, n: usize) -> String {
@@ -259,6 +265,9 @@ fn prepared_bodies_nest_as_deeply_as_the_old_way() {
         "in a typeswitch",
         "in a quantifier",
         "in a document node",
+        "in a predicate",
+        "in a path",
+        "in a predicate of a step",
     ] {
         let which = RECURSIONS
             .iter()

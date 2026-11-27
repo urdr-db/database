@@ -20,8 +20,9 @@ use urdr_xdm::AtomicValue;
 use urdr_xq_functions::BuiltinFunction;
 
 use urdr_xq_plan::{
-    ArithOp, Catch, Clause, Comparison, CopyNamespaces, ErrorTest, LocalVar, NamedCases, NodeName,
-    Occurrence, Op, OpKind, SeqType, Span, StaticScope, TypeCase, UserFunction,
+    ArithOp, Axis, Catch, Clause, Comparison, CopyNamespaces, ErrorTest, LocalVar, NamedCases,
+    NodeName, NodeTest, Occurrence, Op, OpKind, SeqType, Span, StaticScope, TypeCase, UserFunction,
+    VarName, VarSource,
 };
 
 use crate::functions::ArgumentRule;
@@ -55,6 +56,53 @@ pub(crate) struct Step {
     pub(crate) kind: StepKind,
     /// Where it is written in the query, for error messages.
     pub(crate) span: Span,
+}
+
+/// A predicate of an axis step or of a filter, told apart as
+/// [`crate::eval::filter`] tells them apart each time it starts.
+pub(crate) struct Predicate {
+    /// How it keeps or drops an item.
+    pub(crate) test: Test,
+    /// Where it is written in the query.
+    pub(crate) span: Span,
+}
+
+impl Predicate {
+    /// Whether the predicate reads the context size: the items it is
+    /// asked of are collected before the first is tested.
+    pub(crate) fn sized(&self) -> bool {
+        matches!(
+            self.test,
+            Test::Truth { sized: true, .. } | Test::Value { sized: true, .. }
+        )
+    }
+}
+
+/// How a predicate keeps or drops an item.
+pub(crate) enum Test {
+    /// `[k]` with an integer literal: the item at that position, after
+    /// which no more is asked for. `[0]` asks for nothing.
+    At(usize),
+    /// `[position() le n]`: the first `n` items, after which no more is
+    /// asked for.
+    First(usize),
+    /// A predicate that is never a number
+    /// ([`crate::eval::never_a_number`]): its effective boolean value
+    /// decides.
+    Truth {
+        /// The predicate.
+        step: Step,
+        /// Whether it reads the context size.
+        sized: bool,
+    },
+    /// Any other predicate: one number is compared with the position,
+    /// anything else decides by its effective boolean value.
+    Value {
+        /// The predicate.
+        step: Step,
+        /// Whether it reads the context size.
+        sized: bool,
+    },
 }
 
 /// What `fn:exists`, `fn:empty` and `fn:count` say of a variable.
@@ -122,6 +170,57 @@ pub(crate) enum StepKind {
     Place(usize),
     /// `.`.
     ContextItem,
+    /// A global variable or an external one: its value is computed the
+    /// first time it is asked for and kept with the run.
+    Global {
+        /// The variable.
+        name: VarName,
+        /// Where its value comes from.
+        source: VarSource,
+    },
+    /// `input/step`, where no index of the step's nodes may answer
+    /// ([`crate::keyed::may_answer`]).
+    Path {
+        /// The nodes to start from.
+        input: Box<Step>,
+        /// The step run for each of them.
+        step: Box<Step>,
+        /// Whether the step reads the context size: the input is
+        /// collected first.
+        sized: bool,
+        /// Whether the nodes come in document order without duplicates
+        /// as the step gives them ([`crate::eval::streams`]).
+        streams: bool,
+        /// Whether the path is the left side of another.
+        left: bool,
+    },
+    /// One axis step from the context node, such as `@id`, `..` and
+    /// `ancestor::div[@type][1]`.
+    Axis {
+        /// The axis.
+        axis: Axis,
+        /// The node test.
+        test: NodeTest,
+        /// The predicates, in order.
+        predicates: Vec<Predicate>,
+    },
+    /// `input[p1][p2]`, where neither a position taken directly from a
+    /// variable nor an index of the values compared may answer
+    /// ([`crate::eval::filters_plainly`]).
+    Filter {
+        /// The items to filter.
+        input: Box<Step>,
+        /// The predicates, in order.
+        predicates: Vec<Predicate>,
+    },
+    /// `$v[k]` with an integer literal `k`: the item at that position of
+    /// a local variable.
+    PlaceAt {
+        /// The place of the variable.
+        place: usize,
+        /// The position, from 1; 0 selects nothing.
+        at: usize,
+    },
     /// `e1, e2`.
     Sequence(Vec<Step>),
     /// `if (cond) then then else otherwise`, and a `where` clause, whose
@@ -357,6 +456,7 @@ impl StepKind {
                 | StepKind::Literal(_)
                 | StepKind::Place(_)
                 | StepKind::ContextItem
+                | StepKind::Global { .. }
                 | StepKind::And(..)
                 | StepKind::Or(..)
                 | StepKind::Truth { .. }
@@ -391,6 +491,19 @@ impl StepKind {
                 | StepKind::Call { lead: true, .. }
         ) || matches!(self, StepKind::Document { copy, .. } if copy.preserve && copy.inherit)
     }
+}
+
+/// Whether the path `input/step` has a step of its own: neither it nor a
+/// path it starts from is one an index of nodes may answer.
+fn has_path_steps(input: &Op, step: &Op) -> bool {
+    !crate::keyed::may_answer(step)
+        && match &input.kind {
+            OpKind::Path {
+                input: first,
+                step: second,
+            } => has_path_steps(first, second),
+            _ => true,
+        }
 }
 
 /// Prepares the body `body` of `f`, a function of `functions`.
@@ -482,6 +595,23 @@ impl Places<'_> {
                 None => self.old(op),
             },
             OpKind::ContextItem => StepKind::ContextItem,
+            OpKind::Variable { name, source } => StepKind::Global {
+                name: name.clone(),
+                source: source.clone(),
+            },
+            OpKind::AxisStep {
+                axis,
+                test,
+                predicates,
+            } => StepKind::Axis {
+                axis: *axis,
+                test: test.clone(),
+                predicates: predicates.iter().map(|p| self.predicate(p)).collect(),
+            },
+            OpKind::Filter { input, predicate } => return self.filter(op, input, predicate),
+            OpKind::Path { input, step } if has_path_steps(input, step) => {
+                return self.path(op, input, step, false);
+            }
             OpKind::Sequence(ops) => StepKind::Sequence(ops.iter().map(|o| self.step(o)).collect()),
             OpKind::If {
                 cond,
@@ -650,6 +780,76 @@ impl Places<'_> {
         };
         Step {
             kind,
+            span: op.span,
+        }
+    }
+
+    /// The predicate `p` of an axis step or a filter.
+    fn predicate(&mut self, p: &Op) -> Predicate {
+        let test = if let Some(k) = crate::eval::literal_position(p) {
+            Test::At(k)
+        } else if let Some(n) = urdr_xq_plan::position_limit(p) {
+            Test::First(n)
+        } else {
+            let (step, sized) = (self.step(p), crate::eval::reads_size(p));
+            if crate::eval::never_a_number(p) {
+                Test::Truth { step, sized }
+            } else {
+                Test::Value { step, sized }
+            }
+        };
+        Predicate { test, span: p.span }
+    }
+
+    /// The filter `input[predicate]` at `op`. Filters of a filter are
+    /// one step with all their predicates, so that each is begun in the
+    /// order the old way begins them.
+    fn filter(&mut self, op: &Op, input: &Op, predicate: &Op) -> Step {
+        let kind = if let OpKind::LocalVariable(v) = &input.kind
+            && let Some(place) = self.place(v.id)
+            && let Some(at) = crate::eval::literal_position(predicate)
+        {
+            StepKind::PlaceAt { place, at }
+        } else if crate::eval::filters_plainly(input, predicate) {
+            let mut written = vec![predicate];
+            let mut from = input;
+            while let OpKind::Filter { input, predicate } = &from.kind
+                && crate::eval::filters_plainly(input, predicate)
+            {
+                written.push(predicate);
+                from = input;
+            }
+            StepKind::Filter {
+                input: self.boxed(from),
+                predicates: written.iter().rev().map(|p| self.predicate(p)).collect(),
+            }
+        } else {
+            self.old(op)
+        };
+        Step {
+            kind,
+            span: op.span,
+        }
+    }
+
+    /// The path `input/step` at `op`; `left` when it is the left side of
+    /// another path, which then asks for it here as [`crate::eval`] does.
+    fn path(&mut self, op: &Op, input: &Op, step: &Op, left: bool) -> Step {
+        let from = match &input.kind {
+            OpKind::Path {
+                input: first,
+                step: second,
+            } => self.path(input, first, second, true),
+            _ => self.step(input),
+        };
+        Step {
+            kind: StepKind::Path {
+                input: Box::new(from),
+                step: self.boxed(step),
+                sized: crate::eval::reads_size(step),
+                streams: crate::eval::streams(input, step),
+                left,
+            },
             span: op.span,
         }
     }
