@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use urdr_xml_parse::{Event, FileResolver, ParseOptions, Parser};
 
-/// Share of tests that must pass.
-const REQUIRED: f64 = 0.95;
+/// Share of tests that must pass: all of them.
+const REQUIRED: f64 = 1.0;
 
 /// Which tests to run.
 #[derive(Clone, Copy, PartialEq, Eq)]

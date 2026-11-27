@@ -1081,26 +1081,26 @@ impl TreeBuilder {
         self.reserve(rest.saturating_add(SMALL_TABLE));
     }
 
-    fn qname(&mut self, name: &crate::QName) -> QName {
-        let slot = recent_slot(&name.local);
+    fn qname(&mut self, name: &crate::NameRef<'_>) -> QName {
+        let slot = recent_slot(name.local);
         if let Some(Some(recent)) = self.recent.get(slot)
             && recent.local_name() == name.local
-            && recent.namespace() == name.uri.as_deref()
-            && recent.prefix() == name.prefix.as_deref()
+            && recent.namespace() == name.uri
+            && recent.prefix() == name.prefix
         {
             return recent.clone();
         }
-        let same = |n: &&Named| n.0 == name.uri && n.1 == name.prefix;
+        let same = |n: &&Named| n.0.as_deref() == name.uri && n.1.as_deref() == name.prefix;
         let known = self
             .names
-            .get(name.local.as_str())
+            .get(name.local)
             .and_then(|v| v.iter().find(same))
             .map(|known| known.2.clone());
         let found = known.unwrap_or_else(|| {
-            let made = QName::new(name.uri.as_deref(), name.prefix.as_deref(), &name.local);
-            self.names.entry(name.local.clone()).or_default().push((
-                name.uri.clone(),
-                name.prefix.clone(),
+            let made = QName::new(name.uri, name.prefix, name.local);
+            self.names.entry(name.local.to_owned()).or_default().push((
+                name.uri.map(str::to_owned),
+                name.prefix.map(str::to_owned),
                 made.clone(),
             ));
             made
@@ -1201,7 +1201,27 @@ impl TreeBuilder {
             Event::ProcessingInstruction { target, data } => {
                 self.processing_instruction(&target, &data)?;
             }
-            Event::StartElement(start) => self.start(&start)?,
+            Event::StartElement(start) => {
+                let attributes: Vec<_> = start
+                    .attributes
+                    .iter()
+                    .map(crate::Attribute::as_attribute_ref)
+                    .collect();
+                let namespaces: Vec<_> = start
+                    .namespaces
+                    .iter()
+                    .map(|n| crate::NamespaceRef {
+                        prefix: n.prefix.as_deref(),
+                        uri: &n.uri,
+                    })
+                    .collect();
+                self.start(&crate::StartTag {
+                    name: start.name.as_name_ref(),
+                    attributes: &attributes,
+                    namespaces: &namespaces,
+                    empty: start.empty,
+                })?;
+            }
             Event::EndElement(_) => self.end_tag()?,
         }
         Ok(())
@@ -1209,7 +1229,7 @@ impl TreeBuilder {
 
     /// Adds an element with the attributes and namespace declarations of
     /// its start tag, and leaves it open.
-    fn start(&mut self, start: &crate::StartElement) -> Result<(), XmlError> {
+    fn start(&mut self, start: &crate::StartTag<'_>) -> Result<(), XmlError> {
         self.flush_text()?;
         let mut node = Node::new(NodeKind::Element, NONE);
         node.name = Some(self.qname(&start.name));
@@ -1217,12 +1237,7 @@ impl TreeBuilder {
             let declarations = start
                 .namespaces
                 .iter()
-                .map(|d| {
-                    (
-                        Arc::from(d.prefix.as_deref().unwrap_or("")),
-                        Arc::from(d.uri.as_str()),
-                    )
-                })
+                .map(|d| (Arc::from(d.prefix.unwrap_or("")), Arc::from(d.uri)))
                 .collect();
             node.namespaces = self.declare(declarations)?;
         }
@@ -1238,7 +1253,7 @@ impl TreeBuilder {
         }
         self.entity_depths.push(self.entities.len());
         let mut prev = NONE;
-        for attr in &start.attributes {
+        for attr in start.attributes {
             let mut a = Node::new(NodeKind::Attribute, element);
             a.name = Some(self.qname(&attr.name));
             self.set_value(&mut a, &attr.value)?;
@@ -1318,11 +1333,11 @@ impl TreeBuilder {
 }
 
 impl crate::Handler for TreeBuilder {
-    fn start_element(&mut self, start: &crate::StartElement) -> Result<(), XmlError> {
+    fn start_element(&mut self, start: &crate::StartTag<'_>) -> Result<(), XmlError> {
         self.start(start)
     }
 
-    fn end_element(&mut self, _name: &crate::QName) -> Result<(), XmlError> {
+    fn end_element(&mut self, _name: &crate::NameRef<'_>) -> Result<(), XmlError> {
         self.end_tag()
     }
 
