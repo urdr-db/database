@@ -146,7 +146,9 @@ impl<B: StorageBackend, F: Fs> PageLog<B, F> {
 
 /// Replays the undo and status page changes in `recovered` into `backend`
 /// after a crash, before a buffer manager is started on it. Run it next to
-/// [`urdr_bufmgr::btree::recover`]; the two touch different pages.
+/// [`urdr_bufmgr::btree::recover`]; the two touch different pages, except
+/// that a page freed by one may be allocated again by the other: each
+/// replay forgets a page where the log frees it.
 ///
 /// Each page starts from its latest full image in the log, or from its copy
 /// on disk, and every write newer than the page is applied in log order.
@@ -163,6 +165,12 @@ pub async fn recover<B: StorageBackend>(backend: &B, recovered: &Recovered) -> R
                 page.copy_from_slice(&r.body[8..]);
                 page[LSN_AT..LSN_AT + 8].copy_from_slice(&r.lsn.0.to_le_bytes());
                 pages.insert(id, page);
+            }
+            // A freed page's changes so far are void: it is not this
+            // module's page until a later image says so, and it may come
+            // back as a tree page, which this replay must not overwrite.
+            RecordKind::PAGE_FREE => {
+                pages.remove(&id);
             }
             PAGE_WRITE => {
                 if let std::collections::btree_map::Entry::Vacant(slot) = pages.entry(id) {

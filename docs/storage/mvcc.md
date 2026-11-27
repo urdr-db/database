@@ -100,6 +100,12 @@ its changes are rolled back and it is marked aborted. Rolling back twice
 is harmless: a record is restored only while its newest version is still
 the transaction's.
 
+Each replay forgets a page where the log frees it. Garbage collection frees
+undo pages, and a B+tree split may allocate the same page again before the
+next checkpoint; the log then holds the page's writes as an undo page and
+its changes as a tree page. Replaying the undo writes would put old undo
+bytes over the recovered tree page, and the tree would come back damaged.
+
 ## Garbage collection
 
 **Registered snapshots.** A `Snapshot` (from `Database::snapshot` or a

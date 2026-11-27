@@ -168,8 +168,11 @@ page changed while pages are being written still logs an image.
 **Recovery** (`btree::recover`, after `PageStore::open_with_wal` and before
 the buffer manager starts): each page starts from its latest image in the
 log, or from its copy on disk; every note newer than the page's LSN is
-applied in log order; the result is written and synced. Pages freed later
-in the log are skipped. Running it twice gives the same result.
+applied in log order; the result is written and synced. A page's state is
+dropped where the log frees it: what came before belongs to its old life,
+and the page may come back as an undo or status page that this replay must
+not overwrite. Pages freed later in the log are skipped. Running it twice
+gives the same result.
 
 A page allocated for a split whose record did not survive a crash stays
 allocated but unused; a later space check can reclaim it.
