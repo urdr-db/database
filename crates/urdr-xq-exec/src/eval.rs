@@ -223,6 +223,9 @@ pub(crate) struct Shared {
     /// ([`crate::Transformer::transform_kept`]). Their function items can
     /// be called as long as this run's state lives.
     pub(crate) kept: Rc<RefCell<Vec<crate::KeptRun>>>,
+    /// The lists of frames of calls that have ended, for the calls to
+    /// come.
+    pub(crate) spare: crate::prepared::Spare,
 }
 
 /// The result documents a run has finished: what `urdr:result-document`
@@ -325,6 +328,7 @@ impl Shared {
             compiled: Rc::default(),
             ft: Rc::default(),
             kept: Rc::default(),
+            spare: crate::prepared::Spare::default(),
         }
     }
 

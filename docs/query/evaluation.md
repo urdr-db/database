@@ -1199,7 +1199,13 @@ body, the parameters first, gets a numbered place. A call has a frame
 with one slot for each place, and a variable is read from its slot. The
 frames of nested calls are one list that grows and shrinks, and the
 focus and the static context are changed where they are and put back, so
-neither a call nor a turn of a loop copies a context. The prepared body
+neither a call nor a turn of a loop copies a context. The list begins as
+the arguments of the first call, a call from code that does not run from
+steps. When it has to grow for the first time it takes the block of a
+list that an earlier call has grown and left behind, so that it is not
+moved to a larger block again and again as the calls nest; a query keeps
+up to sixteen such lists of up to 4,096 slots (2.6 MB at the very most),
+empty, for as long as it runs (`prepared::Spare`). The prepared body
 is kept with the function in the plan (`urdr_xq_plan::Kept`, a slot the
 plan does not look into), so every run of a plan shares it, also a plan
 from the plan cache. A copy of a function, which a rewrite of the plan

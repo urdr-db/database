@@ -1766,11 +1766,12 @@ impl<'c> Builder<'c> {
         for (p, value) in f.params.iter().zip(args.iter_mut()) {
             *value = crate::functions::parameter(p, std::mem::take(value), cx, span)?;
         }
-        if args.len() < prepared.places {
-            args.resize(prepared.places, urdr_xdm::Sequence::empty());
-        }
+        let frames = cx.q.spare.frames(args, prepared.places);
         let inner = crate::functions::body_context(cx, crate::eval::Env::default());
-        crate::prepared::Run::new(inner, args).build(&prepared.root, self, walk, previous_atomic)
+        let mut run = crate::prepared::Run::new(inner, frames);
+        run.build(&prepared.root, self, walk, previous_atomic)?;
+        cx.q.spare.keep(run.frame);
+        Ok(())
     }
 
     /// Adds the result of the dynamic function call `function(args)`.
