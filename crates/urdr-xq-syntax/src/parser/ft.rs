@@ -49,7 +49,7 @@ impl Parser<'_> {
             span: Span::default(),
         }; N];
         for slot in &mut out {
-            match self.lx.next_token(Mode::Operator) {
+            match self.lex(Mode::Operator) {
                 Ok(t) => *slot = t,
                 Err(_) => break,
             }
