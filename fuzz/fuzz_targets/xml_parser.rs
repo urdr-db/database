@@ -7,20 +7,20 @@
 
 use libfuzzer_sys::fuzz_target;
 use urdr_xml_parse::{
-    Event, Handler, Limits, ParseOptions, Parser, QName, StartElement, XmlError,
+    Event, Handler, Limits, NameRef, ParseOptions, Parser, StartTag, XmlError,
 };
 
 /// Keeps what a handler is given as events, the pieces of a text joined.
 struct Recorder(Vec<Event>);
 
 impl Handler for Recorder {
-    fn start_element(&mut self, start: &StartElement) -> Result<(), XmlError> {
-        self.0.push(Event::StartElement(start.clone()));
+    fn start_element(&mut self, start: &StartTag<'_>) -> Result<(), XmlError> {
+        self.0.push(Event::StartElement(start.to_start_element()));
         Ok(())
     }
 
-    fn end_element(&mut self, name: &QName) -> Result<(), XmlError> {
-        self.0.push(Event::EndElement(name.clone()));
+    fn end_element(&mut self, name: &NameRef<'_>) -> Result<(), XmlError> {
+        self.0.push(Event::EndElement(name.to_qname()));
         Ok(())
     }
 
