@@ -2,18 +2,18 @@
 //! `count FILE` reads the file as a stream, `count FILE --memory` reads it
 //! into memory first and parses it there, and `count FILE --read` does
 //! that with a handler (`Parser::read`) instead of events.
-use urdr_xml_parse::{Event, Handler, Parser, QName, StartElement, XmlError};
+use urdr_xml_parse::{Event, Handler, NameRef, Parser, StartTag, XmlError};
 
 /// Counts what it is given.
 struct Count(u64);
 
 impl Handler for Count {
-    fn start_element(&mut self, _start: &StartElement) -> Result<(), XmlError> {
+    fn start_element(&mut self, _start: &StartTag<'_>) -> Result<(), XmlError> {
         self.0 += 1;
         Ok(())
     }
 
-    fn end_element(&mut self, _name: &QName) -> Result<(), XmlError> {
+    fn end_element(&mut self, _name: &NameRef<'_>) -> Result<(), XmlError> {
         self.0 += 1;
         Ok(())
     }

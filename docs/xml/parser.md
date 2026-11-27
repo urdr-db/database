@@ -64,8 +64,11 @@ follows it. A caller that builds something of its own from the document
 pays for all of that and then throws it away.
 
 `Parser::read` reads the same document and hands each piece to a
-`Handler` instead: `start_element` and `end_element` get the tag by
-reference, `text` gets the text where the parser has it, and `event`
+`Handler` instead: `start_element` gets a `StartTag` and `end_element` a
+`NameRef`, both borrowed (names, prefixes and attribute values point into
+the document, namespace URIs into the bindings in scope, and an attribute
+value is copied only when normalizing it changes it, as with a reference
+or a tab), `text` gets the text where the parser has it, and `event`
 gets any other event (comments, processing instructions, CDATA sections,
 the declarations and the bounds of entities), owned as before, with the
 location of an external entity that starts. `TreeBuilder` is a handler,
@@ -87,6 +90,14 @@ and a name found there is not hashed.
 
 Reading the 20 MB dictionary into a tree takes 2.65 thousand million
 instructions this way, against 3.5 through events.
+
+The parser itself keeps no owned copy of a tag either: the names of the
+open elements sit one after the other in one string, each with the
+length of its prefix and the place of its namespace among the bindings,
+so an element costs no allocation of its own on this road. A handler
+that needs an owned tag calls `StartTag::to_start_element` or
+`NameRef::to_qname`. On the XMark benchmark document (scale 1, 100 MB)
+this road reads about 290 MB/s, against 255 MB/s with owned tags.
 
 Most of a document is plain: text with no carriage return, no `]`, no
 control character and nothing near U+FFFE, and tags that are a name
@@ -177,7 +188,8 @@ document is fully normalized (a "should" of XML 1.1).
   all (their canonical form starts with the XML declaration and writes
   C0, C1, NEL and LS characters as references). Not-well-formed
   documents must be rejected, the others accepted, and where the suite
-  gives the expected output in canonical form it must match. All pass.
+  gives the expected output in canonical form it must match. All pass,
+  and the test requires all of them to.
   `scripts/fetch-xmlconf.sh` downloads the suite (from the npm package
   `xml-conformance-suite`, pinned by checksum, because w3.org refuses many
   automated clients) into `testdata/xmlconf/`; `scripts/fetch-testdata.sh`

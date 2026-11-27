@@ -18,7 +18,7 @@ use std::sync::Arc;
 use urdr_xdm::{ContentVariety, NodeHandle, NodeKind};
 use urdr_xml_parse::doctype::{ContentSpec, DocumentType};
 use urdr_xml_parse::tree::{Tree, TreeBuilder};
-use urdr_xml_parse::{Event, Handler, ParseOptions, Parser, QName, StartElement, XmlError};
+use urdr_xml_parse::{Event, Handler, NameRef, ParseOptions, Parser, StartTag, XmlError};
 
 use crate::compile::Stylesheet;
 use crate::names::XML_NS;
@@ -222,13 +222,13 @@ impl ElementContent {
 
     /// Whether the DTD declares the element type of `name`, compared as
     /// written (a DTD knows prefixes, not namespaces).
-    pub(crate) fn holds(&self, name: &QName) -> bool {
+    pub(crate) fn holds(&self, name: &NameRef<'_>) -> bool {
         if self.0.is_empty() {
             return false;
         }
-        match &name.prefix {
+        match name.prefix {
             Some(p) => self.0.contains(&format!("{p}:{}", name.local)),
-            None => self.0.contains(&name.local),
+            None => self.0.contains(name.local),
         }
     }
 }
@@ -412,22 +412,22 @@ impl Stripping<'_> {
 }
 
 impl Handler for Stripping<'_> {
-    fn start_element(&mut self, s: &StartElement) -> Result<(), XmlError> {
+    fn start_element(&mut self, s: &StartTag<'_>) -> Result<(), XmlError> {
         self.flush(self.strip())?;
         let inherited = self.open.last().is_some_and(|&(_, p)| p);
         let preserve = s
             .attributes
             .iter()
-            .find(|a| a.name.local == "space" && a.name.uri.as_deref() == Some(XML_NS))
+            .find(|a| a.name.local == "space" && a.name.uri == Some(XML_NS))
             .map_or(inherited, |a| match a.value.trim() {
                 "preserve" => true,
                 "default" => false,
                 _ => inherited,
             });
-        let uri = s.name.uri.as_deref().unwrap_or("");
+        let uri = s.name.uri.unwrap_or("");
         // Most names are at hand; the others are looked up, and take a
         // place there.
-        let local = s.name.local.as_str();
+        let local = s.name.local;
         let bytes = local.as_bytes();
         let slot = (bytes.len() * 31
             + usize::from(bytes.first().copied().unwrap_or(0)) * 7
@@ -473,7 +473,7 @@ impl Handler for Stripping<'_> {
         Handler::start_element(&mut self.builder, s)
     }
 
-    fn end_element(&mut self, name: &QName) -> Result<(), XmlError> {
+    fn end_element(&mut self, name: &NameRef<'_>) -> Result<(), XmlError> {
         self.flush(self.strip())?;
         self.open.pop();
         Handler::end_element(&mut self.builder, name)
