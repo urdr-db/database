@@ -22,6 +22,9 @@ fn tight(mut s: String) -> String {
     s
 }
 
+/// The most room the builder keeps for joining text between text nodes.
+const KEEP_TEXT_ROOM: usize = 64 * 1024;
+
 /// A name's prefix and namespace URI, and its ID.
 type NameId = (Option<String>, Option<String>, u32);
 
@@ -61,6 +64,12 @@ pub(crate) struct Builder {
     out: Vec<Record>,
     stack: Vec<Open>,
     pending: Vec<Segment>,
+    /// Text read since the last segment in `pending`, joined; it becomes
+    /// a segment of its own size when the next segment comes or the text
+    /// node ends, so a text node costs one allocation for its characters.
+    text: String,
+    /// Whether `text` holds a piece of text, which may be empty.
+    in_text: bool,
     names: Vec<Name>,
     /// The ID of each name met so far, by local name, then prefix and
     /// namespace: found from a borrowed name without a copy.
@@ -81,6 +90,8 @@ impl Builder {
                 next: 1,
             }],
             pending: Vec::new(),
+            text: String::new(),
+            in_text: false,
             names: Vec::new(),
             ids: HashMap::new(),
             handed: 0,
@@ -175,10 +186,29 @@ impl Builder {
 
     /// Adds a piece of text, joined to the text just before it.
     fn text(&mut self, t: &str) {
-        match self.pending.last_mut() {
-            Some(Segment::Text(before)) => before.push_str(t),
-            _ => self.pending.push(Segment::Text(t.to_owned())),
+        self.text.push_str(t);
+        self.in_text = true;
+    }
+
+    /// Moves the text read so far into `pending`, as a segment without
+    /// spare room.
+    fn end_text(&mut self) {
+        if self.in_text {
+            self.pending
+                .push(Segment::Text(String::from(self.text.as_str())));
+            self.text.clear();
+            self.in_text = false;
+            // A very long text does not keep its room after it ends.
+            if self.text.capacity() > KEEP_TEXT_ROOM {
+                self.text = String::new();
+            }
         }
+    }
+
+    /// Adds a segment that is not text.
+    fn segment(&mut self, s: Segment) {
+        self.end_text();
+        self.pending.push(s);
     }
 
     fn next_label(&mut self) -> Result<OrdPath> {
@@ -192,19 +222,15 @@ impl Builder {
     }
 
     fn flush(&mut self) -> Result<()> {
+        self.end_text();
         if self.pending.is_empty() {
             return Ok(());
         }
-        let mut segments = std::mem::take(&mut self.pending);
-        // A pushed-to vector holds room for four segments; most text
-        // nodes have one, and a large document has millions of them. A
-        // text joined from pieces may have room to spare as well.
-        segments.shrink_to_fit();
-        for s in &mut segments {
-            if let Segment::Text(t) = s {
-                t.shrink_to_fit();
-            }
-        }
+        // Copied out without spare room, keeping `pending`'s for the next
+        // node: most text nodes have one segment, and a large document
+        // has millions of them.
+        let mut segments = Vec::with_capacity(self.pending.len());
+        segments.append(&mut self.pending);
         let depth = self.stack.len() - 1;
         let has_chars = segments.iter().any(|s| !s.chars().is_empty());
         if has_chars && depth > 0 {
@@ -232,29 +258,27 @@ impl Builder {
                 version,
                 encoding,
                 standalone,
-            } => self
-                .pending
-                .push(Segment::XmlDeclaration(Box::new(XmlDeclaration {
-                    version,
-                    encoding,
-                    standalone,
-                }))),
+            } => self.segment(Segment::XmlDeclaration(Box::new(XmlDeclaration {
+                version,
+                encoding,
+                standalone,
+            }))),
             Event::Doctype {
                 name,
                 public_id,
                 system_id,
                 internal_subset,
-            } => self.pending.push(Segment::Doctype(Box::new(Doctype {
+            } => self.segment(Segment::Doctype(Box::new(Doctype {
                 name,
                 public_id,
                 system_id,
                 internal_subset,
             }))),
             Event::Text(t) => self.text(&t),
-            Event::CData(t) => self.pending.push(Segment::CData(tight(t))),
-            Event::StartEntity(n) => self.pending.push(Segment::StartEntity(n)),
-            Event::EndEntity(n) => self.pending.push(Segment::EndEntity(n)),
-            Event::SkippedEntity(n) => self.pending.push(Segment::SkippedEntity(n)),
+            Event::CData(t) => self.segment(Segment::CData(tight(t))),
+            Event::StartEntity(n) => self.segment(Segment::StartEntity(n)),
+            Event::EndEntity(n) => self.segment(Segment::EndEntity(n)),
+            Event::SkippedEntity(n) => self.segment(Segment::SkippedEntity(n)),
             Event::StartElement(se) => {
                 let attributes: Vec<_> = se
                     .attributes

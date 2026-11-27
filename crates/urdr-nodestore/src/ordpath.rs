@@ -83,41 +83,50 @@ fn span_before(k: u32) -> i128 {
     (1..k).map(|j| 1i128 << (8 * j)).sum()
 }
 
+/// The most bytes one ordinal's code takes: a tag and eight bytes.
+const MAX_CODE: usize = 9;
+
 /// Appends the code for `v` to `out`.
 pub fn encode_ordinal(v: i64, out: &mut Vec<u8>) {
+    let mut code = [0u8; MAX_CODE];
+    let n = encode_into(v, &mut code);
+    out.extend_from_slice(&code[..n]);
+}
+
+/// Writes the code for `v` to the start of `out`; returns its length.
+fn encode_into(v: i64, out: &mut [u8; MAX_CODE]) -> usize {
     let v = i128::from(v);
-    if (0..64).contains(&v) {
-        out.push(0x80 + v as u8);
-        return;
+    if (-64..64).contains(&v) {
+        out[0] = (0x80 + v) as u8;
+        return 1;
     }
-    if (-64..0).contains(&v) {
-        out.push((0x80 + v) as u8);
-        return;
-    }
-    for k in 1..=8u32 {
+    // Class k holds k bytes after the tag. Every i64 fits in class 8.
+    let mut k = 1u32;
+    loop {
         let width = 1i128 << (8 * k);
         let before = span_before(k);
-        let payload = if v >= 64 {
+        let (tag, payload) = if v >= 64 {
             let p = v - 64 - before;
-            if p >= width {
+            if p >= width && k < 8 {
+                k += 1;
                 continue;
             }
-            out.push(0xC0 + (k as u8 - 1));
-            p
+            (0xC0 + (k as u8 - 1), p)
         } else {
             // Class k covers [-(64 + before + width), -(64 + before)).
             let low = -(64 + before + width);
-            if v < low {
+            if v < low && k < 8 {
+                k += 1;
                 continue;
             }
-            out.push(0x40 - k as u8);
-            v - low
+            (0x40 - k as u8, v - low)
         };
+        let k = k as usize;
+        out[0] = tag;
         let bytes = (payload as u64).to_be_bytes();
-        out.extend_from_slice(&bytes[8 - k as usize..]);
-        return;
+        out[1..=k].copy_from_slice(&bytes[8 - k..]);
+        return 1 + k;
     }
-    // Every i64 fits in eight following bytes, so the loop always returns.
 }
 
 /// Decodes one ordinal at the start of `bytes`; returns it and its length.
@@ -326,6 +335,26 @@ impl Bytes {
         }
     }
 
+    /// `a` followed by `b`.
+    fn joined(a: &[u8], b: &[u8]) -> Self {
+        let len = a.len() + b.len();
+        if len <= INLINE {
+            let mut buf = [0u8; INLINE];
+            buf[..a.len()].copy_from_slice(a);
+            buf[a.len()..len].copy_from_slice(b);
+            // `len` is at most INLINE, so it fits in a byte.
+            Self::Inline {
+                len: len as u8,
+                buf,
+            }
+        } else {
+            let mut v = Vec::with_capacity(len);
+            v.extend_from_slice(a);
+            v.extend_from_slice(b);
+            Self::Heap(v.into_boxed_slice())
+        }
+    }
+
     fn as_slice(&self) -> &[u8] {
         match self {
             Self::Inline { len, buf } => &buf[..usize::from(*len)],
@@ -435,9 +464,11 @@ impl OrdPath {
     /// it is odd, a caret otherwise.
     #[must_use]
     pub fn child(&self, ordinal: i64) -> Self {
-        let mut out = self.0.to_vec();
-        encode_ordinal(ordinal, &mut out);
-        Self(Bytes::new(&out))
+        // Built in place, without a temporary vector: loading a document
+        // makes one label per node.
+        let mut code = [0u8; MAX_CODE];
+        let n = encode_into(ordinal, &mut code);
+        Self(Bytes::joined(&self.0, &code[..n]))
     }
 
     /// The parent's label, or `None` for the document node.
@@ -652,6 +683,20 @@ mod tests {
     }
 
     proptest! {
+        #[test]
+        fn child_appends_the_ordinal(
+            path in proptest::collection::vec(any::<i64>(), 0..12),
+            o: i64,
+        ) {
+            let parent = OrdPath::from_ordinals(&path);
+            let mut all = path.clone();
+            all.push(o);
+            let child = parent.child(o);
+            let expected = OrdPath::from_ordinals(&all);
+            prop_assert_eq!(child.as_bytes(), expected.as_bytes());
+            prop_assert_eq!(child.ordinals(), all);
+        }
+
         #[test]
         fn ordinal_order_is_byte_order(a: i64, b: i64) {
             prop_assert_eq!(a.cmp(&b), code(a).cmp(&code(b)));

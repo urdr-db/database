@@ -51,10 +51,12 @@ names and text are looked at where the parser has them, borrowed, and
 copied only into the records that keep them, so the parser's events are
 never made, let alone all kept in memory (`ParsedDocument::parse`,
 `StreamParser`). Building the records of the 100 MB XMark document this
-way runs at about 81 MB/s, against 61 MB/s through owned events; the
-parser is now about a quarter of that time, the records' labels and text
-segments most of the rest. That
-needs no database, so the server parses on the caller's thread and frees
+way runs at about 105 MB/s, against 61 MB/s through owned events. Each
+label is built in place from its parent's, without a temporary buffer,
+and the pieces of a text node are joined in one reused buffer, so its
+characters take a single allocation of their exact size. The parser is
+now a little under half of that time; most of the rest is allocating
+each record's strings and freeing them. That needs no database, so the server parses on the caller's thread and frees
 the document's text before handing the records to the database's thread;
 names get their dictionary IDs there (`NodeStore::store_parsed_doc`). The
 records of the whole document stay in memory until it is stored, because
