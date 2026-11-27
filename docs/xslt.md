@@ -1115,3 +1115,13 @@ or `analyze.rs` (its static rules), and `generate.rs` (what query tree it
 becomes). If the query tree cannot express it, the missing piece goes
 into the shared engine, agreed with the query-engine work first, rather
 than into an XSLT-only path.
+
+Where `generate.rs` writes a piece of the query as text
+(`parse_template`), what differs from one use to the next goes into the
+text's holes (`$Q{urn:urdr:xslt}_name`), not into the text. A text is
+parsed once for a stylesheet and each use gets a copy of the parsed
+expression with its own holes filled, so a text that is the same string
+everywhere costs one parse: the TEI to HTML stylesheets ask for 773
+texts, 181 of them different. The parsed texts are dropped when the
+stylesheet's query is generated; nothing of one stylesheet is kept for
+another.
