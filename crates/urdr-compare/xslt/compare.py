@@ -12,9 +12,9 @@ process, as a server asked for the same transformation again and again: Saxon
 with -repeat:N, Urdr with --repeat N, which keeps the compiled stylesheet as the
 server does. The fastest run after the first is "again". Outputs are compared
 after canonicalization: one line per tag, indentation and timestamps ignored.
-Urdr runs on one thread with no loop divided, or on the N threads of
---cores N (urdr-xslt-run --cores). Saxon-HE evaluates a transformation on one
-thread.
+Urdr takes the machine's cores, at most four, or the N threads of --cores N
+(urdr-xslt-run --cores; 0 is one thread with no loop divided). Saxon-HE
+evaluates a transformation on one thread.
 setup.sh prepares DIR; see docs/testing/xslt-comparison.md.
 """
 import argparse, json, os, re, subprocess, sys, time, difflib

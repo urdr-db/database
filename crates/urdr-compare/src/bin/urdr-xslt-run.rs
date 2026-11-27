@@ -20,12 +20,13 @@
 //! do (`urdr_xq_exec::set_thread_stack`), so templates and functions may
 //! nest as deeply as that stack allows.
 //!
-//! The transformation runs on one thread with no loop divided, as the
-//! server runs one, unless `--cores N` lets it use `N` threads (decision
-//! `query-cores`). Each line printed names the number as `cores`, 0
-//! without the option, so that a measurement says which one it is. The
-//! result is the same for every `N`; without the option only the names
-//! `fn:generate-id` gives nodes made inside a loop differ.
+//! The transformation may use as many threads as the server gives one
+//! (`urdr_xq_exec::default_cores`: the machine's cores, at most four),
+//! unless `--cores N` says another number (decision `query-cores`);
+//! `--cores 0` runs it on one thread with no loop divided. Each line
+//! printed names the number as `cores`, so that a measurement says which
+//! one it is. The result is the same for every `N`; with 0 only the
+//! names `fn:generate-id` gives nodes made inside a loop differ.
 //!
 //! On Linux the program allocates with mimalloc, as the server does
 //! (decision `memory-allocator`), so that a time measured here is the
@@ -71,7 +72,7 @@ fn main_on_thread() {
         initial_template: None,
         params: Vec::new(),
         root: PathBuf::from("/"),
-        cores: None,
+        cores: urdr_xq_exec::default_cores(),
     };
     let mut out = None;
     let mut repeat = 1usize;

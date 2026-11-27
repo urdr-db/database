@@ -132,6 +132,18 @@ enum Command {
         /// [default: four per processor core].
         #[arg(long, value_name = "N")]
         max_running_queries: Option<usize>,
+        /// Most threads one query or transformation runs the turns of
+        /// its loops on; 1 for one thread. The result is the same for
+        /// every number. Each thread may hold --max-query-memory
+        /// [default: 0, the machine's cores, up to 4].
+        #[arg(long, value_name = "N")]
+        max_query_cores: Option<usize>,
+        /// Most threads all queries and transformations together start
+        /// beside the one each runs on; 0 for none. A query that finds
+        /// none free runs on the threads it has [default: one per
+        /// processor core].
+        #[arg(long, value_name = "N")]
+        max_query_helper_threads: Option<usize>,
         /// Most connections open at once; more are closed straight away.
         /// 0 for no limit [default: 512].
         #[arg(long, value_name = "N")]
@@ -350,6 +362,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             max_result_size,
             max_query_time,
             max_running_queries,
+            max_query_cores,
+            max_query_helper_threads,
             max_connections,
             max_connections_per_address,
             max_requests_per_connection,
@@ -382,6 +396,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     result_size: max_result_size,
                     query_time: max_query_time,
                     running_queries: max_running_queries,
+                    query_cores: max_query_cores,
+                    query_helper_threads: max_query_helper_threads,
                     connections: max_connections,
                     connections_per_address: max_connections_per_address,
                     requests_per_connection: max_requests_per_connection,
@@ -464,10 +480,15 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     .then(|| usize::try_from(max_query_memory).unwrap_or(usize::MAX)),
                 result_size: (max_result_size > 0).then_some(max_result_size),
                 time: (!settings.query_time.is_zero()).then_some(settings.query_time),
+                // 0: what the evaluator takes when nobody set a number.
+                cores: std::num::NonZeroUsize::new(settings.query_cores),
             })
+            .with_query_helper_threads(settings.query_helper_threads)
             .with_max_running(settings.running_queries)
             .with_implicit_timezone(settings.timezone)?
             .with_transaction_timeout(settings.transaction_idle_time);
+            // The threads one query uses, for the line at startup.
+            let engine_cores = engine.limits().threads();
             tracing::info!(
                 "opened the databases in {} in {:.1} s",
                 databases.display(),
@@ -565,6 +586,14 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     shown(max_result_size),
                     shown_time(settings.query_time),
                     shown_count(settings.running_queries),
+                );
+                tracing::info!(
+                    "query threads: {} for one query, {} more for all queries together",
+                    match engine_cores {
+                        Some(n) => n.to_string(),
+                        None => "1".to_owned(),
+                    },
+                    settings.query_helper_threads,
                 );
                 tracing::info!(
                     "connection limits: {} open, {} per address, {} requests each, uploads {} each and {} between pieces",
