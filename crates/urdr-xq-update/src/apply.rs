@@ -87,15 +87,12 @@ pub fn apply(pul: &PendingUpdates) -> Result<Applied, UpdateError> {
             let root = NodeHandle::new(Arc::clone(&new_tree), new_tree.root());
             new_tree = Arc::clone((r.validate)(&root)?.tree());
         }
+        let new_tree = urdr_xdm::LocalTree::new(new_tree);
         for (old, new) in moved {
-            out.stored.push((
-                NodeHandle::new(Arc::clone(edits.root.tree()), old),
-                NodeHandle::new(Arc::clone(&new_tree), new),
-            ));
+            out.stored.push((edits.root.other(old), new_tree.node(new)));
         }
         let root = new_tree.root();
-        out.trees
-            .push((edits.root, NodeHandle::new(new_tree, root)));
+        out.trees.push((edits.root, new_tree.node(root)));
     }
     Ok(out)
 }

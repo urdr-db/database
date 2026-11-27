@@ -2261,9 +2261,8 @@ impl IndexResults for Prefetched {
             return None;
         }
         let keys = results.get(&id)?;
-        Some(Box::new(
-            keys.iter().map(|k| NodeHandle::new(Arc::clone(source), *k)),
-        ))
+        let source = urdr_xdm::LocalTree::new(Arc::clone(source));
+        Some(Box::new(keys.iter().map(move |k| source.node(*k))))
     }
 
     fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {

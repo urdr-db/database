@@ -2273,12 +2273,13 @@ That decision changes how a value is held: by counts of the thread that
 works with it, and in a second form where it crosses to another thread
 (`urdr_xdm::sent`: `SentNode`, `SentItem`, `SentSequence`, `SentMap`,
 `SentArray`, `SentFunction`, made with `to_sent` and read with
-`to_local`). A check build with `--cfg urdr_local_values` makes a node
-handle a value that cannot cross threads, and so lists every place
-where one still does.
+`to_local`). A node handle counts for its thread
+(`urdr_xdm::LocalTree`: the thread holds the tree once, and its handles
+count that hold), so it cannot cross threads, and neither can anything
+that holds one: the compiler refuses it.
 
 The evaluator uses the form wherever a value goes from one thread to
-another, and the check build passes it. A divided loop sends its items
+another. A divided loop sends its items
 and the variables of the call around it to its helpers, the run sends
 its dynamic context once, and a helper sends back what its turns give.
 The tables a run

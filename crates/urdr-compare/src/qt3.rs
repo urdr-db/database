@@ -32,7 +32,6 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
 
 use urdr_qt3_runner::urdr::compare;
 use urdr_qt3_runner::{
@@ -1028,7 +1027,11 @@ fn item(n: &NodeHandle) -> Result<Item, String> {
             }
             Ok(Item::Array(array))
         }
-        "f" => Ok(Item::Function(FunctionItem::new(None, 0, Arc::new(())))),
+        "f" => Ok(Item::Function(FunctionItem::new(
+            None,
+            0,
+            std::rc::Rc::new(()),
+        ))),
         other => Err(format!("unexpected <{other}> in the result")),
     }
 }

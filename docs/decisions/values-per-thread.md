@@ -77,15 +77,11 @@ after its second part, and the engine's default and the request option
    in it, so identity and document order hold on every thread; a map
    keeps the order of its entries. Done.
 2. **The check build.** With `--cfg urdr_local_values` a node handle
-   cannot cross threads, and so no item, sequence, map or array can.
-   The build then fails at every place where one still does, and those
-   places are the list of what is left. It is never a build that ships;
-   without the flag a value is built as before. Done; since step 3
-   was finished it passes the workspace with its tests.
-
-   ```sh
-   RUSTFLAGS='--cfg urdr_local_values' cargo check --workspace --all-targets --keep-going
-   ```
+   could not cross threads, and so no item, sequence, map or array
+   could. The build then failed at every place where one still did, and
+   those places were the list of what was left. Done, and gone with
+   step 5: a node handle now cannot cross threads in any build, so the
+   ordinary build is that check.
 3. **Every crossing uses the form.** No behaviour changes, and each
    pull request leaves fewer places in the check build.
    - **The evaluator** (`urdr-xq-exec`). Done; the check build passes
@@ -160,6 +156,68 @@ after its second part, and the engine's default and the request option
 5. **The counts change**, one kind of value at a time (node handles
    first, then sequences, maps and arrays, function items, names and
    strings), each measured on one thread and on four.
+   - **Node handles.** Done. A thread holds a tree once by the count
+     all threads share (`urdr_xdm::LocalTree`), and its handles count
+     that hold: a clone of a handle writes memory only its thread
+     writes. Whatever makes many handles of one tree makes them from a
+     hold (`LocalTree::node`, `NodeHandle::other`); a node that arrives
+     alone, such as a sent node being read, finds the hold its thread
+     has by the last few trees it asked for (`NodeHandle::of`), so a
+     thread that reads a thousand nodes of one document takes the
+     shared count once. `NodeHandle` is no longer `Send` or `Sync`, and
+     with it no item, sequence, map, array or function item is: the
+     compiler now refuses in every build what the check build of step 2
+     listed.
+     Measured (4 cores, transformation time, before and after): TEI to
+     HTML 5.27 s to 5.10 s on one thread, 4.54 s to 4.12 s on two,
+     2.64 s to 2.09 s on four; `odd2odd` 0.98 s to 0.87 s on one,
+     1.07 s to 0.94 s on two, 1.02 s to 0.65 s on four. So one thread
+     gains too, and `odd2odd` is faster on four threads than on one
+     for the first time.
+   - **Sequences, maps and arrays.** Done. The storage of a long
+     sequence, of a map (its trie too, when it is a large one) and of
+     an array is held by counts of the thread (`Rc`). No thread but
+     the one that made them wrote these counts any more since step 3,
+     so this takes away the cost of a count that could be shared, not
+     a write that was: measured as above, TEI to HTML 5.08 s to 4.97 s
+     on one thread and level on four, `odd2odd` 0.94 s to 0.92 s on
+     one and 0.73 s to 0.66 s on four.
+   - **Function items.** Done. A function item and its body are held
+     by counts of the thread (`FunctionItem::new` takes an
+     `Rc<dyn FunctionBody>`); the sent form keeps its shared counts.
+     With the three kinds switched, the ten stylesheets on one, two
+     and four threads, fastest transformation in ms, before (step 4)
+     and after:
+
+     | | one | two | four |
+     |---|---|---|---|
+     | `odd2odd` | 1010 / 910 | 1023 / 901 | 1027 / 622 |
+     | `odd2relax` | 751 / 674 | 831 / 758 | 637 / 354 |
+     | TEI to HTML | 5191 / 5060 | 4971 / 4254 | 2754 / 1959 |
+     | identity | 200 / 202 | 206 / 202 | 200 / 196 |
+     | group | 1080 / 937 | 1138 / 1003 | 1132 / 881 |
+     | sort | 1322 / 1313 | 1318 / 1336 | 1310 / 1286 |
+     | keys | 129 / 121 | 215 / 204 | 128 / 117 |
+     | number | 580 / 565 | 1563 / 1498 | 920 / 659 |
+     | templates | 189 / 166 | 216 / 190 | 156 / 75 |
+     | stream | 6 / 6 | 6 / 6 | 6 / 6 |
+
+     On four threads nine of the ten are level with one thread or
+     faster; `number` is 17% slower, and on two threads `number` and
+     `keys` are much slower than on one. Those two have loops of very
+     many short turns, and what is left there is not a count: each
+     turn is handed from thread to thread by itself (about two system
+     calls a turn). That is the next thing to change.
+   - **Variable bindings.** Done. The list of a call's local
+     variables (`eval::Env`) was the last shared count that held
+     values of one thread; it is a count of the thread now, and
+     clippy's `arc_with_non_send_sync` finds no other in the
+     workspace.
+   - **Names and strings** are not changed: an atomic value and a
+     name are the same thing in a plan, in a value and in the sent
+     form, so they keep the count that may be shared. Whether the
+     threads meet on those counts often enough to matter is measured
+     once the loops of short turns are changed.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 

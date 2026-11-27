@@ -248,7 +248,7 @@ pub(crate) fn reference(r: FunctionRef, cx: &Cx<'_>) -> Item {
             )
         }
     };
-    Item::Function(FunctionItem::new(Some(name), arity, Arc::new(callable)))
+    Item::Function(FunctionItem::new(Some(name), arity, Rc::new(callable)))
 }
 
 /// The function item an inline function expression gives.
@@ -256,7 +256,7 @@ pub(crate) fn closure(f: &Arc<InlineFunction>, cx: &Cx<'_>) -> Item {
     Item::Function(FunctionItem::new(
         None,
         f.params.len(),
-        Arc::new(Callable::Closure(
+        Rc::new(Callable::Closure(
             Arc::clone(f),
             cx.env.clone(),
             Home::of(cx),
@@ -359,7 +359,7 @@ fn coerce(f: FunctionItem, params: &[SeqType], ret: &SeqType) -> FunctionItem {
     FunctionItem::new(
         name,
         arity,
-        Arc::new(Callable::Coerced(
+        Rc::new(Callable::Coerced(
             Item::Function(f),
             Arc::new((params.to_vec(), ret.clone())),
         )),
@@ -1159,7 +1159,7 @@ pub(crate) fn partial(function: &Op, args: &[Option<Op>], cx: &Cx<'_>, span: Spa
     Ok(Item::Function(FunctionItem::new(
         None,
         placeholders,
-        Arc::new(Callable::Partial(f, fixed)),
+        Rc::new(Callable::Partial(f, fixed)),
     )))
 }
 

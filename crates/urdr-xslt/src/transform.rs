@@ -1169,10 +1169,10 @@ impl Stripper {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let tree = trees.entry(id).or_insert_with(|| {
-            let root = urdr_xdm::NodeHandle::new(Arc::clone(n.tree()), n.tree().root());
+            let root = n.other(n.tree().root());
             Arc::clone(urdr_xdm::strip_type_annotations(&root).tree())
         });
-        urdr_xdm::NodeHandle::new(Arc::clone(tree), n.key())
+        urdr_xdm::NodeHandle::of(tree, n.key())
     }
 }
 

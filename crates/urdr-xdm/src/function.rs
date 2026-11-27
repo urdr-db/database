@@ -9,6 +9,7 @@
 
 use std::any::Any;
 use std::fmt;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::qname::QName;
@@ -22,16 +23,16 @@ use crate::sent::{Reading, Sending};
 /// ([`SentFunction::to_local`]) is a new item in that sense; within one
 /// reading ([`Reading`]) the clones of an item stay clones of one item.
 #[derive(Clone)]
-pub struct FunctionItem(Arc<FunctionInner>);
+pub struct FunctionItem(Rc<FunctionInner>);
 
 struct FunctionInner {
     name: Option<QName>,
     arity: usize,
-    body: Arc<dyn FunctionBody>,
+    body: Rc<dyn FunctionBody>,
 }
 
 /// What the runtime keeps as the body of a function item.
-pub trait FunctionBody: Any + crate::node::ThreadBound {
+pub trait FunctionBody: Any {
     /// The body itself, to downcast.
     fn as_any(&self) -> &dyn Any;
 
@@ -44,7 +45,7 @@ pub trait FunctionBody: Any + crate::node::ThreadBound {
 pub trait SentFunctionBody: Send + Sync {
     /// The body, for the thread that calls this. The values it holds are
     /// read as part of `reading`.
-    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Arc<dyn FunctionBody>;
+    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Rc<dyn FunctionBody>;
 }
 
 /// A body that holds nothing: for a function item that only stands for
@@ -60,8 +61,8 @@ impl FunctionBody for () {
 }
 
 impl SentFunctionBody for () {
-    fn to_local<'a>(&'a self, _: &mut Reading<'a>) -> Arc<dyn FunctionBody> {
-        Arc::new(())
+    fn to_local<'a>(&'a self, _: &mut Reading<'a>) -> Rc<dyn FunctionBody> {
+        Rc::new(())
     }
 }
 
@@ -103,8 +104,8 @@ impl fmt::Debug for SentFunction {
 
 impl FunctionItem {
     /// Creates a function item.
-    pub fn new(name: Option<QName>, arity: usize, body: Arc<dyn FunctionBody>) -> Self {
-        Self(Arc::new(FunctionInner { name, arity, body }))
+    pub fn new(name: Option<QName>, arity: usize, body: Rc<dyn FunctionBody>) -> Self {
+        Self(Rc::new(FunctionInner { name, arity, body }))
     }
 
     /// The sent form, without looking whether `sending` has one.
@@ -118,7 +119,7 @@ impl FunctionItem {
 
     /// Where the item is kept, if anything else holds it too.
     pub(crate) fn shared_storage(&self) -> Option<usize> {
-        (Arc::strong_count(&self.0) > 1).then(|| Arc::as_ptr(&self.0).addr())
+        (Rc::strong_count(&self.0) > 1).then(|| Rc::as_ptr(&self.0).addr())
     }
 
     /// The function's name, or `None` for an anonymous function.
@@ -139,7 +140,7 @@ impl FunctionItem {
 
 impl PartialEq for FunctionItem {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.0, &other.0)
     }
 }
 

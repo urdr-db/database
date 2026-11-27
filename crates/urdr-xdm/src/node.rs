@@ -5,11 +5,19 @@
 //! a [`NodeKey`] that identifies one node inside that tree. Cloning a handle is a
 //! reference-count increment, and handles from different sources can sit in the
 //! same sequence.
+//!
+//! The count a handle writes is one of its own thread (decision
+//! `values-per-thread`): each thread that works with a tree holds the
+//! tree once, by the count that all threads share, and its handles count
+//! that one hold. So threads that walk the same document do not write to
+//! the same place for every node they take or let go.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::fmt;
 use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
@@ -541,54 +549,139 @@ pub const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 /// of different trees are ordered by [`TreeId`], which is stable for the life of
 /// the trees.
 ///
-/// A handle belongs to the thread that works with it. To another thread
-/// it goes as a [`crate::SentNode`] ([`NodeHandle::to_sent`]): decision
+/// A handle belongs to the thread that works with it: it cannot be sent
+/// to another thread or shared with one. To another thread a node goes
+/// as a [`crate::SentNode`] ([`NodeHandle::to_sent`]): decision
 /// `values-per-thread`.
+///
+/// ```compile_fail
+/// fn crosses<T: Send>() {}
+/// crosses::<urdr_xdm::NodeHandle>();
+/// ```
+///
+/// ```compile_fail
+/// fn shared<T: Sync>() {}
+/// shared::<urdr_xdm::Sequence>();
+/// ```
 #[derive(Clone)]
 pub struct NodeHandle {
-    tree: Arc<dyn TreeSource>,
+    tree: LocalTree,
     key: NodeKey,
-    /// With `--cfg urdr_local_values` a handle cannot cross threads, so
-    /// the compiler lists every place where one still does. A handle is
-    /// built as it always is otherwise.
-    local: Local,
 }
 
-/// What a value of one thread may hold behind a pointer: anything, in a
-/// build with `--cfg urdr_local_values`; otherwise only what crosses
-/// threads, as long as values still do.
-#[cfg(urdr_local_values)]
-pub trait ThreadBound {}
-#[cfg(urdr_local_values)]
-impl<T: ?Sized> ThreadBound for T {}
-/// What a value of one thread may hold behind a pointer: anything, in a
-/// build with `--cfg urdr_local_values`; otherwise only what crosses
-/// threads, as long as values still do.
-#[cfg(not(urdr_local_values))]
-pub trait ThreadBound: Send + Sync {}
-#[cfg(not(urdr_local_values))]
-impl<T: Send + Sync + ?Sized> ThreadBound for T {}
+/// A thread's hold on a tree: the tree, held once by the count that all
+/// threads share, and counted from there by this thread alone.
+///
+/// The handles of a tree's nodes ([`NodeHandle`]) each have a clone of
+/// the hold of their thread, so taking a node and letting it go write
+/// memory only this thread writes. Whatever makes many handles of one
+/// tree keeps a hold and makes them from it ([`LocalTree::node`]).
+#[derive(Clone)]
+pub struct LocalTree(Rc<Arc<dyn TreeSource>>);
 
-/// Makes what holds it a value of one thread, in a build with
-/// `--cfg urdr_local_values`; nothing otherwise.
-#[cfg(urdr_local_values)]
-type Local = std::marker::PhantomData<std::rc::Rc<()>>;
-#[cfg(not(urdr_local_values))]
-type Local = std::marker::PhantomData<()>;
+impl LocalTree {
+    /// A hold on `tree` for the thread that calls this: an allocation.
+    pub fn new(tree: Arc<dyn TreeSource>) -> Self {
+        LocalTree(Rc::new(tree))
+    }
+
+    /// The node `key` of the tree.
+    #[must_use]
+    pub fn node(&self, key: NodeKey) -> NodeHandle {
+        NodeHandle {
+            tree: self.clone(),
+            key,
+        }
+    }
+
+    /// The tree as every thread may hold it.
+    pub fn shared(&self) -> &Arc<dyn TreeSource> {
+        &self.0
+    }
+}
+
+impl std::ops::Deref for LocalTree {
+    type Target = dyn TreeSource;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_ref().as_ref()
+    }
+}
+
+impl fmt::Debug for LocalTree {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "LocalTree({})", self.tree_id().0)
+    }
+}
+
+/// How many trees a thread remembers its hold on
+/// ([`NodeHandle::of`]).
+const HOLDS: usize = 4;
+
+/// The holds a thread last took by [`NodeHandle::of`]. A hold is
+/// remembered weakly: it ends with the last handle that counts on it.
+struct Held {
+    trees: [Option<Weak<Arc<dyn TreeSource>>>; HOLDS],
+    next: usize,
+}
+
+thread_local! {
+    static HELD: RefCell<Held> = const {
+        RefCell::new(Held {
+            trees: [None, None, None, None],
+            next: 0,
+        })
+    };
+}
 
 impl NodeHandle {
     /// Creates a handle for the node `key` of `tree`.
+    ///
+    /// This takes a hold on the tree for the handle ([`LocalTree`]): an
+    /// allocation. For another node of a tree that a handle is at hand
+    /// for, use [`NodeHandle::other`], which is a count.
     pub fn new(tree: Arc<dyn TreeSource>, key: NodeKey) -> Self {
-        Self {
-            tree,
-            key,
-            local: std::marker::PhantomData,
-        }
+        LocalTree::new(tree).node(key)
+    }
+
+    /// The node `key` of the tree this node is in.
+    #[must_use]
+    pub fn other(&self, key: NodeKey) -> NodeHandle {
+        self.tree.node(key)
+    }
+
+    /// The hold this thread has on the node's tree.
+    pub fn local_tree(&self) -> &LocalTree {
+        &self.tree
+    }
+
+    /// The node `key` of `tree`, by a hold this thread already has on
+    /// the tree if `tree` is one of the last few it asked this for: then
+    /// neither an allocation nor a write to the count the threads share.
+    /// For nodes that arrive one at a time from outside the thread (a
+    /// sent node, a table of trees); whatever makes many nodes of one
+    /// tree at once keeps a [`LocalTree`].
+    pub fn of(tree: &Arc<dyn TreeSource>, key: NodeKey) -> Self {
+        HELD.with(|held| {
+            let mut held = held.borrow_mut();
+            for hold in held.trees.iter().flatten() {
+                if let Some(mine) = hold.upgrade()
+                    && Arc::ptr_eq(&mine, tree)
+                {
+                    return LocalTree(mine).node(key);
+                }
+            }
+            let mine = LocalTree::new(Arc::clone(tree));
+            let at = held.next;
+            held.trees[at] = Some(Rc::downgrade(&mine.0));
+            held.next = (at + 1) % HOLDS;
+            mine.node(key)
+        })
     }
 
     /// The tree the node belongs to.
     pub fn tree(&self) -> &Arc<dyn TreeSource> {
-        &self.tree
+        self.tree.shared()
     }
 
     /// The node's key within its tree.
@@ -597,7 +690,7 @@ impl NodeHandle {
     }
 
     fn sibling(&self, key: Option<NodeKey>) -> Option<NodeHandle> {
-        key.map(|key| NodeHandle::new(Arc::clone(&self.tree), key))
+        key.map(|key| self.other(key))
     }
 
     /// The node kind.
@@ -623,7 +716,7 @@ impl NodeHandle {
         if let Some((element, _)) = self.namespace_owner() {
             return element.root();
         }
-        NodeHandle::new(Arc::clone(&self.tree), self.tree.root())
+        self.other(self.tree.root())
     }
 
     /// For a namespace node of an element (made by
@@ -841,7 +934,7 @@ impl<'a> At<'a> {
 
 impl NodeHandle {
     pub(crate) fn at(&self) -> At<'_> {
-        At(self.tree.as_ref(), self.key)
+        At(&*self.tree, self.key)
     }
 }
 
@@ -882,5 +975,156 @@ impl fmt::Debug for NodeHandle {
             self.key.0,
             self.tree.tree_id().0
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tree of one document node and `n` elements below it.
+    #[derive(Debug)]
+    struct Flat(TreeId, u64);
+
+    impl TreeSource for Flat {
+        fn tree_id(&self) -> TreeId {
+            self.0
+        }
+        fn root(&self) -> NodeKey {
+            NodeKey(0)
+        }
+        fn kind(&self, node: NodeKey) -> NodeKind {
+            if node.0 == 0 {
+                NodeKind::Document
+            } else {
+                NodeKind::Element
+            }
+        }
+        fn name(&self, node: NodeKey) -> Option<QName> {
+            (node.0 != 0).then(|| QName::local("e"))
+        }
+        fn parent(&self, node: NodeKey) -> Option<NodeKey> {
+            (node.0 != 0).then_some(NodeKey(0))
+        }
+        fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
+            (node.0 == 0 && self.1 > 0).then_some(NodeKey(1))
+        }
+        fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
+            (node.0 != 0 && node.0 < self.1).then_some(NodeKey(node.0 + 1))
+        }
+        fn first_attribute(&self, _: NodeKey) -> Option<NodeKey> {
+            None
+        }
+        fn next_attribute(&self, _: NodeKey) -> Option<NodeKey> {
+            None
+        }
+        fn in_scope_namespaces(&self, _: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+            Vec::new()
+        }
+        fn string_value(&self, _: NodeKey) -> String {
+            String::new()
+        }
+        fn base_uri(&self, _: NodeKey) -> Option<Arc<str>> {
+            None
+        }
+        fn document_uri(&self, _: NodeKey) -> Option<Arc<str>> {
+            None
+        }
+        fn compare(&self, a: NodeKey, b: NodeKey) -> Ordering {
+            a.0.cmp(&b.0)
+        }
+    }
+
+    fn flat(n: u64) -> Arc<dyn TreeSource> {
+        Arc::new(Flat(TreeId::fresh(), n))
+    }
+
+    /// However many nodes of a tree a thread takes, it holds the tree
+    /// once by the count the threads share, and lets it go with its last
+    /// node.
+    #[test]
+    fn a_thread_holds_a_tree_once_for_all_its_nodes() {
+        let tree = flat(50);
+        assert_eq!(Arc::strong_count(&tree), 1);
+        let root = NodeHandle::new(Arc::clone(&tree), NodeKey(0));
+        assert_eq!(Arc::strong_count(&tree), 2);
+        let children: Vec<NodeHandle> = root.children().collect();
+        assert_eq!(children.len(), 50);
+        let more: Vec<NodeHandle> = children
+            .iter()
+            .flat_map(|c| [c.clone(), c.root(), c.other(NodeKey(7))])
+            .chain(children.iter().filter_map(NodeHandle::parent))
+            .collect();
+        assert_eq!(more.len(), 200);
+        assert_eq!(Arc::strong_count(&tree), 2);
+        assert!(more.iter().all(|n| Arc::ptr_eq(n.tree(), &tree)));
+        assert_eq!(root.local_tree().node(NodeKey(3)), children[2]);
+        drop((root, children));
+        assert_eq!(Arc::strong_count(&tree), 2);
+        drop(more);
+        assert_eq!(Arc::strong_count(&tree), 1);
+    }
+
+    /// The nodes a thread reads of one tree, one at a time, count on one
+    /// hold; the hold ends with the last of them, and a later node takes
+    /// a new one.
+    #[test]
+    fn nodes_read_one_at_a_time_share_the_threads_hold() {
+        let tree = flat(9);
+        let sent: Vec<crate::SentNode> = (0..=9)
+            .map(|k| crate::SentNode::new(Arc::clone(&tree), NodeKey(k)))
+            .collect();
+        let held = Arc::strong_count(&tree);
+        let read: Vec<NodeHandle> = sent.iter().map(crate::SentNode::to_local).collect();
+        assert_eq!(Arc::strong_count(&tree), held + 1);
+        assert_eq!(read[4], NodeHandle::of(&tree, NodeKey(4)));
+        assert_eq!(Arc::strong_count(&tree), held + 1);
+        // More trees than a thread remembers: each is still held once
+        // while it is the one being read, and the nodes are the same.
+        let others: Vec<Arc<dyn TreeSource>> = (0..2 * HOLDS).map(|_| flat(1)).collect();
+        let mixed: Vec<NodeHandle> = others
+            .iter()
+            .flat_map(|t| [NodeHandle::of(t, NodeKey(0)), NodeHandle::of(t, NodeKey(1))])
+            .collect();
+        assert!(others.iter().all(|t| Arc::strong_count(t) == 2));
+        assert!(
+            mixed
+                .chunks(2)
+                .zip(&others)
+                .all(|(pair, t)| pair[1].parent().as_ref() == Some(&pair[0])
+                    && Arc::ptr_eq(pair[0].tree(), t))
+        );
+        // The first tree is no longer remembered, and is found again.
+        assert_eq!(NodeHandle::of(&tree, NodeKey(2)), read[2]);
+        drop((read, mixed));
+        assert_eq!(Arc::strong_count(&tree), held);
+        assert!(others.iter().all(|t| Arc::strong_count(t) == 1));
+        let again = NodeHandle::of(&tree, NodeKey(1));
+        assert_eq!(Arc::strong_count(&tree), held + 1);
+        assert_eq!(again.kind(), NodeKind::Element);
+    }
+
+    /// Each thread has its own hold: what one thread counts, another
+    /// does not write.
+    #[test]
+    fn each_thread_has_its_own_hold() {
+        let tree = flat(3);
+        let here = NodeHandle::of(&tree, NodeKey(1));
+        let sent = here.to_sent();
+        let there = std::thread::spawn(move || {
+            let node = sent.to_local();
+            let many: Vec<NodeHandle> = (0..100).map(|_| node.clone()).collect();
+            (Arc::strong_count(node.tree()), many.len(), node.to_sent())
+        })
+        .join();
+        let Ok((held, many, back)) = there else {
+            panic!("the other thread reads the node");
+        };
+        // The test's tree, this thread's hold, the sent node and the
+        // other thread's hold.
+        assert_eq!((held, many), (4, 100));
+        assert_eq!(back.to_local(), here);
+        drop(back);
+        assert_eq!(Arc::strong_count(&tree), 2);
     }
 }

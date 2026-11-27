@@ -8,6 +8,7 @@
 //! that has the value and read on the one that takes it.
 
 use std::any::Any;
+use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
 use urdr_xdm::{
@@ -37,11 +38,11 @@ impl Env {
     pub(crate) fn to_sent<'a>(&'a self, sending: &mut Sending<'a>) -> SentEnv {
         // The frames not sent yet, innermost first; a list may be long,
         // so it is walked, not descended.
-        let mut frames: Vec<&'a Arc<Frame>> = Vec::new();
+        let mut frames: Vec<&'a Rc<Frame>> = Vec::new();
         let mut sent = SentEnv(None);
         let mut next = &self.0;
         while let Some(frame) = next {
-            if Arc::strong_count(frame) > 1
+            if Rc::strong_count(frame) > 1
                 && let Some(kept) = sending.kept::<Frame, SentEnv>(frame)
             {
                 sent = kept;
@@ -56,7 +57,7 @@ impl Env {
                 value: frame.value.to_sent_in(sending),
                 next: sent,
             })));
-            if Arc::strong_count(frame) > 1 {
+            if Rc::strong_count(frame) > 1 {
                 sending.keep::<Frame, _>(frame, sent.clone());
             }
         }
@@ -187,8 +188,8 @@ impl FunctionBody for Callable {
 }
 
 impl SentFunctionBody for SentCallable {
-    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Arc<dyn FunctionBody> {
-        Arc::new(match self {
+    fn to_local<'a>(&'a self, reading: &mut Reading<'a>) -> Rc<dyn FunctionBody> {
+        Rc::new(match self {
             SentCallable::Builtin(f) => Callable::Builtin(f),
             SentCallable::User(home, index, signature) => {
                 Callable::User(*home, *index, Arc::clone(signature))

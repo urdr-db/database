@@ -2,11 +2,11 @@
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 use indexmap::map::MutableKeys;
-use rpds::HashTrieMapSync;
+use rpds::HashTrieMap;
 
 use crate::atomic::{AtomicType, AtomicValue, Payload};
 use crate::datetime::Duration;
@@ -159,7 +159,7 @@ impl fmt::Debug for MapKey {
 ///
 /// The map is one pointer wide, so an item that holds one stays small.
 #[derive(Clone, Default)]
-pub struct XdmMap(Arc<Repr>);
+pub struct XdmMap(Rc<Repr>);
 
 /// The most entries a map holds as a plain hash table.
 const SMALL: usize = 32;
@@ -169,7 +169,7 @@ enum Repr {
     Small(IndexMap<MapKey, Sequence>),
     Large {
         /// Each key's entry: its place in insertion order and its value.
-        entries: HashTrieMapSync<MapKey, (u64, Sequence)>,
+        entries: HashTrieMap<MapKey, (u64, Sequence)>,
         /// The place the next new key takes.
         next: u64,
     },
@@ -184,7 +184,7 @@ impl Default for Repr {
 impl XdmMap {
     /// Where the entries are kept, if another map holds the same storage.
     pub(crate) fn shared_storage(&self) -> Option<usize> {
-        (Arc::strong_count(&self.0) > 1).then(|| Arc::as_ptr(&self.0).addr())
+        (Rc::strong_count(&self.0) > 1).then(|| Rc::as_ptr(&self.0).addr())
     }
 
     /// The empty map.
@@ -225,7 +225,7 @@ impl XdmMap {
         let key = MapKey(key);
         // A shared small map is copied whole; a shared large one copies
         // one pointer, and then only the trie nodes on the key's path.
-        let repr = Arc::make_mut(&mut self.0);
+        let repr = Rc::make_mut(&mut self.0);
         if let Repr::Small(m) = repr {
             if let Some(i) = m.get_index_of(&key) {
                 if let Some((k, v)) = m.get_index_mut2(i) {
@@ -263,7 +263,7 @@ impl XdmMap {
         if !self.contains_key(key) {
             return None;
         }
-        match Arc::make_mut(&mut self.0) {
+        match Rc::make_mut(&mut self.0) {
             Repr::Small(m) => m.shift_remove(&probe),
             Repr::Large { entries, .. } => {
                 let value = entries.get(&probe).map(|(_, v)| v.clone());
@@ -297,7 +297,7 @@ impl XdmMap {
 impl Repr {
     /// A large map with the entries of `small`, in the same order.
     fn large(small: IndexMap<MapKey, Sequence>) -> Self {
-        let mut entries = HashTrieMapSync::new_sync_with_degree(TRIE_DEGREE);
+        let mut entries = HashTrieMap::new_with_degree(TRIE_DEGREE);
         let mut next = 0;
         for (k, v) in small {
             entries.insert_mut(k, (next, v));
@@ -351,7 +351,7 @@ impl FromIterator<(AtomicValue, Sequence)> for XdmMap {
 
 impl PartialEq for XdmMap {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
+        Rc::ptr_eq(&self.0, &other.0)
             || self.len() == other.len() && self.iter().all(|(k, v)| other.get(k) == Some(v))
     }
 }

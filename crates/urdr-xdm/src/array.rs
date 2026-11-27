@@ -1,7 +1,7 @@
 //! XDM arrays.
 
 use std::fmt;
-use std::sync::Arc;
+use std::rc::Rc;
 
 use crate::sequence::Sequence;
 
@@ -11,13 +11,13 @@ use crate::sequence::Sequence;
 /// first. Member positions in this API are zero-based; XPath's one-based
 /// positions are translated by the function library.
 #[derive(Clone, Default, PartialEq, Eq)]
-pub struct XdmArray(Arc<Vec<Sequence>>);
+pub struct XdmArray(Rc<Vec<Sequence>>);
 
 impl XdmArray {
     /// Where the members are kept, if another array holds the same
     /// storage.
     pub(crate) fn shared_storage(&self) -> Option<usize> {
-        (Arc::strong_count(&self.0) > 1).then(|| Arc::as_ptr(&self.0).addr())
+        (Rc::strong_count(&self.0) > 1).then(|| Rc::as_ptr(&self.0).addr())
     }
 
     /// The empty array.
@@ -42,7 +42,7 @@ impl XdmArray {
 
     /// Appends a member.
     pub fn push(&mut self, member: Sequence) {
-        Arc::make_mut(&mut self.0).push(member);
+        Rc::make_mut(&mut self.0).push(member);
     }
 
     /// Replaces the member at a zero-based position, returning `false` if the
@@ -51,7 +51,7 @@ impl XdmArray {
         if index >= self.0.len() {
             return false;
         }
-        if let Some(slot) = Arc::make_mut(&mut self.0).get_mut(index) {
+        if let Some(slot) = Rc::make_mut(&mut self.0).get_mut(index) {
             *slot = member;
         }
         true
@@ -65,13 +65,13 @@ impl XdmArray {
 
 impl From<Vec<Sequence>> for XdmArray {
     fn from(members: Vec<Sequence>) -> Self {
-        Self(Arc::new(members))
+        Self(Rc::new(members))
     }
 }
 
 impl FromIterator<Sequence> for XdmArray {
     fn from_iter<I: IntoIterator<Item = Sequence>>(iter: I) -> Self {
-        Self(Arc::new(iter.into_iter().collect()))
+        Self(Rc::new(iter.into_iter().collect()))
     }
 }
 
