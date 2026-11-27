@@ -28,7 +28,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use urdr_collation::{FOLD_VERSION, FoldedBound, fold, fold_prefix};
+use urdr_collation::{FOLD_VERSION, FoldedBound, fold, fold_into, fold_prefix};
 use urdr_io::{DirectIo, File, Fs, IO_ALIGN, IoBuf, OpenOptions};
 use urdr_nodestore::record::{Body, Record};
 use urdr_nodestore::{OrdPath, StoredDocument};
@@ -485,8 +485,7 @@ fn entries_with(
     doc: &StoredDocument,
     postings: Vec<(PathId, OrdPath)>,
 ) -> Result<Vec<(Vec<u8>, Vec<u8>)>> {
-    // (head, label, the node's bytes after its label)
-    let mut nodes: Vec<(Vec<u8>, OrdPath, Vec<u8>)> = Vec::new();
+    let mut nodes = NodeArena::default();
     let id = doc.doc_id();
     // One pass over the records, in document order. The text of the
     // document goes into `text` as it comes, so an element's string value
@@ -498,7 +497,7 @@ fn entries_with(
         let Some(label) = &r.label else { continue };
         while open.last().is_some_and(|e| !e.label.is_ancestor_of(label)) {
             if let Some(e) = open.pop() {
-                nodes.push(e.close(id, &text));
+                nodes.close(e, id, &text);
             }
         }
         match &r.body {
@@ -508,7 +507,7 @@ fn entries_with(
                     .filter(|(_, l)| l == label)
                     .ok_or_else(|| corrupt(format!("node {label} has no path")))?;
                 if let Body::Attribute { value, .. } = &r.body {
-                    nodes.push(value_entry(path, id, l, value));
+                    nodes.value(path, id, l.as_bytes(), value);
                 } else {
                     if let Some(parent) = open.last_mut() {
                         parent.has_element = true;
@@ -538,21 +537,106 @@ fn entries_with(
         }
     }
     while let Some(e) = open.pop() {
-        nodes.push(e.close(id, &text));
+        nodes.close(e, id, &text);
     }
-    // No head is a prefix of another (values end in `0x00 0x00`, which
-    // escaping never writes inside; document IDs carry their length),
-    // so this is key order, and labels within a head in document order.
-    nodes.sort();
-    // Each node's buffers are freed or moved into `out` as it is
-    // consumed, so the nodes and the entries are not both in memory whole.
-    let mut g = Grouper::default();
-    let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
-    for (head, label, entry) in nodes {
-        out.extend(g.push(head, label, entry));
+    drop(text);
+    Ok(nodes.entries())
+}
+
+/// The nodes of a document's entries, as [`value_entry`] gives them
+/// (head, label, the node's bytes after its label), all in one buffer:
+/// a document has a node per element and attribute, and a vector or two
+/// each made most of the time spent on its entries.
+#[derive(Default)]
+struct NodeArena {
+    buf: Vec<u8>,
+    /// Where each node's head, label and rest start in `buf`, and where
+    /// the node ends.
+    nodes: Vec<[usize; 4]>,
+    /// Room for folding a value.
+    folded: String,
+}
+
+impl NodeArena {
+    /// Adds the node of an element that ends: a wrapper marker if it
+    /// holds only elements and whitespace, else its string value, the
+    /// document's text from its start on.
+    fn close(&mut self, e: OpenElement, doc: u64, text: &str) {
+        if e.is_marker() {
+            let head = self.buf.len();
+            self.buf.extend_from_slice(&marker_head(e.path, doc));
+            let label = self.buf.len();
+            self.buf.extend_from_slice(e.label.as_bytes());
+            let end = self.buf.len();
+            self.push([head, label, end, end]);
+        } else {
+            self.value(e.path, doc, e.label.as_bytes(), &text[e.start..]);
+        }
     }
-    out.extend(g.finish());
-    Ok(out)
+
+    /// Adds the node of `value`, as [`value_entry`] gives it.
+    fn value(&mut self, path: PathId, doc: u64, label: &[u8], value: &str) {
+        let mut folded = std::mem::take(&mut self.folded);
+        folded.clear();
+        fold_into(value, &mut folded);
+        let (f, truncated) = cut(&folded);
+        let kind = if FoldedBound::breaks(value, &folded) {
+            APART_ENTRY
+        } else {
+            VALUE_ENTRY
+        };
+        let head = self.buf.len();
+        self.buf.extend_from_slice(&path.to_be_bytes());
+        self.buf.push(kind);
+        put_escaped(&mut self.buf, f.as_bytes());
+        self.buf.extend_from_slice(&[0, 0]);
+        put_doc(&mut self.buf, doc);
+        let at = self.buf.len();
+        self.buf.extend_from_slice(label);
+        let rest = self.buf.len();
+        let mut flags = if truncated { TRUNCATED } else { 0 };
+        if value == folded {
+            self.buf.push(flags);
+        } else {
+            let (v, exact_cut) = cut(value);
+            flags |= HAS_EXACT;
+            if exact_cut {
+                flags |= EXACT_TRUNCATED;
+            }
+            self.buf.push(flags);
+            put_varint(v.len(), &mut self.buf);
+            self.buf.extend_from_slice(v.as_bytes());
+        }
+        self.push([head, at, rest, self.buf.len()]);
+        self.folded = folded;
+    }
+
+    fn push(&mut self, node: [usize; 4]) {
+        self.nodes.push(node);
+    }
+
+    /// The entries of the nodes, sorted by key.
+    fn entries(mut self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let buf = &self.buf;
+        let part = |n: &[usize; 4], i: usize| &buf[n[i]..n[i + 1]];
+        // No head is a prefix of another (values end in `0x00 0x00`,
+        // which escaping never writes inside; document IDs carry their
+        // length), so this is key order, and labels within a head in
+        // document order. Labels are unique, so no two nodes are equal.
+        self.nodes.sort_unstable_by(|a, b| {
+            part(a, 0)
+                .cmp(part(b, 0))
+                .then_with(|| part(a, 1).cmp(part(b, 1)))
+                .then_with(|| part(a, 2).cmp(part(b, 2)))
+        });
+        let mut g = Grouper::default();
+        let mut out: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        for n in &self.nodes {
+            out.extend(g.push(part(n, 0), part(n, 1), part(n, 2)));
+        }
+        out.extend(g.finish());
+        out
+    }
 }
 
 /// Groups a document's nodes, sorted by head and label, into entries:
@@ -562,25 +646,20 @@ fn entries_with(
 struct Grouper {
     open: Option<(Vec<u8>, Vec<u8>)>,
     head_len: usize,
-    prev: OrdPath,
+    /// The last node's label.
+    prev: Vec<u8>,
     more: Vec<u8>,
 }
 
 impl Grouper {
-    fn push(
-        &mut self,
-        head: Vec<u8>,
-        label: OrdPath,
-        entry: Vec<u8>,
-    ) -> Option<(Vec<u8>, Vec<u8>)> {
-        let l = label.as_bytes();
+    fn push(&mut self, head: &[u8], l: &[u8], entry: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         self.more.clear();
-        put_label(self.prev.as_bytes(), l, &mut self.more);
-        self.more.extend_from_slice(&entry);
+        put_label(&self.prev, l, &mut self.more);
+        self.more.extend_from_slice(entry);
         let head_len = self.head_len;
         let closed = match &mut self.open {
             Some((k, list))
-                if k[..head_len] == head[..]
+                if k[..head_len] == *head
                     && list.len() < LIST_BYTES
                     && fits(k, list, &self.more) =>
             {
@@ -588,13 +667,15 @@ impl Grouper {
                 None
             }
             open => {
-                let mut k = head;
+                let mut k = Vec::with_capacity(head.len() + l.len());
+                k.extend_from_slice(head);
                 self.head_len = k.len();
                 k.extend_from_slice(l);
-                open.replace((k, entry))
+                open.replace((k, entry.to_vec()))
             }
         };
-        self.prev = label;
+        self.prev.clear();
+        self.prev.extend_from_slice(l);
         closed
     }
 
@@ -882,17 +963,18 @@ impl<F: Fs + Clone> ValueEntries<F> {
         self.text.close().await?;
         let mut merged = self.sorter.finish().await?;
         let mut g = Grouper::default();
-        while let Some((mut key, value)) = merged.next().await? {
+        while let Some((key, value)) = merged.next().await? {
             let mut at = 0;
             let head_len = varint(&value, &mut at)?;
-            let entry = value[at..].to_vec();
+            let entry = value
+                .get(at..)
+                .ok_or_else(|| corrupt("short sorted value entry"))?;
             let label = key
                 .get(head_len..)
                 .ok_or_else(|| corrupt("short sorted value entry"))?;
-            let label = OrdPath::from_bytes(label)
+            OrdPath::from_bytes(label)
                 .map_err(|e| corrupt(format!("bad label in sorted value entry: {e}")))?;
-            key.truncate(head_len);
-            if let Some((k, v)) = g.push(key, label, entry) {
+            if let Some((k, v)) = g.push(&key[..head_len], label, entry) {
                 f(k, v).await?;
             }
         }
@@ -919,16 +1001,6 @@ struct OpenElement {
 }
 
 impl OpenElement {
-    /// Its entry: a wrapper marker if it holds only elements and
-    /// whitespace, else its string value, the document's text from its
-    /// start on.
-    fn close(self, doc: u64, text: &str) -> (Vec<u8>, OrdPath, Vec<u8>) {
-        if self.is_marker() {
-            return (marker_head(self.path, doc), self.label, Vec::new());
-        }
-        value_entry(self.path, doc, self.label, &text[self.start..])
-    }
-
     /// Whether it gets a wrapper marker rather than its value.
     fn is_marker(&self) -> bool {
         self.has_element && !self.has_text
