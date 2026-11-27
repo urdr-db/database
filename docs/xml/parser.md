@@ -7,8 +7,10 @@ nodes.
 
 ## What it does
 
-- **Tokenizing** is done by `quick-xml` (decision D11). It is fast but
-  lenient, so this crate re-checks everything `quick-xml` lets through:
+- **Tokenizing** of UTF-8 documents in memory is done by our own
+  tokenizer (`src/tokenize.rs`, decision `own-xml-tokenizer`), of streams
+  by `quick-xml` (decision D11); both cut the document the same way. They
+  are fast but lenient, so this crate re-checks everything they let through:
   names, characters, attribute syntax, comments, processing instructions,
   the XML declaration, where text may appear, and so on.
 - **Encodings**: UTF-8, UTF-16 (with byte order mark), ISO-8859-1,
@@ -37,9 +39,13 @@ nodes.
 `Parser::new` reads any stream. A caller that already has the whole
 document as bytes uses `Parser::from_bytes`, as `parse_tree`,
 `parse_document`, `parse_to_events`, `fn:parse-xml` and the XSLT
-engine's readers of source documents and stylesheet modules do. For UTF-8, which most documents are, the tokenizer then reads the
+engine's readers of source documents and stylesheet modules do. For UTF-8, which most documents are, our own tokenizer then reads the
 bytes where they lie: no buffered reader in between, and no copy of each
-tag and text into a buffer before it is checked. Other encodings, and
+tag and text into a buffer before it is checked. It checks UTF-8 once
+for the whole document, finds markup with `memchr` (SIMD, from safe
+code), and gives exactly the pieces, positions and errors `quick-xml`'s
+reader gives for the same bytes, which its unit tests hold it to over
+the files of the XML conformance suite and random documents. Other encodings, and
 XML 1.1 documents (whose line ends are translated before tokenizing), go
 the way of `Parser::new`. Both give the same events, positions and
 errors; `tests/memory.rs` holds them to that.
@@ -96,8 +102,13 @@ open elements sit one after the other in one string, each with the
 length of its prefix and the place of its namespace among the bindings,
 so an element costs no allocation of its own on this road. A handler
 that needs an owned tag calls `StartTag::to_start_element` or
-`NameRef::to_qname`. On the XMark benchmark document (scale 1, 100 MB)
-this road reads about 290 MB/s, against 255 MB/s with owned tags.
+`NameRef::to_qname`. A start tag with attributes reuses the room of
+the previous tag's vectors, and a tag that is a name alone needs none.
+
+On the XMark benchmark document (scale 1, 100 MB), measured on one
+machine, `quick-xml` alone reads about 490 MB/s. This road read 255 MB/s
+with owned tags and `quick-xml` underneath, 290 MB/s with borrowed tags,
+and about 385 MB/s with our own tokenizer.
 
 Most of a document is plain: text with no carriage return, no `]`, no
 control character and nothing near U+FFFE, and tags that are a name
@@ -182,7 +193,8 @@ document is fully normalized (a "should" of XML 1.1).
 
 ## Tests
 
-- `tests/xmlconf.rs` runs the W3C XML conformance suite (xmlts20130923):
+- `tests/xmlconf.rs` runs the W3C XML conformance suite (xmlts20130923),
+  each case both as a stream and from memory:
   every XML 1.0 fifth-edition test, 1,974 in all, and separately, with
   `ParseOptions::xml11`, every XML 1.1 and Namespaces 1.1 test, 266 in
   all (their canonical form starts with the XML declaration and writes

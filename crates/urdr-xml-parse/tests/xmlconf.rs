@@ -5,7 +5,9 @@
 //! parsing fails; a `valid` or `invalid` test passes when parsing succeeds
 //! (the parser does not validate, so invalid documents are still
 //! well-formed). `error` tests may go either way and are not counted.
-//! External entities are loaded from the suite's own files.
+//! External entities are loaded from the suite's own files. Every case
+//! is read both as a stream (`Parser::new`) and from memory
+//! (`Parser::from_bytes`, our own tokenizer), and must pass both ways.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use std::path::{Path, PathBuf};
@@ -200,7 +202,16 @@ fn canonical(events: &[Event], xml11: bool) -> String {
     out
 }
 
-fn parses(dir: &Path, test: &Test, edition: Edition) -> Result<(), String> {
+/// How a test document is read: as a stream (`Parser::new`, tokenized by
+/// `quick-xml`) or from memory (`Parser::from_bytes`, which tokenizes
+/// UTF-8 itself). Every test must give the expected answer both ways.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Road {
+    Stream,
+    Memory,
+}
+
+fn parses(dir: &Path, test: &Test, edition: Edition, road: Road) -> Result<(), String> {
     let bytes = std::fs::read(dir.join(&test.path)).map_err(|e| e.to_string())?;
     let resolver = FileResolver::new(dir);
     let options = ParseOptions {
@@ -210,7 +221,11 @@ fn parses(dir: &Path, test: &Test, edition: Edition) -> Result<(), String> {
         xml11: edition == Edition::Xml11,
         ..ParseOptions::default()
     };
-    let mut parser = Parser::new(bytes.as_slice(), options).map_err(|e| e.to_string())?;
+    let mut parser = match road {
+        Road::Stream => Parser::new(bytes.as_slice(), options),
+        Road::Memory => Parser::from_bytes(&bytes, options),
+    }
+    .map_err(|e| e.to_string())?;
     let mut events = Vec::new();
     while let Some(e) = parser.next_event().map_err(|e| e.to_string())? {
         events.push(e);
@@ -266,25 +281,30 @@ fn run_suite(edition: Edition) {
             if test.kind == "error" {
                 continue;
             }
-            let result = parses(&dir, &test, edition);
-            let ok = match test.kind.as_str() {
-                "not-wf" => result.is_err(),
-                _ => result.is_ok(),
-            };
             counted += 1;
             let entry = by_kind.entry(test.kind.clone()).or_default();
             entry.1 += 1;
+            let mut ok = true;
+            for road in [Road::Stream, Road::Memory] {
+                let result = parses(&dir, &test, edition, road);
+                let right = match test.kind.as_str() {
+                    "not-wf" => result.is_err(),
+                    _ => result.is_ok(),
+                };
+                if !right {
+                    ok = false;
+                    failures.push(format!(
+                        "{} {} ({}, {road:?}): {}",
+                        test.kind,
+                        test.id,
+                        test.path,
+                        result.err().unwrap_or_else(|| "parsed".into())
+                    ));
+                }
+            }
             if ok {
                 passed += 1;
                 entry.0 += 1;
-            } else {
-                failures.push(format!(
-                    "{} {} ({}): {}",
-                    test.kind,
-                    test.id,
-                    test.path,
-                    result.err().unwrap_or_else(|| "parsed".into())
-                ));
             }
         }
     }
