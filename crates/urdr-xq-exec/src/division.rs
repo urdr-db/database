@@ -63,9 +63,22 @@
 //!   turn that waits to come to the front is let go the same way, so it
 //!   never does the step it waited for.
 //!
-//! The helpers leave a turn for the front to run in place
-//! ([`Turns::kept`]), so that the front computes as much as a helper and
-//! does not come to a turn that still runs.
+//! The threads take the turns in *runs* ([`Loop::run`]): one turn where
+//! the turns are long, as many short turns as make a run worth handing
+//! over ([`run_of`]). A run is taken, recorded on one tape and handed on
+//! as one.
+//!
+//! The helpers leave a run for the front to run in place
+//! ([`Turns::kept`]), so that the front computes as much as a helper. A
+//! helper that ends a run takes the next before the front has woken to
+//! hand that run on, so a front that only waited where it comes to a run
+//! that still runs would wait for one run after another and compute
+//! nothing: a loop on two threads would be run by one, with a wake for
+//! every run. Whenever the front would wait it therefore keeps the next
+//! run no one has begun ([`Loop::keep`]), and when it begins a run in
+//! place with the helpers already ahead of it, it keeps the next one
+//! then. Only where the helpers are a whole window ahead does it keep
+//! none: the loop then waits for what the front hands on.
 //!
 //! A turn in place and a turn apart compute the same things in the same
 //! order. They differ in how a node a constructor makes reaches the
@@ -97,7 +110,8 @@ const TAPE: usize = 1024;
 
 /// How many turns may be begun and not yet handed on: what the tapes of
 /// a loop may hold together when an early turn takes much longer than
-/// the turns after it.
+/// the turns after it. A loop whose runs are long may have twice its
+/// threads' runs begun instead ([`Loop::window`]).
 const WINDOW: usize = 64;
 
 /// The default of [`DynamicContext::cores_from`]: the fewest checks of
@@ -256,7 +270,7 @@ impl Permits {
 /// and nothing is recorded.
 #[derive(Default)]
 pub(crate) struct Apart {
-    /// The loop and the turn.
+    /// The loop and the run of turns the turn is in ([`Turns`]).
     turn: RefCell<Option<(Arc<Loop>, usize)>>,
     /// What the turn has given and not handed on.
     tape: RefCell<Vec<Entry>>,
@@ -482,8 +496,8 @@ pub(crate) enum Out<'o> {
 /// What takes the turns of a loop: see [`Out`].
 pub(crate) type Taker<'t, 'a> = &'t mut dyn FnMut(&mut Run<'a>, Out<'_>) -> R<Flow>;
 
-/// One turn of a divided loop, from when a thread takes it until the
-/// front has handed it on.
+/// One run of turns of a divided loop, from when a thread takes it
+/// until the front has handed it on.
 enum Slot {
     /// A helper runs it.
     Running,
@@ -504,16 +518,23 @@ enum Slot {
     Done { tape: Vec<Entry>, out: R<()> },
 }
 
-/// Where the turns of a divided loop are.
+/// Where the turns of a divided loop are. A thread takes the turns in
+/// *runs* of [`Loop::run`] turns, one after another: a run is what is
+/// taken, recorded on one tape and handed on, so that a loop of very
+/// many short turns does not pay for a hand-over per turn. Runs are
+/// counted from 0, from the first turn of the loop that is divided.
 struct Turns {
-    /// The earliest turn not yet handed on.
+    /// The earliest run not yet handed on.
     front: usize,
-    /// The earliest turn no thread has taken.
+    /// The earliest run no thread has taken.
     next: usize,
-    /// How many turns there are.
+    /// How many runs there are.
     len: usize,
-    /// The turns from `front` up to `next`.
+    /// The runs from `front` up to `next`.
     slots: VecDeque<Slot>,
+    /// How many threads wait for the turns to change ([`Loop::wait`]):
+    /// with none, a change is told to no one.
+    waiting: usize,
     /// The loop has ended: with every turn handed on, or early.
     over: bool,
     /// How many helpers the loop has.
@@ -523,20 +544,28 @@ struct Turns {
     working: usize,
     /// One of them panicked.
     panicked: bool,
-    /// The turn the helpers leave for the front. While the front runs a
-    /// turn in place each helper runs about one turn too, and their
-    /// tapes are what the front finds next. Were the turn after those
-    /// taken by a helper as well, the front would come to it while it
-    /// still ran and wait: so that turn is kept for the front, which
-    /// then works as much as a helper does.
+    /// The run the helpers leave for the front, when no helper has come
+    /// to it yet. While the front runs a run in place each helper runs
+    /// about one run too, and their tapes are what the front finds
+    /// next. Were the run after those taken by a helper as well, the
+    /// front would come to it while it still ran and wait: so that run
+    /// is kept for the front, which then works as much as a helper
+    /// does. A run that is kept at once has a slot ([`Slot::Kept`],
+    /// [`Loop::keep`]) and is not named here.
     kept: Option<usize>,
 }
 
 /// A loop whose turns several threads run: what they tell each other.
 pub(crate) struct Loop {
     turns: Mutex<Turns>,
-    /// Told whenever `turns` changes.
+    /// Told when `turns` changes and a thread waits for that.
     changed: Condvar,
+    /// The first turn of the loop that is divided, how many turns a run
+    /// has (the last run may have fewer), and how many turns the loop
+    /// has.
+    first: usize,
+    run: usize,
+    total: usize,
     /// Left when the loop ends early.
     left: Arc<Left>,
     /// The run's shares, which waiting threads lend.
@@ -555,22 +584,58 @@ impl Loop {
     }
 
     /// Waits until the turns change, or a tick has passed.
-    fn wait<'l>(&'l self, turns: MutexGuard<'l, Turns>) -> MutexGuard<'l, Turns> {
-        self.permits.lent(|| {
+    fn wait<'l>(&'l self, mut turns: MutexGuard<'l, Turns>) -> MutexGuard<'l, Turns> {
+        turns.waiting += 1;
+        let mut turns = self.permits.lent(|| {
             self.changed
                 .wait_timeout(turns, TICK)
                 .map_or_else(|e| e.into_inner().0, |(turns, _)| turns)
-        })
+        });
+        turns.waiting -= 1;
+        turns
     }
 
-    /// The next turn for a helper, or `None` when none is left for it.
+    /// Tells the threads that wait for the turns to change, which
+    /// `turns` has just been changed for. The lock is let go first.
+    fn tell(&self, turns: MutexGuard<'_, Turns>) {
+        let waiting = turns.waiting > 0;
+        drop(turns);
+        if waiting {
+            self.changed.notify_all();
+        }
+    }
+
+    /// The turns of run `run`.
+    fn turns_of(&self, run: usize) -> std::ops::Range<usize> {
+        let from = self.first + run * self.run;
+        from..(from + self.run).min(self.total)
+    }
+
+    /// How many runs may be begun and not yet handed on: [`WINDOW`]
+    /// turns, and no fewer runs than two for each thread.
+    fn window(&self, helpers: usize) -> usize {
+        (WINDOW / self.run).max(2 * (helpers + 1))
+    }
+
+    /// Keeps the next run no thread has begun for the thread that came
+    /// to the loop, if there is one: no helper takes it, and the front
+    /// runs it in place when it has handed on the runs before it.
+    fn keep(&self, turns: &mut Turns) {
+        turns.kept = None;
+        if turns.next < turns.len {
+            turns.next += 1;
+            turns.slots.push_back(Slot::Kept);
+        }
+    }
+
+    /// The next run for a helper, or `None` when none is left for it.
     fn claim(&self) -> Option<usize> {
         let mut turns = self.lock();
         loop {
             if turns.over || turns.next >= turns.len {
                 return None;
             }
-            if turns.next - turns.front < WINDOW {
+            if turns.next - turns.front < self.window(turns.helpers) {
                 let turn = turns.next;
                 turns.next += 1;
                 if turns.kept == Some(turn) {
@@ -584,23 +649,23 @@ impl Loop {
         }
     }
 
-    /// A helper's turn has ended.
-    fn done(&self, turn: usize, tape: Vec<Entry>, out: R<()>) {
+    /// A helper's run has ended: with its last turn, or with the error
+    /// of the turn it stopped at.
+    fn done(&self, run: usize, tape: Vec<Entry>, out: R<()>) {
         let mut turns = self.lock();
         if turns.over {
             return;
         }
-        let at = turn - turns.front;
+        let at = run - turns.front;
         if let Some(slot) = turns.slots.get_mut(at) {
             *slot = Slot::Done { tape, out };
         }
-        drop(turns);
-        self.changed.notify_all();
+        self.tell(turns);
     }
 
-    /// A helper hands on the tape of its turn so far and waits until
-    /// the front has taken it and, with `front`, has come to the front
-    /// itself.
+    /// A helper hands on the tape of its run of turns so far (`turn` is
+    /// the run) and waits until the front has taken it and, with
+    /// `front`, has come to the front itself.
     fn ask(
         &self,
         turn: usize,
@@ -615,7 +680,9 @@ impl Loop {
             if let Some(slot) = turns.slots.get_mut(at) {
                 *slot = Slot::Asking { tape, front };
             }
-            self.changed.notify_all();
+            if turns.waiting > 0 {
+                self.changed.notify_all();
+            }
         }
         loop {
             if turns.over {
@@ -698,12 +765,15 @@ impl<'a> Run<'a> {
         let mut work = 0u64;
         for turn in 0..items.len() {
             let rest = items.len() - turn;
-            if cores > 1 && rest >= 2 && worth(ctx.cores_from.unwrap_or(REST), work, turn, rest) {
+            let from = ctx.cores_from.unwrap_or(REST);
+            if cores > 1 && rest >= 2 && worth(from, work, turn, rest) {
+                let run = run_of(from, work, turn, rest, cores);
                 let permits = self.cx.q.permits();
-                let helpers = permits.take((cores - 1).min(rest - 1));
+                let helpers = permits.take((cores - 1).min(rest.div_ceil(run) - 1));
                 if helpers > 0 {
                     let under = scope.place();
-                    return self.divided(all, turn, each, taker, &under, &mut scope, helpers);
+                    let part = (turn, run);
+                    return self.divided(all, part, each, taker, &under, &mut scope, helpers);
                 }
             }
             let before = ctx.interrupt.checks();
@@ -717,14 +787,15 @@ impl<'a> Run<'a> {
         Ok(Flow::More)
     }
 
-    /// [`Self::turns`] from turn `first` on, with `helpers` threads
-    /// started for the loop, whose shares of the run are taken already.
+    /// [`Self::turns`] from turn `first` on in runs of `run` turns, with
+    /// `helpers` threads started for the loop, whose shares of the run
+    /// are taken already.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
     fn divided(
         &mut self,
         items: &Sequence,
-        first: usize,
+        (first, run): (usize, usize),
         each: &Each<'_>,
         taker: Taker<'_, 'a>,
         under: &Place,
@@ -737,10 +808,11 @@ impl<'a> Run<'a> {
         let left = Left::inside(ctx.interrupt.part_of().cloned());
         let lp = Arc::new(Loop {
             turns: Mutex::new(Turns {
-                front: first,
-                next: first,
-                len: items.len(),
+                front: 0,
+                next: 0,
+                len: (items.len() - first).div_ceil(run),
                 slots: VecDeque::new(),
+                waiting: 0,
                 over: false,
                 helpers,
                 working: helpers,
@@ -748,6 +820,9 @@ impl<'a> Run<'a> {
                 kept: None,
             }),
             changed: Condvar::new(),
+            first,
+            run,
+            total: items.len(),
             left: Arc::clone(&left),
             permits: Arc::clone(&permits),
             made: AtomicU64::new(0),
@@ -805,8 +880,9 @@ impl<'a> Run<'a> {
     }
 
     /// What the thread that came to a divided loop does: it hands on
-    /// what the helpers' turns gave, in the order of the turns, and runs
-    /// in place the earliest turn whenever no helper has taken it.
+    /// what the helpers' runs of turns gave, in the order of the turns,
+    /// and runs in place the earliest run whenever no helper has taken
+    /// it.
     fn front(
         &mut self,
         lp: &Loop,
@@ -838,22 +914,34 @@ impl<'a> Run<'a> {
                 false
             };
             if here {
-                let turn = turns.front;
-                // The turn this thread comes to when every helper has
-                // run a turn meanwhile is kept for it, unless the
-                // helpers are further ahead than that already.
-                let next = turn + turns.helpers + 1;
-                turns.kept = (next >= turns.next && next < turns.len).then_some(next);
+                let run = turns.front;
+                // The run this thread comes to when every helper has
+                // run one meanwhile is kept for it. Where the helpers
+                // are further ahead than that already, the next run no
+                // one has begun is, unless they are a whole window
+                // ahead: then this thread is the one the loop waits
+                // for, and it only hands on until it has caught up.
+                let next = run + turns.helpers + 1;
+                if next >= turns.next {
+                    turns.kept = (next < turns.len).then_some(next);
+                } else if turns.next - turns.front < lp.window(turns.helpers) {
+                    lp.keep(&mut turns);
+                } else {
+                    turns.kept = None;
+                }
                 drop(turns);
-                scope.turn(turn_number(turn));
-                self.begin_turn(each, &items[turn], turn)?;
-                if taker(self, Out::Here(scope))? == Flow::Stop {
-                    return Ok(Flow::Stop);
+                for turn in lp.turns_of(run) {
+                    scope.turn(turn_number(turn));
+                    self.begin_turn(each, &items[turn], turn)?;
+                    if taker(self, Out::Here(scope))? == Flow::Stop {
+                        return Ok(Flow::Stop);
+                    }
                 }
                 turns = lp.lock();
                 turns.slots.pop_front();
                 turns.front += 1;
-                lp.changed.notify_all();
+                lp.tell(turns);
+                turns = lp.lock();
                 continue;
             }
             let Some(slot) = turns.slots.front_mut() else {
@@ -872,7 +960,9 @@ impl<'a> Run<'a> {
                     turns = lp.lock();
                     turns.slots.pop_front();
                     turns.front += 1;
-                    lp.changed.notify_all();
+                    if turns.waiting > 0 {
+                        lp.changed.notify_all();
+                    }
                 }
                 Slot::Asking { tape, front } => {
                     drop(turns);
@@ -889,10 +979,19 @@ impl<'a> Run<'a> {
                     if let Some(slot) = turns.slots.front_mut() {
                         *slot = Slot::Granted;
                     }
-                    lp.changed.notify_all();
+                    if turns.waiting > 0 {
+                        lp.changed.notify_all();
+                    }
                 }
                 waiting => {
                     *slot = waiting;
+                    // A helper that ends its run takes the next before
+                    // this thread has woken. So that this thread does
+                    // not only wait for one run after another, a run is
+                    // kept for it to run in place when it comes to it.
+                    if !turns.slots.iter().any(|slot| matches!(slot, Slot::Kept)) {
+                        lp.keep(&mut turns);
+                    }
                     turns = lp.wait(turns);
                     ctx.interrupt.look(each.at)?;
                 }
@@ -944,6 +1043,29 @@ fn worth(from: u64, work: u64, done: usize, rest: usize) -> bool {
     let (done, rest) = (done as u64, rest as u64);
     work.saturating_mul(TURNS) >= from.saturating_mul(done)
         && work.saturating_mul(rest) / done >= from
+}
+
+/// How many turns the threads of a loop take at a time
+/// ([`Turns`]), for a loop that is divided when its first `done` turns
+/// have made `work` checks of the stop signal and `rest` turns are still
+/// to come, for `threads` threads.
+///
+/// A run is to make about half the checks from which threads are worth
+/// starting (`from`): handing a run on costs a lock or two and at times
+/// a thread that must be woken, which a turn of a few dozen checks does
+/// not earn by itself. So a loop of long turns has runs of one turn, as
+/// has a loop whose division was asked for whatever its turns do
+/// (`from` zero). A run is never so long that the threads would not
+/// each get several of what is left.
+fn run_of(from: u64, work: u64, done: usize, rest: usize, threads: usize) -> usize {
+    if from == 0 || done == 0 {
+        return 1;
+    }
+    let turn = (work / done as u64).max(1);
+    let most = (rest / (4 * threads.max(1))).max(1);
+    usize::try_from(from / 2 / turn)
+        .unwrap_or(usize::MAX)
+        .clamp(1, most)
 }
 
 /// What a helper is asked to do: the turns of one loop that no other
@@ -1208,24 +1330,37 @@ fn help(own: &mut Own, job: &Job) {
     let mut run = Run::new(cx, frame);
     let mut scope = Place::enter_turns(seed.under());
     let items = items.as_slice();
-    while let Some(turn) = lp.claim() {
-        *apart.turn.borrow_mut() = Some((Arc::clone(lp), turn));
-        apart.at_front.set(false);
-        scope.turn(turn_number(turn));
-        let item = items[turn].to_local_in(&mut Reading::with(&crossed));
-        let out = run.begin_turn(&each, &item, turn).and_then(|()| {
-            run.push(&each.turn.body, &mut |run, item| {
-                run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
-            })
-            .map(|_| ())
-        });
-        let mut tape = std::mem::take(&mut *apart.tape.borrow_mut());
-        let updates = std::mem::take(&mut *run.cx.q.pending.borrow_mut());
-        if !updates.is_empty() {
-            tape.push(Entry::Updates(updates.to_sent()));
+    while let Some(taken) = lp.claim() {
+        *apart.turn.borrow_mut() = Some((Arc::clone(lp), taken));
+        // The turns of the run, one after another on one tape, up to
+        // the first that fails: the front hands the tape on and raises
+        // that error where one thread would.
+        let mut out = Ok(());
+        for turn in lp.turns_of(taken) {
+            // A turn is behind until it has come to the front itself.
+            apart.at_front.set(false);
+            scope.turn(turn_number(turn));
+            let item = items[turn].to_local_in(&mut Reading::with(&crossed));
+            out = run.begin_turn(&each, &item, turn).and_then(|()| {
+                run.push(&each.turn.body, &mut |run, item| {
+                    run.cx.q.apart().give(item, run.cx.q.ctx, each.at)
+                })
+                .map(|_| ())
+            });
+            let updates = std::mem::take(&mut *run.cx.q.pending.borrow_mut());
+            if !updates.is_empty() {
+                apart
+                    .tape
+                    .borrow_mut()
+                    .push(Entry::Updates(updates.to_sent()));
+            }
+            if out.is_err() {
+                break;
+            }
         }
+        let tape = std::mem::take(&mut *apart.tape.borrow_mut());
         *apart.turn.borrow_mut() = None;
-        lp.done(turn, tape, out);
+        lp.done(taken, tape, out);
     }
     lp.made.fetch_add(
         urdr_xdm::TreeId::made_here().wrapping_sub(made),
@@ -1255,5 +1390,122 @@ impl Cx<'_> {
     /// one of them builds is worth giving to the others.
     pub(crate) fn shares_indexes(&self) -> bool {
         self.q.ctx.cores.is_some_and(|n| n.get() > 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A loop of long turns is taken turn by turn, a loop of short ones
+    /// in runs that make about half the checks threads are worth
+    /// starting from, and never in runs so long that a thread would get
+    /// only one or two of what is left.
+    #[test]
+    fn short_turns_are_taken_in_runs() {
+        // Asked for whatever the turns do, or nothing measured yet.
+        assert_eq!(run_of(0, 4000, 100, 90_000, 4), 1);
+        assert_eq!(run_of(REST, 0, 0, 90_000, 4), 1);
+        // Turns of 40 checks: 51 of them make 2048.
+        assert_eq!(run_of(REST, 4000, 100, 90_000, 4), 51);
+        // The shortest turns a loop is divided for (worth() asks for
+        // REST / TURNS checks a turn) give the longest runs.
+        assert_eq!(run_of(REST, 3200, 100, 90_000, 2), 64);
+        // Long turns.
+        assert_eq!(run_of(REST, 300_000, 100, 90_000, 4), 1);
+        assert_eq!(run_of(REST, 1_000_000, 10, 90_000, 4), 1);
+        // Few turns left: each of four threads is to get four runs.
+        assert_eq!(run_of(REST, 4000, 100, 160, 4), 10);
+        assert_eq!(run_of(REST, 4000, 100, 15, 4), 1);
+        // A lower threshold shortens the runs with it.
+        assert_eq!(run_of(64, 100, 100, 90_000, 3), 32);
+    }
+
+    /// The turns of the runs are the turns of the loop from the first
+    /// that is divided, each once, the last run with what is left.
+    #[test]
+    fn the_runs_cover_the_turns_once() {
+        let lp = Loop {
+            turns: Mutex::new(Turns {
+                front: 0,
+                next: 0,
+                len: (103usize - 7).div_ceil(10),
+                slots: VecDeque::new(),
+                waiting: 0,
+                over: false,
+                helpers: 3,
+                working: 0,
+                panicked: false,
+                kept: None,
+            }),
+            changed: Condvar::new(),
+            first: 7,
+            run: 10,
+            total: 103,
+            left: Left::inside(None),
+            permits: Arc::new(Permits::new(std::num::NonZeroUsize::new(4), None)),
+            made: AtomicU64::new(0),
+        };
+        let runs = lp.lock().len;
+        assert_eq!(runs, 10);
+        let turns: Vec<usize> = (0..runs).flat_map(|run| lp.turns_of(run)).collect();
+        assert_eq!(turns, (7..103).collect::<Vec<_>>());
+        assert_eq!(lp.turns_of(9), 97..103);
+        // Sixty-four turns may be begun and not handed on, and no fewer
+        // runs than two for each thread.
+        assert_eq!(lp.window(3), 8);
+        assert_eq!(lp.window(0), 6);
+    }
+
+    /// A front that would wait for a helper's run keeps the next run:
+    /// the helper that ends its run does not take that one, so the
+    /// front has a run of its own to compute when it has woken.
+    #[test]
+    fn the_front_keeps_a_run_where_it_would_wait() {
+        let lp = Loop {
+            turns: Mutex::new(Turns {
+                front: 0,
+                next: 0,
+                len: 6,
+                slots: VecDeque::new(),
+                waiting: 0,
+                over: false,
+                helpers: 1,
+                working: 0,
+                panicked: false,
+                kept: None,
+            }),
+            changed: Condvar::new(),
+            first: 0,
+            run: 1,
+            total: 6,
+            left: Left::inside(None),
+            permits: Arc::new(Permits::new(std::num::NonZeroUsize::new(2), None)),
+            made: AtomicU64::new(0),
+        };
+        // The helper is first at the loop, and the front comes to a run
+        // that still runs.
+        assert_eq!(lp.claim(), Some(0));
+        lp.keep(&mut lp.lock());
+        // The helper ends its run and takes the next but one.
+        lp.done(0, Vec::new(), Ok(()));
+        assert_eq!(lp.claim(), Some(2));
+        {
+            let turns = lp.lock();
+            assert!(matches!(turns.slots[0], Slot::Done { .. }));
+            assert!(matches!(turns.slots[1], Slot::Kept));
+            assert!(matches!(turns.slots[2], Slot::Running));
+            assert_eq!(turns.next, 3);
+        }
+        // A run named ahead of the helpers is passed over the same way.
+        lp.lock().kept = Some(3);
+        assert_eq!(lp.claim(), Some(4));
+        assert!(matches!(lp.lock().slots[3], Slot::Kept));
+        // After the last run nothing is kept, and nothing is left to
+        // take.
+        assert_eq!(lp.claim(), Some(5));
+        lp.keep(&mut lp.lock());
+        assert_eq!(lp.lock().slots.len(), 6);
+        assert_eq!(lp.claim(), None);
     }
 }
