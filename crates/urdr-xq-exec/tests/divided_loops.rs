@@ -839,3 +839,72 @@ fn a_helper_goes_on_as_one_thread_would_whatever_the_last_loop_did() {
     assert_eq!(lines[4], "true()", "{result}");
     assert_eq!(&lines[25..28], ["18", "-10", "1069"], "{result}");
 }
+
+/// A loop of very many short turns is taken in runs of turns, not turn
+/// by turn (how many turns a run has follows from the work of a turn and
+/// from `cores_from`). What the runs give together is what one thread
+/// gives: the items in order, the trace lines, the names of the nodes,
+/// the error of a turn in the middle of a run with what the turns before
+/// it gave, the item a taker stops at, and a global variable that is
+/// first read deep inside a run.
+#[test]
+fn a_loop_of_many_short_turns_is_taken_in_runs() {
+    let q = "declare variable $late := count(for $i in 1 to 40 return <n/>) + 2;
+         declare function local:all($s) {
+           for $x at $p in $s
+           return <t p='{$p}'>{ $x * 2 + (if ($x mod 700 eq 0) then $late else 0) }</t>
+         };
+         declare function local:some($s) {
+           for $x in $s
+           return (if ($x mod 997 eq 0) then trace($x, 'at') else (), $x mod 13)
+         };
+         declare function local:fails($s, $at) {
+           for $x in $s
+           return if ($x eq $at) then error(xs:QName('local:e'), 'no', $x) else <ok>{ $x }</ok>
+         };
+         declare function local:tried($s, $at) {
+           try { count(local:fails($s, $at)) } catch * { -$err:value }
+         };
+         declare function local:first($s, $n) {
+           subsequence(for $x in $s return <f>{ $x }</f>, 1, $n)
+         };
+         let $all := local:all(1 to 6000)
+         return (
+           count($all),
+           string-join($all[position() = (1, 700, 1400, 5999, 6000)] ! string(.), ' '),
+           string-join($all[position() = (1, 2, 3001, 6000)] ! generate-id(.), ' '),
+           sum(local:some(1 to 5000)),
+           local:tried(1 to 4000, 2345),
+           local:tried(1 to 4000, 1),
+           local:tried(1 to 4000, 4000),
+           count(local:first(1 to 9000, 1234)),
+           string(local:first(1 to 9000, 1234)[last()])
+         )";
+    let one = outcome(q, (Some(1), None));
+    let (result, traces) = &one;
+    let result = result.as_ref().unwrap();
+    let lines: Vec<&str> = result.lines().collect();
+    assert_eq!(lines[0], "6000", "{result}");
+    assert_eq!(lines[1], "\"2 1442 2842 11998 12000\"", "{result}");
+    assert_eq!(
+        &lines[3..],
+        ["44943", "-2345", "-1", "-4000", "1234", "\"1234\""]
+    );
+    assert_eq!(
+        traces,
+        &["at: 997", "at: 1994", "at: 2991", "at: 3988", "at: 4985"]
+    );
+    for round in 0..2 {
+        for way in [
+            (Some(2), Some(64)),
+            (Some(4), Some(64)),
+            (Some(3), Some(512)),
+            (Some(4), Some(16)),
+            (Some(2), Some(4096)),
+            (Some(2), None),
+            (Some(4), None),
+        ] {
+            assert_eq!(outcome(q, way), one, "{way:?}, round {round}");
+        }
+    }
+}

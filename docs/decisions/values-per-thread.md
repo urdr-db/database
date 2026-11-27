@@ -204,10 +204,27 @@ after its second part, and the engine's default and the request option
 
      On four threads nine of the ten are level with one thread or
      faster; `number` is 17% slower, and on two threads `number` and
-     `keys` are much slower than on one. Those two have loops of very
-     many short turns, and what is left there is not a count: each
-     turn is handed from thread to thread by itself (about two system
-     calls a turn). That is the next thing to change.
+     `keys` are much slower than on one. What is left there is not a
+     count. In a divided loop the thread that came to the loop had
+     stopped running turns itself: a helper that ends a turn takes the
+     next before that thread has woken, so it only waited for one turn
+     after another and handed them on (in `keys`, 29 of 2,446 turns
+     run in place and 2,312 waits). On two threads that is one thread
+     working and a wake for every turn.
+   - **The front keeps its share.** Done, in `division.rs`: the thread
+     that came to the loop keeps a run for itself whenever it would
+     wait, and the threads take short turns in runs. Fastest
+     transformation in ms on one / two / four threads after it:
+     `odd2odd` 899 / 806 / 661, `odd2relax` 678 / 464 / 327, TEI to
+     HTML 5201 / 2775 / 1793, identity 202 / 208 / 209, group
+     960 / 974 / 888, sort 1228 / 1245 / 1205, keys 115 / 115 / 99,
+     number 558 / 616 / 520, templates 168 / 127 / 67, stream
+     6 / 6 / 6. Two threads are now level with one or faster on all
+     but `number` (10% slower). `number` takes 41% more instructions
+     on four threads than on one: every thread reads the tables
+     `xsl:number` keeps (one per parent, and one per tree) into its
+     own form, which rebuilds each map. That is the next thing to
+     change.
    - **Variable bindings.** Done. The list of a call's local
      variables (`eval::Env`) was the last shared count that held
      values of one thread; it is a count of the thread now, and
@@ -217,7 +234,7 @@ after its second part, and the engine's default and the request option
      name are the same thing in a plan, in a value and in the sent
      form, so they keep the count that may be shared. Whether the
      threads meet on those counts often enough to matter is measured
-     once the loops of short turns are changed.
+     once the tables of `xsl:number` are read without a copy.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 

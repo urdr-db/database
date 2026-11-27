@@ -2100,7 +2100,14 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   helper is a thread of the run: it is started when a loop needs one
   and none is free, and when the loop ends it waits for the run's next
   loop (`division::Helpers`).
-- From then on a helper takes the next turn no one has taken and runs
+- From then on the threads take the turns in *runs*: one turn where
+  the turns are long, and where they are short as many as make about
+  half the checks from which threads are worth starting, so that a loop
+  of very many short turns does not pay for a hand-over per turn. A run
+  is never so long that the threads would not each get several of what
+  is left. What is said of a turn below holds for a run: it is taken,
+  recorded and handed on as one.
+- A helper takes the next turn no one has taken and runs
   it *apart*: it keeps what the turn gives on a *tape*, in order: the
   items, what `fn:trace` wrote, and at the end the updates the turn
   asked for. The thread that came to the loop is the *front*. It hands
@@ -2114,8 +2121,14 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   front, which runs it in place when it gets there. Without that the
   front would come to a turn a helper is still running and wait, and a
   loop on two threads would be run by one. When the helpers are further
-  ahead than that already, no turn is kept: the front has tapes enough
-  to hand on.
+  ahead than that already, the front keeps the next turn no one has
+  begun, and it does the same whenever it would wait for a turn a
+  helper still runs. A helper that ends a turn takes the next one
+  before the front has woken, so a front that kept nothing there would
+  wait for one turn after another and compute nothing itself: that made
+  two threads slower than one. Only when the helpers are a whole window
+  of turns ahead does the front keep none: the loop then waits for what
+  the front hands on.
 
 A loop inside a turn is divided the same way, by the thread that runs
 the turn, which is then the front of that loop.
