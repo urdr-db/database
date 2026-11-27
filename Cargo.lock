@@ -3344,6 +3344,7 @@ name = "urdr-xml-parse"
 version = "0.4.0"
 dependencies = [
  "encoding_rs",
+ "memchr",
  "proptest",
  "quick-xml",
  "urdr-xdm",

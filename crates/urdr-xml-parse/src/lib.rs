@@ -35,6 +35,7 @@ mod dtd;
 mod encoding;
 mod error;
 mod parser;
+mod tokenize;
 pub mod tree;
 pub mod uri;
 

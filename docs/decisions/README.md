@@ -77,6 +77,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`offline-validation`](offline-validation.md) | 2026-11-24 | Studio validates documents without a server by running Urdr's own validators compiled to WebAssembly (`urdr-validate-wasm`), sharing the server's checking rules from `urdr_xml_validate::check` |
 | [`output-precedence`](output-precedence.md) | 2026-11-21 | Server results follow the query's output declarations unless the request sets a method or parameter explicitly |
 | [`own-privileges`](own-privileges.md) | 2026-11-21 | Any user may read their own roles and grants with `ShowPrivileges`, so clients offer only what they may do |
+| [`own-xml-tokenizer`](own-xml-tokenizer.md) | 2026-11-27 | UTF-8 documents in memory are tokenized by our own safe-Rust tokenizer (SIMD search through `memchr`), which gives exactly what `quick-xml` gave; streams keep `quick-xml` |
 | [`page-cache-size`](page-cache-size.md) | 2026-11-20 | Each database caches up to 1 GiB of pages by default, configurable per server |
 | [`page-check-once`](page-check-once.md) | 2026-11-25 | A B+tree page is checked in full once for each version of its bytes, remembered by a mark in the buffer manager that every change clears, instead of on every access |
 | [`parallel-builds`](parallel-builds.md) | 2026-11-21 | Bulk loads and index builds may use several CPU cores: helper threads do work that needs no storage, and the database thread applies their results in document order, so what is stored is the same |
