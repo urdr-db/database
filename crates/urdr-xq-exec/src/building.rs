@@ -123,18 +123,24 @@ impl<'a> Run<'a> {
                     content,
                     copy: within,
                 } if within.preserve && within.inherit && b.takes_document(self.cx.scope()) => {
+                    // A node built in place takes the count a tree of
+                    // its own would take, so that the trees made after
+                    // it have the same places either way.
+                    urdr_xdm::Place::skip();
                     *previous_atomic = false;
                     b.leading_ends(w.copy, w.at)
                         .map_err(|e| placed(e, &self.cx, w.outer))?;
                     self.build_document(content, *within, b)
                 }
                 StepKind::Element { .. } => {
+                    urdr_xdm::Place::skip();
                     *previous_atomic = false;
                     b.leading_ends(w.copy, w.at)
                         .map_err(|e| placed(e, &self.cx, w.outer))?;
                     self.element(step, b, true)
                 }
                 StepKind::Attribute { .. } | StepKind::Text(_) => {
+                    urdr_xdm::Place::skip();
                     self.build_node(step, b, w, previous_atomic)
                 }
                 _ => self.items(step, b, w, previous_atomic),
@@ -427,16 +433,25 @@ impl<'a> Run<'a> {
         match &step.kind {
             StepKind::Empty => Ok(()),
             StepKind::Old { op, reads } => self.with_old(reads, |cx| b.content(op, cx, copy)),
-            StepKind::Element { .. } => self.element(step, b, false),
+            // Every constructor takes one count when it begins, also
+            // one its parent's constructor holds directly.
+            StepKind::Element { .. } => {
+                urdr_xdm::Place::skip();
+                self.element(step, b, false)
+            }
             StepKind::Attribute { name, value } => {
+                urdr_xdm::Place::skip();
                 let name = attribute_name(name, &self.cx, step.span)?;
                 let value = self.parts(value)?;
                 b.attribute(name, &value, step.span)
             }
-            StepKind::Text(content) => match self.joined(content)? {
-                Some(text) => b.text(&text, step.span),
-                None => Ok(()),
-            },
+            StepKind::Text(content) => {
+                urdr_xdm::Place::skip();
+                match self.joined(content)? {
+                    Some(text) => b.text(&text, step.span),
+                    None => Ok(()),
+                }
+            }
             kind => {
                 let mut previous_atomic = false;
                 let outer = self.cx.scope.clone();

@@ -1111,3 +1111,27 @@ fn a_location_hint_for_a_namespace_the_schema_has_is_not_needed() {
         "{errors:?}"
     );
 }
+
+/// A validated tree is a new tree, and so is its copy without types: made
+/// where a query's work is divided, each has a place of its own there
+/// (`urdr_xdm::place`), like the tree it was made from.
+#[test]
+fn a_validated_tree_made_in_a_scope_has_a_place() {
+    let schema = schema(SCHEMA);
+    let outside = xsd::validate(&schema, &doc(&instance(VALID))).unwrap();
+    assert!(outside.tree().place().is_none());
+    let under = urdr_xdm::Place::new(&[1_000_000_021, 6]);
+    let scope = urdr_xdm::Place::enter(&under);
+    let parsed = doc(&instance(VALID));
+    let valid = xsd::validate(&schema, &parsed).unwrap();
+    let untyped = urdr_xdm::strip_type_annotations(&valid);
+    drop(scope);
+    let place = |n: &NodeHandle| n.tree().place().unwrap().numbers().to_vec();
+    assert_eq!(place(&parsed), [1_000_000_021, 6, 0]);
+    assert_eq!(place(&valid), [1_000_000_021, 6, 1]);
+    assert_eq!(place(&untyped), [1_000_000_021, 6, 2]);
+    assert!(parsed < valid && valid < untyped);
+    // A node inside the validated tree is of that tree.
+    let date = element(&element(&valid, "root"), "date");
+    assert_eq!(place(&date), place(&valid));
+}

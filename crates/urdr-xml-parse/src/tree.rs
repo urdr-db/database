@@ -24,7 +24,9 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::{NodeHandle, NodeKey, NodeKind, QName, Scan, TreeId, TreeSource, XML_NAMESPACE};
+use urdr_xdm::{
+    NodeHandle, NodeKey, NodeKind, QName, Scan, TreeId, TreeMark, TreeSource, XML_NAMESPACE,
+};
 
 use crate::error::{ErrorKind, XmlError};
 use crate::{AttributeType, Event, ParseOptions, Parser};
@@ -129,7 +131,9 @@ impl Node {
 /// An immutable document tree. See the [module documentation](self).
 #[derive(Debug)]
 pub struct Tree {
-    id: TreeId,
+    /// The tree's number, and its place if it was made where a query's
+    /// work is divided.
+    mark: TreeMark,
     nodes: Vec<Node>,
     /// The values of all nodes, one after the other in blocks
     /// ([`Node::value_block`]).
@@ -239,7 +243,11 @@ fn resolve_uri(base: Option<&str>, reference: &str) -> Arc<str> {
 
 impl TreeSource for Tree {
     fn tree_id(&self) -> TreeId {
-        self.id
+        self.mark.id()
+    }
+
+    fn place(&self) -> Option<&urdr_xdm::Place> {
+        self.mark.place()
     }
 
     fn root(&self) -> NodeKey {
@@ -1281,13 +1289,22 @@ impl TreeBuilder {
     ///
     /// # Errors
     /// [`ErrorKind::Limit`] if pending text would exceed the node limit.
-    pub fn finish(mut self) -> Result<Arc<Tree>, XmlError> {
+    pub fn finish(self) -> Result<Arc<Tree>, XmlError> {
+        self.finish_marked(None)
+    }
+
+    /// [`Self::finish`] for a tree whose mark was taken before it was
+    /// built ([`TreeMark::early`]); with `None` the tree is marked now.
+    ///
+    /// # Errors
+    /// As [`Self::finish`].
+    pub fn finish_marked(mut self, mark: Option<TreeMark>) -> Result<Arc<Tree>, XmlError> {
         self.flush_text()?;
         while !self.open.is_empty() {
             self.close();
         }
         Ok(Arc::new(Tree {
-            id: TreeId::fresh(),
+            mark: mark.unwrap_or_else(TreeMark::fresh),
             nodes: self.nodes,
             values: self.values,
             declarations: self.declarations,
@@ -1909,6 +1926,9 @@ mod tests {
     impl TreeSource for Linked {
         fn tree_id(&self) -> TreeId {
             self.0.tree_id()
+        }
+        fn place(&self) -> Option<&urdr_xdm::Place> {
+            self.0.place()
         }
         fn kind(&self, node: NodeKey) -> NodeKind {
             self.0.kind(node)

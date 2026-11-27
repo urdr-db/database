@@ -89,6 +89,10 @@ impl TreeSource for TypedTree {
         self.inner.tree_id()
     }
 
+    fn place(&self) -> Option<&urdr_xdm::Place> {
+        self.inner.place()
+    }
+
     fn root(&self) -> NodeKey {
         self.inner.root()
     }

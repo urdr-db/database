@@ -961,7 +961,9 @@ and `outermost` keep the nodes that have no descendant, or no ancestor,
 in the input; `path` writes every name as `Q{uri}local`, and starts with
 `Q{http://www.w3.org/2005/xpath-functions}root()` when the tree's root is
 not a document node; `generate-id` is `d<tree>n<node>`, the same for the
-same node for the life of its tree; `lang` reads the nearest `xml:lang`
+same node for the life of its tree (for a tree with a place in the
+query, `<tree>` is the numbers of the place with `p` between them, see
+[where a tree was made](#where-a-tree-was-made)); `lang` reads the nearest `xml:lang`
 and matches sublanguages case-insensitively (`lang('en')` is true for
 `en-GB`). `contains-token` compares whitespace-separated tokens under the
 collation.
@@ -1999,6 +2001,69 @@ One thread still evaluates a query, so nothing a query gives changes.
 Only the function items of a kept run can be called from several
 threads at once, each call in a run of its own. Instructions per item are the same as
 before the split ([benchmarks](../testing/benchmarks.md#evaluator-work-per-item)).
+
+### Where a tree was made
+
+Every tree gets a number when it is made (`urdr_xdm::TreeId`), one more
+than the tree before it. Nodes of different trees are ordered by those
+numbers, and `generate-id` writes them. While one thread makes a query's
+trees one after the other, both are the same at every run.
+
+Where the work of a query is divided between threads (decision
+`query-cores`, "the same on every run"), the trees of one turn of a loop
+are made while those of another are, and a count of the process would
+number them in whatever order the threads happened to run. So a turn
+will make its trees inside a scope (`urdr_xdm::Place::enter`), and a
+tree made in a scope gets a place: a row of numbers that says where in
+the query it was made.
+
+- A piece of work that is about to be divided takes one number where it
+  starts (`Place::for_division`): a tree number of its own when it is
+  not inside another divided piece of work, so that everything made
+  under it stands between the trees made before it and after it; inside
+  a turn of another one, the turn's next count.
+- Turn `t` of it makes its trees under that place and `t`, and counts
+  from zero: one count for every tree it makes, taken when a constructor
+  begins and not when its tree is finished, and one for every node a
+  constructor builds straight into the tree of another
+  (`Place::skip`).
+
+So a tree that takes the third count of turn 4 of a loop that took the
+number 812 has the place `812, 4, 2`, and `generate-id` of its root is
+`d812p4p2n0`.
+
+The counts for nodes built in place are there because the same code can
+run two ways. The content of a constructor is built straight into the
+open node where that gives the node a copy would be, and is built apart
+and copied where it does not; and a turn of a divided loop will build
+into the loop's tree when it is its turn, and apart when it runs ahead
+of an earlier one. Which way it went must not show. Each constructor
+takes exactly one count either way, when it begins, so every tree made
+after it has the same place
+(`a_node_built_in_place_takes_the_count_a_tree_of_its_own_would`). Places
+are compared number by number (`urdr_xdm::place::tree_order`, which
+`NodeHandle`'s order uses), and a tree without a place stands where its
+number does. The order of the trees of a query and the names of their
+nodes then depend on what the query does, not on which thread was
+faster.
+
+A tree with a place still has a number that tells it from every other
+tree (`is`, the tables kept by tree). Those numbers are counted apart
+from the others, so the trees a thread makes outside any scope get the
+same numbers whatever is made beside it. A tree keeps both in a
+`TreeMark`; a tree that stands for another one and has its number (a
+tree with the types `construction preserve` keeps, or an update kept)
+answers with that one's place.
+
+Nothing enters a scope yet: one thread evaluates a query, no tree has a
+place, and every number and name is what it was. The tests enter scopes
+themselves (`tree_places` in the evaluator's tests, for every way a
+query makes a tree). What a divided loop will still have to settle is
+the place of a tree that belongs to the whole run and not to a turn: the
+value of a global variable, a result of a `memo` function, a document
+read with `fn:doc`. Whichever turn asks first makes it, so its place
+must come from what it is, not from that turn. That comes with the step
+that divides loops. A stored document keeps a plain number for now.
 
 ## Evaluation (P1-03, decision 27)
 

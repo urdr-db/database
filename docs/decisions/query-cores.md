@@ -69,7 +69,11 @@ The steps, each a pull request of its own:
 2. A run that ended and is kept can be called from any thread, each
    thread with a state of its own for it. Done; a thread will join a
    run that is still going in the same way.
-3. Trees are numbered by their place in the query.
+3. Trees are numbered by their place in the query
+   ([evaluation](../query/evaluation.md#where-a-tree-was-made)). Done
+   for the trees a turn makes; nothing enters a scope yet. The place of
+   a tree that belongs to the whole run (a global variable's value, a
+   `memo` result, a document) comes with step 5.
 4. Messages, traces and result documents are recorded and replayed.
 5. Loops are divided, behind a host option, with the locks above. Every
    test of the evaluator that compares two ways of running a query then

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 use crate::annotation::TypeAnnotation;
 use crate::atomic::{AtomicType, AtomicValue};
+use crate::place::Place;
 use crate::qname::QName;
 
 /// The seven XDM node kinds.
@@ -38,13 +39,26 @@ pub enum NodeKind {
 
 /// A process-wide unique identifier of one tree.
 ///
-/// Tree identifiers give the stable, implementation-dependent order between
-/// nodes of different trees that XDM requires.
+/// It tells a tree from every other. For trees made one after the other
+/// it also gives the stable, implementation-dependent order between
+/// nodes of different trees that XDM requires: a later tree has a
+/// greater identifier. A tree made where a query's work is divided has a
+/// [`Place`] for that instead, so trees are ordered with
+/// [`crate::place::tree_order`], never by comparing identifiers, which
+/// nothing but that function and tests does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TreeId(u64);
 
 /// The next [`TreeId`] to allocate.
 static NEXT_TREE: AtomicU64 = AtomicU64::new(1);
+
+/// How many identifiers of trees with a place have been allocated. They
+/// are counted apart, so that the trees a thread makes one after the
+/// other get the same numbers whatever the threads beside it make.
+static PLACED_TREES: AtomicU64 = AtomicU64::new(0);
+
+/// The bit that marks the identifier of a tree with a place.
+const PLACED: u64 = 1 << 63;
 
 impl TreeId {
     /// Allocates a new identifier, greater than every identifier allocated before it.
@@ -52,11 +66,25 @@ impl TreeId {
         TreeId(NEXT_TREE.fetch_add(1, AtomicOrdering::Relaxed))
     }
 
-    /// How many identifiers [`TreeId::fresh`] has allocated so far, on
-    /// any thread. When this is the same before and after a piece of
-    /// work, that work made no new tree, so no node with a new identity.
+    /// Allocates the identifier of a tree with a place.
+    pub(crate) fn fresh_placed() -> TreeId {
+        TreeId(PLACED | PLACED_TREES.fetch_add(1, AtomicOrdering::Relaxed))
+    }
+
+    /// Whether this is the identifier of a tree with a [`Place`].
+    #[must_use]
+    pub fn is_placed(self) -> bool {
+        self.0 & PLACED != 0
+    }
+
+    /// How many identifiers have been allocated so far, on any thread,
+    /// for trees with a place and without. When this is the same before
+    /// and after a piece of work, that work made no new tree, so no node
+    /// with a new identity.
     pub fn allocated() -> u64 {
-        NEXT_TREE.load(AtomicOrdering::Relaxed)
+        NEXT_TREE
+            .load(AtomicOrdering::Relaxed)
+            .wrapping_add(PLACED_TREES.load(AtomicOrdering::Relaxed))
     }
 
     /// The raw identifier value.
@@ -92,6 +120,15 @@ pub enum Scan {
 pub trait TreeSource: Send + Sync + fmt::Debug {
     /// The tree's unique identifier.
     fn tree_id(&self) -> TreeId;
+
+    /// Where in a query the tree was made, for a tree made where the
+    /// query's work is divided ([`crate::place`]); `None` for every
+    /// other tree. A tree that keeps a [`crate::TreeMark`] answers with
+    /// the mark's place, and a tree that stands for another one with
+    /// that one's.
+    fn place(&self) -> Option<&Place> {
+        None
+    }
 
     /// The key of the tree's root node.
     fn root(&self) -> NodeKey;
@@ -706,9 +743,8 @@ impl Ord for NodeHandle {
             (Some((element, _)), None) => return after_element(element, other),
             (None, Some((element, _))) => return after_element(element, self).reverse(),
         }
-        let (a, b) = (self.tree.tree_id(), other.tree.tree_id());
-        if a != b {
-            return a.cmp(&b);
+        if self.tree.tree_id() != other.tree.tree_id() {
+            return crate::place::tree_order(self.tree.as_ref(), other.tree.as_ref());
         }
         self.tree.compare(self.key, other.key)
     }

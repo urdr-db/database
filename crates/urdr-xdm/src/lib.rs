@@ -36,6 +36,7 @@ pub mod item;
 pub mod map;
 pub mod node;
 pub mod numeric;
+pub mod place;
 pub mod qname;
 pub mod sequence;
 pub mod untyped;
@@ -56,6 +57,7 @@ pub use node::{
     NodeHandle, NodeKey, NodeKind, Scan, TreeId, TreeSource, UnparsedEntity, XML_NAMESPACE,
 };
 pub use numeric::{Decimal, Integer};
+pub use place::{Place, PlaceScope, TreeMark};
 pub use qname::QName;
 pub use sequence::{Sequence, SequenceBuilder, SequenceIdentity};
 pub use untyped::strip_type_annotations;

@@ -121,7 +121,10 @@ pub(crate) fn construct(op: &Op, cx: &Cx<'_>, risen: &mut Vec<Item>) -> R<Option
     if !b.risen.is_empty() {
         *risen = std::mem::take(&mut b.risen);
     }
-    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    let tree = b
+        .tree
+        .finish_marked(b.mark.take())
+        .map_err(|e| xml_error(&e, span))?;
     Ok(Some(rooted(tree, types)))
 }
 
@@ -164,7 +167,10 @@ pub(crate) fn result_document(body: &Op, cx: &Cx<'_>, base_uri: Option<&str>) ->
     b.walk(body, cx, &cx.scope, copy, span, &mut previous_atomic)?;
     b.end(span)?;
     let types = std::mem::take(&mut b.types);
-    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    let tree = b
+        .tree
+        .finish_marked(b.mark.take())
+        .map_err(|e| xml_error(&e, span))?;
     if types.constructed.is_empty() && types.copied.is_empty() {
         return Ok(Item::Node(tree.root_handle()));
     }
@@ -324,6 +330,10 @@ impl PreservedTree {
 impl TreeSource for PreservedTree {
     fn tree_id(&self) -> TreeId {
         self.inner.tree_id()
+    }
+
+    fn place(&self) -> Option<&urdr_xdm::Place> {
+        self.inner.place()
     }
 
     fn root(&self) -> NodeKey {
@@ -756,6 +766,11 @@ pub(crate) struct Builder<'c> {
     rising: Option<Arc<str>>,
     risen: Vec<Item>,
     types: Types,
+    /// The mark of the tree, taken when the builder was made, where the
+    /// thread makes its trees in a scope of a divided piece of work
+    /// ([`urdr_xdm::TreeMark::early`]); `None` anywhere else, and the
+    /// tree is marked when it is finished.
+    mark: Option<urdr_xdm::TreeMark>,
 }
 
 impl<'c> Builder<'c> {
@@ -774,6 +789,7 @@ impl<'c> Builder<'c> {
             rising: cx.scope().rising_maps.clone(),
             risen: Vec::new(),
             types: Types::default(),
+            mark: urdr_xdm::TreeMark::early(),
         })
     }
 
@@ -785,7 +801,10 @@ impl<'c> Builder<'c> {
         if !self.risen.is_empty() {
             *risen = std::mem::take(&mut self.risen);
         }
-        let tree = self.tree.finish().map_err(|e| xml_error(&e, span))?;
+        let tree = self
+            .tree
+            .finish_marked(self.mark.take())
+            .map_err(|e| xml_error(&e, span))?;
         Ok(rooted(tree, types))
     }
 
@@ -1290,25 +1309,37 @@ impl<'c> Builder<'c> {
     /// Adds one operand of an element or document constructor's content.
     pub(crate) fn content(&mut self, op: &Op, cx: &Cx<'_>, copy: CopyNamespaces) -> R<()> {
         let span = op.span;
+        // Every constructor takes one count of the scope its thread is
+        // in when it begins ([`urdr_xdm::Place::skip`]), also one that
+        // its parent's constructor holds directly.
         match &op.kind {
             OpKind::Empty => Ok(()),
-            OpKind::ElementConstructor { .. } => self.element(op, cx, false),
+            OpKind::ElementConstructor { .. } => {
+                urdr_xdm::Place::skip();
+                self.element(op, cx, false)
+            }
             OpKind::AttributeConstructor { name, value } => {
+                urdr_xdm::Place::skip();
                 let name = attribute_name(name, cx, span)?;
                 let value = parts(value, cx)?;
                 self.attribute(name, &value, span)
             }
-            OpKind::TextConstructor(e) => match joined(e, cx)? {
-                Some(text) => self.text(&text, span),
-                None => Ok(()),
-            },
+            OpKind::TextConstructor(e) => {
+                urdr_xdm::Place::skip();
+                match joined(e, cx)? {
+                    Some(text) => self.text(&text, span),
+                    None => Ok(()),
+                }
+            }
             OpKind::CommentConstructor(e) => {
+                urdr_xdm::Place::skip();
                 let text = comment(e, cx)?;
                 self.count(text.len(), span)?;
                 self.started();
                 self.tree.comment(&text).map_err(|e| xml_error(&e, span))
             }
             OpKind::PiConstructor { target, value } => {
+                urdr_xdm::Place::skip();
                 let (target, data) = pi(target, value, cx, span)?;
                 self.count(data.len(), span)?;
                 self.started();
@@ -1317,6 +1348,7 @@ impl<'c> Builder<'c> {
                     .map_err(|e| xml_error(&e, span))
             }
             OpKind::NamespaceConstructor { prefix, uri } => {
+                urdr_xdm::Place::skip();
                 let (prefix, uri) = namespace(prefix, uri, cx, span)?;
                 self.namespace(&prefix, &uri, span)
             }
@@ -1568,6 +1600,7 @@ impl<'c> Builder<'c> {
                     copy: within,
                     ..
                 } if within.preserve && within.inherit && self.takes_document(cx.scope()) => {
+                    urdr_xdm::Place::skip();
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
                         .map_err(|e| placed(e, cx, outer))?;
@@ -1578,12 +1611,14 @@ impl<'c> Builder<'c> {
                     Ok(())
                 }
                 OpKind::ElementConstructor { .. } => {
+                    urdr_xdm::Place::skip();
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
                         .map_err(|e| placed(e, cx, outer))?;
                     self.element(op, cx, true)
                 }
                 OpKind::AttributeConstructor { name, value } => {
+                    urdr_xdm::Place::skip();
                     let name = lone_attribute_name(attribute_name(name, cx, span)?);
                     let value = parts(value, cx)?;
                     *previous_atomic = false;
@@ -1594,16 +1629,20 @@ impl<'c> Builder<'c> {
                         _ => Ok(()),
                     }
                 }
-                OpKind::TextConstructor(e) => match joined(e, cx)? {
-                    Some(text) => {
-                        *previous_atomic = false;
-                        self.leading_ends(copy, at)
-                            .and_then(|()| self.text(&text, at))
-                            .map_err(|e| placed(e, cx, outer))
+                OpKind::TextConstructor(e) => {
+                    urdr_xdm::Place::skip();
+                    match joined(e, cx)? {
+                        Some(text) => {
+                            *previous_atomic = false;
+                            self.leading_ends(copy, at)
+                                .and_then(|()| self.text(&text, at))
+                                .map_err(|e| placed(e, cx, outer))
+                        }
+                        None => Ok(()),
                     }
-                    None => Ok(()),
-                },
+                }
                 OpKind::CommentConstructor(e) => {
+                    urdr_xdm::Place::skip();
                     let text = comment(e, cx)?;
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
@@ -1615,6 +1654,7 @@ impl<'c> Builder<'c> {
                         .map_err(|e| placed(e, cx, outer))
                 }
                 OpKind::PiConstructor { target, value } => {
+                    urdr_xdm::Place::skip();
                     let (target, data) = pi(target, value, cx, span)?;
                     *previous_atomic = false;
                     self.leading_ends(copy, at)
@@ -1628,6 +1668,7 @@ impl<'c> Builder<'c> {
                         .map_err(|e| placed(e, cx, outer))
                 }
                 OpKind::NamespaceConstructor { prefix, uri } => {
+                    urdr_xdm::Place::skip();
                     let (prefix, uri) = namespace(prefix, uri, cx, span)?;
                     *previous_atomic = false;
                     match self.leading(Held::Namespace(prefix, uri))? {
@@ -2641,7 +2682,10 @@ fn copy_node(
     // Under `construction preserve` the copy keeps the types of the
     // original's nodes.
     let types = std::mem::take(&mut b.types);
-    let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+    let tree = b
+        .tree
+        .finish_marked(b.mark.take())
+        .map_err(|e| xml_error(&e, span))?;
     if types.constructed.is_empty() && types.copied.is_empty() {
         return Ok(tree.root_handle());
     }
@@ -2700,7 +2744,10 @@ pub(crate) fn update_content(
         b.end(span)?;
         // Under `construction preserve` the copies keep their types.
         let types = std::mem::take(&mut b.types);
-        let tree = b.tree.finish().map_err(|e| xml_error(&e, span))?;
+        let tree = b
+            .tree
+            .finish_marked(b.mark.take())
+            .map_err(|e| xml_error(&e, span))?;
         let root = if types.constructed.is_empty() && types.copied.is_empty() {
             tree.root_handle()
         } else {
