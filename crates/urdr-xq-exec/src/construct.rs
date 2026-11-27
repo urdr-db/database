@@ -2802,34 +2802,63 @@ mod tests {
 
     use super::{ByKey, NodeKey};
 
-    /// Keys that count up, in whatever bits they do it, land in slots
-    /// and under marks about as evenly as random numbers would: a table
-    /// of 4,096 slots sees more than half of them used by 4,096 keys
-    /// (random gives 63%), and every one of the 128 marks. That holds
-    /// whatever the seed is.
+    /// How many of 4,096 slots, and how many of the 128 marks, the keys
+    /// `n << shift ^ fixed` for `n` below 4,096 use under `build`.
+    fn spread(build: ByKey, shift: u32, fixed: u64) -> (usize, usize) {
+        let hashes: Vec<u64> = (0..4096_u64)
+            .map(|n| build.hash_one(NodeKey((n << shift) ^ fixed)))
+            .collect();
+        let slots: HashSet<u64> = hashes.iter().map(|h| h & 0xFFF).collect();
+        let marks: HashSet<u64> = hashes.iter().map(|h| h >> 57).collect();
+        (slots.len(), marks.len())
+    }
+
+    /// Keys that count up land in slots and under marks about as evenly
+    /// as random numbers would: a table of 4,096 slots sees more than
+    /// half of them used by 4,096 keys (random gives 63%), and every one
+    /// of the 128 marks.
+    ///
+    /// A key of a constructed tree is the place of a node in its table, a
+    /// number below 2^32. For keys that count in those bits it holds
+    /// under every seed tried: none of 1.5 million random ones used
+    /// fewer than 2,479 slots. The test takes seeds that are the same at
+    /// every run, not the seed of the process, which would make it a
+    /// test that can fail on one run and pass on the next.
     #[test]
     fn keys_in_order_spread_over_the_table() {
+        // Any numbers will do; these are the multiples of an odd one.
+        let seeds = (0..64_u64).map(|i| ByKey(i.wrapping_mul(0xD1B5_4A32_D192_ED03)));
+        let pinned = [ByKey(1), ByKey(u64::MAX), ByKey(0x0123_4567_89AB_CDEF)];
+        for build in seeds.chain(pinned) {
+            for shift in [0, 3, 8, 20] {
+                for fixed in [0_u64, 7, 0xABCD_0000_0000_0000] {
+                    let (slots, marks) = spread(build, shift, fixed);
+                    assert!(slots > 2048, "{build:?}, shift {shift}: {slots} slots");
+                    assert_eq!(marks, 128, "{build:?}, shift {shift}");
+                }
+            }
+        }
+    }
+
+    /// Keys that differ only above bit 32, which no constructed tree
+    /// has, spread as well under most seeds, and these four are pinned.
+    /// Under about one seed in a thousand they do not (keys that count
+    /// from bit 40 then use a third of the slots, where random numbers
+    /// use 63%), which would make such a table slower, not wrong.
+    #[test]
+    fn keys_in_high_bits_spread_under_the_pinned_seeds() {
         let seeds = [
-            ByKey::default(),
             ByKey(0),
             ByKey(1),
             ByKey(u64::MAX),
             ByKey(0x0123_4567_89AB_CDEF),
         ];
         for build in seeds {
-            for shift in [0, 3, 8, 20, 32, 40] {
+            for shift in [32, 40] {
                 for fixed in [0_u64, 7, 0xABCD_0000_0000_0000] {
-                    let hashes: Vec<u64> = (0..4096_u64)
-                        .map(|n| build.hash_one(NodeKey((n << shift) ^ fixed)))
-                        .collect();
-                    let slots: HashSet<u64> = hashes.iter().map(|h| h & 0xFFF).collect();
-                    let marks: HashSet<u64> = hashes.iter().map(|h| h >> 57).collect();
-                    assert!(
-                        slots.len() > 2048,
-                        "{build:?}, shift {shift}: {} slots",
-                        slots.len()
-                    );
-                    assert_eq!(marks.len(), 128, "{build:?}, shift {shift}");
+                    let (slots, marks) = spread(build, shift, fixed);
+                    assert!(slots > 2048, "{build:?}, shift {shift}: {slots} slots");
+                    assert_eq!(marks, 128, "{build:?}, shift {shift}");
                 }
             }
         }

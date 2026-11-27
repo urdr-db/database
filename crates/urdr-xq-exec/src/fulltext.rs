@@ -263,7 +263,7 @@ fn search(args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
     if let Some(boost) = boost_option(options.as_ref(), span)? {
         apply_boost(&mut hits, &boost, |&i| local_name(&units[i]));
     }
-    let mut scores = cx.q.scores.borrow_mut();
+    let mut scores = cx.q.scores.lock();
     Ok(hits
         .into_iter()
         .take(limit.unwrap_or(usize::MAX))
@@ -295,7 +295,7 @@ pub(crate) fn indexed(
         apply_boost(&mut hits, &boost, local_name);
     }
     let all = limit.is_none_or(|l| hits.len() <= l);
-    let mut scores = cx.q.scores.borrow_mut();
+    let mut scores = cx.q.scores.lock();
     let items = hits
         .into_iter()
         .take(limit.unwrap_or(usize::MAX))
@@ -356,7 +356,7 @@ fn score(arg: &[Item], cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
         [Item::Node(n)] => n,
         _ => return Err(type_error("ft:score takes one node", span)),
     };
-    let score = cx.q.scores.borrow().get(node).copied().unwrap_or(0.0);
+    let score = cx.q.scores.lock().get(node).copied().unwrap_or(0.0);
     Ok(vec![Item::Atomic(AtomicValue::double(score))])
 }
 

@@ -2718,7 +2718,7 @@ fn use_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
     } else {
         args.swap_remove(0)
     };
-    let mut trees = cx.q.accumulators.borrow_mut();
+    let mut trees = cx.q.accumulators.lock();
     for i in &items {
         if let Item::Node(n) = i {
             trees.insert(n.tree().tree_id(), Arc::clone(&names));
@@ -2743,7 +2743,7 @@ fn copy_accumulators(mut args: Vec<Vec<Item>>, cx: &Cx<'_>) -> Vec<Item> {
     } else {
         args.swap_remove(0)
     };
-    let mut map = cx.q.copies.borrow_mut();
+    let mut map = cx.q.copies.lock();
     for (c, o) in copies.iter().zip(&originals) {
         if let (Item::Node(c), Item::Node(o)) = (c, o)
             && c != o
@@ -2762,7 +2762,7 @@ fn accumulator_original(args: &[Vec<Item>], cx: &Cx<'_>) -> Vec<Item> {
     let Some([Item::Node(n)]) = args.first().map(Vec::as_slice) else {
         return args.first().cloned().unwrap_or_default();
     };
-    let map = cx.q.copies.borrow();
+    let map = cx.q.copies.lock();
     let mut node = n.clone();
     // A copy of a copy leads back further; a bound keeps a cycle finite.
     for _ in 0..64 {
@@ -2899,7 +2899,7 @@ fn accumulator_applicable(args: &[Vec<Item>], cx: &Cx<'_>) -> Vec<Item> {
         args.get(1).map(Vec::as_slice),
     ) {
         (Some([Item::Node(n)]), Some([Item::Atomic(name)])) => {
-            match cx.q.accumulators.borrow().get(&n.tree().tree_id()) {
+            match cx.q.accumulators.lock().get(&n.tree().tree_id()) {
                 Some(names) => name
                     .as_str()
                     .is_some_and(|name| names.iter().any(|a| a == name)),
