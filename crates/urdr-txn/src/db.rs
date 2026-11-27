@@ -2,8 +2,10 @@
 //! B+trees, and the transaction state over them.
 
 use std::cell::RefCell;
+use std::collections::hash_map::{Entry, RandomState};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
+use std::hash::{BuildHasher, Hasher};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
@@ -100,6 +102,51 @@ pub(crate) struct Inner<F: Fs + Clone> {
     pub(crate) state: RefCell<State>,
     /// Snapshots in use, for garbage collection.
     pub(crate) readers: crate::txn::Readers,
+    /// Secret keys for hashing records into lock IDs, drawn at random at
+    /// every open (decision `hashed-write-locks`).
+    pub(crate) lock_keys: RandomState,
+}
+
+impl<F: Fs + Clone> Inner<F> {
+    /// The lock ID of record `key` of tree `tree`.
+    pub(crate) fn lock_id(&self, tree: u64, key: &[u8]) -> u64 {
+        lock_id(&self.lock_keys, tree, key)
+    }
+}
+
+/// The lock ID of record `key` of tree `tree`: a keyed SipHash of both.
+/// Two records with the same ID lock each other out, which costs at worst
+/// a [`TxnError::WriteConflict`](crate::TxnError::WriteConflict) that was
+/// not needed; one record always has the same ID, so no write slips past
+/// a lock.
+pub(crate) fn lock_id(keys: &RandomState, tree: u64, key: &[u8]) -> u64 {
+    let mut h = keys.build_hasher();
+    h.write_u64(tree);
+    h.write(key);
+    h.finish()
+}
+
+/// How a claim of lock `id` for transaction `owner` went.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Claim {
+    /// `owner` held it already.
+    Held,
+    /// `owner` holds it now.
+    Taken,
+    /// Another transaction holds it.
+    Conflict,
+}
+
+/// Claims lock `id` in `locks` for `owner`.
+pub(crate) fn claim(locks: &mut HashMap<u64, u64>, id: u64, owner: u64) -> Claim {
+    match locks.entry(id) {
+        Entry::Occupied(e) if *e.get() == owner => Claim::Held,
+        Entry::Occupied(_) => Claim::Conflict,
+        Entry::Vacant(e) => {
+            e.insert(owner);
+            Claim::Taken
+        }
+    }
 }
 
 /// A transaction that was dropped without commit or abort; it is rolled
@@ -107,7 +154,7 @@ pub(crate) struct Inner<F: Fs + Clone> {
 pub(crate) struct Orphan {
     pub(crate) id: u64,
     pub(crate) undo: Vec<u64>,
-    pub(crate) locks: Vec<(u64, Vec<u8>)>,
+    pub(crate) locks: Vec<u64>,
 }
 
 #[derive(Default)]
@@ -124,9 +171,9 @@ pub(crate) struct State {
     pending: BTreeSet<u64>,
     /// Transactions of this process that have not finished.
     pub(crate) active: HashSet<u64>,
-    /// Records being written by an unfinished transaction:
-    /// (tree root, key) -> transaction.
-    pub(crate) locks: HashMap<(u64, Vec<u8>), u64>,
+    /// Records being written by an unfinished transaction: lock ID of
+    /// (tree root, key) ([`lock_id`]) -> transaction.
+    pub(crate) locks: HashMap<u64, u64>,
     status_pages: HashMap<u64, PageId>,
     status_creating: bool,
     pub(crate) undo_tail: Option<PageId>,
@@ -255,6 +302,7 @@ impl<F: Fs + Clone> Database<F> {
                 meta,
                 state: RefCell::new(State::default()),
                 readers: Rc::default(),
+                lock_keys: RandomState::new(),
             }),
         }
     }
@@ -849,4 +897,37 @@ fn be8(b: &[u8]) -> [u8; 8] {
     let mut a = [0u8; 8];
     a.copy_from_slice(&b[..8]);
     a
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+
+    use super::*;
+
+    #[test]
+    fn a_record_always_has_one_lock_id() {
+        let keys = RandomState::new();
+        assert_eq!(lock_id(&keys, 7, b"key"), lock_id(&keys, 7, b"key"));
+        assert_ne!(lock_id(&keys, 7, b"key"), lock_id(&keys, 8, b"key"));
+        assert_ne!(lock_id(&keys, 7, b"key"), lock_id(&keys, 7, b"kez"));
+        // The tree and the key are hashed apart: moving a byte between
+        // them gives another ID.
+        assert_ne!(lock_id(&keys, 7, b""), lock_id(&keys, 0, &[7]));
+    }
+
+    /// Two records whose IDs collide lock each other out: the second
+    /// transaction gets a conflict, never the lock, and the first keeps
+    /// its own lock.
+    #[test]
+    fn colliding_records_conflict_and_never_share_a_lock() {
+        let mut locks = HashMap::new();
+        let id = 0x5eed;
+        assert_eq!(claim(&mut locks, id, 16), Claim::Taken);
+        assert_eq!(claim(&mut locks, id, 16), Claim::Held);
+        assert_eq!(claim(&mut locks, id, 17), Claim::Conflict);
+        assert_eq!(locks.get(&id), Some(&16));
+        locks.remove(&id);
+        assert_eq!(claim(&mut locks, id, 17), Claim::Taken);
+    }
 }

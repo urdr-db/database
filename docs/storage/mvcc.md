@@ -59,10 +59,11 @@ A write claims the record in an in-memory table: if another unfinished
 transaction holds it, or the record's newest version was committed after
 the writer's snapshot, the write fails with `WriteConflict` (first writer
 wins; no waiting). Otherwise the older version is appended to an undo
-page and the new version replaces it in place. The claim keeps a copy of
-the key in the table and in the transaction until it ends, so a
-transaction that writes millions of keys, such as replacing a 1 GB
-document, holds them all in memory (decision `write-lock-copies`).
+page and the new version replaces it in place. The claim is kept by a
+64-bit lock ID, a SipHash of the tree and the key with secret keys drawn
+at every open, in the table and in the transaction until it ends; no key
+is copied. Two records whose IDs collide conflict as if they were one,
+which costs at worst a retry (decision `hashed-write-locks`).
 
 **Sorted writes.** `VTree::put_sorted(txn, items)` writes a batch of
 records in strictly increasing key order as a loop of `put` would, for

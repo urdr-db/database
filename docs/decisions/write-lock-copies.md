@@ -1,5 +1,8 @@
 # Write locks keep a copy of every key (deferred)
 
+**Replaced** on 27 Nov 2026 by decision `hashed-write-locks`: locks now
+keep a 64-bit hash of the record instead of the key.
+
 Taken on 25 Nov 2026 (Martin): leave as is for now, and revisit when
 needed.
 

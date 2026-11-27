@@ -58,6 +58,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`fulltext-unit-lengths`](fulltext-unit-lengths.md) | 2026-11-21 | Every full-text posting carries its unit's number of words, so hits are ranked without reading the unit list, instead of keeping unit lengths in memory |
 | [`fulltext-word-breaks`](fulltext-word-breaks.md) | 2026-11-24 | TEI milestones with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen |
+| [`hashed-write-locks`](hashed-write-locks.md) | 2026-11-27 | Write locks are kept by a secret-keyed 64-bit hash of the tree and key, not a copy of the key; a hash collision is a write conflict |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
 | [`import-all-files`](import-all-files.md) | 2026-11-25 | A folder import keeps other files, byte for byte, only when asked (`--all`), never hidden ones; eXist-db's `__contents__.xml` backup descriptors are always skipped |
@@ -142,7 +143,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`values-per-thread`](values-per-thread.md) | 2026-11-27 | A value of the data model is counted by the thread that works with it and takes a second form to cross threads, because shared counts made four threads slower than one; the engine's default of four cores waits for it |
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
-| [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); revisit when multi-GB documents are stored or replaced short of memory |
+| [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); replaced by `hashed-write-locks` |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
 | [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |

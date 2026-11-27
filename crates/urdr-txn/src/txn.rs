@@ -2,12 +2,11 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::collections::hash_map::Entry;
 use std::rc::Rc;
 
 use urdr_io::Fs;
 
-use crate::db::{Database, Orphan};
+use crate::db::{Claim, Database, Orphan, claim};
 use crate::error::{Result, TxnError};
 use crate::pages::STATUS_ABORTED;
 
@@ -150,7 +149,7 @@ impl<F: Fs + Clone> Database<F> {
         }
     }
 
-    fn release(&self, id: u64, locks: &[(u64, Vec<u8>)]) {
+    fn release(&self, id: u64, locks: &[u64]) {
         let mut s = self.inner.state.borrow_mut();
         for l in locks {
             if s.locks.get(l) == Some(&id) {
@@ -172,8 +171,8 @@ pub struct Txn<F: Fs + Clone> {
     snapshot: Snapshot,
     /// Undo records written, in order.
     undo: RefCell<Vec<u64>>,
-    /// Records this transaction holds: (tree root, key).
-    locks: RefCell<Vec<(u64, Vec<u8>)>>,
+    /// Lock IDs of the records this transaction holds.
+    locks: RefCell<Vec<u64>>,
     done: Cell<bool>,
 }
 
@@ -210,12 +209,12 @@ impl<F: Fs + Clone> Txn<F> {
             return Err(TxnError::Finished);
         }
         let mut s = self.db.inner.state.borrow_mut();
-        match s.locks.entry((tree, key.to_vec())) {
-            Entry::Occupied(e) if *e.get() == self.id => Ok(()),
-            Entry::Occupied(_) => Err(TxnError::WriteConflict),
-            Entry::Vacant(e) => {
-                e.insert(self.id);
-                self.locks.borrow_mut().push((tree, key.to_vec()));
+        let id = self.db.inner.lock_id(tree, key);
+        match claim(&mut s.locks, id, self.id) {
+            Claim::Held => Ok(()),
+            Claim::Conflict => Err(TxnError::WriteConflict),
+            Claim::Taken => {
+                self.locks.borrow_mut().push(id);
                 Ok(())
             }
         }
