@@ -133,6 +133,19 @@ const CASES: &[Case] = &[
         },
     },
     Case {
+        name: "guarded",
+        what: "a call of a declared function with `try`, `typeswitch`, `some` and a map",
+        work: Work::Loop {
+            query: "declare function local:g($x) { try { \
+                    typeswitch ($x) case xs:string return 0 default return \
+                    if (some $y in ($x, 0) satisfies $y lt 0) then 0 \
+                    else map:size(map { 'k': $x }) } catch * { -1 } }; \
+                    for $i in 1 to TURNS return local:g($i)",
+            per_turn: 0.5,
+            each: 1,
+        },
+    },
+    Case {
         name: "construct",
         what: "an element with an attribute and a child, constructed",
         work: Work::Loop {

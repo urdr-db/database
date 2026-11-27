@@ -2390,19 +2390,32 @@ pub(crate) fn map_constructor(entries: &[(Op, Op)], cx: &Cx<'_>) -> R<Item> {
         // A literal, the commonest key, is taken as it is.
         let key = match &k.kind {
             urdr_xq_plan::OpKind::Literal(key) => key.clone(),
-            _ => single_atomic(values(k, cx)?, "a map key", k.span)?,
+            _ => map_key(values(k, cx)?, k.span)?,
         };
-        if m.contains_key(&key) {
-            return Err(DynamicError::w3c(
-                "XQDY0137",
-                "the map constructor has the same key twice",
-                k.span,
-            ));
-        }
+        map_key_is_new(&m, &key, k.span)?;
         // A variable gives the sequence it is bound to, not a copy.
         m.insert(key, crate::eval::argument(v, cx)?);
     }
     Ok(Item::Map(m))
+}
+
+/// The key of a map constructor's entry, written at `span`, from the
+/// value of its expression.
+pub(crate) fn map_key(value: Vec<Item>, span: Span) -> R<AtomicValue> {
+    single_atomic(value, "a map key", span)
+}
+
+/// Checks that `key`, written at `span`, is not yet a key of the map `m`
+/// a map constructor makes.
+pub(crate) fn map_key_is_new(m: &XdmMap, key: &AtomicValue, span: Span) -> R<()> {
+    if m.contains_key(key) {
+        return Err(DynamicError::w3c(
+            "XQDY0137",
+            "the map constructor has the same key twice",
+            span,
+        ));
+    }
+    Ok(())
 }
 
 /// `[a, b]` or `array { e }`.

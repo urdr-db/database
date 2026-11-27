@@ -301,8 +301,8 @@ pub struct DynamicContext {
     /// `urdr:LIMT0002`. `None` means 200 on a thread that has not said
     /// how much stack it has, and no count on one that has
     /// ([`set_thread_stack`]), where the stack itself is the limit. Each
-    /// level takes stack on the evaluating thread: 6 to 22 KB in a
-    /// release build and 35 to 150 KB in a debug build, by what the
+    /// level takes stack on the evaluating thread: 3 to 22 KB in a
+    /// release build and 15 to 145 KB in a debug build, by what the
     /// function does between being called and calling again. So 200
     /// levels can take 4.4 MiB in a release build, more than the 2 MiB of
     /// a thread Rust or Tokio starts by default: a host evaluates on a

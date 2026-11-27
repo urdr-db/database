@@ -28,11 +28,11 @@ use std::sync::Arc;
 
 use urdr_xdm::{AtomicValue, Item, Sequence};
 use urdr_xq_functions::ops;
-use urdr_xq_plan::{Comparison, LocalVar, Op, SeqType, Span, UserFunction};
+use urdr_xq_plan::{Comparison, LocalVar, NamedCases, Op, SeqType, Span, UserFunction};
 
 use crate::eval::{self, Cx, Env, Few, Focus, Right};
 use crate::functions::{self, Returned};
-use crate::steps::{Body, Holds, Step, StepKind};
+use crate::steps::{Body, Case, Handler, Holds, Ranging, Step, StepKind};
 use crate::{DynamicContext, DynamicError, Reservation, atomic_size, item_size};
 
 type R<T> = Result<T, DynamicError>;
@@ -193,6 +193,7 @@ impl<'a> Run<'a> {
                 self.cx.scope = outer;
                 out.map_err(|e| e.raised_in(scope.module.as_ref()))
             }
+            StepKind::TryCatch { body, catches } => self.few_try(step.span, body, catches),
             kind if kind.at_hand() => {
                 let value = self.at_hand(step)?;
                 let interrupt = &self.ctx().interrupt;
@@ -214,16 +215,39 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// [`Self::few`] for a `try` at `span`: the value of the body is the
+    /// value of the whole. An error no clause may catch (a limit, a stop)
+    /// leaves as it is, with the place it was found at.
+    #[inline(never)]
+    fn few_try(&mut self, span: Span, body: &Step, catches: &[Handler]) -> R<Few> {
+        match self.few(body) {
+            Err(e) if eval::may_be_caught(&e) => {
+                self.collected_from(span, |run, sink| run.caught(e, catches, sink))
+            }
+            value => value,
+        }
+    }
+
     /// [`Self::few`] for a step whose items come one at a time: they are
     /// collected, each counted as it comes, as `eval::collect_few`
     /// collects a stream.
     #[inline(never)]
     fn collected(&mut self, step: &Step) -> R<Few> {
-        let span = step.span;
+        self.collected_from(step.span, |run, sink| run.push(step, sink))
+    }
+
+    /// The items `give` hands on, collected: each is counted at `span`
+    /// as it comes.
+    #[inline(always)]
+    fn collected_from(
+        &mut self,
+        span: Span,
+        give: impl FnOnce(&mut Self, Sink<'_, 'a>) -> R<Flow>,
+    ) -> R<Few> {
         let mut held = self.ctx().interrupt.reserve(0, span)?;
         let mut one = None;
         let mut out = Vec::new();
-        self.push(step, &mut |_, item| {
+        give(self, &mut |_, item| {
             held.grow(item_size(&item), span)?;
             if !out.is_empty() {
                 out.push(item);
@@ -284,7 +308,9 @@ impl<'a> Run<'a> {
             | StepKind::Or(..)
             | StepKind::Truth { .. }
             | StepKind::General { .. }
+            | StepKind::Quantified { .. }
             | StepKind::InstanceOf { .. } => boolean(self.truth(step, span)?),
+            StepKind::Map(entries) => Few::One(self.map(entries)?),
             StepKind::Value { op, lhs, rhs } => match self.value_comparison(*op, lhs, rhs, span)? {
                 Some(b) => boolean(b),
                 None => Few::None,
@@ -382,9 +408,23 @@ impl<'a> Run<'a> {
                 StepKind::SimpleMap { .. } => self.push_map(step, sink),
                 StepKind::Place(place) => self.push_place(*place, sink),
                 StepKind::Scope { scope, body } => self.push_scope(scope, body, sink),
-                StepKind::Attribute { .. } | StepKind::Text(_) | StepKind::Element { .. } => {
-                    self.push_node(step, sink)
+                StepKind::Collation { .. } => self.push_collation(step, sink),
+                // The result of the case chosen is the value of the
+                // whole.
+                StepKind::Typeswitch {
+                    operand,
+                    cases,
+                    named,
+                    default,
+                } => {
+                    step = self.case(operand, cases, named.as_deref(), default)?;
+                    continue;
                 }
+                StepKind::TryCatch { body, catches } => self.push_try(body, catches, sink),
+                StepKind::Attribute { .. }
+                | StepKind::Text(_)
+                | StepKind::Element { .. }
+                | StepKind::Document { .. } => self.push_node(step, sink),
                 _ => self.push_value(step, sink),
             };
         }
@@ -555,20 +595,171 @@ impl<'a> Run<'a> {
         }
     }
 
+    /// [`Self::push`] for an expression with a default collation of its
+    /// own. The taker is given the items under the collation the step
+    /// was asked in.
+    #[inline(never)]
+    fn push_collation(&mut self, step: &Step, sink: Sink<'_, 'a>) -> R<Flow> {
+        let StepKind::Collation { uri, body } = &step.kind else {
+            return Ok(Flow::More);
+        };
+        let collation = eval::collation_named(uri.as_deref(), &self.cx, step.span)?;
+        let mut outer = self.cx.collation.replace(collation);
+        let flow = self.push(body, &mut |run, item| {
+            std::mem::swap(&mut run.cx.collation, &mut outer);
+            let flow = sink(run, item);
+            std::mem::swap(&mut run.cx.collation, &mut outer);
+            flow
+        });
+        self.cx.collation = outer;
+        flow
+    }
+
+    /// The result of the case of a `typeswitch` that the value of
+    /// `operand` selects, or of the default, with the case's variable
+    /// bound to the value, as [`eval::type_case`] chooses it.
+    #[inline(never)]
+    pub(crate) fn case<'s>(
+        &mut self,
+        operand: &Step,
+        cases: &'s [Case],
+        named: Option<&NamedCases>,
+        default: &'s Case,
+    ) -> R<&'s Step> {
+        let value = self.few(operand)?;
+        let items = match &value {
+            Few::None => &[],
+            Few::One(item) => std::slice::from_ref(item),
+            Few::Many(items) => items.as_slice(),
+        };
+        let (found, rest) = match named {
+            Some(named) => eval::named_case(named, cases, items),
+            None => (None, cases),
+        };
+        let case = found
+            .or_else(|| {
+                rest.iter()
+                    .find(|c| c.types.iter().any(|t| eval::matches_type(items, t)))
+            })
+            .unwrap_or(default);
+        if let Some(place) = case.place {
+            self.set(place, Sequence::from(value.into_vec()));
+        }
+        Ok(&case.body)
+    }
+
+    /// [`Self::push`] for `try`. The whole body runs before any of its
+    /// items is handed on, so that an error anywhere in it is caught.
+    #[inline(never)]
+    fn push_try(&mut self, body: &Step, catches: &[Handler], sink: Sink<'_, 'a>) -> R<Flow> {
+        match self.few(body) {
+            Ok(value) => self.hand(value, sink),
+            Err(e) => self.caught(e, catches, sink),
+        }
+    }
+
+    /// What a `try` gives whose body raised `error`: the items of the
+    /// first clause that catches it, or the error, as `eval::caught`.
+    #[inline(never)]
+    fn caught(&mut self, error: DynamicError, catches: &[Handler], sink: Sink<'_, 'a>) -> R<Flow> {
+        if !eval::may_be_caught(&error) {
+            return Err(error);
+        }
+        let Some(clause) = catches.iter().find(|c| eval::catches(&c.tests, &error)) else {
+            return Err(error);
+        };
+        let (bound, places) = eval::caught_values(&error, &self.cx);
+        for (place, value) in clause.places.iter().zip(bound) {
+            self.set(*place, value);
+        }
+        let Some(places) = places else {
+            return self.push(&clause.body, sink);
+        };
+        // An error of the clause may be placed where the caught one was
+        // raised; an error of the taker is not one of the clause.
+        let mut of_taker = false;
+        let flow = self.push(&clause.body, &mut |run, item| {
+            let flow = sink(run, item);
+            of_taker = flow.is_err();
+            flow
+        });
+        match flow {
+            Err(e) if !of_taker => Err(eval::caught_again(e, places, error.span)),
+            flow => flow,
+        }
+    }
+
+    /// `some` or `every` of `bindings`, as `eval::quantified`: the
+    /// sequences are read as far as the item that decides.
+    #[inline(never)]
+    fn quantified(&mut self, every: bool, bindings: &[Ranging], satisfies: &Step) -> R<bool> {
+        let Some((first, rest)) = bindings.split_first() else {
+            return self.truth(satisfies, satisfies.span);
+        };
+        let interrupt = &self.ctx().interrupt;
+        let at = first.input.span;
+        let mut answer = every;
+        self.push(&first.input, &mut |run, item| {
+            // Each iteration is a chance to stop a long-running query.
+            interrupt.check(at)?;
+            if let Some(ty) = &first.ty
+                && !eval::matches_type(std::slice::from_ref(&item), ty)
+            {
+                return Err(eval::type_error(
+                    format!(
+                        "a value of {} does not match its declared type",
+                        first.var.name
+                    ),
+                    at,
+                ));
+            }
+            run.set(first.place, Sequence::one(item));
+            if run.quantified(every, rest, satisfies)? != every {
+                answer = !every;
+                return Ok(Flow::Stop);
+            }
+            Ok(Flow::More)
+        })?;
+        Ok(answer)
+    }
+
+    /// The map of a map constructor, as
+    /// [`crate::functions::map_constructor`] makes it.
+    #[inline(never)]
+    fn map(&mut self, entries: &[(Step, Step)]) -> R<Item> {
+        let mut m = urdr_xdm::XdmMap::new();
+        for (k, v) in entries {
+            // A literal, the commonest key, is taken as it is.
+            let key = match &k.kind {
+                StepKind::Literal(key) => key.clone(),
+                _ => {
+                    let (value, _) = self.collect(k, k.span)?;
+                    functions::map_key(value, k.span)?
+                }
+            };
+            functions::map_key_is_new(&m, &key, k.span)?;
+            m.insert(key, self.argument(v)?);
+        }
+        Ok(Item::Map(m))
+    }
+
     /// [`Self::push`] for a node constructor: the node as a tree of its
     /// own, as `eval` gives it. A text constructor of no content gives
-    /// none, and after an element come the maps that rose out of its
-    /// content.
+    /// none, and after an element or a document come the maps that rose
+    /// out of its content.
     #[inline]
     fn push_node(&mut self, step: &Step, sink: Sink<'_, 'a>) -> R<Flow> {
-        if !matches!(step.kind, StepKind::Element { .. }) {
+        if !matches!(
+            step.kind,
+            StepKind::Element { .. } | StepKind::Document { .. }
+        ) {
             return match self.node_alone(step)? {
                 Some(node) => sink(self, node),
                 None => Ok(Flow::More),
             };
         }
         let mut risen = Vec::new();
-        let node = self.element_alone(step, &mut risen)?;
+        let node = self.tree_alone(step, &mut risen)?;
         if sink(self, node)? == Flow::Stop {
             return Ok(Flow::Stop);
         }
@@ -732,6 +923,11 @@ impl<'a> Run<'a> {
                 Ok(self.value_comparison(*op, lhs, rhs, span)?.unwrap_or(false))
             }
             StepKind::InstanceOf { input, ty } => self.instance_of(input, ty),
+            StepKind::Quantified {
+                every,
+                bindings,
+                satisfies,
+            } => self.quantified(*every, bindings, satisfies),
             kind if kind.at_hand() => match self.at_hand(step)? {
                 Few::None => Ok(false),
                 Few::One(item) => eval::item_truth(&item, at),
