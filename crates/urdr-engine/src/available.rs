@@ -57,7 +57,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use urdr_catalog::{CollectionInfo, DocumentKind};
 use urdr_index::{KeyForm, Step};
 use urdr_nodestore::{OrdPath, StoredDocument};
-use urdr_xdm::{AtomicType, AtomicValue, NodeHandle, NodeKey, TreeId, TreeSource};
+use urdr_xdm::{AtomicType, AtomicValue, NodeHandle, NodeKey, SentNode, TreeId, TreeSource};
 use urdr_xq_exec::{AvailableDocuments, DynamicError, FileEntry, IndexResults};
 use urdr_xq_plan::{
     Axis, DocumentCall, IndexPath, KeyKind, Op, OpKind, ScanRef, UserFunction, ValueTest, VarName,
@@ -1990,9 +1990,7 @@ impl Available {
     }
 
     /// The full-text search results, by scan.
-    pub(crate) fn fulltext_results(
-        &self,
-    ) -> HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>> {
+    pub(crate) fn fulltext_results(&self) -> HashMap<usize, Result<Vec<(SentNode, f64)>, String>> {
         let mut out = HashMap::new();
         for got in self.databases.values() {
             // Their documents were not read: the query gets only a count
@@ -2005,7 +2003,7 @@ impl Available {
                         continue;
                     }
                 };
-                let mut nodes: Vec<(NodeHandle, f64)> = Vec::with_capacity(hits.len());
+                let mut nodes: Vec<(SentNode, f64)> = Vec::with_capacity(hits.len());
                 for (path, label, score) in hits {
                     let Some(doc) = got.docs.get(path) else {
                         continue;
@@ -2019,7 +2017,7 @@ impl Available {
                     {
                         continue;
                     }
-                    nodes.push((n, *score));
+                    nodes.push((n.to_sent(), *score));
                     if s.limit.is_some_and(|l| nodes.len() >= l) {
                         break;
                     }
@@ -2062,8 +2060,8 @@ impl Available {
     }
 
     /// The index results for the scans of the plan, if any.
-    pub(crate) fn scan_results(&self) -> HashMap<usize, Vec<NodeHandle>> {
-        let mut out: HashMap<usize, Vec<NodeHandle>> = HashMap::new();
+    pub(crate) fn scan_results(&self) -> HashMap<usize, Vec<SentNode>> {
+        let mut out: HashMap<usize, Vec<SentNode>> = HashMap::new();
         for got in self.databases.values() {
             for (id, hits) in &got.scans {
                 let nodes = out.entry(*id).or_default();
@@ -2076,7 +2074,7 @@ impl Available {
                         labels
                             .iter()
                             .filter_map(|l| doc.find(l))
-                            .map(|k| NodeHandle::new(Arc::clone(&tree), k)),
+                            .map(|k| SentNode::new(Arc::clone(&tree), k)),
                     );
                 }
             }
@@ -2226,14 +2224,15 @@ pub(crate) fn database_error(db: &str, e: &EngineError) -> DynamicError {
 }
 
 /// Index results: the context document's scans by tree, and the scans
-/// that start at a document function by number.
+/// that start at a document function by number. Every thread of the query
+/// reads them, so the nodes are kept in the form that crosses threads.
 #[derive(Debug)]
 pub(crate) struct Prefetched {
     pub(crate) context: Option<ContextScans>,
-    pub(crate) sources: HashMap<usize, Vec<NodeHandle>>,
+    pub(crate) sources: HashMap<usize, Vec<SentNode>>,
     /// The number of nodes of the scans the query only counts.
     pub(crate) scan_counts: HashMap<usize, usize>,
-    pub(crate) fulltext: HashMap<usize, Result<Vec<(NodeHandle, f64)>, String>>,
+    pub(crate) fulltext: HashMap<usize, Result<Vec<(SentNode, f64)>, String>>,
     /// The number of hits of the full-text scans the query only counts.
     pub(crate) counts: HashMap<usize, Result<usize, String>>,
     /// The full-text scans that got only their best hits.
@@ -2268,7 +2267,9 @@ impl IndexResults for Prefetched {
     }
 
     fn scan_source(&self, id: usize) -> Option<Box<dyn Iterator<Item = NodeHandle> + '_>> {
-        Some(Box::new(self.sources.get(&id)?.iter().cloned()))
+        Some(Box::new(
+            self.sources.get(&id)?.iter().map(SentNode::to_local),
+        ))
     }
 
     fn scan_count(&self, id: usize) -> Option<usize> {
@@ -2277,7 +2278,7 @@ impl IndexResults for Prefetched {
 
     fn fulltext(&self, id: usize) -> Option<Result<Vec<(NodeHandle, f64)>, DynamicError>> {
         Some(match self.fulltext.get(&id)? {
-            Ok(hits) => Ok(hits.clone()),
+            Ok(hits) => Ok(hits.iter().map(|(n, s)| (n.to_local(), *s)).collect()),
             Err(why) => Err(refused(why)),
         })
     }

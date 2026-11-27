@@ -132,7 +132,7 @@ fn available(catalog: &XqfttsCatalog, case: &XqfttsCase) -> Result<Available, St
             }
             AuxKind::Thesaurus => {
                 out.documents
-                    .insert(uri.to_owned(), read_document(&res.file, uri)?);
+                    .insert(uri.to_owned(), read_document(&res.file, uri)?.to_sent());
             }
             AuxKind::StemmingDictionary => {}
         }

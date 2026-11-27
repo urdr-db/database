@@ -229,3 +229,37 @@ fn a_whole_result_reports_serialization_errors() {
     let e = s.execute_document(&r, &CancelToken::new()).unwrap_err();
     assert_eq!(e.code.to_string(), "err:SERE0023", "{e:?}");
 }
+
+#[test]
+fn another_thread_may_pull_the_items() {
+    // The items of a result wait for the caller, who may pull them on
+    // another thread than the one that ran the query: nodes of one tree
+    // stay nodes of that tree, and maps, arrays and functions come out
+    // as they would here.
+    let (_dir, s) = session();
+    let r = QueryRequest {
+        query: r#"
+            let $d := <d><a n="1">x</a><a n="2">y</a></d>
+            let $m := map { "a": $d/a[1], "many": (1 to 200) ! string(.) }
+            return (
+                $d/a, $d/a/@n/string(), $m, [$m?many[200], $d/a[2]],
+                function($n) { $n }, 2.5, $d
+            )"#
+        .into(),
+        output_method: Some(OutputMethod::Adaptive),
+        ..QueryRequest::default()
+    };
+    let here = run(&s, &r).unwrap();
+    assert_eq!(here.len(), 9);
+    assert_eq!(here[0], r#"<a n="1">x</a>"#);
+    assert_eq!(here[5], r#"["200",<a n="2">y</a>]"#);
+    let items = s.execute(&r, &CancelToken::new()).unwrap();
+    let there: Vec<String> = std::thread::spawn(move || {
+        items
+            .map(|i| String::from_utf8(i.unwrap().data).unwrap())
+            .collect()
+    })
+    .join()
+    .unwrap();
+    assert_eq!(there, here);
+}

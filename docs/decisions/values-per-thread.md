@@ -80,11 +80,11 @@ after its second part, and the engine's default and the request option
    cannot cross threads, and so no item, sequence, map or array can.
    The build then fails at every place where one still does, and those
    places are the list of what is left. It is never a build that ships;
-   without the flag a value is built as before. Done; it stops in
-   `urdr-xq-exec` today.
+   without the flag a value is built as before. Done; since step 3
+   was finished it passes the workspace with its tests.
 
    ```sh
-   RUSTFLAGS='--cfg urdr_local_values' cargo check --workspace --keep-going
+   RUSTFLAGS='--cfg urdr_local_values' cargo check --workspace --all-targets --keep-going
    ```
 3. **Every crossing uses the form.** No behaviour changes, and each
    pull request leaves fewer places in the check build.
@@ -109,10 +109,28 @@ after its second part, and the engine's default and the request option
        in the sent form, so an error may go to any thread.
      - *Pending updates* have a sent form (`SentUpdates`), and a
        Schematron schema keeps the nodes of its `let` elements in it.
-   - **The stylesheet processor, the engine and the runners**: the
-     values a compiled stylesheet holds, kept documents, what a host
-     hands to a transformation and gets back, the engine's caches.
-     Next.
+   - **The stylesheet processor, the engine and the runners.** Done;
+     the check build passes the workspace with its tests. What crosses
+     there:
+     - *A compiled stylesheet* is kept for other requests, so it keeps
+       the values of its static variables and parameters in the sent
+       form (`urdr_xslt::static_eval::KeptStatics`), and each run reads
+       them as values of its own. The compiler works on values of its
+       thread and makes the sent form once, when the stylesheet is
+       finished.
+     - *The messages of a transformation* (`urdr_xslt::Messages`) wait
+       in the sent form for the thread that takes them.
+     - *Documents a run keeps*: a source read again with other
+       whitespace rules is kept as its tree, one count per tree and
+       not one per node taken; a tree built again for a schema as a
+       sent node.
+     - *The engine*: the documents a query reads from files and those
+       it reads late, the nodes its index scans and full-text searches
+       found, and the items of a result that wait for the caller to
+       pull them.
+     - *The hosts of the test runners and the offline validator*: the
+       documents and collections of a test environment, and the
+       documents parsed for a transformation in the browser.
 4. **Helper threads that live as long as the run**, so that a thread
    reads a shared value into its own form once and not for every loop
    it helps with.

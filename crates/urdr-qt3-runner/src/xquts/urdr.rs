@@ -151,12 +151,12 @@ impl Documents {
     /// What `fn:doc` reads: stored documents, then the sources read so
     /// far in their latest version, by their `file:` URIs.
     fn available(&self, root: &Path) -> Available {
-        let mut documents: HashMap<String, NodeHandle> = self
+        let mut documents: HashMap<String, urdr_xdm::SentNode> = self
             .sources
             .iter()
-            .map(|(file, doc)| (file_uri(file), doc.clone()))
+            .map(|(file, doc)| (file_uri(file), doc.to_sent()))
             .collect();
-        documents.extend(self.stored.iter().map(|(u, d)| (u.clone(), d.clone())));
+        documents.extend(self.stored.iter().map(|(u, d)| (u.clone(), d.to_sent())));
         Available {
             root: root.to_path_buf(),
             documents,

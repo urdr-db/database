@@ -995,7 +995,7 @@ impl UrdrXsltProcessor {
                 };
             }
             for u in [&src.uri, &named, &file].into_iter().flatten() {
-                out.available.documents.insert(u.clone(), node.clone());
+                out.available.documents.insert(u.clone(), node.to_sent());
             }
             if let Some(select) = &src.select {
                 let selected = xpath_text(
@@ -1040,7 +1040,9 @@ impl UrdrXsltProcessor {
         for c in &env.collections {
             let mut items = Vec::new();
             for src in &c.sources {
-                items.push(Item::Node(collection_member(src, space, &out.available)?));
+                items.push(urdr_xdm::SentItem::Node(
+                    collection_member(src, space, &out.available)?.to_sent(),
+                ));
             }
             if c.uri.is_empty() {
                 out.available.collections.insert(None, items);

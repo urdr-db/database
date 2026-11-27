@@ -163,6 +163,10 @@ stylesheet text
      had when the stylesheet was compiled, as a static parameter is, so
      a variable of higher import precedence that is not static and has
      the name of a static one its expression used does not change it.
+     The compiled stylesheet keeps those values in the form that
+     crosses threads (`static_eval::KeptStatics`, decision
+     `values-per-thread`), since it may be kept for requests that run
+     on other threads, and each run reads them as values of its own.
      An attribute value template makes each expression's value into a
      string as simple content with a space between items (section 5.6),
      so adjacent text nodes join without a space; with XSLT 1.0

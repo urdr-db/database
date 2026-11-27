@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use urdr_xdm::{Item, NodeHandle};
+use urdr_xdm::{Item, NodeHandle, SentItem, SentNode};
 use urdr_xml_parse::ParseOptions;
 use urdr_xml_parse::tree::{Tree, parse_tree};
 use urdr_xq_exec::{AvailableDocuments, DynamicError};
@@ -29,11 +29,13 @@ pub struct TextResource {
 pub struct Available {
     /// The suite directory: files outside it are never read.
     pub root: PathBuf,
-    /// Documents by URI.
-    pub documents: HashMap<String, NodeHandle>,
+    /// Documents by URI, in the form that crosses threads: every thread
+    /// of a test's query reads them.
+    pub documents: HashMap<String, SentNode>,
     /// Collections by URI; `None` is the default collection. A collection
-    /// built by a query may hold any items, not only documents.
-    pub collections: HashMap<Option<String>, Vec<Item>>,
+    /// built by a query may hold any items, not only documents. In the
+    /// form that crosses threads, as `documents` are.
+    pub collections: HashMap<Option<String>, Vec<SentItem>>,
     /// Text resources by URI.
     pub resources: HashMap<String, TextResource>,
     /// Suite files parsed through `fn:doc`, so the same URI gives the
@@ -158,12 +160,12 @@ impl urdr_xslt::PackageDocuments for WithRules {
         // Read before `own` has collections: `doc` gives a collection's
         // document for its URI, which would be the one read with the
         // top-level package's rules.
-        let again = |i: &Item| match i {
-            Item::Node(n) if n.kind() == urdr_xdm::NodeKind::Document => n
+        let again = |i: &SentItem| match i {
+            SentItem::Node(n) if n.to_local().kind() == urdr_xdm::NodeKind::Document => n
                 .tree()
                 .document_uri(n.key())
                 .and_then(|uri| own.doc(&uri).ok())
-                .map_or_else(|| i.clone(), Item::Node),
+                .map_or_else(|| i.clone(), |d| SentItem::Node(d.to_sent())),
             other => other.clone(),
         };
         let collections = a
@@ -179,7 +181,7 @@ impl urdr_xslt::PackageDocuments for WithRules {
 impl AvailableDocuments for Available {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
         if let Some(d) = self.documents.get(uri) {
-            return Ok(d.clone());
+            return Ok(d.to_local());
         }
         if let Some(why) = self.invalid.get(uri) {
             return Err(error("XTTE1510", format!("'{uri}' is not valid: {why}")));
@@ -187,8 +189,8 @@ impl AvailableDocuments for Available {
         // A document of a collection is the one `fn:doc` gives for its
         // document URI, so `doc(document-uri($d)) is $d` holds.
         let in_collection = self.collections.values().flatten().find_map(|i| match i {
-            Item::Node(n) if n.tree().document_uri(n.key()).is_some_and(|d| &*d == uri) => {
-                Some(n.clone())
+            SentItem::Node(n) if n.tree().document_uri(n.key()).is_some_and(|d| &*d == uri) => {
+                Some(n.to_local())
             }
             _ => None,
         });
@@ -253,7 +255,7 @@ impl AvailableDocuments for Available {
 
     fn collection_items(&self, uri: Option<&str>) -> Result<Vec<Item>, DynamicError> {
         if let Some(items) = self.collections.get(&uri.map(str::to_owned)) {
-            return Ok(items.clone());
+            return Ok(items.iter().map(SentItem::to_local).collect());
         }
         // A folder of the suite is the collection of the XML documents in
         // it, in name order (feature `directory-as-collection-uri`).
@@ -441,7 +443,7 @@ mod tests {
         let member = top.doc(&uri).unwrap();
         assert!(spaces(&member) > 0);
         top.collections
-            .insert(None, vec![Item::Node(member.clone())]);
+            .insert(None, vec![SentItem::Node(member.to_sent())]);
         // A used package that strips everything.
         let stylesheet = urdr_xslt::read_stylesheet(
             br#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">

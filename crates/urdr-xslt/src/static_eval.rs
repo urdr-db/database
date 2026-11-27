@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use urdr_xdm::Sequence;
+use urdr_xdm::{SentSequence, Sequence};
 use urdr_xq_analyze::{ExpandedName, NoModules, StaticContext};
 use urdr_xq_exec::{DynamicContext, KeptRun, VarName, evaluate_to_sequence};
 use urdr_xq_plan::LowerOptions;
@@ -26,6 +26,31 @@ pub struct StaticScope {
     /// it is written in. Other documents are not available to static
     /// expressions.
     pub modules: HashMap<String, Arc<[u8]>>,
+}
+
+impl StaticScope {
+    /// The values, as a compiled stylesheet keeps them.
+    pub fn kept(&self) -> KeptStatics {
+        let mut sending = urdr_xdm::Sending::new();
+        KeptStatics {
+            values: self
+                .values
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_sent_in(&mut sending)))
+                .collect(),
+        }
+    }
+}
+
+/// The values of a compiled stylesheet's static variables and parameters,
+/// by expanded name, in the form that crosses threads (decision
+/// `values-per-thread`): the stylesheet may be kept for requests that run
+/// on other threads.
+#[derive(Debug, Clone, Default)]
+pub struct KeptStatics {
+    /// The values the static variables and parameters were given when the
+    /// stylesheet was compiled.
+    pub values: HashMap<(String, String), SentSequence>,
 }
 
 /// What the static expressions of a stylesheet get from the host that
