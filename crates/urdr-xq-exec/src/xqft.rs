@@ -459,10 +459,7 @@ fn load_thesaurus(uri: &str, cx: &Cx<'_>, span: Span) -> R<Arc<Thesaurus>> {
     let documents = cx.q.ctx.documents.as_deref().ok_or_else(missing)?;
     let doc = documents.doc(uri).map_err(|_| missing())?;
     let t = Arc::new(read_thesaurus(&doc));
-    cache
-        .lock()
-        .thesauri
-        .insert(uri.to_owned(), Arc::clone(&t));
+    cache.lock().thesauri.insert(uri.to_owned(), Arc::clone(&t));
     Ok(t)
 }
 

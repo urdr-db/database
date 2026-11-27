@@ -1253,10 +1253,7 @@ pub(crate) fn in_program<'a>(home: Home, cx: &Cx<'a>, span: Span) -> R<Within<'a
     };
     if !home.is_of_run(cx) {
         let kept = kept(home.run).ok_or_else(other_query)?;
-        let program = kept
-            .shared
-            .program(home.program)
-            .ok_or_else(other_query)?;
+        let program = kept.shared.program(home.program).ok_or_else(other_query)?;
         // The kept run has a context of its own, and with it a stop
         // signal of its own, which the caller's host may not hold.
         cx.q.ctx.interrupt.check(span)?;
@@ -2596,10 +2593,7 @@ pub(crate) fn global_sequence(
         return Ok(v);
     }
     let value = variable(name, source, cx, span)?;
-    Ok(cx
-        .q
-        .global(name)
-        .unwrap_or_else(|| Sequence::from(value)))
+    Ok(cx.q.global(name).unwrap_or_else(|| Sequence::from(value)))
 }
 
 /// Computes a global variable's value and checks its type.
