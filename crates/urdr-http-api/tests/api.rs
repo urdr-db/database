@@ -607,6 +607,40 @@ async fn queries() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.text());
     assert_eq!(r.json(), serde_json::json!(["2"]));
 
+    // `cores` asks for fewer threads than the server's number, or for
+    // more, which it does not get: a loop long enough to be handed to
+    // other threads gives the same.
+    let rows = "declare function local:r($s) { for $x in $s return \
+                <r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; \
+                let $r := local:r(1 to 3000) return (count($r), string($r[3000]), \
+                every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+    for cores in [
+        serde_json::Value::Null,
+        0.into(),
+        1.into(),
+        2.into(),
+        1000.into(),
+    ] {
+        let mut body = serde_json::json!({ "query": rows });
+        if !cores.is_null() {
+            body["cores"] = cores.clone();
+        }
+        let r = query(&s, "application/json", body).await;
+        assert_eq!(r.status, StatusCode::OK, "{cores}: {}", r.text());
+        assert_eq!(
+            r.json(),
+            serde_json::json!([3000, "2460000", true]),
+            "{cores}"
+        );
+    }
+    let r = query(
+        &s,
+        "application/json",
+        serde_json::json!({ "query": "1", "cores": -1 }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+
     let r = query(
         &s,
         "application/json",
@@ -836,6 +870,21 @@ async fn stylesheets_run_over_stored_documents() {
     .await;
     assert_eq!(r.json()["code"], "err:XTMM9001", "{}", r.text());
     assert_eq!(r.json()["messages"], serde_json::json!(["one", "two"]));
+
+    // `cores`, as for a query.
+    let mut one_thread: serde_json::Value = serde_json::from_slice(&messages(false)).unwrap();
+    one_thread["cores"] = 1.into();
+    let r = call(
+        &s,
+        "POST",
+        "/v1/transform?results=all",
+        &a,
+        &json,
+        one_thread.to_string().into_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(r.json()["messages"], serde_json::json!(["one"]));
 
     // Not JSON: refused, as for queries.
     let r = call(

@@ -1,4 +1,4 @@
-# Ratatoskr wire protocol, version 1.15
+# Ratatoskr wire protocol, version 1.16
 
 Status: **draft for maintainer review** (work package P0-19). Nothing here is stable until the maintainer approves it.
 
@@ -197,6 +197,7 @@ From 1.9 (decision `login-tokens`), a logged-in client can ask for a **login tok
 `Execute` runs one query. Its frame's request id MUST be non-zero and MUST NOT match another request still in flight on the connection. The server answers with zero or more `ResultChunk` frames, then exactly one `ResultEnd` (success) or `Error` (failure), all with the same request id. Frames of different requests may interleave.
 
 - **Time limit.** `timeout_ms` limits how long the query may evaluate; 0 asks for none. The server has a limit of its own (5 minutes unless its administrator chose otherwise), which a request can shorten but not lengthen. A query that runs out fails with `urdr:TIME0001`. The server also runs only so many queries at once; one beyond that waits for its turn, and the wait counts against its time limit. Queries that are steps of a transaction (§4e) do not wait.
+- **Threads.** From 1.16, `cores` is the most threads the query may run the turns of its loops on; 0 asks for the server's number, which is the machine's cores, at most four, unless its administrator chose otherwise (decision `query-cores`). The server's number is the most a request gets: a request can ask for fewer threads, never for more, and a number above it is not an error. The result is the same bytes for every number. A server before 1.16 ignores the field and runs the query on one thread.
 
 - **Language and version.** `language` defaults to XQuery and `language_version` to the server default. A version declaration in the query prolog wins over `language_version`, so a query keeps its meaning however it is sent (architecture invariant 11).
 - **External variables.** Each variable is bound to a `Value`, a sequence of `ValueItem`s. Common atomic types have their own cases. Any other atomic type is sent as `TypedAtomic` (type name plus lexical form). `xml` is parsed into a document node under the same security limits as stored documents, and `json` is parsed as by `fn:parse-json`.
@@ -232,7 +233,7 @@ The server lists `XQFT30` in `Welcome.languages` when queries may use XQuery and
 - **Source.** `source_database` and `source_path` name the stored source document, or `source_text` carries it, read as if stored at that path when one is given. It is the global context item and the initial match selection. Without a source the stylesheet needs an initial template.
 - **Entry.** `initial_template` names the template to call and `initial_mode` the mode to apply templates in, each as `local` or `Q{uri}local`; not both. With neither, `xsl:initial-template` is called if the stylesheet has one, and templates are applied in the default mode otherwise.
 - **Parameters.** `parameters` binds the stylesheet's top-level `xsl:param`s, with values as for external variables. A required parameter that is missing fails with `err:XTDE0050`.
-- **Permissions and limits.** The server needs `read` on the stylesheet, its modules and the source document; a document named in `fn:doc` that the user may not read is not available (`FODC0002`). `timeout_ms` and the server's limits apply as for queries.
+- **Permissions and limits.** The server needs `read` on the stylesheet, its modules and the source document; a document named in `fn:doc` that the user may not read is not available (`FODC0002`). `timeout_ms`, `cores` (from 1.16) and the server's limits apply as for queries. A source the server streams is transformed on one thread whatever `cores` says.
 - **Size.** The whole request travels in one frame, so sent texts must fit the server's frame limit.
 - **Assertions.** From 1.12, `assertions` asks the server to check `xsl:assert` instructions. Without it they are not evaluated, as the XSLT specification asks. A failed assertion stops the run with its error code, `err:XTMM9001` unless the instruction names another. A server before 1.12 ignores the field.
 
@@ -480,3 +481,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.13 | HTTP API requests in the server log (§4d, decision `http-scope`): `ServerLogEntry.transport`, `http_method`, `http_path` and `http_status` |
 | 1.14 | Full-text indexes with lemmas (§4, work package FT-07): `CreateFullTextIndex.lemmas` and `FullTextIndexInfo.lemmas` |
 | 1.15 | The sandbox (§4d, P1-21): `ManageSandbox` and `SandboxState` (frame types 121 and 122) |
+| 1.16 | The threads of one request (§4, decision `query-cores`): `Execute.cores` and `Transform.cores` |

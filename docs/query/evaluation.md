@@ -2252,8 +2252,11 @@ every transformation that is not streamed `QueryLimits::cores`, or
 `default_cores()` where the host set none, and one count of threads for
 all of them (`Engine::with_query_helper_threads`, one per core unless
 the host says otherwise); the server sets both from
-`limits.query_cores` and `limits.query_helper_threads`. A request
-cannot ask for fewer yet; that option comes with the next step.
+`limits.query_cores` and `limits.query_helper_threads`. A request may
+ask for fewer threads with `cores` (`QueryRequest::cores`,
+`TransformRequest::cores`; protocol 1.16, `\cores` in the shell,
+`cores` in the clients and over HTTP), never for more:
+`QueryLimits::threads_for` takes the smaller number.
 
 The tests are `divided_loops` in the evaluator's tests, and every test
 that compares the two ways of running a function body

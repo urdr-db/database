@@ -149,4 +149,13 @@ The steps, each a pull request of its own:
       whole server. A streamed transformation, a transformation
       `fn:transform` starts and the key expressions of an index stay on
       one thread.
-   4. The request option, in the protocol and every tool.
+   4. The request option, in the protocol and every tool. Done:
+      `cores` on `Execute` and `Transform` (protocol 1.16), `\cores N`
+      in the shell, `cores` in the Rust and TypeScript clients and in
+      the body of `POST /v1/query` and `POST /v1/transform`. 0 is the
+      server's number. A request can ask for fewer threads, never for
+      more: the server takes the smaller of the two numbers and does
+      not refuse the larger, so a client written for a large machine
+      runs on a small one. A request therefore cannot take threads the
+      operator did not give. Studio's part is follow-up work, in a
+      Studio-only pull request.

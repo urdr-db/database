@@ -120,6 +120,9 @@ pub(crate) struct Settings {
     pub(crate) context: Option<(String, String)>,
     pub(crate) timing: bool,
     pub(crate) timeout_ms: u32,
+    /// Most threads a query or stylesheet may use (`\cores`); 0 for the
+    /// server's number.
+    pub(crate) cores: u32,
     pub(crate) raw: bool,
     /// Check `xsl:assert` when stylesheets run (`\assertions`).
     pub(crate) assertions: bool,
@@ -228,6 +231,7 @@ impl Shell {
         let mut query = Query::new(text)
             .output(self.settings.method)
             .timeout_ms(self.settings.timeout_ms)
+            .cores(self.settings.cores)
             .language(self.settings.language)
             .language_version(&self.settings.language_version);
         for (name, value) in &self.settings.serialization {
@@ -434,6 +438,7 @@ fn start(args: &ShellArgs) -> Result<i32, ClientError> {
             timing: false,
             assertions: false,
             timeout_ms: 0,
+            cores: 0,
             raw: args.raw,
             txn: None,
             variables: Vec::new(),

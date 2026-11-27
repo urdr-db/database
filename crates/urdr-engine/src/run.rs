@@ -357,7 +357,7 @@ fn evaluate(
         // The turns of a loop run on the threads the engine allows, as
         // long as the count all queries share has one free (decision
         // `query-cores`).
-        cores: settings.limits.threads(),
+        cores: settings.limits.threads_for(request.cores),
         shared_cores: Some(resources.helpers()),
         ..DynamicContext::default()
     };

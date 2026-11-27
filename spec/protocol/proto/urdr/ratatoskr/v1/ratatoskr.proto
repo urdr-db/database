@@ -345,6 +345,11 @@ message Execute {
   // TransactionBegun gave it; 0 means none: the query runs in its own
   // transaction, committed before ResultEnd.
   uint64 transaction = 10;
+  // Most threads the query may run the turns of its loops on (protocol
+  // 1.16); 0 means the server's number. The server's own number is the
+  // most a request gets: a request can ask for fewer, never for more. The
+  // result is the same for every number. A server before 1.16 ignores it.
+  uint32 cores = 11;
 }
 
 enum ItemKind {
@@ -437,6 +442,9 @@ message Transform {
   // stops the run with its error code (err:XTMM9001 unless it names
   // another). A server before 1.12 ignores it.
   bool assertions = 11;
+  // Most threads the transformation may run the turns of its loops on
+  // (protocol 1.16), as `Execute.cores`; 0 means the server's number.
+  uint32 cores = 12;
 }
 
 // One message of a Transform (protocol 1.12): the output of an

@@ -1880,6 +1880,44 @@ async fn slice_1_query_over_the_wire() {
         )
         .await;
     assert!(matches!(answer, Message::ResultChunk(_)), "{answer:?}");
+
+    // A request may ask for fewer threads than the server's number
+    // (protocol 1.16), or for more, which it does not get: a loop long
+    // enough to be handed to other threads gives the same items.
+    let rows = "declare function local:r($s) { for $x in $s return <r n='{$x}'>{ sum(for $i in 1 to 40 return $i * $x) }</r> }; let $r := local:r(1 to 3000) return (count($r), string($r[3000]), every $i in 2 to 3000 satisfies $r[$i - 1] << $r[$i])";
+    let mut answers = Vec::new();
+    for (rid, cores) in [(9, 0), (10, 1), (11, 2), (12, 1000)] {
+        c.send(
+            rid,
+            Message::Execute(v1::Execute {
+                query: rows.into(),
+                cores,
+                ..Default::default()
+            }),
+        )
+        .await;
+        let mut items = Vec::new();
+        loop {
+            let frame = c.recv().await.unwrap();
+            if frame.request_id != rid {
+                // The end of the request before.
+                continue;
+            }
+            match frame.message {
+                Message::ResultChunk(chunk) => {
+                    items.extend(chunk.items.into_iter().map(|i| i.data));
+                }
+                Message::ResultEnd(_) => break,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        answers.push(items);
+    }
+    assert_eq!(
+        answers[0],
+        [b"3000".to_vec(), b"2460000".to_vec(), b"true".to_vec()]
+    );
+    assert!(answers.iter().all(|a| a == &answers[0]), "{answers:?}");
 }
 
 /// Reads the whole server log as `reader`: its entries and `last_id`.
@@ -2613,7 +2651,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 15
+            minor: 16
         })
     );
     assert!(

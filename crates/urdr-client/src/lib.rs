@@ -206,6 +206,17 @@ impl Query {
         self
     }
 
+    /// Lets the query run the turns of its loops on at most `threads`
+    /// threads; 0, the default, for the server's number (protocol 1.16;
+    /// an older server ignores it). The server's own number is the most
+    /// a query gets: this can lower it, never raise it. The result is
+    /// the same for every number.
+    #[must_use]
+    pub fn cores(mut self, threads: u32) -> Self {
+        self.execute.cores = threads;
+        self
+    }
+
     /// Asks for the query's plan instead of its result: see
     /// [`Client::explain`].
     #[must_use]
@@ -308,6 +319,16 @@ impl Transform {
     #[must_use]
     pub fn timeout_ms(mut self, ms: u32) -> Self {
         self.message.timeout_ms = ms;
+        self
+    }
+
+    /// Lets the transformation run the turns of its loops on at most
+    /// `threads` threads; 0, the default, for the server's number
+    /// (protocol 1.16; an older server ignores it). As
+    /// [`Query::cores`].
+    #[must_use]
+    pub fn cores(mut self, threads: u32) -> Self {
+        self.message.cores = threads;
         self
     }
 

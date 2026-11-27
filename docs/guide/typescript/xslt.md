@@ -88,6 +88,7 @@ is stored: the results come back to you only.
 | `initialTemplate` | Start by calling this named template, such as `"main"` (or `"Q{uri}main"`). Without it and without a source, a template named `xsl:initial-template` is called. |
 | `initialMode` | Apply templates to the source in this mode. Not together with `initialTemplate`. |
 | `timeoutMs` | Time limit on the server; past it, `urdr:TIME0001`. |
+| `cores` | The most threads the transformation runs long loops on; without it the server's number, which this can lower but not raise. The result is the same for every number. |
 | `signal` | An `AbortSignal` that cancels the transformation on the server (`urdr:CANC0001`). |
 | `onMessage` | Called with the text of each `xsl:message`, in order. |
 | `assertions` | `true` to check `xsl:assert` instructions, which XSLT leaves off by default. A failing one stops the run with `err:XTMM9001`. |

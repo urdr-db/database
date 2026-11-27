@@ -145,6 +145,7 @@ itself):
 | `output` | the query's own choice, else `"xml"` | How each result item is written: `"xml"`, `"json"`, `"adaptive"`, `"text"`, `"html"` or `"xhtml"`. See [Results and output formats](results.md). |
 | `parameters` | none | Further serialization parameters as strings, such as `{ indent: "yes" }`. See [Results](results.md#serialization-parameters). |
 | `timeoutMs` | none (the server's own limit, 5 minutes by default) | Stops the query after this many milliseconds with `urdr:TIME0001`. It can shorten the server's limit, never lengthen it. |
+| `cores` | 0 (the server's number: its cores, at most four, unless the administrator chose otherwise) | The most threads the query runs long loops on. It can lower the server's number, never raise it; `1` keeps the query on one thread. The result is the same for every number. |
 | `signal` | none | An `AbortSignal`: aborting it cancels the query on the server. |
 
 ## Time limits

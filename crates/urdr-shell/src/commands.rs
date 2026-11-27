@@ -68,6 +68,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
         "stop queries after MS milliseconds; 0 means no limit",
     ),
     (
+        "cores",
+        "[N]",
+        "run queries and stylesheets on at most N threads; 0 means the server's number",
+    ),
+    (
         "ls",
         "[DB [PATH]]",
         "list databases, or what is in a database or collection",
@@ -560,6 +565,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         ("unbind", a) => crate::bind::unbind(&mut s.variables, a)?,
         ("timeout", []) => writeln!(out, "{} ms", s.timeout_ms)?,
         ("timeout", [ms]) => s.timeout_ms = ms.parse().map_err(|_| usage("timeout"))?,
+        ("cores", []) => match s.cores {
+            0 => writeln!(out, "the server's number")?,
+            n => writeln!(out, "{n}")?,
+        },
+        ("cores", [n]) => s.cores = n.parse().map_err(|_| usage("cores"))?,
         ("ls", []) => {
             for d in rt.block_on(client.list_databases())? {
                 writeln!(out, "{d}")?;
@@ -1030,6 +1040,7 @@ fn transform_args(
     let stylesheet = stylesheet.trim_matches('/');
     let mut t = urdr_client::Transform::stored(database, stylesheet)
         .timeout_ms(settings.timeout_ms)
+        .cores(settings.cores)
         .assertions(settings.assertions);
     let mut named = Vec::new();
     let mut bound = false;
@@ -1394,6 +1405,7 @@ mod tests {
             timing: false,
             assertions: true,
             timeout_ms: 500,
+            cores: 2,
             raw: false,
             txn: None,
             variables: Vec::new(),
@@ -1418,6 +1430,7 @@ mod tests {
             ("dict", "e/1.xml")
         );
         assert_eq!(m.timeout_ms, 500);
+        assert_eq!(m.cores, 2);
         assert!(m.assertions);
         assert_eq!(m.parameters[0].local_name, "title");
         assert_eq!(
