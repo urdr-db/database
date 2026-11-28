@@ -110,8 +110,16 @@ const fn is_whitespace(b: u8) -> bool {
 impl<'a> Tokenizer<'a> {
     /// A tokenizer at the start of `input`, which must not start with a
     /// byte order mark (the parser has taken it off).
+    ///
+    /// The whole input is checked for UTF-8 once here. `simdutf8` does it
+    /// several bytes at a step and only says yes or no; on a no, the
+    /// standard library's check finds the place, so the errors are the
+    /// ones it always gave.
     pub(crate) fn new(input: &'a [u8]) -> Self {
-        let text = match std::str::from_utf8(input) {
+        let text = match simdutf8::basic::from_utf8(input)
+            .map_err(|_| ())
+            .or_else(|()| std::str::from_utf8(input))
+        {
             Ok(text) => text,
             // The start up to the error is UTF-8, so this cannot fail.
             Err(e) => std::str::from_utf8(input.get(..e.valid_up_to()).unwrap_or_default())
