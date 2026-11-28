@@ -95,6 +95,14 @@ impl TreeId {
         TreeId(PLACED | PLACED_TREES.fetch_add(1, AtomicOrdering::Relaxed))
     }
 
+    /// Allocates the identifier of a tree that stands at a place given
+    /// to it ([`crate::TreeMark::at`]). It is not counted as a tree this
+    /// thread made ([`TreeId::made_here`]): such a tree is the same one
+    /// whichever thread came to it first.
+    pub(crate) fn fresh_at_a_place() -> TreeId {
+        TreeId(PLACED | PLACED_TREES.fetch_add(1, AtomicOrdering::Relaxed))
+    }
+
     /// Whether this is the identifier of a tree with a [`Place`].
     #[must_use]
     pub fn is_placed(self) -> bool {

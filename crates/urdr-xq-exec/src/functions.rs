@@ -1619,14 +1619,20 @@ pub(crate) fn builtin(
     // where one thread would call it.
     if takes_its_turn(f) {
         // A document the host has at hand is the same node whichever
-        // thread asks, and asking changes nothing: no need to wait.
-        if f.namespace == Namespace::Fn
-            && cx.q.is_behind()
-            && let Some(found) = crate::documents::at_hand(f.local, &args, cx, span)
-        {
-            return Ok(found);
+        // thread asks, and asking changes nothing; and a host may read
+        // a document the same whenever it is asked: no need to wait.
+        let waits = if f.namespace == Namespace::Fn && cx.q.is_behind() {
+            match crate::documents::behind(f.local, &args, cx, span) {
+                crate::documents::Behind::Found(found) => return Ok(found),
+                crate::documents::Behind::Ask => false,
+                crate::documents::Behind::Wait => true,
+            }
+        } else {
+            true
+        };
+        if waits {
+            cx.q.come_to_front(span)?;
         }
-        cx.q.come_to_front(span)?;
     }
     // Every function treated in a way of its own below is listed in
     // `answered_here`.

@@ -2141,6 +2141,14 @@ impl AvailableDocuments for Available {
         }
     }
 
+    /// A stored document or a file is read the same, and stands at the
+    /// same place among the trees of the query, whichever thread asks
+    /// for it first (decision `late-reads`); a document fetched from a
+    /// host is asked for in turn.
+    fn doc_out_of_turn(&self, uri: &str) -> bool {
+        crate::outside::Outside::reads_out_of_turn(uri)
+    }
+
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
         let (db, paths) = self.collection_paths(uri)?;
         paths

@@ -2231,9 +2231,10 @@ whether a turn ran before an earlier one had ended:
   asks the host for it first (`AvailableDocuments::doc_at_hand`) and,
   given the node, does not come to the front. A document is at hand
   when it was read before the query began or by a call of `fn:doc`
-  that has returned. Such a call is only ever made at the front, so a
-  document at hand is one a single thread would have read by then, and
-  a turn gets the same node whether it found it at hand or waited. The
+  that has returned. Such a call is made at the front, so a document
+  at hand is one a single thread would have read by then, or out of
+  turn by a host for which that makes no difference (below); either
+  way a turn gets the same node whether it found it at hand or not. The
   engine has at hand the documents read before the run and those the
   query has read since, by a computed address or from outside the
   database; the user's permission was checked when each was read. A
@@ -2241,9 +2242,31 @@ whether a turn ran before an earlier one had ended:
   asked for, answers only for those it has made or noted. A loop of
   6,000 turns that each look a value up in one stored document, named
   by an address the turn computes, took 5.4 s on four threads and
-  takes 1.8 s; on one thread it takes what it took. The first read of
-  each document still waits its turn, so a loop that names a different
-  document in every turn runs one turn at a time, as before.
+  takes 1.8 s; on one thread it takes what it took.
+- **Documents read out of turn.** The first read of a document waits
+  its turn unless the host says it need not
+  (`AvailableDocuments::doc_out_of_turn`). A host says so when a call
+  of `fn:doc` for the address gives the same, and leaves the same
+  behind, whenever and on whichever thread it is made: the same node
+  for the same address, read once; a place among the trees of the
+  query that comes from the address and not from when it was read
+  (`Place::named`, `TreeMark::at`), so the order of documents and the
+  names `fn:generate-id` gives do not depend on which was opened first;
+  and a read that neither the thread nor its scope of places counts as
+  a tree made, so that what the turn makes afterwards is placed as if
+  the document had been there all along. The turn then makes the call
+  at once, beside the turns before it, and a loop whose turns each open
+  a document of their own reads and works on them at the same time. A
+  turn that one thread would not have reached, because an earlier one
+  fails, may have read its document by then; its result is dropped
+  with the turn. The engine says so for stored documents and for
+  files, which stand by their address (decision `late-reads`, "Several
+  at once"), and not for documents fetched from a host. A host that
+  does not say so is asked by one turn after the other, as before.
+  A loop of 120 turns that each open a stored document of their own
+  and count some of its elements, through the server, took 0.50 s on
+  four threads and takes 0.12 s; on one thread it takes 0.38 s as
+  before.
 - **Results of `memo` functions.** A turn that waits for every turn
   before it runs after them, not beside them, so a loop whose every
   turn came to the front would be run by one thread at a time. The

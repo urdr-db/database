@@ -60,6 +60,12 @@ waits for the disk at that point, so prefer a literal or an external
 variable where you can. Stylesheets work the same way, which lets ones
 written for files, such as the TEI stylesheets, run on stored documents.
 
+A loop of a query that opens a different document in each turn reads
+them on several cores at once. Documents opened this way stand in document order
+by their address, not by which was opened first: `(doc($a) | doc($b))`
+and a path over several of them give `library/books/10.xml` before
+`library/books/2.xml`. A `for` loop over them keeps its own order.
+
 ## Which lookups stay fast
 
 Reading a 1 GB collection for every lookup would be slow, so Urdr checks

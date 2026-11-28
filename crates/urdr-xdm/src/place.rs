@@ -57,6 +57,29 @@ impl Place {
         Place(Arc::from(numbers))
     }
 
+    /// The place under this one of a tree known by `name`, such as the
+    /// address of a document a query reads when it first asks for it:
+    /// this place's numbers, then the bytes of the name eight to a
+    /// number, then how many bytes there are. Two names have the same
+    /// place only if they are the same, and names without a zero byte
+    /// stand in the order of their bytes. The place does not depend on
+    /// where or when the tree is made, so trees with such places are
+    /// ordered the same whichever thread makes each and in whatever
+    /// order.
+    #[must_use]
+    pub fn named(&self, name: &str) -> Place {
+        let bytes = name.as_bytes();
+        let mut numbers = Vec::with_capacity(self.0.len() + bytes.len().div_ceil(8) + 1);
+        numbers.extend_from_slice(&self.0);
+        numbers.extend(bytes.chunks(8).map(|chunk| {
+            let mut eight = [0; 8];
+            eight[..chunk.len()].copy_from_slice(chunk);
+            u64::from_be_bytes(eight)
+        }));
+        numbers.push(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
+        Place(Arc::from(numbers))
+    }
+
     /// A place for a piece of work that is about to be divided, taken
     /// where the thread is now: the next count of the scope it is in, or
     /// a new [`TreeId`] outside any scope. Turn `t` of the work then
@@ -371,6 +394,20 @@ impl TreeMark {
             return None;
         }
         Some(TreeMark::fresh())
+    }
+
+    /// The mark of a tree that stands at `place` wherever and whenever
+    /// it is made: for a tree the threads of a query share and any of
+    /// them may make first, such as a document read when the query first
+    /// asks for it ([`Place::named`]). No scope is asked and none counts
+    /// it, and it is not counted as a tree its thread made
+    /// ([`TreeId::made_here`]).
+    #[must_use]
+    pub fn at(place: Place) -> TreeMark {
+        TreeMark {
+            id: TreeId::fresh_at_a_place(),
+            place: Some(place),
+        }
     }
 
     /// The tree's number ([`TreeSource::tree_id`]).
@@ -708,6 +745,67 @@ mod tests {
         let first = tree();
         assert_eq!(first.place().unwrap().numbers()[..1], *under.numbers());
         assert_eq!(first.place().unwrap().numbers()[1..], [0, 0]);
+    }
+
+    #[test]
+    fn named_places_stand_in_the_order_of_their_names() {
+        let under = Place::new(&[7]);
+        let names = [
+            "",
+            "a",
+            "a/b",
+            "aaaaaaaa",
+            "aaaaaaaab",
+            "ab",
+            "db/c/1.xml",
+            "db/c/10.xml",
+            "db/c/2.xml",
+            "db/d",
+            "\u{e9}",
+        ];
+        let places: Vec<Place> = names.iter().map(|n| under.named(n)).collect();
+        for (i, a) in places.iter().enumerate() {
+            assert_eq!(a.numbers()[0], 7);
+            for (j, b) in places.iter().enumerate() {
+                assert_eq!(
+                    a.cmp(b),
+                    names[i].cmp(names[j]),
+                    "{} {}",
+                    names[i],
+                    names[j]
+                );
+            }
+        }
+        // A zero byte at the end is told from the padding.
+        assert_ne!(under.named("a"), under.named("a\0"));
+        assert_ne!(under.named("aaaaaaaa"), under.named("aaaaaaaa\0"));
+    }
+
+    #[test]
+    fn a_tree_at_a_place_is_ordered_by_it_wherever_it_is_made() {
+        let before = tree();
+        let under = Place::new(&[TreeId::fresh_for_division().get()]);
+        // Made in the other order, and one of them inside a scope.
+        let made = TreeId::made_here();
+        let second = Marked(TreeMark::at(under.named("b")));
+        let first = {
+            let _scope = Place::enter(&Place::new(&[3]));
+            let first = Marked(TreeMark::at(under.named("a")));
+            // Neither the scope nor the thread counted it.
+            assert_eq!(TreeId::made_here(), made);
+            assert_eq!(tree().place().unwrap().numbers(), [3, 0]);
+            first
+        };
+        assert_eq!(first.place().unwrap(), &under.named("a"));
+        assert_eq!(tree_order(&first, &second), Ordering::Less);
+        assert_eq!(tree_order(&second, &first), Ordering::Greater);
+        // A tree without a place stands where its number does: one made
+        // before the place under them was taken is before both, and one
+        // made since is after both, however late they were made.
+        let after = tree();
+        assert_eq!(tree_order(&before, &first), Ordering::Less);
+        assert_eq!(tree_order(&second, &after), Ordering::Less);
+        assert_ne!(tree_name(&first), tree_name(&second));
     }
 
     #[test]

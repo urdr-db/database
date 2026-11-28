@@ -24,28 +24,52 @@ pub(crate) fn call(
     Some(run(local, args, cx, span))
 }
 
-/// The result of `fn:doc(args)` or `fn:doc-available(args)` where the
+/// What a turn of a divided loop that is behind does with a call of one
+/// of the document functions ([`behind`]).
+pub(crate) enum Behind {
+    /// The call's result: the host has the document at hand.
+    Found(Vec<Item>),
+    /// The call is made now, beside the turns before this one.
+    Ask,
+    /// The turn waits for the turns before it and then makes the call.
+    Wait,
+}
+
+/// What a turn that is behind does with the call `local(args)`.
+///
+/// `fn:doc` and `fn:doc-available` need not wait in two cases. Where the
 /// host has the document at hand
-/// ([`AvailableDocuments::doc_at_hand`](crate::AvailableDocuments::doc_at_hand)):
-/// the call then reads and writes nothing the threads of a run share,
-/// and a turn of a divided loop need not wait for the turns before it.
-/// `None` for every other call, and for one that fails.
-pub(crate) fn at_hand(
-    local: &str,
-    args: &[Vec<Item>],
-    cx: &Cx<'_>,
-    span: Span,
-) -> Option<Vec<Item>> {
+/// ([`AvailableDocuments::doc_at_hand`](crate::AvailableDocuments::doc_at_hand)),
+/// the call reads and writes nothing the threads of a run share, and
+/// its result is given here. Where the host reads the document the same
+/// whenever it is asked
+/// ([`AvailableDocuments::doc_out_of_turn`](crate::AvailableDocuments::doc_out_of_turn)),
+/// the call is made at once, so the turns of a loop that each open a
+/// document of their own read them at the same time. A call that asks
+/// the host for nothing (no URI, or one that is not valid) is made at
+/// once too. Every other call waits.
+pub(crate) fn behind(local: &str, args: &[Vec<Item>], cx: &Cx<'_>, span: Span) -> Behind {
     if !matches!(local, "doc" | "doc-available") {
-        return None;
+        return Behind::Wait;
     }
-    let uri = resolved_uri(local, args, cx, span).ok()?.ok()??;
-    let node = available(cx)?.doc_at_hand(&uri)?;
-    Some(vec![if local == "doc" {
-        Item::Node(node)
+    let Ok(Ok(Some(uri))) = resolved_uri(local, args, cx, span) else {
+        return Behind::Ask;
+    };
+    let Some(documents) = available(cx) else {
+        return Behind::Ask;
+    };
+    if let Some(node) = documents.doc_at_hand(&uri) {
+        return Behind::Found(vec![if local == "doc" {
+            Item::Node(node)
+        } else {
+            Item::Atomic(AtomicValue::boolean(true))
+        }]);
+    }
+    if documents.doc_out_of_turn(&uri) {
+        Behind::Ask
     } else {
-        Item::Atomic(AtomicValue::boolean(true))
-    }])
+        Behind::Wait
+    }
 }
 
 /// How many items `fn:collection(args)` gives, for a call that is only

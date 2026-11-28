@@ -58,6 +58,22 @@ fn same_document_another_tree(doc: &StoredDocument) {
     assert_eq!(seen(&again), seen(doc));
     assert_eq!(again.to_xml(), doc.to_xml());
     assert_eq!(again.events(), doc.events());
+    // Given a place, it is the same document standing there, and a tree
+    // of its own again has none.
+    let under = urdr_xdm::Place::new(&[1]);
+    let (b, a) = (
+        doc.again().at(&urdr_xdm::TreeMark::at(under.named("b"))),
+        doc.again().at(&urdr_xdm::TreeMark::at(under.named("a"))),
+    );
+    assert_eq!(a.place(), Some(&under.named("a")));
+    assert!(a.tree_id().is_placed() && a.tree_id() != b.tree_id());
+    assert!(
+        a.place() < b.place(),
+        "by their places, not as they were made"
+    );
+    assert_eq!(seen(&a), seen(doc));
+    assert_eq!(a.document_uri(NodeKey(0)), doc.document_uri(NodeKey(0)));
+    assert!(a.again().place().is_none() && doc.place().is_none());
     // The first tree is as it was.
     drop(again);
     assert_eq!(seen(doc).len(), doc.node_count());

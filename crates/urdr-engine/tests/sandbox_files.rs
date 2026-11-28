@@ -322,3 +322,57 @@ fn nothing_is_open_without_a_sandbox() {
     let s = engine.session("admin");
     assert_eq!(code(run(&s, &format!("doc('{uri}')"))), "err:FODC0002");
 }
+
+/// A loop whose turns each open a file of their own reads them at the
+/// same time (decision `late-reads`, "Several at once") and gives the
+/// same on every number of threads: each file once, and the documents
+/// in the order of their URIs whatever order they were opened in. A
+/// file outside the open folder is refused to the turn that asks, as on
+/// one thread.
+#[test]
+fn a_loop_that_opens_a_file_each_turn_gives_the_same_on_every_number_of_threads() {
+    let run = |cores: usize| {
+        let s = Setup::new(QueryLimits {
+            cores: std::num::NonZeroUsize::new(cores),
+            ..QueryLimits::default()
+        });
+        for n in 1..=12 {
+            let entries: String = (0..30 + n).map(|i| format!("<e>{i}</e>")).collect();
+            std::fs::write(
+                s.dir.path().join(format!("open/f{n}.xml")),
+                format!("<d n='{n}'>{entries}</d>"),
+            )
+            .unwrap();
+        }
+        let query = format!(
+            "declare variable $open := '{}'; \
+             declare variable $closed := '{}'; \
+             declare function local:each($s) {{ \
+               for $x in $s \
+               let $d := doc(concat(if ($x gt 100) then $closed else $open, 'f', $x mod 100, '.xml')) \
+               return (sum(for $i in 1 to 300 return $i mod 7)[. lt 0], \
+                       count($d//e) * 100 + xs:integer($d/d/@n)) }}; \
+             let $order := (12, 3, 9, 1, 5, 8, 2, 11, 6, 4, 10, 7) \
+             let $r := local:each(($order, $order, $order)) \
+             let $docs := for $x in reverse(1 to 12) return doc(concat($open, 'f', $x, '.xml')) \
+             return (sum($r), \
+                     string-join($docs/d/@n, ','), \
+                     every $i in 2 to 12 satisfies ($docs/d)[$i - 1] << ($docs/d)[$i], \
+                     every $x in 1 to 12 satisfies \
+                       $docs[13 - $x] is doc(concat($open, 'f', $x, '.xml')), \
+                     try {{ sum(local:each(($order, 107, $order))) }} \
+                     catch * {{ local-name-from-QName($err:code) }})",
+            s.uri("open/"),
+            s.uri("closed/"),
+        );
+        run(&s.session("files"), &query).unwrap()
+    };
+    let one = run(1);
+    let sum: usize = (1..=12).map(|n| (30 + n) * 100 + n).sum();
+    assert_eq!(
+        one,
+        format!("{} 1,10,11,12,2,3,4,5,6,7,8,9 true true FODC0002", 3 * sum)
+    );
+    assert_eq!(run(2), one);
+    assert_eq!(run(4), one);
+}
