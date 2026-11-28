@@ -13,6 +13,9 @@
 | `urdr-client-VERSION.tgz` | Linux | The npm package of the TypeScript client, as `npm pack` makes it |
 | `urdr-studio-VERSION.zip` | Linux | The built Urðr Studio, for `urdr serve --studio DIR` (`docs/studio/running.md`) |
 | `urdr-studio-app-VERSION.zip` | Linux | The offline Urðr Studio, which runs without a server; put it on any HTTPS site (`docs/studio/running.md`, "The offline app") |
+| `urdr-studio-VERSION-macos.dmg`, `urdr-studio-VERSION-macos.app.tar.gz` | macOS | The Urðr Studio desktop app, one universal app for Apple silicon and Intel; added by the **Desktop app** workflow (`docs/studio/desktop.md`) |
+| `urdr-studio-VERSION-windows-x64-setup.exe`, `urdr-studio-VERSION-windows-x64.msi` | Windows | The desktop app's installers; added by the **Desktop app** workflow |
+| `urdr-studio-VERSION-linux-x86_64.AppImage`, `urdr-studio-VERSION-linux-amd64.deb`, `urdr-studio-VERSION-linux-x86_64.rpm` | Linux | The desktop app's packages; added by the **Desktop app** workflow |
 | `SHA256SUMS` | | Checksums of the files above |
 | `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
 
@@ -25,6 +28,8 @@ Before anything is published, the Docker image must pass the slice 1 scenario (`
 Start **Release** by hand from the Actions tab with **publish** left unticked. The parts that are ticked are built and tested, and the archives, the npm package and the image (`docker-image`, a `docker save` file) are kept as workflow artifacts for 90 days. Nothing is released or pushed. The version is the crate version with `-dev.` and the commit, such as `0.1.0-dev.1a2b3c4`.
 
 ## Making a release
+
+First write the release's notes in plain words in `docs/releases/VERSION.md` (see `docs/releases/0.5.0.md`) and merge them. The draft release starts with that file's text, followed by the list of downloads.
 
 The quickest way is one run from the Actions tab that also sets the version:
 
@@ -50,7 +55,7 @@ Or set the version yourself first:
 
    Either way the workflow refuses a version that does not match both files, and a tag that already exists.
 3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` tag.
-4. Check the draft and publish it.
+4. Wait for the **Desktop app** run of the tag to attach the desktop installers (about half an hour), then check the draft and publish it.
 5. Publish the npm package by hand from the release's `urdr-client-VERSION.tgz`, so npm gets exactly the tested file:
 
    ```sh
