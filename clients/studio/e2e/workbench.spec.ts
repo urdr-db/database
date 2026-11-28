@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { connect } from "@urdr/client";
 import { expect, test, type Page } from "@playwright/test";
-import { choose, newStylesheetTab, newTab } from "./controls";
+import { choose, newStylesheetTab, newTab, noteSent, sentWith } from "./controls";
 import { PASSWORD } from "./server";
 
 async function login(page: Page) {
@@ -118,6 +118,38 @@ test("downloads several JSON items as one JSON array", async ({ page }) => {
   const [download] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "Download results" }).click()]);
   const text = readFileSync((await download.path())!, "utf8");
   expect(JSON.parse(text)).toEqual([1, "two", { three: 3 }]);
+});
+
+test("a tab asks the server for fewer cores and keeps the choice", async ({ page }) => {
+  await noteSent(page);
+  await login(page);
+  // `Execute.cores` is field 11 of the request: 58 and then the number.
+  const query = 'string-join(("cores", "asked"), " ")';
+  await type(page, query);
+  const cores = page.getByRole("combobox", { name: "Cores" });
+  await expect(cores).toContainText("Auto");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page.locator(".result pre")).toHaveText(["cores asked"]);
+  // Auto sends no number: the server takes its own.
+  const auto = await sentWith(page, query);
+  expect(auto.length).toBeGreaterThan(0);
+  expect(auto.some((frame) => frame.includes("5802"))).toBe(false);
+
+  await choose(cores, "2");
+  await expect(cores).toContainText("2");
+  await page.getByRole("button", { name: /^Run/ }).click();
+  await expect.poll(async () => (await sentWith(page, query)).length).toBeGreaterThan(auto.length);
+  await expect(page.locator(".result pre")).toHaveText(["cores asked"]);
+  await expect.poll(async () => (await sentWith(page, query)).some((frame) => frame.includes("5802"))).toBe(true);
+
+  // A new tab starts with the open tab's number, as with its timeout,
+  // and each tab's number is kept with it.
+  await newTab(page);
+  await expect(page.getByRole("combobox", { name: "Cores" })).toContainText("2");
+  await choose(page.getByRole("combobox", { name: "Cores" }), "Auto");
+  await queryTabs(page).first().click();
+  await expect(cores).toContainText("2");
+  await expect.poll(() => page.evaluate(() => localStorage.getItem("urdr-studio.tabs") ?? "")).toContain('"cores":2');
 });
 
 test("fits the window, with editors open, so the page never scrolls", async ({ page }) => {

@@ -20,3 +20,28 @@ export async function newStylesheetTab(page: Page): Promise<void> {
   await newTab(page);
   await choose(page.locator(".statusline").getByRole("combobox", { name: "Language" }), "XSLT 3.0");
 }
+
+/** Notes every binary frame the page sends on a WebSocket from now on,
+ * as hex, for [`sentWith`]. Call before the page is opened. */
+export async function noteSent(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const sent: string[] = [];
+    (window as unknown as { urdrSent: string[] }).urdrSent = sent;
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data: string | ArrayBufferLike | Blob | ArrayBufferView) {
+      if (typeof data !== "string" && !(data instanceof Blob)) {
+        const bytes = ArrayBuffer.isView(data) ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength) : new Uint8Array(data);
+        sent.push(Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(""));
+      }
+      send.call(this, data);
+    };
+  });
+}
+
+/** The frames the page sent that hold `text`, oldest first, as hex
+ * ([`noteSent`]). */
+export async function sentWith(page: Page, text: string): Promise<string[]> {
+  const hex = Buffer.from(text, "utf8").toString("hex");
+  const sent = await page.evaluate(() => (window as unknown as { urdrSent: string[] }).urdrSent);
+  return sent.filter((frame) => frame.includes(hex));
+}

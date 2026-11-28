@@ -164,5 +164,7 @@ The steps, each a pull request of its own:
       more: the server takes the smaller of the two numbers and does
       not refuse the larger, so a client written for a large machine
       runs on a small one. A request therefore cannot take threads the
-      operator did not give. Studio's part is follow-up work, in a
-      Studio-only pull request.
+      operator did not give. Studio offers it as a picker beside
+      Timeout in the toolbar of a query and of a stylesheet (Auto, 1, 2
+      or 4), kept with the tab; Martin chose that on 28 Nov 2026 over a
+      line in the tab's menu and over one setting for all tabs.

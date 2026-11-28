@@ -1,0 +1,1 @@
+- Studio: a query or stylesheet tab has a **Cores** picker next to Timeout (Auto, 1, 2, 4), which asks the server to run the tab on at most that many processor cores (`Execute.cores` and `Transform.cores`, protocol 1.16). Auto leaves it to the server; the tab keeps its choice.

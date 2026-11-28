@@ -120,6 +120,16 @@ const OUTPUTS: { value: OutputMethod | "auto"; label: string }[] = [
   { value: "xhtml", label: "XHTML" },
 ];
 
+/** How many threads a run may ask the server for. A request can ask for
+ * fewer than the server's number, never for more, so the server caps
+ * the larger choices; Auto leaves it to the server. */
+const CORES: { value: number; label: string }[] = [
+  { value: 0, label: "Auto" },
+  { value: 1, label: "1" },
+  { value: 2, label: "2" },
+  { value: 4, label: "4" },
+];
+
 const TIMEOUTS: { value: number; label: string }[] = [
   { value: 0, label: "None" },
   { value: 5_000, label: "5 s" },
@@ -582,13 +592,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     window.clearTimeout(persist.current);
     persist.current = window.setTimeout(() => {
       saveTabs(
-        list.map(({ id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath }) => {
+        list.map(({ id, title, named, context, output, timeoutMs, cores, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath }) => {
           const text = (id === activeRef.current && view.current ? view.current.state : states.current.get(id))?.doc.toString() ?? "";
           // A document tab keeps its text only while it has unsaved
           // changes; otherwise it opens the stored document again. A
           // project file's text is kept in its project.
           const keep = !file && (!document || (document.dirty && text.length <= KEEP_UNSAVED));
-          return { id, title, named, context, output, timeoutMs, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath, text: keep ? text : "" };
+          return { id, title, named, context, output, timeoutMs, cores, document, stylesheet, parameters, initialTemplate, initialMode, sourceTab, assertions, variables, file, kindPicked, xpath, text: keep ? text : "" };
         }),
         scope,
       );
@@ -634,6 +644,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         context: context === undefined ? active.context : context,
         output: active.output,
         timeoutMs: active.timeoutMs,
+        cores: active.cores,
         run: IDLE,
         explained: UNEXPLAINED,
         view: "results",
@@ -665,6 +676,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         context: source,
         output: "auto",
         timeoutMs: active.timeoutMs,
+        cores: active.cores,
         run: IDLE,
         explained: UNEXPLAINED,
         view: "results",
@@ -909,6 +921,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       context: kind === "xml" ? null : active.context,
       output: "auto",
       timeoutMs: active.timeoutMs,
+      cores: active.cores,
       run: IDLE,
       explained: UNEXPLAINED,
       view: kind === "xml" ? "problems" : "results",
@@ -1232,6 +1245,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (tab.context) options.context = tab.context;
     if (tab.output !== "auto") options.output = tab.output;
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
+    if (tab.cores) options.cores = tab.cores;
     if (tab.xpath || (tab.file && fileKind(tab.file.path) === "xpath")) options.language = "xpath";
     setHistory(pushHistory(text));
     const title = tab.named ? tab.title : tabName(text) || tab.title;
@@ -1384,6 +1398,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     if (tab.initialTemplate?.trim()) options.initialTemplate = tab.initialTemplate.trim();
     else if (tab.initialMode?.trim()) options.initialMode = tab.initialMode.trim();
     if (tab.timeoutMs > 0) options.timeoutMs = tab.timeoutMs;
+    if (tab.cores) options.cores = tab.cores;
     const sheet = tab.document ? { database: tab.document.database, path: tab.document.path, text } : { text };
     // A refresh keeps the outputs and the tab's view until the new ones
     // come, so the preview stays while the text is being typed.
@@ -2328,6 +2343,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                       options={TIMEOUTS.some((t) => t.value === active.timeoutMs) ? TIMEOUTS : [...TIMEOUTS, { value: active.timeoutMs, label: formatMs(active.timeoutMs) }]}
                       onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
                     />
+                    <Select variant="quiet" label="Cores" prefix="Cores" value={active.cores ?? 0} options={CORES} onChange={(cores) => patch(active.id, () => ({ cores: cores || undefined }))} />
                   </>
                 )
               }
@@ -2395,6 +2411,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
               options={TIMEOUTS.some((t) => t.value === active.timeoutMs) ? TIMEOUTS : [...TIMEOUTS, { value: active.timeoutMs, label: formatMs(active.timeoutMs) }]}
               onChange={(timeoutMs) => patch(active.id, () => ({ timeoutMs }))}
             />
+            <Select variant="quiet" label="Cores" prefix="Cores" value={active.cores ?? 0} options={CORES} onChange={(cores) => patch(active.id, () => ({ cores: cores || undefined }))} />
             <span className="tools">
               {moreButton}
               {active.document && (

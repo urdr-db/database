@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
 import { PASSWORD } from "./server";
-import { newStylesheetTab } from "./controls";
+import { choose, newStylesheetTab, noteSent, sentWith } from "./controls";
 
 function admin() {
   return connect({
@@ -125,6 +125,30 @@ const TALKS = `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/X
     <done/>
   </xsl:template>
 </xsl:stylesheet>`;
+
+test("a stylesheet tab asks the server for fewer cores", async ({ page }) => {
+  await noteSent(page);
+  await login(page);
+  await page.getByRole("button", { name: "Query", exact: true }).click();
+  await newStylesheetTab(page);
+  await page.getByRole("button", { name: /^Parameters none/ }).click();
+  const params = page.getByRole("form", { name: "Stylesheet parameters" });
+  await params.getByLabel("Initial template").fill("main");
+  await params.getByRole("button", { name: "Apply" }).click();
+  await typeAll(page, TALKS);
+  // `Transform.cores` is field 12 of the request: 60 and then the number.
+  // Auto sends none; 1 is sent, and the run gives the same.
+  const results = page.getByRole("region", { name: "Results" });
+  await page.getByRole("button", { name: /^Run/ }).click();
+  await expect(results.locator(".output pre")).toContainText("<done/>");
+  const auto = await sentWith(page, "numbers disagree");
+  expect(auto.length).toBeGreaterThan(0);
+  expect(auto.some((frame) => frame.includes("6001"))).toBe(false);
+  await choose(page.getByRole("combobox", { name: "Cores" }), "1");
+  await page.getByRole("button", { name: /^Run/ }).click();
+  await expect.poll(async () => (await sentWith(page, "numbers disagree")).some((frame) => frame.includes("6001"))).toBe(true);
+  await expect(results.locator(".output pre")).toContainText("<done/>");
+});
 
 test("shows a stylesheet's messages and checks xsl:assert when asked", async ({ page }) => {
   await login(page);
