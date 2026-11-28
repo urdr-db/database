@@ -6,9 +6,11 @@
 // right-click on a database, collection or document lists what can be done
 // with it.
 import { useCallback, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
-import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS, importKind } from "@urdr/client";
-import type { Client, DocumentRef, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
+import { IMPORT_BINARY_EXTENSIONS, IMPORT_XML_EXTENSIONS, exportTo, importKind } from "@urdr/client";
+import type { Client, DocumentRef, ExportReport, ExportSink, ImportEntry, ImportReport, Listing, ResourceEntry } from "@urdr/client";
 import type { StoredDocument } from "../lib/storage";
+import { exportName, folderSink, zipSink } from "../lib/exportSink";
+import { foldersSupported, pickFolder } from "../lib/folderStore";
 import { ConfirmDialog, NameDialog } from "../components/Dialog";
 import { NewDocumentDialog } from "../components/NewDocument";
 import { AddToProjectDialog } from "../components/Projects";
@@ -56,6 +58,7 @@ function importSummary(folder: string, r: ImportReport): string {
   const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
   const parts = [`Imported ${folder}: stored ${n(r.stored, "document", "documents")} (${formatSize(r.bytes)})`];
   if (r.collections > 0) parts.push(`created ${n(r.collections, "collection", "collections")}`);
+  if (r.indexes > 0) parts.push(`declared ${n(r.indexes, "full-text or range index", "full-text and range indexes")} from the export`);
   const others = keepable(r).size;
   if (others > 0) parts.push(`skipped ${n(others, "file", "files")} that ${others === 1 ? "is" : "are"} not XML, a schema, a stylesheet or a query`);
   const left = r.skipped.length - others;
@@ -66,6 +69,18 @@ function importSummary(folder: string, r: ImportReport): string {
     const shown = r.failed.slice(0, 5).map((f) => `${f.path || folder}: ${f.error.message}`);
     text += ` ${n(r.failed.length, "file", "files")} failed. ${shown.join("; ")}${r.failed.length > 5 ? "; …" : ""}`;
   }
+  return text;
+}
+
+/** One line on what an export wrote, as `urdr export` prints it. */
+export function exportSummary(r: ExportReport): string {
+  const n = (count: number, one: string, many: string) => `${count.toLocaleString()} ${count === 1 ? one : many}`;
+  let text = `Exported ${n(r.documents, "document", "documents")}, ${n(r.binaries, "binary resource", "binary resources")} and ${n(r.collections, "collection", "collections")} (${formatSize(r.bytes)}) to ${r.folder}`;
+  if (r.indexes > 0) text += `, with ${n(r.indexes, "full-text or range index", "full-text and range indexes")}, which an import declares again`;
+  text += ".";
+  if (r.renamed.length > 0) text += ` ${n(r.renamed.length, "name was", "names were")} written another way, as files cannot hold ${r.renamed.length === 1 ? "it" : "them"}; urdr-export.json keeps the stored names.`;
+  if (!r.oneMoment) text += " This server cannot read everything at one moment, so changes made during the export may show in part.";
+  if (r.missed.length > 0) text += ` ${n(r.missed.length, "document was", "documents were")} deleted while the export ran.`;
   return text;
 }
 
@@ -442,6 +457,43 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
     }
   };
 
+  /**
+   * Exports a database or a collection as plain files, as `urdr export`
+   * does (decision `studio-export`): into a folder the user picks, where
+   * the browser opens folders, or else as a zip file it downloads. Only
+   * what the user may read is exported.
+   */
+  const exportPlace = async (p: Place) => {
+    const what = p.path ? last(p.path) : p.database;
+    const name = exportName(p.database, p.path);
+    let sink: ExportSink;
+    let archive: (() => Blob | undefined) | undefined;
+    try {
+      if (foldersSupported()) {
+        sink = await folderSink(await pickFolder("urdr-export"));
+      } else {
+        ({ sink, archive } = zipSink(name));
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setNotice({ kind: "error", text: message(e) });
+      return;
+    }
+    setNotice({ kind: "ok", text: `Exporting ${what}…` });
+    try {
+      const report = await exportTo(client, p.database, p.path, sink);
+      const zip = archive?.();
+      if (zip) {
+        const url = URL.createObjectURL(zip);
+        Object.assign(document.createElement("a"), { href: url, download: `${name}.zip` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+      setNotice({ kind: "ok", text: exportSummary(report) });
+    } catch (e) {
+      setNotice({ kind: "error", text: `The export of ${what} stopped: ${message(e)}${archive ? "" : " What was written stays in the folder, without urdr-export.json."}` });
+    }
+  };
+
   const backUp = async (database: string) => {
     setNotice({ kind: "ok", text: `Backing up ${database}…` });
     try {
@@ -499,6 +551,7 @@ export function Browse({ client, perms, onQuery, onContext, onEdit, onTransform,
       !bar && { label: "Open", onSelect: () => void show(p) },
       !bar && { label: `Query this ${p.path ? "collection" : "database"}`, onSelect: () => onQuery(collectionQuery(p), null) },
       { label: "Check against schema…", onSelect: () => setChecking({ ...p, document: false }) },
+      { label: foldersSupported() ? "Export to folder…" : "Export as zip", onSelect: () => void exportPlace(p) },
       "-",
       !bar && canWrite && { label: "New collection…", onSelect: () => setModal({ kind: "new-collection", place: p }) },
       !!p.path && perms.canWrite(p.database, p.path) && { label: "New document…", onSelect: () => setModal({ kind: "new-document", place: p }) },

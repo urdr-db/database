@@ -179,4 +179,4 @@ what). The details are in
 | Rust client | `export(database, collection, folder)` (`""` for the whole database), then `import(folder, database, "")` |
 | TypeScript client (Node.js) | `exportPath(client, database, collection, folder)`, then `importPath(client, folder, database, "/")` |
 | HTTP | no export route; a script can list in a transaction (`GET` on collections with `Urdr-Transaction`) and fetch each document in it |
-| Studio | not yet |
+| Studio | **Export to folder…** (Chrome, Edge, the desktop app) or **Export as zip** (other browsers) in a database's or collection's menu; back with Upload folder ([guide](studio.md#exporting-a-database-or-a-collection)) |
