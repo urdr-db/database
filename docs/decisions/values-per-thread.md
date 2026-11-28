@@ -266,6 +266,19 @@ after its second part, and the engine's default and the request option
      the back-off of `query-cores`; whether a loop is divided the
      first time still depends on no clock, and no result depends on
      the trial.
+   - **Work no thread does twice.** Done. With the threads kept to
+     one processor, where none gains from another, the ten still took
+     10% to 60% longer on four threads than on one: work that the
+     threads did more than once. Two kinds were found. The threads of
+     a loop come together to the table every turn needs (of a key, of
+     `xsl:number`) and each built it; now the first claims the call
+     and the others wait for its result (`eval::Claims`). And every
+     helper read every variable of the call the loop is in, though
+     the turns read few of them; now a loop sends the variables its
+     turns read (`steps::Turn::reads`). `number` on one / two / four
+     threads: 566 / 445 / 364 ms before, 550 / 414 / 286 after;
+     `group`: 953 / 929 / 879 before, 950 / 873 / 819 after; the
+     others are level.
    - **Variable bindings.** Done. The list of a call's local
      variables (`eval::Env`) was the last shared count that held
      values of one thread; it is a count of the thread now, and

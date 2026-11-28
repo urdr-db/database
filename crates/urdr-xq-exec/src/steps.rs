@@ -70,6 +70,12 @@ pub(crate) struct Turn {
     pub(crate) item_ty: Option<SeqType>,
     /// What follows the clause.
     pub(crate) body: Step,
+    /// The places of the call's frame the body reads that are filled
+    /// before the loop begins, in order: all a thread that runs turns
+    /// of the loop apart needs of the call's variables
+    /// ([`crate::division`]). The other places it reads are filled
+    /// inside the turn.
+    pub(crate) reads: Box<[usize]>,
 }
 
 /// A predicate of an axis step or of a filter, told apart as
@@ -527,6 +533,7 @@ pub(crate) fn prepare_main(body: &Op, functions: &[UserFunction]) -> Option<Body
         functions,
         outermost: Some(body),
         unstepped: false,
+        read: std::cell::RefCell::default(),
     };
     let root = places.step(body);
     let body = Body {
@@ -549,6 +556,7 @@ pub(crate) fn prepare(f: &UserFunction, body: &Op, functions: &[UserFunction]) -
         functions,
         outermost: None,
         unstepped: false,
+        read: std::cell::RefCell::default(),
     };
     let root = places.step(body);
     Body {
@@ -571,15 +579,22 @@ struct Places<'f> {
     outermost: Option<&'f Op>,
     /// [`Self::outermost`] has no step.
     unstepped: bool,
+    /// Every place a step prepared so far reads, in the order the steps
+    /// were prepared: what was added while the body of a loop was
+    /// prepared is what its turns read ([`Turn::reads`]).
+    read: std::cell::RefCell<Vec<usize>>,
 }
 
 impl Places<'_> {
     /// The place of the variable numbered `id`.
     fn place(&self, id: u32) -> Option<usize> {
-        self.scope
+        let place = self
+            .scope
             .iter()
             .rev()
-            .find_map(|(v, place)| (*v == id).then_some(*place))
+            .find_map(|(v, place)| (*v == id).then_some(*place))?;
+        self.read.borrow_mut().push(place);
+        Some(place)
     }
 
     /// Brings `var` into scope, in a new place.
@@ -1008,7 +1023,17 @@ impl Places<'_> {
                 let input = self.boxed(input);
                 let place = self.bind(var);
                 let position = position.as_ref().map(|p| self.bind(p));
+                let before = self.read.borrow().len();
                 let body = self.clauses(rest, ret);
+                // The places bound from here on are filled in the turn
+                // that reads them; a turn needs the earlier ones.
+                let mut reads: Vec<usize> = self.read.borrow()[before..]
+                    .iter()
+                    .copied()
+                    .filter(|read| *read < place)
+                    .collect();
+                reads.sort_unstable();
+                reads.dedup();
                 Step {
                     span: input.span,
                     kind: StepKind::For {
@@ -1024,6 +1049,7 @@ impl Places<'_> {
                                 occurrence: Occurrence::One,
                             }),
                             body,
+                            reads: reads.into(),
                         }),
                     },
                 }

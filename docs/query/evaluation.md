@@ -2216,9 +2216,8 @@ whether a turn ran before an earlier one had ended:
   front and finds no result for a call computes it *ahead of its
   turn*, at once, and looks afterwards at what the computation did:
   - It made no tree and wrote nothing, which is so for a table: the
-    result is the same whichever turn computes it, and even when two
-    do at once. It is kept, the first one for every thread, and no
-    turn has waited.
+    result is the same whichever turn computes it. It is kept, the
+    first one for every thread, and no turn has waited for its turn.
   - It made a tree or wrote a trace. Then it is the call's result only
     if no earlier turn has one. The turn comes to the front, with what
     the computation wrote held back from its tape, and looks again. If
@@ -2248,6 +2247,29 @@ whether a turn ran before an earlier one had ended:
   (`eval::MemoMarks`, a mark per kept call that is read without the
   lock), so the calls whose results the threads keep to themselves do
   not meet on its lock.
+
+  The turns of a loop come to such a table together: the first turn
+  of every thread needs the table of the key, or the places of the
+  nodes an `xsl:number` counts. One thread builds it once; four built
+  it four times, each as long as the one, and three results were
+  dropped. So a thread *claims* a call before it computes it
+  (`eval::Claims`), and a thread that finds the call claimed waits for
+  the result instead: it looks a few hundred times, since a small
+  result is there within microseconds, and then sleeps until the claim
+  is given up. A claim is the call's hash in a place of its own, taken
+  and given up with two writes and no lock, and only by a thread that
+  has no result for the call, which costs it a computation anyway. It
+  says who computes and nothing about the result: the thread that
+  waited reads the run's table as ever, and computes the call itself
+  when no result came (the other thread keeps a small result to
+  itself, or it failed). A thread that has to wait for the front gives
+  its claims up first, because the thread at the front may be waiting
+  for one of them; its computation goes on afterwards and its result
+  is kept or given up for an earlier one as before. A run on one
+  thread takes no claim. Measured with every thread on one processor,
+  where no thread gains anything from another, numbering 47,000 nodes
+  on four threads took 860 ms before and 620 after, against 535 on one
+  thread; on four processors, 364 before and 286 after.
 
   A result that is kept only when nothing can tell it from another
   (`memo-unobserved`, every `xsl:function`) is computed where it is
@@ -2359,6 +2381,15 @@ The evaluator uses the form wherever a value goes from one thread to
 another. A divided loop sends its items
 and the variables of the call around it to its helpers, the run sends
 its dynamic context once, and a helper sends back what its turns give.
+Of the variables it sends those the turns read
+(`steps::Turn::reads`: the places of the call's frame that the body of
+the loop reads and that are filled before the loop begins, noted when
+the body is prepared). A call often holds sequences as long as its
+whole input, such as the groups of an `xsl:for-each-group` beside the
+population they were made from; every helper read each of them, and
+grouping 191,000 nodes took 1,150 ms with four threads on one processor
+against 940 on one thread. It takes 1,010 now, and 819 on four
+processors, where it took 879.
 The tables a run
 shares hold sent values: global variables, results of `memo` functions,
 compiled `xpath:evaluate` expressions, filter indexes, scores, result
