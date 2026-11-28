@@ -776,7 +776,11 @@ stylesheet text
    the host's own trees. The engine does so for the `Transform` request
    and for `fn:transform` (`TransformHost::documents_keep_whitespace`).
    The offline transformer has its documents as text and parses them
-   with `parse_source`. On several threads (decision `query-cores`) a
+   with `parse_source`. `parse_source_on` is `parse_source` on as many
+   threads as the caller says: a large document is read in parts side
+   by side ([parser](xml/parser.md#on-several-threads-divide-module)),
+   with the same tree and the same errors; a document that is validated
+   or has a document type declaration is read on one. On several threads (decision `query-cores`) a
    turn of a divided loop is given a document the host has at hand
    without waiting for the turns before it
    (`AvailableDocuments::doc_at_hand`), and the sets `transform` puts

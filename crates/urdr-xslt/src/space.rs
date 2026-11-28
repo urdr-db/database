@@ -314,19 +314,7 @@ pub fn parse_validated_source(
 ) -> Result<Arc<Tree>, XmlError> {
     let mut parser = Parser::from_bytes(input, options)?;
     let total = input.len() as u64;
-    let mut reader = Stripping {
-        builder: TreeBuilder::located(&options),
-        rules,
-        any_strip: rules.rules.iter().any(|r| r.strip),
-        keep,
-        open: Vec::new(),
-        pending: String::new(),
-        blank: true,
-        element_content: None,
-        elements: 0,
-        by_name: HashMap::new(),
-        at_hand: vec![(String::new(), String::new(), false); AT_HAND],
-    };
+    let mut reader = Stripping::new(&options, rules, keep);
     loop {
         // The document type declaration is read before the first element.
         if reader.element_content.is_none()
@@ -343,6 +331,31 @@ pub fn parse_validated_source(
     let mut builder = reader.builder;
     builder.unparsed_entities(parser.unparsed_entities());
     builder.finish()
+}
+
+/// [`parse_source`] on up to `threads` threads, this one among them: the
+/// same tree, and the same error for a document that has one. A large
+/// document is read in parts side by side
+/// ([`urdr_xml_parse::divide`]); a small one, one with a document type
+/// declaration and one with an error are read as [`parse_source`] reads
+/// them. The caller says how many threads it may use.
+///
+/// # Errors
+/// The first parse error.
+pub fn parse_source_on(
+    input: &[u8],
+    options: ParseOptions<'_>,
+    rules: &SpaceRules,
+    threads: usize,
+) -> Result<Arc<Tree>, XmlError> {
+    let keep = SimpleContent::default();
+    let read = urdr_xml_parse::divide::read_tree(input, options, threads, &|options| {
+        Stripping::new(options, rules, &keep)
+    });
+    match read {
+        Some(builder) => builder.finish(),
+        None => parse_source(input, options, rules),
+    }
 }
 
 /// Builds the tree of a source document without the whitespace text that
@@ -380,7 +393,24 @@ struct Stripping<'r> {
 /// How many answers are kept at hand.
 const AT_HAND: usize = 64;
 
-impl Stripping<'_> {
+impl<'r> Stripping<'r> {
+    /// A reader at the start of the document `options` describe.
+    fn new(options: &ParseOptions<'_>, rules: &'r SpaceRules, keep: &'r SimpleContent) -> Self {
+        Self {
+            builder: TreeBuilder::located(options),
+            rules,
+            any_strip: rules.rules.iter().any(|r| r.strip),
+            keep,
+            open: Vec::new(),
+            pending: String::new(),
+            blank: true,
+            element_content: None,
+            elements: 0,
+            by_name: HashMap::new(),
+            at_hand: vec![(String::new(), String::new(), false); AT_HAND],
+        }
+    }
+
     /// Whether whitespace text is stripped where the parser is.
     fn strip(&self) -> bool {
         self.open
@@ -408,6 +438,26 @@ impl Stripping<'_> {
         self.pending.clear();
         self.blank = true;
         Ok(())
+    }
+}
+
+/// What the reader keeps from one event to the next is what the open
+/// elements say (whether whitespace is stripped in each, and
+/// `xml:space`) and text that is pending, of which there is none after
+/// a start tag: so a part of a document can have a reader of its own.
+/// The count of elements, which a validated document needs, and the
+/// declarations of a DTD are not such, and neither is there for a
+/// document read in parts ([`parse_source_on`]).
+impl urdr_xml_parse::divide::PartHandler for Stripping<'_> {
+    fn builder(&mut self) -> &mut TreeBuilder {
+        &mut self.builder
+    }
+
+    fn into_builder(mut self) -> Result<TreeBuilder, XmlError> {
+        // A start or end tag follows the part, or the end of the
+        // document, where nothing is stripped.
+        self.flush(self.strip())?;
+        Ok(self.builder)
     }
 }
 
@@ -528,6 +578,79 @@ mod tests {
         }
         walk(&root, &mut out);
         out.concat()
+    }
+
+    /// Every node of a tree: its kind, name, parent and value.
+    fn nodes(tree: &Arc<Tree>) -> Vec<String> {
+        fn walk(n: &urdr_xdm::NodeHandle, depth: usize, out: &mut Vec<String>) {
+            let name = n.name().map(|q| q.to_string()).unwrap_or_default();
+            let value = match n.kind() {
+                urdr_xdm::NodeKind::Document | urdr_xdm::NodeKind::Element => String::new(),
+                _ => n.string_value(),
+            };
+            out.push(format!("{depth} {:?} {name} [{value}]", n.kind()));
+            for a in n.attributes() {
+                walk(&a, depth + 1, out);
+            }
+            for c in n.children() {
+                walk(&c, depth + 1, out);
+            }
+        }
+        let mut out = Vec::new();
+        walk(&tree.root_handle(), 0, &mut out);
+        out
+    }
+
+    #[test]
+    fn a_source_read_in_parts_is_stripped_as_one_read_in_one_piece() {
+        // Whitespace that is stripped, kept by a rule, kept by
+        // `xml:space` and given back by `xml:space="default"`, again and
+        // again, so that a part begins in each of these places.
+        let mut xml = String::from("<a xmlns:p='urn:p'>\n");
+        let mut i = 0;
+        while xml.len() < 1_200_000 {
+            xml.push_str(&format!(
+                " <b n='{i}'> <c> </c>\n<p:c> </p:c> t{i} </b>\n\
+                 <d xml:space='preserve'> <b> </b> <e xml:space='default'> <b> </b> </e> </d>\n\
+                 <keep> <b>  </b> x </keep> <!-- {i} --> \n"
+            ));
+            i += 1;
+        }
+        xml.push_str("</a>\n");
+        let options = ParseOptions {
+            base_uri: Some("file:///d/source.xml"),
+            ..ParseOptions::default()
+        };
+        for decls in [
+            r#"<xsl:strip-space elements="*"/><xsl:preserve-space elements="keep p:c"/>"#,
+            r#"<xsl:strip-space elements="a b"/>"#,
+            "",
+        ] {
+            let rules = rules(decls);
+            let whole = parse_source(xml.as_bytes(), options, &rules).unwrap();
+            let expected = nodes(&whole);
+            for threads in [2, 3, 4] {
+                let tree = parse_source_on(xml.as_bytes(), options, &rules, threads).unwrap();
+                assert_eq!(tree.len(), whole.len(), "{decls} on {threads} threads");
+                assert!(nodes(&tree) == expected, "{decls} on {threads} threads");
+                assert_eq!(
+                    urdr_xdm::TreeSource::document_uri(&*tree, tree.root_handle().key()).as_deref(),
+                    Some("file:///d/source.xml")
+                );
+            }
+        }
+        // One thread, a small document and a document with an error are
+        // read as ever.
+        let rules = rules(r#"<xsl:strip-space elements="*"/>"#);
+        assert_eq!(
+            nodes(&parse_source_on(b"<a> <b/> </a>", options, &rules, 4).unwrap()),
+            nodes(&parse_source(b"<a> <b/> </a>", options, &rules).unwrap())
+        );
+        let broken = format!("{xml}<again/>");
+        assert_eq!(
+            parse_source_on(broken.as_bytes(), options, &rules, 4).map(|_| ()),
+            parse_source(broken.as_bytes(), options, &rules).map(|_| ())
+        );
     }
 
     #[test]

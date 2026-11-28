@@ -705,6 +705,81 @@ pub struct TreeBuilder {
     entity_depths: Vec<usize>,
     /// See [`Tree::entity_bases`].
     entity_bases: HashMap<u64, Arc<str>>,
+    /// Set in a builder of one part of a document ([`Self::begin_part`]).
+    outside: Option<Box<Outside>>,
+}
+
+/// What the builder of one part of a document that is read in parts
+/// ([`crate::divide`]) knows of the nodes that were open where its part
+/// begins. It was given their start tags again and made a node for each,
+/// which stands for the node the builder of an earlier part made:
+/// [`TreeBuilder::join`] leaves these out and ties what the part added to
+/// the nodes they stand for.
+#[derive(Debug)]
+struct Outside {
+    /// The nodes open where the part begins, outermost first: the
+    /// document node and the elements read again.
+    open: Vec<u32>,
+    /// How many nodes were made for them (their attributes too): the
+    /// part's own nodes come after.
+    nodes: u32,
+    /// How many lists of namespace declarations were made for them.
+    declarations: u32,
+    /// For each of them that the part closed, innermost first: its last
+    /// child in the part, and the last node there was when it closed.
+    closed: Vec<(u32, u32)>,
+}
+
+/// Where what one part of a document made comes to lie in the whole
+/// ([`TreeBuilder::join`]).
+#[derive(Debug)]
+struct Moved {
+    /// How many nodes the part made for the nodes open where it begins:
+    /// its own nodes come after.
+    own: u32,
+    /// Where its own nodes come to lie: the node at `own + i` in the
+    /// part is the node at `base + i`.
+    base: u32,
+    /// For each node before the part's own, the open node it stands for,
+    /// if it stands for one.
+    outer: Vec<u32>,
+    /// The places of the part's names among the names of the whole.
+    names: Vec<u32>,
+    /// What is added to the number of a block of the part's values.
+    shift: u32,
+    /// Where the part's own namespace declarations come to lie, and how
+    /// many it made before them.
+    declared: u32,
+    skipped: u32,
+}
+
+impl Moved {
+    /// The node of the whole that the part knows as `node`.
+    fn at(&self, node: u32) -> u32 {
+        match node.checked_sub(self.own) {
+            _ if node == NONE => NONE,
+            Some(i) => self.base + i,
+            None => self.outer.get(node as usize).copied().unwrap_or(NONE),
+        }
+    }
+
+    /// Tells one of the part's own nodes where it and what it points to
+    /// lie in the whole.
+    fn settle(&self, node: &mut Node) {
+        node.name = self.names.get(node.name as usize).copied().unwrap_or(NONE);
+        node.parent = self.at(node.parent);
+        node.next = self.at(node.next);
+        node.last_descendant = self.at(node.last_descendant);
+        if node.holds_nodes() {
+            let declarations = match node.data[2].checked_sub(self.skipped) {
+                Some(i) if node.data[2] != NONE => self.declared + i,
+                _ => NONE,
+            };
+            node.data = [self.at(node.data[0]), self.at(node.data[1]), declarations];
+        } else {
+            node.data[0] += self.shift;
+        }
+    }
 }
 
 impl Default for TreeBuilder {
@@ -838,6 +913,7 @@ impl TreeBuilder {
             entity_location: None,
             entity_depths: Vec::new(),
             entity_bases: HashMap::new(),
+            outside: None,
         }
     }
 
@@ -1402,6 +1478,167 @@ impl TreeBuilder {
         }
     }
 
+    /// Tells the builder of one part of a document that the nodes it has
+    /// made so far, and has open, stand for the nodes open where its part
+    /// begins: what follows is the part itself ([`Outside`]).
+    ///
+    /// # Errors
+    /// [`ErrorKind::Limit`] for more nodes than a tree holds.
+    pub(crate) fn begin_part(&mut self) -> Result<(), XmlError> {
+        self.flush_text()?;
+        // Each of them has the next as its only child so far; what the
+        // part adds to one is then seen as what it holds.
+        for &open in &self.open {
+            if let Some(n) = self.nodes.get_mut(open as usize) {
+                n.set_link(0, NONE);
+            }
+        }
+        self.last_child.fill(NONE);
+        self.outside = Some(Box::new(Outside {
+            open: self.open.clone(),
+            nodes: u32::try_from(self.nodes.len()).map_err(|_| too_large())?,
+            declarations: u32::try_from(self.declarations.len()).map_err(|_| too_large())?,
+            closed: Vec::new(),
+        }));
+        Ok(())
+    }
+
+    /// The builder of a document from the builders of its parts, in the
+    /// order of the document: the first read the start of the document,
+    /// and each of the others began with [`Self::begin_part`]. The result
+    /// is the builder a single reader of the whole document would be at
+    /// its end. `None` if the parts do not fit together or are too many
+    /// nodes for one tree; the caller then reads the document in one
+    /// piece.
+    pub(crate) fn join(parts: Vec<Self>) -> Option<Self> {
+        let mut parts = parts.into_iter();
+        let mut whole = parts.next()?;
+        if whole.outside.is_some() {
+            return None;
+        }
+        whole.flush_text().ok()?;
+        // Where the nodes, names, values and declarations of each part
+        // come to lie, from those of the parts before it.
+        let mut rest = Vec::new();
+        let mut open = whole.open.clone();
+        let mut base = u32::try_from(whole.nodes.len()).ok()?;
+        let mut shift = u32::try_from(whole.values.more.len()).ok()?;
+        let mut declared = u32::try_from(whole.declarations.len()).ok()?;
+        for mut part in parts {
+            part.flush_text().ok()?;
+            let outside = part.outside.take()?;
+            let levels = outside.open.len();
+            if levels == 0 || levels != open.len() || outside.closed.len() >= levels {
+                return None;
+            }
+            let own = outside.nodes;
+            let mut outer = vec![NONE; own as usize];
+            for (stands, open) in outside.open.iter().zip(&open) {
+                *outer.get_mut(*stands as usize)? = *open;
+            }
+            let mut names = Vec::new();
+            for name in (part.table.first.iter().flatten()).chain(&part.table.more) {
+                names.push(whole.name_of(name).ok()?);
+            }
+            // The first block of a part becomes a block of the list.
+            shift = shift.checked_add(1)?;
+            let moved = Moved {
+                own,
+                base,
+                outer,
+                names,
+                shift,
+                declared,
+                skipped: outside.declarations,
+            };
+            let count = u32::try_from(part.nodes.len()).ok()?.checked_sub(own)?;
+            base = base.checked_add(count).filter(|end| *end < NONE)?;
+            shift = shift.checked_add(u32::try_from(part.values.more.len()).ok()?)?;
+            let more = part
+                .declarations
+                .len()
+                .checked_sub(moved.skipped as usize)?;
+            declared = declared
+                .checked_add(u32::try_from(more).ok()?)
+                .filter(|end| *end < NONE)?;
+            let still = levels - outside.closed.len();
+            open.truncate(still);
+            open.extend(part.open.get(still..)?.iter().map(|k| moved.at(*k)));
+            rest.push((part, outside, moved));
+        }
+        // Each part's nodes are told where they lie, each part on a
+        // thread of its own: this touches every node.
+        crate::divide::each_of(&mut rest, |(part, _, moved)| {
+            for node in part.nodes.iter_mut().skip(moved.own as usize) {
+                moved.settle(node);
+            }
+        })?;
+        whole.reserve((base as usize).saturating_sub(whole.nodes.len()));
+        for (part, outside, moved) in rest {
+            whole.append(part, &outside, &moved)?;
+        }
+        Some(whole)
+    }
+
+    /// Adds the nodes of the next part of the document, which know where
+    /// they lie ([`Self::join`]).
+    fn append(&mut self, mut part: Self, outside: &Outside, moved: &Moved) -> Option<()> {
+        let levels = outside.open.len();
+        if levels != self.open.len() || moved.base as usize != self.nodes.len() {
+            return None;
+        }
+        self.values
+            .more
+            .push(std::mem::take(&mut part.values.first));
+        self.values.more.append(&mut part.values.more);
+        self.declarations
+            .extend(part.declarations.drain(moved.skipped as usize..));
+        self.nodes
+            .extend_from_slice(part.nodes.get(moved.own as usize..)?);
+        // What the part added to an open node follows that node's
+        // children so far.
+        let still = levels - outside.closed.len();
+        for level in 0..levels {
+            let stands = *outside.open.get(level)?;
+            let first = part.nodes.get(stands as usize)?.first_child();
+            if first == NONE {
+                continue;
+            }
+            let last = if level < still {
+                *part.last_child.get(level)?
+            } else {
+                outside.closed.get(levels - 1 - level)?.0
+            };
+            match *self.last_child.get(level)? {
+                NONE => {
+                    let open = *self.open.get(level)?;
+                    self.nodes
+                        .get_mut(open as usize)?
+                        .set_link(0, moved.at(first));
+                }
+                before => self.nodes.get_mut(before as usize)?.next = moved.at(first),
+            }
+            *self.last_child.get_mut(level)? = moved.at(last);
+        }
+        // An open node the part closed ends with the node that was the
+        // last when it closed: one of the part's, or the last before it.
+        for (i, &(_, last)) in outside.closed.iter().enumerate() {
+            let open = *self.open.get(levels - 1 - i)?;
+            let last = match last.checked_sub(moved.own) {
+                Some(i) => moved.base + i,
+                None => moved.base.checked_sub(1)?,
+            };
+            self.nodes.get_mut(open as usize)?.last_descendant = last;
+        }
+        self.open.truncate(still);
+        self.last_child.truncate(still);
+        self.open
+            .extend(part.open.get(still..)?.iter().map(|k| moved.at(*k)));
+        self.last_child
+            .extend(part.last_child.get(still..)?.iter().map(|k| moved.at(*k)));
+        Some(())
+    }
+
     /// Adds one event.
     ///
     /// # Errors
@@ -1501,6 +1738,17 @@ impl TreeBuilder {
         self.flush_text()?;
         self.entity_depths.pop();
         if self.open.len() > 1 {
+            // An element that was open where the part begins: what closes
+            // it is said to the node it stands for when the parts are
+            // joined. Only a parser's end tag closes one, so this is
+            // looked at here and not for every node a query closes.
+            if let Some(outside) = &mut self.outside
+                && self.open.len() + outside.closed.len() <= outside.open.len()
+            {
+                let last_child = self.last_child.last().copied().unwrap_or(NONE);
+                let last = u32::try_from(self.nodes.len().saturating_sub(1)).unwrap_or(NONE);
+                outside.closed.push((last_child, last));
+            }
             self.close();
         }
         Ok(())
@@ -1612,6 +1860,65 @@ pub fn parse_document(
     builder.unparsed_entities(parser.unparsed_entities());
     let dtd = parser.document_type().cloned();
     Ok((builder.finish()?, dtd))
+}
+
+/// How two trees differ, for a test that holds one reader to another:
+/// every node with its kind, name as written, links, value and
+/// namespace declarations, and what the trees say of themselves. `None`
+/// for trees that are the same but for their marks.
+#[cfg(test)]
+pub(crate) fn differs(a: &Tree, b: &Tree) -> Option<String> {
+    if a.nodes.len() != b.nodes.len() {
+        return Some(format!("{} nodes and {}", a.nodes.len(), b.nodes.len()));
+    }
+    for (i, (x, y)) in a.nodes.iter().zip(&b.nodes).enumerate() {
+        let name = |t: &Tree, n: &Node| {
+            t.names.get(n.name).map(|q| {
+                (
+                    q.namespace().map(str::to_owned),
+                    q.prefix().map(str::to_owned),
+                    q.local_name().to_owned(),
+                )
+            })
+        };
+        let declared = |t: &Tree, n: &Node| t.declarations.get(n.namespaces() as usize).cloned();
+        let same = x.kind == y.kind
+            && name(a, x) == name(b, y)
+            && (x.parent, x.next, x.last_descendant) == (y.parent, y.next, y.last_descendant)
+            && (x.first_child(), x.first_attribute()) == (y.first_child(), y.first_attribute())
+            && declared(a, x) == declared(b, y)
+            && a.value(x) == b.value(y)
+            && (x.declared, x.unescaped) == (y.declared, y.unescaped);
+        if !same {
+            return Some(format!(
+                "node {i}: {x:?} {:?} {:?} {:?} and {y:?} {:?} {:?} {:?}",
+                name(a, x),
+                a.value(x),
+                declared(a, x),
+                name(b, y),
+                b.value(y),
+                declared(b, y)
+            ));
+        }
+    }
+    let names = |t: &Tree| -> Vec<String> {
+        (t.names.first.iter().flatten())
+            .chain(&t.names.more)
+            .map(ToString::to_string)
+            .collect()
+    };
+    if names(a) != names(b) {
+        return Some(format!("names {:?} and {:?}", names(a), names(b)));
+    }
+    let of = |t: &Tree| {
+        (
+            t.document_uri.clone(),
+            t.base_uri.clone(),
+            t.entity_bases.len(),
+            t.unparsed.len(),
+        )
+    };
+    (of(a) != of(b)).then(|| format!("{:?} and {:?}", of(a), of(b)))
 }
 
 #[cfg(test)]

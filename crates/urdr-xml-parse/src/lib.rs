@@ -30,6 +30,7 @@
 #![deny(missing_docs)]
 
 mod chars;
+pub mod divide;
 pub mod doctype;
 mod dtd;
 mod encoding;

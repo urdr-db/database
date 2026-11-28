@@ -121,6 +121,80 @@ against a table. With that, the dictionary takes 2.34 thousand million
 instructions. A unit test holds the pass to the checks it stands for,
 for every character.
 
+## On several threads (`divide` module)
+
+`divide::parse_tree_on(input, options, threads)` gives the tree
+`parse_tree` gives, and reads a large document in parts side by side.
+`divide::read_tree` is the same for a caller with a handler of its own
+between the parser and the builder (`PartHandler`), as the XSLT source
+reader has (`urdr_xslt::parse_source_on`). The caller says how many
+threads it may use, this one among them; the threads are the standard
+library's scoped threads, started for one document and ended with it.
+
+In three steps:
+
+1. A part begins at a start or end tag near its even share of the text.
+   A quick search of each part for its tags (on its thread) says which
+   start tags the part leaves open and how many elements it closes that
+   it did not open; from that, in the order of the document, come the
+   start tags of the elements open where each part begins.
+2. Each part has a parser, a handler and a builder of its own. They are
+   given the start tags of the open elements again, which puts them
+   where a reader of the whole document is at that place (the open
+   elements, the namespaces in scope, `xml:space`), and then the part.
+3. The nodes each part made for the start tags read again are left out,
+   the others follow the nodes of the parts before, and what a part
+   added to an element that was already open is tied to that element.
+   Each part's nodes are told where they lie on the part's own thread;
+   the tables are then copied one after the other into one.
+
+The single reader stays the measure of what is right, and whatever is
+not a plain document read without trouble is left to it: a document
+under half a megabyte, one that is not UTF-8 or declares XML 1.1, one
+with a document type declaration (entities and attribute defaults would
+have to be known to every part), and one in which any part meets an
+error. `read_tree` then answers `None`, nothing of what the parts built
+is used, and the caller reads the document with one parser, which
+reports the error it always reported.
+
+The search for tags is a guess: it reads no tag, and the place a part
+begins at may lie in a comment that holds markup. Nothing is taken from
+it on trust. The parser of a part knows which start tags it has read
+and not closed, by their places in the document. A part was read
+rightly if the part before it was, if that part's parser came to the
+place this part begins at without an error (so the place lies between
+two pieces of the document), and if the start tags this part was given
+are the very ones that parser left open. A division that fails any of
+this is given up. So a document written to defeat the division costs
+one more reading of it, spread over the threads, and no more (the start
+tags given to each part may be 16 KiB or an eighth of the part, not
+longer, or the document is left to the single reader); each part is read under the limits
+of `ParseOptions::limits`, and the depth of its elements counts the
+open ones it was given.
+
+In `urdr-xslt-run` on a machine of four cores, reading the 20 MB
+dictionary takes 42 to 45 ms on four threads instead of 103 to 109 ms,
+and 73 to 78 ms on two; on one thread nothing is divided and the time is
+the single reader's. Of the time on four threads about a tenth goes to
+finding the parts, a little over half to reading them and the rest to
+joining the tables, which is copying the nodes of all parts but the
+first, three quarters of 55 MB, behind those of the first on one thread.
+
+The cost is memory while the document is read. The tables of the parts
+exist beside the joined one until each is copied: with the system's
+allocator, which gives a table back when it is freed, reading the
+dictionary peaks at 101 MB instead of 87 MB. With mimalloc, which the
+server uses and which keeps freed memory for a while, the process peaks
+at 171 MB instead of 107 MB on four threads and at 139 MB on two. The
+tree that is left is the same size. A caller that reads many documents
+at once should count that against what it lets each read use.
+
+`tests` in `divide.rs` hold the divided reader to the single one in two
+to nine parts, node for node: on the documents of `testdata/fixtures`,
+on every file of the conformance suite when it is there
+(`URDR_XMLCONF_DIR`), on random well-formed documents and on random
+pieces of markup.
+
 ## Lossless events (invariant 21, decision D16)
 
 The XML standard tells every parser to tidy some things on the way in:
