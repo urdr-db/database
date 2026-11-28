@@ -315,6 +315,30 @@ pub struct Parser<'a> {
     queue: VecDeque<Event>,
     /// The document declares XML 1.1 and [`ParseOptions::xml11`] is set.
     xml11: bool,
+    /// Set for a parser that reads one part of a document
+    /// ([`Parser::part`]).
+    part: Option<Box<Part>>,
+    /// Where the piece being read starts and ends in the text of the
+    /// document entity, when that text is held in memory.
+    piece: (usize, usize),
+}
+
+/// What a parser of one part of a document ([`Parser::part`]) keeps
+/// beside what every parser keeps.
+#[derive(Debug, Default)]
+struct Part {
+    /// The state the parser was in when the text it was given ended, if
+    /// it has.
+    paused: Option<State>,
+    /// Where the text being read starts in the document; `None` while
+    /// the parser is given the start tags of the open elements again.
+    at: Option<usize>,
+    /// How many of the elements that were open where the part begins are
+    /// still open.
+    outer: usize,
+    /// The start tags the part has read and not closed, outermost first:
+    /// where each begins and ends in the document.
+    opened: Vec<(usize, usize)>,
 }
 
 impl std::fmt::Debug for Parser<'_> {
@@ -563,7 +587,85 @@ impl<'a> Parser<'a> {
             bindings: Vec::new(),
             queue: VecDeque::new(),
             xml11: false,
+            part: None,
+            piece: (0, 0),
         }
+    }
+
+    /// For a document held in memory that can be read where it lies as
+    /// XML 1.0 in UTF-8: how its encoding was recognized, and its text
+    /// after any byte order mark. `None` for a document that
+    /// [`Parser::from_bytes`] decodes or translates first, and for one it
+    /// refuses.
+    pub(crate) fn in_place(
+        input: &'a [u8],
+        options: &ParseOptions<'_>,
+    ) -> Option<(Detected, &'a [u8])> {
+        let (detected, skip) = encoding::utf8_in_place(input).ok()??;
+        let text = input.get(skip..)?;
+        if text.starts_with("\u{feff}".as_bytes()) || (options.xml11 && declares_xml11(text)) {
+            return None;
+        }
+        Some((detected, text))
+    }
+
+    /// Starts parsing one part of a document that is read in parts
+    /// ([`crate::divide`]). With `first`, `text` is the start of the
+    /// document. Without, it is the start tags of the elements that are
+    /// open where the part begins, one after the other, which put the
+    /// parser where a parser of the whole document is at that place. The
+    /// end of `text` is not the end of the document: [`Parser::read`]
+    /// answers `false` there whatever is open, and
+    /// [`Parser::continue_with`] gives the parser the text that follows.
+    pub(crate) fn part(
+        text: &'a [u8],
+        first: bool,
+        detected: Detected,
+        options: ParseOptions<'a>,
+    ) -> Self {
+        let mut parser = Self::over(
+            Source::Bytes {
+                reader: Tokenizer::new(text),
+                input: text,
+            },
+            Rc::new(RefCell::new(None)),
+            detected,
+            "UTF-8",
+            options,
+        );
+        parser.part = Some(Box::new(Part {
+            at: first.then_some(0),
+            ..Part::default()
+        }));
+        parser
+    }
+
+    /// Gives a parser of a part ([`Parser::part`]) that has read its text
+    /// to the end the text that follows, which starts at `at` in the
+    /// document. Any other parser is left as it is.
+    pub(crate) fn continue_with(&mut self, text: &'a [u8], at: usize) {
+        let depth = self.elements.len();
+        if let (Some(part), [frame]) = (&mut self.part, self.frames.as_mut_slice())
+            && let Some(state) = part.paused.take()
+        {
+            frame.source = Source::Bytes {
+                reader: Tokenizer::new(text),
+                input: text,
+            };
+            self.state = state;
+            part.at = Some(at);
+            part.outer = depth;
+            part.opened.clear();
+        }
+    }
+
+    /// For a parser of a part ([`Parser::part`]): how many of the
+    /// elements that were open where its part begins are still open, and
+    /// the start tags the part itself has read and not closed, outermost
+    /// first, each by where it begins and ends in the document.
+    pub(crate) fn left_open(&self) -> Option<(usize, &[(usize, usize)])> {
+        let part = self.part.as_ref()?;
+        Some((part.outer, &part.opened))
     }
 
     /// The next event, or `None` at the end of the document.
@@ -703,6 +805,7 @@ impl<'a> Parser<'a> {
                 let raw = reader
                     .next()
                     .map_err(|e| convert(&quick_xml::Error::from(e)))?;
+                self.piece = (from, reader.position());
                 (raw, input.get(from..reader.position()))
             }
         };
@@ -1002,6 +1105,12 @@ impl<'a> Parser<'a> {
             }
             return sink.other(Event::EndEntity(frame.entity.unwrap_or_default()), None);
         }
+        // The text of a part ends where the document goes on.
+        if let Some(part) = &mut self.part {
+            part.paused = Some(self.state);
+            self.state = State::Done;
+            return Ok(());
+        }
         if !self.elements.is_empty() {
             return Err(wf(format!(
                 "the element '{}' is not closed",
@@ -1226,6 +1335,11 @@ impl<'a> Parser<'a> {
                 .get(name)
                 .copied()
                 .unwrap_or(ContentKind::Other);
+            if let Some(part) = &mut self.part
+                && let Some(text) = part.at
+            {
+                part.opened.push((text + self.piece.0, text + self.piece.1));
+            }
             let at = self.names.len();
             self.names.push_str(name);
             self.elements.push(Open {
@@ -1353,6 +1467,12 @@ impl<'a> Parser<'a> {
         let Some(open) = self.elements.pop() else {
             return Ok(());
         };
+        if let Some(part) = &mut self.part
+            && part.at.is_some()
+            && part.opened.pop().is_none()
+        {
+            part.outer = part.outer.saturating_sub(1);
+        }
         sink.end(open.name(&self.names, &self.bindings))?;
         self.bindings.truncate(open.ns_mark);
         self.names.truncate(open.at);

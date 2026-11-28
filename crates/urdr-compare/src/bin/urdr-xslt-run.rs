@@ -26,7 +26,9 @@
 //! `--cores 0` runs it on one thread with no loop divided. Each line
 //! printed names the number as `cores`, so that a measurement says which
 //! one it is. The result is the same for every `N`; with 0 only the
-//! names `fn:generate-id` gives nodes made inside a loop differ.
+//! names `fn:generate-id` gives nodes made inside a loop differ. The
+//! source document is read on the same number of threads, before the
+//! transformation starts (`urdr_xslt::parse_source_on`).
 //!
 //! On Linux the program allocates with mimalloc, as the server does
 //! (decision `memory-allocator`), so that a time measured here is the
