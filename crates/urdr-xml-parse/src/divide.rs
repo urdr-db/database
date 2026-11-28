@@ -386,7 +386,7 @@ pub fn read_tree<H: PartHandler>(
     threads: usize,
     make: &(dyn Fn(&ParseOptions<'_>) -> H + Sync),
 ) -> Option<TreeBuilder> {
-    divided(input, options, threads.min(input.len() / PART), make)
+    divided(input, options, threads.min(threads_for(input.len())), make)
 }
 
 /// [`read_tree`] in `parts` parts or fewer, whatever the length of the
@@ -492,6 +492,16 @@ pub(crate) fn divided<H: PartHandler>(
         return None;
     }
     TreeBuilder::join(built)
+}
+
+/// How many threads a document of `len` bytes can be read on: one for
+/// each part of the least length. Below two it is read by the single
+/// reader, whatever number [`read_tree`] is given, so a caller that has
+/// to take its threads from somebody takes no more than this, less the
+/// one it is on.
+#[must_use]
+pub fn threads_for(len: usize) -> usize {
+    len / PART
 }
 
 /// [`parse_tree`](crate::parse_tree) on up to `threads` threads: the
