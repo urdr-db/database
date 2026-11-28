@@ -11,8 +11,9 @@
 //   others whose values are `teidata.pointer`) on elements in the TEI
 //   namespace or in none: each part of the value that is `#name` points
 //   at the element with that `xml:id` in the same document. Pointers into
-//   other documents (`persons.xml#p1`), to other schemes (`psn:p1`) and
-//   XPointer forms (`#xpath(…)`) are left alone.
+//   other documents (`persons.xml#p1`) are not checked, but are listed
+//   for going to them (`outside`); pointers to other schemes (`psn:p1`)
+//   and XPointer forms (`#xpath(…)`) are left alone.
 //
 // An XSD names `xs:ID` and `xs:IDREF` types itself, and the server's
 // schema check reports breaks of them; the editor drops the findings
@@ -108,6 +109,16 @@ interface Reference {
   length: number;
 }
 
+/** A TEI pointer into another document, such as `persons.xml#p1`. */
+export interface OutsidePointer {
+  /** The document, as written: a relative or absolute path, no scheme. */
+  document: string;
+  id: string;
+  /** Where the whole pointer is in the text, and its length. */
+  at: number;
+  length: number;
+}
+
 /** What {@link analyse} finds in a text. */
 export interface Analysis {
   /** Every id, in document order; the same id can be there twice. */
@@ -116,6 +127,8 @@ export interface Analysis {
    * documents without `xml:id` often name. */
   plainIds: Set<string>;
   references: Reference[];
+  /** Pointers into other documents, which the check leaves alone. */
+  outside: OutsidePointer[];
   invalid: IdDefinition[];
   declared: Declared;
   /** Whether part of the DTD is outside the document, so it may declare
@@ -277,9 +290,20 @@ function bindings(attributes: Attribute[], parent: Map<string, string>): Map<str
   return scope;
 }
 
+/** `persons.xml#p1` as a document and an id; undefined for a pointer
+ * with a scheme (`psn:p1`, `https://…#p1`) or an XPointer. */
+function outsidePointer(text: string): { document: string; id: string } | undefined {
+  const hash = text.indexOf("#");
+  if (hash <= 0) return undefined;
+  const document = text.slice(0, hash);
+  const id = text.slice(hash + 1);
+  if (/^[A-Za-z][A-Za-z0-9+.-]*:/.test(document) || !isNcName(id)) return undefined;
+  return { document, id };
+}
+
 /** The ids and references in `text`, which should be well-formed. */
 export function analyse(text: string): Analysis {
-  const out: Analysis = { ids: [], plainIds: new Set(), references: [], invalid: [], declared: new Map(), externalDtd: false };
+  const out: Analysis = { ids: [], plainIds: new Set(), references: [], outside: [], invalid: [], declared: new Map(), externalDtd: false };
   const scopes: Map<string, string>[] = [new Map()];
   let offset = 0;
   for (const t of tokens(text)) {
@@ -327,6 +351,10 @@ export function analyse(text: string): Analysis {
         // Only `#name`: other forms point outside the document or use
         // schemes this check does not read.
         else if (p.text.startsWith("#") && isNcName(p.text.slice(1))) out.references.push({ kind, id: p.text.slice(1), at: p.at + 1, length: p.length - 1 });
+        else {
+          const o = outsidePointer(p.text);
+          if (o) out.outside.push({ ...o, at: p.at, length: p.length });
+        }
       }
     }
   }

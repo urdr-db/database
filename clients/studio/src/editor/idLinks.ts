@@ -1,11 +1,12 @@
 // TEI id links in a document (ST-12c part 2): going from a `#id` pointer
-// (or an IDREF) to the element with that id, listing the pointers to an
-// id, and renaming an id together with its pointers. Uses the same reading
+// (or an IDREF) to the element with that id, also in another document
+// (`persons.xml#p1`, as the Urðr-XML VS Code extension does), listing the
+// pointers to an id, and renaming an id together with its pointers. Uses the same reading
 // of ids and references as the document's reference check
 // (`analyse` in `xmlrefs.ts`), so what is linked is what is checked.
 import { EditorSelection } from "@codemirror/state";
 import type { Command, EditorView } from "@codemirror/view";
-import { analyse, type Analysis } from "./xmlrefs";
+import { analyse, type Analysis, type OutsidePointer } from "./xmlrefs";
 import type { Found } from "../lib/found";
 
 /** An id in the text: where an element gets it, or a reference to it. */
@@ -74,4 +75,16 @@ export function pointersTo(view: EditorView): Found | undefined {
       return { from: s.from, line: line.number, column: s.from - line.from + 1, label: `#${s.id}`, text: line.text.trim().slice(0, 200) };
     });
   return { kind: "pointers", title: `Pointers to #${h.hit.id}`, items, total: items.length };
+}
+
+/** The pointer into another document at `pos` in `text`, such as
+ * `persons.xml#p1`, if any. */
+export function outsidePointerAt(text: string, pos: number): OutsidePointer | undefined {
+  return analyse(text).outside.find((p) => p.at <= pos && pos <= p.at + p.length);
+}
+
+/** Where `text` gives an element the id `id`: the id's value. */
+export function idDefinition(text: string, id: string): { from: number; to: number } | undefined {
+  const d = analyse(text).ids.find((x) => x.id === id);
+  return d && { from: d.at, to: d.at + d.length };
 }

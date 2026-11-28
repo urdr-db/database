@@ -1156,6 +1156,10 @@ attribute such as `ref`, `target` or `corresp` points to it (and in any
 document, an IDREF its DTD declares). In the right-click menu:
 
 - **Go to id** (F12), on a pointer, goes to the element with that id.
+  A pointer into another document, such as `persons.xml#p1`, opens that
+  document, found next to the one you are editing (in the same project
+  folder, or in the same database collection), at the element with the
+  id.
 - **Find pointers to id** (Shift+F12), on an id or a pointer, lists
   every pointer to it under **Found**, beside **Problems** below the
   editor. Click one to go to it.

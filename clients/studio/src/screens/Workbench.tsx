@@ -72,7 +72,7 @@ import { currentChecker, serverChecker } from "../editor/queryCheck";
 import { parseVariables } from "../lib/variables";
 import type { Found, FoundItem } from "../lib/found";
 import { locatablePath, readablePath, xpathStylesheet } from "../editor/xpath";
-import { pointersTo } from "../editor/idLinks";
+import { idDefinition, outsidePointerAt, pointersTo } from "../editor/idLinks";
 import { findReferences, goToDefinition, KIND_LABEL, outlineOf, storedRef, storedUri, type ModuleLanguage, type OutlineEntry } from "../editor/codeNavigation";
 import { isStylesheet, xmlStylesheetHref, NEW_STYLESHEET, schemaNotStylesheet, outputFileName, outputKind, parseParameters, previewable, type Output } from "../lib/transform";
 
@@ -2047,7 +2047,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
 
   /** Opens the module at `uri` in a tab, or switches to its tab, and
    * selects `from`..`to` in it. */
-  const openModule = (uri: string, language: ModuleLanguage, from: number, to = from) => {
+  const openModule = (uri: string, language: ModuleLanguage | undefined, from: number, to = from) => {
     const projectId = active.file?.project ?? project?.id;
     const tabOf = () => tabsRef.current.find((t) => (t.file || t.document) && moduleUri(t) === uri && (!t.file || t.file.project === projectId));
     const there = tabOf();
@@ -2071,12 +2071,39 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     reveal(activeRef.current, at, item.to ?? at);
   };
 
+  /** Go to Definition on a TEI pointer into another document, such as
+   * `persons.xml#p1` in a document tab: opens that document, found next to
+   * the tab's own (in the project, or in the database), at the element
+   * with the id. False when the cursor is on no such pointer. */
+  const goToOtherDocument = (tab: Tab, v: EditorView): boolean => {
+    const pointer = outsidePointerAt(v.state.doc.toString(), v.state.selection.main.head);
+    if (!pointer) return false;
+    let uri: string;
+    try {
+      uri = new URL(pointer.document, moduleUri(tab)).href;
+    } catch {
+      onStatus(`${pointer.document} is not a document's address`);
+      return true;
+    }
+    readModule(uri, tab.file?.project ?? project?.id).then(
+      (text) => {
+        if (text === undefined) return onStatus(`${pointer.document} could not be found`);
+        const at = idDefinition(text, pointer.id);
+        if (!at) return onStatus(`No element in ${pointer.document} has the id ${pointer.id}`);
+        openModule(uri, undefined, at.from);
+      },
+      (e: unknown) => onStatus(e instanceof Error ? e.message : String(e)),
+    );
+    return true;
+  };
+
   /** Go to Definition and Find References in the active stylesheet or
    * XQuery tab, across the modules it includes or imports (ST-12c);
    * false in other tabs. */
   const navigate = (v: EditorView, what: "definition" | "references"): boolean => {
     const tab = tabsRef.current.find((t) => t.id === activeRef.current);
     const language = tab && moduleLanguage(tab);
+    if (tab && !language && what === "definition") return goToOtherDocument(tab, v);
     if (!tab || !language) return false;
     const projectId = tab.file?.project ?? project?.id;
     const read = (uri: string) => readModule(uri, projectId);
@@ -2827,7 +2854,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       !!language && { label: "Go to definition", hint: actionKey("goToDefinition"), onSelect: command((view) => navigate(view, "definition")) },
       !!language && { label: "Find references", hint: actionKey("findReferences"), onSelect: command((view) => navigate(view, "references")) },
       !!language && { label: "Show outline", onSelect: () => patch(active.id, () => ({ view: "outline" })) },
-      xml && !language && { label: "Go to id", hint: actionKey("goToDefinition"), onSelect: command(elementCommands(() => undefined).goToDefinition) },
+      xml && !language && { label: "Go to id", hint: actionKey("goToDefinition"), onSelect: command((view) => navigate(view, "definition") || elementCommands(() => undefined).goToDefinition(view)) },
       xml && !language && {
         label: "Find pointers to id",
         hint: actionKey("findReferences"),
