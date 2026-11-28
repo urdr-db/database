@@ -89,7 +89,7 @@ mod validation;
 mod vars;
 mod worker;
 
-pub use backup::{BackupInfo, ScheduledBackup};
+pub use backup::{BackupFile, BackupInfo, MOST_BACKUP_READ, ScheduledBackup};
 pub use compact::CompactReport;
 pub use doc_cache::DEFAULT_DOCUMENT_CACHE_BYTES;
 pub use error::{EngineError, ErrorCode, FILE_ERRORS, URDR_ERRORS, W3C_ERRORS};

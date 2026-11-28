@@ -343,6 +343,23 @@ LimitsState.configured_query_cores      shell=yes rust=yes ts=yes studio=yes htt
 LimitsState.kept_query_cores            shell=yes rust=yes ts=yes studio=yes http=n/a
 LimitsState.default_query_cores         shell=yes rust=yes ts=yes studio=yes http=n/a
 LimitsState.most_query_cores            shell=yes rust=yes ts=yes studio=yes http=n/a
+# Copying backups (decision `backup-transfer`): Studio's part is follow-up
+# work, in a Studio-only pull request.
+TransferBackup.action                   shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.database                 shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.id                       shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.path                     shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.offset                   shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.length                   shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.upload                   shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.data                     shell=yes rust=yes ts=yes studio=gap http=n/a
+TransferBackup.files                    shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupFile.path                         shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupFile.size                         shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupTransfer.files                    shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupTransfer.data                     shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupTransfer.upload                   shell=yes rust=yes ts=yes studio=gap http=n/a
+BackupTransfer.backup                   shell=yes rust=yes ts=yes studio=gap http=n/a
 ReadServerLog.after                     audited
 ReadServerLog.limit                     audited
 ServerLogEntry.id                       audited

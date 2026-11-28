@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { request as httpsRequest } from "node:https";
 import { fileURLToPath } from "node:url";
-import { connect, importPath, UrdrError, type Client } from "../src/index.js";
+import { connect, downloadBackup, importPath, uploadBackup, UrdrError, type Client } from "../src/index.js";
 import { PASSWORD, cleanup, init, serve, type LiveServer } from "./server.js";
 import { sameMarkup } from "./xml.js";
 
@@ -472,6 +472,49 @@ test("backs up, restores under a new name and deletes backups", async () => {
     db.deleteBackup("journal", backup.id),
     (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0001",
   );
+});
+
+test("downloads a backup and uploads it again", async () => {
+  await db.createDatabase("ledger");
+  await db.createCollection("ledger", "days");
+  // Large enough for several pieces, some in flight at once.
+  const big = `<days>${Array.from({ length: 60_000 }, (_, n) => `<day n="${n}">entry</day>`).join("")}</days>`;
+  await db.storeDocument("ledger", "days/all.xml", big, { mode: "create" });
+  const backup = await db.backupDatabase("ledger");
+  const files = await db.backupFiles("ledger", backup.id);
+  assert.ok(files.some((f) => f.path === "backup.json"), JSON.stringify(files));
+  assert.equal(files.reduce((n, f) => n + f.size, 0), backup.bytes);
+
+  const dir = mkdtempSync(join(tmpdir(), "urdr-backup-"));
+  try {
+    const folder = join(dir, "copy");
+    const got = await downloadBackup(db, "ledger", backup.id, folder);
+    assert.deepEqual(got, { folder, files: files.length, bytes: backup.bytes });
+    const manifest = await db.readBackupFile("ledger", backup.id, "backup.json", 0, 1 << 20);
+    assert.deepEqual(new Uint8Array(readFileSync(join(folder, "backup.json"))), manifest);
+    await assert.rejects(downloadBackup(db, "ledger", backup.id, folder), /not empty/);
+
+    const uploaded = await uploadBackup(db, folder, "ledger-copy");
+    assert.equal(uploaded.database, "ledger-copy");
+    assert.equal(uploaded.id, backup.id);
+    assert.equal(uploaded.records, backup.records);
+    await db.restoreDatabase("ledger-copy", uploaded.id, "ledger-copy");
+    assert.equal(sameMarkup(await db.retrieveDocumentText("ledger-copy", "days/all.xml")), sameMarkup(big));
+
+    // A stray file is no part of a backup; nothing is kept of it.
+    writeFileSync(join(folder, "stray.txt"), "x");
+    await assert.rejects(uploadBackup(db, folder, "ledger-copy"), /no part of a backup/);
+    assert.equal((await db.listBackups("ledger-copy")).length, 1);
+    rmSync(join(folder, "stray.txt"));
+    writeFileSync(join(folder, "backup.json"), "not json");
+    await assert.rejects(
+      uploadBackup(db, folder, "ledger-copy"),
+      (e: unknown) => e instanceof UrdrError && e.code === "urdr:RES0003",
+    );
+    assert.equal((await db.listBackups("ledger-copy")).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("reads the server log", async () => {

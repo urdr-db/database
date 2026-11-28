@@ -1371,6 +1371,89 @@ async fn backups_are_made_listed_restored_and_deleted() {
 }
 
 #[tokio::test]
+async fn a_backup_downloads_and_uploads_to_another_server() {
+    let backups = tempfile::tempdir().unwrap();
+    let (here, there) = (backups.path().join("here"), backups.path().join("there"));
+    let server = start_with(move |e| e.with_backups(here).unwrap()).await;
+    let other = start_with(move |e| e.with_backups(there).unwrap()).await;
+    let mut db = admin(&server).await;
+    db.create_database("dict").await.unwrap();
+    db.create_collection("dict", "c").await.unwrap();
+    // Large enough for many pieces, several in flight at once.
+    let big: String = (0..120_000)
+        .map(|n| format!("<w n=\"{n}\">word</w>"))
+        .collect();
+    let big = format!("<r>{big}</r>");
+    db.store_document("dict", "c/big.xml", v1::StoreMode::Create, big.as_bytes())
+        .await
+        .unwrap();
+    db.store_document("dict", "c/a.xml", v1::StoreMode::Create, b"<a>1</a>")
+        .await
+        .unwrap();
+    let made = db.backup_database("dict").await.unwrap();
+
+    let files = db.backup_files("dict", &made.id).await.unwrap();
+    assert!(files.iter().any(|f| f.path == "backup.json"), "{files:?}");
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    assert!(total > 8 * u64::from(urdr_client::BACKUP_PIECE), "{total}");
+
+    let folder = backups.path().join("copy");
+    let got = db.download_backup("dict", &made.id, &folder).await.unwrap();
+    assert_eq!((got.files, got.bytes), (files.len(), total));
+    let first = db
+        .read_backup_file("dict", &made.id, "backup.json", 0, 1 << 20)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(folder.join("backup.json")).unwrap(), first);
+    // A folder that is not empty is not written into.
+    let e = db
+        .download_backup("dict", &made.id, &folder)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("not empty"), "{e}");
+
+    let mut far = admin(&other).await;
+    let uploaded = far.upload_backup(&folder, "dict").await.unwrap();
+    assert_eq!(uploaded.id, made.id);
+    assert_eq!(uploaded.records, made.records);
+    assert_eq!(
+        far.list_backups("").await.unwrap(),
+        std::slice::from_ref(&uploaded)
+    );
+    far.restore_database("dict", &uploaded.id, "dict")
+        .await
+        .unwrap();
+    assert_eq!(
+        far.retrieve_document("dict", "c/big.xml").await.unwrap(),
+        big.as_bytes()
+    );
+
+    // A folder that holds no backup leaves nothing behind.
+    std::fs::write(folder.join("backup.json"), b"not json").unwrap();
+    let e = far.upload_backup(&folder, "dict").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0003"), "{e}");
+    std::fs::write(folder.join("extra.txt"), b"x").unwrap();
+    let e = far.upload_backup(&folder, "dict").await.unwrap_err();
+    assert!(e.to_string().contains("no part of a backup"), "{e}");
+    assert_eq!(far.list_backups("").await.unwrap(), [uploaded]);
+
+    // Only administrators copy backups.
+    db.create_user("ed", "a long password").await.unwrap();
+    let mut ed = Client::connect(&options(&server, "ed", "a long password"))
+        .await
+        .unwrap();
+    let e = ed.backup_files("dict", &made.id).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+    let e = ed.start_backup_upload("dict").await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+    let e = ed
+        .download_backup("dict", &made.id, &backups.path().join("ed"))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+}
+
+#[tokio::test]
 async fn without_a_backups_folder_nothing_is_backed_up() {
     let server = start().await;
     let mut db = admin(&server).await;

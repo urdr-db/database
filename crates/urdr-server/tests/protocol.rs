@@ -24,7 +24,9 @@ use urdr_security::sandbox::{Sandbox, SandboxConfig};
 use urdr_security::scram::{
     ChannelBinding, ScramClient, ScramCredential, TLS_EXPORTER_LABEL, TLS_EXPORTER_LEN,
 };
-use urdr_server::backend::{TxnHandle, UserCommand, run_user_command};
+use urdr_server::backend::{
+    BackupTransferAnswer, BackupTransferCommand, TxnHandle, UserCommand, run_user_command,
+};
 use urdr_server::{Backend, Limits, Server, Shared, tls};
 
 const PASSWORD: &str = "correct horse battery";
@@ -256,6 +258,13 @@ impl Backend for TestBackend {
     }
     fn delete_backup(&self, u: &str, d: &str, id: &str) -> Result<(), EngineError> {
         self.0.delete_backup(u, d, id)
+    }
+    fn transfer_backup(
+        &self,
+        u: &str,
+        command: BackupTransferCommand,
+    ) -> Result<BackupTransferAnswer, EngineError> {
+        self.0.transfer_backup(u, command)
     }
 }
 
@@ -830,6 +839,176 @@ async fn backups_are_made_listed_restored_and_deleted() {
     let answer = c.request(9, delete.clone()).await;
     assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
     assert_eq!(error_code(&c.request(10, delete).await), "urdr:RES0001");
+}
+
+/// Copying a backup over the wire (spec/protocol §4c, decision
+/// `backup-transfer`): each step is one BackupTransfer, then ResourceDone;
+/// a read never outgrows the client's frames; paths stay in the backup.
+#[tokio::test]
+async fn backups_are_copied_out_and_back_in() {
+    let server = start().await;
+    let mut c = Client::ready(&server, 64 * 1024).await;
+    for (rid, m) in [
+        (
+            1,
+            Message::CreateDatabase(v1::CreateDatabase {
+                name: "dict".into(),
+            }),
+        ),
+        (
+            2,
+            Message::CreateCollection(v1::CreateCollection {
+                database: "dict".into(),
+                path: "c".into(),
+            }),
+        ),
+    ] {
+        let answer = c.request(rid, m).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    for n in 0..40u32 {
+        let body = format!("<d n=\"{n}\">{}</d>", "a few words ".repeat(400));
+        let m = Message::StoreDocument(v1::StoreDocument {
+            database: "dict".into(),
+            path: format!("c/{n}.xml"),
+            data: body.into_bytes(),
+            ..v1::StoreDocument::default()
+        });
+        let answer = c.request(100 + n, m).await;
+        assert!(matches!(answer, Message::ResourceDone(_)), "{answer:?}");
+    }
+    let Message::DatabaseBackedUp(done) = c
+        .request(
+            3,
+            Message::BackupDatabase(v1::BackupDatabase {
+                name: "dict".into(),
+            }),
+        )
+        .await
+    else {
+        panic!("expected DatabaseBackedUp");
+    };
+    let backup = done.backup.unwrap();
+
+    let transfer = |action: v1::BackupTransferAction| v1::TransferBackup {
+        action: action as i32,
+        database: "dict".into(),
+        id: backup.id.clone(),
+        ..v1::TransferBackup::default()
+    };
+    async fn answer(
+        c: &mut Client,
+        rid: u32,
+        m: v1::TransferBackup,
+    ) -> Result<v1::BackupTransfer, String> {
+        c.send(rid, Message::TransferBackup(m)).await;
+        let frame = c.recv().await.unwrap();
+        assert_eq!(frame.request_id, rid);
+        let got = match frame.message {
+            Message::BackupTransfer(t) => t,
+            m => return Err(error_code(&m)),
+        };
+        let end = c.recv().await.unwrap();
+        assert!(matches!(end.message, Message::ResourceDone(_)), "{end:?}");
+        Ok(got)
+    }
+
+    let listed = answer(&mut c, 4, transfer(v1::BackupTransferAction::ListFiles))
+        .await
+        .unwrap();
+    assert_eq!(
+        listed.files.iter().map(|f| f.size).sum::<u64>(),
+        backup.bytes
+    );
+    let biggest = listed.files.iter().max_by_key(|f| f.size).unwrap().clone();
+    assert!(biggest.size > 64 * 1024, "{biggest:?}");
+
+    // A read is cut to what fits in one of the client's frames.
+    let mut read = transfer(v1::BackupTransferAction::Read);
+    read.path.clone_from(&biggest.path);
+    read.length = 1 << 20;
+    let piece = answer(&mut c, 5, read.clone()).await.unwrap();
+    assert!(
+        !piece.data.is_empty() && piece.data.len() < 64 * 1024,
+        "{}",
+        piece.data.len()
+    );
+
+    // Paths that leave the backup are refused.
+    for (rid, path) in [
+        (6, "../../../etc/passwd"),
+        (7, "database/../../x"),
+        (8, "x"),
+    ] {
+        let mut bad = read.clone();
+        bad.path = path.into();
+        assert_eq!(
+            answer(&mut c, rid, bad).await.unwrap_err(),
+            "urdr:RES0003",
+            "{path}"
+        );
+    }
+    let mut none = transfer(v1::BackupTransferAction::Unspecified);
+    none.path = "backup.json".into();
+    assert_eq!(answer(&mut c, 9, none).await.unwrap_err(), "urdr:RES0003");
+
+    // Copied into an upload, a piece at a time, it becomes a backup.
+    let mut start = transfer(v1::BackupTransferAction::StartUpload);
+    start.database = "copy".into();
+    let upload = answer(&mut c, 10, start).await.unwrap().upload;
+    assert_eq!(upload.len(), 32);
+    let mut rid = 200;
+    for f in &listed.files {
+        let mut offset = 0;
+        loop {
+            let mut r = read.clone();
+            r.path.clone_from(&f.path);
+            r.offset = offset;
+            rid += 1;
+            let data = answer(&mut c, rid, r).await.unwrap().data;
+            let mut w = transfer(v1::BackupTransferAction::Write);
+            w.database = "copy".into();
+            w.upload.clone_from(&upload);
+            w.path.clone_from(&f.path);
+            w.offset = offset;
+            offset += data.len() as u64;
+            let last = data.is_empty();
+            w.data = data;
+            rid += 1;
+            assert_eq!(
+                answer(&mut c, rid, w).await.unwrap(),
+                v1::BackupTransfer::default()
+            );
+            if last || offset == f.size {
+                break;
+            }
+        }
+    }
+    let mut finish = transfer(v1::BackupTransferAction::FinishUpload);
+    finish.database = "copy".into();
+    finish.upload.clone_from(&upload);
+    finish.files.clone_from(&listed.files);
+    let copied = answer(&mut c, 11, finish.clone())
+        .await
+        .unwrap()
+        .backup
+        .unwrap();
+    assert_eq!(
+        (copied.database.as_str(), copied.id.as_str(), copied.records),
+        ("copy", backup.id.as_str(), backup.records)
+    );
+    // Finished, the upload is gone.
+    assert_eq!(
+        answer(&mut c, 12, finish).await.unwrap_err(),
+        "urdr:RES0001"
+    );
+    let restore = Message::RestoreDatabase(v1::RestoreDatabase {
+        database: "copy".into(),
+        id: copied.id,
+        name: "copy".into(),
+    });
+    let done = c.request(13, restore).await;
+    assert!(matches!(done, Message::ResourceDone(_)), "{done:?}");
 }
 
 #[tokio::test]
@@ -2663,7 +2842,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 18
+            minor: 19
         })
     );
     assert!(

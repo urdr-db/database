@@ -367,8 +367,14 @@ impl Journal {
             return;
         };
         // A ReadServerLog or ReadMetrics that succeeds is not logged, so a
-        // client that polls does not fill the log; a refused one is.
-        let polled = entry.request == FrameType::ReadServerLog as i32
+        // client that polls does not fill the log; a refused one is. Nor
+        // is each piece of a backup copied: the listing, the start and the
+        // end of an upload say enough.
+        let piece = entry.request == FrameType::TransferBackup as i32
+            && (entry.detail.starts_with("BACKUP_TRANSFER_ACTION_READ ")
+                || entry.detail.starts_with("BACKUP_TRANSFER_ACTION_WRITE "));
+        let polled = piece
+            || entry.request == FrameType::ReadServerLog as i32
             || entry.request == FrameType::ReadMetrics as i32;
         if polled && outcome == ServerLogOutcome::Ok {
             return;
@@ -468,6 +474,17 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
         Message::DeleteBackup(m) => {
             at(&m.database, "");
             m.id.clone()
+        }
+        Message::TransferBackup(m) => {
+            at(&m.database, "");
+            let action = v1::BackupTransferAction::try_from(m.action)
+                .map_or("unknown action", |a| a.as_str_name());
+            let what = if m.upload.is_empty() {
+                &m.id
+            } else {
+                &m.upload
+            };
+            format!("{action} {what} {}", m.path).trim_end().to_owned()
         }
         Message::ManageSchemas(m) => {
             let action =
@@ -659,6 +676,44 @@ mod tests {
         );
         assert_eq!(all[1].outcome, ServerLogOutcome::Cancelled as i32);
         assert!(all[1].error.is_none());
+    }
+
+    #[test]
+    fn pieces_of_a_backup_copied_are_not_logged() {
+        let log = Arc::new(ServerLog::default());
+        let journal = Journal::new(&log, "s", "u", None);
+        let transfer = |action: v1::BackupTransferAction| {
+            Message::TransferBackup(v1::TransferBackup {
+                action: action as i32,
+                database: "dict".into(),
+                id: "20261128T020000Z".into(),
+                path: "database/data.urdr".into(),
+                ..v1::TransferBackup::default()
+            })
+        };
+        let done = Message::ResourceDone(v1::ResourceDone::default());
+        journal.begin(1, &transfer(v1::BackupTransferAction::ListFiles));
+        journal.begin(2, &transfer(v1::BackupTransferAction::Read));
+        journal.begin(3, &transfer(v1::BackupTransferAction::Read));
+        journal.sent(1, &done);
+        journal.sent(2, &done);
+        journal.sent(
+            3,
+            &Message::Error(v1::Error {
+                local_name: "PERM0001".into(),
+                ..v1::Error::default()
+            }),
+        );
+        let (all, _) = log.read(0, 0);
+        let details: Vec<_> = all.iter().map(|e| e.detail.as_str()).collect();
+        assert_eq!(
+            details,
+            [
+                "BACKUP_TRANSFER_ACTION_LIST_FILES 20261128T020000Z database/data.urdr",
+                "BACKUP_TRANSFER_ACTION_READ 20261128T020000Z database/data.urdr",
+            ]
+        );
+        assert_eq!(all[1].outcome, ServerLogOutcome::Error as i32);
     }
 
     #[test]

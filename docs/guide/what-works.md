@@ -40,6 +40,7 @@ Urdr as a Rust library can use it.
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
 | Back up, list, restore and delete backups ([guide](backups.md)) | `\backup`, `\backups`, `\restore`, `\delete-backup` | no | yes | yes |
+| Download a backup and upload it to another server ([guide](backups.md#copying-a-backup-to-another-machine)) | `urdr backup`, `urdr upload-backup`, `\download-backup`, `\upload-backup` | no | yes | yes |
 | Back up on a schedule, into a folder you choose ([guide](backups.md#scheduled-backups)) | `[backups]` in `urdr.toml`, or `urdr serve --backup-every` | n/a (a server setting) | n/a | n/a |
 | Declare a full-text index ([guide](full-text.md)) | `\create-fulltext-index` | no | yes | yes |
 | Declare a range index ([guide](indexes.md#range-indexes-declared)) | `\create-range-index` | no | yes | yes |

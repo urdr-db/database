@@ -75,6 +75,33 @@ pub(crate) fn print_backed_up(b: &v1::BackupInfo, out: &mut dyn Write) -> std::i
     )
 }
 
+pub(crate) fn print_downloaded(
+    database: &str,
+    id: &str,
+    d: &urdr_client::DownloadedBackup,
+    out: &mut dyn Write,
+) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "downloaded backup {id} of {database} to {}: {} files, {}",
+        d.folder.display(),
+        d.files,
+        size(d.bytes)
+    )
+}
+
+pub(crate) fn print_uploaded(b: &v1::BackupInfo, out: &mut dyn Write) -> std::io::Result<()> {
+    writeln!(
+        out,
+        "uploaded backup {} of {}, taken {}: {} records, {}; restore it to get the database",
+        b.id,
+        b.database,
+        time(b.created_unix_millis),
+        b.records,
+        size(b.bytes)
+    )
+}
+
 pub(crate) fn print_backups(list: &[v1::BackupInfo], out: &mut dyn Write) -> std::io::Result<()> {
     if list.is_empty() {
         return writeln!(out, "no backups");

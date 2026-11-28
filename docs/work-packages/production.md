@@ -45,4 +45,10 @@ Things an operator needs before running Urdr for real: data written by one build
 - **Crates:** `urdr-engine`, `urdr-server`.
 - **Do:** PR-D11 (decision `backup-schedule`): `[backups] folder` and `--backups-folder` for every backup, `urdr upgrade`'s too; `every`, `at`, `keep` and `databases` for backups the server makes by itself, marked in `backup.json`; deleting only older scheduled backups beyond `keep`; each run in the diagnostic log and on the metrics page.
 - **Done when:** the engine keeps the newest scheduled backups and never deletes one made by hand; the settings are read from the file and flags win, with mistakes refused; a server started with a schedule backs up at its time, logs a failure and counts it on the metrics page.
-- **Next:** a download of a backup to the client, and an upload to restore from, over the protocol (maintainer review).
+- **Next:** PR-06.
+
+### PR-06 Copying a backup off the machine
+- **Crates:** `urdr-protocol`, `urdr-engine`, `urdr-server`, `urdr-client`, `urdr-shell`; `clients/typescript`.
+- **Do:** decision `backup-transfer` (protocol 1.19, maintainer review): `TransferBackup` and `BackupTransfer` to list a backup's files and read them in pieces, and to upload such files, piece by piece, as a new backup; administrators only; `urdr backup DATABASE FOLDER [--id ID]` and `urdr upload-backup FOLDER DATABASE`, `\download-backup` and `\upload-backup`; `download_backup` and `upload_backup` in the Rust client, `downloadBackup` and `uploadBackup` in the TypeScript client for Node.js.
+- **Done when:** a backup downloaded from one server and uploaded to another restores to the same documents, in the engine, the Rust client, the shell and the TypeScript client; only administrators may copy one; a path that leaves the backup is refused on both sides; a read is cut to the client's frames; an upload whose files are not those listed, or hold no backup, becomes no backup; an unfinished upload is gone after a restart.
+- **Next:** Studio's download and upload of a backup, in a Studio-only pull request.

@@ -38,9 +38,9 @@ folder = "/mnt/nas/urdr-backups"
 (`urdr serve --backups-folder /mnt/nas/urdr-backups` does the same.) A
 folder you set must exist: the server refuses to start without it, so an
 unmounted share never fills the local disk instead.
-Restore and `urdr upgrade` use the same folder. Urdr cannot send a backup
-to a client yet; to copy one elsewhere, copy its folder with your usual
-tools.
+Restore and `urdr upgrade` use the same folder. To keep a copy on
+another machine without a share, download it (see [Copying a backup to
+another machine](#copying-a-backup-to-another-machine)).
 
 Each backup has an **id** made from the time it was taken, in UTC, such
 as `20261121T054500Z`. Ids sort in the order the backups were made. A
@@ -127,6 +127,64 @@ backs up only the databases named.
 
 All the settings, with their flags: [Configuration
 reference](configuration.md).
+
+## Copying a backup to another machine
+
+A backups folder on the server's own disk is lost with that disk. If you
+have no second disk or share to put it on, copy backups off the machine
+over the network instead (decision `backup-transfer`): `urdr backup`
+backs a database up and downloads the backup into a folder on the
+machine where you run it.
+
+```sh
+URDR_PASSWORD=... urdr backup --host db.example.org --ca server.crt dict ./dict-2026-11-28
+```
+
+```text
+backed up dict as 20261128T020000Z: 48211 records, 41.3 MB
+downloaded backup 20261128T020000Z of dict to ./dict-2026-11-28: 7 files, 41.3 MB
+```
+
+With `--id 20261128T020000Z` it downloads a backup the server has already
+made, such as a scheduled one, instead of making a new one. The folder
+must be new or empty. Run it from a scheduled task on your own machine
+(cron on Linux and macOS, Task Scheduler on Windows) to keep a copy there
+every night.
+
+To bring a backup back, to this server or another one, upload the folder;
+the server keeps it as a backup of the database you name, which need not
+exist, and you restore it as any other:
+
+```sh
+URDR_PASSWORD=... urdr upload-backup --host db.example.org --ca server.crt ./dict-2026-11-28 dict
+urdr shell -c '\restore dict 20261128T020000Z dict'
+```
+
+- Only administrators (the `admin` role) may download or upload a
+  backup, as only they may restore one: a backup holds a whole database,
+  whatever its grants were.
+- The folder holds the backup exactly as the server keeps it:
+  `backup.json` and a `database` folder. Leave it as it is; an upload
+  refuses a folder with anything else in it.
+- An uploaded backup keeps the time it was taken, and its id comes from
+  that time. It counts as a backup made by hand, so a schedule never
+  deletes it.
+- The files go in pieces of 1 MiB, several at once. A download that
+  stops leaves what it wrote; run it again into a new folder. An upload
+  that stops leaves nothing the server lists, and the server removes the
+  rest at its next start.
+- Like any backup, only an Urdr build that knows its data-format version
+  can restore it. For a copy any tool can read, also keep an
+  [export](#exporting-as-plain-files).
+
+| Where | How |
+| --- | --- |
+| Shell | `urdr backup DB FOLDER [--id ID]`, `urdr upload-backup FOLDER DB`; in the shell `\download-backup DB ID FOLDER`, `\upload-backup FOLDER DB` |
+| Rust client | `download_backup(database, id, folder)`, `upload_backup(folder, database)`; one step at a time with `backup_files`, `read_backup_file`, `start_backup_upload`, `write_backup_upload`, `finish_backup_upload`, `cancel_backup_upload` |
+| TypeScript client (Node.js) | `downloadBackup(client, database, id, folder)`, `uploadBackup(client, folder, database)`; the steps as `backupFiles`, `readBackupFile`, `startBackupUpload`, `writeBackupUpload`, `finishBackupUpload`, `cancelBackupUpload` |
+| Protocol | `TransferBackup`, answered by `BackupTransfer` (protocol 1.19) |
+| HTTP | no; backups are administration, which the HTTP API leaves out (decision `http-scope`) |
+| Studio | not yet |
 
 ## How much space it takes
 

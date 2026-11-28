@@ -1,9 +1,10 @@
 /** Connecting from Node.js over TLS. */
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { type FileHandle, lstat, mkdir, open, readdir, readFile, rename, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import * as tls from "node:tls";
-import { Client, type Credentials, type Transport, withinConnectTimeout } from "./client.js";
+import { BACKUP_PIECE, BACKUP_PIECES_IN_FLIGHT, backupFileParts, backupPieces } from "./backup.js";
+import { type BackupFile, type BackupInfo, Client, type Credentials, type Transport, withinConnectTimeout } from "./client.js";
 import {
   MANIFEST_FORMAT,
   MANIFEST_NAME,
@@ -297,4 +298,143 @@ export async function exportPath(
   }
   await rename(part, join(folder, MANIFEST_NAME));
   return report;
+}
+
+/** What {@link downloadBackup} wrote. */
+export interface DownloadedBackup {
+  /** The folder written. */
+  folder: string;
+  /** The files written. */
+  files: number;
+  /** Their size, in bytes. */
+  bytes: number;
+}
+
+/**
+ * Runs `step` for each item, {@link BACKUP_PIECES_IN_FLIGHT} at a time; after
+ * a failure it starts no more, waits for those running and rejects with the
+ * first error. `items` may grow while it runs.
+ */
+async function inFlight<T>(items: T[], step: (item: T) => Promise<void>): Promise<void> {
+  let failed: unknown;
+  let next = 0;
+  const worker = async () => {
+    while (failed === undefined && next < items.length) {
+      const item = items[next++]!;
+      try {
+        await step(item);
+      } catch (e) {
+        failed ??= e;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: BACKUP_PIECES_IN_FLIGHT }, worker));
+  if (failed !== undefined) throw failed;
+}
+
+/**
+ * Writes backup `id` of `database` into `folder`, which is created if
+ * missing and must be empty: `backup.json` and the `database` folder,
+ * exactly as the server keeps them, as `urdr backup` does (protocol 1.19,
+ * decision `backup-transfer`). {@link uploadBackup} brings the folder back
+ * to a server. Administrators only. Rejects at the first error; what was
+ * written stays in `folder` then.
+ */
+export async function downloadBackup(
+  client: Client,
+  database: string,
+  id: string,
+  folder: string,
+): Promise<DownloadedBackup> {
+  const files = await client.backupFiles(database, id);
+  try {
+    if ((await readdir(folder)).length > 0) {
+      throw new Error(`${folder}: the folder is not empty; download into a new or empty folder`);
+    }
+  } catch (e) {
+    if (errno(e) !== "ENOENT") throw e;
+    await mkdir(folder, { recursive: true });
+  }
+  const handles: FileHandle[] = [];
+  try {
+    for (const f of files) {
+      const parts = backupFileParts(f.path);
+      if (!parts) throw new Error(`${JSON.stringify(f.path)} is not a file of a backup`);
+      const path = join(folder, ...parts);
+      await mkdir(dirname(path), { recursive: true });
+      handles.push(await open(path, "wx"));
+    }
+    const pieces: [number, number, number][] = [];
+    files.forEach((f, i) => {
+      if (f.size > 0) for (const [offset, length] of backupPieces(f.size)) pieces.push([i, offset, length]);
+    });
+    await inFlight(pieces, async ([i, offset, length]) => {
+      const data = await client.readBackupFile(database, id, files[i]!.path, offset, length);
+      if (data.byteLength === 0 || data.byteLength > length) {
+        throw new Error(`${files[i]!.path}: the server sent ${data.byteLength} bytes at ${offset}, of ${length} asked for`);
+      }
+      await handles[i]!.write(data, 0, data.byteLength, offset);
+      // A frame holds less than asked: ask for the rest.
+      if (data.byteLength < length) pieces.push([i, offset + data.byteLength, length - data.byteLength]);
+    });
+    for (const h of handles) await h.sync();
+  } finally {
+    for (const h of handles) await h.close();
+  }
+  return { folder, files: files.length, bytes: files.reduce((n, f) => n + f.size, 0) };
+}
+
+/** Every file under `folder`, by path inside it with `/` between parts. */
+async function backupFilesIn(folder: string, prefix = ""): Promise<BackupFile[]> {
+  const out: BackupFile[] = [];
+  for (const entry of await readdir(join(folder, ...prefix.split("/").filter(Boolean)), { withFileTypes: true })) {
+    const path = prefix + entry.name;
+    if (entry.isDirectory()) out.push(...(await backupFilesIn(folder, `${path}/`)));
+    else if (entry.isFile()) out.push({ path, size: (await lstat(join(folder, ...path.split("/")))).size });
+    else throw new Error(`${join(folder, path)}: not a file nor a folder, so no part of a backup`);
+  }
+  return out.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+/**
+ * Uploads the backup in `folder`, as {@link downloadBackup} wrote it, as a
+ * backup of `database` on the server, which need not exist, as `urdr
+ * upload-backup` does (decision `backup-transfer`). It keeps the time it was
+ * taken and gets an id from it; `restoreDatabase` makes a database from it.
+ * Administrators only. Rejects at the first error; the server keeps nothing
+ * of it then.
+ */
+export async function uploadBackup(client: Client, folder: string, database: string): Promise<BackupInfo> {
+  const files = await backupFilesIn(folder);
+  for (const f of files) {
+    if (!backupFileParts(f.path)) {
+      throw new Error(`${folder}: ${f.path} is no part of a backup, which holds backup.json and the database folder only`);
+    }
+  }
+  const handles: FileHandle[] = [];
+  try {
+    for (const f of files) handles.push(await open(join(folder, ...f.path.split("/")), "r"));
+    const upload = await client.startBackupUpload(database);
+    try {
+      // Each piece fits in a frame the server takes.
+      const most = client.welcome?.maxFrameSize || BACKUP_PIECE + 4096;
+      const piece = Math.min(BACKUP_PIECE, Math.max(4096, most - 4096));
+      const pieces: [number, number, number][] = [];
+      files.forEach((f, i) => {
+        for (const [offset, length] of backupPieces(f.size, piece)) pieces.push([i, offset, length]);
+      });
+      await inFlight(pieces, async ([i, offset, length]) => {
+        const data = new Uint8Array(length);
+        const { bytesRead } = await handles[i]!.read(data, 0, length, offset);
+        if (bytesRead !== length) throw new Error(`${files[i]!.path} changed while it was uploaded`);
+        await client.writeBackupUpload(database, upload, files[i]!.path, offset, data);
+      });
+      return await client.finishBackupUpload(database, upload, files);
+    } catch (e) {
+      await client.cancelBackupUpload(database, upload).catch(() => undefined);
+      throw e;
+    }
+  } finally {
+    for (const h of handles) await h.close();
+  }
 }

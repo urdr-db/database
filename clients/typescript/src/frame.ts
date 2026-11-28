@@ -44,9 +44,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * `ManageLimits` and `LimitsState`, the limit administrators set while the
  * server runs (decision `kept-limits`); minor 18 added
  * `ListCollection.transaction`, listing as an open transaction sees the
- * database (decision `xml-export`).
+ * database (decision `xml-export`); minor 19 added `TransferBackup` and
+ * `BackupTransfer`, which copy a backup's files to a client and back
+ * (decision `backup-transfer`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 18 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 19 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -162,6 +164,14 @@ export const LIMITS_MINOR = 17;
  */
 export const LIST_IN_TRANSACTION_MINOR = 18;
 
+/**
+ * The first minor version of major 1 whose servers know `TransferBackup`:
+ * copying a backup's files to a client and back (decision
+ * `backup-transfer`). An older server ends the connection over a frame
+ * type it does not know.
+ */
+export const BACKUP_TRANSFER_MINOR = 19;
+
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {
   [v1.FrameType.HELLO]: v1.HelloSchema,
@@ -233,6 +243,8 @@ export const MESSAGE_SCHEMAS = {
   [v1.FrameType.SANDBOX_STATE]: v1.SandboxStateSchema,
   [v1.FrameType.MANAGE_LIMITS]: v1.ManageLimitsSchema,
   [v1.FrameType.LIMITS_STATE]: v1.LimitsStateSchema,
+  [v1.FrameType.TRANSFER_BACKUP]: v1.TransferBackupSchema,
+  [v1.FrameType.BACKUP_TRANSFER]: v1.BackupTransferSchema,
   [v1.FrameType.DESCRIBE_SCHEMA]: v1.DescribeSchemaSchema,
   [v1.FrameType.SCHEMA_OUTLINE]: v1.SchemaOutlineSchema,
   [v1.FrameType.CREATE_TOKEN]: v1.CreateTokenSchema,
