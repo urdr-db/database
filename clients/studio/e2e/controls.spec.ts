@@ -140,6 +140,9 @@ test("the editor's menu runs, copies, edits, and leads to the path under the poi
     /^Comment line/,
     /^Find and replace/,
     /^Go to line/,
+    /^Go to definition/,
+    /^Find references/,
+    "Show outline",
     /^Open browser menu/,
   ]);
   await menu(page).getByRole("menuitem", { name: "Copy query" }).click();

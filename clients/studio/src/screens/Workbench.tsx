@@ -29,7 +29,9 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { checkOffline, find, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
+import { checkOffline, find, outlineOffline, PROJECT_SCHEME, staticCheck, VALIDATOR_BUILT, type StaticProblem } from "../editor/offlineCheck";
+import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
+import { onOddCompile } from "../editor/odd";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -68,7 +70,7 @@ import { gotoLine, openSearchPanel } from "@codemirror/search";
 import { actionKey } from "../editor/keymaps";
 import { ELEMENT_ACTIONS, READING_ACTIONS } from "../editor/elementActions";
 import { unlogged } from "../lib/requests";
-import { currentChecker, serverChecker } from "../editor/queryCheck";
+import { currentChecker, serverChecker, type QueryChecker } from "../editor/queryCheck";
 import { parseVariables } from "../lib/variables";
 import type { Found, FoundItem } from "../lib/found";
 import { locatablePath, readablePath, xpathStylesheet } from "../editor/xpath";
@@ -329,6 +331,19 @@ function moduleUri(t: Pick<StoredTab, "document" | "file" | "title">): string {
   return `${PROJECT_SCHEME}${encodeURI(t.title)}`;
 }
 
+/** A stylesheet's compile error as a problem of its tab: at its place in
+ * the text, or, in a module it includes, at the top with the module named. */
+function stylesheetProblem(text: string, p: StaticProblem): Problem {
+  const base = { severity: "error" as const, source: "xslt" as const, constraint: p.code };
+  if (p.uri) return { ...base, line: 1, column: 1, message: `${projectName(p.uri)}${p.line ? `, line ${p.line}` : ""}: ${p.message}` };
+  if (p.from !== undefined) {
+    const before = text.slice(0, p.from);
+    const line = before.split("\n").length;
+    return { ...base, line, column: p.from - before.lastIndexOf("\n"), length: Math.max(1, (p.to ?? p.from) - p.from), message: p.message };
+  }
+  return { ...base, line: Math.max(1, p.line), column: Math.max(1, p.column), message: p.message };
+}
+
 function sameFile(a: FileRef, b: FileRef): boolean {
   return a.project === b.project && a.path === b.path;
 }
@@ -466,6 +481,39 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   const extensions = useMemo(() => editorExtensions(handlers), []);
   // Checks the query tabs as the user types (decision `live-query-check`).
   const checker = useMemo(() => (client ? serverChecker(unlogged(client)) : undefined), [client]);
+  /** The query check without a server: the engine's own analysis, in the
+   * browser, reading the library modules a query imports from its project
+   * or open tabs. */
+  const browserChecker: QueryChecker = {
+    name: "browser",
+    async check({ text, language, signal }) {
+      const tab = tabsRef.current.find((t) => t.id === activeRef.current);
+      const uri = tab ? moduleUri(tab) : `${PROJECT_SCHEME}query.xq`;
+      const found = await staticCheck(language, uri, text, (u) => readModule(u, tab?.file?.project ?? project?.id));
+      if (signal.aborted) throw new DOMException("cancelled", "AbortError");
+      // An error at the end of the text marks its last character.
+      const mark = (from: number, to: number) => {
+        const end = Math.min(text.length, Math.max(to, from + 1));
+        return { from: Math.max(0, Math.min(from, end - 1)), to: end };
+      };
+      return found.map((p) => ({
+        range: p.from !== undefined ? mark(p.from, p.to ?? p.from) : undefined,
+        severity: "error" as const,
+        code: p.code,
+        message: p.message,
+      }));
+    },
+  };
+  // Compiling an ODD the first time takes a while: say so.
+  useEffect(() => {
+    onOddCompile((odd) => {
+      const name = decodeURI(odd.slice(odd.lastIndexOf("/") + 1));
+      onStatus(`Compiling ${name} with the TEI Stylesheets; the first time takes a minute or more`);
+      return () => onStatus(`Compiled ${name}`);
+    });
+    return () => onOddCompile(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Names on the server, for suggestions in the editor and the context form.
   const lister = useMemo<Lister>(
     () => ({
@@ -490,6 +538,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** Each document tab's schema outline for suggestions (ST-11 part 2):
    * the schemas validation named when it was asked, and when. */
   const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
+  /** The documentation the schemas carry, by the schemas read (an
+   * outline's `schemas`, joined): read once for every tab that uses them. */
+  const schemaDocs = useRef(new Map<string, SchemaDocs | "reading">());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
   // Schemas on plain http: (decision `schema-sources`): the user is asked
@@ -1618,26 +1669,73 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         schema = { status: "unchecked", schemas: [], note: e instanceof Error ? e.message : String(e) };
       }
       patch(id, () => ({ schema }));
-      if (ref && client) refreshOutline(id, ref, text, schema.schemas.join("\n"));
+      // A stylesheet's own errors, as you type: compiled in the browser,
+      // with the modules it includes and imports, without running it.
+      if (tab?.stylesheet && VALIDATOR_BUILT) {
+        try {
+          const found = await staticCheck("xslt", moduleUri(tab), text, (u) => readModule(u, file?.project ?? project?.id));
+          problems = [...problems, ...found.map((p) => stylesheetProblem(text, p))];
+        } catch {
+          // A Studio built without the module's static checks.
+        }
+      }
+      const key = schema.schemas.join("\n");
+      if (ref && client) refreshOutline(id, key, () => client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }));
+      // A project file's schema is outlined in the browser, as it is
+      // checked there.
+      else if (file && VALIDATOR_BUILT) refreshOutline(id, key, () => outlineOffline(file.project, file.path, text));
       return { problems, languages };
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,
+    docs: (id) => {
+      const outline = outlines.current.get(id)?.outline;
+      if (!outline?.found || outline.schemas.length === 0) return undefined;
+      const known = schemaDocs.current.get(outline.schemas.join("\n"));
+      if (known === undefined) readSchemaDocs(outline.schemas, tabsRef.current.find((t) => t.id === id)?.file?.project ?? project?.id);
+      return known === "reading" ? undefined : known;
+    },
     onShowProblems: () => patch(activeRef.current, () => ({ view: "problems" })),
     onFound: (found) => patch(activeRef.current, () => ({ found, view: "found" })),
     navigate: (_tab, v, what) => navigate(v, what),
   };
 
-  /** Asks the server for the outline of a document tab's schema when there
+  /** Reads the schema texts an outline names, a stored document such as
+   * `/archive/letters.xsd`, a project file or a web address, for the
+   * documentation they carry (`schemaDocs.ts`). A text that cannot be read
+   * is left out. */
+  function readSchemaDocs(schemas: string[], projectId: string | undefined) {
+    const key = schemas.join("\n");
+    schemaDocs.current.set(key, "reading");
+    const one = async (s: string): Promise<string | undefined> => {
+      const stored = /^\/([^/]+)\/(.+)$/.exec(s);
+      if (stored) {
+        if (!client) return undefined;
+        const ref = { database: stored[1]!, path: stored[2]! };
+        try {
+          return (await client.retrieveDocumentTextVersioned(ref.database, ref.path)).text;
+        } catch {
+          return (await retrieveText(client, ref)).text;
+        }
+      }
+      const found = await find(projectId, s);
+      return "text" in found ? found.text : undefined;
+    };
+    void Promise.all(schemas.map((s) => one(s).catch(() => undefined))).then((texts) =>
+      schemaDocs.current.set(key, readDocs(texts.filter((t): t is string => t !== undefined))),
+    );
+  }
+
+  /** Asks for the outline of a document tab's schema (the server's, or the
+   * browser's for a project file) when there
    * is none yet, when validation names other schemas than it did, or when
    * the outline is older than {@link OUTLINE_AGE}: a stored schema can
    * change without the document's hints changing. */
-  function refreshOutline(id: number, ref: DocumentRef, text: string, key: string) {
+  function refreshOutline(id: number, key: string, describe: () => Promise<SchemaOutline>) {
     const known = outlines.current.get(id);
-    if (!client) return;
     if (known && (known.asking || (known.key === key && Date.now() - known.at < OUTLINE_AGE))) return;
     outlines.current.set(id, { outline: known?.outline, key, at: Date.now(), asking: true });
-    client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }).then(
+    describe().then(
       (outline) => {
         outlines.current.set(id, { outline, key, at: Date.now(), asking: false });
         // The first outline brings quick fixes to the problems found
@@ -1706,7 +1804,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       onCursor(`Ln ${line}, Col ${column}`);
       onCaretPath?.(undefined);
     },
-    checker: () => currentChecker(checker),
+    // Logged in, the server explains the query, knowing its databases and
+    // extension functions; without a server, the browser checks it.
+    checker: () => currentChecker(checker) ?? (VALIDATOR_BUILT ? browserChecker : undefined),
     language: () => (active.xpath || (active.file && fileKind(active.file.path) === "xpath") ? "xpath" : "xquery"),
     navigate: (v, what) => navigate(v, what),
     lister,
@@ -2596,7 +2696,7 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
                       if (view.current) goToProblem(view.current, p);
                     }}
                   >
-                    <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : p.source === "references" ? "References" : "Well-formedness"}</span>
+                    <span className={`code-name ${p.severity}`}>{p.source === "schema" ? "Schema" : p.source === "references" ? "References" : p.source === "xslt" ? "XSLT" : "Well-formedness"}</span>
                     {p.constraint && <span className="constraint mono">{p.constraint}</span>}
                     <pre>{p.message}</pre>
                     <button type="button" className="where">

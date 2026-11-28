@@ -1,0 +1,2 @@
+- `urdr-xslt`: a static error of an expression that is found when a stylesheet is prepared, such as a variable that is not declared (`XPST0008`) or a function that does not exist (`XPST0017`), now says where the expression is written: module, line and column (X-05).
+- `urdr-xq-analyze`: the message for a variable that is not declared names it as written, with its prefix (`$err:code`, not `$code`) (X-05).

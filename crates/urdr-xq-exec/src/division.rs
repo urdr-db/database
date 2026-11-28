@@ -254,6 +254,82 @@ impl SharedCores {
     pub fn free(&self) -> usize {
         usize::try_from(self.0.0.load(Ordering::Relaxed)).unwrap_or(0)
     }
+
+    /// Takes up to `most` of the threads that are free, without waiting
+    /// for any, for work a host does outside a run: reading a large
+    /// document on several threads before a query begins. They are
+    /// given back when the value returned is dropped. Inside a run,
+    /// [`lend_threads`] takes them under the run's own number too.
+    pub fn lend(self: &Arc<Self>, most: usize) -> Lent {
+        Lent {
+            count: self.0.take(most),
+            from: Some(Lender::All(Arc::clone(self))),
+        }
+    }
+}
+
+/// Threads a host may use beside the one it is on until this is
+/// dropped ([`SharedCores::lend`], [`lend_threads`]). None may be lent:
+/// the work is then done on the one thread, with the same result.
+#[derive(Debug)]
+#[must_use = "the threads are given back when this is dropped"]
+pub struct Lent {
+    count: usize,
+    from: Option<Lender>,
+}
+
+/// Where lent threads are given back.
+#[derive(Debug)]
+enum Lender {
+    All(Arc<SharedCores>),
+    Run(Arc<Permits>),
+}
+
+impl Lent {
+    /// How many threads were lent.
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.count
+    }
+}
+
+impl Drop for Lent {
+    fn drop(&mut self) {
+        match self.from.take() {
+            Some(Lender::All(all)) => all.0.give(self.count),
+            Some(Lender::Run(permits)) => permits.give(self.count),
+            None => {}
+        }
+    }
+}
+
+thread_local! {
+    /// The count of the run that is calling its host on this thread
+    /// ([`Permits::calling`]).
+    static CALLING: RefCell<Option<Arc<Permits>>> = const { RefCell::new(None) };
+}
+
+/// Takes up to `most` threads for work a host does while a run calls
+/// it, such as reading a large document on several threads inside
+/// [`AvailableDocuments::doc`](crate::AvailableDocuments::doc). It takes
+/// no more than the run may still start under its own number
+/// ([`DynamicContext::cores`], less its threads at work) and under the
+/// host's count over all queries ([`SharedCores`]), and never waits for
+/// one. They are given back when the value returned is dropped, which
+/// must be before the host returns to the run. Called anywhere else it
+/// lends none.
+pub fn lend_threads(most: usize) -> Lent {
+    let permits = CALLING.with(|c| c.borrow().clone());
+    match permits {
+        Some(permits) => Lent {
+            count: permits.take(most),
+            from: Some(Lender::Run(permits)),
+        },
+        None => Lent {
+            count: 0,
+            from: None,
+        },
+    }
 }
 
 /// How many more threads may work on a run right now. The thread that
@@ -300,6 +376,21 @@ impl Permits {
         if let Some(all) = &self.all {
             all.0.give(shares);
         }
+    }
+
+    /// Runs `call`, a call of the host on this thread, which may take
+    /// threads of the run meanwhile ([`lend_threads`]).
+    pub(crate) fn calling<T>(self: &Arc<Self>, call: impl FnOnce() -> T) -> T {
+        /// Puts back what was there, also when the host panics.
+        struct Back(Option<Arc<Permits>>);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                let was = self.0.take();
+                CALLING.with(|c| *c.borrow_mut() = was);
+            }
+        }
+        let _back = Back(CALLING.with(|c| c.borrow_mut().replace(Arc::clone(self))));
+        call()
     }
 
     /// Runs `wait`, which waits for another thread, with this thread's

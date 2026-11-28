@@ -54,6 +54,22 @@ fn variables() {
     assert_eq!(code("$x"), "XPST0008");
     assert_eq!(code("(let $x := 1 return $x), $x"), "XPST0008");
     assert_eq!(code("declare variable $a := $a; 1"), "XPST0008");
+    // The message names the variable as the query writes it.
+    let message = |q: &str| {
+        analyze_query(q, &xq(), &NoModules)
+            .unwrap_err()
+            .message()
+            .to_owned()
+    };
+    assert_eq!(message("$x"), "the variable $x is not declared");
+    assert_eq!(
+        message("$err:code"),
+        "the variable $err:code is not declared"
+    );
+    assert_eq!(
+        message("$Q{urn:u}x"),
+        "the variable $Q{urn:u}x is not declared"
+    );
     assert_eq!(
         code("declare variable $a := 1; declare variable $a := 2; 1"),
         "XQST0049"

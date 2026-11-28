@@ -4,6 +4,11 @@
 // without either, the values the document itself already uses. A value in
 // the card replaces the attribute's value when clicked; Ctrl/⌘. offers the
 // same values as suggestions at the cursor.
+//
+// Pointing at an element's name shows what the schema says of it: its
+// documentation (such as the TEI Guidelines' description), its attributes
+// and what it may contain, as the Urðr-XML VS Code extension's hover does.
+// An attribute's card shows its documentation too (`schemaDocs.ts`).
 import type { EditorState, Extension, Text } from "@codemirror/state";
 import { EditorView, hoverTooltip, type Tooltip } from "@codemirror/view";
 import { syntaxTree } from "@codemirror/language";
@@ -11,6 +16,7 @@ import type { AttrSpec, ElementSpec } from "@codemirror/lang-xml";
 import type { SchemaOutline } from "@urdr/client";
 import { namesIn, outlineNames, SCAN_LIMIT } from "./xmlComplete";
 import { analyse, namespaceAt, referenceKind, type Analysis } from "./xmlrefs";
+import type { SchemaDocs } from "./schemaDocs";
 
 /** At most this many values are shown; the rest are counted. */
 const SHOWN = 40;
@@ -63,6 +69,36 @@ export interface AttributeHint {
   /** Whether picking a value replaces the whole value; off for a list of
    * references (IDREFS), where a pick would drop the others. */
   pickable: boolean;
+}
+
+/** The element whose name is at `pos`, in a start, end or empty tag. */
+export function elementNameAt(state: EditorState, pos: number, side: -1 | 1 = 1): { name: string; from: number; to: number } | null {
+  const node = syntaxTree(state).resolve(pos, side);
+  if (node.name !== "TagName") return null;
+  const tag = node.parent?.name;
+  if (tag !== "OpenTag" && tag !== "CloseTag" && tag !== "SelfClosingTag") return null;
+  return { name: state.sliceDoc(node.from, node.to), from: node.from, to: node.to };
+}
+
+/** What the schema says of an element: its documentation, attributes
+ * (required ones flagged) and the children it may hold. */
+export interface ElementHint {
+  doc?: string;
+  attributes: { name: string; required: boolean }[];
+  children: string[];
+  text: boolean;
+}
+
+/** The element card's content for `name`; null when the schema says
+ * nothing of it. */
+export function elementHint(state: EditorState, name: string, outline: SchemaOutline | undefined, docs: SchemaDocs | undefined): ElementHint | null {
+  const local = name.slice(name.indexOf(":") + 1);
+  const doc = docs?.elements.get(local);
+  const spec = outline?.found ? specsFromSchema(state.doc, outline).find((s) => s.name === name) : undefined;
+  if (!spec && !doc) return null;
+  const attributes = (spec?.attributes ?? []).map((a) => (typeof a === "string" ? { name: a, required: false } : { name: a.name, required: a.completion?.detail === "required" }));
+  const element = outline?.elements.find((e) => e.local === local);
+  return { doc, attributes, children: [...(spec?.children ?? [])], text: !!element?.text };
 }
 
 const schemaSpecs = new WeakMap<Text, { outline: SchemaOutline; specs: ElementSpec[] }>();
@@ -139,12 +175,14 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, te
 }
 
 /** The card's content. */
-function card(view: EditorView, at: AttributeAt, hint: AttributeHint): HTMLElement {
+function card(view: EditorView, at: AttributeAt, hint: AttributeHint | null, doc: string | undefined): HTMLElement {
   const box = el("div", "cm-attrHint");
   const head = el("div", "cm-attrHint-head");
   head.append(el("code", "cm-attrHint-name", at.attribute), el("span", "cm-attrHint-on", " on "), el("code", "cm-attrHint-element", `<${at.element}>`));
-  if (hint.required) head.append(el("span", "cm-attrHint-required", "required"));
+  if (hint?.required) head.append(el("span", "cm-attrHint-required", "required"));
   box.append(head);
+  if (doc) box.append(el("div", "cm-attrHint-doc", doc));
+  if (!hint) return box;
   box.append(el("div", "cm-attrHint-label", LABEL[hint.kind]));
   if (hint.values.length) {
     const list = el("div", "cm-attrHint-values");
@@ -171,6 +209,42 @@ function card(view: EditorView, at: AttributeAt, hint: AttributeHint): HTMLEleme
     box.append(list);
   }
   if (hint.values.length && !view.state.readOnly) box.append(el("div", "cm-attrHint-keys", `${mac ? "⌘." : "Ctrl+."} in the value suggests them at the cursor`));
+  return box;
+}
+
+/** How many names a card lists before it counts the rest. */
+const NAMES = 30;
+
+function names(list: string[]): string {
+  return list.length > NAMES ? `${list.slice(0, NAMES).join(", ")} and ${list.length - NAMES} more` : list.join(", ");
+}
+
+/** The element card's content. */
+function elementCard(name: string, hint: ElementHint): HTMLElement {
+  const box = el("div", "cm-attrHint");
+  const head = el("div", "cm-attrHint-head");
+  head.append(el("code", "cm-attrHint-name", `<${name}>`));
+  box.append(head);
+  if (hint.doc) box.append(el("div", "cm-attrHint-doc", hint.doc));
+  if (hint.attributes.length) {
+    box.append(el("div", "cm-attrHint-label", "Attributes"));
+    const list = el("div", "cm-attrHint-values");
+    for (const a of hint.attributes.slice(0, SHOWN)) {
+      const chip = el("span", "cm-attrHint-value", a.name);
+      if (a.required) {
+        chip.classList.add("cm-attrHint-current");
+        chip.title = "required";
+      }
+      list.append(chip);
+    }
+    if (hint.attributes.length > SHOWN) list.append(el("span", "cm-attrHint-more", `+${hint.attributes.length - SHOWN} more`));
+    box.append(list);
+  }
+  if (hint.children.length || hint.text) {
+    box.append(el("div", "cm-attrHint-label", "May contain"));
+    const parts = hint.children.length ? names(hint.children) + (hint.text ? ", and text" : "") : "text";
+    box.append(el("div", "cm-attrHint-contains", parts));
+  }
   return box;
 }
 
@@ -208,19 +282,29 @@ const theme = EditorView.theme({
   ".cm-attrHint-value.cm-attrHint-current": { backgroundColor: "var(--accent-2-tint)", color: "var(--text)", fontWeight: "600" },
   ".cm-attrHint-more": { color: "var(--muted)", fontSize: "var(--xs)", alignSelf: "center", marginLeft: "4px" },
   ".cm-attrHint-keys": { color: "var(--faint)", fontSize: "var(--xs)" },
+  ".cm-attrHint-doc": { color: "var(--text)", lineHeight: "1.45" },
+  ".cm-attrHint-contains": { fontFamily: "var(--font-code)", fontSize: "12px", color: "var(--text)", lineHeight: "1.5", maxHeight: "7.5em", overflowY: "auto" },
 });
 
-/** The hover card of document tabs; `outline` gives the schema's outline
- * when the server has described it. */
-export function attributeHover(outline: () => SchemaOutline | undefined): Extension[] {
+/** The hover cards of document tabs, for attributes and element names;
+ * `outline` gives the schema's outline when it is known, and `docs` the
+ * documentation its texts carry. */
+export function attributeHover(outline: () => SchemaOutline | undefined, docs: () => SchemaDocs | undefined = () => undefined): Extension[] {
   return [
     hoverTooltip(
       (view, pos, side): Tooltip | null => {
+        const named = elementNameAt(view.state, pos, side);
+        if (named) {
+          const hint = elementHint(view.state, named.name, outline(), docs());
+          if (!hint) return null;
+          return { pos: named.from, end: named.to, above: true, create: () => ({ dom: elementCard(named.name, hint) }) };
+        }
         const at = attributeAt(view.state, pos, side);
         if (!at) return null;
         const hint = attributeHint(view.state, at, outline());
-        if (!hint) return null;
-        return { pos: at.from, end: at.to, above: true, create: () => ({ dom: card(view, at, hint) }) };
+        const doc = docs()?.attributes.get(at.attribute.slice(at.attribute.indexOf(":") + 1));
+        if (!hint && !doc) return null;
+        return { pos: at.from, end: at.to, above: true, create: () => ({ dom: card(view, at, hint, doc) }) };
       },
       { hoverTime: 350 },
     ),
