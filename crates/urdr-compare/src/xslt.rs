@@ -123,6 +123,7 @@ pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), E
         root: std::path::absolute(&job.root)?,
         space: Arc::clone(&space),
         parsed: Mutex::default(),
+        given: Mutex::default(),
     });
     let context_item = match &job.source {
         Some(source) => {
@@ -203,6 +204,11 @@ struct Files {
     root: PathBuf,
     space: Arc<SpaceRules>,
     parsed: Mutex<HashMap<PathBuf, Arc<Tree>>>,
+    /// The tree `fn:doc` gave for each URI so far. A URI asked for again
+    /// is answered from here, without finding its file once more, and a
+    /// turn of a divided loop is given it without waiting for its turn
+    /// (`AvailableDocuments::doc_at_hand`).
+    given: Mutex<HashMap<String, Arc<Tree>>>,
 }
 
 fn error(code: &'static str, message: String) -> DynamicError {
@@ -214,6 +220,13 @@ impl Files {
         let path = uri.strip_prefix("file://")?.replace("%20", " ");
         let path = Path::new(&path).canonicalize().ok()?;
         path.starts_with(&self.root).then_some(path)
+    }
+
+    /// Notes that `fn:doc(uri)` gives `tree`.
+    fn give(&self, uri: &str, tree: &Arc<Tree>) {
+        if let Ok(mut given) = self.given.lock() {
+            given.insert(uri.to_owned(), Arc::clone(tree));
+        }
     }
 }
 
@@ -238,6 +251,9 @@ impl urdr_xml_parse::EntityResolver for Files {
 
 impl AvailableDocuments for Files {
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        if let Some(node) = self.doc_at_hand(uri) {
+            return Ok(node);
+        }
         let not_found = || error("FODC0002", format!("there is no document '{uri}'"));
         let file = self.file(uri).ok_or_else(not_found)?;
         let mut parsed = self
@@ -245,6 +261,7 @@ impl AvailableDocuments for Files {
             .lock()
             .map_err(|_| error("FODC0002", "the document cache is poisoned".into()))?;
         if let Some(t) = parsed.get(&file) {
+            self.give(uri, t);
             return Ok(t.root_handle());
         }
         let bytes = std::fs::read(&file).map_err(|_| not_found())?;
@@ -257,7 +274,13 @@ impl AvailableDocuments for Files {
         let tree = urdr_xslt::parse_source(&bytes, options, &self.space)
             .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
         parsed.insert(file, Arc::clone(&tree));
+        self.give(uri, &tree);
         Ok(tree.root_handle())
+    }
+
+    fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
+        let given = self.given.lock().ok()?;
+        given.get(uri).map(|t| t.root_handle())
     }
 
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {

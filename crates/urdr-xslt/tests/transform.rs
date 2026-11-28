@@ -4212,3 +4212,136 @@ fn literal_document_addresses_are_resolved_when_compiling() {
         ]
     );
 }
+
+/// Gives one document for every URI, has it at hand once it has given
+/// it, and counts how often it was asked each way.
+#[derive(Debug)]
+struct AtHand {
+    doc: urdr_xdm::SentNode,
+    read: std::sync::atomic::AtomicBool,
+    asked: std::sync::atomic::AtomicUsize,
+    found: std::sync::atomic::AtomicUsize,
+}
+
+impl urdr_xq_exec::AvailableDocuments for AtHand {
+    fn doc(&self, _: &str) -> Result<urdr_xdm::NodeHandle, urdr_xq_exec::DynamicError> {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.asked.fetch_add(1, SeqCst);
+        let node = self.doc.to_local();
+        self.read.store(true, SeqCst);
+        Ok(node)
+    }
+    fn doc_at_hand(&self, _: &str) -> Option<urdr_xdm::NodeHandle> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.read.load(SeqCst) {
+            return None;
+        }
+        self.found.fetch_add(1, SeqCst);
+        Some(self.doc.to_local())
+    }
+    fn collection(
+        &self,
+        _: Option<&str>,
+    ) -> Result<Vec<urdr_xdm::NodeHandle>, urdr_xq_exec::DynamicError> {
+        Ok(Vec::new())
+    }
+    fn uri_collection(&self, _: Option<&str>) -> Result<Vec<String>, urdr_xq_exec::DynamicError> {
+        Ok(Vec::new())
+    }
+}
+
+#[test]
+fn a_document_at_hand_is_given_through_the_stylesheets_own_document_sets() {
+    // The processor puts its own document sets around the host's: one
+    // that notes what was read (a stylesheet with `xsl:result-document`),
+    // one that strips type annotations, one that builds each document
+    // again with the whitespace rules. A turn of a divided loop is given
+    // a document through each of them without waiting for its turn, once
+    // the set has made or noted it (`AvailableDocuments::doc_at_hand`),
+    // and the result is what one thread gives.
+    //
+    // Three hundred turns, each long enough to be divided, each asking
+    // for the document twice at an address it computes.
+    const TURNS: &str = r#"<xsl:template name="xsl:initial-template"><out>
+          <xsl:for-each select="1 to 300">
+            <xsl:variable name="d" select="doc(concat('file:///s/d', substring('x', 2 + . mod 1), '.xml'))"/>
+            <t n="{. * number($d/d/v)}" texts="{count($d/d/text())}"
+               same="{$d is doc(concat('file:///s/d', substring('x', 2 + . mod 1), '.xml'))}"
+               work="{sum(for $i in 1 to 300 return ($i * .) mod 7)}"/>
+          </xsl:for-each>
+        </out></xsl:template>"#;
+    let run = |attributes: &str, more: &str, rebuild: bool, cores: usize| {
+        let text = format!(
+            r#"<xsl:stylesheet {XSL} version="3.0" {attributes}>{more}{TURNS}</xsl:stylesheet>"#
+        );
+        let s = read_stylesheet(
+            text.as_bytes(),
+            "file:///s/main.xsl",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        let doc = urdr_xml_parse::parse_tree(b"<d> <v>7</v> </d>", ParseOptions::default())
+            .unwrap()
+            .root_handle();
+        let host = std::sync::Arc::new(AtHand {
+            doc: doc.to_sent(),
+            read: false.into(),
+            asked: 0.into(),
+            found: 0.into(),
+        });
+        let mut options = TransformOptions {
+            documents: Some(std::sync::Arc::clone(&host)
+                as std::sync::Arc<dyn urdr_xq_exec::AvailableDocuments>),
+            cores: std::num::NonZeroUsize::new(cores),
+            ..TransformOptions::default()
+        };
+        if rebuild {
+            urdr_xslt::rebuild_documents(&s, &mut options);
+        }
+        let result = transform(&s, options).unwrap().principal;
+        let params = urdr_xml_serialize::Params {
+            omit_xml_declaration: true,
+            ..urdr_xml_serialize::Params::default()
+        };
+        let asked = host.asked.load(std::sync::atomic::Ordering::SeqCst);
+        let found = host.found.load(std::sync::atomic::Ordering::SeqCst);
+        (
+            urdr_xml_serialize::serialize(&result, &params).unwrap(),
+            asked,
+            found,
+        )
+    };
+    let noting = r#"<xsl:template name="never"><xsl:result-document href="other.xml"><x/></xsl:result-document></xsl:template>"#;
+    let stripping = r#"<xsl:strip-space elements="*"/>"#;
+    for (what, attributes, more, rebuild, texts) in [
+        ("as the host gives them", "", "", false, 2),
+        ("noted", "", noting, false, 2),
+        ("untyped", r#"input-type-annotations="strip""#, "", false, 2),
+        ("built again", "", stripping, true, 0),
+        (
+            "all three",
+            r#"input-type-annotations="strip""#,
+            &format!("{noting}{stripping}"),
+            true,
+            0,
+        ),
+    ] {
+        let (one, asked, found) = run(attributes, more, rebuild, 1);
+        assert_eq!(one.matches("<t ").count(), 300, "{what}");
+        assert!(
+            one.contains(&format!(r#"<t n="2100" texts="{texts}" same="true""#)),
+            "{what}: {one}"
+        );
+        // One thread asks the plain way every time.
+        assert_eq!((asked, found), (600, 0), "{what}");
+        for cores in [2, 4] {
+            let (several, asked, found) = run(attributes, more, rebuild, cores);
+            assert_eq!(several, one, "{what}, {cores} threads");
+            assert!(
+                found > 0 && asked < 600,
+                "{what}, {cores} threads: no turn was given the document at hand \
+                 ({asked} asked, {found} found)"
+            );
+        }
+    }
+}
