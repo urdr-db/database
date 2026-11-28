@@ -83,6 +83,16 @@ What happens when things go wrong:
 - **A write conflict** (`urdr:TXN0001`, HTTP `409`): someone else changed
   the same document first. The whole transaction is rolled back; begin
   again and retry.
+  Very rarely two transactions that change *different* records get a
+  conflict too: a transaction remembers what it locked by a short
+  fingerprint of each record (a 64-bit hash with a secret key chosen
+  each time the database opens), not by a copy of it, and two
+  fingerprints can match by chance. Even two transactions with about
+  700,000 changes each, at the same moment, meet that with odds of about
+  1 in 40 million, and nobody can make it happen on purpose. Retrying
+  works as for any conflict. The fingerprints make large commits much
+  cheaper: committing a 104 MB document went from about 0.5 s to 0.1 s
+  and used about 90 MB less memory (decision `hashed-write-locks`).
 - **Left idle.** A transaction with no step for **five minutes** is
   rolled back, and later steps get `urdr:TXN0003` (HTTP `404`). An
   administrator can change the time with `[limits]
