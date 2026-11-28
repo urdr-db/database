@@ -58,45 +58,45 @@ Two outputs match when they are byte for byte the same, or when they are the sam
 
 ## Findings, November 2026
 
-Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 27 November 2026, on `main` with paths and predicates of function bodies run from prepared steps (#762) and the cheaper compiling of a stylesheet (#761), with `--repeat 5`. Saxon was measured again with Urðr, since the machine is not the same from day to day, or from hour to hour. On this day it was unsteady: one run of a process took up to half as long again as the next, on both sides, and Saxon's cold time for `tei2html` was 7.1 s, 5.9 s and 5.8 s in three runs of the comparison (5.4 s the day before), where Urðr's was 5.15 s, 5.08 s and 5.10 s.
+Measured on a 4-core cloud machine. Lower is better. "First run" is the first measurement, on `main` after the `xsl:key` index (#597). The other columns are one run of 28 November 2026, on `main` with the default of four threads for a transformation (#796), with `--repeat 5` and no `--cores`: what a user of this machine gets who sets nothing. Saxon was measured again with Urðr, since the machine is not the same from day to day, or from hour to hour: its timings drift by a tenth to a fifth within a day, on both sides, so a difference of a tenth between two columns says little. "One thread" is the same column as it was measured on 27 November, on `main` with #762, before the evaluator could divide a loop.
 
-| Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold | Now / warm |
-| --- | --- | --- | --- | --- | --- | --- |
-| `odd2odd` | 2.9 s | 0.34 s | 744 s | 0.84 s | 0.29 | 2.5 |
-| `odd2relax` | 2.5 s | 0.23 s | 951 s | 0.63 s | 0.25 | 2.7 |
-| `tei2html` | 5.8 s | 2.2 s | 272 s | 5.1 s | 0.87 | 2.3 |
-| `identity` | 2.2 s | 0.43 s | 7.5 s | 0.71 s | 0.32 | 1.7 |
-| `group` | 2.5 s | 0.34 s | over 15 min | 1.25 s | 0.49 | 3.7 |
-| `sort` | 2.8 s | 0.79 s | 3.7 s | 1.35 s | 0.48 | 1.7 |
-| `keys` | 2.0 s | 0.26 s | 4.0 s | 0.35 s | 0.18 | 1.3 |
-| `number` | 1.9 s | 0.39 s | over 15 min | 0.62 s | 0.34 | 1.6 |
-| `templates` | 1.5 s | 0.20 s | 2.4 s | 0.32 s | 0.21 | 1.6 |
-| `stream` | 1.3 s | 0.13 s | 0.6 s | 0.26 s | 0.20 | 2.0 |
+| Workload | Saxon cold | Saxon warm | Urðr first run | Urðr now | Now / cold | Now / warm | One thread, 27 November |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `odd2odd` | 3.1 s | 0.30 s | 744 s | 0.73 s | 0.23 | 2.5 | 0.84 s |
+| `odd2relax` | 2.5 s | 0.28 s | 951 s | 0.48 s | 0.20 | 1.7 | 0.63 s |
+| `tei2html` | 5.7 s | 2.1 s | 272 s | 2.05 s | 0.36 | 0.98 | 5.1 s |
+| `identity` | 1.9 s | 0.41 s | 7.5 s | 0.64 s | 0.33 | 1.6 | 0.71 s |
+| `group` | 2.1 s | 0.31 s | over 15 min | 0.80 s | 0.38 | 2.6 | 1.25 s |
+| `sort` | 2.4 s | 0.80 s | 3.7 s | 1.17 s | 0.49 | 1.5 | 1.35 s |
+| `keys` | 1.7 s | 0.23 s | 4.0 s | 0.26 s | 0.15 | 1.1 | 0.35 s |
+| `number` | 1.7 s | 0.34 s | over 15 min | 0.34 s | 0.20 | 0.99 | 0.62 s |
+| `templates` | 1.4 s | 0.19 s | 2.4 s | 0.22 s | 0.15 | 1.1 | 0.32 s |
+| `stream` | 1.5 s | 0.12 s | 0.6 s | 0.18 s | 0.12 | 1.5 | 0.26 s |
 
-Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon.
+Every output matches Saxon's, apart from `odd2odd`, where the root's `xml:base` is the source's absolute URI in Urðr and empty in Saxon. A first run of Urðr takes half of cold Saxon's time or less on every workload, and a third of it for TEI to HTML, which took seven eighths the day before. Not all of the step from the last column is the threads: `identity`, `sort` and `stream` stay on one thread and are faster too, by what changed on `main` between the two days and by the machine, which was unsteady on the 27th.
 
 ### The same transformation again
 
-The table above is the first run of a process. A server runs the same stylesheet many times, and there Saxon is at its best: BaseX and eXist-db both hand XSLT to Saxon inside a Java process that stays up. Measured in the same run of 27 November 2026 (`main` with #762), 25 runs in one process on each side (`--again 25`), the fastest run after the first: on the unsteady machine of that day ten runs did not reliably hold an undisturbed one (the median run was 10 to 55% above the fastest for Urðr and 15 to 50% for Saxon). "Before" is Urðr's fastest of ten runs the day before, on `main` with #755:
+The table above is the first run of a process. A server runs the same stylesheet many times, and there Saxon is at its best: BaseX and eXist-db both hand XSLT to Saxon inside a Java process that stays up. Measured in the same run of 28 November 2026 (`main` with #796, four threads by default), 25 runs in one process on each side (`--again 25`), the fastest run after the first; the median run was 10 to 26% above the fastest for Urðr and 15 to 50% for Saxon. "Before" is Urðr's fastest of 25 runs on 27 November, on `main` with #762 and on one thread:
 
 | Workload | Saxon again | Urðr again | Urðr / Saxon | Urðr: parse, transform, serialize | Before |
 | --- | --- | --- | --- | --- | --- |
-| `odd2odd` | 0.24 s | 0.77 s | 3.2 | 0.00, 0.76, 0.01 s | 1.09 s |
-| `odd2relax` | 0.17 s | 0.51 s | 3.0 | 0.01, 0.50, 0.00 s | 0.83 s |
-| `tei2html` | 1.9 s | 4.3 s | 2.3 | 0.04, 4.17, 0.05 s | 6.0 s |
-| `identity` | 0.44 s | 0.57 s | 1.3 | 0.19, 0.14, 0.23 s | 0.78 s |
-| `group` | 0.35 s | 0.96 s | 2.8 | 0.17, 0.78, 0.00 s | 1.36 s |
-| `sort` | 0.84 s | 1.48 s | 1.8 | 0.23, 1.15, 0.10 s | 1.68 s |
-| `keys` | 0.16 s | 0.27 s | 1.7 | 0.18, 0.09, 0.00 s | 0.38 s |
-| `number` | 0.29 s | 0.46 s | 1.6 | 0.06, 0.39, 0.01 s | 0.78 s |
-| `templates` | 0.15 s | 0.24 s | 1.6 | 0.06, 0.12, 0.06 s | 0.46 s |
-| `stream` | 0.10 s | 0.18 s | 1.8 | 0.18, 0.00, 0.00 s | 0.26 s |
+| `odd2odd` | 0.28 s | 0.70 s | 2.5 | 0.00, 0.69, 0.01 s | 0.77 s |
+| `odd2relax` | 0.15 s | 0.35 s | 2.2 | 0.01, 0.33, 0.00 s | 0.51 s |
+| `tei2html` | 1.80 s | 1.62 s | 0.90 | 0.02, 1.56, 0.03 s | 4.3 s |
+| `identity` | 0.40 s | 0.53 s | 1.3 | 0.15, 0.16, 0.22 s | 0.57 s |
+| `group` | 0.35 s | 0.76 s | 2.2 | 0.13, 0.63, 0.00 s | 0.96 s |
+| `sort` | 0.70 s | 1.16 s | 1.6 | 0.20, 0.89, 0.06 s | 1.48 s |
+| `keys` | 0.12 s | 0.23 s | 1.8 | 0.14, 0.09, 0.00 s | 0.27 s |
+| `number` | 0.29 s | 0.29 s | 1.0 | 0.05, 0.22, 0.01 s | 0.46 s |
+| `templates` | 0.17 s | 0.19 s | 1.1 | 0.05, 0.07, 0.07 s | 0.24 s |
+| `stream` | 0.09 s | 0.13 s | 1.4 | 0.13, 0.00, 0.00 s | 0.18 s |
 
-Urðr takes 1.3 to 3.2 times as long as Saxon here. It took 1.6 to 4.2 times as long the day before, and two to six times as long before the changes since #740: the cheaper reading of the source, the shortcuts for keys and rule choice (#748, #749, #750) and the evaluator's prepared steps (function bodies in #755, then `try`, `typeswitch`, maps and document nodes in #758, the frames of nested calls in #760, and paths, predicates and global variables in #762, which took TEI to HTML from 6.0 s to 4.3 s). The kept stylesheet does its part: reading the texts again and finding the plan takes under a millisecond, where compiling and planning take 0.06 to 0.2 s for the TEI stylesheets. What is left is the run itself. Saxon reads the 20 MB source, builds its tree and runs `stream` in 0.10 s, where Urðr needs 0.18 s to read it, and on the stylesheets with many expressions (`odd2odd`, `odd2relax`, `group`, TEI to HTML) Java's compiler turns Saxon's evaluation into machine code where Urðr interprets a plan step by step.
+Urðr is ahead of Saxon at its best on TEI to HTML, level on `number`, and takes 1.1 to 2.5 times as long on the other eight. On one thread it took 1.3 to 3.2 times as long on 27 November, 1.6 to 4.2 times the day before that, and two to six times as long before the changes since #740: the cheaper reading of the source, the shortcuts for keys and rule choice (#748, #749, #750) and the evaluator's prepared steps (function bodies in #755, then `try`, `typeswitch`, maps and document nodes in #758, the frames of nested calls in #760, and paths, predicates and global variables in #762, which took TEI to HTML from 6.0 s to 4.3 s). The kept stylesheet does its part: reading the texts again and finding the plan takes under a millisecond, where compiling and planning take 0.06 to 0.2 s for the TEI stylesheets. The threads then took TEI to HTML from 3.8 s to 1.6 s, and `odd2relax` and `number` down by a fifth to a third ([below](#on-several-cores)). What is left is the run itself. Saxon reads the 20 MB source, builds its tree and runs `stream` in 0.09 s, where Urðr needs 0.13 s to read it, and on the stylesheets with many expressions (`odd2odd`, `odd2relax`, `group`, TEI to HTML) Java's compiler turns Saxon's evaluation into machine code where Urðr interprets a plan step by step. Threads make up for that only where a stylesheet's loops have many turns that do not need each other, which `odd2odd` and `group` lack.
 
 ### On several cores
 
-Since #770 the evaluator can run the turns of a loop on several threads (decision [`query-cores`](../decisions/query-cores.md)), and values count their holders per thread (decision [`values-per-thread`](../decisions/values-per-thread.md)). The server and `urdr-xslt-run` now give a transformation the machine's cores, at most four, unless told a number; the tables above are the one-thread numbers of 27 November, measured before that default. This is what the threads give, measured on 28 November 2026 on `main` with #792, on the same machine with four cores. Saxon-HE evaluates a transformation on one thread.
+Since #770 the evaluator can run the turns of a loop on several threads (decision [`query-cores`](../decisions/query-cores.md)), and values count their holders per thread (decision [`values-per-thread`](../decisions/values-per-thread.md)). The server and `urdr-xslt-run` now give a transformation the machine's cores, at most four, unless told a number, and the tables above are measured that way. This is what each number of threads gives, measured on 28 November 2026 on `main` with #792, on the same machine with four cores, two hours before the tables above. Where a number differs from them it is the machine and not the code: `odd2odd` on four threads is 0.59 s here and 0.70 s above, and was 0.58 s again right after, the same on the builds before and after #796 when they ran in turn. Saxon-HE evaluates a transformation on one thread.
 
 The same transformation again, the fastest run after the first. Saxon and "four threads" are 25 runs in one process each (`compare.py --again 25 --cores 4`); "one thread" and "two threads" are the fastest of four processes of eight runs, the settings taken in turn. "Processor" is the processor time of a process of eight runs on four threads against the same on one:
 
@@ -121,19 +121,19 @@ The threads are not free: four of them use up to twice the processor time of one
 
 ### Inside the database
 
-The tables above transform a file. A database transforms a document it has stored, and there the source is not parsed at all: Urðr reads the stored document, or takes it from the trees it keeps between requests (decision [`document-cache`](../decisions/document-cache.md), #753), and BaseX reads its own stored nodes and hands them to Saxon. Measured by hand on 27 November 2026 on `main` with #762, not by `compare.py`: the stylesheets and the 20 MB documents stored in a database of a local Urðr server and asked for with `POST /v1/transform` over HTTPS, nine requests, the median after the first two; and the same documents in BaseX 13.1 with Saxon-HE 12.5 on its class path, `xslt:transform-text(db:get(...), $xsl, map{}, map{'cache': true()})` twelve times in one Java process, the median after the first four. "Before" is Urðr's median the day before, on `main` with #755. The machine was unsteady on this day (see above), so a difference of a tenth between two medians says little: the fastest request was 0.91 s against 0.76 s for `group` and 1.34 s against 1.09 s for `sort`.
+The tables above transform a file. A database transforms a document it has stored, and there the source is not parsed at all: Urðr reads the stored document, or takes it from the trees it keeps between requests (decision [`document-cache`](../decisions/document-cache.md), #753), and BaseX reads its own stored nodes and hands them to Saxon. Measured by hand on 28 November 2026 on `main` with #796, the server giving a transformation four threads as it does by default on this machine, not by `compare.py`: the stylesheets and the 20 MB documents stored in a database of a local Urðr server and asked for with `POST /v1/transform` over HTTPS, nine requests, the median after the first two; and the same documents in BaseX 13.1 with Saxon-HE 12.5 on its class path, `xslt:transform-text(db:get(...), $xsl, map{}, map{'cache': true()})` twelve times in one Java process, the median after the first four. "Before" is Urðr's median on 27 November, on `main` with #762 and on one thread. A difference of a tenth between two medians says little on this machine: the fastest request was 0.73 s against 0.72 s for `group` and 1.04 s against 1.17 s for `sort`.
 
 | Workload | Urðr | BaseX with Saxon | Urðr / BaseX | Before |
 | --- | --- | --- | --- | --- |
-| `templates` | 0.33 s | 0.80 s | 0.41 | 0.49 s |
-| `number` | 0.56 s | 0.93 s | 0.61 | 0.74 s |
-| `identity` | 0.81 s | 1.07 s | 0.76 | 0.78 s |
-| `keys` | 0.11 s | 0.73 s | 0.15 | 0.13 s |
-| `group` | 1.00 s | 0.90 s | 1.1 | 1.22 s |
-| `sort` | 1.58 s | 1.36 s | 1.2 | 1.54 s |
-| `tei2html` | 5.0 s | 2.1 s | 2.4 | 6.6 s |
+| `templates` | 0.19 s | 0.70 s | 0.27 | 0.33 s |
+| `number` | 0.29 s | 0.92 s | 0.32 | 0.56 s |
+| `identity` | 0.71 s | 0.95 s | 0.75 | 0.81 s |
+| `keys` | 0.11 s | 0.68 s | 0.16 | 0.11 s |
+| `group` | 0.81 s | 0.81 s | 1.0 | 1.00 s |
+| `sort` | 1.28 s | 1.29 s | 0.99 | 1.58 s |
+| `tei2html` | 1.86 s | 2.08 s | 0.90 | 5.0 s |
 
-The outputs are the same after canonicalization; in TEI to HTML one comment differs, the stylesheets' version, which the run in BaseX writes as 0.0.0 and Urðr as 7.58.0. Urðr is ahead on the four workloads where reading and writing the document is most of the work; its `xsl:key` index over a stored document is built by reading the document's node list (#754). It is behind where the stylesheet's own expressions are most of the work: grouping, sorting, and the TEI stylesheets, by the same factor as on files.
+The outputs are the same after canonicalization; in TEI to HTML one comment differs, the stylesheets' version, which the run in BaseX writes as 0.0.0 and Urðr as 7.58.0. Urðr is ahead on the four workloads where reading and writing the document is most of the work; its `xsl:key` index over a stored document is built by reading the document's node list (#754). On TEI to HTML it is ahead by a tenth, where it took 2.4 times as long on one thread: the stylesheet's templates run on four threads. Grouping and sorting, which were a tenth and a fifth behind, are level; they stay on one thread, so what they gained is not the threads but what changed on `main` since #762, or the machine, which was unsteady on the 27th.
 
 What made Urðr slow, and what was fixed:
 
@@ -162,4 +162,4 @@ What made Urðr slow, and what was fixed:
 - A mode with many rules naming elements picked them by the element's name through a map from names to functions: for every node a test of its kind, its name made into a value, a lookup in the map, a test of what the map gave and a call of a function item with five arguments. The generated code is now a `typeswitch` with a case for each name that calls the name's function directly, and the engine finds the case of an element by its name instead of trying the cases in order ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)), as it does for a typeswitch written in XQuery. The `templates` workload takes 2.56 thousand million instructions instead of 2.93 and its transformation 0.32 s instead of 0.38 s when it is run again; TEI to HTML 6.5 s instead of 6.8 s, `odd2odd` 6.34 thousand million instructions instead of 6.53. The outputs are the same.
 - Compiling and preparing the TEI to HTML stylesheet, about a quarter of a second of a first run, took 1.27 thousand million instructions, a third of them parsing. The parser read a token again every time it looked at it, about nine times for each on the way through the operators' levels; it now keeps the two tokens it read last in operand mode and in operator mode, which every query gains from. And the generator wrote pieces of the query as text and parsed each where it was used: 773 parses of 181 different texts for TEI to HTML, 622 of 43 for `odd2odd`, 847 of 90 for `odd2relax`. A text is now parsed once for a stylesheet. Together: 1.01 thousand million instructions, with the same output; what is left is spread over reading the modules, generating, analysis and lowering.
 
-Still open: Urðr is now ahead of cold Saxon on all ten workloads, by half or more on nine and by little on TEI to HTML (5.1 s against 5.4 to 5.9 s); warm Saxon is ahead everywhere, by 1.3 to 3.2 times when both run the same transformation again ([above](#the-same-transformation-again)), and inside the database BaseX with Saxon is ahead on grouping, sorting and TEI to HTML ([above](#inside-the-database)). What remains is not a quadratic path. On the 20 MB inputs it is reading the source, a fifth of a second of every run and most of `keys` and `stream`, and the stylesheet's own expressions: the key expressions of `group` and the comparisons of `sort` are evaluated step by step for each entry of the dictionary. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes: 20.6 million operators and 466 thousand template calls in a run (counted before #755), with no single slow place among them.
+Still open: with the default of four threads Urðr takes half of cold Saxon's time or less on all ten workloads. Against Saxon at its best, when both run the same transformation again, it is ahead on TEI to HTML and level on `number`; Saxon is ahead on the other eight, by a tenth to four tenths on `templates`, `identity` and `stream` and by 1.6 to 2.5 times on `sort`, `keys`, `group`, `odd2relax` and `odd2odd` ([above](#the-same-transformation-again)). Inside the database Urðr is ahead of BaseX with Saxon on five workloads and level on grouping and sorting ([above](#inside-the-database)). The threads cost processor time, up to twice that of one thread ([above](#on-several-cores)), and on one thread warm Saxon is ahead everywhere, by 1.3 to 2.8 times. What remains is not a quadratic path. On the 20 MB inputs it is reading the source, a fifth of a second of every run and most of `keys` and `stream`, and the stylesheet's own expressions: the key expressions of `group` and the comparisons of `sort` are evaluated step by step for each entry of the dictionary. On TEI to HTML it is the cost of each step in the evaluator and the allocations it makes: 20.6 million operators and 466 thousand template calls in a run (counted before #755), with no single slow place among them.
