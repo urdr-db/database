@@ -148,13 +148,13 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     (
         "import",
-        "SOURCE DB COLLECTION [--all]",
-        "store a file, or a folder's XML and query files with sub-folders as sub-collections; --all keeps every file, others as binary; an export's folder as it was exported; COLLECTION / is the database's top level",
+        "SOURCE DB COLLECTION [--all] [--no-indexes]",
+        "store a file, or a folder's XML and query files with sub-folders as sub-collections; --all keeps every file, others as binary; an export's folder as it was exported, with its indexes unless --no-indexes; COLLECTION / is the database's top level",
     ),
     (
         "export",
         "DB FOLDER [COLLECTION]",
-        "write a database, or one collection, into a new or empty folder as plain XML and binary files, read at one moment",
+        "write a database, or one collection, into a new or empty folder as plain XML and binary files, read at one moment, with its index settings",
     ),
     (
         "compact",
@@ -666,16 +666,15 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                 out,
             )?;
         }
-        ("import", [source, d, c, flags @ ..]) if flags.len() <= 1 => {
-            let files = match flags {
-                [] => urdr_client::ImportFiles::Known,
-                ["--all"] => urdr_client::ImportFiles::All,
-                _ => return Err(usage("import")),
-            };
-            let options = urdr_client::ImportOptions {
-                files,
-                ..urdr_client::ImportOptions::default()
-            };
+        ("import", [source, d, c, flags @ ..]) => {
+            let mut options = urdr_client::ImportOptions::default();
+            for flag in flags {
+                match *flag {
+                    "--all" => options.files = urdr_client::ImportFiles::All,
+                    "--no-indexes" => options.skip_indexes = true,
+                    _ => return Err(usage("import")),
+                }
+            }
             let report =
                 rt.block_on(client.import_with(std::path::Path::new(source), d, c, options))?;
             crate::print_report(&report, out)?;

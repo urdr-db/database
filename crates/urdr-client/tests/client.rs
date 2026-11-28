@@ -1807,6 +1807,141 @@ async fn an_export_imports_back_the_same_database() {
     );
 }
 
+/// Declares on the edition of [`edition`] a full-text index, a range
+/// index and a value index turned off.
+async fn edition_indexes(db: &mut Client) {
+    db.create_fulltext_index(v1::CreateFullTextIndex {
+        database: "ed".into(),
+        collection: "letters".into(),
+        name: "words".into(),
+        units: vec!["//p".into(), "//letter".into()],
+        skip: vec!["note".into()],
+        language: "cs".into(),
+        ..v1::CreateFullTextIndex::default()
+    })
+    .await
+    .unwrap();
+    db.create_range_index(v1::CreateRangeIndex {
+        database: "ed".into(),
+        collection: "letters/1750".into(),
+        name: "text".into(),
+        target: "//letter".into(),
+        fields: vec![v1::RangeKeyField {
+            expr: ".".into(),
+            r#type: v1::RangeKeyType::String.into(),
+            collation: "http://www.w3.org/2013/collation/UCA?lang=cs".into(),
+        }],
+    })
+    .await
+    .unwrap();
+    db.set_value_index("ed", "empty", false).await.unwrap();
+}
+
+/// The index settings of `database`, without what a build in progress
+/// shows.
+async fn index_settings(db: &mut Client, database: &str) -> Vec<v1::CollectionIndexes> {
+    let mut all = db.list_indexes(database, "").await.unwrap();
+    for c in &mut all {
+        c.value_index_deferred = false;
+    }
+    all
+}
+
+#[tokio::test]
+async fn an_export_keeps_its_index_settings() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    edition(&mut db).await;
+    edition_indexes(&mut db).await;
+    let out = tempfile::tempdir().unwrap();
+    let folder = out.path().join("ed-export");
+    let report = db.export("ed", "", &folder).await.unwrap();
+    assert_eq!(report.indexes, 2);
+    let manifest = urdr_client::read_manifest(&folder).unwrap().unwrap();
+    let listed: Vec<_> = manifest
+        .indexes
+        .iter()
+        .map(|i| (i.collection.as_str(), i.value_index))
+        .collect();
+    assert_eq!(
+        listed,
+        [("empty", false), ("letters", true), ("letters/1750", true)]
+    );
+
+    // Imported into a new database, the indexes are declared again, and
+    // built for the documents.
+    db.create_database("copy").await.unwrap();
+    let back = db.import(&folder, "copy", "").await.unwrap();
+    assert!(back.failed.is_empty(), "{:?}", back.failed);
+    assert_eq!(back.indexes, 2);
+    assert_eq!(
+        index_settings(&mut db, "ed").await,
+        index_settings(&mut db, "copy").await
+    );
+    let hits = db
+        .query(&Query::new(
+            "count(ft:search(collection('copy/letters')//letter, 'vše'))",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(hits.items[0].text(), "1");
+
+    // Imported again, the indexes it has, declared the same, are kept.
+    let again = db.import(&folder, "copy", "").await.unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    assert_eq!(again.indexes, 0);
+
+    // One of the same name declared otherwise stops the import before
+    // anything is stored.
+    db.create_database("clash").await.unwrap();
+    db.create_collection("clash", "letters").await.unwrap();
+    db.create_fulltext_index(v1::CreateFullTextIndex {
+        database: "clash".into(),
+        collection: "letters".into(),
+        name: "words".into(),
+        units: vec!["//head".into()],
+        ..v1::CreateFullTextIndex::default()
+    })
+    .await
+    .unwrap();
+    let e = db.import(&folder, "clash", "").await.unwrap_err();
+    assert!(e.to_string().contains("declared otherwise"), "{e}");
+    assert!(e.to_string().contains("\"words\""), "{e}");
+    let left = db.list_collection("clash", "").await.unwrap();
+    assert_eq!(left.collections, ["letters"]);
+    assert!(
+        db.list_collection("clash", "letters")
+            .await
+            .unwrap()
+            .resources
+            .is_empty()
+    );
+    // Without the index settings, the import goes ahead.
+    let options = ImportOptions {
+        skip_indexes: true,
+        ..ImportOptions::default()
+    };
+    let plain = db.import_with(&folder, "clash", "", options).await.unwrap();
+    assert!(plain.failed.is_empty(), "{:?}", plain.failed);
+    assert_eq!((plain.stored, plain.indexes), (10, 0));
+    let clash = index_settings(&mut db, "clash").await;
+    assert!(
+        clash.iter().all(|c| c.value_index && c.range.is_empty()),
+        "{clash:?}"
+    );
+
+    // One collection's export keeps its own indexes, and those inside it.
+    let part = out.path().join("letters");
+    let report = db.export("ed", "letters", &part).await.unwrap();
+    assert_eq!(report.indexes, 2);
+    let back = db.import(&part, "copy", "restored").await.unwrap();
+    assert_eq!(back.indexes, 2, "{:?}", back.failed);
+    let restored = db.list_indexes("copy", "restored").await.unwrap();
+    assert_eq!(restored[0].full_text[0].name, "words");
+    let inner = db.list_indexes("copy", "restored/1750").await.unwrap();
+    assert_eq!(inner[0].range[0].name, "text");
+}
+
 #[tokio::test]
 async fn a_collection_exports_and_imports_on_its_own() {
     let server = start().await;
