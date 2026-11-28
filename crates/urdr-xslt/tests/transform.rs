@@ -4611,3 +4611,81 @@ fn try_without_rollback_cannot_take_back_what_it_wrote() {
         "XTDE3530"
     );
 }
+
+#[test]
+fn exsl_document_writes_a_result_document() {
+    // Decision `exsl-document`: EXSLT's `exsl:document` is
+    // `xsl:result-document` under its older name. `version` is the
+    // version of the output method, and `xsl:fallback` is not run.
+    let stylesheet = |version: &str| {
+        format!(
+            r#"<xsl:stylesheet {XSL} version="{version}" xmlns:exsl="http://exslt.org/common" extension-element-prefixes="exsl">
+                 <xsl:template name="xsl:initial-template">
+                   <main><xsl:value-of select="element-available('exsl:document')"/></main>
+                   <exsl:document href="{{concat('a', '.html')}}" method="html" version="4.01" indent="no" doctype-public="-//W3C//DTD HTML 4.01//EN">
+                     <html><body><br/></body></html>
+                     <xsl:fallback><xsl:message terminate="yes">no exsl:document</xsl:message></xsl:fallback>
+                   </exsl:document>
+                   <exsl:document href="b.txt" method="text" xsl:use-when="true()">two</exsl:document>
+                   <exsl:document href="c.txt" method="text" xsl:use-when="false()">three</exsl:document>
+                 </xsl:template>
+               </xsl:stylesheet>"#
+        )
+    };
+    for version in ["1.0", "3.0"] {
+        let s = read_stylesheet(
+            stylesheet(version).as_bytes(),
+            "file:///s/main.xsl",
+            &CompileOptions::default(),
+        )
+        .unwrap();
+        let options = TransformOptions {
+            entry: Some(Entry::Template((
+                "http://www.w3.org/1999/XSL/Transform".to_owned(),
+                "initial-template".to_owned(),
+            ))),
+            ..TransformOptions::default()
+        };
+        let r = transform(&s, options).unwrap();
+        assert!(serialized(&r.principal, &r.output).contains("<main>true</main>"));
+        assert_eq!(r.result_documents.len(), 2, "version {version}");
+        let a = &r.result_documents[0];
+        assert_eq!(a.href, "a.html");
+        let html = serialized(&a.value, &a.output);
+        assert!(
+            html.contains("-//W3C//DTD HTML 4.01//EN") && html.contains("<br>"),
+            "{html}"
+        );
+        let b = &r.result_documents[1];
+        assert_eq!(
+            (b.href.as_str(), serialized(&b.value, &b.output)),
+            ("b.txt", "two".to_owned())
+        );
+    }
+    // An attribute xsl:result-document does not have is an error, as on
+    // the instruction itself.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><exsl:document xmlns:exsl="http://exslt.org/common" xsl:extension-element-prefixes="exsl" href="a" nope="1"/></xsl:template>"#,
+            "<a/>"
+        ),
+        "XTSE0090"
+    );
+    // Without the namespace among the extension namespaces it is a
+    // literal result element.
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><exsl:document xmlns:exsl="http://exslt.org/common" href="a"/></xsl:template>"#,
+            "<a/>"
+        ),
+        r#"<exsl:document xmlns:exsl="http://exslt.org/common" href="a"/>"#
+    );
+    // The same name in another namespace is unknown and runs its fallback.
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><r><e:document xmlns:e="urn:e" xsl:extension-element-prefixes="e" href="a"><xsl:fallback>fell back</xsl:fallback></e:document></r></xsl:template>"#,
+            "<a/>"
+        ),
+        "<r>fell back</r>"
+    );
+}

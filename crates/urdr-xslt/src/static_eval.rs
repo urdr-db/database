@@ -362,7 +362,11 @@ pub(crate) fn substitute_xslt_functions(
                         span,
                     ),
                     "element-available" => boolean(
-                        qname.uri == XSLT_NS && element_available(&qname.local),
+                        (qname.uri == XSLT_NS && element_available(&qname.local))
+                            // EXSLT's `exsl:document` (decision
+                            // `exsl-document`).
+                            || (qname.uri == crate::generate::EXSLT_COMMON_NS
+                                && qname.local == "document"),
                         span,
                     ),
                     "type-available" => {

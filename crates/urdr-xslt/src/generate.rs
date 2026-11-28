@@ -1221,8 +1221,10 @@ fn dynamic_call(local: &str, arity: bool, names: &crate::xpath::NameContext) -> 
                 .collect();
             format!("if ({u} eq {xslt}) then switch ({l}) {cases}default return '' else ''")
         }
+        // The XSLT instructions, and EXSLT's `exsl:document` (decision
+        // `exsl-document`).
         "element-available" => format!(
-            "{u} eq {xslt} and {l} = {}",
+            "({u} eq '{EXSLT_COMMON_NS}' and {l} eq 'document') or {u} eq {xslt} and {l} = {}",
             list(
                 &mut crate::names::ELEMENTS
                     .iter()

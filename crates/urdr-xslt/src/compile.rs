@@ -2484,6 +2484,15 @@ impl<'a, 'o> Compiler<'a, 'o> {
                     ));
                 }
                 phase = phase.max(1);
+                if el.name.uri == crate::generate::EXSLT_COMMON_NS
+                    && el.name.local == "document"
+                    && s.extension_namespaces.contains(&el.name.uri)
+                {
+                    if let Some(x) = self.exsl_document(el, &s)? {
+                        out.push(Instr::Xsl(x));
+                    }
+                    continue;
+                }
                 out.push(self.non_xsl_element(el, &s)?);
                 continue;
             }
@@ -2787,6 +2796,33 @@ impl<'a, 'o> Compiler<'a, 'o> {
             pos: el.pos,
             settings: Arc::clone(settings),
         }))
+    }
+
+    /// EXSLT's `exsl:document`, the `xsl:document` of the XSLT 1.1 draft
+    /// that stylesheets written for XSLT 1.0 use to write several results
+    /// (decision `exsl-document`). It is compiled as the
+    /// `xsl:result-document` it became: the attributes have the same
+    /// names and meanings, except `version`, the version of the output
+    /// method, which `xsl:result-document` calls `output-version`. Its
+    /// `xsl:fallback` children are for processors without it and are left
+    /// out. The standard attributes written in the XSLT namespace
+    /// (`xsl:use-when` and the like) have been applied already.
+    fn exsl_document(
+        &mut self,
+        mut el: Element,
+        settings: &Arc<Settings>,
+    ) -> Result<Option<XslElement>> {
+        el.name.uri = XSLT_NS.to_owned();
+        el.name.local = "result-document".to_owned();
+        el.attrs.retain(|a| a.name.uri != XSLT_NS);
+        for a in &mut el.attrs {
+            if a.name.uri.is_empty() && a.name.local == "version" {
+                a.name.local = "output-version".to_owned();
+            }
+        }
+        el.children
+            .retain(|n| !matches!(n, Node::Element(c) if c.is_xsl("fallback")));
+        self.xsl_element(el, settings, Place::SequenceConstructor)
     }
 
     /// An element that only runs through its `xsl:fallback` children.

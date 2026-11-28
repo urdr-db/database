@@ -16,7 +16,7 @@ Measured on 28 Nov 2026, with every test case run (`--select all`) and a query f
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,799 | 41 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,800 | 40 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -79,6 +79,7 @@ Urdr does what the specification says here. Each test is reported, not special-c
 - **`match-208`, `match-209`, `as-3301` and `as-3401`** (XSLT). The source document is validated strictly and has `xs:ENTITY` and `xs:ENTITIES` attributes whose values name internal parsed entities. XML Schema asks for the names of unparsed entities (Part 2, section 3.4.12), so the document is not valid.
 - **`validation-0201`** (XSLT). The expected serialization has another processor's indentation, which the specification leaves to the processor, and no `<!DOCTYPE html>`, which the XHTML method writes for HTML5.
 - **`accumulator-038`** (XSLT). The initial template `main` is in an `xsl:package` and has no `visibility`, so it is private and cannot start a transformation (`XTDE0040`). `accumulator-039`, of the same shape, declares it public.
+- **`base-uri-052`** (XSLT). The source is to be read with XInclude, which Urdr does not offer (maintainer, 28 Nov 2026; decision [`xinclude-not-offered`](../decisions/xinclude-not-offered.md)). With XInclude the test would still fail: for an included element that has an `xml:base` of its own it expects the base URI the Xerces parser gives, the attribute resolved against the including document. XInclude 1.0 (section 4.5.5) replaces the attribute with the element's base URI in the included document; the test's catalog entry quotes that sentence and notes that Xerces does otherwise.
 - **`iterate-024`** (XSLT). The stylesheet has two errors: an unknown attribute (`XTSE0090`) and `xsl:on-completion` in the wrong place (`XTSE0010`). The test accepts only the second, and Urdr reports the first. A processor may report either. Reporting the second would take another pass over every stylesheet before the first error is raised, so this one is not matched.
 
 ## Optional features not offered
@@ -95,8 +96,8 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 39 visible and 2 holdout tests. Of the visible ones, 32 are listed above as departures or as tests believed wrong. The others:
-  - **The test's environment, not Urdr** (7): `merge-097`, `-097s`, `-097sf` (collection URIs in another processor's own form, a directory with `?select=` and a file name pattern; the catalog says itself that they are not interoperable), `unparsed-text-2002`, `-2003` (need the network), `base-uri-052` (XInclude), `docbook-001` (needs EXSLT's `exsl:document`).
+- **XSLT:** 38 visible and 2 holdout tests. Of the visible ones, 33 are listed above as departures or as tests believed wrong. The others:
+  - **The test's environment, not Urdr** (5): `merge-097`, `-097s`, `-097sf` (collection URIs in another processor's own form, a directory with `?select=` and a file name pattern; the catalog says itself that they are not interoperable), `unparsed-text-2002`, `-2003` (need the network). `docbook-001` passes since EXSLT's `exsl:document` is run as `xsl:result-document` (decision [`exsl-document`](../decisions/exsl-document.md)).
   - **Holdout tests** (2), by what they ask for and not by name:
     - one calls `fn:load-xquery-module` for a namespace no module has, without location hints, and expects `XQST0059` or `FOQM0006`. Functions and Operators 3.1 gives `FOQM0002` for a module that cannot be found, which Urdr raises. The maintainer let its source be read (28 Nov 2026), and it is a test believed wrong;
     - one, about `xsl:evaluate`, looks up `document()` with `fn:function-lookup` and reads a document from a web server, which the runner does not do (it needs the network, like the two `unparsed-text` tests above). The lookup itself works (decision `evaluate-function-lookup`); the test also accepts `XTDE3160`, which a lookup may not raise. Its source is not read.

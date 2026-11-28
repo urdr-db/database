@@ -600,6 +600,14 @@ stylesheet text
      stylesheets such as DocBook's call on result tree fragments, returns
      nodes as they are and other items as text nodes;
      `function-available('exsl:node-set')` is true;
+   - `exsl:document` (EXSLT's common module, the `xsl:document` of the
+     XSLT 1.1 draft), with which the same stylesheets write their
+     chunks, is compiled as `xsl:result-document` (decision
+     `exsl-document`): same attributes, with `version` read as
+     `output-version`; its `xsl:fallback` children are left out, and
+     `element-available('exsl:document')` is true. The namespace must
+     be among the extension namespaces, as for any extension
+     instruction; otherwise the element is a literal result element;
    - in backwards- or forwards-compatible mode, a call to a function in
      a namespace that neither the engine nor the stylesheet has functions
      in raises `XTDE1425` when it is evaluated, not `XPST0017` when the
