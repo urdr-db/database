@@ -1,6 +1,6 @@
 // A splitter between two panels: drag it, or focus it and use the arrow
 // keys, to resize the panel before it. A double-click puts the panel back to
-// its first size. It sits in the 6 px gap between the panels.
+// its first size (`onReset`, or `size.initial`). It sits in the 6 px gap between the panels.
 import { useRef, type KeyboardEvent, type PointerEvent } from "react";
 import type { Size } from "../lib/layout";
 
@@ -11,13 +11,15 @@ export interface SplitterProps {
   value: number;
   size: Size;
   onChange(v: number): void;
+  /** A double-click: back to the first size. Without it, `size.initial`. */
+  onReset?(): void;
   /** The panel resized is after the splitter, so dragging toward it grows it. */
   after?: boolean;
 }
 
 const STEP = 16;
 
-export function Splitter({ axis, label, value, size, onChange, after = false }: SplitterProps) {
+export function Splitter({ axis, label, value, size, onChange, onReset, after = false }: SplitterProps) {
   const drag = useRef<{ from: number; start: number } | undefined>(undefined);
   const sign = after ? -1 : 1;
 
@@ -62,7 +64,7 @@ export function Splitter({ axis, label, value, size, onChange, after = false }: 
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
-      onDoubleClick={() => onChange(size.initial)}
+      onDoubleClick={() => (onReset ? onReset() : onChange(size.initial))}
       onKeyDown={key}
     />
   );
