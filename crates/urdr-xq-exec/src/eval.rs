@@ -3806,9 +3806,7 @@ pub(crate) fn matches(node: &NodeHandle, test: &NodeTest) -> bool {
                 return *kind == NodeKind::Namespace && namespace.is_none() && local.is_none();
             };
             local.as_deref().is_none_or(|l| l == name.local_name())
-                && namespace
-                    .as_deref()
-                    .is_none_or(|ns| ns == name.namespace().unwrap_or(""))
+                && namespace.as_deref().is_none_or(|ns| name.in_namespace(ns))
         }
         NodeTest::Document(inner) => {
             if node.kind() != NodeKind::Document {
@@ -3873,7 +3871,7 @@ fn has_type(node: &NodeHandle, namespace: &str, local: &str) -> bool {
     let mut ty = node.type_annotation();
     while let Some(t) = ty {
         if t.name()
-            .is_some_and(|n| n.local_name() == local && n.namespace().unwrap_or("") == namespace)
+            .is_some_and(|n| n.local_name() == local && n.in_namespace(namespace))
         {
             return true;
         }
