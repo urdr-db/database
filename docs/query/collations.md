@@ -80,6 +80,14 @@ or mixed as for untyped elements), so a validated `xs:integer` element
 never equals an untyped one.
 `collation-key` returns the collation's sort key as `xs:base64Binary`.
 
+`distinct-values` with the codepoint collation looks each value up in a
+table of the values it has kept, by map key, so its time grows with the
+number of values: a decimal or integer beside a float or double, and a
+date or time with a timezone beside one without, are equal without being
+the same map key and are still compared one with another. With any other
+collation each value is compared with every distinct value kept so far,
+which takes time in the square of their number.
+
 A collation URI that is relative (`collation/codepoint`) is resolved
 against the static base URI, in the prolog, in `order by` and `group by`,
 and in function arguments. A host can set the default collation for a

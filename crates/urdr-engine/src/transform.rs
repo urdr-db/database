@@ -269,11 +269,20 @@ pub(crate) fn transform(
         });
     }
     let space = SpaceRules::of(stylesheet);
+    // The source is read before the run begins, so its threads come out
+    // of the server's count and are no more than the run itself may use.
+    let readers = Readers {
+        all: resources.helpers(),
+        most: limits
+            .threads_for(request.cores)
+            .map_or(0, |cores| cores.get() - 1),
+    };
     let context_item = match (&request.source, &request.source_text) {
         (_, Some(text)) => Some(parse_source(
             text,
             sent_source(&source_base(request)),
             &space,
+            &readers,
         )?),
         (Some(doc), None) => {
             let stored = available
@@ -300,6 +309,7 @@ pub(crate) fn transform(
                         ..ParseOptions::default()
                     },
                     &space,
+                    &readers,
                 )?)
             }
         }
@@ -559,14 +569,28 @@ fn read_stored(
     Ok(stored.to_xml().into_bytes())
 }
 
+/// The threads a source may be read on beside the one that reads it:
+/// up to `most` of those the queries of the server share (`all`).
+struct Readers {
+    all: Arc<urdr_xq_exec::SharedCores>,
+    most: usize,
+}
+
 /// Builds the source tree, leaving out the whitespace the stylesheet
-/// strips.
+/// strips. A large source is read in parts side by side
+/// (`urdr_xml_parse::divide`) on the threads `readers` lends, which are
+/// given back when it is read; the tree is the same on any number.
 fn parse_source(
     text: &[u8],
     options: ParseOptions<'_>,
     space: &SpaceRules,
+    readers: &Readers,
 ) -> Result<Item, EngineError> {
-    let tree = urdr_xslt::parse_source(text, options, space).map_err(|e| {
+    let can_use = urdr_xml_parse::divide::threads_for(text.len()).saturating_sub(1);
+    let lent = readers.all.lend(can_use.min(readers.most));
+    let read = urdr_xslt::parse_source_on(text, options, space, 1 + lent.count());
+    drop(lent);
+    let tree = read.map_err(|e| {
         EngineError::new(
             ErrorCode::DOC0001,
             format!(

@@ -5,18 +5,7 @@ import { basename, dirname, join } from "node:path";
 import * as tls from "node:tls";
 import { BACKUP_PIECE, BACKUP_PIECES_IN_FLIGHT, backupFileParts, backupPieces } from "./backup.js";
 import { type BackupFile, type BackupInfo, Client, type Credentials, type Transport, withinConnectTimeout } from "./client.js";
-import {
-  MANIFEST_FORMAT,
-  MANIFEST_NAME,
-  MANIFEST_VERSION,
-  MAX_FILE_NAME,
-  exportFileName,
-  exportedIndexes,
-  shortenedFileName,
-  type ExportReport,
-  type ManifestEntry,
-} from "./export.js";
-import { LIST_IN_TRANSACTION_MINOR, TRANSACTIONS_MINOR } from "./frame.js";
+import { MANIFEST_NAME, checkExport, exportTo, type ExportReport, type ExportSink } from "./export.js";
 import { importKind, type ImportEntry, type ImportOptions, type ImportReport } from "./import.js";
 
 /** ALPN protocol id of Ratatoskr 1. */
@@ -147,16 +136,6 @@ export async function importPath(
 
 const errno = (e: unknown) => (e as NodeJS.ErrnoException | undefined)?.code;
 
-/** The error for a file or folder the file system has already: two stored
- * names it takes as one, as the Rust client says it. */
-function clash(stored: string, file: string): Error {
-  return new Error(
-    `${stored}: ${file} exists already, written for another name. This file system takes names that differ only in case, or in how accents are written, as one name, so the export stopped. Export to a disk that tells them apart (most Linux file systems do), or rename one of the two`,
-  );
-}
-
-const joinPath = (a: string, b: string) => (a ? `${a}/${b}` : b);
-
 /**
  * Exports `collection` of `database`, or the whole database for an empty
  * `collection`, into `folder` on disk, as `urdr export` does (decision
@@ -168,7 +147,7 @@ const joinPath = (a: string, b: string) => (a ? `${a}/${b}` : b);
  * empty. Everything is read in one transaction, so the export shows the
  * database at one moment (protocol 1.18; {@link ExportReport.oneMoment}
  * says whether it could). Rejects at the first error, and writes no
- * manifest then.
+ * manifest then. {@link exportTo} writes the same files anywhere else.
  */
 export async function exportPath(
   client: Client,
@@ -176,10 +155,7 @@ export async function exportPath(
   collection: string,
   folder: string,
 ): Promise<ExportReport> {
-  collection = collection.replace(/^\/+|\/+$/g, "");
-  const version = client.welcome?.version;
-  const minor = version?.major === 1 ? version.minor : 0;
-  if (minor < TRANSACTIONS_MINOR) throw new Error(`this server cannot export: it needs protocol 1.${TRANSACTIONS_MINOR}`);
+  checkExport(client);
   try {
     if ((await readdir(folder)).length > 0) {
       throw new Error(`${folder}: the folder is not empty; export into a new or empty folder`);
@@ -188,116 +164,35 @@ export async function exportPath(
     if (errno(e) !== "ENOENT") throw e;
     await mkdir(folder, { recursive: true });
   }
-  const oneMoment = minor >= LIST_IN_TRANSACTION_MINOR;
-  const taken = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  // The index declarations, read just before the transaction begins:
-  // listing them is not a step of one.
-  const indexes = exportedIndexes(await client.listIndexes(database, ""), collection);
-  const report: ExportReport = {
-    folder,
-    documents: 0,
-    binaries: 0,
-    collections: 0,
-    bytes: 0,
-    oneMoment,
-    renamed: [],
-    missed: [],
-    indexes: indexes.reduce((n, i) => n + i.full_text.length + i.range.length, 0),
-  };
-  const collections: ManifestEntry[] = [];
-  const resources: ManifestEntry[] = [];
-  const tx = await client.begin(database);
-  try {
-    const list = (path: string) => (oneMoment ? tx.listCollection(path) : client.listCollection(database, path));
-    // Collections to visit: stored path, path inside the export, folder.
-    const pending: [string, string, string][] = [[collection, "", ""]];
-    while (pending.length > 0) {
-      const [stored, relative, file] = pending.pop()!;
-      const listing = await list(stored);
-      const here = file ? join(folder, ...file.split("/")) : folder;
-      const top = relative === "";
-      let cut = 0;
-      const nameFor = (name: string) => {
-        const full = exportFileName(name, top);
-        if (new TextEncoder().encode(full).length <= MAX_FILE_NAME) return full;
-        for (;;) {
-          const candidate = shortenedFileName(full, `%~${++cut}`);
-          if (!existsSync(join(here, candidate))) return candidate;
-        }
-      };
-      for (const r of listing.resources) {
-        const path = joinPath(relative, r.name);
-        const name = nameFor(r.name);
-        const filePath = joinPath(file, name);
-        let got;
-        try {
-          got = await tx.retrieve(`${stored}/${r.name}`);
-        } catch (e) {
-          // Deleted since it was listed: only when listing and reading are
-          // not one moment.
-          if (!oneMoment && (e as { code?: string }).code === "urdr:RES0001") {
-            report.missed.push(path);
-            continue;
-          }
-          throw e;
-        }
-        try {
-          await writeFile(join(here, name), got.data, { flag: "wx" });
-        } catch (e) {
-          throw errno(e) === "EEXIST" ? clash(path, join(here, name)) : e;
-        }
-        const binary = got.kind === "binary";
-        if (binary) report.binaries++;
-        else report.documents++;
-        report.bytes += got.data.byteLength;
-        if (name !== r.name) report.renamed.push({ path, file: filePath });
-        resources.push({ path, file: filePath, kind: binary ? "binary" : "xml", size: got.data.byteLength });
-      }
-      const subs: [string, string, string][] = [];
-      for (const child of listing.collections) {
-        const name = child.slice(child.lastIndexOf("/") + 1);
-        const path = joinPath(relative, name);
-        const dirName = nameFor(name);
-        try {
-          await mkdir(join(here, dirName));
-        } catch (e) {
-          throw errno(e) === "EEXIST" ? clash(path, join(here, dirName)) : e;
-        }
-        report.collections++;
-        const dirFile = joinPath(file, dirName);
-        if (dirName !== name) report.renamed.push({ path, file: dirFile });
-        collections.push({ path, file: dirFile });
-        subs.push([child, path, dirFile]);
-      }
-      pending.push(...subs.reverse());
+  const at = (path: string) => join(folder, ...path.split("/"));
+  const created = async (write: () => Promise<unknown>) => {
+    try {
+      await write();
+      return true;
+    } catch (e) {
+      if (errno(e) === "EEXIST") return false;
+      throw e;
     }
-  } finally {
-    // The transaction only read; ending it lets compaction and backups run.
-    await tx.rollback();
-  }
-  const manifest = {
-    format: MANIFEST_FORMAT,
-    version: MANIFEST_VERSION,
-    database,
-    collection,
-    taken,
-    server: client.welcome?.serverVersion ?? "",
-    one_moment: oneMoment,
-    collections,
-    resources,
-    indexes,
   };
-  // Written under another name first, so a manifest is whole when it is there.
-  const part = join(folder, `${MANIFEST_NAME}.part`);
-  const handle = await open(part, "w");
-  try {
-    await handle.writeFile(JSON.stringify(manifest, null, 2) + "\n");
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-  await rename(part, join(folder, MANIFEST_NAME));
-  return report;
+  const sink: ExportSink = {
+    name: folder,
+    exists: (path) => Promise.resolve(existsSync(at(path))),
+    folder: (path) => created(() => mkdir(at(path))),
+    file: (path, data) => created(() => writeFile(at(path), data, { flag: "wx" })),
+    async manifest(text) {
+      // Written under another name first, so a manifest is whole when it is there.
+      const part = join(folder, `${MANIFEST_NAME}.part`);
+      const handle = await open(part, "w");
+      try {
+        await handle.writeFile(text);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await rename(part, join(folder, MANIFEST_NAME));
+    },
+  };
+  return exportTo(client, database, collection, sink);
 }
 
 /** What {@link downloadBackup} wrote. */

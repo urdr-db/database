@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
 import { PASSWORD } from "./server";
+import { readZip } from "../src/lib/zip";
 
 async function login(page: Page, user = "admin", password = PASSWORD) {
   await page.goto("./");
@@ -253,4 +254,127 @@ test("makes a new document of any kind Studio edits in the open collection", asy
   await page.getByRole("button", { name: "Browse", exact: true }).click();
   await expect(page.getByRole("row", { name: /count\.xq/ })).toBeVisible();
   await expect(page.getByRole("row", { name: /first\.xml/ })).toBeVisible();
+});
+
+test("exports a database into a folder, and as a zip where folders cannot be opened", async ({ page, browser }) => {
+  const db = await admin();
+  try {
+    await db.createDatabase("exports");
+    await db.createCollection("exports", "letters");
+    await db.createCollection("exports", "letters/1750");
+    await db.storeDocument("exports", "letters/index.xml", "<letters/>");
+    await db.storeDocument("exports", "letters/1750/a:b.xml", '<letter n="1"/>');
+    await db.createFullTextIndex("exports", "letters", "words", { units: ["//letter"] });
+  } finally {
+    db.close();
+  }
+
+  // A folder the browser lets Studio write: one in the page's private
+  // storage, standing in for the folder the user would pick.
+  await page.addInitScript(() => {
+    const w = window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>; picked?: FileSystemDirectoryHandle };
+    w.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      w.picked = await root.getDirectoryHandle(`export-${Date.now()}`, { create: true });
+      return w.picked;
+    };
+  });
+  await login(page);
+  await tree(page).getByRole("button", { name: "exports" }).click();
+  await (await more(listing(page))).filter({ hasText: "Export to folder…" }).click();
+  const done = page.getByRole("status").filter({ hasText: "Exported" });
+  await expect(done).toContainText("Exported 2 documents, 0 binary resources and 2 collections");
+  await expect(done).toContainText("with 1 full-text or range index, which an import declares again");
+  await expect(done).toContainText("1 name was written another way");
+  const written = await page.evaluate(async () => {
+    const out: Record<string, string> = {};
+    const walk = async (dir: FileSystemDirectoryHandle, at: string) => {
+      for await (const h of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+        const path = at ? `${at}/${h.name}` : h.name;
+        if (h.kind === "directory") await walk(h as FileSystemDirectoryHandle, path);
+        else out[path] = await (await (h as FileSystemFileHandle).getFile()).text();
+      }
+    };
+    await walk((window as unknown as { picked: FileSystemDirectoryHandle }).picked, "");
+    return out;
+  });
+  expect(Object.keys(written).sort()).toEqual(["letters/1750/a%3Ab.xml", "letters/index.xml", "urdr-export.json"]);
+  expect(written["letters/1750/a%3Ab.xml"]).toBe('<letter n="1"/>');
+  const manifest = JSON.parse(written["urdr-export.json"]!);
+  expect(manifest.database).toBe("exports");
+  expect(manifest.resources.map((r: { path: string }) => r.path).sort()).toEqual(["letters/1750/a:b.xml", "letters/index.xml"]);
+  expect(manifest.indexes[0].full_text[0].name).toBe("words");
+
+  // A folder that is not empty is refused.
+  await page.evaluate(async () => {
+    const w = window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>; picked: FileSystemDirectoryHandle };
+    const used = w.picked;
+    w.showDirectoryPicker = async () => used;
+  });
+  await (await more(listing(page))).filter({ hasText: "Export to folder…" }).click();
+  await expect(page.getByRole("alert")).toContainText("is not empty. Export into a new or empty folder.");
+
+  // Without folders, as in Firefox and Safari: a zip download, of one
+  // collection, holding one folder named after it.
+  const context = await browser.newContext();
+  const zipPage = await context.newPage();
+  await zipPage.addInitScript(() => {
+    (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker = undefined;
+  });
+  try {
+    await login(zipPage);
+    await tree(zipPage).getByRole("button", { name: "exports" }).click();
+    await zipPage.getByRole("row", { name: /letters Collection/ }).click();
+    const download = zipPage.waitForEvent("download");
+    await (await more(listing(zipPage))).filter({ hasText: "Export as zip" }).click();
+    const file = await download;
+    await expect(zipPage.getByRole("status").filter({ hasText: "Exported" })).toContainText("to exports-letters.zip");
+    expect(file.suggestedFilename()).toBe("exports-letters.zip");
+    const dir = mkdtempSync(join(tmpdir(), "urdr-export-zip-"));
+    try {
+      const path = join(dir, "export.zip");
+      await file.saveAs(path);
+      const entries = await readZip(new Uint8Array(readFileSync(path)));
+      const files = entries.filter((e) => !e.path.endsWith("/"));
+      expect(files.map((e) => e.path).sort()).toEqual([
+        "exports-letters/1750/a%3Ab.xml",
+        "exports-letters/index.xml",
+        "exports-letters/urdr-export.json",
+      ]);
+      const zipped = JSON.parse(new TextDecoder().decode(files.find((e) => e.path.endsWith("urdr-export.json"))!.data));
+      expect(zipped.collection).toBe("letters");
+
+      // Unpacked, Upload folder takes it back, with its full-text index.
+      for (const e of files) {
+        const to = join(dir, ...e.path.split("/"));
+        mkdirSync(join(to, ".."), { recursive: true });
+        writeFileSync(to, e.data);
+      }
+      const back = await admin();
+      try {
+        await back.createDatabase("exports-back");
+        await back.createCollection("exports-back", "letters");
+      } finally {
+        back.close();
+      }
+      await zipPage.getByRole("button", { name: "Refresh databases" }).click();
+      await tree(zipPage).getByRole("button", { name: "exports-back" }).click();
+      await zipPage.getByRole("row", { name: /letters Collection/ }).click();
+      await zipPage.getByLabel("Upload a folder").setInputFiles(join(dir, "exports-letters"));
+      const imported = zipPage.getByRole("status").filter({ hasText: "Imported exports-letters" });
+      await expect(imported).toContainText("stored 2 documents");
+      await expect(imported).toContainText("declared 1 full-text or range index from the export");
+      const check = await admin();
+      try {
+        expect((await check.listIndexes("exports-back", "letters"))[0]?.fullText.map((f) => f.name)).toEqual(["words"]);
+        expect(await check.retrieveDocumentText("exports-back", "letters/1750/a:b.xml")).toBe('<letter n="1"/>');
+      } finally {
+        check.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  } finally {
+    await context.close();
+  }
 });

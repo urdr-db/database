@@ -2486,6 +2486,14 @@ waits for a thread; with none lent the work is done on the one thread,
 with the same result. The threads are given back when the value
 returned (`Lent`) is dropped, which the host does before it returns.
 
+The server and `urdr-xslt-run` read large documents so (decision
+`read-on-threads`): a file or a fetched document `fn:doc` asks for, in
+parts side by side (`urdr_xml_parse::divide`), on as many threads as a
+document of its length can use and the run has free; the source of a
+transformation the server is sent, on threads of the server's count
+before the run begins. The tree is the one a single reader builds, so
+the result is the same on every number.
+
 What a divided loop does not do yet: a loop over a path or another
 expression is not divided (only a variable's value, which is how the
 XSLT processor writes `xsl:apply-templates` and `xsl:for-each`), nor a
@@ -2958,10 +2966,18 @@ before its attributes and children.
 in the order the tree lists the namespaces, for `urdr:in-scope-namespaces`
 (a sequence that is not in document order). A call of that function
 written in the content of an element constructor makes no nodes: the
-evaluator takes the prefixes and URIs (`NodeHandle::declared_namespaces`)
-and adds each binding where its node would be added, in the same order
-and with the same errors. `xsl:copy` is written that way, so copying an
-element makes no tree of namespace nodes beside the copy. The default namespace's node has no
+evaluator is given the prefixes and URIs one at a time
+(`NodeHandle::each_declared_namespace`, the pairs of
+`declared_namespaces` without the list, where the tree can walk its
+bindings: `TreeSource::each_in_scope_namespace`) and adds each binding
+where its node would be added, in the same order and with the same
+errors. `xsl:copy` is written that way, so copying an
+element makes no tree of namespace nodes beside the copy. An element
+under construction holds its bindings as pairs of counted strings: a
+binding it is given that its parent has, as nearly every binding of a
+copied element is, shares the parent's strings, and a child shares the
+strings of what it inherits, so such a binding is made once however
+many elements have it. The default namespace's node has no
 name: `namespace::*` matches it, `namespace::Q{}*` does not. The
 `ancestor`, `following` and `preceding` axes from a namespace node go
 through its element.

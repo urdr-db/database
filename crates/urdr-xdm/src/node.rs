@@ -325,6 +325,35 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
     /// the default namespace has an empty prefix.
     fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)>;
 
+    /// Gives `visit` the prefix and the URI of each in-scope namespace
+    /// binding of an element until it answers `false`: the pairs of
+    /// [`in_scope_namespaces`](Self::in_scope_namespaces) in their order,
+    /// without those whose URI is empty (an undeclared default
+    /// namespace is no binding) and each prefix once (where the list
+    /// names a prefix again, the later URI stands at the earlier place).
+    ///
+    /// A reader that only looks at the bindings, such as a copy of the
+    /// element, asks this way. A tree that can walk its bindings without
+    /// building the list overrides it; what it visits must be what this
+    /// default visits.
+    fn each_in_scope_namespace(&self, node: NodeKey, visit: &mut dyn FnMut(&str, &str) -> bool) {
+        let mut bindings: Vec<(Arc<str>, Arc<str>)> = Vec::new();
+        for (prefix, uri) in self.in_scope_namespaces(node) {
+            if uri.is_empty() {
+                continue;
+            }
+            match bindings.iter_mut().find(|(p, _)| *p == prefix) {
+                Some(b) => b.1 = uri,
+                None => bindings.push((prefix, uri)),
+            }
+        }
+        for (prefix, uri) in &bindings {
+            if !visit(prefix, uri) {
+                break;
+            }
+        }
+    }
+
     /// Whether the in-scope namespaces of the element `node` may differ
     /// from those of its parent element. A tree that knows the element
     /// declares none of its own answers `false`, and a reader that has
@@ -760,6 +789,22 @@ impl NodeHandle {
         self.bindings(false)
     }
 
+    /// Gives `visit` each prefix and namespace URI of
+    /// [`declared_namespaces`](Self::declared_namespaces), in their
+    /// order, until it answers `false`, without building the list where
+    /// the tree can walk its bindings
+    /// ([`TreeSource::each_in_scope_namespace`]). Nothing for other
+    /// nodes.
+    pub fn each_declared_namespace(&self, visit: &mut dyn FnMut(&str, &str) -> bool) {
+        if self.kind() != NodeKind::Element {
+            return;
+        }
+        self.tree
+            .each_in_scope_namespace(self.key, &mut |prefix, uri| {
+                prefix == "xml" || visit(prefix, uri)
+            });
+    }
+
     /// The in-scope namespaces of an element as the tree lists them, each
     /// prefix once: without `xml` unless `axis`, and without an undeclared
     /// default namespace. Empty for other nodes.
@@ -1045,8 +1090,24 @@ mod tests {
         fn next_attribute(&self, _: NodeKey) -> Option<NodeKey> {
             None
         }
-        fn in_scope_namespaces(&self, _: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
-            Vec::new()
+        /// The first element lists more than its bindings: `xml`, a
+        /// default namespace that a later pair undeclares in vain (an
+        /// empty URI is no binding), and a prefix twice.
+        fn in_scope_namespaces(&self, node: NodeKey) -> Vec<(Arc<str>, Arc<str>)> {
+            if node.0 != 1 {
+                return Vec::new();
+            }
+            [
+                ("xml", "http://www.w3.org/XML/1998/namespace"),
+                ("", "urn:default"),
+                ("p", "urn:one"),
+                ("", ""),
+                ("q", "urn:q"),
+                ("p", "urn:two"),
+            ]
+            .into_iter()
+            .map(|(prefix, uri)| (Arc::from(prefix), Arc::from(uri)))
+            .collect()
         }
         fn string_value(&self, _: NodeKey) -> String {
             String::new()
@@ -1064,6 +1125,56 @@ mod tests {
 
     fn flat(n: u64) -> Arc<dyn TreeSource> {
         Arc::new(Flat(TreeId::fresh(), n))
+    }
+
+    /// The bindings a copy of an element declares are visited as they
+    /// are listed: the same pairs in the same order, for a tree that
+    /// names a prefix twice and lists an undeclared default namespace
+    /// too, and no further than the visitor asks.
+    #[test]
+    fn declared_namespaces_are_visited_as_they_are_listed() {
+        let tree = flat(3);
+        let visited = |node: &NodeHandle, most: usize| {
+            let mut seen: Vec<(String, String)> = Vec::new();
+            node.each_declared_namespace(&mut |prefix, uri| {
+                seen.push((prefix.to_owned(), uri.to_owned()));
+                seen.len() < most
+            });
+            seen
+        };
+        let listed = |node: &NodeHandle| -> Vec<(String, String)> {
+            node.declared_namespaces()
+                .iter()
+                .map(|(prefix, uri)| (prefix.to_string(), uri.to_string()))
+                .collect()
+        };
+        let element = NodeHandle::of(&tree, NodeKey(1));
+        let all = visited(&element, usize::MAX);
+        let pair = |prefix: &str, uri: &str| (prefix.to_owned(), uri.to_owned());
+        assert_eq!(
+            all,
+            [
+                pair("", "urn:default"),
+                pair("p", "urn:two"),
+                pair("q", "urn:q")
+            ]
+        );
+        assert_eq!(all, listed(&element));
+        assert_eq!(visited(&element, 2), all[..2]);
+        assert_eq!(visited(&element, 1), all[..1]);
+        // An element without bindings, and a node that is no element.
+        for key in [0, 2] {
+            let node = NodeHandle::of(&tree, NodeKey(key));
+            assert!(visited(&node, usize::MAX).is_empty());
+            assert!(listed(&node).is_empty());
+        }
+        // The tree's own visit keeps `xml`, which the axis has.
+        let mut prefixes = Vec::new();
+        tree.each_in_scope_namespace(NodeKey(1), &mut |prefix, _| {
+            prefixes.push(prefix.to_owned());
+            true
+        });
+        assert_eq!(prefixes, ["xml", "", "p", "q"]);
     }
 
     /// However many nodes of a tree a thread takes, it holds the tree
