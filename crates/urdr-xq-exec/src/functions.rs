@@ -1605,6 +1605,39 @@ pub(crate) fn library_given(
 
 /// Hands a call to the function library.
 fn library(f: &BuiltinFunction, args: &[Sequence], cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    if f.namespace == Namespace::Fn
+        && matches!(f.local, "parse-xml" | "parse-xml-fragment" | "json-to-xml")
+    {
+        return library_parsing(f, args, cx, span);
+    }
+    library_as_is(f, args, cx, span)
+}
+
+/// [`library`] for a function that parses its first argument into a new
+/// tree. The query counts the memory it takes: before the call, an
+/// estimate from the text's length ([`crate::parse_estimate`]), so that
+/// text too large for the query fails before it is parsed; after it,
+/// the tree's own size, kept with the tree for as long as it lives.
+fn library_parsing(f: &BuiltinFunction, args: &[Sequence], cx: &Cx<'_>, span: Span) -> R<Sequence> {
+    let interrupt = &cx.q.ctx.interrupt;
+    let len = match args.first().map(Sequence::as_slice) {
+        Some([Item::Atomic(text)]) => text.as_str().map_or(0, str::len),
+        _ => 0,
+    };
+    let mut held = interrupt.reserve(crate::parse_estimate(len), span)?;
+    let out = library_as_is(f, args, cx, span)?;
+    let Some(Item::Node(node)) = out.iter().next() else {
+        return Ok(out);
+    };
+    let tree = node.tree();
+    held.resize(tree.heap_bytes(), span)?;
+    // A tree that keeps nothing is counted no longer than the call.
+    let _ = tree.keep_until_dropped(Box::new(held));
+    Ok(out)
+}
+
+/// Hands a call to the function library as it is.
+fn library_as_is(f: &BuiltinFunction, args: &[Sequence], cx: &Cx<'_>, span: Span) -> R<Sequence> {
     urdr_xq_functions::builtins::call(
         f,
         args,

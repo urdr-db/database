@@ -12,6 +12,7 @@
 //! that one hold. So threads that walk the same document do not write to
 //! the same place for every node they take or let go.
 
+use std::any::Any;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::cmp::Ordering;
@@ -463,6 +464,29 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
     /// default, for trees that keep no DTD.
     fn unparsed_entity(&self, _node: NodeKey, _name: &str) -> Option<UnparsedEntity> {
         None
+    }
+
+    /// The bytes the tree holds on the heap, for a tree that knows: a
+    /// query counts a tree it parses at this size against its memory
+    /// limit. 0 by default, for trees that are counted otherwise or not
+    /// at all.
+    fn heap_bytes(&self) -> usize {
+        0
+    }
+
+    /// Keeps `held` until the tree is dropped, for a tree that can, and
+    /// gives it back otherwise (by default). A query keeps here what it
+    /// counted for the tree ([`TreeSource::heap_bytes`]), so the count
+    /// lasts exactly as long as the tree. A tree keeps one such value;
+    /// a second is given back.
+    ///
+    /// # Errors
+    /// `held` itself, when the tree does not keep it.
+    fn keep_until_dropped(
+        &self,
+        held: Box<dyn Any + Send + Sync>,
+    ) -> Result<(), Box<dyn Any + Send + Sync>> {
+        Err(held)
     }
 
     /// Every unparsed entity of a document node, by name, as

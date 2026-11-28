@@ -211,9 +211,13 @@ impl CancelToken {
 /// asks (decision 64). `None` means no limit.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct QueryLimits {
-    /// Most bytes a query may hold in items at once while it evaluates,
-    /// estimated roughly (see `urdr_xq_exec::item_size`). A query over it
-    /// fails with `urdr:LIMT0001`.
+    /// Most bytes a query may hold at once while it evaluates: the items
+    /// it materializes, estimated roughly (see `urdr_xq_exec::item_size`),
+    /// the files it reads, and each XML tree it parses (`fn:doc` of a
+    /// file, `fn:parse-xml`, an XML variable or parameter) at the tree's
+    /// own size, about four to six times its text. A query over it
+    /// fails with `urdr:LIMT0001`. All queries together are bounded by
+    /// [`crate::Engine::with_query_memory_budget`].
     pub memory: Option<usize>,
     /// Most bytes of serialized results a query may return. The item that
     /// would take the total over it fails with `urdr:LIMT0002` instead.
@@ -230,7 +234,8 @@ pub struct QueryLimits {
     /// Each thread counts [`QueryLimits::memory`] as one alone would, so
     /// a query on several threads can hold that many times the limit;
     /// the threads of all queries together are capped by
-    /// [`crate::Engine::with_query_helper_threads`].
+    /// [`crate::Engine::with_query_helper_threads`], and their memory by
+    /// [`crate::Engine::with_query_memory_budget`].
     pub cores: Option<NonZeroUsize>,
 }
 

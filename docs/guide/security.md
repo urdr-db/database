@@ -118,8 +118,12 @@ and in stylesheets. The URI may be computed by the query. The rules:
 - File contents count toward the query's memory limit, together with
   everything else the query holds: a file larger than the limit, or files
   that together go over it, stop the query with `urdr:LIMT0001`. An XML
-  document stays counted until the query ends; text is given back once
-  the query lets go of it.
+  document counts at the size of its tree, about four to six times the
+  file, and while it is read at about five times the file; a file whose
+  tree would not fit is refused before it is read. It stays counted until
+  the query ends; text is given back once the query lets go of it. All
+  queries together also stay within `query_memory_total` (`urdr:LIMT0005`
+  when it is used up).
 - An XML file is read once per query: `doc` gives the same node each time.
   Its external entities and DTD are not read.
 - A file that is missing, outside every opened folder, or that the user may
@@ -358,7 +362,8 @@ write fails, the server says so once on standard error and carries on.
 
 | Limit | Default | Set with |
 | --- | --- | --- |
-| Memory one query may hold | 1 GiB | `--max-query-memory`, `[limits] query_memory` |
+| Memory one query may hold | 2 GiB | `--max-query-memory`, `[limits] query_memory` |
+| Memory all queries together may hold | half the machine's or container's memory (8 GiB on macOS and Windows) | `--max-query-memory-total`, `[limits] query_memory_total` |
 | Results one query may return | 256 MiB | `--max-result-size`, `[limits] result_size` |
 | Time one query may run | 5 minutes | `--max-query-time`, `[limits] query_time` |
 | Queries running at once, all users | 4 per processor core | `--max-running-queries`, `[limits] running_queries` |
@@ -369,7 +374,12 @@ Clients cannot raise these limits; a client may ask for a shorter time
 (`\timeout MS` in the shell). A query beyond the running cap waits for
 its turn, and the wait counts against its time. The memory count is a
 rough estimate, meant to stop a runaway query before it takes the server
-down, not to bill exactly. Results already sent stay sent when the result
+down, not to bill exactly. It includes every XML document a query reads
+or parses, at the size of its tree, and the XML a client sends as a
+variable, so no user can make the server build trees that are not
+counted. Together all queries stay within the total: a query that would
+go over it fails with `urdr:LIMT0005` and may be sent again later (see
+[Memory](configuration.md#memory)). Results already sent stay sent when the result
 limit is hit. Either way the connection stays open.
 
 For values to pick on your machine, see

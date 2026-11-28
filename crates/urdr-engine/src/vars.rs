@@ -3,7 +3,8 @@
 use std::collections::HashMap;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, Sequence, XdmArray, XdmMap};
-use urdr_xq_exec::VarName;
+use urdr_xq_exec::{Interrupt, Reservation, VarName};
+use urdr_xq_plan::Span;
 
 use crate::error::{EngineError, ErrorCode};
 use crate::query::Value;
@@ -24,9 +25,39 @@ fn w3c(code: &'static str, message: String) -> EngineError {
 }
 
 /// Converts the request's variables. A name given twice is an error.
+///
+/// The text of the values counts against the memory of `interrupt`'s
+/// query until the reservation returned is dropped: the request holds
+/// it while the query runs. XML values are parsed into trees, which
+/// count as well, for as long as they live: while one is parsed, at an
+/// estimate from the length of its text
+/// ([`urdr_xq_exec::parse_estimate`]), and then at the tree's own size.
+/// Values too large for the query's memory, or for what the server's
+/// queries may hold together, fail with `urdr:LIMT0001` or
+/// `urdr:LIMT0005` before they are parsed.
 pub(crate) fn convert(
     variables: &[(String, String, Vec<Value>)],
-) -> Result<HashMap<VarName, Sequence>, EngineError> {
+    interrupt: &Interrupt,
+) -> Result<(HashMap<VarName, Sequence>, Reservation), EngineError> {
+    let text: usize = variables
+        .iter()
+        .flat_map(|(_, _, values)| values)
+        .map(text_len)
+        .sum();
+    let held = interrupt.reserve(text, Span::default()).map_err(|e| {
+        let code = if e.code == "LIMT0005" {
+            ErrorCode::LIMT0005
+        } else {
+            ErrorCode::LIMT0001
+        };
+        EngineError::new(
+            code,
+            format!(
+                "the external variables' values take {text} bytes: {}",
+                e.message
+            ),
+        )
+    })?;
     let mut out = HashMap::new();
     for (namespace, local, values) in variables {
         let name = VarName {
@@ -35,7 +66,7 @@ pub(crate) fn convert(
         };
         let mut items = Vec::new();
         for v in values {
-            value(v, &name, &mut items)?;
+            value(v, &name, interrupt, &mut items)?;
         }
         if out.insert(name.clone(), Sequence::from(items)).is_some() {
             return Err(w3c(
@@ -44,10 +75,24 @@ pub(crate) fn convert(
             ));
         }
     }
-    Ok(out)
+    Ok((out, held))
 }
 
-fn value(v: &Value, name: &VarName, out: &mut Vec<Item>) -> Result<(), EngineError> {
+/// The bytes of a value's text as the request holds it.
+fn text_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) | Value::Xml(s) | Value::Json(s) => s.len(),
+        Value::Atomic { type_name, lexical } => type_name.len() + lexical.len(),
+        Value::Integer(_) | Value::Double(_) | Value::Boolean(_) => 0,
+    }
+}
+
+fn value(
+    v: &Value,
+    name: &VarName,
+    interrupt: &Interrupt,
+    out: &mut Vec<Item>,
+) -> Result<(), EngineError> {
     let atomic = match v {
         Value::String(s) => AtomicValue::string(s.as_str()),
         Value::Integer(i) => AtomicValue::integer(*i),
@@ -55,6 +100,9 @@ fn value(v: &Value, name: &VarName, out: &mut Vec<Item>) -> Result<(), EngineErr
         Value::Boolean(b) => AtomicValue::boolean(*b),
         Value::Atomic { type_name, lexical } => typed(type_name, lexical, name)?,
         Value::Xml(xml) => {
+            let mut held = interrupt
+                .reserve(urdr_xq_exec::parse_estimate(xml.len()), Span::default())
+                .map_err(|e| too_large(&e, name))?;
             let tree =
                 urdr_xml_parse::parse_tree(xml.as_bytes(), urdr_xml_parse::ParseOptions::default())
                     .map_err(|e| {
@@ -67,7 +115,13 @@ fn value(v: &Value, name: &VarName, out: &mut Vec<Item>) -> Result<(), EngineErr
                             ),
                         )
                     })?;
-            out.push(Item::Node(tree.root_handle()));
+            held.resize(tree.heap_bytes(), Span::default())
+                .map_err(|e| too_large(&e, name))?;
+            // Counted until the tree is dropped, whichever run of the
+            // query holds it last.
+            let root = tree.root_handle();
+            let _ = root.tree().keep_until_dropped(Box::new(held));
+            out.push(Item::Node(root));
             return Ok(());
         }
         Value::Json(text) => {
@@ -79,6 +133,16 @@ fn value(v: &Value, name: &VarName, out: &mut Vec<Item>) -> Result<(), EngineErr
     };
     out.push(Item::Atomic(atomic));
     Ok(())
+}
+
+/// The memory limit error `e`, saying which variable's XML did not fit.
+fn too_large(e: &urdr_xq_exec::DynamicError, name: &VarName) -> EngineError {
+    let code = if e.code == "LIMT0005" {
+        ErrorCode::LIMT0005
+    } else {
+        ErrorCode::LIMT0001
+    };
+    EngineError::new(code, format!("the XML for {name}: {}", e.message))
 }
 
 /// A value of a named atomic type: `xs:date`, `Q{...XMLSchema}date` or
@@ -139,7 +203,7 @@ mod tests {
     use super::*;
 
     fn one(v: Value) -> Result<Vec<Item>, EngineError> {
-        let vars = convert(&[(String::new(), "x".into(), vec![v])])?;
+        let (vars, _text) = convert(&[(String::new(), "x".into(), vec![v])], &Interrupt::new())?;
         Ok(vars.into_values().next().unwrap().iter().cloned().collect())
     }
 
@@ -176,10 +240,13 @@ mod tests {
         assert_eq!(code(atomic("xs:nope", "1")), "err:XPST0051");
         assert_eq!(code(Value::Xml("<a>".into())), "urdr:DOC0001");
         assert_eq!(code(Value::Json("{".into())), "err:FOJS0001");
-        let twice = convert(&[
-            (String::new(), "x".into(), vec![]),
-            (String::new(), "x".into(), vec![]),
-        ]);
+        let twice = convert(
+            &[
+                (String::new(), "x".into(), vec![]),
+                (String::new(), "x".into(), vec![]),
+            ],
+            &Interrupt::new(),
+        );
         assert_eq!(twice.unwrap_err().code.to_string(), "err:XQST0049");
     }
 

@@ -2152,12 +2152,13 @@ fn a_value_over_the_memory_limit_is_refused_where_it_was() {
 
 #[test]
 fn many_nodes_over_the_memory_limit_are_refused_where_they_were() {
-    // Nodes count by their handles alone, since their tree is held
-    // anyway: `$gmany` is an element with 512 children in a parsed
-    // tree, whose handles are 20 KB, over a limit of 16 KiB. (An element
-    // built by a constructor in the query counts its content as it is
-    // built, and is refused before any step reads it.)
-    let fewer = || limited_to(1 << 14);
+    // Nodes count by their handles alone, since their tree is counted
+    // once, while it lives: `$gmany` is an element with 512 children in
+    // a parsed tree of about 32 KB, whose handles are 20 KB more, over a
+    // limit of 48 KiB. (An element built by a constructor in the query
+    // counts its content as it is built, and is refused before any step
+    // reads it.)
+    let fewer = || limited_to(48 << 10);
     const MANY: &[&str] = &[
         "$gmany ! i",
         "$gmany ! child::node()",

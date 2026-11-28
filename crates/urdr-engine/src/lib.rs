@@ -442,14 +442,36 @@ impl Engine {
     /// does not wait: it runs its turns on the threads it has, with the
     /// same result. Clones of this engine share the count.
     ///
-    /// This is also the bound on memory: a thread counts
-    /// [`QueryLimits::memory`] as a query alone would, so all queries
-    /// together can hold that limit once for each of them and once more
-    /// for each of these threads.
+    /// A thread counts [`QueryLimits::memory`] as a query alone would,
+    /// so all queries together could hold that limit once for each of
+    /// them and once more for each of these threads; what they hold
+    /// together is bounded by [`Engine::with_query_memory_budget`].
     #[must_use]
     pub fn with_query_helper_threads(self, threads: usize) -> Self {
         self.resources.set_helpers(threads);
         self
+    }
+
+    /// Lets all queries and transformations together hold at most
+    /// `bytes` of memory at once, counted as each counts against its own
+    /// [`QueryLimits::memory`] (decision `query-memory-budget`); `None`,
+    /// the default, for no such limit. A query that needs memory when
+    /// the others hold all of it stops with `urdr:LIMT0005`, and may be
+    /// sent again: unlike `urdr:LIMT0001`, the query itself may fit.
+    /// Queries that run now keep the budget they started with.
+    #[must_use]
+    pub fn with_query_memory_budget(self, bytes: Option<usize>) -> Self {
+        self.resources.set_budget(bytes);
+        self
+    }
+
+    /// The memory all queries together may hold, and what the queries
+    /// that run now have taken of it: `None` for no such limit.
+    #[must_use]
+    pub fn query_memory_budget(&self) -> Option<(usize, usize, u64)> {
+        self.resources
+            .budget()
+            .map(|b| (b.limit(), b.used(), b.refused()))
     }
 
     /// The threads the loops of all queries together may start beside

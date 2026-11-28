@@ -3,6 +3,11 @@
 Taken on 24 Nov 2026 by Martin, after the security review of 24 Nov
 (pull request #442).
 
+**Updated on 28 Nov 2026 by decision `query-memory-budget`:** the default
+`query_memory` is now 2 GiB, and all queries together are bounded by
+`query_memory_total` (half the machine's memory by default) instead of
+`running_queries` x `query_memory`. The guide's profiles follow it.
+
 The server binary keeps the defaults of decision `server-limits`:
 queries and transformations running at once 4 per core, 1 GiB of memory
 per query (decision 64), 5 minutes per query, 64 connections per address

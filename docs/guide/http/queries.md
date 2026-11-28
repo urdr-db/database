@@ -232,7 +232,7 @@ The helper's own `timeout` (60 seconds) is how long Python waits for any
 answer; keep `timeout_ms` below it, so the server stops the query and
 says so, rather than Python giving up while the server still works.
 The whole answer is made before it is sent, under the server's limits
-on memory (1 GiB) and result size (256 MiB): for very large results,
+on memory (2 GiB) and result size (256 MiB): for very large results,
 page through them (`subsequence(..., $start, 100)`) or use a client that
 streams.
 

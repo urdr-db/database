@@ -2107,3 +2107,22 @@ async fn a_transaction_lists_what_it_sees() {
         ["a.xml", "b.xml"]
     );
 }
+
+#[tokio::test]
+async fn a_query_over_the_servers_memory_budget_says_the_server_is_busy() {
+    let server = start_with(|e| e.with_query_memory_budget(Some(256 << 10))).await;
+    let mut db = admin(&server).await;
+    let e = db
+        .query(&Query::new(
+            "count(reverse(for $i in 1 to 200000 return string($i)))",
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(e.code(), Some("urdr:LIMT0005"));
+    let ClientError::Server(e) = e else { panic!() };
+    assert!(e.is_server_busy(), "{e:?}");
+    assert!(!e.fatal);
+    // The connection stays, and a query that fits runs.
+    let r = db.query(&Query::new("count(1 to 10)")).await.unwrap();
+    assert_eq!(r.items[0].text(), "10");
+}

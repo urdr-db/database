@@ -31,28 +31,39 @@ under `[limits]` or `[storage]` in `urdr.toml`:
 
 | Part | Worst case | Setting |
 | --- | --- | --- |
-| Queries running at once | (`running_queries` + `query_helper_threads`) x `query_memory` | `[limits]` |
+| Queries running at once | `query_memory_total` (half the machine's memory by default); each query at most `query_memory` | `[limits]` |
 | Page cache of each open database | `cache` per database, filled only as pages are read | `[storage] cache` |
 | Uploads arriving in pieces | `upload_buffer` per connection, and only for users who may write | `[limits]` |
 | A document being stored | its size; at most `document_size` | `[limits]` |
 | Documents kept between requests | at most `document_cache` (256 MiB by default) for all databases together; a document takes its stored size plus 64 bytes per node | `[storage] document_cache` |
 | The in-memory request log | `keep` x about 5 KB (50 MB by default) | `[log] keep` |
 
-The first line is the big one, so it is the one to size against your
-memory. A rule of thumb: keep `running_queries` x `query_memory` at or
-below **half the machine's memory**. The other half covers the page
-caches, uploads, the operating system and its file cache (which makes
-reading the database files fast). The memory count per query is a rough
+The first line is the big one. Queries share one budget,
+`query_memory_total`, which is **half the machine's memory** by default
+(or half the container's limit). The other half covers the page caches,
+uploads, the operating system and its file cache (which makes reading
+the database files fast). Each query also has a limit of its own,
+`query_memory`, so one query cannot take the whole budget. When the
+running queries hold all of the budget, the next one that needs memory
+fails with `urdr:LIMT0005` and can be sent again later; nothing waits
+and nothing runs the server out of memory. The memory count is an
 estimate, meant to stop a runaway query rather than to measure exactly,
-so the headroom matters.
+so the headroom matters: the audit's test of 16 queries over a 100 MB
+file at once stayed within the budget, where before this budget they
+took 7.9 GB of a 15 GB machine.
+
+What counts is what a query holds, including every XML document it
+reads or parses, at the size of its tree: about four to six times the
+file. So a query over a 100 MB file holds about 500 to 650 MB, and the
+default 2 GiB per query allows files of about 280 MB.
 
 A query runs long loops on several cores (up to four, `query_cores`),
 and each of its threads may hold `query_memory`. All queries together
 start at most `query_helper_threads` such threads, one per core by
-default, which is a quarter on top of `running_queries` at its default
-of four per core. The half you left free has room for that. If it does
-not, set `query_helper_threads` lower; `0` keeps every query on one
-thread.
+default. What all those threads hold together still stays within
+`query_memory_total`. Set `query_helper_threads` lower, or
+`query_cores = 1`, where many queries run at once and the time of each
+matters less than how many get done.
 
 Several threads finish a query sooner and use more processor time for
 it: on four threads up to twice the processor seconds of one for the
@@ -69,7 +80,8 @@ time of each matters less than how many get done.
 
 ```toml
 [limits]
-query_memory = "1GiB"        # default
+query_memory = "2GiB"        # default
+query_memory_total = "32GiB" # default: half the machine's memory
 running_queries = 32         # default: 4 per core
 query_time = "1m"            # default 5m
 connections = 512            # default
@@ -81,11 +93,10 @@ document_size = "512MiB"     # default
 cache = "2GiB"               # default 1GiB, per database
 ```
 
-What this gives, in the worst case: 32 queries x 1 GiB = 32 GiB for
-queries, and 8 GiB more if all eight helper threads of their loops are
-at the limit too, plus 2 GiB of page cache for each database you open
-(8 GiB for four databases), which leaves 16 GB for uploads, the
-operating system and its file cache.
+What this gives, in the worst case: 32 GiB for all queries together,
+however many run and on however many threads, plus 2 GiB of page cache
+for each database you open (8 GiB for four databases), which leaves
+24 GB for uploads, the operating system and its file cache.
 
 Why these values, and what each costs:
 
@@ -95,11 +106,17 @@ Why these values, and what each costs:
   2 per core, the slowest 5% of quick dictionary lookups took about 40%
   longer (decision `server-limits`). Lower it only if most of your
   queries are heavy and few are quick.
-- **Memory per query: keep 1 GiB.** Typical queries on an edition or a
-  dictionary hold a few megabytes. 1 GiB still leaves room for large
-  reports over a whole corpus. If a legitimate query fails with
-  `urdr:LIMT0001`, raise it to 2 GiB and lower `running_queries` to 16
-  so the product stays at 32 GiB.
+- **Memory per query: keep 2 GiB.** Typical queries on an edition or a
+  dictionary hold a few megabytes. 2 GiB leaves room for large reports
+  over a whole corpus and for reading an XML file of about 280 MB with
+  `doc()`. If a legitimate query fails with `urdr:LIMT0001`, raise it:
+  the total stays at `query_memory_total` whatever you pick, so a larger
+  number only lets fewer such queries run at once.
+- **Memory for all queries: keep the default.** Half the machine's
+  memory. If queries often fail with `urdr:LIMT0005` while the machine
+  has memory to spare, raise it, but keep it well below the machine's
+  memory minus the page caches. Lower it if other programs share the
+  machine.
 - **Time per query: 1 minute.** Five minutes is long for a public site:
   a runaway query holds its turn and its memory for that long. Pages a
   visitor waits for should answer in seconds, so one minute catches
@@ -135,9 +152,9 @@ Why these values, and what each costs:
 | Setting | Small: 2 cores, 4 GB | Medium: 4 cores, 16 GB | Large: 8 cores, 64 GB |
 | --- | --- | --- | --- |
 | `running_queries` | 8 (default) | 16 (default) | 32 (default) |
-| `query_memory` | `256MiB` | `512MiB` | `1GiB` (default) |
+| `query_memory` | `512MiB` | `1GiB` | `2GiB` (default) |
+| `query_memory_total` | 2 GiB (default) | 8 GiB (default) | 32 GiB (default) |
 | `query_helper_threads` | 2 (default) | 4 (default) | 8 (default) |
-| Queries' worst case | 2.5 GiB | 10 GiB | 40 GiB |
 | `query_time` | `"30s"` | `"1m"` | `"1m"` |
 | `connections` | 128 | 256 | 512 (default) |
 | `connections_per_address` | 16 | 32 | 32 |
@@ -172,13 +189,14 @@ People coming from BaseX often ask about its limits. BaseX's defaults
 | --- | --- | --- |
 | Queries at once | `PARALLEL`: 32 transactions that use databases | `running_queries`: 4 per core (32 on 8 cores) |
 | Time per query | `TIMEOUT`: 30 s; not applied to admins or to running updates | `query_time`: 5 minutes, applied to everyone |
-| Memory per query | none; all queries share the Java heap | `query_memory`: 1 GiB each |
-| Memory in total | the Java heap: the start scripts set no `-Xmx`, so Java's default applies (a quarter of the machine's memory, 16 GB on 64 GB) unless you set `BASEX_JVM` | the sum of the parts above |
+| Memory per query | none; all queries share the Java heap | `query_memory`: 2 GiB each |
+| Memory in total | the Java heap: the start scripts set no `-Xmx`, so Java's default applies (a quarter of the machine's memory, 16 GB on 64 GB) unless you set `BASEX_JVM` | `query_memory_total` for queries (half the machine's memory), plus the parts above |
 | Idle clients | `KEEPALIVE`: dropped after 10 minutes | open transactions rolled back after `transaction_idle_time` (5 minutes) |
 
 The main difference: in BaseX one query that grows too big fills the
 shared heap and can make every query fail with `OutOfMemoryError`, while
-in Urdr that query fails on its own.
+in Urdr that query fails on its own, and a query that finds the shared
+budget used up fails with `urdr:LIMT0005` while the others carry on.
 
 ## Stopping and restarting
 

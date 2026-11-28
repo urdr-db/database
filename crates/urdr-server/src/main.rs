@@ -111,11 +111,21 @@ enum Command {
         /// GiB [default: 32MiB].
         #[arg(long = "max-schema-size", value_name = "SIZE", value_parser = parse_size)]
         max_schema_size: Option<u64>,
-        /// Most memory one query may hold in items while it evaluates,
-        /// counted roughly: bytes, or with KiB, MiB or GiB; 0 for no limit.
-        /// Over it the query fails with urdr:LIMT0001 [default: 1GiB].
+        /// Most memory one query may hold while it evaluates: the items
+        /// it holds, counted roughly, and each XML document it parses, at
+        /// the size of its tree (about 4 to 6 times its text). Bytes, or
+        /// with KiB, MiB or GiB; 0 for no limit. Over it the query fails
+        /// with urdr:LIMT0001 [default: 2GiB].
         #[arg(long, value_name = "SIZE", value_parser = parse_size)]
         max_query_memory: Option<u64>,
+        /// Most memory all queries and transformations together may
+        /// hold, counted as --max-query-memory counts it: bytes, or with
+        /// KiB, MiB or GiB; 0 for no limit. A query that needs more while
+        /// the others hold it all fails with urdr:LIMT0005 and may be sent
+        /// again later [default: half the machine's or container's
+        /// memory; 8GiB where it cannot be read].
+        #[arg(long, value_name = "SIZE", value_parser = parse_size)]
+        max_query_memory_total: Option<u64>,
         /// Most bytes of results one query may return: bytes, or with KiB,
         /// MiB or GiB; 0 for no limit. Over it the query fails with
         /// urdr:LIMT0002 [default: 256MiB].
@@ -424,6 +434,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             allow_schema_hosts,
             max_schema_size,
             max_query_memory,
+            max_query_memory_total,
             max_result_size,
             max_query_time,
             max_running_queries,
@@ -463,6 +474,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     key,
                     timezone,
                     query_memory: max_query_memory,
+                    query_memory_total: max_query_memory_total,
                     result_size: max_result_size,
                     query_time: max_query_time,
                     running_queries: max_running_queries,
@@ -560,6 +572,10 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 cores: std::num::NonZeroUsize::new(settings.query_cores),
             })
             .with_query_helper_threads(settings.query_helper_threads)
+            .with_query_memory_budget(
+                (settings.query_memory_total > 0)
+                    .then(|| usize::try_from(settings.query_memory_total).unwrap_or(usize::MAX)),
+            )
             .with_max_running(settings.running_queries)
             .with_implicit_timezone(settings.timezone)?
             .with_transaction_timeout(settings.transaction_idle_time);
@@ -659,12 +675,23 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
                 tracing::info!(
-                    "query limits: memory {}, results {}, time {}, {} running at once",
+                    "query limits: memory {} each and {} for all together, results {}, time {}, {} running at once",
                     shown(max_query_memory),
+                    shown(settings.query_memory_total),
                     shown(max_result_size),
                     shown_time(settings.query_time),
                     shown_count(settings.running_queries),
                 );
+                if settings.query_memory_total > 0
+                    && (max_query_memory == 0 || max_query_memory > settings.query_memory_total)
+                {
+                    tracing::warn!(
+                        "query_memory_total ({}) is less than one query may hold ({}): \
+                         a query alone can use up the memory all queries share",
+                        shown(settings.query_memory_total),
+                        shown(max_query_memory),
+                    );
+                }
                 tracing::info!(
                     "query threads: {} for one query, {} more for all queries together",
                     match engine_cores {

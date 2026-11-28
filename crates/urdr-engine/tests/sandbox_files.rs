@@ -274,26 +274,43 @@ fn files_over_the_memory_limit_are_refused() {
 }
 
 /// Files that each fit in the memory limit but not together are refused:
-/// the documents a query keeps count with everything else it holds.
+/// the documents a query keeps count with everything else it holds. A
+/// file read as XML counts while it is parsed at its size and about five
+/// times that for its tree, and then at the size of the tree.
 #[test]
 fn files_count_against_the_query_memory_together() {
     let t = Setup::new(QueryLimits {
-        memory: Some(64 << 10),
+        memory: Some(512 << 10),
         ..QueryLimits::default()
     });
-    let xml = format!("<a>{}</a>", "x".repeat(40 << 10));
-    std::fs::write(t.dir.path().join("open/one.xml"), &xml).unwrap();
-    std::fs::write(t.dir.path().join("open/two.xml"), &xml).unwrap();
+    let xml = format!("<a>{}</a>", "x".repeat(80 << 10));
+    let names = ["one", "two", "three", "four", "five"];
+    for name in names {
+        std::fs::write(t.dir.path().join(format!("open/{name}.xml")), &xml).unwrap();
+    }
     let s = t.session("files");
     let (one, two) = (t.uri("open/one.xml"), t.uri("open/two.xml"));
     assert_eq!(run(&s, &format!("count(doc('{one}')/a)")).unwrap(), "1");
-    assert_eq!(
-        code(run(
-            &s,
-            &format!("count(doc('{one}')/a) + count(doc('{two}')/a)")
-        )),
-        "urdr:LIMT0001"
-    );
+    let all = names
+        .iter()
+        .map(|name| format!("count(doc('{}')/a)", t.uri(&format!("open/{name}.xml"))))
+        .collect::<Vec<_>>()
+        .join(" + ");
+    assert_eq!(code(run(&s, &all)), "urdr:LIMT0001");
+    // A file whose tree would not fit is not read at all, and the error
+    // says why.
+    let small = Setup::new(QueryLimits {
+        memory: Some(256 << 10),
+        ..QueryLimits::default()
+    });
+    std::fs::write(small.dir.path().join("open/one.xml"), &xml).unwrap();
+    let err = run(
+        &small.session("files"),
+        &format!("count(doc('{}')/a)", small.uri("open/one.xml")),
+    )
+    .unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:LIMT0001");
+    assert!(err.message.contains("read as XML"), "{}", err.message);
     // Text that is read and let go is given back: reading the same file
     // twice in turn fits.
     assert_eq!(
@@ -576,19 +593,20 @@ fn a_folder_collection_leaves_links_out() {
 #[test]
 fn a_folder_collection_counts_against_the_query_memory() {
     let t = Setup::new(QueryLimits {
-        memory: Some(64 << 10),
+        memory: Some(512 << 10),
         ..QueryLimits::default()
     });
-    let big = format!("<big>{}</big>", "x".repeat(40 * 1024));
-    for name in ["big1.xml", "big2.xml"] {
+    let big = format!("<big>{}</big>", "x".repeat(80 * 1024));
+    let names = ["big1.xml", "big2.xml", "big3.xml", "big4.xml", "big5.xml"];
+    for name in names {
         std::fs::write(t.dir.path().join("open").join(name), &big).unwrap();
     }
     let s = t.session("files");
     let open = t.uri("open");
-    // Listing reads nothing; each file fits, the two together do not.
+    // Listing reads nothing; each file fits, the five together do not.
     assert_eq!(
         run(&s, &format!("count(uri-collection('{open}?select=big*'))")).unwrap(),
-        "2"
+        "5"
     );
     assert_eq!(
         run(&s, &format!("count(collection('{open}?select=big1.xml'))")).unwrap(),

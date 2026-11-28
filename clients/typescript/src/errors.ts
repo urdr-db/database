@@ -49,6 +49,17 @@ export class UrdrError extends Error {
   get isWriteConflict(): boolean {
     return this.code === "urdr:TXN0001";
   }
+
+  /**
+   * True for `urdr:LIMT0005`: the queries running on the server held all
+   * the memory it lets queries hold together, so the request was stopped
+   * (decision `query-memory-budget`). Nothing was changed, and sending it
+   * again once fewer queries run may succeed. Unlike `urdr:LIMT0001`, it
+   * says nothing about the request's own size.
+   */
+  get isServerBusy(): boolean {
+    return this.code === "urdr:LIMT0005";
+  }
 }
 
 /** The connection is closed or failed; pending requests end with this. */

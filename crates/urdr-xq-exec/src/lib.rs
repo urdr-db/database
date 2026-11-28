@@ -29,10 +29,12 @@
 #![deny(missing_docs)]
 
 mod axis;
+mod budget;
 mod building;
 mod compat;
 mod construct;
 mod division;
+pub use budget::MemoryBudget;
 pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
 pub use division::{Lent, SharedCores, lend_threads};
 pub use flwor::ORDER_KEYS;
@@ -194,6 +196,11 @@ impl DynamicError {
             StopReason::Cancelled => ("CANC0001", "the query was cancelled"),
             StopReason::TimedOut => ("TIME0001", "the query exceeded its time limit"),
             StopReason::OutOfMemory => ("LIMT0001", "the query exceeded its memory limit"),
+            StopReason::ServerBusy => (
+                "LIMT0005",
+                "the queries running on the server hold all the memory it gives queries; \
+                 try again when fewer run",
+            ),
         };
         Self {
             namespace: URDR_NAMESPACE,
@@ -627,12 +634,17 @@ pub enum StopReason {
     TimedOut,
     /// It held more items than its memory limit allows: `urdr:LIMT0001`.
     OutOfMemory,
+    /// It needed memory when the queries running on the server held all
+    /// of their shared budget ([`MemoryBudget`]): `urdr:LIMT0005`. The
+    /// same query may run once fewer others do.
+    ServerBusy,
 }
 
 const RUNNING: u8 = 0;
 const CANCELLED: u8 = 1;
 const TIMED_OUT: u8 = 2;
 const OUT_OF_MEMORY: u8 = 3;
+const SERVER_BUSY: u8 = 4;
 
 /// How often [`Interrupt::check`] reads the clock: once every this many
 /// calls, so a check stays a count and the read of one flag most of the
@@ -682,6 +694,9 @@ struct Own {
     held: AtomicUsize,
     /// Most bytes the query may hold in materialized items, if limited.
     memory_limit: Option<usize>,
+    /// This thread's share of the memory all queries of the server may
+    /// hold together, if there is a limit to that.
+    share: Option<budget::Share>,
     /// The signal, the deadline and the flag of whoever may cancel.
     state: Arc<InterruptState>,
     /// The divided work this interrupt's thread does a part of, if it
@@ -753,11 +768,26 @@ impl Interrupt {
         cancelled: Option<Arc<AtomicBool>>,
         memory_limit: Option<usize>,
     ) -> Self {
+        Self::with_limits(deadline, cancelled, memory_limit, None)
+    }
+
+    /// Like [`Interrupt::with_memory_limit`], and also takes what the
+    /// query counts from `budget`, the memory all queries of the server
+    /// share, if given: the query stops with `urdr:LIMT0005` when the
+    /// budget has no room for what it needs.
+    #[must_use]
+    pub fn with_limits(
+        deadline: Option<Instant>,
+        cancelled: Option<Arc<AtomicBool>>,
+        memory_limit: Option<usize>,
+        budget: Option<Arc<MemoryBudget>>,
+    ) -> Self {
         Interrupt(Arc::new(Own {
             stop: AtomicU8::new(RUNNING),
             calls: AtomicU32::new(0),
             held: AtomicUsize::new(0),
             memory_limit,
+            share: budget.map(budget::Share::new),
             state: Arc::new(InterruptState {
                 deadline,
                 cancelled,
@@ -782,8 +812,28 @@ impl Interrupt {
             calls: AtomicU32::new(0),
             held: AtomicUsize::new(self.0.held.load(Ordering::Relaxed)),
             memory_limit: self.0.memory_limit,
+            share: self.0.share.as_ref().map(budget::Share::another),
             state: Arc::clone(&self.0.state),
             left: Some(left),
+        }))
+    }
+
+    /// An interrupt with this one's signal and memory limit, counting
+    /// on its own from nothing, and taking nothing from the budget all
+    /// queries share. For work whose results may outlive the request,
+    /// such as the static expressions of a stylesheet the server keeps
+    /// compiled for later requests: a tree such work makes would hold
+    /// its count in the budget for as long as it is kept.
+    #[must_use]
+    pub fn outside_the_budget(&self) -> Interrupt {
+        Interrupt(Arc::new(Own {
+            stop: AtomicU8::new(self.seen()),
+            calls: AtomicU32::new(0),
+            held: AtomicUsize::new(0),
+            memory_limit: self.0.memory_limit,
+            share: None,
+            state: Arc::clone(&self.0.state),
+            left: None,
         }))
     }
 
@@ -792,12 +842,12 @@ impl Interrupt {
     /// limit and this thread does no part of other divided work, the
     /// query is stopped, as it is when one thread goes over the limit.
     pub(crate) fn raised_by_part(&self, error: &DynamicError) {
-        if self.0.left.is_none()
-            && error.raised.is_none()
-            && error.namespace == URDR_NAMESPACE
-            && error.code == "LIMT0001"
-        {
-            self.stop(StopReason::OutOfMemory);
+        if self.0.left.is_none() && error.raised.is_none() && error.namespace == URDR_NAMESPACE {
+            match error.code {
+                "LIMT0001" => self.stop(StopReason::OutOfMemory),
+                "LIMT0005" => self.stop(StopReason::ServerBusy),
+                _ => {}
+            }
         }
     }
 
@@ -817,10 +867,11 @@ impl Interrupt {
     ///
     /// # Errors
     /// `urdr:LIMT0001` at `span` if that takes the query over its memory
-    /// limit; the query is then stopped.
+    /// limit, or `urdr:LIMT0005` if the server's queries hold all of their
+    /// shared budget; the query is then stopped.
     #[inline]
     pub fn reserve(&self, bytes: usize, span: Span) -> Result<Reservation, DynamicError> {
-        if self.0.memory_limit.is_none() {
+        if self.0.memory_limit.is_none() && self.0.share.is_none() {
             return Ok(Reservation {
                 interrupt: None,
                 bytes: 0,
@@ -845,6 +896,7 @@ impl Interrupt {
             StopReason::Cancelled => CANCELLED,
             StopReason::TimedOut => TIMED_OUT,
             StopReason::OutOfMemory => OUT_OF_MEMORY,
+            StopReason::ServerBusy => SERVER_BUSY,
         };
         let state = &self.0.state;
         let _ = state
@@ -882,6 +934,7 @@ impl Interrupt {
             CANCELLED => Some(StopReason::Cancelled),
             TIMED_OUT => Some(StopReason::TimedOut),
             OUT_OF_MEMORY => Some(StopReason::OutOfMemory),
+            SERVER_BUSY => Some(StopReason::ServerBusy),
             _ => None,
         }
     }
@@ -907,7 +960,8 @@ impl Interrupt {
                 RUNNING => None,
                 CANCELLED => Some(StopReason::Cancelled),
                 TIMED_OUT => Some(StopReason::TimedOut),
-                _ => Some(StopReason::OutOfMemory),
+                OUT_OF_MEMORY => Some(StopReason::OutOfMemory),
+                _ => Some(StopReason::ServerBusy),
             }
         };
         match stopped {
@@ -945,7 +999,8 @@ impl Interrupt {
             RUNNING => Ok(()),
             CANCELLED => Err(DynamicError::stopped(StopReason::Cancelled, span)),
             TIMED_OUT => Err(DynamicError::stopped(StopReason::TimedOut, span)),
-            _ => Err(DynamicError::stopped(StopReason::OutOfMemory, span)),
+            OUT_OF_MEMORY => Err(DynamicError::stopped(StopReason::OutOfMemory, span)),
+            _ => Err(DynamicError::stopped(StopReason::ServerBusy, span)),
         }
     }
 }
@@ -966,7 +1021,8 @@ impl Reservation {
     ///
     /// # Errors
     /// `urdr:LIMT0001` at `span` if that takes the query over its memory
-    /// limit; the query is then stopped.
+    /// limit, or `urdr:LIMT0005` if the server's queries hold all of their
+    /// shared budget; the query is then stopped.
     #[inline]
     pub fn grow(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
         if self.interrupt.is_none() {
@@ -980,36 +1036,77 @@ impl Reservation {
         let Some(interrupt) = &self.interrupt else {
             return Ok(());
         };
-        let Some(limit) = interrupt.0.memory_limit else {
-            return Ok(());
-        };
         self.bytes += bytes;
         let used = interrupt.0.held.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        if used > limit {
+        // Counted in the share whatever the outcome, as in `held`: the
+        // reservation gives both back when it is dropped.
+        let room = interrupt
+            .0
+            .share
+            .as_ref()
+            .is_none_or(|share| share.hold(bytes));
+        let over = if interrupt.0.memory_limit.is_some_and(|limit| used > limit) {
+            Some(StopReason::OutOfMemory)
+        } else if !room {
+            Some(StopReason::ServerBusy)
+        } else {
+            None
+        };
+        if let Some(reason) = over {
             if interrupt.0.left.is_some() {
                 // A part of divided work: the error is the part's.
-                return Err(DynamicError::stopped(StopReason::OutOfMemory, span));
+                return Err(DynamicError::stopped(reason, span));
             }
-            interrupt.stop(StopReason::OutOfMemory);
+            interrupt.stop(reason);
         }
         interrupt.check_stopped(span)
     }
 }
 
 impl Reservation {
-    /// Counts `bytes` more if the query stays within its memory limit;
-    /// otherwise counts nothing, leaves the query running and returns
-    /// `false`. For memory a query can do without, such as an index
+    /// The bytes counted.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// Counts `bytes` in all from now on: more, as [`Self::grow`] does,
+    /// or fewer, given back at once. For memory first counted at an
+    /// estimate and then at what it turned out to be.
+    ///
+    /// # Errors
+    /// As [`Self::grow`], when the count grows.
+    pub fn resize(&mut self, bytes: usize, span: Span) -> Result<(), DynamicError> {
+        if let Some(more) = bytes.checked_sub(self.bytes) {
+            return self.grow(more, span);
+        }
+        let fewer = self.bytes - bytes;
+        if let Some(interrupt) = &self.interrupt {
+            interrupt.0.held.fetch_sub(fewer, Ordering::Relaxed);
+            if let Some(share) = &interrupt.0.share {
+                share.release(fewer);
+            }
+        }
+        self.bytes = bytes;
+        Ok(())
+    }
+
+    /// Counts `bytes` more if the query stays within its memory limit
+    /// and the server's budget has room; otherwise counts nothing, leaves
+    /// the query running and returns `false`. For memory a query can do without, such as an index
     /// that only saves time.
     pub(crate) fn try_grow(&mut self, bytes: usize) -> bool {
         let Some(interrupt) = &self.interrupt else {
             return true;
         };
-        let Some(limit) = interrupt.0.memory_limit else {
-            return true;
-        };
         let used = interrupt.0.held.fetch_add(bytes, Ordering::Relaxed) + bytes;
-        if used > limit {
+        if interrupt.0.memory_limit.is_some_and(|limit| used > limit)
+            || interrupt
+                .0
+                .share
+                .as_ref()
+                .is_some_and(|share| !share.try_hold(bytes))
+        {
             interrupt.0.held.fetch_sub(bytes, Ordering::Relaxed);
             return false;
         }
@@ -1022,9 +1119,30 @@ impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(interrupt) = &self.interrupt {
             interrupt.0.held.fetch_sub(self.bytes, Ordering::Relaxed);
+            if let Some(share) = &interrupt.0.share {
+                share.release(self.bytes);
+            }
         }
     }
 }
+
+/// How many bytes a query counts, before it parses XML text of `len`
+/// bytes into a tree, for the memory parsing takes: the tree, which is
+/// three and a half to six times the size of the text (more for many
+/// small elements, less for long text), and the room its tables take
+/// while they grow. Once the tree is built, the query counts the tree's
+/// own size instead ([`urdr_xdm::TreeSource::heap_bytes`]). Text too
+/// large for the query so fails before its memory is used.
+#[must_use]
+pub fn parse_estimate(len: usize) -> usize {
+    len.saturating_mul(PARSE_FACTOR)
+}
+
+/// How many times the size of XML text [`parse_estimate`] counts. A TEI
+/// dictionary's tree is about 4.6 times its text, and a 100 MB file of
+/// records took at most 6.3 times its size while it was read in parts,
+/// with the file itself.
+pub const PARSE_FACTOR: usize = 5;
 
 /// The estimated size of an item held in memory: the item itself plus the
 /// text of a string-like atomic value. Nodes count only their handle, since

@@ -75,6 +75,10 @@ impl ErrorCode {
     /// A connection's unfinished uploads would hold more bytes than the
     /// server allows.
     pub const LIMT0004: ErrorCode = urdr("LIMT0004");
+    /// The queries running on the server hold all the memory it lets
+    /// them hold together (decision `query-memory-budget`). The query
+    /// may fit once fewer run: sending it again later is safe.
+    pub const LIMT0005: ErrorCode = urdr("LIMT0005");
     /// Write conflict: a document an update read was changed by someone
     /// else before the update was saved. Nothing was changed; running the
     /// update again is safe.

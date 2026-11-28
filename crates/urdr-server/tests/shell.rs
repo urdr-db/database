@@ -447,6 +447,35 @@ fn urdr_toml_sets_the_limits() {
     assert!(err.contains("urdr:LIMT0002"), "{err}");
 }
 
+/// `urdr.toml` sets the memory all queries share; a query over it fails
+/// with `urdr:LIMT0005`, which the shell shows (decision
+/// `query-memory-budget`).
+#[test]
+fn urdr_toml_sets_the_memory_all_queries_share() {
+    let (_dir, data) = init();
+    std::fs::write(
+        data.join("urdr.toml"),
+        "[limits]\nquery_memory_total = \"256KiB\"\n",
+    )
+    .unwrap();
+    let live = serve(&data);
+    let o = shell(
+        &data,
+        live.port,
+        &[
+            "-c",
+            "count(reverse(for $i in 1 to 200000 return string($i)))",
+        ],
+        None,
+    );
+    assert_eq!(o.status.code(), Some(1));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("urdr:LIMT0005"), "{err}");
+    // A query that fits runs.
+    let out = stdout(&shell(&data, live.port, &["-c", "count(1 to 10)"], None));
+    assert_eq!(out.trim(), "10");
+}
+
 /// `urdr.toml` sets the largest document, the idle time of a transaction
 /// and how many requests the server log keeps.
 #[test]

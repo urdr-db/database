@@ -228,4 +228,5 @@ Errors answer with a status and a JSON body: `{"code": "urdr:RES0001", "message"
 | `429` | `urdr:HTTP0006` (too many failed logins from this address), `urdr:HTTP0007` (too many logins at once), with `Retry-After`; `urdr:HTTP0010` (too many open transactions) |
 | `500` | `urdr:STOR0001` |
 | `501` | `urdr:NIMP0001` |
+| `503` | `urdr:LIMT0005`: the queries running now hold all the memory the server gives queries; nothing was changed, send it again later (decision `query-memory-budget`) |
 | `504` | `urdr:TIME0001`: the query ran out of time |
