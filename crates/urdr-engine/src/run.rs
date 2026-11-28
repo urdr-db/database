@@ -757,8 +757,8 @@ mod tests {
         let settings = Settings {
             limits: QueryLimits::default(),
             implicit_timezone: 0,
-            deadline: None,
         };
+        let cancel = CancelToken::new();
         let ran = evaluate(
             r,
             A,
@@ -767,7 +767,8 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             settings,
-            &CancelToken::new(),
+            r.interrupt(None, Some(cancel.flag()), None),
+            &cancel,
             false,
             None,
         )
