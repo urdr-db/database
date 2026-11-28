@@ -130,9 +130,11 @@ pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), E
             // The source is read before the transformation starts, so
             // the threads the transformation may use are free for it.
             let threads = job.cores.map_or(1, std::num::NonZeroUsize::get);
-            Some(Item::Node(files.read(&file_uri(source), threads).map_err(
-                |e| Error(format!("cannot read {}: {e}", source.display())),
-            )?))
+            Some(Item::Node(
+                files
+                    .read(&file_uri(source), Some(threads))
+                    .map_err(|e| Error(format!("cannot read {}: {e}", source.display())))?,
+            ))
         }
         None => None,
     };
@@ -253,9 +255,12 @@ impl urdr_xml_parse::EntityResolver for Files {
 }
 
 impl Files {
-    /// The document at `uri`, read on up to `threads` threads if it is
-    /// not read yet.
-    fn read(&self, uri: &str, threads: usize) -> Result<NodeHandle, DynamicError> {
+    /// The document at `uri`, read if it is not read yet: on up to
+    /// `threads` threads, or with `None`, for a run that asks, on the
+    /// thread that asks and on those the run has free
+    /// (`urdr_xq_exec::lend_threads`), as many as a document of its
+    /// length can use.
+    fn read(&self, uri: &str, threads: Option<usize>) -> Result<NodeHandle, DynamicError> {
         if let Some(node) = self.doc_at_hand(uri) {
             return Ok(node);
         }
@@ -276,8 +281,15 @@ impl Files {
             resolver: Some(self as &dyn urdr_xml_parse::EntityResolver),
             ..ParseOptions::default()
         };
+        let can_use = urdr_xml_parse::divide::threads_for(bytes.len());
+        let lent = match threads {
+            Some(_) => None,
+            None => Some(urdr_xq_exec::lend_threads(can_use.saturating_sub(1))),
+        };
+        let threads = threads.unwrap_or_else(|| 1 + lent.as_ref().map_or(0, |l| l.count()));
         let tree = urdr_xslt::parse_source_on(&bytes, options, &self.space, threads)
             .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
+        drop(lent);
         parsed.insert(file, Arc::clone(&tree));
         self.give(uri, &tree);
         Ok(tree.root_handle())
@@ -286,9 +298,9 @@ impl Files {
 
 impl AvailableDocuments for Files {
     /// A document the transformation asks for is read on the thread that
-    /// asks: the other threads of the run are the run's.
+    /// asks and on those the run has free.
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
-        self.read(uri, 1)
+        self.read(uri, None)
     }
 
     fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
