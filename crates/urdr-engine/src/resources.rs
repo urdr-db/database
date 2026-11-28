@@ -1277,6 +1277,12 @@ impl Resources {
         Ok((found, version))
     }
 
+    /// Every database, in name order, whoever may see it: for the work
+    /// of the program that runs the engine.
+    pub(crate) fn all_databases(&self) -> Vec<String> {
+        self.lock().keys().cloned().collect()
+    }
+
     /// The databases `user` can see: all of them for a user who may
     /// manage them or read any of their collections.
     pub(crate) fn databases(&self, user: &str) -> Result<Vec<String>, EngineError> {

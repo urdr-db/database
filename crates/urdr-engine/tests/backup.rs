@@ -296,3 +296,39 @@ fn managing_users_does_not_reach_backups() {
     root.delete_backup("dict", &info.id).unwrap();
     assert!(a.list_backups(None).unwrap().is_empty());
 }
+
+#[test]
+fn scheduled_backups_keep_the_newest_and_never_touch_manual_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    a.create_database("dict").unwrap();
+    a.create_database("other").unwrap();
+    assert_eq!(e.database_names(), ["dict", "other"]);
+    let manual = a.backup_database("dict").unwrap();
+    let mut made = Vec::new();
+    for _ in 0..4 {
+        let done = e.scheduled_backup("dict", 2).unwrap();
+        made.push(done.backup.id.clone());
+        // Removed oldest first, only scheduled ones.
+        assert!(!done.removed.contains(&manual.id), "{done:?}");
+    }
+    let ids: Vec<String> = a
+        .list_backups(Some("dict"))
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    let mut kept = vec![manual.id.clone(), made[2].clone(), made[3].clone()];
+    kept.sort();
+    assert_eq!(ids, kept);
+    // keep 0 keeps every one.
+    let done = e.scheduled_backup("dict", 0).unwrap();
+    assert!(done.removed.is_empty());
+    assert_eq!(a.list_backups(Some("dict")).unwrap().len(), 4);
+    // A scheduled backup restores like any other.
+    a.restore_database("dict", &done.backup.id, "dict-again")
+        .unwrap();
+    let err = e.scheduled_backup("missing", 2).unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:RES0001", "{err:?}");
+}

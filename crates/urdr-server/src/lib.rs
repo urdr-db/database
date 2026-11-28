@@ -24,6 +24,7 @@ pub mod diagnostics;
 pub mod gate;
 pub mod log;
 pub mod metrics;
+pub mod schedule;
 pub mod schema_tls;
 pub mod tls;
 pub mod web;

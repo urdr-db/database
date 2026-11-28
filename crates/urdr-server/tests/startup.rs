@@ -372,3 +372,88 @@ fn serve_stops_cleanly_on_interrupt() {
     assert!(status.success(), "exit status {status}: {}", served.log());
     assert!(served.log().contains("shutting down"), "{}", served.log());
 }
+
+#[test]
+fn serve_runs_the_backup_schedule() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    std::fs::create_dir(data.join("nas")).unwrap();
+    let listen = free_addr();
+    let metrics = free_addr();
+    // The first backup at the current minute runs at once; near the end
+    // of a minute, wait for the next, so the server starts within it.
+    let mut now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    if now % 60 >= 45 {
+        std::thread::sleep(Duration::from_secs(61 - now % 60));
+        now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+    }
+    let at = format!("{:02}:{:02}", now % 86_400 / 3600, now % 3600 / 60);
+    std::fs::write(
+        data.join("urdr.toml"),
+        format!(
+            r#"listen = "{listen}"
+
+[backups]
+folder = "nas"
+every = "24h"
+at = "{at}"
+keep = 3
+databases = ["missing"]
+
+[metrics]
+listen = "{metrics}"
+"#
+        ),
+    )
+    .unwrap();
+    let mut served = Served::start(&data, dir.path().join("server.log"), &[]);
+    served.wait_listening(listen);
+    let log = served.log();
+    assert!(
+        log.contains(&format!("backups: kept in {}", data.join("nas").display())),
+        "{log}"
+    );
+    assert!(
+        log.contains(&format!(
+            "backups: missing every 24 h, the first at {at}, keeping 3 scheduled ones of each"
+        )),
+        "{log}"
+    );
+    // The first run: a database that does not exist fails, and says so.
+    let start = Instant::now();
+    while !served.log().contains("scheduled backup of missing failed") {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "no scheduled backup: {}",
+            served.log()
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let response = http_get(metrics, "/metrics");
+    assert!(
+        response
+            .contains("urdr_scheduled_backups_total{database=\"missing\",outcome=\"failed\"} 1"),
+        "{response}"
+    );
+}
+
+#[test]
+fn serve_refuses_a_backup_schedule_without_its_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    assert!(init(&data).status.success());
+    let out = refused(&data, &["--backup-at", "03:00"]);
+    assert!(out.contains("backups.every"), "{out}");
+    let out = refused(&data, &["--backup-every", "10s"]);
+    assert!(out.contains("at least 1m"), "{out}");
+    // A backups folder that was set must be there: an unmounted share.
+    let out = refused(&data, &["--backups-folder", "/nonexistent/urdr-nas"]);
+    assert!(out.contains("does not exist"), "{out}");
+}

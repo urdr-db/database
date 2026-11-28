@@ -97,7 +97,7 @@ A backup is a packed copy of one database's newest committed data, taken at one 
 
 Restoring creates a new database from a backup, under a name that must be free: a restore never replaces a database, so drop the database first to put a backup in its place. Restoring and deleting backups need the `admin` role. Grants are not part of a backup; whoever restores gets `manage` on the new database. A backup stays when its database is dropped, until it is deleted.
 
-Backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk: copy `backups/` somewhere else as well. A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
+By default backups sit on the same disk as the databases, so they protect against mistakes, not against losing the disk. `--backups-folder` (or `folder` under `[backups]`) keeps them elsewhere, such as on a second disk or a mounted network share. The server can also back up by itself (decision `backup-schedule`): `every = "24h"` and `at = "03:00"` under `[backups]` back up every database each night at three, and `keep = 7` keeps the newest seven scheduled backups of each, deleting older scheduled ones; backups made by hand are never deleted. Each run is written to the diagnostic log, and counted on the metrics page. See [Backups and restore](guide/backups.md#scheduled-backups). A backup directory is complete once it has its id as its name; directories starting with `~` are unfinished and are removed at start.
 
 ## Upgrading
 
@@ -137,6 +137,8 @@ The server counts, from its start (decision `server-metrics`):
 | `urdr_request_duration_seconds{request}` | How long they took, as a histogram |
 | `urdr_http_requests_total{status}`, `urdr_http_request_duration_seconds` | HTTP API requests by status code, and how long they took |
 | `urdr_database_size_bytes{database}` | Bytes each database's folder takes on disk |
+| `urdr_scheduled_backups_total{database,outcome}` | Scheduled backups by database and outcome (`ok`, `failed`); only with a backup schedule |
+| `urdr_scheduled_backup_last_success_timestamp_seconds{database}` | When the last scheduled backup of each database succeeded, in seconds since 1970 |
 
 Administrators see them in Studio, on the Logs page under Metrics, and any client can read them with `ReadMetrics` (spec/protocol §4d). To let Prometheus read them, start the server with `--metrics-listen 127.0.0.1:9187` (or `listen` under `[metrics]`). The server then answers `GET http://127.0.0.1:9187/metrics` in the Prometheus text format. That listener speaks plain HTTP and asks for no login, so it is off by default; give it an address only your monitoring can reach. The server warns at start if the address is not a loopback one. The page holds no query, document or user name, only database names.
 

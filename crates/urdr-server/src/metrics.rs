@@ -110,6 +110,12 @@ struct Inner {
     /// HTTP API requests by status code.
     http: BTreeMap<u16, u64>,
     http_durations: Histogram,
+    /// Scheduled backups by (database, outcome) (decision
+    /// `backup-schedule`).
+    backups: BTreeMap<(String, &'static str), u64>,
+    /// When each database's last scheduled backup succeeded, in seconds
+    /// since the Unix epoch.
+    backed_up: BTreeMap<String, f64>,
 }
 
 /// The server's counters, shared by every connection.
@@ -183,6 +189,23 @@ impl Metrics {
         let mut inner = self.lock();
         *inner.http.entry(status).or_default() += 1;
         inner.http_durations.observe(elapsed.as_secs_f64());
+    }
+
+    /// Counts a scheduled backup of `database` that succeeded (`ok`) or
+    /// failed, at `at`.
+    pub fn record_backup(&self, database: &str, ok: bool, at: std::time::SystemTime) {
+        let mut inner = self.lock();
+        let outcome = if ok { "ok" } else { "failed" };
+        *inner
+            .backups
+            .entry((database.to_owned(), outcome))
+            .or_default() += 1;
+        if ok {
+            let seconds = at
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0.0, |d| d.as_secs_f64());
+            inner.backed_up.insert(database.to_owned(), seconds);
+        }
     }
 
     /// The counters as the protocol's `Metrics` message (spec/protocol
@@ -320,6 +343,30 @@ impl Metrics {
             inner
                 .http_durations
                 .render(&mut out, "urdr_http_request_duration_seconds", "");
+            if !inner.backups.is_empty() {
+                out.push_str(
+                    "# HELP urdr_scheduled_backups_total Scheduled backups, by database and outcome.\n# TYPE urdr_scheduled_backups_total counter\n",
+                );
+                for ((database, outcome), n) in &inner.backups {
+                    let _ = writeln!(
+                        out,
+                        "urdr_scheduled_backups_total{{database=\"{}\",outcome=\"{outcome}\"}} {n}",
+                        escape(database)
+                    );
+                }
+            }
+            if !inner.backed_up.is_empty() {
+                out.push_str(
+                    "# HELP urdr_scheduled_backup_last_success_timestamp_seconds When the last scheduled backup of each database succeeded.\n# TYPE urdr_scheduled_backup_last_success_timestamp_seconds gauge\n",
+                );
+                for (database, at) in &inner.backed_up {
+                    let _ = writeln!(
+                        out,
+                        "urdr_scheduled_backup_last_success_timestamp_seconds{{database=\"{}\"}} {at:.0}",
+                        escape(database)
+                    );
+                }
+            }
         }
         if let Some(dir) = &self.databases {
             out.push_str(

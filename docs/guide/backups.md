@@ -19,15 +19,28 @@ Decision `database-backup`; full protocol detail in
 
 ## Where backups live
 
-The server keeps backups in its data directory, in `backups/`, one
-folder per database and one subfolder per backup
-(`<data-dir>/backups/<database>/<id>/`). There is no setting for the
-place. A backup stays there until someone deletes it, also after its
-database is dropped.
+The server keeps backups in its backups folder, one folder per database
+and one subfolder per backup (`<backups>/<database>/<id>/`). By default
+that is `backups/` in the data directory. A backup stays there until
+someone deletes it, also after its database is dropped.
 
-Copying backups to another machine or disk is up to you for now: copy
-the backup's folder with your usual tools. Urdr cannot send a backup to a
-client yet.
+A backup on the same disk as the databases protects against mistakes,
+such as a wrong update or a dropped database, but not against losing the
+disk. Put the backups folder somewhere else: a second disk, or a network
+share (NAS) mounted on the server's machine.
+
+```toml
+# urdr.toml
+[backups]
+folder = "/mnt/nas/urdr-backups"
+```
+
+(`urdr serve --backups-folder /mnt/nas/urdr-backups` does the same.) A
+folder you set must exist: the server refuses to start without it, so an
+unmounted share never fills the local disk instead.
+Restore and `urdr upgrade` use the same folder. Urdr cannot send a backup
+to a client yet; to copy one elsewhere, copy its folder with your usual
+tools.
 
 Each backup has an **id** made from the time it was taken, in UTC, such
 as `20261121T054500Z`. Ids sort in the order the backups were made. A
@@ -79,12 +92,49 @@ urdr> \delete-backup dict 20261121T054500Z
 | Protocol | `BackupDatabase`, `ListBackups`, `RestoreDatabase`, `DeleteBackup` |
 | Rust (embedding Urdr) | `Session::backup_database`, `list_backups`, `restore_database`, `delete_backup`, after `Engine::with_backups(folder)`. Without a backups folder these fail with `urdr:NIMP0001`. |
 
+## Scheduled backups
+
+The commonest way to lose data is a backup nobody remembered to make. The
+server can make them by itself (decision `backup-schedule`):
+
+```toml
+# urdr.toml
+[backups]
+folder = "/mnt/nas/urdr-backups"
+every = "24h"     # how often
+at = "03:00"      # the time of day, in the server's timezone
+keep = 7          # scheduled backups kept of each database
+```
+
+That backs up every database each night at three. After each new backup,
+the oldest scheduled ones beyond the newest seven are deleted, so the
+folder holds a week of nights. Backups made by hand (`\backup`, Studio)
+are never deleted by the schedule, nor counted. `databases = ["dict"]`
+backs up only the databases named.
+
+- Writes to a database wait while it is copied, as with any backup;
+  queries go on. Choose a quiet time with `at`.
+- Each scheduled backup is an ordinary backup: `\backups` lists it, and
+  it is restored like any other.
+- Each run is written to the server's diagnostic log
+  (`scheduled backup of dict: 20261129T020000Z, 48211 records, 41.3 MB`),
+  and a failure as an error. With [metrics](monitoring.md) on,
+  `urdr_scheduled_backup_last_success_timestamp_seconds` lets your
+  monitoring warn when a backup is missing.
+- A server started within the minute `at` names backs up at once;
+  otherwise the first backup waits for that time. Without `at`, the first
+  comes `every` after the server starts.
+
+All the settings, with their flags: [Configuration
+reference](configuration.md).
+
 ## How much space it takes
 
 A backup is about the size of the database after compaction: in the
 nightly dictionary benchmark, about 3 times the size of the XML (see
 [How Urdr is measured](measurements.md#disk-size)). Making one also
-needs that much free space while the copy is written.
+needs that much free space while the copy is written. A schedule keeping
+seven needs seven times that, per database.
 
 ## Exporting as plain files
 
