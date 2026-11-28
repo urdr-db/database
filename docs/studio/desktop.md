@@ -93,8 +93,16 @@ tests and `cargo deny` with the repository's `deny.toml`). It builds the
 installers for macOS (one universal app for Apple silicon and Intel),
 Windows (`.msi` and `.exe`) and Linux (`.AppImage`, `.deb` and `.rpm`) when
 a `v*` tag is pushed, or when started by hand from the Actions tab. They
-are kept as the run's artifacts for 14 days; attach them to the GitHub
-release by hand.
+are kept as the run's artifacts for 14 days. On a `v*` tag (a pushed tag,
+or the run **Release** starts for the tag it makes), the workflow's last
+job also attaches them to that tag's GitHub release, waiting up to an hour
+for the release to exist, under plain names: `urdr-studio-VERSION-macos.dmg`,
+`urdr-studio-VERSION-macos.app.tar.gz` (for signing),
+`urdr-studio-VERSION-windows-x64-setup.exe`, `urdr-studio-VERSION-windows-x64.msi`,
+`urdr-studio-VERSION-linux-x86_64.AppImage`, `urdr-studio-VERSION-linux-amd64.deb`
+and `urdr-studio-VERSION-linux-x86_64.rpm`, and adds their lines to the
+release's `SHA256SUMS`. A platform whose build failed is left out and the
+run fails, so it is not missed.
 
 On Linux the app is called **Urdr Studio**, without the ð, and its
 packages `urdr-studio` (`src-tauri/tauri.linux.conf.json`): RPM, and

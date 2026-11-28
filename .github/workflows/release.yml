@@ -572,9 +572,20 @@ jobs:
             notes+=("**Windows binary pending:** the Windows tests or build did not pass in this run. It will be added to this release with the *Release (Windows)* workflow (docs/releasing.md).")
             echo "::warning::Windows did not pass; the release has no Windows binary yet. Add it later with the Release (Windows) workflow."
           fi
+          # The plain-language notes for this version, written before the
+          # release in docs/releases/VERSION.md, come first when there are any.
+          body="$RUNNER_TEMP/notes.md"
+          : > "$body"
+          if gh api "repos/$GITHUB_REPOSITORY/contents/docs/releases/$VERSION.md?ref=$SHA" \
+               -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/written.md" 2> /dev/null; then
+            cat "$RUNNER_TEMP/written.md" >> "$body"
+            printf '\n\n## Downloads\n\n' >> "$body"
+          fi
+          printf '%s\n\n' "${notes[@]}" >> "$body"
+          echo "The Urðr Studio desktop app (macOS, Windows, Linux) is added to this release by the *Desktop app* workflow when its build finishes." >> "$body"
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" \
             --draft "${prerelease[@]}" --verify-tag --title "Urdr $VERSION" \
-            --notes "${notes[*]}"
+            --notes-file "$body"
       # The desktop app's installers, built from the tag for signing on a
       # Mac (scripts/sign-macos.sh). The tag above was made with the
       # workflow's token, which starts no `push` workflows, so the run is

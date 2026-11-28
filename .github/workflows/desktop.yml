@@ -9,7 +9,8 @@ name: Desktop app
 # Installers for macOS, Windows and Linux are built when a `v*` tag is
 # pushed, or by hand from the Actions tab (macOS minutes cost 10x and
 # Windows 2x Linux minutes on private repositories). They are kept as
-# workflow artifacts; see docs/studio/desktop.md for releasing them.
+# workflow artifacts; on a `v*` tag the attach job also puts them on the
+# tag's GitHub release (docs/studio/desktop.md).
 #
 # Signing (decision: unsigned at first). The macOS app is ad-hoc signed,
 # so it runs on Apple silicon, but macOS warns on first open. Once the
@@ -221,3 +222,78 @@ jobs:
             clients/desktop/src-tauri/${{ matrix.out }}/appimage/*.AppImage
             clients/desktop/src-tauri/${{ matrix.out }}/deb/*.deb
             clients/desktop/src-tauri/${{ matrix.out }}/rpm/*.rpm
+
+  # On a release tag, the installers go onto that tag's GitHub release, with
+  # plain names (GitHub would mangle "Urðr Studio_0.5.0_x64-setup.exe") and
+  # their lines in SHA256SUMS. The release is a draft that release.yml makes;
+  # when the tag was pushed by hand both workflows run at once, so this waits
+  # for it. The .app.tar.gz is the input of scripts/sign-macos.sh, which
+  # replaces the unsigned .dmg with a signed one of the same name.
+  attach:
+    name: Attach to the release
+    needs: bundle
+    if: github.ref_type == 'tag' && !cancelled()
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: bundles
+          pattern: urdr-studio-desktop-*
+          merge-multiple: true
+      # Whatever was built is attached; a platform whose build failed is
+      # left out with an error, so the run shows as failed.
+      - name: Name the installers
+        run: |
+          version=${TAG#v}
+          mkdir out
+          missing=0
+          one() { # PATTERN NAME
+            local files
+            mapfile -t files < <(find bundles -type f -name "$1")
+            if [ ${#files[@]} -ne 1 ]; then
+              echo "::error::expected one $1 installer, found ${#files[@]}"
+              missing=1
+              return
+            fi
+            cp "${files[0]}" "out/$2"
+          }
+          one '*.dmg'          "urdr-studio-$version-macos.dmg"
+          one '*.app.tar.gz'   "urdr-studio-$version-macos.app.tar.gz"
+          one '*-setup.exe'    "urdr-studio-$version-windows-x64-setup.exe"
+          one '*.msi'          "urdr-studio-$version-windows-x64.msi"
+          one '*.AppImage'     "urdr-studio-$version-linux-x86_64.AppImage"
+          one '*.deb'          "urdr-studio-$version-linux-amd64.deb"
+          one '*.rpm'          "urdr-studio-$version-linux-x86_64.rpm"
+          ls -l out
+          echo "MISSING=$missing" >> "$GITHUB_ENV"
+          [ -n "$(ls out)" ] || { echo "::error::no installers were built"; exit 1; }
+      - name: Wait for the release
+        run: |
+          for i in $(seq 1 60); do
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1 && exit 0
+            echo "No release for $TAG yet; waiting ($i/60)"
+            sleep 60
+          done
+          echo "::error::no release for $TAG after an hour"
+          exit 1
+      - name: Upload the installers and their checksums
+        run: |
+          cd out
+          gh release upload "$TAG" * --repo "$GITHUB_REPOSITORY" --clobber
+          # Keep the release's own lines, replace any for these files.
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p SHA256SUMS -D ../sums 2> /dev/null || mkdir -p ../sums
+          touch ../sums/SHA256SUMS
+          grep -v ' urdr-studio-.*-\(macos\|windows\|linux\)' ../sums/SHA256SUMS > ../SHA256SUMS || true
+          sha256sum * >> ../SHA256SUMS
+          cat ../SHA256SUMS
+          gh release upload "$TAG" ../SHA256SUMS --repo "$GITHUB_REPOSITORY" --clobber
+          [ "$MISSING" = 0 ] || { echo "::error::some installers are missing from the release; see above"; exit 1; }
