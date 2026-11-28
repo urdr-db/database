@@ -2271,6 +2271,16 @@ whether a turn ran before an earlier one had ended:
   on four threads took 860 ms before and 620 after, against 535 on one
   thread; on four processors, 364 before and 286 after.
 
+  The thread that waited does not copy the table either. A map of
+  more than 32 entries that comes from another thread is read where
+  it is kept (`urdr_xdm::SentMap`): the reader looks a key up in a
+  table of the keys' places that is made once for all threads, and
+  makes a value of its own of an entry when it first reads it. Before,
+  each thread built the whole map again to read a few entries.
+  Numbering 47,000 nodes on four processors: 292 ms before, 269
+  after; with every thread on one processor, 5% over one thread where
+  it was 11%.
+
   A result that is kept only when nothing can tell it from another
   (`memo-unobserved`, every `xsl:function`) is computed where it is
   called, as on one thread. What tells is counted for the thread
