@@ -512,6 +512,18 @@ fn a_folder_collection_goes_through_the_sandbox() {
             );
         }
     }
+    // The message is the same for a closed folder that exists and one
+    // that does not, so it tells nothing about what lies outside.
+    let said = |rel: &str| {
+        let uri = t.uri(rel);
+        let e = run(&s, &format!("uri-collection('{uri}')")).unwrap_err();
+        let path = t.dir.path().canonicalize().unwrap().join(rel);
+        e.message
+            .replace(&uri, "U")
+            .replace(&path.display().to_string(), "P")
+    };
+    assert_eq!(said("closed"), said("absent"));
+    assert!(said("absent").contains("not open to queries"));
     // `..` does not lead out.
     let up = format!("{open}/../closed");
     assert_eq!(
