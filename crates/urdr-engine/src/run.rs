@@ -677,3 +677,188 @@ fn not_implemented(what: &str) -> EngineError {
 fn cancelled() -> EngineError {
     EngineError::new(ErrorCode::CANC0001, "request cancelled by the client")
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+    use std::time::Duration;
+
+    use super::*;
+    use crate::StoreMode;
+    use urdr_security::access::AccessControl;
+    use urdr_security::scram::ScramCredential;
+
+    const A: &str = urdr_security::users::ADMIN_USER;
+
+    /// Searches a full-text index answers, and their answers: over a
+    /// collection, counted and not, and over one document.
+    const QUERIES: &[(&str, &str)] = &[
+        (
+            "string(count(ft:search(collection('d/c')//rec, 'common')))",
+            "5",
+        ),
+        (
+            "string(count(ft:search(doc('d/c/3.xml')//rec, 'common')))",
+            "1",
+        ),
+        ("ft:search(collection('d/c')//rec, 'w2') ! string(@n)", "2"),
+    ];
+
+    /// Database `d` with five documents in collection `c` and a
+    /// full-text index of their `rec` elements.
+    fn setup() -> (tempfile::TempDir, Arc<Resources>) {
+        let dir = tempfile::tempdir().unwrap();
+        let r = Resources::open(
+            dir.path(),
+            Arc::new(AccessControl::in_memory(
+                ScramCredential::new("password", 4096).unwrap(),
+            )),
+            &crate::OpenOptions::default(),
+        )
+        .unwrap();
+        r.create_database(A, "d").unwrap();
+        r.create_collection(A, "d", "c").unwrap();
+        r.create_fulltext_index(
+            A,
+            "d",
+            "c",
+            "words",
+            urdr_fulltext::FullTextDef::elements("rec"),
+        )
+        .unwrap();
+        for n in 0..5 {
+            store(&r, &format!("c/{n}.xml"), n);
+        }
+        (dir, Arc::new(r))
+    }
+
+    fn store(r: &Resources, path: &str, n: usize) {
+        let xml = format!("<rec n=\"{n}\"><t>w{n} common</t></rec>");
+        r.store_document(A, "d", path, StoreMode::Upsert, xml.into(), None)
+            .unwrap();
+    }
+
+    /// `q`'s plan as a query gets it, with its search answered by the
+    /// index, as the index stands now.
+    fn plan(r: &Resources, q: &str) -> Op {
+        let plan = use_path_index(crate::keys::compile(q).unwrap());
+        let plan = r.use_fulltext(A, None, plan, &HashMap::new()).unwrap();
+        assert!(!fulltext_scans(&plan).is_empty(), "{q}: the index answers");
+        plan
+    }
+
+    /// Reads what `plan` needs and evaluates it, as `evaluate_and_save`
+    /// does after planning.
+    fn answer(r: &Arc<Resources>, q: &str, plan: Op) -> String {
+        let request = QueryRequest {
+            query: q.to_owned(),
+            ..QueryRequest::default()
+        };
+        let settings = Settings {
+            limits: QueryLimits::default(),
+            implicit_timezone: 0,
+            deadline: None,
+        };
+        let ran = evaluate(
+            r,
+            A,
+            &request,
+            plan,
+            HashMap::new(),
+            HashMap::new(),
+            settings,
+            &CancelToken::new(),
+            false,
+            None,
+        )
+        .unwrap();
+        let (items, _) = ran.result.unwrap_or_else(|e| panic!("{q}: {e:?}"));
+        items
+            .iter()
+            .map(|i| match i {
+                Item::Atomic(a) => a.as_str().unwrap_or_default().to_owned(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Plans each query, lets `between` change the database, and then
+    /// reads and evaluates them: the answers are the index's.
+    fn planned_then(between: impl FnOnce(&Arc<Resources>)) {
+        let (_dir, r) = setup();
+        let plans: Vec<Op> = QUERIES.iter().map(|(q, _)| plan(&r, q)).collect();
+        between(&r);
+        for ((q, want), plan) in QUERIES.iter().zip(plans) {
+            assert_eq!(answer(&r, q, plan), *want, "{q}");
+        }
+    }
+
+    // The plan is made in one job of the database's thread and the
+    // documents are read in another, so a full-text index the plan chose
+    // can stop answering in between. The search then searches the nodes
+    // directly, and the read must give it the documents to search: before
+    // this was checked, it failed with `FODC0002 "d/c" was not read
+    // before the query ran` (production audit S0, about once in 4,000
+    // queries while others wrote).
+
+    /// As in the audit: a document stored in batches leaves its
+    /// collection's indexes deferred until its entries are added, which
+    /// waits while any transaction is open.
+    #[test]
+    fn a_search_whose_index_a_big_document_defers_reads_the_documents() {
+        planned_then(|r| {
+            // A document stored in batches, as one over
+            // `urdr_catalog::STREAM_MIN_BYTES` is, while a transaction is
+            // open, which stays open until the queries ran.
+            r.call("d", |ctx| {
+                Box::pin(async move {
+                    crate::txns::begin(ctx, A, Duration::from_secs(600)).await?;
+                    ctx.catalog.set_stream_min_bytes(16);
+                    let xml = b"<rec n='9'><t>w9 other words</t></rec>";
+                    crate::resources::in_txn(ctx, async |txn| {
+                        ctx.catalog
+                            .store_xml(txn, "c", "big.xml", xml)
+                            .await
+                            .map_err(crate::resources::catalog_error)
+                    })
+                    .await?;
+                    Ok(())
+                })
+            })
+            .unwrap();
+            let deferred = r
+                .call("d", |ctx| {
+                    Box::pin(async move {
+                        let c = ctx.catalog.collection(&ctx.db.snapshot(), "c").await;
+                        Ok(c.unwrap().unwrap().indexes_deferred)
+                    })
+                })
+                .unwrap();
+            assert!(deferred, "the big document defers the indexes");
+        });
+    }
+
+    /// A bulk import's mark defers the indexes too.
+    #[test]
+    fn a_search_whose_index_a_bulk_import_defers_reads_the_documents() {
+        planned_then(|r| assert!(r.defer_value_index(A, "d", "c").unwrap()));
+    }
+
+    #[test]
+    fn a_search_whose_index_was_dropped_reads_the_documents() {
+        planned_then(|r| r.drop_fulltext_index(A, "d", "c", "words").unwrap());
+    }
+
+    /// A collection's index holds none of its sub-collections' documents,
+    /// which `fn:collection` gives too.
+    #[test]
+    fn a_search_of_a_collection_that_got_a_sub_collection_reads_the_documents() {
+        let (_dir, r) = setup();
+        let (q, _) = QUERIES[0];
+        let plan = plan(&r, q);
+        r.create_collection(A, "d", "c/sub").unwrap();
+        store(&r, "c/sub/x.xml", 7);
+        assert_eq!(answer(&r, q, plan), "6");
+    }
+}

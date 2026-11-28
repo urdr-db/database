@@ -1542,12 +1542,22 @@ pub(crate) async fn read(
         }
     }
 
+    // The searches no index answers now, which search the nodes
+    // directly. The plan chose the index in a job of its own
+    // ([`crate::resources::Resources::use_fulltext`]), so it may have
+    // stopped answering since: a document stored in batches defers the
+    // collection's indexes until its entries are added, and an index can
+    // be dropped. Their documents are read whole below.
+    let mut walked: Vec<&Over> = Vec::new();
     for s in &wanted.searches {
-        if let Some(mut h) = search(catalog, &snapshot, s, &known).await? {
-            // Hits that every one passes can be counted without reading
-            // their nodes.
-            h.counted = s.counted && h.filter.is_none();
-            got.searches.push(h);
+        match search(catalog, &snapshot, s, &known, &wanted.readable).await? {
+            Some(mut h) => {
+                // Hits that every one passes can be counted without
+                // reading their nodes.
+                h.counted = s.counted && h.filter.is_none();
+                got.searches.push(h);
+            }
+            None => walked.push(&s.over),
         }
     }
 
@@ -1622,6 +1632,23 @@ pub(crate) async fn read(
     for c in &wanted.collections {
         if let Some(Ok(paths)) = got.collections.get(c) {
             whole.extend(paths.iter().cloned());
+        }
+    }
+    // A search no index answered walks its documents, as `fn:collection`
+    // and `fn:doc` give them (production audit S0).
+    for over in walked {
+        match over {
+            Over::Collection(c) => {
+                if let Some(Ok(paths)) = got.collections.get(c) {
+                    whole.extend(paths.iter().cloned());
+                }
+            }
+            Over::Doc(d) => {
+                if got.doc_results.get(d).is_some_and(Result::is_ok) {
+                    whole.insert(d.clone());
+                }
+            }
+            Over::Context => {}
         }
     }
     let mut parts: BTreeMap<String, BTreeSet<OrdPath>> = BTreeMap::new();
@@ -1758,22 +1785,25 @@ pub(crate) fn choose_index<'i>(
     fitting.into_iter().next()
 }
 
-/// Answers one full-text search from its index, or `None` when the index
-/// is gone, so the query searches the nodes directly.
+/// Answers one full-text search from its index, or `None` when no index
+/// answers it in `snapshot`, so the query searches the nodes directly.
+///
+/// The plan chose the index in another snapshot
+/// ([`crate::resources::Resources::use_fulltext`]), so everything it
+/// checked there is checked again here: that the index still answers
+/// (not deferred, not dropped, its units unchanged), and that a searched
+/// collection still has no sub-collection the user may read, which its
+/// index would not hold (`readable`, as [`search_collection`] asks).
 async fn search(
     catalog: &urdr_catalog::Catalog<urdr_io::PoolFs>,
     snapshot: &urdr_txn::Snapshot,
     s: &Search,
     known: &Known,
+    readable: &BTreeSet<String>,
 ) -> Result<Option<SearchHits>, EngineError> {
     use crate::resources::{catalog_error, storage_error};
-    let coll = match &s.over {
-        Over::Collection(c) => c.clone(),
-        Over::Doc(d) => match d.rsplit_once('/') {
-            Some((c, _)) => c.to_owned(),
-            None => return Ok(None),
-        },
-        Over::Context => return Ok(None),
+    let Some(coll) = search_collection(&s.over, readable) else {
+        return Ok(None);
     };
     // A bulk import defers the index (decision `bulk-import`): the search
     // reads the text instead until it is built.
