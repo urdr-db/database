@@ -2157,7 +2157,24 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   1. After four milliseconds, the turns handed on are counted for 32
      milliseconds, and what they made (the count of trees and nodes a
      turn takes of its scope, which is the same whichever thread runs
-     the turn). Turns differ, and often by what they build.
+     the turn). Turns differ, and often by what they build. In the
+     same stretch the time the threads *work* is added up: the turns
+     a helper runs, less what it waits for the front; the turns the
+     front runs in place; and the front's handing on of what the
+     helpers gave. If that comes to less than five quarters of the
+     stretch, the threads worked one at a time, and the loop goes on
+     alone at once (step 3) without a trial. That is the loop whose
+     turns each read a document first: nothing is done twice in it,
+     but the work goes from one processor to the next with every
+     turn, and it took up to a quarter longer on several threads than
+     on one (9.6 s, 10.7 s on two and 12.0 s on four for a loop over
+     8,450 files that validates each). A trial of eight turns did not
+     tell that from turns that differ; the sum does, over every turn
+     of the stretch. It now takes 9.7 s, 9.5 s and 9.7 s. Where there
+     are fewer
+     processors than threads a thread that waits for a processor
+     counts as working, so the sum says nothing there and the trial
+     decides.
   2. Then the helpers take no new run, and the front runs turns in
      place for two milliseconds and eight turns at least: the *trial*.
      If the loop got through more divided than the front does alone,
