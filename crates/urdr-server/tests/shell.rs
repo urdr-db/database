@@ -1209,6 +1209,108 @@ fn indexes_in_the_shell() {
 }
 
 #[test]
+fn backups_go_off_the_machine_and_come_back() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let run = |args: &[&str]| shell(&data, live.port, args, None);
+    stdout(&run(&[
+        "-c",
+        "\\create-database d",
+        "-c",
+        "\\create-collection d c",
+        "-c",
+        &format!("\\store d c/a.xml {FIXTURE}"),
+    ]));
+    let made = stdout(&run(&["-c", "\\backup d"]));
+    let id = made["backed up d as ".len()..]
+        .split(':')
+        .next()
+        .unwrap()
+        .to_owned();
+    let folder = dir.path().join("in-shell");
+    let folder_arg = folder.to_str().unwrap();
+    let got = stdout(&run(&[
+        "-c",
+        &format!("\\download-backup d {id} {folder_arg}"),
+    ]));
+    assert!(
+        got.starts_with(&format!("downloaded backup {id} of d to {folder_arg}: ")),
+        "{got}"
+    );
+    assert!(folder.join("backup.json").is_file() && folder.join("database").is_dir());
+    let up = stdout(&run(&["-c", &format!("\\upload-backup {folder_arg} e")]));
+    assert!(
+        up.starts_with(&format!("uploaded backup {id} of e, taken ")),
+        "{up}"
+    );
+    stdout(&run(&["-c", &format!("\\restore e {id} e")]));
+    assert_eq!(stdout(&run(&["-c", "\\ls e"])), "c/\n");
+
+    let urdr = |args: &[&std::ffi::OsStr]| {
+        Command::new(BIN)
+            .arg(args[0])
+            .args(["--host", &format!("localhost:{}", live.port)])
+            .arg("--ca")
+            .arg(data.join("tls").join("server.crt"))
+            .args(&args[1..])
+            .env("URDR_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+    };
+    // `urdr backup` backs up now and downloads; --id takes one there is.
+    let now = dir.path().join("now");
+    let o = urdr(&["backup".as_ref(), "d".as_ref(), now.as_os_str()]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let out = stdout(&o);
+    let mut lines = out.lines();
+    assert!(
+        lines.next().unwrap().starts_with("backed up d as "),
+        "{out}"
+    );
+    assert!(
+        lines.next().unwrap().starts_with("downloaded backup "),
+        "{out}"
+    );
+    let older = dir.path().join("older");
+    let o = urdr(&[
+        "backup".as_ref(),
+        "--id".as_ref(),
+        id.as_ref(),
+        "d".as_ref(),
+        older.as_os_str(),
+    ]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(stdout(&o).starts_with(&format!("downloaded backup {id} of d")));
+    let o = urdr(&["backup".as_ref(), "d".as_ref(), older.as_os_str()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not empty"));
+
+    let o = urdr(&["upload-backup".as_ref(), older.as_os_str(), "f".as_ref()]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    assert!(stdout(&o).starts_with(&format!("uploaded backup {id} of f")));
+    std::fs::write(older.join("stray.txt"), "x").unwrap();
+    let o = urdr(&["upload-backup".as_ref(), older.as_os_str(), "f".as_ref()]);
+    assert_eq!(o.status.code(), Some(2));
+    let listed = stdout(&run(&["-c", "\\backups f"]));
+    assert_eq!(listed.lines().count(), 1, "{listed}");
+}
+
+#[test]
 fn backups_in_the_shell() {
     let (_dir, data) = init();
     let live = serve(&data);

@@ -323,6 +323,22 @@ enum Command {
     /// Writes to the database wait until it finishes, and the copy needs
     /// free disk space while it is made. Needs `manage` on the database.
     Compact(urdr_shell::CompactArgs),
+    /// Copy a backup of a database of a running server into a local
+    /// folder, so it is kept off the server's machine.
+    ///
+    /// Backs the database up now, as `\backup` does, and downloads that
+    /// backup; with --id, downloads a backup the server already has. The
+    /// folder must be new or empty. `urdr upload-backup` brings it back, to
+    /// this server or another. Administrators only. Exits with 2 if it
+    /// failed.
+    Backup(urdr_shell::BackupArgs),
+    /// Copy a backup that `urdr backup` downloaded to a running server.
+    ///
+    /// The server keeps it as a backup of DATABASE, which need not exist,
+    /// with the time it was taken; `\restore` makes a database from it.
+    /// Administrators only. Exits with 2 if it failed; the server then
+    /// keeps nothing of it.
+    UploadBackup(urdr_shell::UploadBackupArgs),
 }
 
 fn main() -> ExitCode {
@@ -338,6 +354,12 @@ fn main() -> ExitCode {
     }
     if let Command::Compact(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::compact_main(args)).unwrap_or(2));
+    }
+    if let Command::Backup(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::backup_main(args)).unwrap_or(2));
+    }
+    if let Command::UploadBackup(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::upload_backup_main(args)).unwrap_or(2));
     }
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
@@ -738,7 +760,12 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             check_backups_folder(&data_dir, &settings.backups_folder)?;
             upgrade_databases(&data_dir, &settings.backups_folder, check)
         }
-        Command::Shell(_) | Command::Import(_) | Command::Export(_) | Command::Compact(_) => Ok(()),
+        Command::Shell(_)
+        | Command::Import(_)
+        | Command::Export(_)
+        | Command::Compact(_)
+        | Command::Backup(_)
+        | Command::UploadBackup(_) => Ok(()),
     }
 }
 

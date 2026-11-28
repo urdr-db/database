@@ -285,6 +285,85 @@ pub(crate) fn server_log_frames(
     })
 }
 
+/// What a `TransferBackup` asks; a READ asks for at most `budget` bytes,
+/// which fit in one frame to the client.
+pub(crate) fn backup_transfer_command(
+    m: v1::TransferBackup,
+    budget: usize,
+) -> Result<crate::backend::BackupTransferCommand, EngineError> {
+    use crate::backend::BackupTransferCommand as C;
+    use v1::BackupTransferAction as A;
+    let v1::TransferBackup {
+        action,
+        database,
+        id,
+        path,
+        offset,
+        length,
+        upload,
+        data,
+        files,
+    } = m;
+    Ok(match A::try_from(action) {
+        Ok(A::ListFiles) => C::ListFiles { database, id },
+        Ok(A::Read) => C::Read {
+            database,
+            id,
+            path,
+            offset,
+            length: usize::try_from(length).unwrap_or(usize::MAX).min(budget),
+        },
+        Ok(A::StartUpload) => C::StartUpload { database },
+        Ok(A::Write) => C::Write {
+            database,
+            upload,
+            path,
+            offset,
+            data,
+        },
+        Ok(A::FinishUpload) => C::FinishUpload {
+            database,
+            upload,
+            files: files
+                .into_iter()
+                .map(|f| urdr_engine::BackupFile {
+                    path: f.path,
+                    size: f.size,
+                })
+                .collect(),
+        },
+        Ok(A::CancelUpload) => C::CancelUpload { database, upload },
+        Ok(A::Unspecified) | Err(_) => {
+            return Err(EngineError::new(
+                ErrorCode::RES0003,
+                "TransferBackup needs an action",
+            ));
+        }
+    })
+}
+
+/// A transfer's answer as `BackupTransfer` on the wire.
+pub(crate) fn backup_transfer(answer: crate::backend::BackupTransferAnswer) -> Message {
+    use crate::backend::BackupTransferAnswer as A;
+    let mut out = v1::BackupTransfer::default();
+    match answer {
+        A::Files(files) => {
+            out.files = files
+                .into_iter()
+                .map(|f| v1::BackupFile {
+                    path: f.path,
+                    size: f.size,
+                })
+                .collect();
+        }
+        A::Data(data) => out.data = data,
+        A::Upload(token) => out.upload = token,
+        A::Backup(b) => out.backup = Some(backup_to_wire(&b)),
+        A::Done => {}
+    }
+    Message::BackupTransfer(out)
+}
+
 /// A backup as `BackupInfo` on the wire (spec/protocol §4c).
 pub(crate) fn backup_to_wire(b: &BackupInfo) -> v1::BackupInfo {
     v1::BackupInfo {

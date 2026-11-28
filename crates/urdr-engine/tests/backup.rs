@@ -332,3 +332,207 @@ fn scheduled_backups_keep_the_newest_and_never_touch_manual_ones() {
     let err = e.scheduled_backup("missing", 2).unwrap_err();
     assert_eq!(err.code.to_string(), "urdr:RES0001", "{err:?}");
 }
+
+/// Copies backup `id` of `db` from `from` into a new upload on `to`, in
+/// pieces of `piece` bytes, last piece first, and finishes it.
+fn copy_backup(
+    from: &Session,
+    to: &Session,
+    db: &str,
+    id: &str,
+    piece: usize,
+) -> urdr_engine::BackupInfo {
+    let files = from.backup_files(db, id).unwrap();
+    let upload = to.start_backup_upload(db).unwrap();
+    for file in &files {
+        let mut pieces = Vec::new();
+        let mut offset = 0u64;
+        loop {
+            let data = from
+                .read_backup_file(db, id, &file.path, offset, piece)
+                .unwrap();
+            if data.is_empty() && offset > 0 {
+                break;
+            }
+            let len = data.len() as u64;
+            pieces.push((offset, data));
+            offset += len;
+            if len == 0 {
+                break;
+            }
+        }
+        assert_eq!(offset, file.size, "{}", file.path);
+        for (offset, data) in pieces.into_iter().rev() {
+            to.write_backup_upload(db, &upload, &file.path, offset, &data)
+                .unwrap();
+        }
+    }
+    to.finish_backup_upload(db, &upload, &files).unwrap()
+}
+
+#[test]
+fn a_copied_backup_restores_on_another_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let there = tempfile::tempdir().unwrap();
+    let (e, f) = (engine(dir.path()), engine(there.path()));
+    let (a, b) = (e.session("admin"), f.session("admin"));
+    fill(&a);
+    let info = a.backup_database("dict").unwrap();
+
+    let files = a.backup_files("dict", &info.id).unwrap();
+    assert!(files.iter().any(|f| f.path == "backup.json"));
+    assert!(
+        files
+            .iter()
+            .all(|f| f.path == "backup.json" || f.path.starts_with("database/"))
+    );
+    assert_eq!(files.iter().map(|f| f.size).sum::<u64>(), info.bytes);
+
+    let copied = copy_backup(&a, &b, "dict", &info.id, 4096);
+    assert_eq!(copied.id, info.id, "the id comes from when it was taken");
+    assert_eq!(
+        (copied.created_unix_millis, copied.records),
+        (info.created_unix_millis, info.records)
+    );
+    assert_eq!(b.list_backups(None).unwrap(), vec![copied.clone()]);
+    b.restore_database("dict", &copied.id, "dict").unwrap();
+    assert_eq!(documents(&b, "dict"), documents(&a, "dict"));
+    assert_eq!(count_entries(&b, "dict"), count_entries(&a, "dict"));
+
+    // Back to the server it came from, beside the original.
+    let again = copy_backup(&b, &a, "dict", &copied.id, 1 << 20);
+    assert_eq!(again.id, format!("{}-2", info.id));
+    assert_eq!(a.list_backups(Some("dict")).unwrap().len(), 2);
+
+    // Reads past the end give nothing.
+    let manifest = files.iter().find(|f| f.path == "backup.json").unwrap();
+    let past = a.read_backup_file("dict", &info.id, "backup.json", manifest.size + 9, 10);
+    assert!(past.unwrap().is_empty());
+}
+
+#[test]
+fn an_upload_must_be_a_whole_backup() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let info = a.backup_database("dict").unwrap();
+    let files = a.backup_files("dict", &info.id).unwrap();
+    let code = |r: Result<urdr_engine::BackupInfo, urdr_engine::EngineError>| {
+        r.unwrap_err().code.to_string()
+    };
+
+    // A file short of its listed size.
+    let upload = a.start_backup_upload("dict").unwrap();
+    for f in &files {
+        let data = a
+            .read_backup_file("dict", &info.id, &f.path, 0, usize::MAX)
+            .unwrap();
+        let keep = if f.path == "backup.json" {
+            data.len()
+        } else {
+            data.len() / 2
+        };
+        a.write_backup_upload("dict", &upload, &f.path, 0, &data[..keep])
+            .unwrap();
+    }
+    assert_eq!(
+        code(a.finish_backup_upload("dict", &upload, &files)),
+        "urdr:RES0003"
+    );
+    a.cancel_backup_upload("dict", &upload).unwrap();
+    let err = a.finish_backup_upload("dict", &upload, &files).unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:RES0001", "{err:?}");
+
+    // Files that hold no backup.
+    let upload = a.start_backup_upload("new").unwrap();
+    a.write_backup_upload("new", &upload, "database/x", 0, b"x")
+        .unwrap();
+    let listed = [urdr_engine::BackupFile {
+        path: "database/x".into(),
+        size: 1,
+    }];
+    assert_eq!(
+        code(a.finish_backup_upload("new", &upload, &listed)),
+        "urdr:RES0003"
+    );
+    a.write_backup_upload("new", &upload, "backup.json", 0, b"{}")
+        .unwrap();
+    let listed = [
+        urdr_engine::BackupFile {
+            path: "backup.json".into(),
+            size: 2,
+        },
+        listed[0].clone(),
+    ];
+    assert_eq!(
+        code(a.finish_backup_upload("new", &upload, &listed)),
+        "urdr:RES0003"
+    );
+
+    // Paths that leave the upload, and tokens that are none.
+    for path in ["../backup.json", "database/../../x", "/tmp/x", "other"] {
+        let err = a
+            .write_backup_upload("new", &upload, path, 0, b"x")
+            .unwrap_err();
+        assert_eq!(err.code.to_string(), "urdr:RES0003", "{path}: {err:?}");
+        let err = a
+            .read_backup_file("dict", &info.id, path, 0, 10)
+            .unwrap_err();
+        assert_eq!(err.code.to_string(), "urdr:RES0003", "{path}: {err:?}");
+    }
+    let err = a
+        .write_backup_upload("new", "../../dict", "backup.json", 0, b"x")
+        .unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:RES0003", "{err:?}");
+    assert!(dir.path().join("databases").read_dir().unwrap().count() > 0);
+
+    // An unfinished upload is gone after a restart, and was never listed.
+    assert_eq!(a.list_backups(None).unwrap(), vec![info]);
+    drop((a, e));
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    let err = a
+        .write_backup_upload("new", &upload, "backup.json", 0, b"{}")
+        .unwrap_err();
+    assert_eq!(err.code.to_string(), "urdr:RES0001", "{err:?}");
+}
+
+#[test]
+fn only_administrators_copy_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let e = engine(dir.path());
+    let a = e.session("admin");
+    fill(&a);
+    let info = a.backup_database("dict").unwrap();
+    a.create_user("m", "a long password").unwrap();
+    a.grant_user(
+        "m",
+        Grant::Database {
+            database: "dict".into(),
+            privilege: Privilege::Manage,
+        },
+    )
+    .unwrap();
+    let m = e.session("m");
+    // A manager may make and list the backup, but not take its data away
+    // nor bring one in.
+    assert_eq!(m.list_backups(None).unwrap(), vec![info.clone()]);
+    let upload = a.start_backup_upload("dict").unwrap();
+    let errors = [
+        m.backup_files("dict", &info.id).map(drop).unwrap_err(),
+        m.read_backup_file("dict", &info.id, "backup.json", 0, 10)
+            .map(drop)
+            .unwrap_err(),
+        m.start_backup_upload("dict").map(drop).unwrap_err(),
+        m.write_backup_upload("dict", &upload, "backup.json", 0, b"{}")
+            .unwrap_err(),
+        m.finish_backup_upload("dict", &upload, &[])
+            .map(drop)
+            .unwrap_err(),
+        m.cancel_backup_upload("dict", &upload).unwrap_err(),
+    ];
+    for err in errors {
+        assert_eq!(err.code.to_string(), "urdr:PERM0001", "{err:?}");
+    }
+}

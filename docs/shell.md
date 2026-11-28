@@ -86,6 +86,8 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\backups [DB]` | list the backups you may see, of DB or of every database: database, id, when it was taken (UTC), records and size |
 | `\restore DB ID NAME` | create database NAME from backup ID of DB; NAME must not exist, so a restore never replaces a database. Administrators only |
 | `\delete-backup DB ID` | delete a backup. Administrators only |
+| `\download-backup DB ID FOLDER` | copy backup ID of DB from the server into a new or empty local FOLDER ([guide](guide/backups.md#copying-a-backup-to-another-machine)). Administrators only |
+| `\upload-backup FOLDER DB` | copy a downloaded backup from local FOLDER to the server, as a backup of DB to restore. Administrators only |
 | `\log [N \| all \| after ID]` | show the server log: the newest N entries (20 without N), every entry the server keeps, or those after entry ID, oldest first. One line per entry (id, time in UTC, user and address, request, what it named, how it ended, how long it took, the error), then a query's text, indented. An HTTP API request shows as the request that does the same, followed by `(http METHOD PATH STATUS)` (protocol 1.13). Reading the log is not itself logged. Administrators only (decision `server-log`) |
 | `\metrics` | show what the server has counted since it started: connections, requests by kind and outcome with their average time, HTTP API answers by status, database sizes. Administrators only; needs protocol 1.3 (decision `server-metrics`, guide page [Monitoring](guide/monitoring.md)) |
 | `\max-query-cores [N\|default]` | show the most threads one query or transformation may use on this server and where the number comes from (the server's configuration, an administrator, or the default); with N, 1 to 64, set it for every request that starts afterwards; with `default`, forget the number set. The server keeps it over a restart. A number of the server's configuration holds over it, and setting one is then refused. Administrators only; needs protocol 1.17 (decision `kept-limits`, guide page [Changing the threads of a query](guide/security.md#changing-the-threads-of-a-query-while-the-server-runs)). `\cores N` asks for fewer in this session |
@@ -210,6 +212,17 @@ URDR_PASSWORD=... urdr compact --ca server.crt dict
 ```
 
 It prints one line with the records copied and the data file's size before and after, and exits with 0, or with 2 and the error on standard error. It needs `manage` on the database, and free disk space for the copy while it is made. Writes to that database wait until it finishes; queries go on. `\compact DB` in the shell does the same, and embedding programs call `Session::compact_database`.
+
+## Copying a backup to another machine
+
+`urdr backup DATABASE FOLDER` backs a database up on the server and downloads that backup into a new or empty local folder; with `--id ID` it downloads a backup the server already has. `urdr upload-backup FOLDER DATABASE` sends such a folder to a server, which keeps it as a backup of DATABASE, to restore with `\restore` (decision `backup-transfer`). Both are for administrators, print one line for each step, and exit with 0, or with 2 and the error on standard error:
+
+```sh
+URDR_PASSWORD=... urdr backup --ca server.crt dict ./dict-2026-11-28
+URDR_PASSWORD=... urdr upload-backup --host other:7878 --ca other.crt ./dict-2026-11-28 dict
+```
+
+In the shell, `\download-backup DB ID FOLDER` and `\upload-backup FOLDER DB` do the same for a backup that exists. See [Backups and restore](guide/backups.md#copying-a-backup-to-another-machine).
 
 `crates/urdr-server/tests/shell.rs` runs the slice 1 scenario this way against a live server, including a restart.
 

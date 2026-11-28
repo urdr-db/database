@@ -1156,6 +1156,13 @@ async fn dispatch<B: Backend>(
                 }
             }
         }
+        Message::TransferBackup(m) => match admin::backup_transfer_command(m, ctx.piece_size()) {
+            Ok(command) => spawn_list(rid, started, ctx, move |b, u, _| {
+                b.transfer_backup(u, command)
+                    .map(|answer| vec![admin::backup_transfer(answer)])
+            }),
+            Err(e) => finish(rid, ctx, Err(e)).await,
+        },
         Message::ListCollection(m)
             if m.transaction != 0 && ctx.minor >= LIST_IN_TRANSACTION_MINOR =>
         {
@@ -1227,6 +1234,7 @@ fn is_request(ty: FrameType) -> bool {
             | FrameType::ManageSchemas
             | FrameType::ManageSandbox
             | FrameType::ManageLimits
+            | FrameType::TransferBackup
             | FrameType::CreateToken
             | FrameType::RevokeToken
     )

@@ -1638,6 +1638,87 @@
         "mostQueryCores": 64
       },
       "frame": "0000000e7c00000000210802180220042840"
+    },
+    {
+      "name": "transfer-backup-read",
+      "requestId": 35,
+      "type": "FRAME_TYPE_TRANSFER_BACKUP",
+      "message": {
+        "action": "BACKUP_TRANSFER_ACTION_READ",
+        "database": "dictionaries",
+        "id": "20261121T020000Z",
+        "path": "database/data.urdr",
+        "offset": "1048576",
+        "length": 1048576
+      },
+      "frame": "000000447d00000000230802120c64696374696f6e61726965731a103230323631313231543032303030305a221264617461626173652f646174612e757264722880804030808040"
+    },
+    {
+      "name": "transfer-backup-write",
+      "requestId": 36,
+      "type": "FRAME_TYPE_TRANSFER_BACKUP",
+      "message": {
+        "action": "BACKUP_TRANSFER_ACTION_WRITE",
+        "database": "dictionaries",
+        "path": "backup.json",
+        "upload": "0123456789abcdef0123456789abcdef",
+        "data": "eyJyZWNvcmRzIjoxfQ=="
+      },
+      "frame": "000000547d00000000240804120c64696374696f6e6172696573220b6261636b75702e6a736f6e3a203031323334353637383961626364656630313233343536373839616263646566420d7b227265636f726473223a317d"
+    },
+    {
+      "name": "transfer-backup-finish-upload",
+      "requestId": 37,
+      "type": "FRAME_TYPE_TRANSFER_BACKUP",
+      "message": {
+        "action": "BACKUP_TRANSFER_ACTION_FINISH_UPLOAD",
+        "database": "dictionaries",
+        "upload": "0123456789abcdef0123456789abcdef",
+        "files": [
+          {
+            "path": "backup.json",
+            "size": "48"
+          },
+          {
+            "path": "database/data.urdr",
+            "size": "2097152"
+          }
+        ]
+      },
+      "frame": "000000647d00000000250805120c64696374696f6e61726965733a2030313233343536373839616263646566303132333435363738396162636465664a0f0a0b6261636b75702e6a736f6e10304a190a1264617461626173652f646174612e757264721080808001"
+    },
+    {
+      "name": "backup-transfer-files",
+      "requestId": 38,
+      "type": "FRAME_TYPE_BACKUP_TRANSFER",
+      "message": {
+        "files": [
+          {
+            "path": "backup.json",
+            "size": "48"
+          },
+          {
+            "path": "database/data.urdr",
+            "size": "2097152"
+          }
+        ]
+      },
+      "frame": "000000327e00000000260a0f0a0b6261636b75702e6a736f6e10300a190a1264617461626173652f646174612e757264721080808001"
+    },
+    {
+      "name": "backup-transfer-backup",
+      "requestId": 37,
+      "type": "FRAME_TYPE_BACKUP_TRANSFER",
+      "message": {
+        "backup": {
+          "database": "dictionaries",
+          "id": "20261121T020000Z",
+          "createdUnixMillis": "1795226400000",
+          "records": "120310",
+          "bytes": "2097200"
+        }
+      },
+      "frame": "000000387e000000002522300a0c64696374696f6e617269657312103230323631313231543032303030305a1880ead3de9f3420f6ab0728b0808001"
     }
   ]
 }

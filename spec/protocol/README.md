@@ -126,6 +126,8 @@ Frame types:
 | 118 | `CreateRangeIndex` | client → server, from 1.10 | client-chosen, non-zero |
 | 119 | `DropRangeIndex` | client → server, from 1.10 | client-chosen, non-zero |
 | 120 | `SetCollectionSettings` | client → server, from 1.10 | client-chosen, non-zero |
+| 125 | `TransferBackup` | client → server, from 1.19 | client-chosen, non-zero |
+| 126 | `BackupTransfer` | server → client, from 1.19 | that of the `TransferBackup` |
 | 127 | `Error` | server → client | that of the failed request, or 0 |
 
 Ranges 22–31 (more query messages such as `Prepare` and `Cursor`), 32–47 (transactions) and 96–111 (change streams) are reserved for later packages.
@@ -314,12 +316,22 @@ A **backup** is a packed copy of one database's newest committed data, taken at 
 | `ListBackups` | nothing; see below | one or more `BackupList`, then `ResourceDone` |
 | `RestoreDatabase` | the `admin` role | `ResourceDone` |
 | `DeleteBackup` | the `admin` role | `ResourceDone` |
+| `TransferBackup` (from 1.19) | the `admin` role | one `BackupTransfer`, then `ResourceDone` |
 
 - **Backing up.** Writes to the database wait while the copy is made; reads go on. `DatabaseBackedUp` is sent once the backup is durable and carries its `BackupInfo`. A failed backup leaves nothing behind and the database as it was. `Cancel` does not stop a backup once it has started.
 - **Ids.** The server names each backup with an `id` that is unique among the backups of that database and sorts in the order they were made. Clients treat it as opaque. A backup is addressed by the database name and its id.
 - **Listing.** An administrator (the `admin` role) sees every backup; any other user sees the backups of the databases they may currently manage. With `ListBackups.database` set, only that database's backups are listed. The list is ordered by database name, then id; a long list may be split over several frames, and the client concatenates them.
 - **Restoring** creates the database `RestoreDatabase.name` from the backup, as it was when the copy was taken. The name must not exist (`urdr:RES0002`): a restore never replaces a database, so to put a backup in place of a database, drop the database first. Grants are not part of a backup: the caller gets `MANAGE` on the restored database, as on any database they create, and nobody else gets anything. Only administrators may restore or delete backups, because a backup can hold data whose grants were since removed, and `MANAGE_USERS` alone must not reach data its holder was never granted.
 - **Errors.** An unknown database or backup id fails with `urdr:RES0001`, a malformed name with `urdr:RES0003`.
+- **Copying a backup** (from 1.19, decision `backup-transfer`). `TransferBackup` copies a backup's files to the client, or a client's copy back to a server, so that a backup can be kept off the server's machine. A backup is the file `backup.json` and the files under `database/`; a file's `path` names it inside the backup with `/` between the parts. Each `action` is one request, so a client may keep several in flight:
+  - `LIST_FILES` answers with `files`: every file of backup `id` of `database`, with its `size`.
+  - `READ` answers with `data`: at most `length` bytes of file `path` from `offset`. It holds fewer at the end of the file, and fewer when more would not fit in a frame of the size the client accepts; a client asks again for the rest. At or past the end of the file it holds none.
+  - `START_UPLOAD` answers with `upload`, a token naming a new upload for `database`, which need not exist. The upload is no backup yet: `ListBackups` does not list it, and a server MAY remove an unfinished one when it restarts (Urdr does).
+  - `WRITE` writes `data` into file `path` of upload `upload`, from `offset`, creating the file and its folders as needed. Pieces may come in any order.
+  - `FINISH_UPLOAD` checks that the upload holds exactly `files`, with those sizes, and that it is a backup: a `backup.json` saying when it was taken, and `database/`. It then becomes a backup of `database` and the answer's `backup` is its `BackupInfo`: its `id` comes from the time it was taken, and it counts as made by hand, so a server's schedule never deletes it. If the check fails, nothing becomes a backup and the upload stays, to be written again or cancelled.
+  - `CANCEL_UPLOAD` drops upload `upload` and what was written into it.
+
+  Every action needs the `admin` role (`urdr:PERM0001`), as restoring does: a backup holds a whole database, whatever its grants. A `path` that is not `backup.json` or under `database/`, or that has an empty, `.` or `..` part, or a `\`, `:` or other character some file system cannot hold, fails with `urdr:RES0003`, as do a malformed `upload` token, a missing action and an upload that fails the check. An unknown backup, file or upload fails with `urdr:RES0001`; a server without a backups folder fails with `urdr:NIMP0001`.
 
 ## 4d. Server log
 
@@ -494,3 +506,4 @@ Within major version 1, the following are allowed in a minor version: new fields
 | 1.16 | The threads of one request (§4, decision `query-cores`): `Execute.cores` and `Transform.cores` |
 | 1.17 | The limit administrators set (§4d, decision `kept-limits`): `ManageLimits` and `LimitsState` (frame types 123 and 124) |
 | 1.18 | Listing in a transaction (§4, decision `xml-export`): `ListCollection.transaction` |
+| 1.19 | Copying backups (§4c, decision `backup-transfer`): `TransferBackup` and `BackupTransfer` (frame types 125 and 126), `BackupFile` and the enum `BackupTransferAction` |

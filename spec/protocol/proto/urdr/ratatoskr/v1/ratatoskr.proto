@@ -142,6 +142,10 @@ enum FrameType {
   // (request id chosen by the client).
   FRAME_TYPE_MANAGE_LIMITS = 123;  // client -> server
   FRAME_TYPE_LIMITS_STATE = 124;   // server -> client
+  // Copying a backup to and from a client, from 1.19 (request id chosen by
+  // the client).
+  FRAME_TYPE_TRANSFER_BACKUP = 125;  // client -> server
+  FRAME_TYPE_BACKUP_TRANSFER = 126;  // server -> client
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -1188,6 +1192,73 @@ message RestoreDatabase {
 message DeleteBackup {
   string database = 1;
   string id = 2;
+}
+
+// Copying a backup to and from a client (protocol 1.19, decision
+// `backup-transfer`). A backup is a folder of files: `backup.json` and the
+// files under `database/`. A client lists them, reads each in pieces and
+// writes them into a folder of its own; to bring one back, it starts an
+// upload, writes each file in pieces, and finishes it, which keeps the
+// files as a new backup of `database`, restored as any other. Every step
+// is a request of its own, so a client can keep a few in flight and pick
+// up where it stopped. Everything here needs the `admin` role: a backup is
+// a whole database as it was (decision `database-backup`).
+enum BackupTransferAction {
+  BACKUP_TRANSFER_ACTION_UNSPECIFIED = 0;
+  // The files of backup `id` of `database`, with their sizes.
+  BACKUP_TRANSFER_ACTION_LIST_FILES = 1;
+  // At most `length` bytes of file `path` of backup `id` of `database`,
+  // from `offset`: fewer when the file ends, or when they would not fit in
+  // a frame the client takes. None at or past the end.
+  BACKUP_TRANSFER_ACTION_READ = 2;
+  // Starts an upload of a backup of `database`; answers with its `upload`.
+  // The database need not exist.
+  BACKUP_TRANSFER_ACTION_START_UPLOAD = 3;
+  // Writes `data` into file `path` of upload `upload` of `database`, from
+  // `offset`, creating the file and its folders as needed.
+  BACKUP_TRANSFER_ACTION_WRITE = 4;
+  // Ends upload `upload` of `database`: its files must be exactly `files`,
+  // with those sizes, and hold a backup. Answers with the new backup's
+  // `backup`, under an id of its own, with the time it was taken.
+  BACKUP_TRANSFER_ACTION_FINISH_UPLOAD = 5;
+  // Drops upload `upload` of `database` and what it wrote.
+  BACKUP_TRANSFER_ACTION_CANCEL_UPLOAD = 6;
+}
+
+// One file of a backup.
+message BackupFile {
+  // Its path inside the backup, with `/` between the parts, such as
+  // "backup.json" or "database/data.urdr".
+  string path = 1;
+  uint64 size = 2;
+}
+
+// Does `action`, with the fields its comment names. Answered with one
+// BackupTransfer, then ResourceDone; or Error: urdr:PERM0001 without the
+// `admin` role; urdr:RES0001 for an unknown backup, file or upload;
+// urdr:RES0003 for a malformed name, id or path, or an upload whose files
+// are not `files` or hold no backup; urdr:NIMP0001 without a backups
+// folder.
+message TransferBackup {
+  BackupTransferAction action = 1;
+  string database = 2;
+  string id = 3;
+  string path = 4;
+  uint64 offset = 5;
+  uint32 length = 6;
+  string upload = 7;
+  bytes data = 8;
+  repeated BackupFile files = 9;
+}
+
+// What a TransferBackup gave: for LIST_FILES `files`, for READ `data`, for
+// START_UPLOAD `upload`, for FINISH_UPLOAD `backup`; nothing for the
+// others.
+message BackupTransfer {
+  repeated BackupFile files = 1;
+  bytes data = 2;
+  string upload = 3;
+  BackupInfo backup = 4;
 }
 
 // ---------------------------------------------------------------------------

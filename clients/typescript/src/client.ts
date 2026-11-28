@@ -16,6 +16,7 @@ import {
   METRICS_MINOR,
   SCHEMAS_MINOR,
   LIMITS_MINOR,
+  BACKUP_TRANSFER_MINOR,
   LIST_IN_TRANSACTION_MINOR,
   SANDBOX_MINOR,
   TOKENS_MINOR,
@@ -637,6 +638,14 @@ export interface BackupInfo {
   records: number;
   /** Size of the backup's files, in bytes. */
   bytes: number;
+}
+
+/** One file of a backup (decision `backup-transfer`). */
+export interface BackupFile {
+  /** Its path inside the backup, parts joined with `/`: `backup.json`, or one under `database/`. */
+  path: string;
+  /** Its size in bytes. */
+  size: number;
 }
 
 function backupFromWire(b: v1.BackupInfo): BackupInfo {
@@ -1927,6 +1936,110 @@ export class Client {
   /** Deletes backup `id` of `database`. Needs `manage-users`. */
   deleteBackup(database: string, id: string): Promise<void> {
     return this.resource(v1.FrameType.DELETE_BACKUP, { database, id });
+  }
+
+  /**
+   * The files of backup `id` of `database`, with their sizes (protocol
+   * 1.19, decision `backup-transfer`). `downloadBackup` in the Node.js
+   * entry point copies them all into a folder. Administrators only.
+   */
+  async backupFiles(database: string, id: string): Promise<BackupFile[]> {
+    const t = await this.transferBackup({ action: v1.BackupTransferAction.LIST_FILES, database, id });
+    return t.files.map((f) => ({ path: f.path, size: Number(f.size) }));
+  }
+
+  /**
+   * At most `length` bytes of file `path` of backup `id` of `database`, from
+   * `offset`: fewer at the end of the file or when they would not fit in
+   * one frame, none past the end. Administrators only.
+   */
+  async readBackupFile(database: string, id: string, path: string, offset: number, length: number): Promise<Uint8Array> {
+    const t = await this.transferBackup({
+      action: v1.BackupTransferAction.READ,
+      database,
+      id,
+      path,
+      offset: BigInt(offset),
+      length,
+    });
+    return t.data;
+  }
+
+  /**
+   * Starts an upload of a backup of `database`, which need not exist on
+   * this server, and resolves to its token. Administrators only.
+   */
+  async startBackupUpload(database: string): Promise<string> {
+    const t = await this.transferBackup({ action: v1.BackupTransferAction.START_UPLOAD, database });
+    return t.upload;
+  }
+
+  /**
+   * Writes `data` into file `path` of upload `upload` of `database`, from
+   * `offset`; pieces may go in any order. Administrators only.
+   */
+  async writeBackupUpload(database: string, upload: string, path: string, offset: number, data: Uint8Array): Promise<void> {
+    await this.transferBackup({
+      action: v1.BackupTransferAction.WRITE,
+      database,
+      upload,
+      path,
+      offset: BigInt(offset),
+      data,
+    });
+  }
+
+  /**
+   * Ends upload `upload` of `database`: its files must be exactly `files`,
+   * with their sizes, and hold a backup. Resolves to the backup it became,
+   * with an id from the time it was taken; it counts as made by hand, so no
+   * schedule deletes it. Administrators only.
+   */
+  async finishBackupUpload(database: string, upload: string, files: BackupFile[]): Promise<BackupInfo> {
+    const t = await this.transferBackup({
+      action: v1.BackupTransferAction.FINISH_UPLOAD,
+      database,
+      upload,
+      files: files.map((f) => ({ path: f.path, size: BigInt(f.size) })),
+    });
+    if (!t.backup) throw new Error("the server sent no backup");
+    return backupFromWire(t.backup);
+  }
+
+  /** Drops upload `upload` of `database` and what it wrote. Administrators only. */
+  async cancelBackupUpload(database: string, upload: string): Promise<void> {
+    await this.transferBackup({ action: v1.BackupTransferAction.CANCEL_UPLOAD, database, upload });
+  }
+
+  private transferBackup(
+    init: MessageInitShape<(typeof MESSAGE_SCHEMAS)[v1.FrameType.TRANSFER_BACKUP]>,
+  ): Promise<v1.BackupTransfer> {
+    const v = this.welcome?.version;
+    if (v && v.major === 1 && v.minor < BACKUP_TRANSFER_MINOR) {
+      return Promise.reject(
+        new Error(
+          `the server speaks protocol ${v.major}.${v.minor}, which cannot copy backups; that needs 1.${BACKUP_TRANSFER_MINOR}`,
+        ),
+      );
+    }
+    return new Promise((resolve, reject) => {
+      let answer: v1.BackupTransfer | undefined;
+      this.request(v1.FrameType.TRANSFER_BACKUP, init, {
+        onFrame: (f) => {
+          if (f.type === v1.FrameType.BACKUP_TRANSFER) {
+            answer = f.message as v1.BackupTransfer;
+            return false;
+          }
+          if (f.type === v1.FrameType.RESOURCE_DONE) {
+            if (answer) resolve(answer);
+            else reject(new Error("the server sent no BackupTransfer"));
+            return true;
+          }
+          return false;
+        },
+        onError: reject,
+      });
+    });
   }
 
   /**
