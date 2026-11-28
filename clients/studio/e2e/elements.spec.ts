@@ -60,6 +60,12 @@ const SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
 
 const DOC = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd">Dear <name>Ann</name> and all</p>`;
 
+/** A list of people that another document points into. */
+const PERSONS = `<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body><listPerson>
+<person xml:id="cy"/>
+<person xml:id="dee"/>
+</listPerson></body></text></TEI>`;
+
 async function openDoc(page: Page) {
   const c = await connect({
     port: Number(process.env.URDR_PORT),
@@ -72,6 +78,7 @@ async function openDoc(page: Page) {
     await c.createCollection("elements", "box");
     await c.storeDocument("elements", "box/p.xsd", SCHEMA);
     await c.storeDocument("elements", "box/one.xml", DOC);
+    await c.storeDocument("elements", "box/persons.xml", PERSONS);
   }
   await c.close();
 
@@ -287,6 +294,25 @@ test("TEI id links: go to an id, find its pointers, rename it with them; Evaluat
   await xpath.fill("//persName[");
   await xpath.press("Enter");
   await expect(checks.getByRole("alert")).toBeVisible();
+});
+
+test("TEI id links into another document: F12 on persons.xml#dee opens it at the id", async ({ page }) => {
+  await openDoc(page);
+  const status = page.locator(".statusline");
+  const doc = `<TEI xmlns="http://www.tei-c.org/ns/1.0"><text><body><p><persName ref="persons.xml#dee">Dee</persName> and <persName ref="persons.xml#nobody">X</persName></p></body></text></TEI>`;
+
+  // A pointer to an id the other document lacks says so, and stays.
+  await setDoc(page, doc, 'ref="persons.xml#no');
+  await page.keyboard.press("F12");
+  await expect(status).toContainText("No element in persons.xml has the id nobody");
+
+  // F12 on the pointer opens the document next to this one, at the id.
+  await setDoc(page, doc, 'ref="persons.xml#d');
+  await page.keyboard.press("F12");
+  await expect(page.getByRole("tab", { name: /persons\.xml/ })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("textbox", { name: "Document" })).toContainText('xml:id="dee"');
+  await expect(status).toContainText("Ln 3");
+  await expect(status).toContainText(`Col ${'<person xml:id="'.length + 1}`);
 });
 
 test("quick fixes for schema problems: a required attribute, an element the parent does not allow", async ({ page }) => {
