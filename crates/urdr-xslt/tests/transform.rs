@@ -4394,3 +4394,220 @@ fn a_document_at_hand_is_given_through_the_stylesheets_own_document_sets() {
         }
     }
 }
+
+#[test]
+fn greek_letters_count_the_final_sigma_unless_the_language_is_greek() {
+    // Decision `greek-numbering-final-sigma`: `format="α"` runs through
+    // the 25 code points from α to ω, the final sigma among them, as the
+    // other processors number; with a Greek `lang` it is the alphabet of
+    // 24 letters. Upper case has no final sigma either way.
+    let number = |attributes: &str| {
+        run(
+            &format!(
+                r#"<xsl:template match="/"><out><xsl:number value="17, 18, 19, 25, 26" {attributes}/></out></xsl:template>"#
+            ),
+            "<a/>",
+        )
+    };
+    assert_eq!(number(r#"format="α""#), "<out>ρ.ς.σ.ω.αα</out>");
+    assert_eq!(number(r#"format="α" lang="en""#), "<out>ρ.ς.σ.ω.αα</out>");
+    assert_eq!(number(r#"format="α" lang="el""#), "<out>ρ.σ.τ.αα.αβ</out>");
+    assert_eq!(
+        number(r#"format="α" lang="el-GR""#),
+        "<out>ρ.σ.τ.αα.αβ</out>"
+    );
+    assert_eq!(number(r#"format="Α""#), "<out>Ρ.Σ.Τ.ΑΑ.ΑΒ</out>");
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/"><out>{format-integer(18, 'α')} {format-integer(18, 'α', 'el')} {format-integer(0, 'α')}</out></xsl:template>"#,
+            "<a/>",
+        ),
+        "<out>ς σ 0</out>"
+    );
+}
+
+#[test]
+fn try_without_rollback_cannot_take_back_what_it_wrote() {
+    // Decision `try-without-rollback`: with `rollback-output="no"`, in
+    // final output state, what an instruction of the `xsl:try` delivers
+    // is written when the instruction ends. An error after that, which
+    // an `xsl:catch` of this `xsl:try` would catch, is `XTDE3530`.
+    let one = |content: &str| {
+        let fails = r#"<xsl:try rollback-output="no"><a/><xsl:sequence select="1 div 0"/><xsl:catch>caught {local-name-from-QName($err:code)}</xsl:catch></xsl:try>"#;
+        run(
+            &format!(
+                r#"<xsl:function name="f:fn" xmlns:f="urn:f" xmlns:err="http://www.w3.org/2005/xqt-errors">{fails}</xsl:function>
+                   <xsl:template name="t" xmlns:err="http://www.w3.org/2005/xqt-errors">{fails}</xsl:template>
+                   <xsl:template match="/" xmlns:err="http://www.w3.org/2005/xqt-errors" xmlns:f="urn:f">
+                     <out xsl:exclude-result-prefixes="err f"><xsl:try>{content}<xsl:catch>outer {{local-name-from-QName($err:code)}}</xsl:catch></xsl:try></out>
+                   </xsl:template>"#
+            ),
+            "<a/>",
+        )
+    };
+    let code = "{local-name-from-QName($err:code)}";
+    let inner = |attributes: &str, body: &str, catch: &str| {
+        format!(
+            r#"<xsl:try rollback-output="no" {attributes}>{body}<xsl:catch {catch}>caught {code}</xsl:catch></xsl:try>"#
+        )
+    };
+    let cases = [
+        // Nothing written yet: caught as with rollback.
+        (
+            "nothing written",
+            inner("", r#"<xsl:sequence select="1 div 0"/>"#, ""),
+            "caught FOAR0001",
+        ),
+        (
+            "instructions that deliver nothing",
+            inner(
+                "",
+                r#"<xsl:if test="false()"><a/></xsl:if><xsl:sequence select="()"/><xsl:sequence select="1 div 0"/>"#,
+                "",
+            ),
+            "caught FOAR0001",
+        ),
+        (
+            "a variable that fails first",
+            inner(
+                "",
+                r#"<xsl:variable name="z" select="1 div 0"/><c>{$z}</c><d/>"#,
+                "",
+            ),
+            "caught FOAR0001",
+        ),
+        // An error inside the first instruction that delivers anything:
+        // the instruction has not ended, so nothing of it is written.
+        (
+            "inside one instruction",
+            inner(
+                "",
+                r#"<xsl:for-each select="1 to 3"><i>{1 div (2 - .)}</i></xsl:for-each>"#,
+                "",
+            ),
+            "caught FOAR0001",
+        ),
+        // Written, then an error: it cannot be taken back.
+        (
+            "after an element",
+            inner("", r#"<a/><xsl:sequence select="1 div 0"/>"#, ""),
+            "outer XTDE3530",
+        ),
+        (
+            "after an element, the code named",
+            inner(
+                "",
+                r#"<a/><xsl:sequence select="1 div 0"/>"#,
+                r#"errors="err:FOAR0001""#,
+            ),
+            "outer XTDE3530",
+        ),
+        (
+            "a variable that fails after output",
+            inner(
+                "",
+                r#"<xsl:variable name="a" select="1"/><b>{$a}</b><xsl:variable name="z" select="$a div 0"/><c>{$z}</c>"#,
+                "",
+            ),
+            "outer XTDE3530",
+        ),
+        (
+            "a called template is in final output state too",
+            r#"<xsl:call-template name="t"/>"#.to_owned(),
+            "outer XTDE3530",
+        ),
+        // An error no clause of this xsl:try names passes as it is.
+        (
+            "a code the clause does not name",
+            inner(
+                "",
+                r#"<a/><xsl:sequence select="1 div 0"/>"#,
+                r#"errors="err:FODC0002""#,
+            ),
+            "outer FOAR0001",
+        ),
+        // An xsl:try inside catches its own errors first.
+        (
+            "an inner xsl:try",
+            inner(
+                "",
+                r#"<a/><xsl:try><b/><xsl:sequence select="1 div 0"/><xsl:catch>inner</xsl:catch></xsl:try>"#,
+                "",
+            ),
+            "<a/>inner",
+        ),
+        // Temporary output state, the select form and conditional
+        // content deliver the result whole, so the error is caught.
+        (
+            "in a variable",
+            format!(
+                r#"<xsl:variable name="v">{}</xsl:variable><xsl:copy-of select="$v"/>"#,
+                inner("", r#"<a/><xsl:sequence select="1 div 0"/>"#, "")
+            ),
+            "caught FOAR0001",
+        ),
+        (
+            "in a function",
+            r#"<xsl:copy-of select="f:fn()"/>"#.to_owned(),
+            "caught FOAR0001",
+        ),
+        (
+            "a template called from a variable",
+            r#"<xsl:variable name="v"><xsl:call-template name="t"/></xsl:variable><xsl:copy-of select="$v"/>"#
+                .to_owned(),
+            "caught FOAR0001",
+        ),
+        (
+            "the select form",
+            inner(r#"select="1, 2, 1 div 0""#, "", ""),
+            "caught FOAR0001",
+        ),
+        (
+            "with xsl:on-empty",
+            inner(
+                "",
+                r#"<a/><xsl:sequence select="1 div 0"/><xsl:on-empty>none</xsl:on-empty>"#,
+                "",
+            ),
+            "caught FOAR0001",
+        ),
+        // Without an error everything is delivered in order.
+        (
+            "no error",
+            inner(
+                "",
+                r#"<xsl:variable name="a" select="1"/><b>{$a}</b><c/>text<xsl:for-each select="1 to 3"><i>{.}</i></xsl:for-each>"#,
+                "",
+            ),
+            "<b>1</b><c/>text<i>1</i><i>2</i><i>3</i>",
+        ),
+    ];
+    for (what, content, expected) in cases {
+        assert_eq!(one(&content), format!("<out>{expected}</out>"), "{what}");
+    }
+    // With rollback, the default, the same error is caught.
+    assert_eq!(
+        one(
+            r#"<xsl:try><a/><xsl:sequence select="1 div 0"/><xsl:catch>caught {local-name-from-QName($err:code)}</xsl:catch></xsl:try>"#
+        ),
+        "<out>caught FOAR0001</out>"
+    );
+    // XTDE3530 says which error it could not recover from, and where.
+    assert_eq!(
+        run(
+            r#"<xsl:template match="/" xmlns:err="http://www.w3.org/2005/xqt-errors"><out xsl:exclude-result-prefixes="err"><xsl:try>
+<xsl:try rollback-output="no"><a/><xsl:sequence select="1 div 0"/><xsl:catch/></xsl:try>
+<xsl:catch errors="err:XTDE3530"><caught line="{$err:line-number}" names="{contains($err:description, 'FOAR0001')}"/></xsl:catch></xsl:try></out></xsl:template>"#,
+            "<a/>",
+        ),
+        r#"<out><caught line="2" names="true"/></out>"#
+    );
+    // Uncaught, it is the transformation's error.
+    assert_eq!(
+        error(
+            r#"<xsl:template match="/"><out><xsl:try rollback-output="no"><a/><xsl:sequence select="1 div 0"/><xsl:catch/></xsl:try></out></xsl:template>"#,
+            "<a/>",
+        ),
+        "XTDE3530"
+    );
+}

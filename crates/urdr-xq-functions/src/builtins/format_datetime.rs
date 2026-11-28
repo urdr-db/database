@@ -438,7 +438,13 @@ fn fit_name(name: &str, case: Case, m: &Marker) -> String {
     if let Some(max) = m.max {
         s = s.chars().take(max).collect();
     }
-    if let Some(min) = m.min {
+    // Padding to the minimum width is a recommendation ("should",
+    // Functions and Operators 3.1, section 9.8.4). The a.m./p.m. marker
+    // is left as it is, as other processors and the XSLT 3.0 test suite
+    // have it (decision `tests-against-the-standard`).
+    if let Some(min) = m.min
+        && m.component != 'P'
+    {
         while s.chars().count() < min {
             s.push(' ');
         }
@@ -473,7 +479,18 @@ fn format_component(m: &Marker, f: &Fields, s: &Settings) -> XdmResult<String> {
         _ => "1",
     };
     let first = if m.first.is_empty() {
-        default
+        // A timezone with a width and no presentation modifier: section
+        // 9.8.4.6 does not say what the width means here. It is read as
+        // the least number of digits: one or two (or three) digits are
+        // the hours, so `[z,2-2]` is `GMT-05`, with the minutes when they
+        // are not zero (`GMT+05:30`); four or more are the hours and
+        // minutes, as without a width (`[z,6-6]` is `GMT-05:00`).
+        // Decision `tests-against-the-standard`.
+        match (m.component, m.min) {
+            ('Z' | 'z', Some(1)) => "0",
+            ('Z' | 'z', Some(2 | 3)) => "00",
+            _ => default,
+        }
     } else {
         m.first.as_str()
     };
@@ -806,6 +823,27 @@ mod tests {
         assert_eq!(t("[Z0]"), "+1");
         assert_eq!(t("[ZZ]"), "A");
         assert_eq!(t("[z]"), "GMT+01:00");
+        // A width without a presentation modifier is the least number of
+        // digits: the hours alone up to three, hours and minutes from
+        // four. Minutes that are not zero are always written.
+        assert_eq!(t("[z,1-1]"), "GMT+1");
+        assert_eq!(t("[z,2-2]"), "GMT+01");
+        assert_eq!(t("[z,4-4]"), "GMT+01:00");
+        assert_eq!(t("[z,6-6]"), "GMT+01:00");
+        assert_eq!(t("[z,*-2]"), "GMT+01:00");
+        assert_eq!(t("[Z,2-2]"), "+01");
+        let half = |p| fmt(AtomicType::Time, "18:05:09-05:30", p, None);
+        assert_eq!(half("[z,2-2]"), "GMT-05:30");
+        assert_eq!(half("[z,1-1]"), "GMT-5:30");
+        let utc = |p| fmt(AtomicType::Time, "18:05:09Z", p, None);
+        assert_eq!(utc("[z,2-2]"), "GMT+00");
+        // The a.m./p.m. marker is cut to the widest width and not padded
+        // to the least; other names are padded.
+        assert_eq!(t("[PN,3-3]"), "PM");
+        assert_eq!(t("[Pn,4-8]"), "pm");
+        assert_eq!(t("[PN,1-1]"), "P");
+        let d = |p| fmt(AtomicType::Date, "2026-05-01", p, None);
+        assert_eq!(d("[MNn,6-9]"), "May   ");
         assert_eq!(t("[Y]"), "FOFD1350");
     }
 

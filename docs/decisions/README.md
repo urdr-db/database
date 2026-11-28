@@ -59,6 +59,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`fulltext-stop-words`](fulltext-stop-words.md) | 2026-11-20 | The full-text index keeps stop words; searches ignore them when ranking |
 | [`fulltext-unit-lengths`](fulltext-unit-lengths.md) | 2026-11-21 | Every full-text posting carries its unit's number of words, so hits are ranked without reading the unit list, instead of keeping unit lengths in memory |
 | [`fulltext-word-breaks`](fulltext-word-breaks.md) | 2026-11-24 | TEI milestones with `break="no"` join the word around them in full-text units, dropping whitespace and a line-end hyphen |
+| [`greek-numbering-final-sigma`](greek-numbering-final-sigma.md) | 2026-11-28 | The format token `α` counts the 25 code points α to ω, with the final sigma `ς` as other processors do; with a Greek language it is the alphabet of 24 letters |
 | [`hashed-write-locks`](hashed-write-locks.md) | 2026-11-27 | Write locks are kept by a secret-keyed 64-bit hash of the tree and key, not a copy of the key; a hash collision is a write conflict |
 | [`http-scope`](http-scope.md) | 2026-11-23 | The HTTP API stays a data API; it adds opt-in raw query output, request logging and a health check, and administration stays in the shell and clients |
 | [`implicit-timezone`](implicit-timezone.md) | 2026-11-20 | Queries take UTC as the implicit timezone, configurable per server and query |
@@ -131,9 +132,11 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`stylesheet-cache`](stylesheet-cache.md) | 2026-11-23 | The engine keeps up to 64 compiled XSLT stylesheets, known by the digests of their texts; each run still reads every module with the caller's permissions |
 | [`stylesheet-packages`](stylesheet-packages.md) | 2026-11-23 | `xsl:use-package` finds packages in the `packages/` collection of the stylesheet's database, the highest matching version first |
 | [`stylesheet-query-modules`](stylesheet-query-modules.md) | 2026-11-26 | A stylesheet the server runs loads stored XQuery modules with `fn:load-xquery-module`, with the permission and trust rules of queries; relative hints resolve against the stylesheet |
+| [`tests-against-the-standard`](tests-against-the-standard.md) | 2026-11-28 | A conformance test is matched only where the specification allows its answer; a test that expects what the specification rules out stays failing and is listed |
 | [`tool-parity`](tool-parity.md) | 2026-11-23 | A package that adds a protocol request also adds the shell command and the `urdr-client` method, tested; Studio and TypeScript alone are not done |
 | [`tool-parity-check`](tool-parity-check.md) | 2026-11-25 | Every protocol field is listed with, for each tool, yes, n/a or gap; `cargo xtask check-parity` fails a pull request that adds a field without its line |
 | [`transform-request`](transform-request.md) | 2026-11-22 | Stylesheets run through a `Transform` request on every interface; the principal result and every `xsl:result-document` come back, nothing is stored |
+| [`try-without-rollback`](try-without-rollback.md) | 2026-11-28 | `xsl:try` with `rollback-output="no"` in final output state cannot catch an error once an instruction of its body has delivered output: the error is `XTDE3530` |
 | [`type-annotations`](type-annotations.md) | 2026-11-21 | A validated node links to its type itself, through a small `SchemaType` trait in `urdr-xdm` |
 | [`unlogged-copies`](unlogged-copies.md) | 2026-11-21 | Compaction and backup copies are built page by page, unlogged, and checkpointed before use |
 | [`unparsed-entity-functions`](unparsed-entity-functions.md) | 2026-11-24 | XSLT's unparsed-entity functions run on the public engine functions `urdr:unparsed-entity-uri` and `urdr:unparsed-entity-public-id`, which read the entities the in-memory tree keeps |
