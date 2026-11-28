@@ -114,28 +114,29 @@ pub(crate) enum MemoItem<N = NodeHandle> {
 /// nodes in the form that crosses threads.
 type SentMemoKey = (usize, usize, Vec<MemoItem<SentNode>>);
 
-/// Which calls of `memo` functions may have a result in the run's table
-/// ([`Wide::memos`]): a mark for each, by a hash of the call that is the
-/// same on every thread. A thread that has no result of its own for a
-/// call looks here before it takes the table's lock, so the calls whose
-/// results the threads keep to themselves ([`Shared::keep_memo`]) cost
-/// no lock and no key in the form that crosses threads. Two calls may
-/// share a mark: a mark says that the table is worth a look, not that
-/// the result is there.
-pub(crate) struct MemoMarks(Box<[std::sync::atomic::AtomicU64]>);
+/// Marks that every thread of a run sets and reads without a lock: a
+/// bit for each thing marked, by a hash that is the same on every
+/// thread. Two things may share a bit, so a mark says "perhaps", and no
+/// mark says "no". Nothing is kept for the marks until the first is set:
+/// a run on one thread sets none.
+///
+/// The run has them for the calls of `memo` functions that may have a
+/// result in its table ([`Wide::memos`]): a thread that has no result
+/// of its own for a call looks here before it takes the table's lock,
+/// so the calls whose results the threads keep to themselves
+/// ([`Shared::keep_memo`]) cost no lock and no key in the form that
+/// crosses threads. And for the loops that went on alone when they
+/// were divided, and for those that were found to gain
+/// ([`Shared::goes_alone`], [`Shared::gains`]).
+#[derive(Default)]
+pub(crate) struct Marks(std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>>);
 
-impl Default for MemoMarks {
-    fn default() -> Self {
-        MemoMarks((0..Self::WORDS).map(|_| Default::default()).collect())
-    }
-}
-
-impl MemoMarks {
+impl Marks {
     const WORDS: usize = 1024;
 
-    fn place(key: &MemoKey) -> (usize, u64) {
-        use std::hash::{Hash, Hasher};
-        // The same for equal calls on every thread: a node's hash is
+    fn place<K: std::hash::Hash + ?Sized>(key: &K) -> (usize, u64) {
+        use std::hash::Hasher;
+        // The same for equal keys on every thread: a node's hash is
         // its tree's number and its key there.
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         key.hash(&mut hasher);
@@ -144,16 +145,22 @@ impl MemoMarks {
         (word, 1 << (hash & 63))
     }
 
-    fn set(&self, key: &MemoKey) {
+    fn set<K: std::hash::Hash + ?Sized>(&self, key: &K) {
         let (word, bit) = Self::place(key);
-        if let Some(word) = self.0.get(word) {
+        let words = self
+            .0
+            .get_or_init(|| (0..Self::WORDS).map(|_| Default::default()).collect());
+        if let Some(word) = words.get(word) {
             word.fetch_or(bit, std::sync::atomic::Ordering::Release);
         }
     }
 
-    fn has(&self, key: &MemoKey) -> bool {
+    fn has<K: std::hash::Hash + ?Sized>(&self, key: &K) -> bool {
+        let Some(words) = self.0.get() else {
+            return false;
+        };
         let (word, bit) = Self::place(key);
-        self.0
+        words
             .get(word)
             .is_some_and(|word| word.load(std::sync::atomic::Ordering::Acquire) & bit != 0)
     }
@@ -285,7 +292,12 @@ pub(crate) struct Wide {
     /// ([`Shared::keep_memo`]).
     memos: Held<HashMap<SentMemoKey, SentSequence>>,
     /// The calls that may have a result in `memos`.
-    memo_marks: MemoMarks,
+    memo_marks: Marks,
+    /// The loops that went on alone when they were divided, and those
+    /// that were found to gain, by where their turns are kept
+    /// ([`Shared::goes_alone`], [`Shared::gains`]).
+    alone: Marks,
+    gains: Marks,
     /// The result documents finished so far in this run
     /// (`urdr:result-document`), shared by every program of the run.
     pub(crate) result_documents: Held<ResultDocuments>,
@@ -532,7 +544,9 @@ impl Shared {
             compiled: Held::default(),
             ft: Held::default(),
             memos: Held::default(),
-            memo_marks: MemoMarks::default(),
+            memo_marks: Marks::default(),
+            alone: Marks::default(),
+            gains: Marks::default(),
             result_documents: Held::default(),
             kept: Held::default(),
             permits: Arc::new(crate::division::Permits::new(
@@ -703,6 +717,36 @@ impl Shared {
         &self.wide.helpers
     }
 
+    /// The loop whose turns are `turn` was divided between threads
+    /// that were no faster than one, and went on alone
+    /// (`division::Judged`): it is not divided again in this run
+    /// ([`Self::went_alone`]). A loop is known by where its turns are
+    /// kept, which is one place for the run and all its threads.
+    pub(crate) fn goes_alone(&self, turn: &Arc<crate::steps::Turn>) {
+        self.wide.alone.set(&Arc::as_ptr(turn).addr());
+    }
+
+    /// Whether the loop whose turns are `turn` went on alone earlier in
+    /// the run ([`Self::goes_alone`]), or shares its mark with one that
+    /// did.
+    pub(crate) fn went_alone(&self, turn: &Arc<crate::steps::Turn>) -> bool {
+        self.wide.alone.has(&Arc::as_ptr(turn).addr())
+    }
+
+    /// The loop whose turns are `turn` was divided between threads
+    /// that were faster than one when it was tried: it is not tried
+    /// again in this run ([`Self::gained`]).
+    pub(crate) fn gains(&self, turn: &Arc<crate::steps::Turn>) {
+        self.wide.gains.set(&Arc::as_ptr(turn).addr());
+    }
+
+    /// Whether the loop whose turns are `turn` was found to gain
+    /// earlier in the run ([`Self::gains`]), or shares its mark with
+    /// one that was.
+    pub(crate) fn gained(&self, turn: &Arc<crate::steps::Turn>) -> bool {
+        self.wide.gains.has(&Arc::as_ptr(turn).addr())
+    }
+
     /// The turn of a divided loop this thread runs apart, if it runs
     /// one.
     pub(crate) fn apart(&self) -> &Rc<crate::division::Apart> {
@@ -712,7 +756,7 @@ impl Shared {
     /// The result kept for the call `key` of a `memo` function, if there
     /// is one. A result this thread has kept or read before is found
     /// without a lock, and so is that the run's table has none
-    /// ([`MemoMarks`]).
+    /// ([`Marks`]).
     pub(crate) fn memo(&self, key: &MemoKey) -> Option<Sequence> {
         if let Some((found, _)) = self.memo.borrow().get(key) {
             return Some(found.clone());

@@ -908,3 +908,44 @@ fn a_loop_of_many_short_turns_is_taken_in_runs() {
         }
     }
 }
+
+/// A loop whose every turn takes a step that needs the front gains
+/// nothing from its threads, which only wait for each other: after a
+/// few milliseconds it goes on alone, and when the function is called
+/// again its loop is not divided. It gives what one thread gives: the
+/// items in order, the names of the nodes, the trace lines, the error
+/// of a late turn, and one item out of the middle.
+#[test]
+fn a_loop_whose_turns_wait_for_each_other_goes_on_alone() {
+    let q = "declare function local:each($s, $fails) {
+           for $x in $s
+           let $r := random-number-generator($x)?permute(1 to 3)
+           return (
+             if ($x mod 5000 eq 0) then trace($x, 'at') else (),
+             if ($x eq $fails) then error(xs:QName('local:e'), 'no', $x) else <r n='{$x}'>{ $r }</r>
+           )
+         };
+         declare function local:tried($s, $fails) {
+           try { count(local:each($s, $fails)) } catch * { -$err:value }
+         };
+         let $all := local:each(1 to 20000, 0)
+         return (
+           count($all),
+           string-join($all[position() = (1, 2, 9999, 20000)] ! generate-id(.), ' '),
+           string-join($all[position() = (1, 10000, 20000)] ! string(.), '|'),
+           local:tried(1 to 12000, 11999),
+           local:tried(1 to 12000, 0),
+           string(subsequence(local:each(1 to 12000, 0), 7000, 1)/@n)
+         )";
+    let one = outcome(q, (Some(1), None));
+    let (result, traces) = &one;
+    let result = result.as_ref().unwrap();
+    let lines: Vec<&str> = result.lines().collect();
+    // `fn:trace` gives its value: four more items, or two.
+    assert_eq!(lines[0], "20004", "{result}");
+    assert_eq!(&lines[3..], ["-11999", "12002", "\"6999\""], "{result}");
+    assert_eq!(traces.len(), 4 + 2 + 2 + 2, "{traces:?}");
+    for way in [(Some(2), None), (Some(4), None), (Some(4), Some(64))] {
+        assert_eq!(outcome(q, way), one, "{way:?}");
+    }
+}

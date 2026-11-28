@@ -246,6 +246,26 @@ after its second part, and the engine's default and the request option
      6 / 6 / 6. None of the ten loses on two threads or on four
      beyond what two runs of the same build differ by (identity and
      sort, whose loops are not divided).
+   - **A loop that does not gain goes on alone.** Done. The ten had
+     no such loop on the machine they were measured on, but the XSLT
+     3.0 suite has: a loop that reads a document in every turn
+     (`catalog-012`) took 1.0 s on one thread, 1.4 s on two and 1.8 s
+     on four, because a turn that reads a document comes to the front
+     first, so the threads ran one at a time with a sleep and a wake
+     between them. And on a second machine three of the ten were
+     still 7% to 20% slower on several threads (`number`, `odd2odd`,
+     `keys`), with every thread at work. Neither shows in a count, so
+     a divided loop that lasts is timed, tried on one thread for two
+     milliseconds, and timed again; if it got through no more divided
+     than the one thread did, by its turns and by what they made, it
+     goes on alone and is not divided again in the run
+     (`division::Judged`, and the evaluation page). The document loop
+     takes 1.00 / 1.06 / 1.06 s after it. The trial holds the helpers
+     back for those milliseconds once for each loop of a run, which
+     the ten show as nothing to 5% on two and four threads. This is
+     the back-off of `query-cores`; whether a loop is divided the
+     first time still depends on no clock, and no result depends on
+     the trial.
    - **Variable bindings.** Done. The list of a call's local
      variables (`eval::Env`) was the last shared count that held
      values of one thread; it is a count of the thread now, and
@@ -257,7 +277,7 @@ after its second part, and the engine's default and the request option
      threads meet on those counts often enough to matter is measured
      when the default of four threads is brought back.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
-   `query-cores` follow with the back-off for loops that do not gain.
+   `query-cores` follow.
 
 ## What a value costs to send
 

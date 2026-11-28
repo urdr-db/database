@@ -2113,12 +2113,12 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   each get several of what is left. What is said of a turn below holds
   for a run: it is taken, recorded and handed on as one.
 
-  This is the one place where a divided loop reads a clock, and it is
-  read only once the loop is divided, never by a run on one thread.
-  The length of the runs changes which thread runs a turn and nothing
-  else: whether the loop is divided is still decided by the checks
-  alone, the tapes are handed on in the order of the turns, and what
-  a turn's trees are called does not depend on its thread
+  A divided loop reads a clock here and where it is tried on one
+  thread (below), and only once it is divided, never in a run on one
+  thread. The times change which thread runs a turn and nothing else:
+  whether a loop is divided the first time is still decided by the
+  checks alone, the tapes are handed on in the order of the turns, and
+  what a turn's trees are called does not depend on its thread
   ([above](#where-a-tree-was-made)). The checks are no measure for the
   length, as a turn of ten microseconds makes over a thousand of them
   in one stylesheet and sixteen in another.
@@ -2144,6 +2144,43 @@ prepared steps, is run by `Run::turns` (`division.rs`):
   two threads slower than one. Only when the helpers are a whole window
   of turns ahead does the front keep none: the loop then waits for what
   the front hands on.
+- A divided loop that lasts is *tried* on one thread. Several threads
+  are not always faster than one. Turns that each take a step which is
+  done once for the run (a call of `fn:doc`, a result document: see
+  below) come to the front one after
+  the other, so one thread works at a time, with a sleep and a wake at
+  every hand-over: a loop that reads a document in every turn took
+  1.0 s on one thread and 1.8 s on four. And threads that all work may
+  still be no faster, when each builds for itself what one thread
+  builds once. No count tells either, so the loop is timed
+  (`division::Judged`):
+  1. After four milliseconds, the turns handed on are counted for 32
+     milliseconds, and what they made (the count of trees and nodes a
+     turn takes of its scope, which is the same whichever thread runs
+     the turn). Turns differ, and often by what they build.
+  2. Then the helpers take no new run, and the front runs turns in
+     place for two milliseconds and eight turns at least: the *trial*.
+     If the loop got through more divided than the front does alone,
+     by the turns or by what they made, the helpers go on and the loop
+     is not judged again. A trial of turns so long that it is not over
+     after twelve milliseconds is given up the same way.
+  3. Otherwise the helpers go on and the loop is counted for another
+     32 milliseconds. If it was no faster than the trial again, it
+     goes on *alone*: the helpers end the runs they have and leave,
+     and the front runs the turns that are left in place, as it would
+     have run them all. Two stretches, one before the trial and one
+     after it, because turns that get shorter along a loop make the
+     later stretch look faster, and threads that each built a table in
+     the first stretch have it built in the second.
+
+  What was found holds for the rest of the run: a loop that went on
+  alone is not divided when its function is called again, and a loop
+  that gained is not tried again. A loop that ends within some seventy
+  milliseconds is never judged, and neither is a loop whose division
+  was asked for whatever its turns do (`cores_from` zero). The times
+  decide which thread runs a turn and nothing else, as the length of a
+  run does: no result depends on them. With it that loop takes 1.06 s
+  on two threads and on four.
 
 A loop inside a turn is divided the same way, by the thread that runs
 the turn, which is then the front of that loop.
