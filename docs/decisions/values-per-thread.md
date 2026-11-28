@@ -220,11 +220,32 @@ after its second part, and the engine's default and the request option
      960 / 974 / 888, sort 1228 / 1245 / 1205, keys 115 / 115 / 99,
      number 558 / 616 / 520, templates 168 / 127 / 67, stream
      6 / 6 / 6. Two threads are now level with one or faster on all
-     but `number` (10% slower). `number` takes 41% more instructions
-     on four threads than on one: every thread reads the tables
-     `xsl:number` keeps (one per parent, and one per tree) into its
-     own form, which rebuilds each map. That is the next thing to
-     change.
+     but `number` (10% slower).
+   - **Runs that take two milliseconds, and small results kept by
+     their thread.** Done. What `number` lost was first thought to be
+     the tables `xsl:number` keeps being read into each thread's own
+     form; reading them in place gained nothing when it was measured.
+     There were two causes. The runs were sized by checks of the stop
+     signal, and a turn of `number` makes so few checks that a run was
+     a tenth of a millisecond: the threads handed over thousands of
+     times a second, and a thread that waits sleeps and wakes with
+     little of what it worked on at hand. A run now gets as many
+     turns as took about two milliseconds in the runs before it. The
+     clock read for that decides only which thread runs a turn;
+     whether a loop is divided still depends on no clock, and no
+     result depends on either. And `xsl:number level="multiple"`
+     keeps one small table per parent (38,000 in the test document),
+     each of which went through the run's locked table: a result
+     that made no tree, wrote nothing and was little work is now
+     kept by the thread that computed it. Fastest transformation in
+     ms on one / two / four threads after both: `odd2odd`
+     857 / 790 / 727, `odd2relax` 689 / 470 / 314, TEI to HTML
+     4746 / 2872 / 1700, identity 205 / 206 / 216, group
+     965 / 941 / 875, sort 1222 / 1233 / 1234, keys 114 / 110 / 104,
+     number 530 / 442 / 357, templates 165 / 104 / 70, stream
+     6 / 6 / 6. None of the ten loses on two threads or on four
+     beyond what two runs of the same build differ by (identity and
+     sort, whose loops are not divided).
    - **Variable bindings.** Done. The list of a call's local
      variables (`eval::Env`) was the last shared count that held
      values of one thread; it is a count of the thread now, and
@@ -234,7 +255,7 @@ after its second part, and the engine's default and the request option
      name are the same thing in a plan, in a value and in the sent
      form, so they keep the count that may be shared. Whether the
      threads meet on those counts often enough to matter is measured
-     once the tables of `xsl:number` are read without a copy.
+     when the default of four threads is brought back.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
    `query-cores` follow with the back-off for loops that do not gain.
 
