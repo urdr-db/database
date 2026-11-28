@@ -227,6 +227,65 @@ fn static_errors_have_codes_and_places() {
 }
 
 #[test]
+fn static_errors_of_expressions_have_places() {
+    // The errors found when the expressions are analyzed (`prepare`) say
+    // where the expression is written, as the ones of reading do.
+    let prepared = |text: &str| {
+        let s = read(text).unwrap();
+        urdr_xslt::prepare(&s, None).unwrap_err()
+    };
+    // An undeclared variable, in a template nothing calls: the place is
+    // the name.
+    let err = prepared(&format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\">\n  <xsl:template name=\"t\">\n    <xsl:value-of select=\"1,\n      $nope\"/>\n  </xsl:template>\n</xsl:stylesheet>"
+    ));
+    assert_eq!(err.code(), "XPST0008");
+    assert_eq!(err.message(), "the variable $nope is not declared");
+    let at = err.location().unwrap();
+    assert_eq!(
+        (at.uri.as_str(), at.line, at.column),
+        ("file:///s/main.xsl", 4, 8)
+    );
+    assert!(err.to_string().ends_with("(file:///s/main.xsl:4:8)"));
+    // In an attribute value template, and with the prefix as written.
+    let err = prepared(&format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\" xmlns:err=\"http://www.w3.org/2005/xqt-errors\">\n  <xsl:template match=\"/\">\n    <a b=\"x{{$err:code}}\"/>\n  </xsl:template>\n</xsl:stylesheet>"
+    ));
+    assert_eq!(err.code(), "XPST0008");
+    assert_eq!(err.message(), "the variable $err:code is not declared");
+    assert_eq!(err.location().unwrap().line, 3);
+    // In a pattern.
+    let err = prepared(&format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\">\n\n  <xsl:template match=\"a[$p]\">\n    <xsl:param name=\"p\"/>\n  </xsl:template>\n</xsl:stylesheet>"
+    ));
+    assert_eq!(err.code(), "XPST0008");
+    assert_eq!(err.location().unwrap().line, 3);
+    // A function that does not exist.
+    let err = prepared(&format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\">\n  <xsl:variable name=\"v\"\n    select=\"nope(1)\"/>\n</xsl:stylesheet>"
+    ));
+    assert_eq!(err.code(), "XPST0017");
+    assert_eq!(err.location().unwrap().line, 3);
+    // In an included module, the place names that module.
+    let loader = Modules(HashMap::from([(
+        "file:///s/part.xsl",
+        "<xsl:stylesheet xmlns:xsl=\"http://www.w3.org/1999/XSL/Transform\" version=\"3.0\">\n  <xsl:function name=\"f:f\" xmlns:f=\"urn:f\">\n    <xsl:sequence select=\"$nope\"/>\n  </xsl:function>\n</xsl:stylesheet>",
+    )]));
+    let options = CompileOptions {
+        loader: Some(&loader),
+        ..CompileOptions::default()
+    };
+    let text = format!(
+        "<xsl:stylesheet {XSL} version=\"3.0\">\n  <xsl:include href=\"part.xsl\"/>\n</xsl:stylesheet>"
+    );
+    let s = read_stylesheet(text.as_bytes(), "file:///s/main.xsl", &options).unwrap();
+    let err = urdr_xslt::prepare(&s, None).unwrap_err();
+    assert_eq!(err.code(), "XPST0008");
+    let at = err.location().unwrap();
+    assert_eq!((at.uri.as_str(), at.line), ("file:///s/part.xsl", 3));
+}
+
+#[test]
 fn element_syntax_errors() {
     // Unknown attribute on an XSLT element.
     assert_eq!(
