@@ -1111,13 +1111,13 @@ static TYPES: &[Entry] = &[
     (
         Namespace::Urdr,
         "group-adjacent",
-        &["item()*", "array(*)*"],
+        &["item()*", "item()*"],
         "array(*)*",
     ),
     (
         Namespace::Urdr,
         "group-by",
-        &["item()*", "array(*)*"],
+        &["item()*", "item()*"],
         "array(*)*",
     ),
     (

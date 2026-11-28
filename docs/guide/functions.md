@@ -307,8 +307,9 @@ A function item or a map among the items is the error `FOTY0013`.
 
 `xsl:for-each-group` finds its groups with these two functions when it
 compares keys by codepoints (no `collation`). Both take the items to
-group and, for each item, one array holding its grouping keys. Both give
-one array for each group, in the order of the groups' first items:
+group and, for each item, its grouping keys: one array holding them, or
+one atomic value for an item with that key alone. Both give one array
+for each group, in the order of the groups' first items:
 
 - the first member is the group's key, that of its first item;
 - the second member is the group's items, in their order.
@@ -328,10 +329,14 @@ urdr:group-by(1 to 6, (1 to 6) ! [. mod 3])
 
 urdr:group-adjacent(('a', 'b', 'c', 'd'), (['x'], ['x'], ['y'], ['x']))
 (: ['x', ('a', 'b')], ['y', 'c'], ['x', 'd'] :)
+
+urdr:group-by(1 to 6, (1 to 6) ! (. mod 3))
+(: the same groups as the first call: each key is one atomic value :)
 ```
 
-A different number of items and arrays is the error `XPTY0004`; a
-function item or a map among the keys is `FOTY0013`.
+A different number of items and of arrays or atomic values is the error
+`XPTY0004`, and so is a node, a map or a function item in place of one;
+a function item or a map among the keys in an array is `FOTY0013`.
 
 ## Text written without escaping (`urdr:unescaped-text`)
 

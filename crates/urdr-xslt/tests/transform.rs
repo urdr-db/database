@@ -1521,6 +1521,96 @@ fn groups_by_key_and_by_adjacent_keys() {
 }
 
 #[test]
+fn a_key_that_is_always_one_value_groups_as_any_other_key() {
+    // A key such as `string(@k)` is one atomic value for every item, and
+    // the keys are then handed over as they are, with no array for each
+    // item. The groups are the ones the same key gives when written so
+    // that this cannot be seen (`(key)[true()]`).
+    let source = r#"<l><i k="b" n="1">1</i><i k="a" n="1.0">2</i><i k="B" n="2">3</i><i k="b" n="2">4</i><i k="a" n="1">5</i><i n="3">6</i></l>"#;
+    let grouped = |attributes: &str| {
+        let body = format!(
+            r#"<xsl:function name="my:string" xmlns:my="urn:my"><xsl:param name="i"/><xsl:sequence select="$i/@k/string()"/></xsl:function>
+<xsl:template match="/" xmlns:my="urn:my" exclude-result-prefixes="my"><out><xsl:for-each-group select="//i" {attributes}><g k="{{current-grouping-key()}}" p="{{position()}}/{{last()}}">{{current-group()}}</g></xsl:for-each-group></out></xsl:template>"#
+        );
+        run_with(&body, source, TransformOptions::default()).map(|out| {
+            out.replace("<out>", "")
+                .replace("</out>", "")
+                .replace("</g>", "|")
+                .replace("<g k=\"", "")
+                .replace("\" p=\"", " ")
+                .replace("\">", ": ")
+        })
+    };
+    let keys = [
+        "string(@k)",
+        "lower-case(@k)",
+        "upper-case(substring(@k, 1, 1))",
+        "normalize-space(concat(@k, ' ', @n))",
+        "@k || '-' || @n",
+        "count(@k)",
+        "string-length(@n)",
+        "@k = 'b'",
+        "@n > 1 or not(@k)",
+        "number(@n)",
+        "number(@k)",
+        "position()",
+        "last()",
+        "local-name()",
+        "namespace-uri()",
+        "'one'",
+        "(1)",
+        "exists(@k)",
+        "translate(@k, 'b', 'a')",
+        "string-join((@k, @n), '/')",
+    ];
+    for key in keys {
+        for how in ["group-by", "group-adjacent"] {
+            let plain = grouped(&format!(r#"{how}="{key}""#));
+            let hidden = grouped(&format!(r#"{how}="({key})[true()]""#));
+            assert!(plain.is_ok(), "{how} {key}: {plain:?}");
+            assert_eq!(plain, hidden, "{how} {key}");
+        }
+    }
+    assert_eq!(
+        grouped(r#"group-by="lower-case(@k)""#).unwrap(),
+        "b 1/3: 1 3 4|a 2/3: 2 5| 3/3: 6|"
+    );
+    assert_eq!(
+        grouped(r#"group-adjacent="lower-case(@k)""#).unwrap(),
+        "b 1/5: 1|a 2/5: 2|b 3/5: 3 4|a 4/5: 5| 5/5: 6|"
+    );
+    assert_eq!(
+        grouped(r#"group-by="count(@k)""#).unwrap(),
+        "1 1/2: 1 2 3 4 5|0 2/2: 6|"
+    );
+    // NaN is one key, as `fn:distinct-values` has it.
+    assert_eq!(
+        grouped(r#"group-by="number(@k)""#).unwrap(),
+        "NaN 1/1: 1 2 3 4 5 6|"
+    );
+    // A stylesheet function with the name of a standard one may give no
+    // value or several: its keys are not taken for one value each.
+    assert_eq!(
+        grouped(r#"group-by="my:string(.)""#).unwrap(),
+        "b 1/3: 1 4|a 2/3: 2 5|B 3/3: 3|"
+    );
+    assert_eq!(
+        grouped(r#"group-adjacent="my:string(.)""#).unwrap_err(),
+        "XTTE1100"
+    );
+    // With `composite`, the key is the whole sequence either way.
+    assert_eq!(
+        grouped(r#"group-by="string(@k)" composite="yes""#).unwrap(),
+        "b 1/4: 1 4|a 2/4: 2 5|B 3/4: 3| 4/4: 6|"
+    );
+    // An error in the key is the error of the instruction.
+    assert_eq!(
+        grouped(r#"group-by="string(error(QName('urn:e', 'e:KEY')))""#).unwrap_err(),
+        "KEY"
+    );
+}
+
+#[test]
 fn shallow_copy_copies_whole_what_no_rule_matches_inside() {
     // An element in which no rule of a shallow-copy mode can match is
     // copied in one step. The result is the one the rule gives node by
