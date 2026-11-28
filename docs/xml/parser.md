@@ -395,7 +395,7 @@ attributes are IDs. These are the `TreeSource` defaults
 (`type_annotation`, `typed_value`, `nilled`, `is_id`, `is_idrefs`); a tree
 built by schema validation overrides them (decision `type-annotations`).
 
-The tree also answers two questions that spare a reader work, which
+The tree also answers three questions that spare a reader work, which
 other trees leave at their `TreeSource` defaults. `string_value_ref`
 lends the value of a text node, attribute, comment or processing
 instruction, which the tree keeps as one string, so the reader need not
@@ -403,7 +403,11 @@ own a copy (`NodeHandle::string_value_cow` asks for it and falls back to
 `string_value`). `declares_namespaces` is `false` for an element without
 namespace declarations of its own: its in-scope namespaces are its
 parent's, and a reader that has those need not walk up the tree for
-them. The serializer uses both.
+them. The serializer uses both. `each_in_scope_namespace` gives a
+visitor the bindings `in_scope_namespaces` lists, in the same order,
+without making the list or copying a counted string: `xsl:copy` asks
+this way for each element it copies, which is 1.8% of the instructions
+of `odd2odd`.
 
 Think of the tree as one long list of nodes in the order they appear in
 the file: the document node, then each element followed by its attributes

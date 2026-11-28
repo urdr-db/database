@@ -27,7 +27,7 @@ Prints `key=true|false` lines for GitHub Actions outputs:
   units       JSON: every unit's input hash, for the record step
 
 Usage: scripts/ci-select.py <event> <base> <head> [ledger file ...]
-       scripts/ci-select.py passed <junit.xml> <test_args> > passed.json
+       scripts/ci-select.py passed <test_args> <parts> <junit.xml ...> > passed.json
        scripts/ci-select.py record <units.json> <results.json> <ledger
                             file ...> > new-ledger
 
@@ -397,29 +397,35 @@ def record(units, results, passed):
     return lines
 
 
-def junit_passed(junit, test_args):
+def junit_passed(test_args, parts, junits):
     """The crates in `test_args` (`-p a -p b`) none of whose tests failed in
-    nextest's JUnit report. No report (the build failed) means none."""
+    nextest's JUnit reports, one per test job (`parts` of them; decision
+    `ci-test-parts`). A missing or unreadable report (that job's build
+    download failed, it timed out or was cancelled) means none passed: its
+    share of the tests did not run to the end."""
     import xml.etree.ElementTree as ET
 
     crates = test_args.split()[1::2]
-    try:
-        root = ET.parse(junit).getroot()
-    except (OSError, ET.ParseError):
+    if len(junits) != parts:
         return []
     failed = set()
-    for suite in root.iter("testsuite"):
-        # nextest names each suite after its test binary: `crate`,
-        # `crate::test-file` or `crate::bin/name`.
-        crate = suite.get("name", "").split("::")[0]
-        if int(suite.get("failures", "0")) or int(suite.get("errors", "0")):
-            failed.add(crate)
+    for junit in junits:
+        try:
+            root = ET.parse(junit).getroot()
+        except (OSError, ET.ParseError):
+            return []
+        for suite in root.iter("testsuite"):
+            # nextest names each suite after its test binary: `crate`,
+            # `crate::test-file` or `crate::bin/name`.
+            crate = suite.get("name", "").split("::")[0]
+            if int(suite.get("failures", "0")) or int(suite.get("errors", "0")):
+                failed.add(crate)
     return [c for c in crates if c not in failed]
 
 
 def main():
     if sys.argv[1] == "passed":
-        print(json.dumps(junit_passed(sys.argv[2], sys.argv[3])))
+        print(json.dumps(junit_passed(sys.argv[2], int(sys.argv[3]), sys.argv[4:])))
         return
     if sys.argv[1] == "record":
         units = json.loads(Path(sys.argv[2]).read_text())

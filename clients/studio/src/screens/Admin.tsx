@@ -4,8 +4,9 @@
 // `schema-sources`); the folders and hosts queries may reach (protocol
 // 1.15, work package P1-21); indexes (§4a, in Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
-import { Fragment, useCallback, useEffect, useState } from "react";
-import type { BackupInfo, Client, Grant, GrantHolder, LimitsState, Privileges, RoleInfo, SandboxState, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { downloadBackupTo, uploadBackupFrom } from "@urdr/client";
+import type { BackupInfo, BackupSink, BackupSource, Client, Grant, GrantHolder, LimitsState, Privileges, RoleInfo, SandboxState, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, Dialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
 import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
@@ -15,6 +16,8 @@ import { PanelHead } from "../components/PanelHead";
 import { Select } from "../components/Select";
 import { Splitter } from "../components/Splitter";
 import { accessFrom, SERVER_PRIVILEGE_TEXT, SERVER_PRIVILEGES, sourceText, type Level, type ServerPrivilege, type Sourced } from "../lib/access";
+import { backupFolderName, backupFolderSink, backupSourceOf, backupZipSink, databaseOfFolder, pickedFolderName } from "../lib/backupCopy";
+import { foldersSupported, pickFolder } from "../lib/folderStore";
 import { EXPLORER, explorerName, useStoredSize } from "../lib/layout";
 import type { Mode } from "../lib/mode";
 import type { Permissions } from "../lib/perms";
@@ -70,6 +73,7 @@ type Modal =
   | { kind: "backup" }
   | { kind: "restore"; backup: BackupInfo }
   | { kind: "delete-backup"; backup: BackupInfo }
+  | { kind: "upload-backup"; source: BackupSource; folder: string }
   | { kind: "add-site" }
   | { kind: "remove-site"; site: string }
   | { kind: "forget-schema"; url: string }
@@ -216,11 +220,77 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
     if (!visible.some((s) => s.id === section)) go("account");
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode]);
+  /** The folder input Upload a backup opens. */
+  const backupFolder = useRef<HTMLInputElement | null>(null);
+
+  /**
+   * Downloads a backup into a folder the user picks where the browser can
+   * open folders, or else as a zip file (decision `backup-transfer`).
+   */
+  const downloadBackup = async (b: BackupInfo) => {
+    const name = backupFolderName(b.database, b.id);
+    let sink: BackupSink;
+    let archive: (() => Promise<Blob>) | undefined;
+    try {
+      if (foldersSupported()) {
+        sink = await backupFolderSink(await pickFolder("urdr-backup"));
+      } else {
+        ({ sink, archive } = backupZipSink(name));
+      }
+    } catch (e) {
+      if (e instanceof DOMException && e.name === "AbortError") return;
+      setNotice({ kind: "error", text: message(e) });
+      return;
+    }
+    setNotice({ kind: "ok", text: `Downloading the backup of ${b.database}…` });
+    setBusy(true);
+    try {
+      const got = await downloadBackupTo(client, b.database, b.id, sink);
+      if (archive) {
+        const url = URL.createObjectURL(await archive());
+        Object.assign(document.createElement("a"), { href: url, download: `${name}.zip` }).click();
+        setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      }
+      setNotice({
+        kind: "ok",
+        text: `Downloaded the backup of ${b.database} taken ${formatDate(b.created)}: ${got.files.toLocaleString()} files, ${formatSize(got.bytes)}${archive ? `, as ${name}.zip` : ""}. Upload a backup brings it to a server again.`,
+      });
+    } catch (e) {
+      setNotice({ kind: "error", text: `The download of the backup of ${b.database} stopped: ${message(e)}` });
+    }
+    setBusy(false);
+  };
+
+  /** The folder the user picked for Upload a backup: asks which database it is of. */
+  const onBackupFolder = (files: FileList | null) => {
+    const list = [...(files ?? [])];
+    if (backupFolder.current) backupFolder.current.value = "";
+    if (list.length === 0) return;
+    try {
+      const folder = pickedFolderName(list);
+      setModal({ kind: "upload-backup", source: backupSourceOf(list), folder });
+    } catch (e) {
+      setNotice({ kind: "error", text: message(e) });
+    }
+  };
+
   const user = section === "users" ? users?.find((u) => u.name === selected) : undefined;
   const role = section === "roles" ? roles?.find((r) => r.name === selected) : undefined;
 
   return (
     <>
+      <input
+        ref={(el) => {
+          // React has no prop for it: the picker chooses a folder, and
+          // each file carries its path inside it.
+          el?.setAttribute("webkitdirectory", "");
+          backupFolder.current = el;
+        }}
+        type="file"
+        hidden
+        aria-label="Upload a backup folder"
+        onChange={(e) => onBackupFolder(e.target.files)}
+      />
       <aside className="panel explorer" aria-label="Settings" style={{ flexBasis: explorerWidth }}>
         <PanelHead label="Settings" />
         <nav aria-label="Settings sections" style={{ display: "flex", flexDirection: "column", gap: 1 }}>
@@ -344,6 +414,12 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                       Open folder
                     </button>
                   </>
+                )}
+                {section === "backups" && admin && (
+                  <button type="button" className="btn" disabled={busy} onClick={() => backupFolder.current?.click()}>
+                    <Icon name="upload" size={14} />
+                    Upload a backup
+                  </button>
                 )}
                 {section === "backups" && databases.some((d) => perms.canManage(d)) && (
                   <button type="button" className="btn primary" onClick={() => setModal({ kind: "backup" })}>
@@ -489,6 +565,16 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
                             <span className="row-actions">
                             <button type="button" className="btn compact" onClick={() => setModal({ kind: "restore", backup: b })}>
                               Restore
+                            </button>
+                            <button
+                              type="button"
+                              className="btn ghost icon tiny"
+                              aria-label={`Download backup ${b.id} of ${b.database}`}
+                              title={foldersSupported() ? "Download into a folder" : "Download as a zip"}
+                              disabled={busy}
+                              onClick={() => void downloadBackup(b)}
+                            >
+                              <Icon name="download" size={14} />
                             </button>
                             <button
                               type="button"
@@ -788,6 +874,23 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
             setNotice({ kind: "ok", text: `Restored ${modal.backup.database} as ${name}.` });
             await load();
             onChanged();
+          }}
+        />
+      )}
+      {modal?.kind === "upload-backup" && (
+        <NameDialog
+          title={`Upload the backup in ${modal.folder}`}
+          label="A backup of the database"
+          action="Upload"
+          initial={databaseOfFolder(modal.folder)}
+          onClose={() => setModal(undefined)}
+          onSubmit={async (name) => {
+            const b = await uploadBackupFrom(client, modal.source, name);
+            setNotice({
+              kind: "ok",
+              text: `Uploaded a backup of ${b.database} taken ${formatDate(b.created)}: ${b.records.toLocaleString()} records, ${formatSize(b.bytes)}. Restore makes a database from it.`,
+            });
+            await load();
           }}
         />
       )}
