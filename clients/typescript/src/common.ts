@@ -16,7 +16,18 @@ export interface BuiltinFunction {
 }
 export * from "./frame.js";
 export * from "./errors.js";
-export { BACKUP_PIECE, BACKUP_PIECES_IN_FLIGHT, backupFileParts, backupPieces } from "./backup.js";
+export {
+  BACKUP_PIECE,
+  BACKUP_PIECES_IN_FLIGHT,
+  backupFileParts,
+  backupPieces,
+  downloadBackupTo,
+  uploadBackupFrom,
+  type BackupCopied,
+  type BackupFileWriter,
+  type BackupSink,
+  type BackupSource,
+} from "./backup.js";
 export {
   ScramClient,
   ScramError,
