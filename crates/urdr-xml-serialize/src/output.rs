@@ -214,6 +214,7 @@ impl<'p> Out<'p> {
     }
 
     /// Writes ASCII markup that needs no check.
+    #[inline(always)]
     pub(crate) fn push(&mut self, s: &str) {
         self.buf.push_str(s);
     }
@@ -221,7 +222,9 @@ impl<'p> Out<'p> {
     /// Writes text content: character maps first, then normalization of
     /// the unmapped runs, then escaping (Serialization 3.1, section 4).
     pub(crate) fn text(&mut self, s: &str, escape: Escape) -> XdmResult<()> {
-        self.check_fully_normalized(s)?;
+        if self.form == NormalizationForm::FullyNormalized {
+            self.check_fully_normalized(s)?;
+        }
         if self.maps.is_empty() {
             return self.unmapped(s, escape);
         }
@@ -292,7 +295,11 @@ impl<'p> Out<'p> {
         if s.is_empty() {
             return Ok(());
         }
-        let normalized = self.normalize(s);
+        let normalized = if self.form == NormalizationForm::None {
+            std::borrow::Cow::Borrowed(s)
+        } else {
+            self.normalize(s)
+        };
         let s: &str = &normalized;
         let bytes = s.as_bytes();
         let markup = matches!(escape, Escape::XmlText | Escape::XmlAttribute);
@@ -300,8 +307,23 @@ impl<'p> Out<'p> {
         // run of them is written at once.
         let unicode = matches!(self.repertoire, Repertoire::Unicode);
         let content = matches!(escape, Escape::XmlText | Escape::HtmlText | Escape::None);
-        let plain = |b: u8| is_plain(b, content, unicode);
-        let mut at = 0;
+        let table = &PLAIN[usize::from(content) * 2 + usize::from(unicode)];
+        let plain = |b: u8| table[usize::from(b)];
+        // Most text has no other character at all: the first one is
+        // looked for four bytes at a time, then within the four.
+        let (fours, _) = bytes.as_chunks::<4>();
+        let whole = fours
+            .iter()
+            .position(|[a, b, c, d]| !(plain(*a) & plain(*b) & plain(*c) & plain(*d)))
+            .map_or(fours.len() * 4, |i| i * 4);
+        let first = bytes
+            .get(whole..)
+            .and_then(|tail| tail.iter().position(|b| !plain(*b)));
+        let Some(mut at) = first.map(|i| whole + i) else {
+            self.buf.push_str(s);
+            return Ok(());
+        };
+        self.buf.push_str(s.get(..at).unwrap_or_default());
         while let Some(rest) = s.get(at..).filter(|rest| !rest.is_empty()) {
             // A run ends before a character: the byte that ends it is
             // ASCII or the first byte of a character.
@@ -385,7 +407,7 @@ impl<'p> Out<'p> {
 ///   are the bytes from 0x80 on other than the first bytes 0xC2 (of the
 ///   C1 controls, which markup writes as references) and 0xE2 (of
 ///   U+2028, likewise).
-fn is_plain(b: u8, content: bool, unicode: bool) -> bool {
+const fn is_plain(b: u8, content: bool, unicode: bool) -> bool {
     match b {
         b'&' | b'<' | b'>' | b'"' => false,
         0x20..=0x7E => true,
@@ -395,6 +417,24 @@ fn is_plain(b: u8, content: bool, unicode: bool) -> bool {
         _ => false,
     }
 }
+
+/// [`is_plain`] for every byte: by `content` (times two) plus `unicode`.
+static PLAIN: [[bool; 256]; 4] = {
+    let mut tables = [[false; 256]; 4];
+    let mut t = 0;
+    while t < 4 {
+        let mut b = 0;
+        while b < 256 {
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                tables[t][b] = is_plain(b as u8, t >= 2, t % 2 == 1);
+            }
+            b += 1;
+        }
+        t += 1;
+    }
+    tables
+};
 
 fn not_encodable(c: char) -> XdmError {
     XdmError::new(
