@@ -500,11 +500,16 @@ pub(crate) fn opt_numeric(seq: &Sequence) -> XdmResult<Option<AtomicValue>> {
     opt_atomic(seq)?.map(numeric_value).transpose()
 }
 
-/// A number as a double.
+/// A number as a double: an integer or a decimal as the double nearest
+/// to it.
 pub(crate) fn to_double(a: &AtomicValue) -> f64 {
     match a.payload() {
         Payload::Double(d) => *d,
         Payload::Float(f) => f64::from(*f),
+        // An integer of 64 bits is rounded to the nearest double by the
+        // conversion itself, as reading its digits rounds it.
+        #[allow(clippy::cast_precision_loss)]
+        Payload::Integer(i) if i.to_i64().is_some() => i.to_i64().unwrap_or_default() as f64,
         Payload::Integer(_) | Payload::Decimal(_) => {
             urdr_xsd_types::to_string(a).parse().unwrap_or(f64::NAN)
         }
@@ -660,6 +665,33 @@ mod tests {
         fn current_datetime(&self) -> XdmResult<urdr_xdm::DateTime> {
             Err(XdmError::new("FOER0000", "this test has no clock"))
         }
+    }
+
+    /// An integer becomes the double its digits read as, also where no
+    /// double is equal to it.
+    #[test]
+    fn an_integer_is_the_double_its_digits_read_as() {
+        let near = |n: i64| [n - 2, n - 1, n, n + 1, n + 2];
+        let small = [0, 1, -1, 7, 1_000_000, i64::MAX, i64::MIN, i64::MAX - 1];
+        let wide = [1_i64 << 53, 1 << 54, (1 << 60) + (1 << 7), -(1 << 53)];
+        for n in small.into_iter().chain(wide.into_iter().flat_map(near)) {
+            let read: f64 = n.to_string().parse().unwrap_or(f64::NAN);
+            let got = to_double(&AtomicValue::integer(n));
+            assert_eq!(got.to_bits(), read.to_bits(), "{n}");
+        }
+        // Beyond 64 bits, and a decimal.
+        let big = urdr_xdm::Integer::from(u64::MAX).mul(&urdr_xdm::Integer::from(1000_i64));
+        assert_eq!(
+            to_double(&AtomicValue::integer(big)),
+            18_446_744_073_709_551_615_000.0
+        );
+        let half = cast(
+            &AtomicValue::string("2.5"),
+            AtomicType::Decimal,
+            &NoPrefixes,
+        );
+        assert_eq!(half.as_ref().map(to_double).ok(), Some(2.5));
+        assert!(to_double(&AtomicValue::string("1")).is_nan());
     }
 
     /// The parts of the `fn` namespace that answer `local` for `args`.

@@ -636,7 +636,11 @@ stylesheet text
      or the codepoint collation by name) finds its groups with one
      built-in function, in one pass over the keys of the population:
      `urdr:group-by` for `group-by` without `composite`, and
-     `urdr:group-adjacent` for `group-adjacent`. With another collation,
+     `urdr:group-adjacent` for `group-adjacent`. A key that is plainly
+     one atomic value for every item (a call of `string`, `lower-case`,
+     `count` and the like, `||`, a comparison with `=`) is handed to
+     the function as it is; any other key as one array for each item,
+     since an item may then have no key or several. With another collation,
      and for composite `group-by` keys, generated code compares each
      key with the keys of the groups found so far. Without `xsl:sort`
      the groups are not sorted at all;

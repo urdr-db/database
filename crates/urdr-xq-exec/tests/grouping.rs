@@ -1,6 +1,7 @@
 //! `urdr:group-by` and `urdr:group-adjacent`: the groups of
 //! `xsl:for-each-group` (XSLT 3.0, section 19.1), found from the
-//! population and one array of grouping keys for each of its items.
+//! population and the grouping keys of each of its items: one array, or
+//! one atomic value for an item with that key alone.
 #![allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
 
 use urdr_xml_serialize::{Method, Params, serialize};
@@ -178,8 +179,58 @@ fn group_adjacent_groups_runs_of_equal_keys() {
 }
 
 #[test]
+fn an_atomic_value_is_the_one_key_of_its_item() {
+    assert_eq!(
+        groups("group-by", "1 to 6", "(1 to 6) ! (. mod 3)").unwrap(),
+        "1:1,4|2:2,5|0:3,6"
+    );
+    assert_eq!(
+        groups(
+            "group-adjacent",
+            "('a', 'b', 'c', 'd')",
+            "('x', 'x', 'y', 'x')"
+        )
+        .unwrap(),
+        "x:a,b|y:c|x:d"
+    );
+    // Arrays and atomic values may stand side by side.
+    assert_eq!(
+        groups(
+            "group-by",
+            "('a', 'b', 'c', 'd')",
+            "('x', ['y', 'x'], [], 'y')"
+        )
+        .unwrap(),
+        "x:a,b|y:b,d"
+    );
+    assert_eq!(
+        groups(
+            "group-adjacent",
+            "('a', 'b', 'c', 'd')",
+            "('x', ['x'], ['x', 'y'], 1)"
+        )
+        .unwrap(),
+        "x:a,b|x+y:c|1:d"
+    );
+    // An untyped key is a string for group-by, as in an array.
+    assert_eq!(
+        groups("group-by", "1 to 3", "(xs:untypedAtomic('1'), 1, '1')").unwrap(),
+        "1:1,3|1:2"
+    );
+}
+
+#[test]
 fn keys_that_do_not_fit_the_items_are_an_error() {
     for function in ["group-by", "group-adjacent"] {
+        // A key that is neither an array nor an atomic value.
+        assert_eq!(
+            groups(function, "1 to 2", "(1, map {})"),
+            Err("XPTY0004".to_owned())
+        );
+        assert_eq!(
+            groups(function, "1 to 2", "(1, <a/>)"),
+            Err("XPTY0004".to_owned())
+        );
         assert_eq!(
             groups(function, "1 to 2", "[1]"),
             Err("XPTY0004".to_owned())
