@@ -194,6 +194,22 @@ at 171 MB instead of 107 MB on four threads and at 139 MB on two. The
 tree that is left is the same size. A caller that reads many documents
 at once should count that against what it lets each read use.
 
+Beside `quick-xml` 0.42, measured with the system's allocator on the
+same machine, the fastest of seven readings in three rounds. `quick-xml`
+hands out its events on one thread, with every name, attribute value
+and text looked at; it checks no well-formedness or namespaces and
+builds nothing. "Events" is our parser doing the same through a
+`Handler`, with all its checks:
+
+| Document | `quick-xml`, events | Events | Tree, one thread | Tree, two threads | Tree, four threads |
+| --- | --- | --- | --- | --- | --- |
+| Dictionary, 20 MB, 1.7 million nodes | 73 ms | 69 ms | 112 to 117 ms | 84 to 88 ms | 56 to 58 ms |
+| TEI corpus, 20 MB | 29 ms | 16 ms | 23 to 25 ms | 16 to 19 ms | 8 to 14 ms |
+
+So the tree of a large document is built on four threads in less time
+than `quick-xml` takes to tokenize it on one. The parser alone on the
+XMark document is measured [above](#without-events-parserread-and-handler).
+
 `tests` in `divide.rs` hold the divided reader to the single one in two
 to nine parts, node for node: on the documents of `testdata/fixtures`,
 on every file of the conformance suite when it is there

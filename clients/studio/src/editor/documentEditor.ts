@@ -23,6 +23,7 @@ import type { Found } from "../lib/found";
 import { deleteElementTags, elementActions, findPointers, goToId, goToMatchingTag, joinElements, selectElement, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
 import { documentCompletions } from "./xmlComplete";
 import { attributeHover } from "./xmlHover";
+import type { SchemaDocs } from "./schemaDocs";
 import type { SchemaOutline } from "@urdr/client";
 
 export interface DocumentHandlers {
@@ -47,6 +48,8 @@ export interface DocumentHandlers {
   /** The outline of the tab's schema, for suggestions, once the server
    * has described it. */
   outline?(tab: number): SchemaOutline | undefined;
+  /** The documentation the tab's schema texts carry, once read. */
+  docs?(tab: number): SchemaDocs | undefined;
   /** Shows the tab's problems, when a key asks to check the text now. */
   onShowProblems?(): void;
   /** Shows what was found, such as the pointers to an id, in the bottom
@@ -170,7 +173,10 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     // Overrides the XML support's own source, which knows no names.
     completion([documentCompletions(() => handlers.current.outline?.(tab))]),
     // Pointing at an attribute shows the values it may take.
-    attributeHover(() => handlers.current.outline?.(tab)),
+    attributeHover(
+      () => handlers.current.outline?.(tab),
+      () => handlers.current.docs?.(tab),
+    ),
     syntaxHighlighting(highlighter),
     editorTheme,
     tooltips({ parent: document.body }),
