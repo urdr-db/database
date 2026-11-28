@@ -40,7 +40,7 @@ Studio has two views of the same app. **Edit** is for working with
 documents: projects, queries, stylesheets, XML and schemas. **Manage**
 adds the server's administration: **Logs**, the **Server** sections of
 Settings (Users, Roles, Backups, Schema sites, Folders and hosts,
-Indexes), the server's
+Limits, Indexes), the server's
 numbers on Home, and **New database**, **Back up** and **Compact** in
 Browse. A view never changes what you may do; the server decides that.
 
@@ -836,6 +836,29 @@ Changes apply at once, for every user and client, and the server keeps
 them. Users still need the `files` grant to use a folder and the
 `network` grant to use a host (**Users**, server rights).
 
+### Limits
+
+A query or stylesheet runs a long loop on several cores of the server,
+up to a number the server sets ([Changing the threads of a
+query](security.md#changing-the-threads-of-a-query-while-the-server-runs)).
+Administrators see and change that number under **Settings › Limits**,
+on a server of protocol 1.17 or later:
+
+- **Cores one query may use** offers **Default** (the machine's cores,
+  up to 4) and 1, 2, 4, 8, 16, 32 and 64. The choice holds at once, for
+  every user and client, and the server keeps it when it restarts.
+  Queries already running keep the number they started with.
+- A tab can still ask for fewer with its own **Cores** picker, never
+  for more.
+- A number set in the server's configuration (`query_cores` in
+  `urdr.toml`, or `--max-query-cores`) holds over the one set here. The
+  page then shows it without a picker, and says so; a number set here
+  earlier is listed below it with **Forget it**.
+
+It does not change how much memory all queries together may hold; that
+follows from the cores they share, which only the server's
+configuration sets.
+
 ## Indexes
 
 **Settings › Indexes** lists each collection of a database with its value
@@ -867,7 +890,7 @@ each kind of index does.
 The cog in the rail opens **Settings**. Its sections come in two groups:
 what is yours (**My account**, **Studio**) and the server's (**Users**,
 **Roles**, **Backups**, **Schema sites**, **Folders and hosts**,
-**Indexes**). You see only the
+**Limits**, **Indexes**). You see only the
 sections you may use, and the server's group only in Manage (see
 [Edit and Manage](#edit-and-manage)).
 

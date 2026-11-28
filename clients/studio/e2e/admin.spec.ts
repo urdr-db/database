@@ -403,6 +403,61 @@ test("administrators add and remove schema sites; the configuration's stay fixed
   await expect(sites.getByRole("row")).toHaveCount(2);
 });
 
+test("an administrator sets the cores one query may use and the server keeps the number", async ({ page, browser }) => {
+  const setup = await admin();
+  await setup.createUser("lena", "lena's password");
+  const before = await setup.limits();
+  expect(before.keptQueryCores).toBeUndefined();
+  const byDefault = `Default (${before.defaultQueryCores})`;
+  try {
+    await login(page);
+    await page.getByRole("button", { name: "Settings", exact: true }).click();
+    await sections(page).getByRole("button", { name: "Limits" }).click();
+    const picker = page.getByRole("combobox", { name: "Cores one query may use" });
+    await expect(picker).toContainText(byDefault);
+
+    // The server takes the number at once, for everyone.
+    await choose(picker, "2");
+    await expect(page.getByText("A query may now use 2 cores.")).toBeVisible();
+    await expect(picker).toContainText("2");
+    expect(await setup.limits()).toEqual({ ...before, queryCores: 2, keptQueryCores: 2 });
+    await choose(picker, "1");
+    await expect(page.getByText("A query may now use 1 core.")).toBeVisible();
+    expect((await setup.limits()).queryCores).toBe(1);
+
+    // It is read from the server again when the section opens.
+    await sections(page).getByRole("button", { name: "My account" }).click();
+    await sections(page).getByRole("button", { name: "Limits" }).click();
+    await expect(picker).toContainText("1");
+
+    // Back to the default: the number is forgotten.
+    await choose(picker, byDefault);
+    await expect(page.getByText("The number set here is forgotten.")).toBeVisible();
+    await expect(picker).toContainText(byDefault);
+    expect(await setup.limits()).toEqual(before);
+
+    // Others do not see the section, and the server refuses them.
+    const as = await loginAs(browser, "lena", "lena's password");
+    await as.getByRole("button", { name: "Settings", exact: true }).click();
+    await expect(sections(as).getByRole("button", { name: "My account" })).toBeVisible();
+    await expect(sections(as).getByRole("button", { name: "Limits" })).toHaveCount(0);
+    await as.context().close();
+    const lena = await connect({
+      port: Number(process.env.URDR_PORT),
+      ca: readFileSync(join(process.env.URDR_DATA_DIR!, "tls", "server.crt"), "utf8"),
+      username: "lena",
+      password: "lena's password",
+    });
+    await expect(lena.limits()).rejects.toThrow(/administrator/);
+    await expect(lena.setQueryCores(1)).rejects.toThrow(/administrator/);
+    lena.close();
+  } finally {
+    // The other tests run on the server's own number.
+    await setup.forgetQueryCores();
+    await setup.close();
+  }
+});
+
 test("administrators open folders under the folder root and hosts to queries", async ({ page, browser }) => {
   const root = process.env.URDR_FOLDER_ROOT!;
   const letters = join(root, "letters");
