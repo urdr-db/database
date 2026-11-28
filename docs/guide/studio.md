@@ -192,6 +192,13 @@ schema requires the attribute), the ids in the document when the
 attribute points to one, such as TEI's `ref="#…"`, or, without a schema,
 the values the document already uses. Click a value to set it.
 
+**Pointing at an element's name** shows what the schema says of it: its
+documentation, such as the TEI Guidelines' one-line description, the
+attributes it takes (required ones highlighted) and what it may contain.
+An attribute's card shows its documentation too. Studio reads the
+documentation from the schema itself (RELAX NG's `a:documentation`, XML
+Schema's `xs:documentation`), as the Urðr-XML VS Code extension does.
+
 Pointing at a marked problem shows its message, with a short label
 under it saying what kind of problem it is: **well-formedness**,
 **references**, **schema**, or a query's error code.
@@ -428,7 +435,7 @@ a copy of itself, so it opens with no network at all.
 - **Without a login** you edit, format and check your project files,
   including against their schemas ([Project files and their
   schemas](#project-files-and-their-schemas)), with the suggestions that
-  need no server, and run a project's stylesheets ([Running stylesheets
+  need no server, have queries and stylesheets checked as you type, and run a project's stylesheets ([Running stylesheets
   without a server](#running-stylesheets-without-a-server)). Running
   queries, **Explain**, transactions, database suggestions and **Copy to
   database** wait until
@@ -480,12 +487,36 @@ still checked by the server.
   address is downloaded by the browser over https and kept, so it works
   offline afterwards. An `http://` address, as TEI documents use, is
   downloaded over https, since browsers do not allow plain http here.
+- **A TEI ODD as the schema.** A hint may name an ODD file of the
+  project, such as `<?xml-model href="myproject.odd"
+  schematypens="http://relaxng.org/ns/structure/1.0"?>`. Studio compiles
+  it in the browser with the TEI Stylesheets (odd2odd, then odd2relax),
+  which come with Studio, against TEI P5 4.12.0, and checks the document
+  against the result, the ODD's Schematron rules included; suggestions
+  and hover cards use it too. The first compile takes a few seconds for a
+  small ODD and a few minutes for one as large as `tei_all`, with a note
+  in the status line; the result is kept until the ODD changes, also
+  after Studio is closed. Documents stored in Urðr cannot name an ODD
+  yet: the server checks those.
 - **When a download fails**, because the site has no https or does not
   allow browsers to download from it, the state above the editor says so;
   save a copy of the schema in the project and point the hint at it.
 - **The first check** loads the validator, about 2 MB, and a large schema
   such as `tei_all.rng` takes a moment to read the first time; after that
   checks are quick.
+- **Suggestions, quick fixes and hover cards** come from the same schema,
+  worked out in the browser: the elements, attributes and values it
+  allows, the fixes Ctrl+. offers for a problem, and the schema's
+  documentation. RELAX NG in compact syntax (`.rnc`) works too.
+
+Queries and stylesheets in a project are checked in the browser as you
+type too. Without a login, a query's syntax and static errors (such as
+an undeclared variable or a function called with the wrong number of
+arguments) are marked a moment after you stop typing, with the library
+modules it imports read from the project; once you log in, the server
+checks queries, since it knows its databases and its own functions. A
+stylesheet's errors, in it or in the modules it includes and imports,
+show under **Problems** as **XSLT** before you run it, logged in or not.
 
 ## Opening the guide's examples
 

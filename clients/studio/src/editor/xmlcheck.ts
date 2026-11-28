@@ -17,8 +17,9 @@ export interface Problem {
   column: number;
   /** Where the problem was found: the browser's parser, the server's
    * schema validator, or the browser's check of ids and references
-   * (`xmlrefs.ts`). */
-  source: "well-formedness" | "schema" | "references";
+   * (`xmlrefs.ts`), or, in a stylesheet tab, the browser's compile of the
+   * stylesheet (`staticCheck` in `offlineCheck.ts`). */
+  source: "well-formedness" | "schema" | "references" | "xslt";
   /** How many characters to mark; without it, the word or tag the
    * problem starts at. */
   length?: number;
