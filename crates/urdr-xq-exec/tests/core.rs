@@ -107,6 +107,74 @@ fn flwor_order_by() {
     );
 }
 
+/// A sort reads the order of the first keys from a short hint kept beside
+/// each tuple, where the hint settles it. The result is the keys' order.
+#[test]
+fn order_by_gives_the_order_of_its_keys_whatever_they_are() {
+    // Strings that differ within eight bytes, and after them.
+    let strings = "for $s in ('abcdefgh2', 'b', 'abcdefgh1', 'a', 'abcdefgh', '') order by $s";
+    assert_eq!(
+        eval(&format!("{strings} return concat('[', $s, ']')")),
+        "[] [a] [abcdefgh] [abcdefgh1] [abcdefgh2] [b]"
+    );
+    assert_eq!(
+        eval(&format!("{strings} descending return concat('[', $s, ']')")),
+        "[b] [abcdefgh2] [abcdefgh1] [abcdefgh] [a] []"
+    );
+    // Code points beyond the first plane come last, as their bytes do.
+    assert_eq!(
+        eval(
+            "let $s := ('\u{e9}', 'e', 'z', 'abcdefgh', 'abcdefg', '\u{10000}', '\u{fffd}', 'e\u{301}')
+             return (deep-equal(for $x in $s order by $x return $x, sort($s)),
+                     for $x in $s order by $x return string-to-codepoints($x)[1])"
+        ),
+        "true 97 97 101 101 122 233 65533 65536"
+    );
+    // 0 and -0 are one key: the next key decides, then the order of the input.
+    let zeros = "for $i in 1 to 6
+                 let $n := (0e0, -0e0, 1e0, -1e0, 0e0, -0e0)[$i], $s := ('b', 'a', 'x', 'y', 'a', 'b')[$i]";
+    assert_eq!(
+        eval(&format!("{zeros} order by $n, $s return concat($n, $s)")),
+        "-1y -0a 0a 0b -0b 1x"
+    );
+    assert_eq!(
+        eval(&format!(
+            "{zeros} order by $n descending, $s return concat($n, $s)"
+        )),
+        "1x -0a 0a 0b -0b -1y"
+    );
+    assert_eq!(
+        eval(&format!(
+            "{zeros} order by $n, $s descending return concat($n, $s)"
+        )),
+        "-1y 0b -0b -0a 0a 1x"
+    );
+    // Integers at both ends of 64 bits and beyond them.
+    assert_eq!(
+        eval(
+            "for $x in (3, -9223372036854775808, 18446744073709551616, -1, 9223372036854775807, 0)
+             order by $x return $x"
+        ),
+        "-9223372036854775808 -1 0 3 9223372036854775807 18446744073709551616"
+    );
+    // Numbers of two kinds, NaN and an empty key.
+    assert_eq!(
+        eval("for $x in (2, 1.5e0, 1, 2.5e0) order by $x return $x"),
+        "1 1.5 2 2.5"
+    );
+    let nan = "for $x in (1e0, number('NaN'), -1e0, 0e0) let $k := if ($x = 0) then () else $x order by $k";
+    assert_eq!(eval(&format!("{nan} return $x")), "0 NaN -1 1");
+    assert_eq!(
+        eval(&format!("{nan} empty greatest return $x")),
+        "-1 1 NaN 0"
+    );
+    // Keys that cannot be compared still fail.
+    assert_eq!(
+        error("for $x in ('a', 'b', 1e0, 2e0) order by $x return $x"),
+        "err:XPTY0004"
+    );
+}
+
 #[test]
 fn flwor_group_by() {
     assert_eq!(

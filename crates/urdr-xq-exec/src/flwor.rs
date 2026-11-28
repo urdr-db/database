@@ -466,7 +466,7 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
         .iter()
         .map(|s| resolve(s.collation.as_deref(), cx))
         .collect();
-    let mut rows: Vec<(Vec<Key>, Env)> = Vec::new();
+    let mut rows: Vec<(Hint, Vec<Key>, Env)> = Vec::new();
     for t in tuples {
         let env = t?;
         let inner = with_env(cx, env.clone());
@@ -474,12 +474,26 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
             .iter()
             .map(|s| key(&s.key, &inner, "an order by"))
             .collect::<R<Vec<_>>>()?;
-        rows.push((keys, env));
+        let hint = match (keys.first(), collations.first()) {
+            (Some(first), Some(collation)) => Hint::of(first, collation),
+            _ => Hint::None,
+        };
+        rows.push((hint, keys, env));
     }
     // A stable sort, as `stable order by` requires (and plain `order by`
     // allows).
-    let rows = try_sort(rows, |(a, _), (b, _)| {
-        for (i, s) in specs.iter().enumerate() {
+    let rows = try_sort(rows, |(ha, a, _), (hb, b, _)| {
+        // The hints of the first keys sit in the rows themselves. Where
+        // they settle the first spec, neither key is read.
+        let settled = match ha.order(*hb) {
+            Some(Ordering::Equal) => 1,
+            Some(o) => {
+                let descending = specs.first().is_some_and(|s| s.descending);
+                return Ok(if descending { o.reverse() } else { o });
+            }
+            None => 0,
+        };
+        for (i, s) in specs.iter().enumerate().skip(settled) {
             match compare_keys(&a[i], &b[i], tz, s.empty_greatest, &collations[i])? {
                 Ordering::Equal => {}
                 o => return Ok(if s.descending { o.reverse() } else { o }),
@@ -495,7 +509,75 @@ fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Ve
             span,
         )
     })?;
-    Ok(rows.into_iter().map(|(_, env)| env).collect())
+    Ok(rows.into_iter().map(|(_, _, env)| env).collect())
+}
+
+/// What the first sort key of a tuple says of its order, kept in the
+/// tuple's row so that a comparison the hints settle reads neither key.
+/// A sort compares each key many times, and each key is somewhere else in
+/// memory: going there is most of what a comparison costs.
+///
+/// A hint is made only for keys whose comparison cannot fail and is a
+/// plain order of bytes or numbers, so sorting by hints gives the order
+/// and the errors that sorting by the keys gives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hint {
+    /// The key says nothing short: the keys are compared.
+    None,
+    /// The first eight bytes of a string compared by code points, the
+    /// first byte highest, zeros after a shorter string. UTF-8 orders by
+    /// bytes as its code points do.
+    Text(u64),
+    /// A double that is no NaN, as bits that order as doubles do.
+    Double(u64),
+    /// An integer of 64 bits, as bits that order as integers do.
+    Integer(u64),
+}
+
+impl Hint {
+    const SIGN: u64 = 1 << 63;
+
+    fn of(key: &Key, collation: &Collation) -> Hint {
+        let Some(value) = key else {
+            return Hint::None;
+        };
+        match value.payload() {
+            Payload::String(s) if collation.is_codepoint() && stringish(value) => {
+                let bytes = s.as_bytes();
+                let mut eight = [0; 8];
+                let n = bytes.len().min(8);
+                eight[..n].copy_from_slice(&bytes[..n]);
+                Hint::Text(u64::from_be_bytes(eight))
+            }
+            Payload::Double(d) if !d.is_nan() => {
+                // Adding 0 turns -0 into 0, which it equals.
+                let bits = (d + 0.0).to_bits();
+                Hint::Double(if bits & Hint::SIGN == 0 {
+                    bits | Hint::SIGN
+                } else {
+                    !bits
+                })
+            }
+            Payload::Integer(i) => match i.to_i64() {
+                Some(i) => Hint::Integer(i.cast_unsigned() ^ Hint::SIGN),
+                None => Hint::None,
+            },
+            _ => Hint::None,
+        }
+    }
+
+    /// How the two keys are ordered, ascending, where the hints say:
+    /// numbers always, strings where they differ within eight bytes.
+    /// `None` where the keys have to be compared.
+    fn order(self, other: Hint) -> Option<Ordering> {
+        match (self, other) {
+            (Hint::Text(a), Hint::Text(b)) if a != b => Some(a.cmp(&b)),
+            (Hint::Double(a), Hint::Double(b)) | (Hint::Integer(a), Hint::Integer(b)) => {
+                Some(a.cmp(&b))
+            }
+            _ => None,
+        }
+    }
 }
 
 /// The start of the message of the `XPTY0004` error for `order by` keys
@@ -674,4 +756,112 @@ fn stringish(a: &AtomicValue) -> bool {
         a.type_annotation().primitive(),
         AtomicType::String | AtomicType::UntypedAtomic | AtomicType::AnyUri
     )
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)] // Tests may unwrap (CLAUDE.md).
+mod tests {
+    use super::*;
+
+    fn keys() -> Vec<Key> {
+        let mut keys: Vec<Key> = vec![None];
+        let texts = [
+            "",
+            "a",
+            "a\0",
+            "ab",
+            "abcdefg",
+            "abcdefgh",
+            "abcdefgh\0",
+            "abcdefghi",
+            "abcdefgz",
+            "B",
+            "e\u{301}",
+            "\u{e9}",
+            "\u{ffff}",
+            "\u{10000}",
+            "z",
+        ];
+        keys.extend(texts.iter().map(|t| Some(AtomicValue::string(*t))));
+        keys.push(Some(AtomicValue::any_uri("ab")));
+        keys.push(Some(AtomicValue::any_uri("b")));
+        let doubles = [
+            f64::NEG_INFINITY,
+            f64::MIN,
+            -1.5,
+            -5e-324,
+            -0.0,
+            0.0,
+            5e-324,
+            1.0,
+            1.5,
+            f64::MAX,
+            f64::INFINITY,
+            f64::NAN,
+        ];
+        keys.extend(doubles.iter().map(|d| Some(AtomicValue::double(*d))));
+        let integers = [i64::MIN, -2, -1, 0, 1, 2, i64::MAX];
+        keys.extend(integers.iter().map(|i| Some(AtomicValue::integer(*i))));
+        keys.push(Some(AtomicValue::integer(u64::MAX)));
+        keys.push(Some(AtomicValue::float(1.5)));
+        keys.push(Some(AtomicValue::decimal(urdr_xdm::Decimal::from(1_i64))));
+        keys
+    }
+
+    #[test]
+    fn a_hint_orders_two_keys_as_the_keys_do() {
+        let codepoint = Collation::codepoint();
+        let keys = keys();
+        let mut settled = 0;
+        for a in &keys {
+            for b in &keys {
+                let Some(order) = Hint::of(a, &codepoint).order(Hint::of(b, &codepoint)) else {
+                    continue;
+                };
+                settled += 1;
+                for empty_greatest in [false, true] {
+                    assert_eq!(
+                        compare_keys(a, b, 0, empty_greatest, &codepoint),
+                        Ok(order),
+                        "{a:?} and {b:?}"
+                    );
+                }
+            }
+        }
+        // Most pairs of strings, and every pair of doubles and of integers.
+        assert!(settled > 400, "{settled}");
+    }
+
+    #[test]
+    fn a_hint_settles_only_what_cannot_fail_or_differ() {
+        let codepoint = Collation::codepoint();
+        let hint = |k: &Key| Hint::of(k, &codepoint);
+        let text = |t: &str| Some(AtomicValue::string(t));
+        let double = |d: f64| Some(AtomicValue::double(d));
+        let order = |a: &Key, b: &Key| hint(a).order(hint(b));
+
+        assert_eq!(order(&text("a"), &text("b")), Some(Ordering::Less));
+        assert_eq!(order(&text("ab"), &text("a")), Some(Ordering::Greater));
+        // Equal within eight bytes says nothing, equal strings included.
+        assert_eq!(order(&text("abcdefgh1"), &text("abcdefgh2")), None);
+        assert_eq!(order(&text("a"), &text("a\0")), None);
+        assert_eq!(order(&text("a"), &text("a")), None);
+        // Numbers are settled, equal ones too.
+        assert_eq!(order(&double(-0.0), &double(0.0)), Some(Ordering::Equal));
+        assert_eq!(order(&double(-1.0), &double(-2.0)), Some(Ordering::Greater));
+        assert_eq!(order(&double(f64::NAN), &double(1.0)), None);
+        let whole = |i: i64| Some(AtomicValue::integer(i));
+        assert_eq!(order(&whole(-1), &whole(1)), Some(Ordering::Less));
+        assert_eq!(order(&whole(7), &whole(7)), Some(Ordering::Equal));
+        // Keys of two kinds, an empty key and an integer beyond 64 bits
+        // are left to the comparison, which may fail.
+        assert_eq!(order(&text("1"), &double(1.0)), None);
+        assert_eq!(order(&whole(1), &double(1.0)), None);
+        assert_eq!(order(&None, &text("a")), None);
+        assert_eq!(hint(&Some(AtomicValue::integer(u64::MAX))), Hint::None);
+        // A collation orders strings its own way.
+        let fold = Collation::fold();
+        assert_eq!(Hint::of(&text("a"), &fold), Hint::None);
+        assert_ne!(Hint::of(&double(1.0), &fold), Hint::None);
+    }
 }
