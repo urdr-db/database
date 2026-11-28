@@ -267,6 +267,14 @@ fn a_stylesheet_is_checked_without_running_it() {
     assert_eq!(r.problems[0].code, "XPST0003");
     assert!(r.problems[0].line > 0);
 
+    // An undeclared variable, found when the expressions are analysed.
+    let undeclared = format!(
+        r#"{XSL}<xsl:template match="/"><xsl:value-of select="$nope"/></xsl:template></xsl:stylesheet>"#
+    );
+    let r = check_xslt(&request(&undeclared, "project:/s.xsl"));
+    assert_eq!(r.problems.len(), 1, "{:?}", r.problems);
+    assert_eq!(r.problems[0].code, "XPST0008");
+
     let main = format!(r#"{XSL}<xsl:include href="lib.xsl"/></xsl:stylesheet>"#);
     let mut r = request(&main, "project:/x/main.xsl");
     let first = check_xslt(&r);

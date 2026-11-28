@@ -231,7 +231,8 @@ impl urdr_xslt::ModuleLoader for Modules<'_> {
 
 /// Checks an XSLT 3.0 stylesheet without running it: its elements, every
 /// expression, pattern and type in it, and the modules it includes and
-/// imports.
+/// imports, through both static stages (`read_stylesheet`, then
+/// `prepare` with no entry point).
 #[must_use]
 pub fn check_xslt(request: &CheckRequest) -> CheckReport {
     let modules = Modules {
@@ -242,7 +243,12 @@ pub fn check_xslt(request: &CheckRequest) -> CheckReport {
         loader: Some(&modules),
         ..urdr_xslt::CompileOptions::default()
     };
-    let result = urdr_xslt::read_stylesheet(request.text.as_bytes(), &request.uri, &options);
+    // Two static stages, as before a run: reading the modules checks the
+    // XSLT rules and the XPath syntax; preparing generates and analyses
+    // the expressions, which finds undeclared variables (XPST0008),
+    // unknown functions (XPST0017) and static type errors.
+    let result = urdr_xslt::read_stylesheet(request.text.as_bytes(), &request.uri, &options)
+        .and_then(|s| urdr_xslt::prepare(&s, None).map(|_| ()));
     let needed: Vec<String> = modules.needed.into_inner().into_iter().collect();
     let mut report = CheckReport {
         problems: Vec::new(),
