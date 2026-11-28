@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: sorting (`order by`, and `xsl:sort` through it) asks once how two keys stand to each other, where it asked `lt` and then `gt` (new `ordering` in `urdr-xsd-types` and `ordering_with` in `urdr-xq-functions`). Results and errors do not change.

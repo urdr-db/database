@@ -14,10 +14,10 @@ use std::hash::{Hash, Hasher};
 use std::iter;
 
 use urdr_collation::Collation;
-use urdr_xq_functions::builtins::compare_with;
+use urdr_xq_functions::builtins::ordering_with;
 
 use urdr_xdm::{AtomicType, AtomicValue, Item, Payload, Sequence};
-use urdr_xq_plan::{Clause, Comparison, LocalVar, Op, OrderSpec, SeqType, Window, WindowCondition};
+use urdr_xq_plan::{Clause, LocalVar, Op, OrderSpec, SeqType, Window, WindowCondition};
 
 use crate::eval::{
     Cx, Env, R, atomize_all, collect, eval, matches_type, may_be_single, same_key, single, truth,
@@ -453,16 +453,9 @@ pub(crate) fn compare_keys(
     if is_nan(x) {
         return Ok(Ordering::Equal);
     }
-    let cmp = |op| compare_with(x, y, op, tz, collation).map_err(|e| e.message().to_owned());
-    if cmp(Comparison::Lt)? {
-        return Ok(Ordering::Less);
-    }
-    let gt = cmp(Comparison::Gt)?;
-    Ok(if gt {
-        Ordering::Greater
-    } else {
-        Ordering::Equal
-    })
+    // One answer for each pair: a sort asks about a pair many times over.
+    let order = ordering_with(x, y, tz, collation).map_err(|e| e.message().to_owned())?;
+    Ok(order.unwrap_or(Ordering::Equal))
 }
 
 fn order_by<'a>(specs: &'a [OrderSpec], tuples: Tuples<'a>, cx: &Cx<'a>) -> R<Vec<Env>> {

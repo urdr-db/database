@@ -3,7 +3,7 @@
 
 use urdr_xsd_types::{
     AtomicType as T, AtomicValue, Comparison, NoPrefixes, PrefixResolver, cast, castable, compare,
-    parse, to_string,
+    ordering, parse, to_string,
 };
 
 fn canon(ty: T, s: &str) -> String {
@@ -159,5 +159,67 @@ fn comparing() {
             .unwrap_err()
             .code(),
         "XPTY0004"
+    );
+}
+
+/// One answer of `ordering` says what `lt` and `gt` say between them, for
+/// every pair of these values, the ones that cannot be compared included.
+#[test]
+fn an_ordering_is_what_lt_and_gt_say() {
+    use std::cmp::Ordering;
+    let v = |t, s| parse(t, s, &NoPrefixes).unwrap();
+    let values = [
+        v(T::Integer, "1"),
+        v(T::Integer, "2"),
+        v(T::Decimal, "1.5"),
+        v(T::Double, "1.0"),
+        v(T::Double, "NaN"),
+        v(T::Float, "2.5"),
+        v(T::String, ""),
+        v(T::String, "a"),
+        v(T::UntypedAtomic, "b"),
+        v(T::AnyUri, "a"),
+        v(T::Boolean, "true"),
+        v(T::Boolean, "false"),
+        v(T::Date, "2024-01-01"),
+        v(T::Date, "2024-01-02+05:00"),
+        v(T::DateTime, "2024-01-01T01:00:00+01:00"),
+        v(T::DateTime, "2024-01-01T00:00:00Z"),
+        v(T::Time, "10:00:00"),
+        v(T::GYear, "2024"),
+        v(T::Duration, "P1Y"),
+        v(T::YearMonthDuration, "P1Y"),
+        v(T::YearMonthDuration, "P13M"),
+        v(T::DayTimeDuration, "PT1H"),
+        v(T::DayTimeDuration, "PT61M"),
+        v(T::HexBinary, "0A"),
+        v(T::HexBinary, "0B"),
+        v(T::Base64Binary, "AAAA"),
+    ];
+    for tz in [0, 600] {
+        for a in &values {
+            for b in &values {
+                let lt = compare(a, b, Comparison::Lt, tz);
+                let gt = compare(a, b, Comparison::Gt, tz);
+                let pair = format!("{} and {}", to_string(a), to_string(b));
+                match ordering(a, b, tz) {
+                    Ok(order) => {
+                        assert_eq!(lt.unwrap(), order == Some(Ordering::Less), "{pair}");
+                        assert_eq!(gt.unwrap(), order == Some(Ordering::Greater), "{pair}");
+                    }
+                    Err(e) => {
+                        let lt = lt.unwrap_err();
+                        assert_eq!((e.code(), e.to_string()), (lt.code(), lt.to_string()));
+                        assert_eq!(gt.unwrap_err().code(), e.code(), "{pair}");
+                    }
+                }
+            }
+        }
+    }
+    let nan = v(T::Double, "NaN");
+    assert_eq!(ordering(&nan, &nan, 0).unwrap(), None);
+    assert_eq!(
+        ordering(&v(T::Integer, "1"), &v(T::Double, "1.0"), 0).unwrap(),
+        Some(Ordering::Equal)
     );
 }

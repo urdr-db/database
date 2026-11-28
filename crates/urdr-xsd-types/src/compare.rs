@@ -71,6 +71,22 @@ pub fn compare(
     Ok(op.holds(ordering))
 }
 
+/// How two atomic values stand to each other under `lt` and `gt`: one
+/// answer where [`compare`] would be asked twice, for sorting. `None` when
+/// neither is less than the other and they are not equal, as with `NaN`.
+/// Strings use codepoint order; dates and times without a timezone take
+/// `implicit_timezone` (minutes east of UTC).
+///
+/// # Errors
+/// `XPTY0004` if the types cannot be compared with `lt`.
+pub fn ordering(
+    a: &AtomicValue,
+    b: &AtomicValue,
+    implicit_timezone: i16,
+) -> XdmResult<Option<Ordering>> {
+    order(a, b, Comparison::Lt, implicit_timezone)
+}
+
 fn stringish(t: AtomicType) -> bool {
     matches!(
         t.primitive(),
