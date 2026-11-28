@@ -61,6 +61,7 @@ mod typed;
 mod typed_update;
 mod typeswitch_names;
 mod unescaped_text;
+mod unions_of_steps;
 mod unparsed_entities;
 mod update;
 mod validation;

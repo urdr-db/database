@@ -5169,7 +5169,85 @@ fn nodes_of(op: &Op, cx: &Cx<'_>, what: &str) -> R<Vec<NodeHandle>> {
         .collect()
 }
 
-fn set_operation(o: SetOp, lhs: &Op, rhs: &Op, cx: &Cx<'_>, _span: Span) -> R<Vec<Item>> {
+/// Whether `op` is a step from the context node on the attribute or
+/// the child axis without predicates, or a union of such steps
+/// (`@* | * | text()`). The node tests of the steps are added to
+/// `attributes` and `children`.
+fn union_of_steps<'o>(
+    op: &'o Op,
+    attributes: &mut Vec<&'o NodeTest>,
+    children: &mut Vec<&'o NodeTest>,
+) -> bool {
+    match &op.kind {
+        OpKind::SetOperation {
+            op: SetOp::Union,
+            lhs,
+            rhs,
+        } => union_of_steps(lhs, attributes, children) && union_of_steps(rhs, attributes, children),
+        OpKind::AxisStep {
+            axis: Axis::Attribute,
+            test,
+            predicates,
+        } if predicates.is_empty() => {
+            attributes.push(test);
+            true
+        }
+        OpKind::AxisStep {
+            axis: Axis::Child,
+            test,
+            predicates,
+        } if predicates.is_empty() => {
+            children.push(test);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// The union of steps from `node` on the attribute and the child axes
+/// ([`union_of_steps`]): the attributes that pass one of the tests in
+/// `attributes`, then the children that pass one of those in
+/// `children`. That is document order, and no node comes twice, so the
+/// axes are walked once each and nothing is sorted. Every node visited
+/// is a chance to stop the query, as in a step.
+fn stepped_union(
+    node: &NodeHandle,
+    attributes: &[&NodeTest],
+    children: &[&NodeTest],
+    cx: &Cx<'_>,
+    span: Span,
+) -> R<Vec<Item>> {
+    let ctx = cx.ctx();
+    let mut out = Vec::new();
+    for (ax, tests) in [(Axis::Attribute, attributes), (Axis::Child, children)] {
+        if tests.is_empty() {
+            continue;
+        }
+        axis::each(node, ax, |n| -> R<bool> {
+            ctx.interrupt.check(span)?;
+            if tests.iter().any(|t| matches(&n, t)) {
+                out.push(Item::Node(n));
+            }
+            Ok(true)
+        })?;
+    }
+    Ok(out)
+}
+
+fn set_operation(o: SetOp, lhs: &Op, rhs: &Op, cx: &Cx<'_>, span: Span) -> R<Vec<Item>> {
+    // `@* | * | text()`: the steps of a union walk the same children
+    // and attributes, so they are walked once for all of them. Without
+    // a context node the steps raise their errors below.
+    if o == SetOp::Union
+        && let Some(Item::Node(node)) = cx.focus.as_ref().map(|f| &f.item)
+    {
+        let (mut attributes, mut children) = (Vec::new(), Vec::new());
+        if union_of_steps(lhs, &mut attributes, &mut children)
+            && union_of_steps(rhs, &mut attributes, &mut children)
+        {
+            return stepped_union(node, &attributes, &children, cx, span);
+        }
+    }
     let name = match o {
         SetOp::Union => "union",
         SetOp::Intersect => "intersect",
