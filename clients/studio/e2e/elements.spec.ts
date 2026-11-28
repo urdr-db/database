@@ -370,15 +370,22 @@ test("hovers: an element's documentation, attributes and content; an attribute's
   await expect(card).toContainText("<hi>");
   await expect(card.getByText("rend", { exact: true })).toHaveClass(/cm-attrHint-current/);
 
-  await page.mouse.move(0, 0);
-  await hoverAt(page, "<p", 1);
-  await expect(card).toContainText("A paragraph of prose.");
+  /** Points at `needle`'s `k`th character until the card says `text`. */
+  const cardFor = (needle: string, k: number, text: string) =>
+    expect
+      .poll(async () => {
+        await page.mouse.move(0, 0);
+        await hoverAt(page, needle, k);
+        await card.waitFor({ timeout: 1_000 }).catch(() => undefined);
+        return (await card.isVisible()) && ((await card.textContent()) ?? "").includes(text);
+      })
+      .toBe(true);
+
+  await cardFor("<p", 1, "A paragraph of prose.");
   await expect(card).toContainText("May contain");
   await expect(card).toContainText("hi, and text");
 
-  await page.mouse.move(0, 0);
-  await hoverAt(page, "rend", 1);
-  await expect(card).toContainText("How the text looks.");
+  await cardFor("rend", 1, "How the text looks.");
   await expect(card).toContainText("required");
 });
 
