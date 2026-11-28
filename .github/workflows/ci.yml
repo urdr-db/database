@@ -198,21 +198,26 @@ jobs:
           node-version: 22
       - run: node crates/urdr-validate-wasm/smoke.mjs clients/studio/src/validator/pkg
 
-  test:
-    name: Test (ubuntu-latest)
+  # The Rust tests run in four jobs side by side (decision `ci-test-parts`).
+  # `test-build` compiles every test program once and packs them into one
+  # file (a nextest archive); the four `test-part` jobs download it and each
+  # run a quarter of the tests; `doctest` runs the documentation examples at
+  # the same time; `test` collects the results. One job running all 2,713
+  # tests took about 23 minutes and hit its 25-minute limit.
+  test-build:
+    name: Build tests
     needs: changes
     # Only the crates whose tests have not passed with this code yet.
     if: needs.changes.outputs.test == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
-      # The test build, the test data and the files the tests write no
-      # longer fit in the runner's free disk: the job failed with "No space
-      # left on device" and with the linker dying of a bus error (it writes
-      # its output through memory-mapped files, which crash instead of
-      # reporting an error when the disk is full). Removing preinstalled
-      # SDKs this job never uses frees about 25 GB. Before the cache restore,
-      # so the restored target directory has room too.
+      # The test build no longer fits in the runner's free disk: the job
+      # failed with "No space left on device" and with the linker dying of a
+      # bus error (it writes its output through memory-mapped files, which
+      # crash instead of reporting an error when the disk is full). Removing
+      # preinstalled SDKs this job never uses frees about 25 GB. Before the
+      # cache restore, so the restored target directory has room too.
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -222,6 +227,55 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
+      # The storage crash simulations spend most of the test time inside the
+      # storage crates; building those (only) with light optimisation makes
+      # the tests about 30% faster. Debug assertions and overflow checks stay
+      # on. CI only: local builds keep the plain debug profile.
+      - name: Optimise the storage crates
+        run: cat .config/ci-test-profile.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
+      # Only the crates that have not passed with this code (all of them on
+      # main).
+      - run: cargo nextest archive --archive-file nextest-archive.tar.zst ${{ needs.changes.outputs.test_args }}
+      - run: ls -lh nextest-archive.tar.zst
+      # Already compressed; level 0 only stores it.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nextest-archive
+          path: nextest-archive.tar.zst
+          compression-level: 0
+          retention-days: 1
+      - name: Disk usage
+        if: always()
+        run: |
+          df -h /
+          du -sh target 2>/dev/null || true
+
+  test-part:
+    name: Test (part ${{ matrix.part }} of 4)
+    needs: [changes, test-build]
+    runs-on: ubuntu-latest
+    # A quarter of the tests takes about 4 minutes, plus about 2 to set up.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      # The unpacked tests (about 7 GB), the archive (1.6 GB), the test data
+      # and the files the tests write come close to the runner's free disk.
+      # Removing SDKs this job never uses, in the background while the next
+      # steps set up, frees about 25 GB without waiting the minute it takes.
+      - name: Free disk space
+        run: nohup sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL > /dev/null 2>&1 &
+      - uses: actions/checkout@v7
+      # `cargo nextest` needs cargo; the toolchain file pins the release.
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest
       - name: Cache QT3 suite
         uses: actions/cache@v6
         with:
@@ -239,57 +293,41 @@ jobs:
           key: xquts-${{ hashFiles('crates/urdr-qt3-runner/xquts-commit.txt') }}
       - name: Fetch QT3 suite
         run: bash scripts/fetch-testdata.sh
-      - uses: taiki-e/install-action@v2
+      - uses: actions/download-artifact@v8
         with:
-          tool: cargo-nextest
-      # The storage crash simulations spend most of the test time inside the
-      # storage crates; building those (only) with light optimisation makes
-      # the job about 30% faster. Debug assertions and overflow checks stay
-      # on. CI only: local builds keep the plain debug profile.
-      - name: Optimise the storage crates
-        run: cat .config/ci-test-profile.toml >> "${CARGO_HOME:-$HOME/.cargo}/config.toml"
-      # nextest runs tests from all crates side by side; `cargo test` runs
-      # one test binary at a time. Settings in .config/nextest.toml.
-      # (Splitting the tests across two runners was tried and measured
-      # slower: 6.5 vs 5 minutes, because both halves wait for one build.)
-      # Only the crates that have not passed with this code (all of them on
-      # main). `--no-tests=pass`: a crate without tests is not an error.
+          name: nextest-archive
+      # nextest runs tests from all crates side by side, each in its own
+      # process; settings in .config/nextest.toml. `--partition slice:N/4`
+      # deals the tests out like cards, so each part gets a share of the
+      # slow ones. `--no-tests=pass`: a part without tests is not an error.
+      # The archive unpacks into target/, as if built here, and the JUnit
+      # report lands in target/nextest/ci/ as before.
       - id: nextest
-        run: cargo nextest run --profile ci --no-tests=pass ${{ needs.changes.outputs.test_args }}
+        run: >-
+          cargo nextest run --profile ci --no-tests=pass
+          --archive-file nextest-archive.tar.zst --workspace-remap .
+          --extract-to . --extract-overwrite
+          --partition slice:${{ matrix.part }}/4
         env:
           # Tests that need fetched test data fail instead of skipping.
           URDR_REQUIRE_TESTDATA: "1"
           # The XSD test suite harness writes its report (with totals.json)
           # here, for the chart notebook step below.
           URDR_XSDTESTS_REPORT: ${{ github.workspace }}/target/xsdtests
-      # nextest does not run documentation examples.
-      - id: doctest
-        if: needs.changes.outputs.doc_args != ''
-        run: cargo test --doc ${{ needs.changes.outputs.doc_args }}
-      # The crates whose tests all passed, from nextest's JUnit report, for
-      # the record job. A failed documentation example counts against all.
-      - name: List the crates that passed
-        if: ${{ !cancelled() }}
-        env:
-          DOC: ${{ steps.doctest.outcome }}
-          ARGS: ${{ needs.changes.outputs.test_args }}
-        run: |
-          mkdir -p target/ci-pass
-          if [ "$DOC" = failure ]; then echo '[]'; else
-            python3 scripts/ci-select.py passed target/nextest/ci/junit.xml "$ARGS"
-          fi > target/ci-pass/test.json
-          cat target/ci-pass/test.json
+      # The JUnit report says which crates passed (decision
+      # `ci-skip-passed`). Only a part whose run ended uploads one.
       - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (steps.nextest.outcome == 'success' || steps.nextest.outcome == 'failure') }}
         with:
-          name: ci-test-passed
-          path: target/ci-pass/test.json
+          name: ci-junit-${{ matrix.part }}
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: ignore
           retention-days: 1
       # XSD test suite totals, for the maintainer's chart notebook, after
-      # merges to main. Skipped without the CHARTBOOK_TOKEN secret; never
-      # fails CI.
+      # merges to main, from the part that ran that suite. Skipped without
+      # the CHARTBOOK_TOKEN secret; never fails CI.
       - name: Send XSD totals to chart notebook
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('target/xsdtests/totals.json') != ''
         continue-on-error: true
         timeout-minutes: 5
         env:
@@ -297,12 +335,73 @@ jobs:
           CHARTBOOK_TOKEN: ${{ secrets.CHARTBOOK_TOKEN }}
         run: bash scripts/chartbook.sh xsd target/xsdtests
       # How full the disk got, so the next disk shortage shows in the log
-      # before it breaks a build.
+      # before it breaks a run.
       - name: Disk usage
         if: always()
         run: |
           df -h /
           du -sh target testdata 2>/dev/null || true
+
+  # nextest does not run documentation examples; this job runs them while
+  # the test parts run.
+  doctest:
+    name: Documentation examples
+    needs: changes
+    if: needs.changes.outputs.test == 'true' && needs.changes.outputs.doc_args != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@1.100.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          key: doctest
+      - run: cargo test --doc ${{ needs.changes.outputs.doc_args }}
+
+  # The check branch protection requires: passes only when every part and
+  # the documentation examples passed. Also lists the crates whose tests all
+  # passed, for the record job.
+  test:
+    name: Test (ubuntu-latest)
+    needs: [changes, test-build, test-part, doctest]
+    if: ${{ !cancelled() && needs.changes.outputs.test == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts
+      - uses: actions/download-artifact@v8
+        continue-on-error: true
+        with:
+          pattern: ci-junit-*
+          path: junit
+      # A failed documentation example counts against all crates, and so
+      # does a part without a report.
+      - name: List the crates that passed
+        env:
+          DOC: ${{ needs.doctest.result }}
+          ARGS: ${{ needs.changes.outputs.test_args }}
+        run: |
+          mkdir -p ci-pass
+          if [ "$DOC" = failure ] || [ "$DOC" = cancelled ]; then echo '[]'; else
+            python3 scripts/ci-select.py passed "$ARGS" 4 junit/ci-junit-*/junit.xml
+          fi > ci-pass/test.json
+          cat ci-pass/test.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-test-passed
+          path: ci-pass/test.json
+          retention-days: 1
+      - name: Every part passed
+        env:
+          BUILD: ${{ needs.test-build.result }}
+          PARTS: ${{ needs.test-part.result }}
+          DOC: ${{ needs.doctest.result }}
+        run: |
+          echo "build: $BUILD, test parts: $PARTS, documentation examples: $DOC"
+          [ "$BUILD" = success ] && [ "$PARTS" = success ] && { [ "$DOC" = success ] || [ "$DOC" = skipped ]; }
 
   qt3-report:
     name: QT3 report
