@@ -13,6 +13,7 @@ import {
   UrdrError,
   W3C_ERRORS,
   URDR_ERRORS,
+  type BackupFile,
   type BackupInfo,
   type Client,
   type CollectionIndexes,
@@ -567,6 +568,66 @@ class DesignServer {
   async deleteBackup(database: string, id: string): Promise<void> {
     await wait();
     this.backups = this.backups.filter((b) => !(b.database === database && b.id === id));
+  }
+
+  /** A design backup's files: its manifest and one stand-in database file. */
+  private backupBytes(database: string, id: string): Map<string, Uint8Array> {
+    const b = this.backups.find((x) => x.database === database && x.id === id);
+    if (!b) throw urdrError("RES0001", `backup ${id} does not exist`);
+    const manifest = encoder.encode(JSON.stringify({ created_unix_millis: b.created.getTime(), records: b.records }));
+    return new Map([
+      ["backup.json", manifest],
+      ["database/data.urdr", new Uint8Array(Math.max(0, b.bytes - manifest.length))],
+    ]);
+  }
+
+  async backupFiles(database: string, id: string): Promise<BackupFile[]> {
+    await wait();
+    return [...this.backupBytes(database, id)].map(([path, data]) => ({ path, size: data.length }));
+  }
+
+  async readBackupFile(database: string, id: string, path: string, offset: number, length: number): Promise<Uint8Array> {
+    await wait(5);
+    const data = this.backupBytes(database, id).get(path);
+    if (!data) throw urdrError("RES0001", `${path} is not a file of backup ${id}`);
+    return data.slice(offset, offset + length);
+  }
+
+  private uploads = new Map<string, Map<string, Uint8Array[]>>();
+
+  async startBackupUpload(_database: string): Promise<string> {
+    await wait();
+    const token = Math.random().toString(16).slice(2).padEnd(32, "0");
+    this.uploads.set(token, new Map());
+    return token;
+  }
+
+  async writeBackupUpload(_database: string, upload: string, path: string, _offset: number, data: Uint8Array): Promise<void> {
+    await wait(5);
+    const files = this.uploads.get(upload);
+    if (!files) throw urdrError("RES0001", "no such upload");
+    files.set(path, [...(files.get(path) ?? []), data.slice()]);
+  }
+
+  async finishBackupUpload(database: string, upload: string, files: BackupFile[]): Promise<BackupInfo> {
+    await wait(300);
+    const got = this.uploads.get(upload);
+    this.uploads.delete(upload);
+    const manifest = got?.get("backup.json");
+    if (!manifest) throw urdrError("RES0003", "the upload holds no backup.json");
+    const json = JSON.parse(decoder.decode(manifest.length === 1 ? manifest[0] : new Uint8Array(manifest.flatMap((p) => [...p])))) as { created_unix_millis?: number; records?: number };
+    const created = new Date(json.created_unix_millis ?? Date.now());
+    const base = created.toISOString().replace(/[-:]|\.\d+/g, "");
+    let id = base;
+    for (let n = 2; this.backups.some((b) => b.database === database && b.id === id); n++) id = `${base}-${n}`;
+    const b: BackupInfo = { database, id, created, records: json.records ?? 0, bytes: files.reduce((n, f) => n + f.size, 0) };
+    this.backups.push(b);
+    return clone(b);
+  }
+
+  async cancelBackupUpload(_database: string, upload: string): Promise<void> {
+    await wait();
+    this.uploads.delete(upload);
   }
 
   // ---- server log and metrics ----

@@ -130,6 +130,12 @@ const DESCRIBE: Record<string, (...a: never[]) => [string, string]> = {
   listBackups: (d?: string) => ["List backups", d ?? ""],
   restoreDatabase: (d: string, id: string, n: string) => ["Restore backup", `${d} ${id} as ${n}`],
   deleteBackup: (d: string, id: string) => ["Delete backup", `${d} ${id}`],
+  // A copy's pieces are not logged, as in the server's log: a big backup
+  // would push everything else out.
+  backupFiles: (d: string, id: string) => ["List backup files", `${d} ${id}`],
+  startBackupUpload: (d: string) => ["Start backup upload", d],
+  finishBackupUpload: (d: string) => ["Finish backup upload", d],
+  cancelBackupUpload: (d: string) => ["Cancel backup upload", d],
 };
 
 const UNLOGGED = Symbol("unlogged");
