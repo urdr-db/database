@@ -105,10 +105,11 @@ a width such as `,3-3`.
 
 A name shorter than the least width is padded with spaces (`[MNn,6-9]`
 gives `May   `). The a.m./p.m. marker is not: `[PNn,3-3]` gives `Am`.
-A timezone with a width and no other format shows that many digits of
-the hours, and the minutes when they are not zero: `[z,2-2]` gives
-`GMT-05` and `GMT+05:30`, `[z,1-1]` gives `GMT-5`. From a width of four
-it is hours and minutes, as `[z]` alone (`GMT-05:00`). The specification
+A timezone with a greatest width under four and no other format shows
+that many digits of the hours, and the minutes when they are not zero:
+`[z,2-2]` gives `GMT-05` and `GMT+05:30`, `[z,1-1]` gives `GMT-5`. With a
+greatest width of four or more, or a least width alone, it is hours and
+minutes, as `[z]` alone (`[z,2-6]` gives `GMT-05:00`). The specification
 leaves both open (decision `tests-against-the-standard`).
 
 `fn:format-integer` spells numbers in English, German, French and Italian

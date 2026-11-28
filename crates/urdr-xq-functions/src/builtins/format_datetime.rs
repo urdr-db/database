@@ -480,13 +480,15 @@ fn format_component(m: &Marker, f: &Fields, s: &Settings) -> XdmResult<String> {
     };
     let first = if m.first.is_empty() {
         // A timezone with a width and no presentation modifier: section
-        // 9.8.4.6 does not say what the width means here. It is read as
-        // the least number of digits: one or two (or three) digits are
-        // the hours, so `[z,2-2]` is `GMT-05`, with the minutes when they
-        // are not zero (`GMT+05:30`); four or more are the hours and
-        // minutes, as without a width (`[z,6-6]` is `GMT-05:00`).
-        // Decision `tests-against-the-standard`.
-        match (m.component, m.min) {
+        // 9.8.4.6 does not say what the width means here. A greatest
+        // width too small for hours and minutes asks for a shorter form,
+        // as for other components: up to three it is the digits of the
+        // hours, so `[z,2-2]` is `GMT-05`, with the minutes when they are
+        // not zero (`GMT+05:30`). From four on, and with a least width
+        // alone, it is hours and minutes as without a width (`[z,6-6]`
+        // and `[z,2-6]` are `GMT-05:00`). Decision
+        // `tests-against-the-standard`.
+        match (m.component, m.max) {
             ('Z' | 'z', Some(1)) => "0",
             ('Z' | 'z', Some(2 | 3)) => "00",
             _ => default,
@@ -823,14 +825,18 @@ mod tests {
         assert_eq!(t("[Z0]"), "+1");
         assert_eq!(t("[ZZ]"), "A");
         assert_eq!(t("[z]"), "GMT+01:00");
-        // A width without a presentation modifier is the least number of
-        // digits: the hours alone up to three, hours and minutes from
-        // four. Minutes that are not zero are always written.
+        // A greatest width under four, without a presentation modifier,
+        // is the digits of the hours; from four on, and with a least
+        // width alone, it is hours and minutes. Minutes that are not
+        // zero are always written.
         assert_eq!(t("[z,1-1]"), "GMT+1");
         assert_eq!(t("[z,2-2]"), "GMT+01");
+        assert_eq!(t("[z,*-2]"), "GMT+01");
         assert_eq!(t("[z,4-4]"), "GMT+01:00");
         assert_eq!(t("[z,6-6]"), "GMT+01:00");
-        assert_eq!(t("[z,*-2]"), "GMT+01:00");
+        assert_eq!(t("[z,2-6]"), "GMT+01:00");
+        assert_eq!(t("[z,2-*]"), "GMT+01:00");
+        assert_eq!(t("[z,2]"), "GMT+01:00");
         assert_eq!(t("[Z,2-2]"), "+01");
         let half = |p| fmt(AtomicType::Time, "18:05:09-05:30", p, None);
         assert_eq!(half("[z,2-2]"), "GMT-05:30");

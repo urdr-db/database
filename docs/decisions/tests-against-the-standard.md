@@ -25,11 +25,14 @@ Taken on 28 Nov 2026, from the maintainer's answer on a decision card
     not padded (`[PNn,3-3]` gives `Am`): Functions and Operators 3.1,
     section 9.8.4, says a processor should pad and does not require it
     (`date-064`). Other names are padded as before;
-  - a timezone with a width and no other format, as in `[z,2-2]`, shows
-    the hours with that many digits, and the minutes when they are not
-    zero (`GMT-05`, `GMT+05:30`): section 9.8.4.6 does not say what the
-    width means there (`format-date-017`). From four digits on it is
-    hours and minutes, as without a width (`format-date-016`).
+  - a timezone with a greatest width under four and no other format,
+    as in `[z,2-2]`, shows the hours with that many digits, and the
+    minutes when they are not zero (`GMT-05`, `GMT+05:30`): section
+    9.8.4.6 does not say what the width means there
+    (`format-date-017`). A greatest width is what asks for a shorter
+    form, as for other components; from four on, and with a least
+    width alone, it is hours and minutes, as without a width
+    (`format-date-016`).
 - **Not matched, though the standard would allow it.** `iterate-024`
   has two static errors and accepts only one of them. A processor may
   report either. Urdr reports the one that comes first in the
