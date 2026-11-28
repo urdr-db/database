@@ -1,1 +1,0 @@
-- `urdr-xslt`: an element or attribute name worked out at run time (`<xsl:element name="{$n}">`) that has no prefix is checked and made in one step, instead of being taken apart and looked up in the namespaces in scope (X-02).

@@ -1,1 +1,0 @@
-- `urdr-shell`: `\store` and `\store-binary` take `--create` (only if nothing is at the path yet) or `--replace` (only over what is there), also inside a transaction; without either they create or replace as before.

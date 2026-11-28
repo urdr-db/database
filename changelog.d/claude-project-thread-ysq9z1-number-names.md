@@ -1,1 +1,0 @@
-- `urdr-xslt`: `xsl:number` with the default `count` works out places only for the element names that are numbered, instead of for every node of the tree or of the parent (X-02).

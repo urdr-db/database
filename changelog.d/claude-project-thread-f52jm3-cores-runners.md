@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: the conformance runners (`urdr-qt3`, `urdr-xslt30`, `urdr-xquts`, `urdr-xqftts`) run the query or transformation of each test on as many threads as a server will use when nobody set a number: the machine's cores, at most four (decision `query-cores`, step 6). `--cores N` sets another number and `--cores 0` turns the option off. Every report names the number.

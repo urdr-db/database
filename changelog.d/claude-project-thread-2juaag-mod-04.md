@@ -1,3 +1,0 @@
-- `urdr-engine`: a runtime error raised in an imported module's code names the module's place, line and column; `fn:static-base-uri()` and relative `fn:doc` URIs in a module use the module's place (MOD-04).
-- `urdr-engine`: stored XSLT stylesheets, their imported and included modules and their packages run only if everyone who may change them holds all of the caller's privileges, as for library modules (MOD-04, decision `module-imports`).
-- `urdr-xq-plan`, `urdr-xq-exec`: `LowerOptions::places`, `ModulePlace`, `module_places` and `DynamicError::module` carry where library code came from into the plan and its errors (MOD-04).

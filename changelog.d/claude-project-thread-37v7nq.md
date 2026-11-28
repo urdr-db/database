@@ -1,1 +1,0 @@
-- `studio`: icons in a highlighted menu item or list option stay visible. The new tab (+) menu's kind icons and the project switcher's project marks turned the colour of the highlight under the pointer; they now turn white with the item's text, in both themes.

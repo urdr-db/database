@@ -1,1 +1,0 @@
-- `clients/studio`: run a project's stylesheet in the browser while not logged in, with the server's own XSLT processor, reading its includes, imports and `doc()` documents from the project; Cancel and Timeout stop the run (ST-16).

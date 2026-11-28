@@ -1,1 +1,0 @@
-- `urdr-bench`: the parse benchmark measures `urdr-xml-parse` next to raw `quick-xml`, so the cost of our parser layer shows (performance finding W4).

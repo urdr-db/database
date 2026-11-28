@@ -1,1 +1,0 @@
-- `urdr-xslt`: a result document that an `xsl:try` finished before a caught error stays among the results, and a second result document with a taken URI inside `xsl:try` fails with `XTDE1490` where its instruction stands, so `xsl:catch` sees it (decision `result-documents-in-try`). XSLT 3.0: 11,786 of 11,840 (X-05).

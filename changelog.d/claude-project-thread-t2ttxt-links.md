@@ -1,1 +1,0 @@
-- `clients/studio`: TEI id links in document tabs: Go to Id (F12), Find Pointers to Id (Shift+F12) and renaming an id with its pointers (F2); Evaluate XPath on the open document, in the browser, its nodes listed with their paths under a new Found tab beside Problems (ST-12c part 2).

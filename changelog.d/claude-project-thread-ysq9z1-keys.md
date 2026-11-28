@@ -1,1 +1,0 @@
-- `urdr-xslt`: `key()` asked for a string, an untyped value or a URI takes the nodes its index holds for that value without testing each of them again against the key's pattern and `use` expression. The TEI `odd2odd` stylesheet runs a fifth faster; what `key()` returns is unchanged (X-02).

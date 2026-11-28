@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: `fn:id` and `fn:element-with-id` on a tree built under `construction preserve`, such as an XSLT temporary tree, look IDs up in a table the tree builds once, instead of reading every element on each call (X-02).

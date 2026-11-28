@@ -1,1 +1,0 @@
-- Studio: a click anywhere in an entry of a document's Problems list moves the editor's cursor to that problem, not only a click on its line and column.

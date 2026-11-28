@@ -4,6 +4,1415 @@ Unreleased changes live as fragments in `changelog.d/` until the next release (s
 
 <!-- releases below -->
 
+## 0.5.0
+
+- Highlights of 0.5.0, in plain words (the full notes are in `docs/releases/0.5.0.md`):
+  queries and stylesheets use up to four cores by default and read large
+  documents in parallel; `fn:distinct-values` is much faster on long lists;
+  `urdr export` and Studio's Export buttons write a database out with its
+  index settings, and import brings it back as it was; the server can back
+  itself up on a schedule, and administrators can download a backup and
+  upload it again (protocol 1.19); Studio's editor checks queries and
+  stylesheets offline, explains elements from their schema, and uses TEI ODD
+  customisations, as the VS Code extension does, and suggests XSLT,
+  TEI and HTML names while you write a stylesheet; the TEI's `tei_all.xsd`
+  loads in Studio; XSLT 3.0 passes 11,803 of
+  the 11,840 W3C tests; a folder can be read as a collection; `exsl:document`
+  works; queries count XML at its real size in memory and share one
+  memory budget, answering "server busy" (`urdr:LIMT0005`) instead of
+  running the server out of memory; a rare wrong error in full-text searches
+  during writes is fixed; and the Studio desktop app is attached to the release.
+- Releases: `scripts/sign-macos.sh TAG` signs and notarizes a release's macOS
+  `urdr` binaries and the Urðr Studio desktop app on the maintainer's Mac,
+  then uploads them with an updated `SHA256SUMS`; no Apple secrets in CI
+  (`docs/releasing.md`, "Signing the macOS files").
+- `docs`: a user guide for scripts that use the HTTP API from Python, R
+  or `curl` (`docs/guide/http/`): certificates and token logins, a small
+  Python helper, queries and answer formats, documents with `ETag` and
+  `If-Match`, transactions, errors and retries, and a complete example
+  script. The raw-output examples in "Your first database" and the HTTP
+  API reference now declare the `output` prefix, without which the
+  query fails with `err:XPST0081`.
+- `docs`: add the guide page "Coming from eXist-db or BaseX": paths,
+  extension modules, XQuery Update instead of eXist-db's update syntax,
+  full text, indexes, users, and moving data with `urdr import`.
+- `docs`: a user guide for building an app on the Rust client
+  (`docs/guide/rust/`): connecting, queries, XSLT, documents and
+  transactions, errors, a complete command-line example and a reference
+  of every method. "What works today" now shows that the Rust client
+  reads metrics and manages backups, and the TypeScript reference says
+  that restoring and deleting backups need the `admin` role.
+- `docs`: the 0.5.0 release notes explain the shared query memory budget,
+  `urdr:LIMT0005` and the new memory defaults, and the full-text race fix.
+- `urdr-engine`: an open transaction is idle from the end of its last step,
+  not its start, and a step that reached the database's thread runs before
+  the thread looks for idle transactions again. A slow step, such as a store
+  on macOS where syncing to disk is slow, could make the next step find its
+  transaction rolled back (`urdr:TXN0003`) although it came within the idle
+  timeout; the 0.5.0 release run's `an_idle_transaction_is_rolled_back` test
+  failed that way on macOS.
+- Release workflow: macOS is tested and built by the new **Release (macOS)**
+  workflow, as Windows is by **Release (Windows)**. A macOS failure no longer
+  stops the release: the macOS binaries are left out, the draft says they are
+  pending, and **Release (macOS)** started by hand with the tag adds them once
+  they pass. Started with no tag, it only runs the macOS tests.
+- `urdr-compare`: `urdr-xslt-run` finds the files under its root when the root
+  is reached through a symbolic link, such as macOS's temporary folder
+  (`/var` is `/private/var`). It refused every document there with
+  `FODC0002`, which failed three `xslt_run` tests in the 0.5.0 release run on
+  macOS.
+- `docs`: the 0.5.0 release notes mention Studio's XSLT suggestions and the
+  `tei_all.xsd` fix.
+- Release workflow: the desktop app's installers for macOS (`.dmg`), Windows
+  (`.exe`, `.msi`) and Linux (`.AppImage`, `.deb`, `.rpm`) are attached to the
+  GitHub release of their tag under plain names, with their checksums added to
+  `SHA256SUMS`, instead of staying only as 14-day workflow artifacts. A
+  release's notes start with `docs/releases/VERSION.md` when that file exists.
+- `clients/studio`: publish a project folder, or the whole project, to a
+  collection with one click (MOD-03, decision `module-imports`). Studio
+  lists the new and changed files and any conflicts first, stores each
+  with `create` mode or the version its last publish left, and leaves a
+  document someone else changed alone unless you choose to replace it.
+  The mapping is kept with the project and in `.urdr-project.json`, so it
+  survives export, import and opening the folder again.
+- `urdr-engine`: a runtime error raised in an imported module's code names the module's place, line and column; `fn:static-base-uri()` and relative `fn:doc` URIs in a module use the module's place (MOD-04).
+- `urdr-engine`: stored XSLT stylesheets, their imported and included modules and their packages run only if everyone who may change them holds all of the caller's privileges, as for library modules (MOD-04, decision `module-imports`).
+- `urdr-xq-plan`, `urdr-xq-exec`: `LowerOptions::places`, `ModulePlace`, `module_places` and `DynamicError::module` carry where library code came from into the plan and its errors (MOD-04).
+- `urdr-engine`: `import module ... at "/database/path"` loads XQuery library modules stored in a database, with relative locations inside modules, `declare base-uri` or the context document for relative locations in a query, and the same modules for `fn:load-xquery-module`. A module loads only with `read` on it and if everyone who may write to its collection holds all of the caller's privileges; compiled queries that import modules are kept and checked against each module's stamp (MOD-01, decision `module-imports`).
+- `urdr-security`: `AccessControl::writers_lacking` lists the users who may write to a collection without holding all of a given user's privileges (MOD-01).
+- `urdr-xq-analyze`: `ModuleResolver::library` hands the host each import's base URI and takes modules with their places; errors inside a placed module name its place, line and column and the import that led there (MOD-01).
+- `docs`: the migration guide explains importing stored modules from eXist-db and BaseX applications in place of the gap it listed (MOD-02).
+- Release workflow: a Windows build or test failure no longer stops a release. Linux, macOS, Docker, npm and Studio are published, the draft release says the Windows binary is pending, and the new *Release (Windows)* workflow adds it to the release later, from the tag or a later commit with the same version (decision `release-windows-later`).
+- Release workflow: a published release starts the desktop app's build for its tag, which a tag made by the workflow did not do by itself.
+- CI: Windows jobs leave the build folders out of Microsoft Defender's scans and link with rust-lld, to make Windows tests and builds faster.
+- Desktop app: on Linux the app and its packages are named "Urdr Studio" and `urdr-studio`, since the RPM packager refused "urðr-studio" and the Linux installers of 0.4.0 failed to build; macOS and Windows keep "Urðr Studio".
+- Studio: stylesheet tabs suggest the `xsl:` elements, attributes and
+  values of the XSLT 3.0 schema, and the elements of the TEI or HTML the
+  stylesheet writes, from schemas that now ship with Studio
+  (`public/schemas`), picked by the namespaces it writes in. In the
+  attributes that hold XPath and in attribute value templates, they
+  suggest XPath's and XSLT's functions, the stylesheet's own, and the
+  variables and parameters in scope; after `call-template name="` the
+  named templates, after `mode="` the modes. No server needed.
+- `studio`: icons in a highlighted menu item or list option stay visible. The new tab (+) menu's kind icons and the project switcher's project marks turned the colour of the highlight under the pointer; they now turn white with the item's text, in both themes.
+- `docs`: add "Urdr behind your own application" to the production guide:
+  a Compose setup with Caddy in front of an application, Urdr on a private
+  network, and how the application trusts Urdr's self-signed certificate, and
+  how Studio reaches a server that is not on the internet.
+- `urdr-xq-exec`: the EXPath File Module's reading functions (`file:exists`, `file:list`, `file:read-text`, `file:read-binary`, the path functions and their relatives), with the prefix `file` predeclared, in folders the server opens and for users with the `files` grant; errors carry the module's own codes, such as `file:not-found` (P1-21).
+- `urdr-security`: `--allow-folder-write` (`write_folders` under `[sandbox]`) opens a folder for writing; folders opened with `--allow-folder` stay read-only. The EXPath File functions that write (`file:write`, `file:append`, their text and binary forms, `file:create-dir`, `file:copy`, `file:move`, `file:delete`) work there for users with the `files` grant, at once as the query runs, without following links out of the folder (P1-21).
+- `urdr-engine`: queries fetch `https:` documents from the hosts the server
+  opens with `--allow-host`, for users with the `network` grant:
+  `fn:doc`, `fn:unparsed-text` and `fn:json-doc`, every redirect and every
+  resolved address checked again. Plain `http:` and internal addresses
+  only for a host the server names exactly (P1-21).
+- `urdr-security`: `Sandbox::url` checks a query's fetch address; host
+  patterns written `http://name[:PORT]` also allow plain `http:` (P1-21).
+- `urdr-security`: `Sandbox::open_file` opens a file from the allowed
+  folder down without following any symbolic link, so a link swapped in
+  after the check cannot lead out of it (P1-21).
+- `urdr-engine`: files queries read count toward the query's memory limit
+  together with everything else it holds, not only one at a time (P1-21).
+- `urdr-engine`: administrators open hosts and folders to queries while the server runs, and the server keeps them: hosts freely, folders only under a folder root of the configuration (`--allow-folder-root`, `folder_roots` under `[sandbox]`). Protocol 1.15 adds `ManageSandbox` and `SandboxState`, which list what is open (each user sees what their `files` and `network` grants cover) and open or close folders and hosts; the shell has `\sandbox`, `\open-folder`, `\close-folder`, `\open-host` and `\close-host`, the Rust client `list_sandbox`, `open_folder` and their relatives, and the TypeScript client `listSandbox`, `openFolder` and theirs (P1-21).
+- `studio`: **Settings › Folders and hosts** shows administrators the folders and hosts queries may reach, and lets them open a folder under the server's folder root (read only, or for writing too), open a host, switch a folder between read only and writing, and close what Studio opened; those of the server's configuration are listed as fixed (P1-21).
+- `urdr-engine`: queries read files in the folders the server opens with
+  `--allow-folder`, for users with the `files` grant: `fn:doc`,
+  `fn:doc-available`, `fn:unparsed-text`, `fn:unparsed-text-lines`,
+  `fn:unparsed-text-available` and `fn:json-doc` on `file:` URIs, in
+  queries and stylesheets (P1-21).
+- `urdr-engine`: `fn:doc` and `fn:doc-available` read a stored document
+  named by an address the query or stylesheet computes when it is first
+  asked for, with the user's permissions and in the snapshot of the
+  documents read before the run, instead of failing with `FODC0002`; the
+  parameters of a transformation name documents as external variables do.
+  The TEI stylesheets now run on stored documents (decision `late-reads`).
+- `urdr-xslt`: `document()` with a literal address, alone or against
+  `document('')`, is resolved against its module when compiling, so hosts
+  read it before the run.
+- `urdr-engine`: XML a query parses now counts against its memory limit at the real size of its tree, about four to six times its text, instead of at the file's size or not at all (production audit B1, decision `query-memory-budget`). That covers `doc()` and `collection()` of files and web addresses, `parse-xml`, `parse-xml-fragment`, `json-to-xml`, XML query variables, the text of a request's variables, and a transformation's parameters and text source. A file whose tree would not fit is refused before it is read, with a message saying how much memory it would take. **Queries over XML files of more than about 280 MB that ran before now fail with `urdr:LIMT0001`**; raise `query_memory` for them.
+- `urdr-server`: all queries and transformations together now share a memory budget, `[limits] query_memory_total` (`--max-query-memory-total`): by default half the machine's memory, or of the container's limit on Linux, and 8 GiB where it cannot be read. A query that needs memory while the others hold all of it fails at once with the new error `urdr:LIMT0005`, which says the server is busy: nothing was changed, and the same query may run when sent again later. The HTTP API answers it with `503`. Before, 16 queries over a 100 MB file took 7.9 GB of a 15 GB machine; now the server stays within its budget (decision `query-memory-budget`).
+- `urdr-server`: the default `query_memory` is now 2 GiB instead of 1 GiB, so a single query can still read an XML file of about 280 MB now that trees count at their real size. The server prints both memory limits at startup and warns when the budget for all queries is smaller than one query's limit.
+- `urdr-client`, `@urdr/client`: `ServerError::is_server_busy()` and `UrdrError.isServerBusy` tell `urdr:LIMT0005` ("busy, try again later") from other errors.
+- `urdr-nodestore`: a document read from the store keeps the bytes of
+  its chunks and reads names, text and attribute values from them when
+  they are asked for, instead of building a record with its own strings
+  for every node (decision `lazy-records`, performance review finding
+  R2). `StoredDocument::records()` builds the records on first use.
+  Indexed lookups are about half again as fast and a scan of a
+  collection takes about a third less time; a decoded document takes
+  about half the memory. The on-disk format does not change.
+- `urdr-nodestore`: `StoredDocument::to_xml` writes a stored document as
+  XML text straight from its records, without first copying every name
+  and string into a list of parser events. The engine returns stored
+  documents with it; the text is byte for byte what it was (performance
+  review finding R6).
+- `urdr-xml-serialize`: `EventWriter` writes what `write_events` writes,
+  one event at a time and from borrowed strings; text and attribute
+  values are escaped a run of characters at a time.
+- `urdr-engine`: stored documents are decoded on the thread that asked for
+  them, not on their database's thread, which now only fetches their
+  chunks, about 256 KiB per job (decision `caller-thread-decode`,
+  performance review finding R3). On the 100 MB dictionary, four clients
+  get 8,000 indexed lookups a second where they got 3,300, and a lookup
+  beside a scan of the collection waits at most 21 ms, not 2 seconds. A
+  compaction waits for reads that are between two batches.
+- `urdr-nodestore`: `NodeStore::read_partial_encoded` reads the chunks a
+  partial read needs without decoding them, and `EncodedPartial::decode`
+  decodes them on any thread; `NodeStore::read_next_bytes` and
+  `EncodedDocument::append` fetch a big document in pieces;
+  `NodeStore::name_table` keeps the table until a name is added.
+- `urdr-bench`: `urdr-readbench` measures reads through the engine by one
+  and by several clients, and lookups beside a collection scan
+  (`docs/testing/benchmarks.md`).
+- `studio`: attribute suggestions leave out the attributes the tag already has (ST-11).
+- `studio`: Ctrl/⌘. opens suggestions for wherever the cursor is in every editor; pointing at an attribute in a document tab shows the values the schema allows, the document's ids or the values it already uses; problem tooltips show their kind (well-formedness, references, schema) in a readable size (ST-11).
+- Studio: after Upload folder or a dropped folder skipped images, PDFs or
+  other files, the message offers to store just those too, byte for byte
+  (decision `import-all-files`).
+- `urdr-client`, `urdr-engine`, `urdr-shell`: `urdr import --all`, `\import ... --all`,
+  `ImportFiles::All` and the TypeScript client's `all: true` also store
+  images, PDFs and every other file of a folder byte for byte as binary
+  resources; hidden files and folders are still skipped. Every import
+  now skips eXist-db's `__contents__.xml` backup descriptors, and
+  `urdr import` notes skipped files that `--all` would keep (decision
+  `import-all-files`).
+- Studio: a click anywhere in an entry of a document's Problems list moves the editor's cursor to that problem, not only a click on its line and column.
+- Studio: every tab's toolbar follows one set of rules: where the text
+  lives first (also for queries, and "Unsaved" for tabs kept only in
+  Studio), text-only buttons with ⋯ as the only icon, one filled button
+  for the tab's main verb, and "Save" only for writing the file back where
+  it lives. A project file's Save to database moves into ⋯ as **Copy to
+  database…** (**Update the database copy** once linked)
+  (`docs/studio/design.md`, `docs/guide/studio.md`).
+- Studio: every tab now has the toolbar's **⋯** menu, not only queries:
+  the editing helpers, copy, download and the file's place everywhere,
+  plus per kind **Query this document** and **Transform with a new
+  stylesheet** for documents and **Copy link for documents** (an
+  `xml-model` line) for schemas (`docs/guide/studio.md`).
+- `urdr-server`: `[backups]` in `urdr.toml` and `urdr serve` flags set the folder backups are kept in (`folder`, `--backups-folder`, which must exist; `urdr upgrade` uses it too) and a schedule the server backs up by itself: `every`, `at` (time of day in the server's timezone), `keep` (scheduled backups kept per database, 7 by default) and `databases`. Each run is in the diagnostic log and on the metrics page (`urdr_scheduled_backups_total`, `urdr_scheduled_backup_last_success_timestamp_seconds`) (PR-05, decision `backup-schedule`).
+- `urdr-engine`: `Engine::scheduled_backup` makes a backup marked as scheduled and deletes the oldest scheduled ones beyond the number kept, never those made by hand; `Engine::database_names` (PR-05).
+- `urdr-server`: administrators can copy a backup off the server's machine and back
+  (PR-06, decision `backup-transfer`, protocol 1.19): `TransferBackup` and
+  `BackupTransfer` list a backup's files, read them in pieces and upload them as a
+  new backup; `urdr backup DATABASE FOLDER [--id ID]` and `urdr upload-backup FOLDER
+  DATABASE`, `\download-backup` and `\upload-backup` in the shell,
+  `download_backup` and `upload_backup` in `urdr-client`, and `downloadBackup` and
+  `uploadBackup` in the TypeScript client for Node.js.
+- `urdr-client`: an export's `urdr-export.json` lists each collection's full-text and range indexes and a value index turned off, and an import declares them again once the documents are stored; an index of the same name declared otherwise stops the import before anything is stored, one declared the same is kept, and `urdr import --no-indexes`, `\import ... --no-indexes` and `ImportOptions::skip_indexes` leave them out (PR-04, decision `xml-export`).
+- `@urdr/client`: `exportPath` writes the index settings into the manifest as the Rust client does, and `importPath` and `importFiles` declare them again, with `skipIndexes` to leave them out (PR-04).
+- Studio: Settings › Backups copies a backup off the server and back (PR-06,
+  decision `backup-transfer`). Administrators download one into a folder (Chrome,
+  Edge, the desktop app) or as a zip (other browsers), and Upload a backup sends
+  such a folder to the server as a backup to restore. The TypeScript client's new
+  `downloadBackupTo` and `uploadBackupFrom` copy through any sink or source;
+  `downloadBackup` and `uploadBackup` use them.
+- Studio: Export to folder (Chrome, Edge, the desktop app) or Export as zip (other
+  browsers) in a database's or collection's menu writes what `urdr export` writes,
+  and Upload folder says how many indexes it declared from an export's manifest
+  (PR-04, decision `studio-export`). The TypeScript client's new `exportTo`
+  writes an export into any `ExportSink`; `exportPath` uses it.
+- `urdr-client`: `urdr export DATABASE FOLDER [COLLECTION]` and `\export` write a database, or one collection, into a new or empty folder as plain files, read at one moment in a transaction, with names files cannot hold written another way and `urdr-export.json`, written last, mapping them back; `urdr import FOLDER DATABASE /` reads it and gives back the same names and kinds, and can now import into a database's top level. `Client::export`, `read_manifest`, `export_file_name` (PR-04, decision `xml-export`).
+- `urdr-protocol`: protocol 1.18 adds `ListCollection.transaction`, listing as an open transaction sees the database; served by `urdr-server`, `Transaction::collections` and `Transaction::list` in `urdr-engine`, `GET` on collections with `Urdr-Transaction` in `urdr-http-api`, `\ls` in an open transaction, `Transaction::list_collection` in the Rust client and `Transaction.listCollection` in the TypeScript client (PR-04).
+- `@urdr/client`: `exportPath` in Node.js writes an export as `urdr export` does; importing a folder with `importPath` or `importFiles` reads an export's `urdr-export.json` (`parseManifest`, `exportFileName`), and collection `"/"` imports into the database's top level (PR-04).
+- `urdr-engine`: a database just created or restored, and the small settings
+  files (opened folders, kept limits, downloaded schemas), survive a power cut
+  once acknowledged: the folder is synced after each rename (production
+  readiness audit).
+- `docs`: the server guide no longer says HTTP API requests are left out of
+  the request log; they are logged like Ratatoskr requests.
+- `urdr-txn`: record decision `write-lock-copies`: write locks keep a
+  copy of every key for now, which makes replacing a 1 GB document take
+  about 9 minutes and 5.6 GB; the measurements and when to revisit are
+  in the decision.
+- `urdr-catalog`, `urdr-engine`: a document of more than 16 MB is stored
+  a batch of records at a time, with its path and value entries sorted
+  in a bounded amount of memory; its full-text and range entries follow
+  right after its transaction (`Catalog::index_pending`), read a part of
+  the document at a time. Storing a 1 GB document peaks at about 3.9 GB
+  with a 1 GiB page cache; before, it did not fit in memory.
+- `urdr-catalog`: replacing or deleting a document of more than 16 MB
+  reads it a part at a time to remove its entries, instead of whole.
+- `urdr-index`, `urdr-fulltext`: full-text and range entries can be
+  added and removed a part of a document at a time (`FullTextParts`,
+  `RangeParts`); range keys are read in parts only when every step goes
+  down from the node (`KeyEvaluator::reads_subtree_only`).
+- `urdr-nodestore`: a partial read for many nodes at once
+  (`NodeStore::read_partial`) no longer compares every record it keeps
+  with every target, so reading 4,096 nodes' subtrees takes about 0.2 s
+  instead of 4.6 s in a 94 MB document.
+- `urdr-nodestore`, `urdr-index`: a document can be stored a batch of
+  records at a time (`StreamParser`, `NodeStore::write_doc`), with its
+  path index entries sorted in a bounded amount of memory
+  (`PathIndex::entries`), writing the same chunks and entries as a store
+  of the whole document. Not used by the server yet.
+- `urdr-index`: value index entries of a document stored in batches are
+  collected the same way (`ValueIndex::entries`), with the document's
+  text kept in memory up to 32 MB and in a file beyond that.
+- `urdr-nodestore`: storing a document builds its records straight from
+  the parser instead of keeping all of its events, and keeps records and
+  node links smaller in memory. The server parses into records on the
+  caller's thread and frees the text first. Storing a 94 MB document now
+  peaks at 1.4 GB instead of 3.3 GB and takes 15 s instead of 18 s.
+- `urdr-bench`: `urdr-storebench` times one large document's store and
+  reports peak memory for each step.
+- `docs`: refresh the user guide to `main` at `c582a39`: `declare
+  revalidation strict` and `lax` for update queries, the shell's
+  `\store --create` and `--replace`, `urdr import --all`,
+  `disable-output-escaping` and `urdr:unescaped-text`, schema location
+  hints in schema-aware XSLT, and the 26 Nov QT3 pass rates and nightly
+  benchmark.
+- `xtask`: `cargo xtask check-parity` checks that every field of the wire protocol is listed in `docs/parity/protocol-fields.txt` with, for the shell, Rust client, TypeScript client, Studio and HTTP API, `yes`, `n/a` or `gap`; CI runs it on every pull request, and CLAUDE.md's "Every tool gets the feature" rule gains a checklist (decision `tool-parity-check`).
+- `urdr-shell`: `\store` and `\store-binary` take `--create` (only if nothing is at the path yet) or `--replace` (only over what is there), also inside a transaction; without either they create or replace as before.
+- `studio`: a stylesheet tab can start in an initial mode (under Parameters, instead of an initial template), and its Source can be an open XML tab, whose text is sent as it is now, saved or not.
+- `studio`: My account › **Create token…** makes a login token for scripts, the shell and the HTTP API, as the shell's `\token` does, and can revoke it.
+- `studio`: the New full-text index dialog can file Czech and Latin words under their lemmas (protocol 1.14), and the index's card says "with lemmas".
+- `studio`: a stylesheet's mode warnings (`warning-on-no-match`, `warning-on-multiple-match`) are labelled "mode warning" under Messages, apart from `xsl:message`.
+- `studio`: the server log shows an HTTP API request's method, path and status.
+- `clients/typescript`: external variables and stylesheet parameters named `Q{uri}local` are sent in their namespace (`variableName` splits such a name); before, the whole text was sent as a local name and the value never arrived.
+- `studio`: the Variables dialog takes a variable in a namespace as `Q{uri}name = value`.
+- `studio`: put every card on the Home page on one twelve-column grid, so the
+  database tiles line up with the cards above and below them; the tiles fit
+  in one row ending with New database, with Browse all for the rest.
+- CI: the Rust tests are built once and run in four parts at the same time,
+  so a full run no longer hits the test job's time limit (decision
+  `ci-test-parts`, `docs/ci.md`).
+- `urdr-xslt`: accumulators apply only to the trees XSLT 3.0 section
+  18.2.2 names: the initial match selection takes the initial mode's
+  `use-accumulators` (none without an `xsl:mode` declaration), and so do
+  the documents `xsl:source-document` and `xsl:merge-source` read. Every
+  accumulator applies to other trees. `accumulator-before` and
+  `accumulator-after` on a tree the accumulator does not apply to raise
+  `XTDE3362`. `urdr-xq-exec`: the new functions `urdr:use-accumulators`
+  and `urdr:accumulator-applicable` keep the marks (X-05).
+- `urdr-qt3-runner`: the XSLT 3.0 runner compares an `assert-xml`
+  result that differs from the expected XML again without
+  whitespace-only text nodes, as the suite's expected results assume
+  (Martin's choice). 31 more tests pass: 11,623 of 11,840 (X-05).
+- `urdr-qt3-runner`: the XSLT suite's tests on its own catalog run. `scripts/fetch-xslt30.sh` also checks out `admin/catalog-schema.xsd` and `admin/xml.xsd`, and the runner offers a schema an environment names for its sources to an `xsl:import-schema` without a location. XSLT 3.0: 11,784 of 11,840 (X-05).
+- `urdr-xq-functions`: the test that counts the built-in functions knows the two `urdr:result-document` functions (X-05).
+- `urdr-xslt`: report circular accumulators (`XTDE3400`) and keys (`XTDE0640`)
+  as errors instead of running out of stack, skip local variables nothing
+  refers to, and clear the current template rule inside `xsl:copy` with
+  `select` (`XTDE0560`) (X-05).
+- `urdr-xq-exec`: add `urdr:guard($key, $code, $f)`, which raises `$code`
+  when a call with the same key is already being evaluated (X-05).
+- `urdr-xq-exec`: `validate` looks in the schemas the host has loaded
+  (`DynamicContext::validation_schemas`) when no in-scope schema
+  declares the node, and uses them for `xsi:type`; names in the query
+  still need `import schema` (decision `validate-host-schemas`).
+- `urdr-qt3-runner`: QT3 environments' schemas are offered to `validate`
+  that way. The XSLT runner offers `XSD_1.1` and answers
+  `package_version_resolution` for the highest version. A new page,
+  `docs/testing/conformance-exceptions.md`, lists the tests that still
+  fail and every departure from the standards, with its reason.
+- `urdr-xslt`: `xsl:namespace` accepts any namespace URI in the lexical
+  space of XSD 1.1's `xs:anyURI`, such as `####`; only the `xmlns`
+  namespace and values outside that space are `XTDE0905`.
+- `urdr-xslt`: `xsl:copy-of` at the top of a template gives new nodes also when the template is called for the value of a variable or function with `as`; before, the nodes selected were delivered themselves, with their parents. With a raw result (`TransformOptions::raw`, `"delivery-format": "raw"` of `fn:transform`, or an output definition with `build-tree="no"`), `xsl:copy-of`, `xsl:copy` of a text node or attribute, and the built-in rules of `deep-copy` and `shallow-copy` deliver copies as well (X-05).
+- `urdr-xsd-types`: a double or float cast to `xs:decimal` gives its
+  exact value, since decimals keep every digit. The QT3 runner offers
+  `arbitraryPrecisionDecimal`, and `directory-as-collection-uri`: a
+  collection URI naming a folder of the suite holds its XML documents.
+- `urdr-xslt`: `disable-output-escaping="yes"` on `xsl:text` and
+  `xsl:value-of` writes the text without escaping, outside temporary
+  output state; `CompileOptions::ignore_disable_output_escaping` turns
+  it off. Text nodes carry the mark (`urdr:unescaped-text`,
+  `TreeSource::escaping_disabled`), and the serializer writes marked
+  text as it is (decision `disable-output-escaping`, X-05).
+- `urdr-xslt`: `read_stylesheet` compiles a stylesheet embedded in a
+  document when its URI has a fragment identifier (`doc.xml#style1`), and
+  a module whose outermost element has a false `use-when` is read as an
+  empty module. The XSLT runner offers
+  `xsl-stylesheet-processing-instruction` (X-05).
+- `urdr-xslt`: `fn:function-lookup` in the target expression of `xsl:evaluate` finds the
+  XSLT functions (`document`, `key`, `system-property` and the rest), as it does in the
+  other expressions of a stylesheet. Before, it found none, and calling the result was
+  `XPTY0004`. Calling them by name there stays `XTDE3160` (decision
+  `evaluate-function-lookup`, X-05).
+- `urdr-xslt`: `key#2`, `key#3` and `current-output-uri#0` can be referenced and looked up
+  like the other XSLT functions; `function-lookup` gave nothing for them before (X-05).
+- `urdr-xq-exec`: `xpath:evaluate` takes a `function-lookup` option, a function of a name
+  and an arity that `fn:function-lookup` in the expression asks when it finds no function
+  itself (X-05).
+- `urdr-xslt`: EXSLT's `exsl:document` is run as `xsl:result-document`, and `element-available('exsl:document')` is true, so XSLT 1.0 stylesheets that write several files with it, such as DocBook's chunking stylesheets, run unchanged (decision `exsl-document`) (X-05).
+- `urdr-engine`: a `file:` URI given to `fn:collection` or `fn:uri-collection` names a folder, and the collection is its files: those named `*.xml`, or those a `select` pattern matches (`file:///srv/tei/letters?select=1848-*.xml`), with `recurse=yes` also those of the folders inside. It needs the `files` grant and an opened folder, as `fn:doc` and `file:list` do; symbolic links are left out (decision `folder-collections`) (X-05).
+- `urdr-xq-exec`: `FolderCollection` reads such a URI and walks the folder through a listing the host gives (X-05).
+- `urdr-compare`: `urdr-xslt-run` reads a folder under its root as a collection, by the same rules (X-05).
+- `urdr-xml-serialize`: the `html` and `xhtml` methods write the C1
+  control characters (U+007F to U+009F) as character references, as
+  HTML5 requires. The XSLT runner offers `HTML4` and `HTML5`.
+- `urdr-xslt`: `Entry::Mode` can name the unnamed mode
+  (`Q{http://www.w3.org/1999/XSL/Transform}unnamed`); the default mode is
+  always an eligible initial mode; in a package, a mode only
+  `xsl:apply-templates` names is private (`XTDE0045`) (X-05).
+- `urdr-xslt`: `xsl:merge-key` accepts a computed `collation` (X-05).
+- `urdr-xslt`: `warning-on-no-match` and `warning-on-multiple-match`
+  report warnings through `Messages::take_warnings` (X-05).
+- `urdr-xslt`: a static variable with a `visibility` other than
+  `private` is `XTSE0020` (X-05).
+- `urdr-xslt`: a stylesheet function named like the constructor function
+  of a schema type is `XTSE0770` (X-05).
+- `urdr-xslt`: `item-separator="#absent"` on `xsl:output` and `xsl:result-document` sets no
+  item separator, and on `xsl:result-document` it takes away the one of the output
+  definition (XSLT 3.0, sections 25.1 and 26). It was taken for the separator itself. The
+  XSLT 3.0 suite passes 11,794 of 11,840 applicable tests (X-05).
+- `urdr-xq-plan`: `declare default collation` is for the module it is written in (XQuery 3.1,
+  section 4.4). A library module's declaration was ignored: its functions and variables
+  compared with the importing query's default collation, and `default-collation()` in them
+  gave that one. A library without a declaration no longer takes the importing query's, and a
+  module can declare the codepoint collation over a default the host gives. An inline
+  function written inside the `urdr:default-collation` pragma keeps that collation wherever
+  it is called (X-05).
+- `urdr-xslt`: more XSLT 3.0 conformance (X-05). The built-in template
+  rules apply templates to the members of an array; `group-starting-with`
+  and `group-ending-with` patterns see local variables named `$p`;
+  `xsl:strip-space` and `xsl:preserve-space` need declared prefixes
+  (`XTSE0280`); the global variables of a used package have no context
+  item, and one that requires it is `XTTE0590`; an overridden required
+  parameter is no longer required; `fn:function-lookup` in a used
+  package finds that package's own functions; `function-available` finds
+  stylesheet functions and the functions XSLT adds.
+- `urdr-xq-exec`: in XPath 1.0 compatibility mode an empty argument where
+  a number is expected is `NaN`, so `round(())` is `NaN`; a namespace
+  node that binds the prefix namespace fixup chose for an element's name
+  makes that binding the element's own, so a later conflicting one is
+  `XQDY0102`.
+- `urdr-xq-functions`: the format token `α` of `xsl:number` and `fn:format-integer` counts the final sigma (17 is `ρ`, 18 is `ς`, 19 is `σ`), as other processors do. With a Greek language (`lang="el"`) it stays the alphabet of 24 letters (decision `greek-numbering-final-sigma`) (X-05).
+- `urdr-xslt`: `xsl:try` with `rollback-output="no"` raises `XTDE3530` for an error it would catch once an instruction of its body has delivered output in final output state. Before, it caught the error. With the default `rollback-output="yes"` nothing changes (decision `try-without-rollback`) (X-05).
+- `urdr-xq-functions`: in date and time pictures, an a.m./p.m. marker is no longer padded to the least width (`[PNn,3-3]` gives `Am`), and a timezone with a greatest width of one to three and no other format shows the hours alone when the minutes are zero (`[z,2-2]` gives `GMT-05`, before `GMT-05:00`) (X-05).
+- `urdr-engine`: the warnings a mode asks for (`warning-on-no-match`,
+  `warning-on-multiple-match`) come back among a transformation's
+  messages, in order, as text starting with `warning: `, so the shell,
+  the HTTP API and the clients show them (X-05).
+- `urdr-xslt`: `Messages` keeps messages and warnings in one ordered
+  list of `Note`s (`Messages::take_all`) (X-05).
+- Docs: the conformance exceptions page says the test runners stay
+  offline now that the server can let queries fetch from opened hosts.
+- `urdr-xq-functions`: `fn:format-dateTime` and its date and time variants
+  look up a `$place` timezone name in the bundled IANA timezone database,
+  so every zone and its daylight-saving history is known (X-04).
+- `urdr-xslt`: `xsl:strip-space` and `xsl:preserve-space` of a used package decide the stripping of the documents that `doc`, `document`, `collection`, `xsl:source-document` and `xsl:merge-source` read from the code of that package, as XSLT 3.0 section 4.3 says. A host offers the documents for those rules through `TransformOptions::package_documents`. XSLT 3.0: 11,788 of 11,840 (X-05).
+- `urdr-xq-exec`, `urdr-xq-plan`: the pragma `urdr:documents N` makes the code in its body read the host's document set `N` (`DynamicContext::document_sets`) (X-05).
+- `urdr-xslt`: test a pattern step whose predicates do not depend on
+  position on the node alone, not against all its siblings, so applying
+  templates to many children of one element is no longer quadratic
+  (5,000 children: 37 s to 0.2 s) (X-05).
+- `urdr-xslt`: a static error of an expression that is found when a stylesheet is prepared, such as a variable that is not declared (`XPST0008`) or a function that does not exist (`XPST0017`), now says where the expression is written: module, line and column (X-05).
+- `urdr-xq-analyze`: the message for a variable that is not declared names it as written, with its prefix (`$err:code`, not `$code`) (X-05).
+- `urdr-xml-serialize`: the `adaptive` output method writes a character its encoding lacks as a character reference wherever it stands, in a comment, a name or an atomic value too, where it raised `SERE0008`; Serialization 3.1 leaves this recovery to the implementation, and the other methods are unchanged (X-05).
+- `urdr-xslt`: an attribute value template makes its values into a
+  string as simple content, so adjacent text nodes join without a space,
+  and with XSLT 1.0 behaviour takes only the first item (X-05).
+- `urdr-xslt`: `xsl:apply-imports` looks only at the template rules of
+  modules imported into the stylesheet level of the current rule, not at
+  those of a module imported beside it (X-05).
+- `urdr-xslt`: a static variable keeps its compile-time value at run
+  time when a variable of higher import precedence that is not static
+  has the name of a static variable its expression used (X-05).
+- `urdr-xslt`: `xsl:number` with a `format` that has no formatting token
+  uses the whole string as prefix and as suffix (X-05).
+- `urdr-xq-functions`: `fn:idref` takes each string of its argument as
+  one ID and no longer splits it at whitespace (X-05).
+- `urdr-xslt`: `xsl:catch` tells where the error was raised. `$err:module` is the URI of the stylesheet module, `$err:line-number` and `$err:column-number` the line and column of the failing expression, or of the instruction for an error the instruction raises itself; they were empty before (X-05).
+- `urdr-xq-exec`: `DynamicContext::error_places` lets a host tell `catch` clauses the module, line and column of an expression's span. An error a `catch` clause raises in code the host knows no place for keeps the span of the error it caught (X-05).
+- `urdr-xq-exec`: an error raised inside a module that `fn:load-xquery-module` loaded, where the module has no place of its own, is reported at the call of the loaded function. Its span was one of the loaded module's text, read as a span of the query (X-05).
+- `urdr-xslt`: an untyped value that a general comparison compares with an `xs:QName` (`@ref = node-name(.)`) resolves its prefix with the namespaces of the stylesheet element the expression is written on, and an unprefixed one is in the `xpath-default-namespace`. It was `FONS0004` for every prefix before (X-05).
+- `urdr-xq-exec`: `DynamicContext::expression_namespaces` lets a host give the namespaces of each expression of the main module for such a comparison. Under the XPath 1.0 rules the comparison resolves prefixes too, with the host's or the module's namespaces; it resolved none before (X-05).
+- `urdr-xslt`: copies made by `fn:copy-of`, `fn:snapshot` and validated
+  `xsl:copy-of` with `copy-accumulators="yes"` keep the accumulator values
+  of their originals (X-05).
+- `urdr-xq-exec`: add `urdr:copy-accumulators` and
+  `urdr:accumulator-original` (X-05).
+- `urdr-xslt`: a copy keeps the base URI of its original (`xsl:copy`, `xsl:copy-of`,
+  `fn:copy-of`, `fn:snapshot`, the built-in `shallow-copy` and `deep-copy` rules), and a
+  shallow copy of a document keeps its unparsed entities; `xsl:copy` and the built-in copy
+  rules make a new node from a text node or attribute where it is delivered as it is, and
+  the built-in rules keep type annotations; a result tree has its URI as base URI (the base
+  output URI, or the absolutized `href`), and results are told apart by that URI; a
+  validated `xsl:result-document` raises its error where `xsl:try` catches it (X-05).
+- `urdr-xq-exec`: a deep copy of a document or element (`copy … modify`, `transform with`,
+  `validate`) keeps the base URI of the original; the pragma `urdr:copy-base-uri` gives a
+  constructed element or document the base URI of the node it is a shallow copy of (X-05).
+- `urdr-xml-parse`: `TreeBuilder::copied_base_uri` (X-05).
+- `urdr-qt3-runner`: the XSLT runner resolves a source's `uri` against the test set and
+  gives a test without an output file a base output URI (X-05).
+- `urdr-xslt`: `system-property('xsl:supports-streaming')` answers `yes`
+  (X-05).
+- `urdr-xslt`: a document parsed as input to a transformation leaves out
+  whitespace-only text in elements its DTD declares with element
+  content, unless `xml:space="preserve"` is in force; stored documents
+  and documents a query reads keep it (decision
+  `source-element-content`, X-05).
+- `urdr-xslt`: `xsl:include` and `xsl:import` can name a stylesheet
+  embedded in a document (`href="doc.xml#id"`), and an element of a
+  stylesheet written in an external entity has the entity's location as
+  its base URI (X-05).
+- `urdr-xslt`: a static expression can refer to
+  `available-system-properties#0`, and a global variable's expression
+  sees the base URI of its own module in `static-base-uri()` (X-05).
+- `urdr-xml-parse`: an element written in an external entity has the
+  entity's location as its base URI in an in-memory tree
+  (`Parser::entity_location`, `TreeBuilder::event_of`); new
+  `declared_encoding` (X-05).
+- `urdr-engine`: `fn:unparsed-text` reads a file that starts with an XML
+  declaration in the encoding it declares when the call names none
+  (X-05).
+- `urdr-xslt`: the values of an accumulator are found in one visit per
+  tree and kept, instead of one walk from the root per call (a 200 KB
+  document with a thousand calls: 75 s before, 0.2 s now);
+  `accumulator-before` and `accumulator-after` without a context item
+  are `XTDE3350`, and a value of the wrong type is `XPTY0004` (X-05).
+- `urdr-xslt`: an attribute set sees the focus of the instruction that
+  uses it (`position()`, `last()`), and keeps the caller's current mode
+  and current template rule for `mode="#current"`, `xsl:next-match` and
+  `xsl:apply-imports` (X-05).
+- `urdr-xslt`: `xsl:merge` merges snapshots for a source declared
+  streamable, reports an unsorted input (`XTDE2220`) at the group that
+  reaches it, and takes only strings in `for-each-source`; `fn:snapshot`
+  keeps the type annotation of the node (X-05).
+- `urdr-xslt`: an error in a predicate of a pattern means no match; a
+  pattern has no captured substrings (`regex-group()` is empty there);
+  `element-available` with an unprefixed name uses the default namespace
+  in scope (X-05).
+- `urdr-xslt`: `xsl:catch` can name the XSLT codes of errors the engine
+  raises in its own terms (`XTDE0420`, `XTDE0430`, `XTDE0440`,
+  `XTDE0450`, `XTDE0640`, `XTDE1030`) (X-05).
+- `urdr-xslt`: decimal formats and namespace aliases are local to their
+  package; two attributes of a literal result element that an alias
+  gives the same name are `XTSE0813`; attribute sets that use each other
+  in a circle across packages are `XTDE0640`; an overriding component
+  may differ from the overridden one in union types with the same
+  members, and a used package's schema imports join the using
+  package's (X-05).
+- `urdr-xslt`: `fn:stream-available` is also true for a resource that is
+  XML as far as its first start tag; `xsl:source-document` with an
+  `href` that is not a URI is `FODC0005`; `document()` and
+  `xsl:source-document` take fragment identifiers; a static expression
+  can read the stylesheet's own modules with `doc()`; a streamable
+  attribute set that uses one that is not is `XTSE0730`; `xsl:evaluate`
+  honours `schema-aware`; `fn:transform` runs the streamability analysis
+  when the call asks for a processor that supports streaming (X-05).
+- `urdr-xq-functions`: new `urdr:xml-starts($text)`, also in the
+  TypeScript client's function list; `fn:resolve-uri` accepts spaces and
+  keeps them (X-05).
+- `urdr-xq-exec`: `xpath:evaluate` takes the boolean option
+  `schema-aware` (X-05).
+- `urdr-xml-parse`: a processing instruction at the top of an external
+  entity has the entity's location as its base URI (X-05).
+- `urdr-qt3-runner`: `assert-type` in the XSLT runner checks the result
+  as delivered (a document node unless the test asks for a raw result);
+  a source streamed into a streamable initial mode is the initial match
+  selection only (X-05).
+- `urdr-xq-functions`: indented `fn:xml-to-json` output puts a space after
+  each key's colon (X-05).
+- `urdr-xslt`: a `filter` or `shallow-descent` stylesheet function must have
+  a striding body and a `deep-descent` one a crawling body, as the
+  streamability rules say; a grounded body is `XTSE3430` (X-05).
+- `urdr-xslt`: with `on-no-match="deep-skip"` a document node still applies
+  templates to its children (X-05).
+- `urdr-xslt`: a single step on any forward axis, not just `child` and
+  `attribute`, takes its node test's default priority, and
+  `document-node(element(*))` takes that of `element(*)` (X-05).
+- `urdr-xslt`: a stylesheet function declared `new-each-time="no"` keeps
+  its results for the run, so calls with identical arguments return the
+  same nodes; `cache="yes"` keeps the results of calls that made no new
+  node and wrote no message, so doubly recursive functions such as
+  Fibonacci run in linear time (X-05).
+- `urdr-xq-exec`: the results of `memo` functions are also kept for
+  arguments that hold atomic values or several items, keyed by type and
+  value; `%Q{urn:urdr:internal}memo-unobserved` keeps a result only
+  when the call cannot be told from a second run (X-05).
+- `urdr-engine`, `urdr-validate-wasm`: documents a stylesheet reads with `doc()`, `document()`, `collection()`, `xsl:source-document` and `xsl:merge-source` follow its `xsl:strip-space` and `xsl:preserve-space`, as the source document does, in the `Transform` request, in `fn:transform` and offline. Stored documents stay as they are: a stripped copy is built for the run and counts toward its memory limit (decision `strip-space-read-documents`, X-05).
+- `urdr-xslt`: `rebuild_documents` gives a host whose documents are trees the stylesheet's whitespace rules, and `TransformHost::documents_keep_whitespace` asks for it in `fn:transform`. The streaming executor passes `package_documents` on to the rules it runs (X-05).
+- `urdr-xslt`: a result document that an `xsl:try` finished before a caught error stays among the results, and a second result document with a taken URI inside `xsl:try` fails with `XTDE1490` where its instruction stands, so `xsl:catch` sees it (decision `result-documents-in-try`). XSLT 3.0: 11,786 of 11,840 (X-05).
+- `urdr-qt3-runner`: the documents of an environment's collections are read again with the whitespace rules of a used package for the code of that package, as the documents `doc()` names already were. XSLT 3.0: 11,789 of 11,840 (X-05).
+- `urdr-xml-validate`: an attribute added from a default or fixed value in a namespace its element has no prefix for brings a namespace binding with it (`ns0`, `ns1`...), which the element's descendants inherit. Such a default was reported as not supported before (X-05).
+- `urdr-xml-validate`: a schema document for the XSD namespace may define a type with the name of a built-in one, as the schema for schema documents does for `xs:anyType`; the built-in type stands. It was `sch-props-correct.2` before (X-05).
+- `urdr-xslt`: `type="xs:untypedAtomic"` on an element validates it as an `xs:string` and annotates it `xs:untypedAtomic`; the element stayed `xs:untyped` before (X-05).
+- `urdr-xslt`: validation in a stylesheet also finds declarations in the schemas the host has loaded, through the new `TransformOptions::validation_schemas` (decision `validate-host-schemas`) (X-05).
+- `urdr-xslt`: of the `xsl:import-schema` declarations for one namespace only those with the
+  highest import precedence are used; a schema document named twice is read once; a document
+  at `schema-location` with another target namespace than the declaration's is `XTSE0220`;
+  a host can know schemas by namespace (`ModuleLoader::schema_documents`), and then
+  `schema-location` is not read (X-05).
+- `urdr-xml-validate`: a schema location hint for a namespace the schema has is ignored
+  instead of reported unsupported; values of types derived from `xs:ENTITY` are checked
+  against the document's unparsed entities (X-05).
+- `urdr-xml-serialize`: the adaptive method writes nodes with an XML declaration unless
+  `omit-xml-declaration` is set, as the XML method does (X-05).
+- `urdr-qt3-runner`: the XSLT runner reads expected results in their declared encoding,
+  lets an initial match selection call `doc()`, knows the environment's schemas by
+  namespace, and reads environment schemas with assertions (X-05).
+- `urdr-engine`: a stylesheet the server runs, by a transform request or by `fn:transform` in a query, loads stored XQuery library modules with `fn:load-xquery-module`, with the permission and trust rules of queries; a relative location hint resolves against the stylesheet. The function was switched off there before (`FOQM0006`) (decision `stylesheet-query-modules`, X-05).
+- `urdr-xslt`: `TransformHost::modules` lets the host of `fn:transform` offer XQuery modules to the stylesheet it runs; the default offers none (X-05).
+- `urdr-xslt`: `fn:transform` runs a package directly. `package-name`, with an optional `package-version` (a version or a range such as `1.*`), finds the package where `xsl:use-package` would, in the database that `stylesheet-base-uri` or the query's base URI names; `package-location`, `package-node` and `package-text` are read as their `stylesheet-` counterparts. These options answered `FOXT0002` before (X-05).
+- `urdr-xslt`: a template with `as` may write result documents. The declared type is checked on the template's own result; the `xsl:result-document` in its body made it `XTTE0505` before (X-05).
+- `urdr-collation`: the UCA parameter `backwards=yes` (accents compared
+  from the end, as in Canadian French) for the root order, English and
+  French (X-05).
+- `urdr-xq-functions`: `fn:parse-xml` reads external entities and the
+  external DTD subset as the host gives resources to `fn:unparsed-text`,
+  and parses without them when it cannot (X-05).
+- `urdr-xdm`: dates and times hold years up to 4,294,967,295 (2^32 - 1),
+  so arithmetic past year 2,147,483,647 no longer fails with `FODT0001`
+  (X-05).
+- `urdr-xq-analyze`: `instance of`, `treat as`, `cast as` and
+  `castable as` check their type before their operand, so the type's
+  error is the one reported (X-05).
+- `urdr-xslt`: a stylesheet can call `fn:load-xquery-module`. The host offers the XQuery library modules in the new `TransformOptions::modules`; without them the function is switched off (X-05).
+- `urdr-xq-exec`: `fn:load-xquery-module` answers `FOQM0006` instead of `FOQM0002` when the host offers no module source, the code Functions and Operators gives for a function that is switched off. A source that has no module of the namespace still answers `FOQM0002` (X-05).
+- `urdr-xq-exec`: `urdr:result-document($uri, $result)` notes a finished result document for the run and raises `XTDE1490` where it stands for a URI that is taken, and `urdr:result-documents()` gives what was noted; a caught error does not undo the notes. This is the evaluator's part of keeping result documents finished inside `xsl:try` (decision `result-documents-in-try`, X-05).
+- `urdr-xq-update`: `declare revalidation strict` and `lax` revalidate
+  each tree an update list changes (`upd:revalidate`); an invalid tree
+  raises `XQDY0027` and nothing changes. `urdr-xq-exec` records the mode
+  in the list (`PendingUpdates::set_revalidation`), validating as
+  `validate strict` or `lax` would. `urdr-engine`: stored documents are
+  checked the same way before they are saved, and stay untyped.
+  `urdr-xq-analyze` no longer raises `XUST0026` (decision
+  `update-revalidation`, X-05).
+- `urdr-xslt`: `xsl:result-document` validates its result tree
+  (`validation` and `type`), `xsl:copy` validates its copy, and
+  `xsl:copy-of validation="strip"` makes untyped copies inside temporary
+  trees. Copies keep `is-id` and `is-idrefs` under `strip`, `fn:copy-of`
+  keeps types, `preserve` raises `XTTE0950` for copies that lose the
+  namespaces of their QName content, and a bad `xsi:type` is `XTTE1510`
+  under `lax`. `type-available` knows `xs:anyType`, `xs:anySimpleType`,
+  `xs:untyped`, the built-in list types and the imported schema's types.
+  A pattern whose test raises an error does not match, and `namespace::*`
+  matches a parentless namespace node (X-04).
+- `urdr-xq-plan`: `LowerOptions::strip_keeps_ids`, for hosts whose copies
+  under `construction strip` keep their ID properties (X-04).
+- `urdr-xq-exec`: `element(*, U)` and `attribute(*, U)` with a pure union
+  type `U` match nodes of its member types, and the copies of XQuery
+  Update's `copy $v := ...` keep their types under `construction
+  preserve` (X-04). `urdr:validate` validates an element with `xsi:type`
+  strictly without a declaration of it.
+- `urdr-xml-validate`: `xsi:type` may name `xs:NMTOKENS`, `xs:IDREFS` and
+  `xs:ENTITIES` (X-04).
+- `urdr-xslt`: schema-aware XSLT. `xsl:import-schema` (with a location,
+  inline, or the built-in `fn` schemas), the `validation` and `type`
+  attributes on the instructions that build elements, attributes and
+  documents and on `xsl:source-document` and `xsl:merge-source`,
+  temporary trees that keep their types, `schema-element()` and typed
+  patterns at priority 0.25, `schema-attribute()` patterns, typed modes
+  (with `typed="strict"` and `"lax"` reading element names as
+  `schema-element()`), `input-type-annotations="strip"`, casts to QName
+  and NOTATION schema types with the stylesheet's namespaces, and the
+  XSLT error codes of validation (X-04).
+- `urdr-xq-exec`: `urdr:validate($node, $mode)` validates a document,
+  element or attribute node as XSLT does, the `urdr:construction` pragma
+  sets the construction mode for its body, and the `urdr:namespaces`
+  pragma adds statically known namespaces (X-04).
+- `urdr-xml-validate`: `xsd::validate_constructed`, attribute nodes
+  validated on their own, and `Schema::is_namespace_sensitive` (X-04).
+- `urdr-xdm`: `strip_type_annotations`, an untyped view of a tree (X-04).
+- `urdr-xsd-types`: an `xs:NOTATION` value casts to `xs:QName` (X-04).
+- `urdr-xml-serialize`: write `"` in attribute values as `&#34;`, leave URI attributes that `escape-uri-attributes` escapes out of character maps, normalize CDATA sections, write the HTML5 DOCTYPE only before an HTML `html` element, declare SVG and MathML prefixes that attributes use, and raise `SERE0012` (fully-normalized text starting with a combining character), `SERE0015` (`>` in an HTML processing instruction) and `SEPM0016` (an invalid `doctype-public`) (X-04).
+- `urdr-xslt`: support `parameter-document` on `xsl:output` and `xsl:result-document` and `use-character-maps` on `xsl:result-document`, treat a zero-length `doctype-system` or `doctype-public` as absent, give an XHTML `html` result the `xhtml` method by default, and put a space into `--` in `xsl:comment` and `?>` in `xsl:processing-instruction` instead of raising an error (X-04).
+- `urdr-qt3-runner`: add `--case NAME` to `urdr-xslt30`, compare DOCTYPEs in `assert-serialization`, and grade serialization errors expected with `<error>` (X-04).
+- `urdr-xq-functions`: add `urdr:analyze-string`, `fn:analyze-string` with zero-length matches allowed as in XPath 4.0, which `xsl:analyze-string` now runs on (decision `analyze-string-zero-length`, X-04).
+- `urdr-xslt`: add `fn:stream-available`, true when the document is available, `TransformOptions::transformer` for `fn:transform` calls in a stylesheet, and atomize node values of `fn:transform` string options (X-04).
+- `urdr-xslt`: support EXSLT's `exsl:node-set`, defer unknown extension function calls to `XTDE1425` in backwards- and forwards-compatible mode, run the `xsl:fallback` content of unknown extension instructions, and raise `XTSE0800` for a reserved namespace in `extension-element-prefixes` (X-04).
+- `urdr-xslt`: a global variable whose declaration binds a variable of its own name, as in
+  `<xsl:variable name="i" select="for $i in 1 to 3 return $i * 2"/>` or with a local
+  `xsl:variable` inside its content, is no longer refused with `XPST0008`, and such a name
+  no longer makes a false `XTDE0640` circle between two global variables (X-05).
+- `urdr-xslt`: a top-level element in no namespace that `xsl:use-when` switches off is
+  dropped; it was `XTSE0130` (X-05).
+- `urdr-xslt`: `xsl:number` keeps every digit of a large `value`. An `xs:integer` is numbered as it is and an `xs:decimal` is rounded as a decimal; both went through `fn:number` before, which changed the digits of values past 2^53 (X-05).
+- `urdr-xslt`: a result document written to a URI the stylesheet also read with `fn:doc`, `fn:document` or `fn:unparsed-text` is `XTDE1500`. It was written without an error before (X-05).
+- `urdr-xslt`: an accumulator rule whose `select` always needs the accumulator's own value at the node it matches (`$value + accumulator-before('a')` in a rule of `a`) is `XTDE3400` when the stylesheet is compiled. It was found only when a value the rule computes was asked for (X-05).
+- `urdr-xslt`: the EXPath `file:` functions work in a stylesheet with `input-type-annotations="strip"`. They answered that the host has no files (X-05).
+- `urdr-xslt`: generate shallower code for `fn:snapshot`, so stylesheets
+  that refer to it, such as through `function-lookup`, compile within the
+  default stack again (X-05).
+- `urdr-xslt`: a template can call the function a static variable holds: one that `fn:transform`
+  returned in a static expression (it was `XPTY0004` at run time), or an inline function that
+  reads another static variable (it was `XPDY0002`). The compiled stylesheet keeps the runs
+  behind such variables. A stylesheet that keeps one is not kept in the compile cache, since a
+  call into the run reads and stops as the request that compiled it does (decision
+  `static-expressions-transform`, X-05).
+- `urdr-xslt`: a static expression of a stylesheet (`use-when`, a static variable or
+  parameter, a shadow attribute) can call `fn:transform`, where the host gives the
+  compiler a processor (`CompileOptions::static_host`,
+  `TransformHost::static_transformer`). A stylesheet that did so is not kept in the
+  compile cache. Such transformations nest eight deep; deeper is `urdr:LIMT0002`
+  (decision `static-expressions-transform`, X-05).
+- `urdr-xslt`: a function that `fn:transform` returns with raw delivery can be called
+  by the query or stylesheet that got it, and by the static expressions after the one
+  that got it: the transformation's run is kept for as long as its caller lives
+  (`run_kept`, `call_transform_kept`, `static_eval::evaluate_keeping`). Before, such a
+  call was `XPTY0004` unless the function needed nothing of its stylesheet (X-05).
+- `urdr-engine`: the `Transform` request and `fn:transform` in queries give static
+  expressions the processor that runs `fn:transform` in queries, for the same user and
+  within the same limits, and keep the runs behind returned functions (X-05).
+- `urdr-qt3-runner`: the XSLT runner gives static expressions its processor (X-05).
+- `urdr-engine`: transforms whose initial mode is `streamable="yes"` stream
+  their source on the server, both documents stored in the database (read
+  a few chunks at a time on one snapshot) and sent sources, instead of
+  reading them whole (X-05).
+- `urdr-nodestore`: `NodeStore::open_cursor` and `read_next` read a stored
+  document a few chunks at a time, and `RecordEvents` turns its records
+  into parser events (X-05).
+- `urdr-xslt`: `Streamer::start` returns a `StreamRun` that takes parser
+  events pushed one at a time (X-05).
+- `urdr-xslt`: the streamability analysis treats an instruction with XSLT 1.0 behaviour as roaming and free-ranging (section 3.9.1), and a call to an `ascent` function as climbing unless its first argument is grounded, so a stylesheet that copies or navigates down from what such a function returns is `XTSE3430` (X-05).
+- `urdr-xslt`: `some` and `every` may range over streamed nodes when the `satisfies` test only inspects each node (its name and attributes), an extension section 19.10 allows (X-05).
+- `urdr-qt3-runner`: a collection of the XSLT 3.0 suite is found when the suite is reached through a path with `..` in it, as the default path is (X-05).
+- `urdr-xslt`: add the streamability analysis of XSLT 3.0 section 19
+  (`CompileOptions::streamability`), which raises `XTSE3430` for
+  streamable modes, source documents, merge sources, accumulators and
+  functions that are not guaranteed streamable, and `XTSE3155` (X-05).
+- `urdr-xslt`: stream documents through stylesheets in bounded memory
+  (X-05, decision `xslt-streaming-executor`). `stream::Streamer` runs a
+  streamable mode over parser events: template rules run on the shared
+  engine against a small tree of each node and its ancestors, rules that
+  apply templates to the children stream them, other rules read their
+  node whole, and built-in rules copy or skip events directly. A 1 GB
+  document streams with a peak of under 10 MB.
+- `urdr-qt3-runner`: the XSLT runner offers `streaming`, runs streamed
+  sources from an initial mode through the streaming executor, and runs
+  the tests that need `streaming-fallback` without the streamability
+  analysis (X-05).
+- `docs`: the conformance exceptions page gives the counts of the five suites as measured on
+  28 Nov 2026 with the default number of threads, and says that no test case differs on one
+  thread or with the option off (X-05).
+- `urdr-xslt`: `current()` evaluated where there is no context item raises `XTDE1360`; before, it gave the empty sequence (X-05).
+- `urdr-xslt`: `document()` with a relative reference held in a node that has no base URI raises `XTDE1162`; before, the reference was resolved against the stylesheet (decision `sent-source-base-uri`, X-05).
+- `urdr-engine`, `urdr-validate-wasm`: a source document sent without a place of its own has the stylesheet's base URI, so the relative references it holds still resolve, and no document URI (X-05).
+- `urdr-xml-parse`: `ParseOptions::unnamed` builds a tree whose `base_uri` is its base URI but not its document URI (X-05).
+- `urdr-xml-serialize`: the `html` method asked for a version outside 1.0 to 5.0, and the `xhtml` method with such an `html-version`, raise `SESU0013` (X-05).
+- `urdr-xq-update`: updating a validated tree keeps the types of the
+  nodes the updates leave alone; changed nodes and their ancestors lose
+  theirs (`upd:removeType`), and nodes inserted under an `xs:untyped`
+  parent are untyped (`upd:setToUntyped`). Comments and processing
+  instructions change no type. `urdr-xq-exec`: the copies of
+  `copy … modify` are untyped whatever the construction mode, inserted
+  and replacing content keeps its types under `construction preserve`,
+  and renaming a processing instruction to a string ignores the default
+  element namespace. The XQUTS runner is schema-aware: 741 of 742
+  applicable tests pass (X-05).
+- `urdr-xslt`: `fn:transform` answers `FOXT0002` when it cannot read the stylesheet or the package its options name, where it answered `FOXT0003`; `FOXT0003` stays for a transformation that fails (decision `fn-transform`, X-05).
+- docs: decision `xsl-number-exact-integers` records that `xsl:number` keeps the digits of large integers (X-05).
+- `urdr-xq-plan`: the static typing feature now types updating
+  expressions (XQuery Update 1.0, section 4.5): `check_static_types`
+  raises `XUTY0004` to `XUTY0013` and `XUTY0022` where an operand of
+  `insert`, `delete`, `replace`, `rename` or `copy` may not be what the
+  update needs, and `XPTY0004` for a new name that may not be a QName or
+  string. A path from an `item()` now selects what it would from a node
+  of any kind. The XQUTS runner offers `static-typing` and checks types
+  for the tests that need it (X-05).
+- `urdr-xslt`: in a validated source document, whitespace stays in an element whose type is a simple type or a complex type with simple content, whatever `xsl:strip-space` says (XSLT 3.0, section 4.4.2). `SimpleContent::of` a validated tree names those elements and `parse_validated_source` parses the document again without stripping them; `parse_source` is unchanged (X-05).
+- `urdr-qt3-runner`: a source the catalog asks to validate is validated as it is written, before `xsl:strip-space` applies (X-05).
+- `urdr-xslt`: `CompileOptions::xml11` and `TransformOptions::xml11` run a
+  transformation by the XML 1.1 rules; an XML 1.1 namespace undeclaration
+  in a stylesheet takes the prefix out of scope. The XSLT runner offers
+  `XML_1.1` for the tests that need it (X-05).
+- `urdr-xml-serialize`: a C0 control character in XML 1.0 output is
+  `SERE0006`; with `version="1.1"` it is written as a character reference (X-05).
+- `urdr-xslt`: fix about 100 more XSLT 3.0 conformance tests (X-04): copies
+  made by `xsl:copy-of` are new nodes, references to the XSLT functions and
+  `function-lookup` work, simple content merges adjacent text, sort keys see
+  the sorted item's focus, `lang` and `case-order` pick a collation, static
+  declarations across imports follow import precedence, and engine errors
+  map to the XSLT error codes.
+- `urdr-xq-exec`: `$seq[$i]` with a numeric variable takes the item directly,
+  so loops over positions are linear; copies of a document node keep its
+  unparsed entities (X-04).
+- `urdr-xslt`: fix about 40 more XSLT 3.0 conformance tests (X-04): static
+  checks for accumulators, key collations, mode accumulators, unknown
+  instructions, `xsl:context-item` and patterns; `key()`, `document()` and
+  grouping errors; nested `xsl:result-document`; `regex-group()` in templates
+  called from `xsl:matching-substring`; typed modes; and XSLT 1.0 behaviour
+  for `xsl:value-of` separators and keys.
+- `urdr-xslt`: `xsl:merge-key` honours `lang` and `case-order` as
+  `xsl:sort` does; keys index namespace nodes when their pattern can match
+  one; a computed attribute name with the prefix `xmlns` and a
+  `namespace` gets another prefix; static parameters are converted to
+  their `as` type, with `XTDE0700` when none is supplied and the type
+  needs one and `XTDE0050` when the default does not match (X-05).
+- `urdr-xslt`: with XSLT 1.0 behaviour, attribute value templates,
+  variable values and sort keys use the first item of a sequence (X-05).
+- `urdr-xq-exec`: in XPath 1.0 compatibility mode, `to` takes the first
+  item of each operand and `subsequence` converts its arguments to
+  numbers (X-05).
+- `urdr-xq-functions`: `round` and `round-half-to-even` with a precision
+  round the exact value of a double or float (X-05).
+- `urdr-qt3-runner`: the XSLT 3.0 runner gives stylesheets the
+  environment's collections (X-05).
+- `urdr-xslt`: an `xsl:result-document` format that no `xsl:output`
+  declares is `XTDE1460` even when the result is not serialized, and
+  statically when the format is fixed; a used package keeps its named
+  output definitions for its own result documents (X-05).
+- `urdr-xslt`: a template rule in `xsl:override` with `mode="#all"` is
+  `XTSE3440`, and one that uses `xsl:apply-imports` is `XTSE3460` (X-05).
+- `urdr-xq-exec`: a `for` loop that is divided between threads and gets through its turns no faster than one thread goes back to one thread. A loop whose every turn reads a document (or takes another step that is done once for a run) had its threads run one at a time with a sleep and a wake between them: 1.0 s on one thread, 1.4 s on two and 1.8 s on four for a test of the XSLT 3.0 suite, now 1.00 / 1.06 / 1.06 s. A divided loop that lasts is timed, tried on the thread that came to it for two milliseconds, and timed again; if it was no faster divided both times, the helpers leave and the loop is not divided again in the run. No result depends on the times (decision `values-per-thread`, step 5; the back-off of `query-cores`).
+- `urdr-xq-analyze`: analyzing a query takes about a tenth of the stack per
+  nesting level in a debug build (2 to 4 KB instead of 27 to 40 KB), so
+  deeply nested XQuery, such as what XSLT compiles to, is analyzed on a
+  2 MiB test thread, and the deepest query the parser accepts takes
+  1.4 MiB at most instead of 14.9 MiB (P0-10b).
+- `urdr-xq-exec`: what a built-in function does with each argument (cast
+  an untyped value, check for a string, keep it) is worked out once per
+  function instead of being searched for by name in the type catalog on
+  every call, and an argument that is one value is passed without a
+  stream of items. A call such as `abs($i)` takes about 2,900 CPU
+  instructions instead of about 4,100. Results and errors are unchanged
+  (performance review finding Q4, stage 3).
+- `urdr-xq-functions`: `BuiltinFunction::index` gives a function's
+  position in `FUNCTIONS`, for tables with one entry per function.
+- `urdr-xq-exec`: a call of a declared function in the content of an
+  element or document constructor builds what the function's body
+  constructs straight into that node, instead of building each node as a
+  tree of its own and copying it in. This is for a function that declares
+  no result type, and also for a dynamic call of a named reference to one
+  (`local:row#1`). The nodes, their namespaces and the errors are those
+  of the copy; where a body gives an item that cannot be added and raises
+  an error of its own later, the first of the two is now the one
+  reported. An element made by a function called inside its parent takes
+  about 9,300 CPU instructions instead of about 20,800, a node copied by
+  the identity stylesheet about 12,000 instead of about 19,300, and a
+  node given to a template that makes an element about 18,700 instead of
+  about 28,800; `urdr-evalbench` has the first as the case
+  `construct-call` (performance review finding Q4, stage 4).
+- `urdr-xq-exec`: the tables that hold the types of a constructed tree under `construction preserve` hash a node key with two multiplications instead of the keyed hash of the standard library, starting from a seed drawn once per process. An element built inside its parent costs about 9% fewer instructions, one built on its own about 2% fewer. Nothing a query gives changes (follows P1-05).
+- `urdr-xq-exec`: a copy of a subtree no longer asks every element for its in-scope namespaces. Under `copy-namespaces preserve`, an element below the copied one that declares no namespace of its own (`TreeSource::declares_namespaces`) has its parent's, which the copy of its parent already has, and is opened without a declaration. The values of text nodes, attributes, comments and processing instructions are read where the tree keeps them (`TreeSource::string_value_ref`). Under `construction preserve` the typed value of a copied node is read only when the node is typed; for an untyped element that was the text of its whole subtree, at every level of the copy. No copy changes.
+- `urdr-xq-exec`: `xsl:copy` of an element no longer makes a namespace node for each namespace of the element it copies. A call of `urdr:in-scope-namespaces` written in the content of an element constructor gives its bindings straight to the new element, in the same order and with the same errors as before. One TEI stylesheet (`odd2odd`) runs in 828 ms where it took 896 ms on one thread, and in 692 ms where it took 732 ms on four; an identity transformation of a 20 MB document in 133 ms where it took 145 ms. The results are the same bytes.
+- `urdr-xq-exec`: `xsl:copy-of` copies each node once where it copied it twice. `base transform with {}` written in the content of a constructor gave a copy of each node as a tree of its own, which the constructor then copied again; the node is now copied straight into the node being built, with the same namespaces, types, ID properties, base URIs and errors under every construction mode. One TEI stylesheet (`odd2odd`) runs in 698 ms where it took 804 ms on one thread, and in 480 ms where it took 550 ms on four; another (`odd2relax`) in 588 ms where it took 635 ms on one thread. The results are the same bytes.
+- `urdr-xq-exec`: what queries need to use several cores by default
+  (decision `query-cores`; no host asks for cores yet). A host can give
+  all its queries one count of the threads they may start together
+  (`DynamicContext::shared_cores`), and `default_cores()` is the number
+  a host takes when it was told none: the machine's cores, at most
+  four. The threads of a query share the filter indexes they build; a
+  query that built one on every new thread took 4.4 s on four threads
+  and 2.5 s on one, and now takes 2.5 s on four (follows P1-05).
+- `urdr-xdm`: a loop that runs under the cores option writes its place
+  out only when a tree is made in it. One thread with the option on paid
+  6% on a stylesheet of small templates and now pays 1.5%.
+- `urdr-xslt`: `TransformOptions::cores` and `shared_cores` pass the
+  option to a transformation. `None`, the default, runs it as before.
+- `urdr-engine`: a query or transformation runs the turns of a long loop on several cores: the machine's cores, at most four, unless `QueryLimits::cores` says otherwise (decision `query-cores`, step 6). The result is the same bytes for every number. All queries of an engine share one count of threads (`Engine::with_query_helper_threads`, one per core by default); a query that finds none free runs on the threads it has. A streamed transformation stays on one thread.
+- `urdr-server`: `[limits] query_cores` (`--max-query-cores`; 0, the default, for the machine's cores up to 4; 1 for one thread) and `[limits] query_helper_threads` (`--max-query-helper-threads`; one per core by default, 0 for none). Each thread may hold `query_memory`, so all queries together can hold (`running_queries` + `query_helper_threads`) x `query_memory`.
+- `urdr-compare`: `urdr-xslt-run` lets a transformation use the threads the server gives one (the machine's cores, at most four) unless `--cores N` says otherwise; `--cores 0` is one thread with no loop divided.
+- `urdr-protocol`: protocol 1.16. `Execute` and `Transform` take `cores`, the most threads this request runs the turns of its loops on (decision `query-cores`, step 6). 0 is the server's number; a request can ask for fewer threads, never for more, and the result is the same for every number. In every tool: `\cores N` in `urdr shell`, `Query::cores` and `Transform::cores` in `urdr-client`, `cores` in the TypeScript client's query and transform options, `"cores"` in the body of `POST /v1/query` and `POST /v1/transform`. Studio follows in its own pull request.
+- `urdr-qt3-runner`: the conformance runners (`urdr-qt3`, `urdr-xslt30`, `urdr-xquts`, `urdr-xqftts`) run the query or transformation of each test on as many threads as a server will use when nobody set a number: the machine's cores, at most four (decision `query-cores`, step 6). `--cores N` sets another number and `--cores 0` turns the option off. Every report names the number.
+- `urdr-xq-exec`: `$s[current()]` in a stylesheet takes the item at that position directly instead of testing every item of `$s`. A filter of a variable by a conditional whose condition and branches read nothing of the focus is evaluated once, as `$s[$i]` already was; XSLT writes `current()` as such a conditional. Sorting 20,000 numbers by `$s[current()]` takes 0.1 s where it took 84 s, and 5,000 take 20 ms where they took 5.2 s. The results are the same bytes.
+- `urdr-xq-exec`: a call of a declared function binds an argument and
+  computes a body that are one value without a stream of items, passes a
+  single value that already has the declared type without converting
+  it, and is itself computed as one value where the function can give at
+  most one item. `$v instance of T`, `exists($v)`, `empty($v)` and a
+  conditional used as a condition answer without a stream. A declared
+  call takes about 2,100 CPU instructions instead of about 2,900, and a
+  node copied by the identity stylesheet about 17,300 instead of about
+  21,100. Results and errors are unchanged (performance review finding
+  Q4, stage 3).
+- `urdr-xq-exec`: a host may let a query use several threads
+  (`DynamicContext::cores`, off by default; decision `query-cores`).
+  The turns of a `for` loop over a variable's value, which is how the
+  XSLT processor writes `xsl:apply-templates` and `xsl:for-each`, then
+  run on up to that many threads when they take long enough. The items,
+  the traces and messages with their order, the error of a query that
+  fails, the names `fn:generate-id` gives and the order of nodes are the
+  same for every number of threads at every run. The TEI Lite guidelines
+  to HTML take 5.6 s on one thread and 2.8 s on four. No tool or server
+  setting asks for it yet (follows P1-05).
+- `urdr-xq-functions`: a regular expression one thread compiled is not
+  compiled again by another thread.
+- `urdr-xq-exec`: a turn of a divided loop that calls `fn:doc` or `fn:doc-available` for a document the query has already read no longer waits for the turns before it. The host says so through the new `AvailableDocuments::doc_at_hand`, which the engine answers for the documents read before the run and those read since by a computed address or from outside the database. A loop of 6,000 turns that each look a value up in one stored document named by a computed address takes 1.8 s instead of 5.4 s on four cores; one core and the result are unchanged. The first read of each document still waits its turn.
+- `urdr-xq-exec`: a name test and the result builder no longer compare the namespace or prefix of a name in no namespace byte for byte (`QName::in_namespace` in `urdr-xdm`). Comparing two empty strings that way takes about 100 ns on processors with AVX-512 under glibc when one of them is the program's `""`, and it happened for every element copied or built. Copying a 20 MB document in no namespace through a stylesheet takes 140 ms instead of 203 ms there, and the TEI stylesheets are 2 to 4% faster. Results do not change.
+- `urdr-bench`: `urdr-evalbench` measures the work the query evaluator does
+  per item (a loop turn, a function call, a constructed element, a node on
+  a path, a node through an XSLT template), and
+  `scripts/evalbench-instructions.sh` counts it in CPU instructions, which
+  are the same on every run. Both are run by hand, before and after a
+  change to the evaluator (performance review finding Q4).
+- `urdr-xq-exec`: every value that goes from one thread of a query to
+  another goes in the form that crosses threads and is read there as a
+  value of that thread (decision `values-per-thread`, step 3; follows
+  P1-05): the items, variables and dynamic context of a divided loop,
+  what its turns give, the tables a run shares, kept runs and function
+  items. Results do not change. A run that one thread works on fills the
+  shared tables only when its first loop is divided or when it is kept.
+  `evaluate_kept` takes the `DynamicContext` by value, and
+  `RaisedError::value` is a `SentSequence`.
+- `urdr-xdm`: `FunctionBody` and `SentFunction` (a function item's body
+  says how it crosses threads), `Sending` and `Reading` (what a value
+  holds in several places is sent once), `Crossed` (a thread sends and
+  reads a long sequence once), and `SentNode` compares, hashes and
+  orders as its node does.
+- `urdr-xq-update`: `SentUpdates`, a pending update list in the form
+  that crosses threads.
+- `urdr-xdm`: a large map that comes from another thread is read where it is kept. A thread that helps with a divided loop no longer makes a whole map of its own of the table of an `xsl:key` or of the places an `xsl:number` counts: it finds a key in a table of places that is made once for all threads, and makes a value of an entry when it first reads it. Numbering 47,000 nodes takes 534 / 384 / 269 ms on one / two / four threads (538 / 402 / 292 before), the comparison that looks references up by key 117 / 105 / 100 (117 / 112 / 103 before). Follows P1-05 (decision `values-per-thread`).
+- `urdr-xq-exec`: the list that holds the variables of nested calls of declared functions takes the memory of a list an earlier call has grown, where it was moved to a larger block again and again as the calls nested. A transformation with many templates runs about 2% fewer instructions (TEI Lite guidelines to HTML: 2.2%). A query keeps up to sixteen such lists of up to 4,096 slots (2.6 MB at the very most), empty, for as long as it runs. No result changes.
+- `urdr-xq-exec`: in a `for` loop that is divided between threads, the thread that came to the loop keeps doing its share of the turns. Before, it stopped running turns once a helper was ahead of it and only waited for one turn after another, so a loop on two threads was run by one, with a wake for every turn: two of the ten comparison stylesheets took 1.7 and 2.7 times as long on two threads as on one. The threads also take short turns in runs, one hand-over for a run. On two threads TEI to HTML goes from 4254 ms to 2775 ms, `odd2relax` from 758 to 464, `keys` from 204 to 115 and `number` from 1498 to 616; results do not change (decision `values-per-thread`, step 5).
+- `urdr-xq-exec`: a function item made in one query run and called in
+  another, as a query can get one from `fn:transform` with raw delivery,
+  no longer runs whichever declared function of the calling query has the
+  same number. A named reference to a declared function of another run,
+  and an inline function that calls a declared function or reads a global
+  variable of its program, now raise `XPTY0004` ("the function item
+  belongs to another query") when called; an inline function that needs
+  nothing of its program is called as before.
+- `urdr-xq-exec`: two tests for mistakes the suite let through when they were planted in the code (the last check of decision `query-cores`): a run of N threads starts N - 1, and a key index one thread built over one sequence does not answer another thread's filter over another sequence. No code changes.
+- `urdr-xslt`: a compiled stylesheet keeps the values of its static
+  variables and parameters in the form that crosses threads
+  (`Stylesheet::statics` is a `static_eval::KeptStatics`), and each run
+  reads them as values of its own thread (decision `values-per-thread`,
+  step 3; follows P1-05). The messages of a transformation wait in that
+  form too, and a source read again with other whitespace rules is kept
+  as its tree. Results do not change.
+- `urdr-engine`: the documents a query reads from files or reads late,
+  the nodes its index scans and full-text searches found, and the items
+  of a result that wait for the caller are kept in the form that crosses
+  threads.
+- `urdr-qt3-runner`: the documents and collections of a test
+  environment are kept in the form that crosses threads
+  (`Available::documents`, `Available::collections`).
+- `urdr-xq-exec`: the check for cancelling and the time limit, which a query makes at every node
+  it visits and every turn of a loop, no longer uses an addition that locks. A reservation of a
+  query without a memory limit holds no share in the interrupt. No result changes (follows
+  P1-05).
+- `urdr-xq-exec`: the function items of a kept run (`evaluate_kept`) can
+  be called from any thread, also from several at once, and a `KeptRun`
+  can be sent to another thread; before, a call from another thread was
+  `XPTY0004`. Each thread has a state of its own for the run, and a
+  variable or a result of a `memo` function has one value for all of
+  them. The second step toward a query that uses several cores (decision
+  `query-cores`; follows P1-05).
+- `urdr-engine`: an administrator can set the most threads one query or transformation may use while the server runs (decision `kept-limits`). It holds for every request that starts afterwards, and the server keeps it in `databases/#settings/limits.json`. A number in `urdr.toml` (`[limits] query_cores`) or on the command line (`--max-query-cores`), other than 0, holds over it. The count of threads for all queries together is not changed. Protocol 1.17 adds `ManageLimits` and `LimitsState`; in every tool: `\\max-query-cores [N|default]` in `urdr shell`, `limits`, `set_query_cores` and `forget_query_cores` in `urdr-client`, `limits`, `setQueryCores` and `forgetQueryCores` in the TypeScript client. Studio follows in its own pull request.
+- `urdr-xq-exec`: a host can keep a run that has ended, so that the function items it made can still be called. `evaluate_kept(plan, context)` gives the result and a `KeptRun`; while that lives, a call of a declared function, an inline function, or a partial application or coerced item of one, from any run on the same thread, runs inside the kept run, with its dynamic context and its global variables as they are. `Transformer::transform_kept`, which the evaluator now calls for `fn:transform`, lets an XSLT processor hand the run of a transformation with raw delivery to the calling run; its default is `transform` with nothing kept, so nothing changes until a processor uses it. An inline function of a run that is gone, called in the caller's program, no longer shares that program's tables kept by operator address.
+- `urdr-xq-exec`: the threads that help with the divided loops of a run
+  live as long as the evaluation, not as long as one loop (decision
+  `values-per-thread`, step 4; follows P1-05). A helper reads the run's
+  dynamic context, its global variables and its `memo` results once and
+  keeps the indexes it builds, and a loop that is divided starts a
+  thread only when none is free. The helpers end when the evaluation
+  does; a kept run has none waiting. Results do not change.
+- `urdr-xq-exec`: a host can take threads for work it does for a query, such as reading a large document on several threads, under the same two numbers that hold for a query's loops. `lend_threads` lends them inside `AvailableDocuments::doc`, no more than the run's own cores and the host's count over all queries leave free, and `SharedCores::lend` lends them outside a run. Neither waits for a thread, and they are given back when the `Lent` value is dropped. Nothing uses them yet.
+- `urdr-xq-exec`: a call of a built-in function that the function library answers from its arguments alone makes no list for each argument and none for a result of one item, and is a single value where one is asked for (`abs($i) + 1`) if its result type allows one item at most. The functions the evaluator answers itself, XPath 1.0 compatibility mode and language versions before 3.1 go the way they went. No call answers differently.
+- `urdr-xq-functions`: the library remembers which of its parts answered a function of the `fn` namespace called with a number of arguments, and asks that part first the next time, where it compared the name with the names of every part before it on each call.
+- `urdr-xq-exec`: `set_thread_stack(bytes)` lets a thread say how much stack it has. On such a thread the evaluator measures the stack at each function call instead of counting to 200: a query may nest its calls as deeply as the stack allows, and stops with `urdr:LIMT0002` before the stack overflows, whatever one level costs. A thread that says nothing keeps the count (decision of 26 Nov 2026 on the nested call limit).
+- `urdr-xq-exec`: `try` with its `catch` clauses, `typeswitch`, `some` and `every`, map constructors, document constructors and an expression under a default collation of its own run from prepared steps inside a function body, where they were kept as operators of the old way. A function whose body is one of them is now run from steps. A call of a function with a `try`, a `typeswitch`, a quantifier and a map costs 16% fewer instructions, and the TEI transformation 1.3% fewer. The answers, the errors and the nesting of calls are those of the old way (follows P1-05).
+- `urdr-xq-exec`: an error that stops a query (`urdr:LIMT0001`, the time limit, a cancellation) names the expression where it was found. Where the value of a call or of a `try` was collected, the old way named the collecting expression around it instead, and function bodies run from prepared steps named the first place since they came in, so the two differed there.
+- `urdr-bench`: `urdr-evalbench` has the case `guarded`, a call of a declared function with `try`, `typeswitch`, `some` and a map.
+- `urdr-xdm`: `TreeSource::each_in_scope_namespace` gives a visitor the namespace bindings of an element without a list of them, and `NodeHandle::each_declared_namespace` the bindings a copy declares. The default builds the list as before; a tree that can walk its bindings overrides it. `urdr-xq-exec` copies the bindings of an element for `xsl:copy` through it. Nothing changes in what is copied. An element under construction shares the strings of the bindings it inherits or is given again instead of making them anew: for the TEI stylesheet `odd2odd` the two together are 490,000 allocations of 4.26 million fewer (counted with DHAT).
+- `urdr-xdm`: a value counts for its thread, not in counts all threads
+  share (decision `values-per-thread`, step 5; follows P1-05). A thread
+  holds a tree once (`LocalTree`) and its node handles count that hold;
+  `NodeHandle::other` and `LocalTree::node` give another node of the
+  tree, and `NodeHandle::of` a node of a tree by the hold the thread
+  already has. The storage of a sequence, a map and an array, and a
+  function item with its body (`FunctionItem::new` takes an
+  `Rc<dyn FunctionBody>`), are held by counts of the thread too.
+  `NodeHandle`, and so every item, sequence, map, array and function
+  item, is no longer `Send` or `Sync`: to another thread a value goes
+  in the sent form. `ThreadBound` and the check build with
+  `--cfg urdr_local_values` are gone. Measured on ten stylesheets, a
+  transformation is up to 13% faster on one thread, and on four threads
+  nine of the ten are now level with one thread or faster (TEI to HTML
+  2.6 times, `odd2relax` 1.9 times). Results do not change.
+- `urdr-xq-exec`: the threads of a divided loop no longer do the same work several times. A thread that comes to a call of a `memo` function another thread is computing (the table of a key, the places an `xsl:number` counts) waits for that result instead of computing it again, and a thread that helps with a loop is sent the variables its turns read, not every variable of the call. Numbering 47,000 nodes takes 550 / 414 / 286 ms on one / two / four threads (566 / 445 / 364 before), grouping 191,000 nodes 950 / 873 / 819 (953 / 929 / 879 before). Follows P1-05 (decision `values-per-thread`).
+- `urdr-xq-exec`: a divided loop whose threads work one at a time goes back to one thread. A loop over a collection of files that reads a file at the start of every turn ran its turns one after the other on several threads, each on a different processor, and took up to a quarter longer than on one thread. While the pace of a divided loop is measured, the time its threads work is now added up, and a loop whose threads worked for less than five quarters of the stretch between them goes on alone without a trial. A loop over 8,450 files takes 9.7 / 9.5 / 9.7 s on one / two / four threads (9.6 / 10.7 / 12.0 before). Follows P1-05 (decisions `query-cores`, `values-per-thread`).
+- `urdr-xq-exec`: axis steps with their predicates, paths, filters and references to global variables run from prepared steps inside the body of a declared function, where they were run the old way with their variables bound for them on every visit. A transformation with many templates runs about 8% fewer instructions (TEI Lite guidelines to HTML: 8.6%). A path or a filter that a table of the values compared may answer (a predicate `=`) and a filter of a variable by a position computed once keep the old way. No result changes.
+- `urdr-bench`: `urdr-evalbench` has the case `paths`, a call of a declared function with paths, axis steps and predicates.
+- `urdr-xq-plan`: lowering a query takes far less stack per nesting level.
+  The deepest query the parser accepts is planned with 0.6 MB of stack
+  instead of 3.2 MB, which overflowed a default thread's stack (2 MB
+  instead of 28.6 MB in a debug build), and deeply nested XQuery compiled
+  from XSLT has room (P1-02).
+- `urdr-xq-exec`: the body of a declared function is prepared once, the first time it is called, and runs from its prepared form (performance review finding Q4, stage 6, first step). Each operator becomes a step that knows its operands, every local variable has a numbered place in the frame of a call, the items of a sequence are handed on to whoever takes them instead of pulled through a stream, and a body called in the content of a node constructor is built straight into the open node. An operator that has no step yet runs as before, inside the prepared body. Only function bodies run this way so far, and only under the 3.1 rules without XPath 1.0 compatibility mode. A template of a stylesheet costs about 29% fewer instructions and a call from one function to another about a third fewer. No value, error, place of an error or count against the memory limit changes. `DynamicContext::old_evaluation` runs every body the old way, for as long as both ways exist.
+- `urdr-xq-plan`: `UserFunction::kept` (`Kept`) is a slot in which an evaluator keeps what it prepared for a function, shared by every run of the plan. A copy of a function starts without it.
+- `urdr-xq-exec`: a value of one atomic value becomes the text of an attribute or a text node without a list to join.
+- `urdr-bench`: `urdr-evalbench` has the case `recursion` (a function that calls itself, counted per call) and the option `--old`, which runs the query cases with `old_evaluation`; `scripts/evalbench-instructions.sh` takes `OLD=1` for it.
+- `urdr-xq-exec`: the body of a query runs from prepared steps, as the bodies of its functions do, when the host runs it to its end (`evaluate_to_sequence`, `evaluate_updating`, `evaluate_kept`). A loop in the body of a query costs 20% fewer instructions for each turn, a call of a function from it 20% fewer. No result changes.
+- `urdr-engine`: a large document the server parses for a query or a transformation is read in parts on several threads (decision `read-on-threads`): a file or a fetched document `fn:doc` asks for, the source sent with a transformation, and a stored source read again with the stylesheet's `xsl:strip-space` rules, from half a megabyte up. The threads count under the query's cores and the server's helper threads, are never waited for and are given back when the document is read. The document is the same on every number of threads. `urdr-xslt-run` reads the documents a stylesheet asks for the same way. `urdr_xml_parse::divide::threads_for` says how many threads a document of a length can use.
+- `urdr-engine`: a loop whose turns each open a document of their own, at an address the turn computes, reads and works on them on several threads at once, for stored documents and for files (`file:`); documents fetched from a host are still asked for one turn after the other (decision `late-reads`, "Several at once"). A loop of 120 turns that each open a stored document takes 0.12 s on four threads instead of 0.50 s, and what it took on one. **Document order changes** for documents opened while a query runs: they stand by their address (`dict/c/10.xml` before `dict/c/2.xml`), not in the order they were first opened, so a union or a path over several of them gives them in that order; a `for` loop keeps its own. The evaluator asks the host whether it may call `fn:doc` for an address beside earlier turns (`AvailableDocuments::doc_out_of_turn`, `false` by default); `urdr-xdm` has `Place::named` and `TreeMark::at` for a tree placed by a name, and `urdr-nodestore` `StoredDocument::at`.
+- `urdr-xq-exec`: the state of a running query is split into what one
+  thread has to itself and what all threads of a run share, the first
+  step toward a query that uses several cores (decision `query-cores`).
+  One thread still evaluates a query and nothing a query gives changes
+  (follows P1-05).
+- `urdr-engine`: a key expression of a range index whose function calls itself without end stops with `urdr:INDX0001` instead of overflowing the stack, which aborted the whole server (199 levels did it in a release build). The database's thread and the helper threads of an index build (`urdr-index`, `pipeline::HELPER_STACK`) have the 16 MiB the query threads have and say so to the evaluator. `urdr-xq-exec`: a thread that calls `set_thread_stack` again keeps where its stack begins.
+- `urdr-xdm`: the form a value takes to cross threads (`SentNode`, `SentItem`, `SentSequence`, `SentMap`, `SentArray`; `to_sent` and `to_local`), the first step of decision `values-per-thread`: shared reference counts made a query slower on four threads than on one. `TreeSource::namespace_owner` gives the element as a `SentNode`, and `NodeHandle::namespace_owner` the handle itself. A check build with `--cfg urdr_local_values` lists where a value still crosses threads. No behaviour changes.
+- `urdr-server`: the threads that run queries say what stack they have (`urdr_server::runtime`, 16 MiB), so the limit on nested function calls is measured there instead of counted to 200. A query or stylesheet may recurse as deeply as the stack allows (about 1,200 levels of a plain recursive function, where it was 200), and one that recurses without end stops with `urdr:LIMT0002` whatever one level costs. `urdr_engine::set_thread_stack` does the same for a program that embeds the engine; `urdr-xslt-run` and `urdr-evalbench` say it for their threads (decision of 26 Nov 2026 on the nested call limit).
+- `urdr-xq-exec`: an operand, a FLWOR `return` or a `let` that is a
+  literal, a variable of one item, the context item, an addition or a
+  unary minus is computed directly instead of through a stream of items,
+  and two integers skip the general numeric promotion. A loop turn such as
+  `for $i in 1 to N return $i + 1` takes about 1,100 CPU instructions
+  instead of about 3,000 and one allocation instead of six; a call of a
+  declared function takes about 2,900 instead of about 4,600. Results and
+  errors are unchanged (performance review finding Q4, stage 1).
+- `urdr-xq-exec`: sorting (`order by`, and `xsl:sort` through it) keeps a short hint of the first key beside each row (the first eight bytes of a string under the codepoint collation, a double, or an integer of 64 bits) and reads the keys only where the hints do not settle the order. A sort of 20 MB of dictionary lemmas takes about a tenth less time. It also asks once how two keys stand to each other, where it asked `lt` and then `gt` (new `ordering` in `urdr-xsd-types` and `ordering_with` in `urdr-xq-functions`). Results and errors do not change.
+- Studio: a query or stylesheet tab has a **Cores** picker next to Timeout (Auto, 1, 2, 4), which asks the server to run the tab on at most that many processor cores (`Execute.cores` and `Transform.cores`, protocol 1.16). Auto leaves it to the server; the tab keeps its choice.
+- Studio: **Settings › Limits** lets an administrator set the cores one query or stylesheet may use on the server (protocol 1.17, decision `kept-limits`): Default, or 1 to 64. It holds at once for everyone and the server keeps it. A number of the server's configuration is shown without a picker, since it can only be changed there.
+- `urdr-xq-exec`: in a `for` loop that is divided between threads, a run of turns now takes about two milliseconds: each thread times the runs it ends and the next runs get as many turns as fit. Before, a run was sized by checks of the stop signal, which made runs of a tenth of a millisecond where a turn makes few checks, and the threads spent their time handing over. A result of a `memo` function that made no tree, wrote nothing and was little work is kept by the thread that computed it instead of in the run's locked table (`xsl:number level="multiple"` keeps tens of thousands of them). The `number` comparison stylesheet goes from 558 / 616 / 520 ms on one / two / four threads to 530 / 442 / 357, and none of the ten is slower on two or four threads than on one; results do not change, and whether a loop is divided still depends on no clock (decision `values-per-thread`, step 5).
+- `urdr-xdm`: a tree made inside a `Place` scope gets a place in the
+  query (which divided piece of work, which turn, which tree of the
+  turn), and the order of trees and `fn:generate-id` come from places,
+  so that they will be the same at every run when a query uses several
+  cores (decision `query-cores`, "the same on every run"). `TreeMark`
+  holds a tree's number and place; parsed, constructed, validated and
+  untyped trees keep one. Nothing enters a scope yet, so every number,
+  order and name is what it was (follows P1-05).
+- `urdr-xq-exec`: a condition (`if`, `and`, `or`, `where`, a quantifier,
+  a window's `when`, a predicate that is never a number) gets its truth
+  value from a comparison, a forward step or an operator of one item
+  without a stream of items; a general comparison takes a literal right
+  side as it is and reads a left side such as `@id` straight from its
+  axis; and the table that says whether a predicate reads `last()` uses a
+  hash of one multiplication. An element tested with `[@id]` takes about
+  1,200 CPU instructions instead of about 6,100, and one tested with
+  `[@id = 'x']` about 1,600 instead of about 3,800. Results and errors
+  are unchanged, with the exception below (performance review finding Q4,
+  stage 2).
+- `urdr-xq-exec`: `fn:not` and `fn:boolean` read their argument as far
+  as `if` does instead of computing and holding all of it first, so
+  `not(//entry)` stops at the first entry. An error behind the first
+  node of such an argument (`not((<a/>, 1 idiv 0))`) is no longer raised.
+- `urdr-xq-plan`: `//x[p]` becomes `descendant::x[p]` also when `p` gives
+  only nodes (`[@id]`, `[author/name]`) and does not ask for the position
+  or the size, as it already did for a boolean `p`, so those nodes are no
+  longer walked twice.
+- `urdr-xq-exec`: a union of steps such as `@* | * | text() | comment()` walks the attributes and the children of the context node once and sorts nothing, where each step walked them again and each `|` sorted what it got. The nodes and their order are the same. One TEI stylesheet (`odd2odd`) runs in 722 ms where it took 800 ms on one thread, another (`odd2relax`) in 583 ms where it took 636 ms. The results are the same bytes.
+- `urdr-xq-exec`: a value of no item or one item is no longer put into a
+  list where it is wanted as a sequence: an argument of a declared
+  function, the value of a function body, a `let`, the body of `try` and
+  the value of a map entry (performance review finding Q4, stage 5).
+  Results, errors and the memory limit are unchanged.
+- `urdr-xq-exec`: a single value is passed on without a stream in more places. A conditional, the body of `try` and the code of a module hand on the value of their part where a whole value is asked for (`eval::few`). Comparisons, `and`, `or`, quantified expressions, `instance of`, `||`, a map constructor, `position()`, `last()`, a global variable of one item, `fn:not`, `fn:boolean`, and `fn:exists`, `fn:empty` and `fn:count` of a local variable are single values (`eval::single`). A condition that is a call of a built-in function of one item or of a declared function reads the result where it is. A `let` and a map entry whose value is a variable take the variable's sequence itself. A general comparison computes a single right side as one value and compares an atomic value on the left without a list. No value, error or count against the memory limit changes.
+- `urdr-xq-exec`: a join written with a path, such as `for $p in $d/person return $d/order[@buyer = $p/@id]`, or with `where`, such as `for $p in $d/person, $o in $d/order where $o/@buyer = $p/@id`, no longer walks the inner path once for every outer item. When a filter or a step with a predicate runs again and nothing its input reads has changed (the same context node, the same variables), the evaluator keeps the input's nodes and answers the predicate from a hash table of their keys, as it already did for a sequence held in a variable. A join of 4,000 by 4,000 nodes takes about 20 milliseconds instead of 22 seconds; stored documents and index scans are covered too. A lookup that stops at its first match (`exists(...)`, `(...)[1]`) gets its table only once the query has read as much of the input as building it would, so reading the start of a long input stays cheap. Results and errors stay exactly those of testing each node: inputs that make new nodes, have side effects or count positions are never kept.
+- `urdr-xq-plan`: `repeatable` says which inputs give the same items again and what they read, `FunctionFacts` works out once per program what each declared function does (also for functions that call each other), and lowering moves a join condition from a `where` into the `for` it tests where that cannot change the result. `keyed_predicate` now takes the `FunctionFacts`.
+- `urdr-xslt`: `xsl:key` lookups use an index built once per tree instead of
+  reading the whole tree on every `key()` call (X-02). TEI's ODD stylesheets
+  (`odd2odd.xsl` on TEI Lite) finish in about 24 seconds instead of not
+  finishing in ten minutes.
+- `docs`: refresh the user guide to `main` at `56c25e4`: the limit on
+  nested function calls (measured on the stack, about 1,200 levels, where
+  it was a count of 200), runaway range index keys stopping with
+  `urdr:INDX0001`, the document cache in the server's memory plan, and
+  the 27 Nov nightly benchmark and QT3 pass rates.
+- `studio`: a new start screen (decision `studio-start`). The ink keeps
+  the left half and the login the right half, with the saved servers as
+  tabs, Address beside Server label and User beside Password. The offline
+  and desktop apps list the latest projects above the login, fold the
+  login away while no saved server answers, and can hide the projects for
+  a detailed list of servers.
+- `studio`: Edit and Manage modes (decision `studio-modes`). Edit
+  hides Logs, Settings › Server, Home's Server band and activity, and New
+  database, Back up and Compact in Browse; anyone who manages something
+  gets an Edit / Manage switch in the title bar, remembered per server,
+  and Search Studio still opens a Manage page, switching with a way back.
+  Home shows the latest projects in up to two rows when logged in too, and
+  writers defer a collection's value index from Browse.
+- CI: Urðr Studio's browser tests no longer run on pull request pushes; they
+  run on merges to `main` that change Studio, the client, the protocol or the
+  crates Studio talks to, with the `ci: typescript`
+  label, and on demand from the new `studio-e2e.yml` workflow (decision
+  `studio-e2e-scope`).
+- CI: stop tracking Python bytecode caches (`__pycache__/`), two of which
+  were committed by mistake.
+- CI: pull requests skip each crate's tests, the QT3 and XSLT 3.0 reports
+  and the TypeScript job when the same code already passed on the pull
+  request or on `main`; a new push also cancels older runs of the extra
+  label checks (decision `ci-skip-passed`, `docs/ci.md`).
+- `studio`: close the open project from its right-click menu in the title bar, the project panel and the Projects page; a new project asks whether to keep its files in a folder on the computer or in the browser; New file picks its kind from a segmented control under a full-width name; Save to project is a save icon; an empty project's Add databases… is a link in its sentence.
+- `studio`: drop files or folders anywhere on a collection's table in Browse to upload them; the Logs page keeps Studio, Server and Metrics in place at the right; Metrics shows its figures as cards, with failed requests in each bar; Begin transaction moves into the Query toolbar's … menu.
+- `studio`: a full-window marbled screen with changing lines while Studio checks a kept login, with the login sliding in beside it; on large screens the marbled ink shows more shapes instead of larger ones; design mode's stand-in server no longer reports `XPST0003` for a comment ending in `:)`.
+- `studio`: New file, the tab bar's + and a new New document in Browse offer the same kinds: XQuery, XPath, XML, XSLT and schemas (RELAX NG, Schematron, XML Schema), each from a small skeleton; + opens XPath tabs too, and the status line's language picker offers XPath 3.1; the tab bar shows small chevrons at either end while its tabs scroll.
+- `studio`: Run, Save and Cancel keep their shortcuts in their tooltips instead of on the button; in-sentence links show only their colour; Upload in Browse stores the picked files again (it stored none after the last change).
+- `urdr-xml-validate`: an XSD whose documents import each other, such as the
+  TEI's `tei_all.xsd`, now loads in the browser and the VS Code extension,
+  whose resolvers parse a document again each time it is named. A document
+  named twice is recognised by its base URI, instead of the cycle being
+  followed until "includes and imports nested more than 64 documents deep"
+  (SCHM0001).
+- `docs`: refresh the user guide to `main` at `1aca5c2`: full-text patterns,
+  fuzzy words, proximity and `NEAR`, `boost`, `ft:locate` with folio and
+  line, words joined across `break="no"`, the W3C `contains text` syntax,
+  schema-aware XSLT, the HTTP API's `nosniff` and sandbox headers, stopping
+  cleanly on `SIGTERM`, the shell's `\language`, `\serialize` and Ctrl+C,
+  and the 25 Nov QT3 pass rates and nightly benchmark.
+- `urdr-txn`: write locks are kept by a secret-keyed 64-bit hash of the
+  record instead of two copies of its key; a hash collision counts as a
+  write conflict. Committing the XMark (104 MB) load takes about 0.1 s
+  instead of 0.5 s, with about 90 MB less memory (decision
+  `hashed-write-locks`, P1-10).
+- `urdr-txn`, `urdr-bufmgr`: recovery no longer damages a B+tree page that
+  was an undo page freed by garbage collection and allocated again by a
+  split since the last checkpoint; each replay now forgets a page where the
+  log frees it (P1-10).
+- `urdr-txn`, `urdr-bufmgr`: `VTree::put_sorted` and `BTree::put_sorted`
+  write a sorted batch one leaf at a time, and undo records a page at a
+  time, with the same log records and formats as a loop of `put`. The
+  value index writes its entries this way: loading XMark at scale 1 takes
+  8.8 s instead of 10.5 s (P1-14b).
+- `urdr-storage-page`: a B+tree page split writes both halves by appending
+  the entries in key order instead of copying each one out and inserting it
+  again; the pages are byte for byte the same, and a split costs about 40%
+  fewer instructions (P0-18b).
+- `urdr-nodestore`: storing a document builds its records as a handler of
+  `Parser::read` over the bytes in memory, with borrowed tags and text,
+  instead of from owned events. Labels are built without a temporary
+  buffer and a text node's characters take one exact allocation: about
+  61 to 105 MB/s on XMark, and storing the whole document goes from
+  about 11.1 to 9.5 s.
+  `urdr-xml-parse`: `XmlError::new` is public, so a handler can stop
+  reading with an error of its own.
+- `urdr-xml-parse`: UTF-8 documents in memory are cut into markup and text
+  by our own tokenizer in safe Rust (SIMD search through `memchr`, UTF-8
+  checked once per document), giving exactly what `quick-xml` gave; reading
+  XMark with a handler goes from about 290 to 385 MB/s (decision
+  `own-xml-tokenizer`). The XML conformance test runs every case both as a
+  stream and from memory.
+- `urdr-index`: a document's path-value index entries are built in one
+  shared buffer and sorted in place, instead of as two vectors per
+  element and attribute: storing the 104 MB XMark document goes from
+  about 6.2 to 5.4 s, with the same entries (P1-14b).
+- `urdr-xml-parse`: a `Handler` gets borrowed start tags and names
+  (`StartTag`, `NameRef`, `AttributeRef`), and the parser keeps open
+  element names in one buffer, so reading with `Parser::read` allocates
+  nothing per element; about 15% faster on XMark.
+- `urdr-catalog`: the index build after a bulk import reads and decodes
+  each document once and fills the value index, the full-text indexes and
+  the range indexes from that one pass, with one shared memory budget of
+  64 MiB (decision `bulk-import`). It starts only when nothing else uses
+  the database and, before it turns the indexes on, checks that no document
+  was stored, replaced or deleted in the collections it built; if one was,
+  it fails as busy and the indexes stay deferred until the next build. The
+  1 GB dictionary loads in 152 s instead of 186 s on a 4-core machine (its
+  index build takes 81 s instead of 114 s), with the same peak memory.
+- `urdr-txn`: `Database::check_idle` tells whether a transaction, a
+  snapshot, a rebuild or a backup uses the database, for builds that commit
+  before they rebuild a tree.
+- `urdr-index`: `RangeIndex::rebuild` builds several range indexes from one
+  sort (`RangeRebuild`), `RangeKeys` computes one document's keys on any
+  thread, and `ValueIndex::rebuild_later` with `ValueRebuild::push` takes
+  entries computed elsewhere (`DocValues`); `RangeWriter::rebuild` is gone.
+- `urdr-fulltext`: `FullTextReader` reads one document's words on any
+  thread and `FullTextBuild::add_words` takes them.
+- `docs`: refresh the user guide to `main` at `3d0b807`: why two transactions may rarely
+  conflict on different records now that write locks keep a hash of each record, the
+  28 Nov nightly dictionary benchmark (faster lookups; compaction and storing one more file
+  slower, cause not known yet), and the 28 Nov QT3 pass rates.
+- `clients/studio`: pointing at an element's name in a document tab shows
+  the schema's documentation for it (such as the TEI Guidelines'
+  description), its attributes and what it may contain; an attribute's card
+  shows its documentation too, as the Urðr-XML VS Code extension does.
+- `clients/studio`: a project file may name a TEI ODD as its schema;
+  Studio compiles it in the browser with the TEI Stylesheets it ships
+  (odd2odd, odd2relax, TEI P5 4.12.0), checks the document against the
+  result with its Schematron rules, and keeps the compiled schema, as the
+  Urðr-XML VS Code extension does.
+- `urdr-validate-wasm`: outline a document's schema for suggestions, as the
+  server's `DescribeSchema` does (also RELAX NG compact syntax), and check
+  XQuery, XPath and XSLT without running them, asking for imported modules
+  as validation asks for schemas. Lets Urðr Studio suggest, fix and check
+  as you type in project files and the offline app.
+- `clients/studio`: project files and the offline app get suggestions,
+  quick fixes and hover cards from their schemas, worked out in the
+  browser; queries are checked as you type without a server; a
+  stylesheet's errors show under Problems as you type, before a run.
+- `clients/studio`: Go to id (F12) on a TEI pointer into another document,
+  such as `persons.xml#p1`, opens that document at the element with the id,
+  as the Urðr-XML VS Code extension does.
+- `urdr-engine`: fix a rare `FODC0002 "… was not read before the query ran"` on a
+  read-only `ft:search` over a collection or document while others write
+  (production audit S0). The plan chooses the full-text index in one job and
+  the documents are read in another; when the index stopped answering in
+  between (a big document stored in batches defers the collection's indexes
+  until its entries are added, or the index was dropped), the read now reads
+  the documents whole and the nodes are searched directly. A collection that
+  got a sub-collection in between is searched directly too, instead of
+  missing the sub-collection's documents.
+- Urðr Studio: the project switcher in Query edits the open project (name,
+  icon, colour), a project in a folder on disk included. **Add databases**
+  in a project's "In the database" section picks the server's databases
+  it works with, and Browse's **Add to project** adds a database,
+  collection or document to any project, not only the open one
+  (ST-13).
+- Urðr Studio: `npm run dev` and `npm run design` build the TypeScript
+  client in `clients/typescript` first when its build is missing or out of
+  date, so a fresh checkout no longer fails with "Failed to resolve import
+  "@urdr/client"".
+- CI: pull requests run Urðr Studio's browser tests only when Studio, the TypeScript client, the protocol, the user guide or a Studio-facing crate (server, HTTP API, protocol, engine, security, serializer, validator) changes. Deeper engine changes keep the client's live tests and skip about 10 billed minutes; `main` still runs everything (decision `studio-e2e-scope`).
+- `clients/studio`: quick fixes for schema problems, from the schema's outline: add a required attribute, change an element or value to one the schema allows, remove or rename an attribute it does not; Check again (F8 with XMLSpy's keys) now checks an unchanged text too (ST-12c part 3).
+- `clients/studio`: TEI id links in document tabs: Go to Id (F12), Find Pointers to Id (Shift+F12) and renaming an id with its pointers (F2); Evaluate XPath on the open document, in the browser, its nodes listed with their paths under a new Found tab beside Problems (ST-12c part 2).
+- `clients/studio`: Go to Definition (F12), Find References (Shift+F12) and an Outline tab in stylesheet and XQuery tabs: templates, functions, variables, parameters, modes, keys and attribute sets, across the modules a stylesheet includes or imports and a query imports, read from open tabs, the project or the database (ST-12c part 4).
+- `clients/studio`: run a project's stylesheet in the browser while not logged in, with the server's own XSLT processor, reading its includes, imports and `doc()` documents from the project; Cancel and Timeout stop the run (ST-16).
+- `urdr-server`: the server sends Studio's preview page
+  (`/studio/preview.html`) with a policy of its own, letting Studio frame
+  it and the stylesheet output it shows load its styles, images and
+  fonts from the web, while running none of the output's scripts
+  (decision `preview-page`). Studio's other pages keep their policy and
+  still cannot be framed.
+- `studio`: **Preview** of an HTML output now shows the page as a
+  browser would, with its styles, images and fonts from the web, in a
+  preview page of its own whose policy runs none of the output's scripts
+  (decision `preview-page`). Studio's own policy stays as it is; where
+  the host does not let the preview page be framed, the output is shown
+  inline as before. While an output is previewed, the stylesheet runs
+  again as you edit it, its Source tab or a project file, and the page
+  follows. **Preview with its stylesheet**, in an XML tab's right-click
+  menu, opens the stylesheet the document's `xml-stylesheet` instruction
+  names, with the document as its Source, and previews the result.
+- `desktop`: the app serves Studio's preview page on a scheme of its own,
+  `urdr-preview`, so the preview shows web styles in the app too.
+- `urdr-validate-wasm`: the module gets a 16 MiB call stack instead of the linker's 1 MiB, so stylesheets and XPath run offline in Studio nest functions and templates up to the call limit and stop there with `LIMT0002`; before, about 55 nested function calls overran the stack and crashed the browser tab or failed with "memory access out of bounds".
+- `clients/studio`: XPath coloured in XSLT and Schematron expression attributes and attribute value templates; the cursor's element path in the status line, with Copy XPath; Select Element and Go to Matching Tag (Ctrl+Shift+\); Format keeps an element the schema lets hold text as written (ST-12c part 1).
+- `urdr-validate-wasm`: runs XSLT stylesheets offline on the engine's own processor, for Urðr Studio, with includes, imports and `fn:doc` read from the caller's files (decision `offline-transform`); the shared host helpers move from `urdr-engine` into `urdr_xslt::host`.
+- `clients/studio`: element actions as in Oxygen XML Editor in document and stylesheet tabs: Surround with Tags (a schema-aware list, elements that may hold the selection first), Surround with the Last Tag, Delete Element Tags, Split, Join and Rename; and a Keys setting with Studio, Oxygen and XMLSpy presets (ST-12b, #666).
+- `urdr-xml-parse`, `urdr-bench`, `urdr-difftest`, `urdr-qt3-runner`,
+  `urdr-compare`: move to quick-xml 0.42, which hands out text as UTF-8
+  strings; invalid UTF-8 is still reported as an encoding error.
+- `urdr-security`, `urdr-http-api`, `urdr-engine`, `urdr-server`: move to
+  getrandom 0.4, base64 0.23 and toml 1.2. criterion stays on 0.7, since
+  0.8 builds C code that the cross-compiled clippy jobs cannot build.
+- `urdr-wal`: appending a log record costs about a fifth of what it did. The
+  body is searched for runs of zeros once, not twice, in 32-byte blocks read
+  eight bytes at a time, and is no longer copied before it is encoded. The
+  bytes written to the log are unchanged. Storing documents in the 5 MB
+  dictionary workload takes 13% fewer instructions (performance review
+  of 25 Nov 2026).
+- `urdr-bufmgr`: a B+tree page is checked in full once for each version
+  of its bytes instead of on every access (decision `page-check-once`,
+  item W1 of the performance review of 25 Nov 2026). The buffer manager
+  keeps a checked mark per page (`BufferManager::read_checked`,
+  `PageWrite::is_checked` and `mark_checked`) that every change to the
+  page clears; `Trees::node_checks` counts the full checks. A put or
+  delete now runs one check where it ran one per tree level plus three;
+  reads of unchanged pages run none. In the 5 MB dictionary workload,
+  storing documents takes 14% fewer instructions and the whole run (load,
+  lookups, single saves) 10% fewer; wall-clock time at 30 MB stays within
+  its run-to-run noise.
+- `urdr-storage-page`: `NodeRef::from_checked_bytes` and
+  `Node::open_checked_bytes` view a page that already passed the check.
+  A read-only node view no longer panics on bytes that would fail it.
+- `studio`: Browse's collection and preview panels start with the editor's toolbar: where you are on
+  the left, then ⋯, text buttons and one filled main action (Upload, New collection, Edit, Open or
+  Download). The other actions, among them New document, Upload folder, Back up, Compact, Download,
+  Delete and Drop, are in ⋯, which lists the right-click menu.
+- Tests: `urdr-engine` and `urdr-xq-exec` build their integration tests as one test program each (`tests/main.rs`) instead of 63 separate programs, which cuts their build output from about 13 GB to under 1 GB in a local debug build and keeps CI within the runner's disk.
+- CI: the Linux test job frees runner disk first and builds third-party crates without debug info, so it no longer runs out of space (linker bus errors, "No space left on device").
+- `urdr-nodestore`: a stored document builds each element and attribute name once, so asking a node for its name no longer allocates (performance finding R4).
+- `urdr-nodestore`: reading a whole document fetches its chunks in one scan of the chunk tree instead of one lookup per chunk (performance finding R5).
+- `urdr-engine`: a document with more scan hits than a partial read takes moves to a whole read as soon as it passes the limit, instead of collecting every hit first (performance finding R7).
+- `urdr-bench`: the parse benchmark measures `urdr-xml-parse` next to raw `quick-xml`, so the cost of our parser layer shows (performance finding W4).
+- `urdr-xml-parse`: ASCII names and text are checked byte by byte without decoding characters, which makes parsing about 15% faster (performance finding W4).
+- `urdr-bench`: `urdr-dictbench` uses mimalloc, the server's memory allocator, so its numbers match the server's (performance finding W5).
+- `urdr-engine`: `count`, `exists` and `empty` over a path with one value condition
+  (`count(collection("db/dict")//entry[@type = "x"])`, `exists(…//lemma[. = $w])`,
+  `count(…//lemma[starts-with(., "pro")])`) are answered from the value index without reading a
+  document, when the index decides every hit. `(…)[1]`, `(…)[position() le N]`, `head(…)` and
+  `subsequence(…, s, l)` over such a path read only the documents of the first hits. A value
+  longer than the index keeps or a wrapper element among the hits reads every hit as before
+  (performance review, finding R1, follow-up).
+  On the 100 MB dictionary `count(collection("db/dict")//usg[. = "zř."])` (81,044 hits) went
+  from 2.1 s to 18 ms and `count(…//lemma[starts-with(., "pro")])` from 124 ms to 13 ms.
+- `urdr-xq-plan`: `exact_scan` tells which expressions an index's hits stand for exactly, for
+  the engine and the evaluator alike.
+- `urdr-engine`: `count`, `exists` and `empty` over a path from a collection or document
+  (`count(collection("db/dict")//lemma)`) are answered from the path index, and `count`,
+  `exists` and `empty` of a collection itself from the catalog, without reading a document.
+  `(…)[1]`, `(…)[position() le N]`, `head(…)` and `subsequence(…, s, l)` over such a path
+  read only the first documents with hits. Only these exact shapes count; anything else
+  reads every hit as before, with the same answer (performance review, finding R1).
+  On the 100 MB dictionary `count(collection("db/dict")//lemma)` went from 2.9 s to 8 ms,
+  `(…)[1]` from 2.9 s to 8 ms, and `count(collection("db/dict"))` from 1.9 s to 0.05 ms.
+- `urdr-engine`: `count(ft:search(…))` in XPath 1.0 compatibility mode no longer fails
+  with `FODC0002`: the count from the full-text index is asked for in that mode too.
+- `urdr-xq-plan`: a step predicate that asks for `position()` or `last()`, such as
+  `collection("db/dict")//entry[position() le 2]` or `//sense[last() = 1]`, counts among
+  each parent's children again. As a filter over an index scan it counted among every
+  node the index lists, so such queries gave too few nodes.
+- `urdr-index`: `PathIndex::count_each` counts a path's nodes per document from the index
+  entries, without decoding their labels.
+- `urdr-xq-exec`: hosts can count for the evaluator: `IndexResults::scan_count` and
+  `AvailableDocuments::collection_count`.
+- `urdr-xq-exec`: a variable passed to a declared function whose parameter type keeps values as they are (`element()*`, `item()*`, no type) is no longer copied on each call. The function sees the caller's sequence, so a lookup such as `$tracks[artist = $a]` over the parameter gets a lookup table too.
+- `urdr-xq-exec`: a filter such as `$tracks[artist = $a]` that runs again over the same sequence is answered from a hash table of its keys, built once, instead of testing every item each time. Joins of two lists no longer grow with their product: QT3's `itunes` demo now runs in about 3 seconds instead of 100. Results and errors stay exactly those of testing each item.
+- `urdr-catalog`: a bulk import now defers a collection's full-text and range
+  indexes along with its value index, and builds them once at the end, the
+  full-text index straight into packed records and each range index sorted
+  and written in place; searches and lookups read the text meanwhile, with
+  the same answers (decision `bulk-import`). The 1 GB dictionary loads in
+  216 s instead of 1,651 s on a 4-core machine, with a peak of 1.4 GB.
+- `urdr-index`: `RangeIndex::build` builds a range index over many documents,
+  computing keys on helper threads when the evaluator allows it
+  (`KeyEvaluator::for_threads`) and writing the sorted entries in place
+  (`RangeWriter::rebuild`); declaring a range index on a full collection
+  uses it.
+- `urdr-bench`: `urdr-dictbench` reports where the load time goes and the
+  peak memory of each step, and gives the compaction copy the server's cache.
+- `urdr-compare`: the XSLT comparison with Saxon also measures the same transformation run again in one process, as a server runs it (`compare.py --again N`). `urdr-xslt-run --repeat N` keeps the compiled stylesheet between its runs, as the server does, through the new `xslt::run_kept` (X-02).
+- `urdr-xslt`: an `xsl:key` whose patterns name the attributes they match (`match="@rendition[...]"`, `match="a/@n | b"`) builds its table from those attributes, as a key on named elements does from those elements, instead of reading every node and attribute of the document. For a key on one attribute of a 20 MB document the table takes 0.28 s instead of 0.83 s (X-02).
+- `urdr-xslt`: reading a source document under `xsl:strip-space` or `xsl:preserve-space` decides once for each element name whether its whitespace text is stripped, instead of testing every rule for every element. TEI to HTML runs 1.4% fewer instructions (X-02).
+- `urdr-xq-functions`: new function `urdr:attributes-first($content)`, XSLT's rules for the attributes in the content of an element (a later attribute replaces an earlier one of its name, an attribute after other content is `XTDE0410`). `urdr-xslt` calls it once for each element it makes instead of running loops over the content in generated XQuery (X-02).
+- `urdr-xslt`: the name of an `xsl:attribute` or `xsl:element` written without a value template is resolved when the stylesheet is compiled, not each time the instruction runs. A wrong name is still reported when the instruction runs (X-02).
+- `urdr-xq-exec`: an element constructor whose content is a call of `urdr:attributes-first`, as XSLT writes for the elements it makes, builds that content straight into the element and applies XSLT's rules for attributes itself (a later attribute replaces an earlier one of its name, an attribute after other content is `XTDE0410`), instead of computing the whole content, handing it to the function and copying the result in. The element is the same. When the content has two errors, the one whose item comes first is now reported (X-02).
+- `urdr-xslt`: `xsl:call-template` passes the caller's current mode and template rule only to named templates that use them, directly or through templates they call, and a call without tunnel parameters of its own passes the tunnel map unchanged. A call to such a template takes less than half the time it did (X-02).
+- `urdr-xml-parse`: an in-memory tree keeps the values of its text nodes, attributes, comments and processing instructions in blocks of 64 KiB instead of one allocation each, and a node takes 48 bytes instead of 64. The tree of a 20 MB document with 1.7 million nodes takes 128 MB instead of 180 and is built with 6% fewer instructions; what a tree answers is unchanged (X-02).
+- `urdr-xml-parse`: a builder for a constructed node (`TreeBuilder::fragment`) owns no memory until it is given a node, and a tree no longer makes its own strings for the `xml` prefix: constructing a small element takes six allocations fewer (X-02).
+- `urdr-compare`: the XSLT comparison page has the measurement on `main` with the evaluator's prepared
+  function bodies (#755), and transformations of stored documents against BaseX with Saxon (X-02).
+- `urdr-compare`: the XSLT comparison page has the measurement on `main` with paths and predicates
+  run from prepared steps (#762): ahead of cold Saxon on all ten workloads, 1.3 to 3.2 times warm
+  Saxon's time (X-02).
+- `urdr-compare`: the XSLT comparison measured again on `main` with the source read on several
+  threads (#823): when both run the same transformation again, Urðr is ahead of Saxon-HE on six of
+  the ten workloads and of BaseX with Saxon on all seven measured inside the database. The parser's
+  page sets the reader beside `quick-xml` (X-02).
+- `urdr-compare`: the XSLT comparison page has the tables of 28 November 2026, measured again against Saxon-HE and BaseX on `main` with the faster writer, the UTF-8 check and the grouping keys (work package X-02).
+- `urdr-compare`: `docs/testing/xslt-comparison.md` has the ten workloads on one, two and four threads
+  against Saxon, measured on `main` with #792 (X-02).
+- `urdr-compare`: the tables of `docs/testing/xslt-comparison.md` (first run, the same transformation
+  again, inside the database) are measured again on `main` with the default of four threads (#796),
+  against Saxon-HE and BaseX with Saxon in the same run (X-02).
+- `urdr-xslt`: an element or attribute name worked out at run time (`<xsl:element name="{$n}">`) that has no prefix is checked and made in one step, instead of being taken apart and looked up in the namespaces in scope (X-02).
+- `urdr-xq-functions`: new function `urdr:in-scope-namespaces($element)`, the namespace nodes of an element's in-scope namespaces in the order the element declares them. `urdr-xslt` uses it for `xsl:copy` of an element, one call instead of two function calls and a constructor for each prefix; the copy declares its namespaces in the same order as before (X-02).
+- `urdr-xslt`: a mode with eight or more template rules that each match elements of one name picks the rules to test from the element's name, through a map built once per run, instead of testing every rule in turn (X-02).
+- `urdr-xq-exec`: whether a predicate or path step reads `last()` is found once per run, not each time it is given a focus.
+- `urdr-xq-exec`: `preceding` and `preceding-sibling` step back one node at a time on parsed and constructed trees (`TreeSource::previous_in_order`), instead of reading the document up to the node on every step; `preceding::pb[1]` over a 20 MB TEI corpus no longer takes time in the square of its size.
+- `urdr-xq-functions`: `fn:distinct-values` compared each value with every distinct value kept so
+  far, so 40,000 distinct strings took 9 s. With the codepoint collation it now looks values up in a
+  table by map key, as `urdr:group-by` does, and takes time in proportion to their number. The
+  result is the same, for `NaN`, numbers of different types and dates with and without a timezone
+  too (X-02).
+- `urdr-xml-parse`: a large document held in memory can be read on several threads
+  (`divide::parse_tree_on`, and `divide::read_tree` for a caller with a handler of its own). The
+  document is cut at tags into parts, each part is read into a table of nodes on a thread of its own,
+  and the tables are joined into the tree the single reader builds, node for node. The caller says
+  how many threads it may use. A document under half a megabyte, one that is not UTF-8, one with a
+  document type declaration and one with any error is read by the single reader as before, with the
+  same error. Reading a 20 MB dictionary takes 42 to 45 ms on four threads instead of 103 to 109 ms,
+  and the process peaks at 171 MB instead of 107 MB while it does (X-02).
+- `urdr-xslt`: `parse_source_on` reads the source of a transformation that way, stripping whitespace
+  as `parse_source` does (X-02).
+- `urdr-compare`: `urdr-xslt-run` reads the source document on the threads of its `--cores` (X-02).
+- `urdr-xslt`: on several threads a turn of a divided loop is given a document read before without
+  waiting for the turns before it, also through the document sets the processor puts around a host's
+  documents (the note of what was read, the copies without type annotations, the copies built with the
+  whitespace rules). `urdr-compare`: the runner's files say which documents they have at hand and find
+  a file once for each URI; `odd2odd` takes 0.39 s instead of 0.44 s or more on four threads (X-02).
+- `urdr-engine`, `urdr-server`: the documents the last requests read whole are kept as trees
+  between requests, up to 256 MiB for all databases together (`--document-cache`,
+  `[storage] document_cache`, `OpenOptions::document_cache_bytes`; 0 keeps none). A query or
+  a transformation of the same content, known by its database and content ID, no longer
+  fetches and decodes it again. Permissions are checked on every request as before, and
+  nothing read in an open transaction is kept (decision `document-cache`, X-02).
+- `urdr-nodestore`: `StoredDocument::again` gives a read document as another tree, with an
+  identity of its own, without reading or copying it: what was read is shared between the
+  two (X-02).
+- `urdr-xq-exec`: a document constructor that the content of another constructor reaches through a sequence, a conditional, a FLWOR expression, a simple map or a pragma builds its content as children of the open node, instead of making a document node whose children are then copied in. The nodes and the errors are the same (X-02).
+- `urdr-xq-exec`: an element constructor written directly in a document constructor has the namespaces that enclosing direct element constructors declare (XQuery 3.1, section 3.9.4). It had only its own: `<o xmlns:z="urn:z">{ document { <e/> } }</o>` built an `e` without `z` before it was copied (X-02).
+- `urdr-xq-syntax`: the parser keeps the tokens it read last instead of reading a token again each
+  time it looks ahead; parsing the expressions of the TEI to HTML stylesheets takes 38% fewer
+  instructions, with the same trees and the same error places (X-02).
+- `urdr-xslt`: a piece of generated query text is parsed once for a stylesheet, not once for each
+  instruction that uses it (X-02).
+- `urdr-xq-functions`, `urdr-xslt`: `xsl:number` writes its numbers with one built-in function, `urdr:format-numbers`, instead of generated XQuery; a format with no token (`format="-"`) is written before and after the numbers (X-02).
+- `urdr-xslt`: `xsl:for-each-group` with a key that is plainly one atomic value for every item (a call of
+  `string`, `lower-case`, `count` and the like, `||`, a comparison with `=`) no longer makes an array
+  for each item: the grouping workload of the Saxon comparison takes 0.56 s instead of 0.74 s (X-02).
+- `urdr-xq-functions`: `urdr:group-by` and `urdr:group-adjacent` take one atomic value in place of an
+  array for an item with that key alone, and a function that takes a double no longer writes out the
+  digits of an integer argument to convert it (`substring($s, 1, 1)`) (X-02).
+- `urdr-xslt`: `xsl:for-each-group` with `group-by` (without `composite`) or `group-adjacent` and the codepoint collation finds its groups with one built-in function, `urdr:group-by` or `urdr:group-adjacent`, instead of generated XQuery that made a map entry for every key of every item and read each member of a group by its position. Groups without `xsl:sort` are no longer sorted. The keys are computed with the population as the focus, without a loop and an array of atomized values for each item. The grouping workload of the Saxon comparison runs 13.5 thousand million instructions instead of 24.5; its transformation takes about 1.8 s instead of 4.2 s (X-02).
+- `urdr-xq-functions`: new functions `urdr:group-by($items, $keys)` and `urdr:group-adjacent($items, $keys)` give the groups of a sequence, from one array of grouping keys for each item, as one array of the key and the items for each group (X-02).
+- `urdr-xml-parse`: `Parser::read` hands a document to a `Handler` piece by piece, without an
+  owned event for every text and tag; `TreeBuilder` is one, and `parse_tree` and
+  `parse_document` read with it. With the names met last kept at hand, reading a 20 MB
+  document into a tree takes a quarter fewer instructions (X-02).
+- `urdr-xml-parse`: a tree's table of nodes makes room once for the rest of its document
+  (`TreeBuilder::progress`) or for a known number of nodes (`TreeBuilder::reserve`) instead
+  of doubling: the tree of a 20 MB document takes 180 MB instead of 276 (X-02).
+- `urdr-xslt`: source documents are read with a handler. Whitespace before, in and after an
+  entity reference is one text, and is stripped only when all of it is whitespace: `x&s;`
+  with an entity of one space lost that space in an element named by `xsl:strip-space`
+  (X-02).
+- `urdr-xq-exec`: an element or document constructor builds the nodes its content constructs inside a sequence, an `if`, a FLWOR expression, a simple map or a pragma straight into itself, instead of building each as a tree of its own and copying it in. The nodes, their namespaces and the errors are those of the copy. `<r>{ for $i in 1 to N return <a b="{$i}"><c>{$i}</c></a> }</r>` runs 8,315 instructions for each `a` instead of 18,829; `urdr-evalbench` has it as the case `construct-into` (X-02).
+- `urdr-xslt`: `key()` asked for a string, an untyped value or a URI takes the nodes its index holds for that value without testing each of them again against the key's pattern and `use` expression. The TEI `odd2odd` stylesheet runs a fifth faster; what `key()` returns is unchanged (X-02).
+- `urdr-xml-parse`: a parsed tree gives a visitor the in-scope namespaces of an element without
+  building the list (`TreeSource::each_in_scope_namespace`), which `xsl:copy` asks for with every
+  element it copies: `odd2odd` runs 3.98 thousand million instructions instead of 4.05 (X-02).
+- `urdr-xslt`: an `xsl:number` whose format, language, ordinal and grouping settings are constant parses its format once, in a global variable, instead of on every call (X-02).
+- `urdr-xslt`: `xsl:number` with `level="single"` or `"multiple"` and no `from` finds the nodes it counts from the node numbered upwards, and `"multiple"` with a `count` pattern keeps the numbers of each ancestor, instead of testing every ancestor for each number (X-02).
+- `urdr-xslt`: `xsl:number` with the default `count` works out places only for the element names that are numbered, instead of for every node of the tree or of the parent (X-02).
+- `urdr-xml-parse`: `Parser::from_bytes` parses a document held in memory. UTF-8 is read where it lies, without a buffered reader and without a copy of every tag and text on the way; other encodings and XML 1.1 documents go the way of `Parser::new`, and the events, positions and errors are the same on both. `parse_tree`, `parse_document`, `parse_to_events` and `fn:parse-xml` use it (X-02).
+- `urdr-xml-parse`: less work for every event. Text of an XML 1.0 document is checked for forbidden characters by its bytes, attribute values are normalized in runs, an open element keeps no copy of its tag name, a name without a prefix is validated once, the bytes read are kept aside only until the root element starts, and the tree builder finds a name it has seen without copying its parts and reuses its text buffer. Reading the 20 MB dictionary of the Saxon comparison into events takes 2.2 thousand million instructions instead of 3.4, and building the tree from them 0.76 instead of 0.96 (X-02).
+- `urdr-xslt`: source documents and stylesheet modules are read with `Parser::from_bytes`; whitespace text is tested for stripping without a second copy, and text in an element where nothing is stripped goes straight into the tree. With the parser's changes the `identity` workload of the Saxon comparison runs 6.5 thousand million instructions instead of 8.3, of which reading the source is 3.4 instead of 5.1 (X-02).
+- `urdr-xml-parse`: text that needs no checking beyond its bytes (no control character, no `]]>`, no line end to normalize) is found in one pass, a tag that is only a name is not split character by character, and names are checked against a byte table. Asking a tree for an element's namespaces in scope makes no strings for the `xml` prefix. Reading a 20 MB document takes about a tenth fewer instructions; nothing it reads or rejects changes (X-02).
+- `urdr-xslt`: a stylesheet with no `xsl:strip-space` does not look up each element's name while its source is read (X-02).
+- `urdr-xq-exec`: a global variable's value is shared instead of copied on each reference, and `count($g)`, `$g[$i]`, `subsequence($g, ...)`, `$s[last()]` and `$s[last() - $i]` go straight to the length or position of a bound sequence, local or global (X-02).
+- `urdr-xslt`: `xsl:number level="single"` and `"multiple"` find a node's place among its counted siblings in an index built once per parent, and `level="any"` looks the node up by `generate-id` instead of a binary search through user functions (X-02).
+- `urdr-xslt`: an `xsl:key` whose patterns each name the elements they match builds its index from those elements only, not from every node and attribute of the tree (X-02).
+- `urdr-compare`: `xslt/compare.py` masks `generate-id()` values, the processor's name and the space in `<br />` when comparing outputs, and the findings in `docs/testing/xslt-comparison.md` are updated (X-02).
+- `urdr-xq-exec`: `fn:id` and `fn:element-with-id` on a tree built under `construction preserve`, such as an XSLT temporary tree, look IDs up in a table the tree builds once, instead of reading every element on each call (X-02).
+- `urdr-xslt`: in a stylesheet with `xsl:result-document`, an element whose content cannot hold a result document is built without the wrapper that lets result documents rise out of it, and other elements test their content once for nodes only instead of filtering it twice (X-02).
+- `urdr-xq-exec`: `evaluate_to_document` runs a plan and builds its result into a document node, the one `document { $value }` makes of the result, without building the result's nodes first and copying them (X-02).
+- `urdr-xslt`: the principal result tree is built that way where the whole result is that tree: no `xsl:result-document` in the stylesheet, no raw results asked for, no `item-separator`. The tree is the same; a transformation that mostly makes elements runs about a tenth to a quarter faster (X-02).
+- `urdr-xq-plan`, `urdr-xq-exec`: `LowerOptions::rising_maps` names a map key for an XSLT host. A map with that key among the items of an element constructor's content is left out of the content and follows the element in the constructor's result, so it rises to the top of the result through any number of elements. Without the option nothing changes (X-02).
+- `urdr-xslt`: the markers of `xsl:result-document` rise that way. A stylesheet with an `xsl:result-document` no longer has the content of every element computed first, tested for markers and copied in: its elements are built in place like those of any other stylesheet. The TEI stylesheets' HTML transformation runs about 15 to 20% faster (X-02).
+- `urdr-xdm`, `urdr-xml-parse`, `urdr-xq-exec`: the `descendant` and `descendant-or-self` axes
+  of a parsed or constructed tree no longer go from node to node. The tree keeps its nodes in
+  document order and finds the next node of a kind or a name below a node itself
+  (`TreeSource::next_below`, `TreeSource::scans`), reading a limited number of nodes for one
+  question so that a query can still be cancelled. An element reached on `//*` costs 383
+  instructions instead of 780 (X-02).
+- `urdr-xslt`: the index of an `xsl:key` whose patterns name up to eight element names is built
+  from one descendant step for each name instead of a test of every element (X-02).
+- `urdr-xml-serialize`: writing a result takes a third of the time for XML and half for HTML (the 20 MB
+  dictionary 77 ms instead of 260 ms). An element no longer compares its empty prefix and namespace
+  with its parent's byte by byte (on processors with AVX-512, glibc's `memcmp` takes about 100 ns for
+  two empty strings), lists its children or copies its name in lower case, and text is searched for
+  characters to escape through a table. The output is the same (X-02).
+- `urdr-xml-serialize`: the `xml`, `xhtml` and `html` methods write a large result in about a third of the instructions, with the same output. Text and attribute values are written in runs of characters that need no escape, instead of character by character from a copy of each value; an element that declares no namespaces and is written with its parent's prefix and namespace no longer asks the tree for its in-scope namespaces; and names, attribute values and what indentation and HTML need to know about an element are no longer copied or worked out for every element. Writing the 20 MB result of the identity workload of the Saxon comparison takes 1.3 thousand million instructions instead of 3.5 (X-02).
+- `urdr-xdm`: `TreeSource::string_value_ref` lends the string value of a node where the tree keeps it as one string, and `TreeSource::declares_namespaces` says whether an element's in-scope namespaces may differ from its parent's; both have defaults that are always right. `NodeHandle::string_value_cow` and `NodeHandle::declares_namespaces` ask for them (X-02).
+- `urdr-xml-parse`: the in-memory `Tree` lends the values of its text, attribute, comment and processing-instruction nodes and knows which elements declare no namespaces (X-02).
+- `urdr-xslt`: the built-in rule of `on-no-match="shallow-copy"` copies an element whole when no template rule of the mode can match a node inside it (the mode has no rules, or its rules name up to four elements and none of them is inside), instead of applying templates to every node of it. The identity workload of the Saxon comparison runs 10.5 thousand million instructions instead of 26.0; its transformation takes about 0.6 s instead of 3.7 s (X-02).
+- `urdr-xq-functions`, `urdr-xslt`: `xsl:value-of`, `xsl:attribute`, comments and processing instructions make their string with one built-in function, `urdr:simple-content`, instead of generated XQuery, and content of text only is joined without its text nodes being made (X-02).
+- `urdr-nodestore`: a stored document finds the next node of a kind or a name below a node by
+  reading its list of nodes (`TreeSource::next_below`, `scans` true), as a parsed tree does, so
+  the `descendant` axes of a query or a stylesheet no longer go through it from node to node.
+  Nothing stored changes (X-02).
+- `urdr-xq-functions`: `normalize-space`, `lower-case`, `upper-case`, `substring` and `string-join` give
+  their argument back when there is nothing to change, and build their result in one pass otherwise. A
+  grouping key of four such calls takes 0.97 µs instead of 1.16 µs; the `group` and `sort` workloads of
+  the XSLT comparison take 0.50 s and 0.83 s instead of 0.53 s and 0.85 s (X-02).
+- `urdr-xslt`: in a mode whose rules are picked by element name, a text node tries only the rules whose patterns can match a text node and then the built-in rule, instead of every rule that names no element; the table of names is keyed by the name itself (X-02).
+- `urdr-xml-parse`: a node of a parsed or constructed tree takes 32 bytes instead of 48. A tree has each
+  of its names once and a node holds the place of its name; an element's links and another node's value
+  share three numbers. Reading a 20 MB document takes 107 ms instead of 116 ms and 30 MB less memory;
+  the `identity` workload of the XSLT comparison takes 0.28 s instead of 0.31 s (X-02).
+- `urdr-xslt`: a template called in temporary output state passes its tunnel map on as it is
+  instead of building it again for every call it makes, and the line of an error in a
+  stylesheet is found from the lines of its module, which are found once, instead of by
+  counting line ends from the start of the module for every error raised (X-02).
+- `urdr-compare`: the XSLT comparison with Saxon measured again, after the faster serializer
+  and parser: ahead of cold Saxon on nine of the ten workloads (X-02).
+- `urdr-xq-plan`, `urdr-xq-exec`: a `typeswitch` that begins with four or more cases for single
+  elements by name (`case element(tei:p) return ...`) finds the case of an element in a table
+  of those names instead of trying the cases in order, and the result of a case is built in
+  place into the node under construction (X-02).
+- `urdr-xslt`: a mode with many rules naming elements chooses among them with such a
+  `typeswitch` and a direct call instead of a map of function items: the `templates` workload
+  runs 15% faster (X-02).
+- `urdr-xml-parse`: reading a document held in memory checks that it is UTF-8 with `simdutf8`, several
+  bytes at a step, which takes about a tenth off reading a large document (the 20 MB dictionary 115 ms
+  instead of 127 ms). Input that is not UTF-8 gets the same error at the same place (X-02).
+- `urdr-compare`: `urdr-xslt-run` allocates with mimalloc on Linux, as the server does, so the Saxon comparison measures a transformation as the server runs it. `docs/testing/xslt-comparison.md` has the comparison measured again: Urðr is ahead of cold Saxon on six of ten workloads, level on one and behind on three (X-02).
+- `urdr-compare`: `urdr-xslt-run --cores N` and `compare.py --cores N` run a transformation on N threads
+  (decision `query-cores`), each JSON line names the number, and a test checks that 1, 2 and 4
+  threads give the same result (X-02).
+- `urdr-compare`: `urdr-xslt-run` and `xslt/compare.py` time stylesheets against Saxon-HE on TEI and 20 MB workloads and check the outputs match (`docs/testing/xslt-comparison.md`).
+- `urdr-xq-functions`: `fn:id` and `fn:element-with-id` look IDs up in a table each parsed tree builds once (`TreeSource::id_index`); `map:merge` with `combine` no longer copies each key's values on every addition.
+- `urdr-xq-exec`: `$s[$i - 1]`, `$s[$t[$j]]`, `subsequence($s, ...)` and `count($s)` go straight to the positions of a bound sequence, which made `xsl:for-each-group group-adjacent` quadratic.
+- `urdr-xslt`: `xsl:number level="any"` without `from` lists the nodes it counts once per tree and searches them; a pattern step that is a union filtered by non-positional predicates, `(a|b)[p]//c`, is tested per alternative instead of by searching the whole document (X-02).
+- `urdr-studio`: the title bar no longer shows the server address or the open project. The address moves to the status line, with the server's saved name on hover; the project is switched from the Query explorer's head or the Projects page.
+
+
 ## 0.4.0
 
 - `urdr-http-api`: every answer carries `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, so stored XHTML or a stylesheet result opened in a browser cannot run scripts on the Studio origin (security sweep 2026-11-24, M7).

@@ -1,1 +1,0 @@
-- `urdr-qt3-runner`: the documents of an environment's collections are read again with the whitespace rules of a used package for the code of that package, as the documents `doc()` names already were. XSLT 3.0: 11,789 of 11,840 (X-05).

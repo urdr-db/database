@@ -1,3 +1,0 @@
-- `urdr-xslt`: a mode with eight or more template rules that each match elements of one name picks the rules to test from the element's name, through a map built once per run, instead of testing every rule in turn (X-02).
-- `urdr-xq-exec`: whether a predicate or path step reads `last()` is found once per run, not each time it is given a focus.
-- `urdr-xq-exec`: `preceding` and `preceding-sibling` step back one node at a time on parsed and constructed trees (`TreeSource::previous_in_order`), instead of reading the document up to the node on every step; `preceding::pb[1]` over a 20 MB TEI corpus no longer takes time in the square of its size.

@@ -1,1 +1,0 @@
-- `urdr-validate-wasm`: runs XSLT stylesheets offline on the engine's own processor, for Urðr Studio, with includes, imports and `fn:doc` read from the caller's files (decision `offline-transform`); the shared host helpers move from `urdr-engine` into `urdr_xslt::host`.

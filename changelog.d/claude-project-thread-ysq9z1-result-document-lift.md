@@ -1,1 +1,0 @@
-- `urdr-xslt`: in a stylesheet with `xsl:result-document`, an element whose content cannot hold a result document is built without the wrapper that lets result documents rise out of it, and other elements test their content once for nodes only instead of filtering it twice (X-02).

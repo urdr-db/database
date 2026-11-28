@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: the body of a query runs from prepared steps, as the bodies of its functions do, when the host runs it to its end (`evaluate_to_sequence`, `evaluate_updating`, `evaluate_kept`). A loop in the body of a query costs 20% fewer instructions for each turn, a call of a function from it 20% fewer. No result changes.

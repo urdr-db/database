@@ -1,1 +1,0 @@
-- `urdr-xslt`: in a mode whose rules are picked by element name, a text node tries only the rules whose patterns can match a text node and then the built-in rule, instead of every rule that names no element; the table of names is keyed by the name itself (X-02).

@@ -1,1 +1,0 @@
-- `urdr-compare`: the XSLT comparison page has the tables of 28 November 2026, measured again against Saxon-HE and BaseX on `main` with the faster writer, the UTF-8 check and the grouping keys (work package X-02).

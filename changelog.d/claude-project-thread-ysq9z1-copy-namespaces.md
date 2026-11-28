@@ -1,1 +1,0 @@
-- `urdr-xq-functions`: new function `urdr:in-scope-namespaces($element)`, the namespace nodes of an element's in-scope namespaces in the order the element declares them. `urdr-xslt` uses it for `xsl:copy` of an element, one call instead of two function calls and a constructor for each prefix; the copy declares its namespaces in the same order as before (X-02).

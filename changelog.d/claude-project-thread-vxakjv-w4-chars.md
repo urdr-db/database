@@ -1,1 +1,0 @@
-- `urdr-xml-parse`: ASCII names and text are checked byte by byte without decoding characters, which makes parsing about 15% faster (performance finding W4).

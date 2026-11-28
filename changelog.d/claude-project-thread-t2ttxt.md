@@ -1,1 +1,0 @@
-- `clients/studio`: element actions as in Oxygen XML Editor in document and stylesheet tabs: Surround with Tags (a schema-aware list, elements that may hold the selection first), Surround with the Last Tag, Delete Element Tags, Split, Join and Rename; and a Keys setting with Studio, Oxygen and XMLSpy presets (ST-12b, #666).

@@ -1,1 +1,0 @@
-- `urdr-validate-wasm`: the module gets a 16 MiB call stack instead of the linker's 1 MiB, so stylesheets and XPath run offline in Studio nest functions and templates up to the call limit and stop there with `LIMT0002`; before, about 55 nested function calls overran the stack and crashed the browser tab or failed with "memory access out of bounds".

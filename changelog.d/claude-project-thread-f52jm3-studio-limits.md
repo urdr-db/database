@@ -1,1 +1,0 @@
-- Studio: **Settings › Limits** lets an administrator set the cores one query or stylesheet may use on the server (protocol 1.17, decision `kept-limits`): Default, or 1 to 64. It holds at once for everyone and the server keeps it. A number of the server's configuration is shown without a picker, since it can only be changed there.

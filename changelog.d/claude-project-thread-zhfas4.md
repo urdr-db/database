@@ -1,1 +1,0 @@
-- `urdr-studio`: the title bar no longer shows the server address or the open project. The address moves to the status line, with the server's saved name on hover; the project is switched from the Query explorer's head or the Projects page.

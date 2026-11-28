@@ -1,1 +1,0 @@
-- CI: pull requests run Urðr Studio's browser tests only when Studio, the TypeScript client, the protocol, the user guide or a Studio-facing crate (server, HTTP API, protocol, engine, security, serializer, validator) changes. Deeper engine changes keep the client's live tests and skip about 10 billed minutes; `main` still runs everything (decision `studio-e2e-scope`).

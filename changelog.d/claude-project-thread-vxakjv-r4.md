@@ -1,1 +1,0 @@
-- `urdr-nodestore`: a stored document builds each element and attribute name once, so asking a node for its name no longer allocates (performance finding R4).

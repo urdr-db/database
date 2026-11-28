@@ -1,1 +1,0 @@
-- `urdr-xml-serialize`: the `adaptive` output method writes a character its encoding lacks as a character reference wherever it stands, in a comment, a name or an atomic value too, where it raised `SERE0008`; Serialization 3.1 leaves this recovery to the implementation, and the other methods are unchanged (X-05).

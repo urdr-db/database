@@ -1,1 +1,0 @@
-- `urdr-engine`: a document with more scan hits than a partial read takes moves to a whole read as soon as it passes the limit, instead of collecting every hit first (performance finding R7).

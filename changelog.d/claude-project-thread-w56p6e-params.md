@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: a variable passed to a declared function whose parameter type keeps values as they are (`element()*`, `item()*`, no type) is no longer copied on each call. The function sees the caller's sequence, so a lookup such as `$tracks[artist = $a]` over the parameter gets a lookup table too.

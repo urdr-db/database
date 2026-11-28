@@ -1,1 +1,0 @@
-- `urdr-xslt`: `xsl:number` with `level="single"` or `"multiple"` and no `from` finds the nodes it counts from the node numbered upwards, and `"multiple"` with a `count` pattern keeps the numbers of each ancestor, instead of testing every ancestor for each number (X-02).

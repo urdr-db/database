@@ -1,1 +1,0 @@
-- `urdr-xq-exec`: `urdr:result-document($uri, $result)` notes a finished result document for the run and raises `XTDE1490` where it stands for a URI that is taken, and `urdr:result-documents()` gives what was noted; a caught error does not undo the notes. This is the evaluator's part of keeping result documents finished inside `xsl:try` (decision `result-documents-in-try`, X-05).
