@@ -712,6 +712,44 @@ fn an_index_one_thread_built_answers_the_others_for_the_same_input() {
     );
 }
 
+/// A thread takes the index another built only where the filter reads
+/// the sequence that index was built over. Here the first half of the
+/// turns filters one sequence, often enough for its index to be built
+/// and shared, and the second half filters another through the same
+/// filter: the index of the first must not answer for the second.
+#[test]
+fn an_index_built_over_one_input_does_not_answer_for_another() {
+    let q = format!(
+        "declare variable $a := for $i in 1 to 600 return <r k='{{$i mod 7}}'/>;
+         declare variable $b := for $i in 1 to 900 return <r k='{{$i mod 11}}'/>;
+         declare function local:in($all, $k) {{ count($all[@k = $k]) }};
+         declare function local:each($s) {{
+           for $x in $s
+           return (
+             {WORK}[. lt 0],
+             for $r in 1 to 4
+             let $k := string(($x + $r) mod 5)
+             return if ($x le 40) then local:in($a, $k) else local:in($b, $k)
+           )
+         }};
+         string-join(local:each(1 to 80) ! string(), ' ')"
+    );
+    // 600 = 85 * 7 + 5 and 900 = 81 * 11 + 9: the keys 1 to 4 have one
+    // more than the key 0 in both.
+    let count = |x: usize, r: usize| match (x <= 40, (x + r) % 5) {
+        (true, 0) => 85,
+        (true, _) => 86,
+        (false, 0) => 81,
+        (false, _) => 82,
+    };
+    let expected: Vec<String> = (1..=80)
+        .flat_map(|x| (1..=4).map(move |r| (x, r)))
+        .map(|(x, r)| count(x, r).to_string())
+        .collect();
+    let (result, _) = same_as_ever(&q);
+    assert_eq!(result.unwrap(), format!("\"{}\"", expected.join(" ")));
+}
+
 /// A host that runs many queries gives them one count of the threads
 /// they may start together (`DynamicContext::shared_cores`). A query
 /// starts no more threads than are free there, gives each back when its
