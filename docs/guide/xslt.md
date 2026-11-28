@@ -144,6 +144,11 @@ and its `href` stays taken: writing it again, in the `xsl:catch` too, is
 `err:XTDE1490`. The document that was being written when the error came
 is dropped, and its `href` is free (decision `result-documents-in-try`).
 
+Stylesheets written for XSLT 1.0 that write several files with EXSLT's
+`exsl:document`, as the DocBook stylesheets do for chunked output, work
+as they are: `exsl:document` is run as `xsl:result-document`, and each
+file comes back as a result document (decision `exsl-document`).
+
 An `xsl:try` with `rollback-output="no"` says that its output need not
 be kept for undoing. Once an instruction inside it has written
 something to the result, a later error it would have caught stops the

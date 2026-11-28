@@ -1,0 +1,1 @@
+- `urdr-xslt`: EXSLT's `exsl:document` is run as `xsl:result-document`, and `element-available('exsl:document')` is true, so XSLT 1.0 stylesheets that write several files with it, such as DocBook's chunking stylesheets, run unchanged (decision `exsl-document`) (X-05).
