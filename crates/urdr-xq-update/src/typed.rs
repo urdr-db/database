@@ -137,6 +137,10 @@ impl TreeSource for TypedTree {
         self.inner.in_scope_namespaces(node)
     }
 
+    fn each_in_scope_namespace(&self, node: NodeKey, visit: &mut dyn FnMut(&str, &str) -> bool) {
+        self.inner.each_in_scope_namespace(node, visit);
+    }
+
     fn string_value(&self, node: NodeKey) -> String {
         self.inner.string_value(node)
     }

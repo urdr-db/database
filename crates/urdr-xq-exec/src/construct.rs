@@ -380,6 +380,10 @@ impl TreeSource for PreservedTree {
         self.inner.in_scope_namespaces(node)
     }
 
+    fn each_in_scope_namespace(&self, node: NodeKey, visit: &mut dyn FnMut(&str, &str) -> bool) {
+        self.inner.each_in_scope_namespace(node, visit);
+    }
+
     fn declares_namespaces(&self, node: NodeKey) -> bool {
         self.inner.declares_namespaces(node)
     }
@@ -2029,12 +2033,22 @@ impl<'c> Builder<'c> {
             return Ok(());
         };
         cx.q.ctx.interrupt.check(span)?;
-        for (prefix, uri) in element.declared_namespaces() {
+        // Each binding as the tree has it: no list of them is built.
+        let mut failed = None;
+        element.each_declared_namespace(&mut |prefix, uri| {
             *previous_atomic = false;
-            self.binding(&prefix, &uri, at)
-                .map_err(|e| placed(e, cx, outer))?;
+            match self.binding(prefix, uri, at) {
+                Ok(()) => true,
+                Err(e) => {
+                    failed = Some(e);
+                    false
+                }
+            }
+        });
+        match failed {
+            Some(e) => Err(placed(e, cx, outer)),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     /// Adds the binding of a namespace node that came as an item of the
