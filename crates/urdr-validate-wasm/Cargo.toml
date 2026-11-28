@@ -25,6 +25,9 @@ urdr-xq-exec = { path = "../urdr-xq-exec" }
 # `offline-transform`).
 urdr-xslt = { path = "../urdr-xslt" }
 urdr-xq-plan = { path = "../urdr-xq-plan" }
+# Queries are checked offline as the engine analyses them before a run.
+urdr-xq-analyze = { path = "../urdr-xq-analyze" }
+urdr-xq-syntax = { path = "../urdr-xq-syntax" }
 urdr-xq-functions = { path = "../urdr-xq-functions" }
 urdr-xml-serialize = { path = "../urdr-xml-serialize" }
 serde_json = "1"

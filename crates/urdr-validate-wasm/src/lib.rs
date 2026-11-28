@@ -21,7 +21,10 @@
 //! same, so a large grammar such as `tei_all.rng` is read once.
 //!
 //! The module also runs XSLT stylesheets offline, on the engine's own
-//! processor ([`transform`], decision `offline-transform`).
+//! processor ([`transform`], decision `offline-transform`); outlines a
+//! document's schema for an editor's suggestions, as the server's
+//! `DescribeSchema` does ([`outline`]); and checks queries and
+//! stylesheets without running them ([`static_check`]).
 //!
 //! Layer: 6. See `ARCHITECTURE.md` for what this crate may depend on.
 //! The crate is on the `unsafe` list only for the export markers
@@ -47,6 +50,8 @@ use urdr_xml_validate::{dtd, rng, schematron, xsd};
 use urdr_xq_exec::SchemaXPath;
 
 pub mod bindings;
+pub mod outline;
+pub mod static_check;
 pub mod transform;
 
 /// What to check.

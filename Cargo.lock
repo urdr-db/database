@@ -3311,9 +3311,11 @@ dependencies = [
  "urdr-xml-parse",
  "urdr-xml-serialize",
  "urdr-xml-validate",
+ "urdr-xq-analyze",
  "urdr-xq-exec",
  "urdr-xq-functions",
  "urdr-xq-plan",
+ "urdr-xq-syntax",
  "urdr-xslt",
  "wasm-bindgen",
 ]
