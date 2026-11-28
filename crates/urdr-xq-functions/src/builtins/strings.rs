@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use urdr_xdm::{AtomicValue, Item, Sequence, XdmError, XdmResult};
+use urdr_xdm::{AtomicValue, Item, Payload, Sequence, XdmError, XdmResult};
 use urdr_xsd_regex::{Regex, RegexError};
 
 use super::{
@@ -27,8 +27,8 @@ pub(super) fn call(
                 .map_or(Ok(string("")), |i| string_value(i).map(string)),
             _ => Err(super::type_error("fn:string takes at most one item")),
         },
-        "string-length" => fn_string(&args[0]).map(|s| count(&s)),
-        "normalize-space" => fn_string(&args[0]).map(|s| string(normalize_space(&s))),
+        "string-length" => fn_shared_string(&args[0]).map(|s| count(&s)),
+        "normalize-space" => fn_shared_string(&args[0]).map(|s| string(normalize_space(s))),
         "concat" => concat(args),
         "string-join" => string_join(args),
         "substring" => substring(args),
@@ -37,8 +37,8 @@ pub(super) fn call(
         "ends-with" => with_collation(args, cx, |c, a, b| c.ends_with(a, b)),
         "substring-before" => substring_around(args, cx, true),
         "substring-after" => substring_around(args, cx, false),
-        "upper-case" => string_or_empty(&args[0]).map(|s| string(s.to_uppercase())),
-        "lower-case" => string_or_empty(&args[0]).map(|s| string(s.to_lowercase())),
+        "upper-case" => string_or_empty(&args[0]).map(|s| string(upper_case(s))),
+        "lower-case" => string_or_empty(&args[0]).map(|s| string(lower_case(s))),
         "translate" => translate(args),
         "codepoints-to-string" => codepoints_to_string(&args[0], cx.xml11()),
         "string-to-codepoints" => string_or_empty(&args[0]).map(|s| {
@@ -153,15 +153,65 @@ fn fn_string(arg: &Sequence) -> XdmResult<String> {
     }
 }
 
+/// [`fn_string`] of an argument, without a copy when it is a string
+/// already, which it usually is.
+fn fn_shared_string(arg: &Sequence) -> XdmResult<Arc<str>> {
+    if let [Item::Atomic(a)] = arg.as_slice()
+        && let Payload::String(s) = a.payload()
+    {
+        return Ok(Arc::clone(s));
+    }
+    fn_string(arg).map(Arc::from)
+}
+
 fn is_xml_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-fn normalize_space(s: &str) -> String {
-    s.split(is_xml_space)
-        .filter(|w| !w.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+/// `s` with its whitespace normalized: as it is when there is nothing to
+/// change, which is the usual case, and built in one pass otherwise.
+fn normalize_space(s: Arc<str>) -> Arc<str> {
+    // The whitespace characters are ASCII, so the bytes say it.
+    let b = s.as_bytes();
+    let normal = b.first() != Some(&b' ')
+        && b.last() != Some(&b' ')
+        && !b.iter().any(|c| matches!(c, b'\t' | b'\n' | b'\r'))
+        && !b.windows(2).any(|w| w == b"  ");
+    if normal {
+        return s;
+    }
+    let mut out = String::with_capacity(s.len());
+    for word in s.split(is_xml_space).filter(|w| !w.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    Arc::from(out)
+}
+
+/// `fn:lower-case`: the string itself when it has nothing to change.
+fn lower_case(s: Arc<str>) -> Arc<str> {
+    if !s.is_ascii() {
+        return Arc::from(s.to_lowercase());
+    }
+    if s.bytes().any(|b| b.is_ascii_uppercase()) {
+        Arc::from(s.to_ascii_lowercase())
+    } else {
+        s
+    }
+}
+
+/// `fn:upper-case`: the string itself when it has nothing to change.
+fn upper_case(s: Arc<str>) -> Arc<str> {
+    if !s.is_ascii() {
+        return Arc::from(s.to_uppercase());
+    }
+    if s.bytes().any(|b| b.is_ascii_lowercase()) {
+        Arc::from(s.to_ascii_uppercase())
+    } else {
+        s
+    }
 }
 
 fn concat(args: &[Sequence]) -> XdmResult<Sequence> {
@@ -179,8 +229,24 @@ fn string_join(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(s) => required_string(s)?,
         None => Arc::from(""),
     };
-    let parts: Vec<String> = atomize(&args[0])?.iter().map(atomic_string).collect();
-    Ok(string(parts.join(&sep)))
+    let values = atomize(&args[0])?;
+    // One string is the result as it is.
+    if let [one] = values.as_slice()
+        && let Payload::String(s) = one.payload()
+    {
+        return Ok(string(Arc::clone(s)));
+    }
+    let mut out = String::new();
+    for (i, value) in values.iter().enumerate() {
+        if i > 0 {
+            out.push_str(&sep);
+        }
+        match value.payload() {
+            Payload::String(s) => out.push_str(s),
+            _ => out.push_str(&atomic_string(value)),
+        }
+    }
+    Ok(string(out))
 }
 
 fn substring(args: &[Sequence]) -> XdmResult<Sequence> {
@@ -190,21 +256,42 @@ fn substring(args: &[Sequence]) -> XdmResult<Sequence> {
         Some(l) => start + round(required_double(l)?),
         None => f64::INFINITY,
     };
-    #[allow(clippy::cast_precision_loss)] // Strings beyond 2^53 codepoints are unreachable.
-    let out: String = s
-        .chars()
-        .enumerate()
-        .filter(|(i, _)| {
-            let p = (*i + 1) as f64;
-            p >= start && p < end
-        })
-        .map(|(_, c)| c)
-        .collect();
-    Ok(string(out))
+    // The characters at the positions `p` with `start <= p < end` are
+    // one run of the string: where it begins and where it ends.
+    let (mut from, mut to) = (None, s.len());
+    for (i, (at, _)) in s.char_indices().enumerate() {
+        #[allow(clippy::cast_precision_loss)] // Strings beyond 2^53 codepoints are unreachable.
+        let p = (i + 1) as f64;
+        if p >= end {
+            to = at;
+            break;
+        }
+        if from.is_none() && p >= start && p < end {
+            from = Some(at);
+        }
+    }
+    Ok(match from {
+        None => string(""),
+        // The whole string is the argument itself.
+        Some(0) if to == s.len() => string(s),
+        Some(from) => string(&s[from..to]),
+    })
 }
 
 fn round(d: f64) -> f64 {
-    if d.is_finite() { (d + 0.5).floor() } else { d }
+    if !d.is_finite() {
+        return d;
+    }
+    // A whole number, the usual argument, is its own rounding.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_precision_loss,
+        clippy::float_cmp
+    )]
+    if d.abs() < 9.0e15 && (d as i64) as f64 == d {
+        return d;
+    }
+    (d + 0.5).floor()
 }
 
 /// The forms of two strings that substring matching compares under the
@@ -412,8 +499,8 @@ fn replace(args: &[Sequence]) -> XdmResult<Sequence> {
 fn tokenize(args: &[Sequence]) -> XdmResult<Sequence> {
     let input = string_or_empty(&args[0])?;
     if args.len() == 1 {
-        return Ok(normalize_space(&input)
-            .split(' ')
+        return Ok(input
+            .split(is_xml_space)
             .filter(|s| !s.is_empty())
             .map(|s| Item::Atomic(AtomicValue::string(s)))
             .collect());
@@ -487,5 +574,183 @@ mod tests {
             compiled(&s(&format!("y{{{n}}}")), &s("")).unwrap();
         }
         assert!(SHARED.lock().unwrap().as_ref().unwrap().len() <= SHARED_REGEXES);
+    }
+    /// The one string of a sequence.
+    fn text(result: &Sequence) -> String {
+        match result.as_slice() {
+            [Item::Atomic(a)] => atomic_string(a),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn substring_takes_the_characters_whose_positions_are_in_the_range() {
+        // The rule of section 5.4.3, character by character.
+        let by_rule = |s: &str, start: f64, length: Option<f64>| -> String {
+            let round = |d: f64| if d.is_finite() { (d + 0.5).floor() } else { d };
+            let start = round(start);
+            let end = length.map_or(f64::INFINITY, |l| start + round(l));
+            #[allow(clippy::cast_precision_loss)]
+            s.chars()
+                .enumerate()
+                .filter(|(i, _)| ((*i + 1) as f64) >= start && ((*i + 1) as f64) < end)
+                .map(|(_, c)| c)
+                .collect()
+        };
+        let numbers = [
+            f64::NAN,
+            f64::NEG_INFINITY,
+            -3.0,
+            -0.5,
+            -0.0,
+            0.0,
+            0.4,
+            0.5,
+            1.0,
+            1.5,
+            2.0,
+            2.5,
+            3.0,
+            5.0,
+            6.0,
+            100.0,
+            1.0e18,
+            f64::INFINITY,
+        ];
+        for s in [
+            "",
+            "a",
+            "12345",
+            "h\u{e9}llo w\u{f6}rld",
+            "\u{1d11e}x\u{1d11e}",
+        ] {
+            for start in numbers {
+                for length in std::iter::once(None).chain(numbers.into_iter().map(Some)) {
+                    let mut args = vec![
+                        Sequence::one(AtomicValue::string(s)),
+                        Sequence::one(AtomicValue::double(start)),
+                    ];
+                    args.extend(length.map(|l| Sequence::one(AtomicValue::double(l))));
+                    assert_eq!(
+                        text(&substring(&args).unwrap()),
+                        by_rule(s, start, length),
+                        "substring({s:?}, {start}, {length:?})"
+                    );
+                }
+            }
+        }
+        // Whole numbers as a query writes them.
+        let args = [
+            Sequence::one(AtomicValue::string("motor car")),
+            Sequence::one(AtomicValue::integer(6)),
+        ];
+        assert_eq!(text(&substring(&args).unwrap()), " car");
+    }
+
+    #[test]
+    fn normalize_space_and_the_cases_give_what_the_plain_forms_give() {
+        let plain = |s: &str| {
+            s.split(is_xml_space)
+                .filter(|w| !w.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        for s in [
+            "",
+            " ",
+            "a",
+            "a b",
+            " a",
+            "a ",
+            "a  b",
+            "a\tb",
+            "a\nb",
+            "a\r\nb",
+            "\t a \n b  c \r",
+            // A no-break space is not XML whitespace.
+            "a\u{a0} b",
+            "\u{a0}",
+            "\u{e9}t\u{e9}  l\u{e0}",
+        ] {
+            assert_eq!(&*normalize_space(Arc::from(s)), plain(s), "{s:?}");
+        }
+        for s in [
+            "",
+            "abc",
+            "ABC",
+            "aBc 1 \t",
+            "Stra\u{df}e",
+            "\u{38c}\u{3a3}\u{39f}\u{3a3}",
+            "\u{130}x",
+            "\u{fb01}",
+            "\u{e9}",
+        ] {
+            assert_eq!(&*lower_case(Arc::from(s)), s.to_lowercase(), "{s:?}");
+            assert_eq!(&*upper_case(Arc::from(s)), s.to_uppercase(), "{s:?}");
+        }
+        // A string with nothing to change is given back, not copied.
+        let same: Arc<str> = Arc::from("already lower 1");
+        assert!(Arc::ptr_eq(&lower_case(Arc::clone(&same)), &same));
+        let same: Arc<str> = Arc::from("ALREADY UPPER 1");
+        assert!(Arc::ptr_eq(&upper_case(Arc::clone(&same)), &same));
+    }
+
+    #[test]
+    fn string_join_joins_the_strings_of_any_atomic_values() {
+        let join = |items: Vec<AtomicValue>, separator: Option<&str>| {
+            let mut args = vec![items.into_iter().map(Item::Atomic).collect::<Sequence>()];
+            args.extend(separator.map(|s| Sequence::one(AtomicValue::string(s))));
+            string_join(&args).map(|r| {
+                let [Item::Atomic(a)] = r.as_slice() else {
+                    panic!("{r:?}")
+                };
+                (
+                    atomic_string(a),
+                    a.type_annotation() == urdr_xdm::AtomicType::String,
+                )
+            })
+        };
+        let s = AtomicValue::string;
+        assert_eq!(join(vec![], None).unwrap(), (String::new(), true));
+        assert_eq!(join(vec![], Some(", ")).unwrap(), (String::new(), true));
+        assert_eq!(
+            join(vec![s("a")], Some(", ")).unwrap(),
+            ("a".to_owned(), true)
+        );
+        // One untyped value comes back as a string.
+        assert_eq!(
+            join(vec![AtomicValue::untyped("u")], None).unwrap(),
+            ("u".to_owned(), true)
+        );
+        assert_eq!(
+            join(vec![AtomicValue::integer(7)], Some("-")).unwrap(),
+            ("7".to_owned(), true)
+        );
+        assert_eq!(
+            join(
+                vec![
+                    s("a"),
+                    AtomicValue::integer(7),
+                    s(""),
+                    AtomicValue::untyped("u")
+                ],
+                Some("-")
+            )
+            .unwrap(),
+            ("a-7--u".to_owned(), true)
+        );
+        assert_eq!(
+            join(vec![s("a"), s("b")], None).unwrap(),
+            ("ab".to_owned(), true)
+        );
+        // The separator is one string.
+        let two = [
+            Sequence::one(s("a")),
+            [s(","), s(";")]
+                .into_iter()
+                .map(Item::Atomic)
+                .collect::<Sequence>(),
+        ];
+        assert_eq!(string_join(&two).unwrap_err().code(), "XPTY0004");
     }
 }
