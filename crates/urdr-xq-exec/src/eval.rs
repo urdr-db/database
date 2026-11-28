@@ -4186,7 +4186,11 @@ fn indexed<'a>(input: &'a Op, predicate: &'a Op, cx: &Cx<'a>) -> Option<Items<'a
 /// arithmetic and filters of a variable by such a predicate (`$s[$j]`),
 /// and, when `size` allows it, `last()`: it reads nothing of the focus
 /// but its size and calls nothing, so it has the same value for every
-/// item a predicate tests.
+/// item a predicate tests. A conditional between two such values is
+/// one too when its condition reads nothing of the focus
+/// ([`focus_free`]), and so is a call of `fn:error` in a branch, which
+/// has no value: `current()` in XSLT is written as
+/// `if (exists($c)) then $c else error(…)`.
 fn focus_free_number(op: &Op, size: bool) -> bool {
     match &op.kind {
         OpKind::LocalVariable(_) | OpKind::Variable { .. } => true,
@@ -4202,7 +4206,48 @@ fn focus_free_number(op: &Op, size: bool) -> bool {
             focus_free_number(lhs, size) && focus_free_number(rhs, size)
         }
         OpKind::Unary { operand, .. } => focus_free_number(operand, size),
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => {
+            focus_free(cond) && focus_free_number(then, size) && focus_free_number(otherwise, size)
+        }
+        OpKind::Call { function, args } => {
+            function.namespace == urdr_xq_functions::Namespace::Fn
+                && function.local == "error"
+                && args.iter().all(focus_free)
+        }
         _ => false,
+    }
+}
+
+/// Whether `op` reads nothing of the focus and has the same value each
+/// time it is evaluated: variables, literals, comparisons, `and`, `or`,
+/// conditionals, a few built-in functions that read their arguments
+/// alone, and what [`focus_free_number`] takes without `last()`.
+fn focus_free(op: &Op) -> bool {
+    match &op.kind {
+        OpKind::Literal(_) => true,
+        OpKind::GeneralComparison { lhs, rhs, .. }
+        | OpKind::ValueComparison { lhs, rhs, .. }
+        | OpKind::And(lhs, rhs)
+        | OpKind::Or(lhs, rhs) => focus_free(lhs) && focus_free(rhs),
+        OpKind::If {
+            cond,
+            then,
+            otherwise,
+        } => focus_free(cond) && focus_free(then) && focus_free(otherwise),
+        OpKind::Call { function, args } => {
+            function.namespace == urdr_xq_functions::Namespace::Fn
+                && (matches!(
+                    function.local,
+                    "exists" | "empty" | "not" | "boolean" | "count" | "QName"
+                ) && !args.is_empty()
+                    || function.local == "error")
+                && args.iter().all(focus_free)
+        }
+        _ => focus_free_number(op, false),
     }
 }
 

@@ -340,6 +340,7 @@ export function App() {
         ? [
             section("Go to Schema sites", "schemas", "settings schema download allow"),
             section("Go to Folders and hosts", "sandbox", "settings sandbox files folder host network allow open"),
+            section("Go to Limits", "limits", "settings limits cores threads server maximum"),
           ]
         : []),
     ];

@@ -721,7 +721,14 @@ numeric literals, arithmetic, `last()` and such filters of a variable
 (`$s[$i - 1]`, `$s[$t[$j]]`, `$s[last()]`, `$s[last() - 1]`), has the
 same value for every item it tests, so it is evaluated once, with the
 length of `$s` as the context size, and the item at that position is
-taken directly. `subsequence($s, ...)` slices `$s`, and `count($s)` reads
+taken directly. A conditional between two such values counts as one
+when its condition reads nothing of the focus (variables, literals,
+comparisons, `and`, `or`, `fn:exists`, `fn:empty`, `fn:not`,
+`fn:boolean`, `fn:count`), and a branch may be a call of `fn:error`:
+XSLT writes `current()` as `if (exists($c)) then $c else error(…)`, so
+`$s[current()]` in a sort key or a loop takes its item directly too. A
+predicate that fails, or that is not one number, is left to the general
+way, which asks it of each item as before. `subsequence($s, ...)` slices `$s`, and `count($s)` reads
 its length. Without these, a loop over the positions of a long sequence
 reads it from the start each time and takes time in the square of its
 length.

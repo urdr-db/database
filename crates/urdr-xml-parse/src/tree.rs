@@ -35,8 +35,8 @@ use crate::{AttributeType, Event, ParseOptions, Parser};
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// A name the builder has made: the namespace URI and prefix it was made
-/// for, and the name.
-type Named = (Option<String>, Option<String>, QName);
+/// for, and its place among the tree's names ([`Names`]).
+type Named = (Option<String>, Option<String>, u32);
 
 /// A namespace binding: `(prefix, uri)`.
 type Binding = (Arc<str>, Arc<str>);
@@ -65,6 +65,26 @@ fn recent_slot(local: &str) -> usize {
     (bytes.len() * 31 + first * 7 + last) & (RECENT_NAMES - 1)
 }
 
+/// Whether two strings are one string in memory, or both absent: then
+/// they are equal, and nothing of them was read to know it.
+fn one_string(a: Option<&str>, b: Option<&str>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => std::ptr::eq(a, b),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+/// Whether two names are one name in memory: the parts of both lie at
+/// the same places. Two copies of one [`QName`] are, and a builder asks
+/// this before it compares the parts of a name with those it holds. Two
+/// equal names made apart are not, and are found by their parts.
+fn one_name(a: &QName, b: &QName) -> bool {
+    std::ptr::eq(a.local_name(), b.local_name())
+        && one_string(a.namespace(), b.namespace())
+        && one_string(a.prefix(), b.prefix())
+}
+
 /// A table with room for no more nodes than this is nearly full: one
 /// event seldom adds more (an element and its attributes).
 const NEARLY_FULL: usize = 256;
@@ -79,28 +99,71 @@ const NEARLY_FULL: usize = 256;
 /// asks for.
 const BLOCK: usize = 64 << 10;
 
-/// One node. The fields are ordered so that a node takes 48 bytes where a
-/// pointer takes eight: a tree has one for every node of its document.
-#[derive(Debug, Clone)]
+/// How many names lie in the tree itself ([`Names`]), and how many a
+/// builder looks through one by one before it keeps a table of them.
+const INLINE_NAMES: usize = 4;
+
+/// The names of a tree's nodes: a node holds the place of its name here,
+/// not the name, so a document has each of its names once. The first few
+/// lie in the tree itself and the others in a list, so a small tree, such
+/// as an element a query constructs, has no list.
+#[derive(Debug, Default)]
+struct Names {
+    first: [Option<QName>; INLINE_NAMES],
+    more: Vec<QName>,
+}
+
+impl Names {
+    /// The name at `index`; none at [`NONE`].
+    #[inline]
+    fn get(&self, index: u32) -> Option<&QName> {
+        let index = index as usize;
+        match self.first.get(index) {
+            Some(name) => name.as_ref(),
+            None => self.more.get(index - INLINE_NAMES),
+        }
+    }
+
+    /// Adds a name; its place.
+    fn push(&mut self, name: QName) -> Result<u32, XmlError> {
+        if let Some((at, free)) = (self.first.iter_mut().enumerate()).find(|(_, n)| n.is_none()) {
+            *free = Some(name);
+            return u32::try_from(at).map_err(|_| too_large());
+        }
+        let at = u32::try_from(INLINE_NAMES + self.more.len())
+            .ok()
+            .filter(|i| *i != NONE)
+            .ok_or_else(too_large)?;
+        self.more.push(name);
+        Ok(at)
+    }
+}
+
+/// One node. A node takes 32 bytes: a tree has one for every node of its
+/// document, and reading a large document is in good part writing them.
+#[derive(Debug, Clone, Copy)]
 struct Node {
-    name: Option<QName>,
-    /// The value of a text, attribute, comment, processing-instruction or
-    /// namespace node: the block of the tree's values it is in, where it
-    /// starts there, and its length in bytes. The values of a tree are a
-    /// few long strings, not a string for each node.
-    value_block: u32,
-    value_start: u32,
-    value_len: u32,
+    /// The place of the node's name among the tree's names ([`Names`]),
+    /// or [`NONE`] for a node without one.
+    name: u32,
+    /// Three numbers that say one thing of a node that holds nodes (a
+    /// document or an element) and another of every other node, since no
+    /// node needs both.
+    ///
+    /// Of a document or element: its first child, its first attribute,
+    /// and the place of its namespace declarations in the tree's table
+    /// of declarations, each or [`NONE`]. Few elements have declarations.
+    ///
+    /// Of a text, attribute, comment, processing-instruction or
+    /// namespace node, its value: the block of the tree's values it is
+    /// in, where it starts there, and its length in bytes. The values of
+    /// a tree are a few long strings, not a string for each node.
+    data: [u32; 3],
     parent: u32,
     /// Next sibling; for attributes, the next attribute.
     next: u32,
-    first_child: u32,
-    first_attribute: u32,
     /// Index of the last node below this one (itself for leaves).
     last_descendant: u32,
-    /// The namespace declarations of an element: their place in the
-    /// tree's table of declarations, or [`NONE`]. Few elements have any.
-    namespaces: u32,
     kind: NodeKind,
     /// For attributes: the declared type, for `fn:id` and `fn:idref`.
     declared: AttributeType,
@@ -108,22 +171,81 @@ struct Node {
     unescaped: bool,
 }
 
+const _: () = assert!(std::mem::size_of::<Node>() == 32);
+
 impl Node {
     fn new(kind: NodeKind, parent: u32) -> Self {
+        let holds_nodes = matches!(kind, NodeKind::Document | NodeKind::Element);
         Self {
             kind,
             parent,
             next: NONE,
-            first_child: NONE,
-            first_attribute: NONE,
             last_descendant: NONE,
-            name: None,
-            value_block: 0,
-            value_start: 0,
-            value_len: 0,
-            namespaces: NONE,
+            name: NONE,
+            data: if holds_nodes { [NONE; 3] } else { [0; 3] },
             declared: AttributeType::Cdata,
             unescaped: false,
+        }
+    }
+
+    /// Whether the node is a document or an element: what [`Self::data`]
+    /// says of it.
+    #[inline]
+    fn holds_nodes(&self) -> bool {
+        matches!(self.kind, NodeKind::Document | NodeKind::Element)
+    }
+
+    /// One of the three links of a node that holds nodes; [`NONE`] for
+    /// any other node.
+    #[inline]
+    fn link(&self, which: usize) -> u32 {
+        if self.holds_nodes() {
+            self.data[which]
+        } else {
+            NONE
+        }
+    }
+
+    #[inline]
+    fn first_child(&self) -> u32 {
+        self.link(0)
+    }
+
+    #[inline]
+    fn first_attribute(&self) -> u32 {
+        self.link(1)
+    }
+
+    #[inline]
+    fn namespaces(&self) -> u32 {
+        self.link(2)
+    }
+
+    /// Sets one of the three links of a node that holds nodes; any other
+    /// node is left as it is.
+    #[inline]
+    fn set_link(&mut self, which: usize, to: u32) {
+        if self.holds_nodes() {
+            self.data[which] = to;
+        }
+    }
+
+    /// Where the value of a node that has one is: block, start and
+    /// length. A node that holds nodes has the empty value.
+    #[inline]
+    fn value(&self) -> (u32, u32, u32) {
+        if self.holds_nodes() {
+            (0, 0, 0)
+        } else {
+            (self.data[0], self.data[1], self.data[2])
+        }
+    }
+
+    /// Gives a node that holds no nodes its value.
+    #[inline]
+    fn set_value(&mut self, (block, start, len): (u32, u32, u32)) {
+        if !self.holds_nodes() {
+            self.data = [block, start, len];
         }
     }
 }
@@ -135,8 +257,10 @@ pub struct Tree {
     /// work is divided.
     mark: TreeMark,
     nodes: Vec<Node>,
+    /// The names of the nodes ([`Node::name`]).
+    names: Names,
     /// The values of all nodes, one after the other in blocks
-    /// ([`Node::value_block`]).
+    /// ([`Node::value`]).
     values: Values,
     /// The namespace declarations of the elements that have any, as
     /// `(prefix, uri)` ([`Node::namespaces`]).
@@ -192,25 +316,26 @@ impl Tree {
 
     /// The value of a node that has one; of others, the empty string.
     fn value(&self, node: &Node) -> &str {
-        let start = node.value_start as usize;
+        let (block, start, len) = node.value();
+        let start = start as usize;
         self.values
-            .get(node.value_block)
-            .and_then(|block| block.get(start..start + node.value_len as usize))
+            .get(block)
+            .and_then(|block| block.get(start..start + len as usize))
             .unwrap_or_default()
     }
 
     /// The namespace declarations of an element.
     fn declared(&self, node: &Node) -> &[Binding] {
         self.declarations
-            .get(node.namespaces as usize)
+            .get(node.namespaces() as usize)
             .map_or(&[], Vec::as_slice)
     }
 
     /// The `xml:base` attribute value of an element, if it has one.
     fn xml_base(&self, node: &Node) -> Option<&str> {
-        let mut a = node.first_attribute;
+        let mut a = node.first_attribute();
         while let Some(attr) = self.nodes.get(a as usize) {
-            if let Some(name) = &attr.name
+            if let Some(name) = self.names.get(attr.name)
                 && name.local_name() == "base"
                 && name.namespace() == Some(XML_NS)
             {
@@ -259,7 +384,7 @@ impl TreeSource for Tree {
     }
 
     fn name(&self, node: NodeKey) -> Option<QName> {
-        self.get(node).and_then(|n| n.name.clone())
+        self.get(node).and_then(|n| self.names.get(n.name).cloned())
     }
 
     fn parent(&self, node: NodeKey) -> Option<NodeKey> {
@@ -267,7 +392,7 @@ impl TreeSource for Tree {
     }
 
     fn first_child(&self, node: NodeKey) -> Option<NodeKey> {
-        self.get(node).and_then(|n| link(n.first_child))
+        self.get(node).and_then(|n| link(n.first_child()))
     }
 
     fn next_sibling(&self, node: NodeKey) -> Option<NodeKey> {
@@ -338,12 +463,31 @@ impl TreeSource for Tree {
                 None => nodes.iter().position(|n| n.kind != NodeKind::Attribute),
             }
         } else {
+            // A name is compared once: the first 64 names of the tree,
+            // which are all the names of most documents, are then known
+            // by their places to be the name asked for or another.
+            let (mut wanted, mut other) = (0u64, 0u64);
             nodes.iter().position(|n| {
-                kind.map_or(n.kind != NodeKind::Attribute, |kind| n.kind == kind)
-                    && n.name.as_ref().is_some_and(|q| {
-                        local.is_none_or(|l| l == q.local_name())
-                            && namespace.is_none_or(|ns| q.in_namespace(ns))
-                    })
+                if !kind.map_or(n.kind != NodeKind::Attribute, |kind| n.kind == kind) {
+                    return false;
+                }
+                let bit = 1u64.checked_shl(n.name).unwrap_or(0);
+                if wanted & bit != 0 {
+                    return true;
+                }
+                if other & bit != 0 {
+                    return false;
+                }
+                let is = self.names.get(n.name).is_some_and(|q| {
+                    local.is_none_or(|l| l == q.local_name())
+                        && namespace.is_none_or(|ns| q.in_namespace(ns))
+                });
+                if is {
+                    wanted |= bit;
+                } else {
+                    other |= bit;
+                }
+                is
             })
         };
         match found {
@@ -354,7 +498,7 @@ impl TreeSource for Tree {
     }
 
     fn first_attribute(&self, node: NodeKey) -> Option<NodeKey> {
-        self.get(node).and_then(|n| link(n.first_attribute))
+        self.get(node).and_then(|n| link(n.first_attribute()))
     }
 
     fn next_attribute(&self, node: NodeKey) -> Option<NodeKey> {
@@ -393,7 +537,7 @@ impl TreeSource for Tree {
     /// An element without declarations of its own has the namespaces of
     /// its parent.
     fn declares_namespaces(&self, node: NodeKey) -> bool {
-        self.get(node).is_none_or(|n| n.namespaces != NONE)
+        self.get(node).is_none_or(|n| n.namespaces() != NONE)
     }
 
     fn string_value_ref(&self, node: NodeKey) -> Option<&str> {
@@ -532,14 +676,19 @@ pub struct TreeBuilder {
     text: String,
     /// The pending text is to be serialized without escaping.
     text_unescaped: bool,
+    /// See [`Tree::names`].
+    table: Names,
     /// The names made so far, by local name: each with the namespace and
-    /// prefix it was made for, so a name seen again is found without a
-    /// copy of its parts.
+    /// prefix it was made for and its place in `table`, so a name seen
+    /// again is found without a copy of its parts. Empty while the names
+    /// all lie in the tree itself ([`INLINE_NAMES`]): they are looked
+    /// through one by one.
     names: HashMap<String, Vec<Named>>,
-    /// The names looked up last, each at the place [`recent_slot`] gives
-    /// its local name: a document uses few names again and again, and a
-    /// name found here is not hashed. Empty until a name is looked up.
-    recent: Vec<Option<QName>>,
+    /// The places in `table` of the names looked up last, each at the
+    /// place [`recent_slot`] gives its local name: a document uses few
+    /// names again and again, and a name found here is not hashed. Empty
+    /// until `names` is in use.
+    recent: Vec<u32>,
     document_uri: Option<Arc<str>>,
     base_uri: Option<Arc<str>>,
     unparsed: HashMap<String, urdr_xdm::UnparsedEntity>,
@@ -678,6 +827,7 @@ impl TreeBuilder {
             last_child: Vec::new(),
             text: String::new(),
             text_unescaped: false,
+            table: Names::default(),
             names: HashMap::new(),
             recent: Vec::new(),
             document_uri: None,
@@ -713,11 +863,9 @@ impl TreeBuilder {
     /// section 11.9.1); so call this once the root has its attributes.
     pub fn copied_base_uri(&mut self, uri: &str) {
         let own = self.nodes.first().is_some_and(|root| {
-            let mut a = root.first_attribute;
+            let mut a = root.first_attribute();
             while let Some(attr) = self.nodes.get(a as usize) {
-                if attr
-                    .name
-                    .as_ref()
+                if (self.table.get(attr.name))
                     .is_some_and(|n| n.local_name() == "base" && n.namespace() == Some(XML_NS))
                 {
                     return root.kind == NodeKind::Element;
@@ -756,9 +904,9 @@ impl TreeBuilder {
     ) -> Result<(), XmlError> {
         self.flush_text()?;
         let mut node = Node::new(NodeKind::Element, NONE);
-        node.name = Some(name);
+        node.name = self.name_of(&name)?;
         if !namespaces.is_empty() {
-            node.namespaces = self.declare(namespaces)?;
+            node.set_link(2, self.declare(namespaces)?);
         }
         let index = self.add_child(node)?;
         self.open.push(index);
@@ -793,7 +941,7 @@ impl TreeBuilder {
         declared: AttributeType,
     ) -> Result<(), XmlError> {
         let mut a = Node::new(NodeKind::Attribute, NONE);
-        a.name = Some(name);
+        a.name = self.name_of(&name)?;
         self.set_value(&mut a, value)?;
         a.declared = declared;
         self.leaf_attribute(a)
@@ -836,8 +984,9 @@ impl TreeBuilder {
             ));
         };
         self.check_no_children(element)?;
+        let name = self.name_of(&name)?;
         if let Some(e) = self.nodes.get_mut(element as usize) {
-            e.name = Some(name);
+            e.name = name;
         }
         Ok(())
     }
@@ -851,7 +1000,9 @@ impl TreeBuilder {
     pub fn namespace(&mut self, prefix: &str, uri: &str) -> Result<(), XmlError> {
         let Some(&element) = self.open.last() else {
             let mut n = Node::new(NodeKind::Namespace, NONE);
-            n.name = (!prefix.is_empty()).then(|| QName::local(prefix));
+            if !prefix.is_empty() {
+                n.name = self.name_index(None, None, prefix, None)?;
+            }
             self.set_value(&mut n, uri)?;
             return self.add_child(n).map(|_| ());
         };
@@ -860,7 +1011,7 @@ impl TreeBuilder {
         let declared = self
             .nodes
             .get(element as usize)
-            .map_or(NONE, |e| e.namespaces);
+            .map_or(NONE, Node::namespaces);
         if let Some(list) = self.declarations.get_mut(declared as usize) {
             list.retain(|(p, _)| &**p != prefix);
             list.push(binding);
@@ -868,7 +1019,7 @@ impl TreeBuilder {
         }
         let declared = self.declare(vec![binding])?;
         if let Some(e) = self.nodes.get_mut(element as usize) {
-            e.namespaces = declared;
+            e.set_link(2, declared);
         }
         Ok(())
     }
@@ -886,7 +1037,7 @@ impl TreeBuilder {
 
     /// Gives `node` the value `value`, written after the values so far.
     fn set_value(&mut self, node: &mut Node, value: &str) -> Result<(), XmlError> {
-        (node.value_block, node.value_start, node.value_len) = self.values.store(value)?;
+        node.set_value(self.values.store(value)?);
         Ok(())
     }
 
@@ -916,10 +1067,10 @@ impl TreeBuilder {
         let mut prev = self
             .nodes
             .get(element as usize)
-            .map_or(NONE, |e| e.first_attribute);
+            .map_or(NONE, Node::first_attribute);
         if prev == NONE {
             if let Some(e) = self.nodes.get_mut(element as usize) {
-                e.first_attribute = index;
+                e.set_link(1, index);
             }
         } else {
             while let Some(next) = self.nodes.get(prev as usize).map(|n| n.next)
@@ -1002,7 +1153,7 @@ impl TreeBuilder {
     pub fn processing_instruction(&mut self, target: &str, data: &str) -> Result<(), XmlError> {
         self.flush_text()?;
         let mut node = Node::new(NodeKind::ProcessingInstruction, NONE);
-        node.name = Some(QName::local(target));
+        node.name = self.name_index(None, None, target, None)?;
         self.set_value(&mut node, data)?;
         let pi = self.add_child(node)?;
         // A processing instruction has a base URI of its own
@@ -1081,37 +1232,106 @@ impl TreeBuilder {
         self.reserve(rest.saturating_add(SMALL_TABLE));
     }
 
-    fn qname(&mut self, name: &crate::NameRef<'_>) -> QName {
-        let slot = recent_slot(name.local);
-        if let Some(Some(recent)) = self.recent.get(slot)
-            && recent.local_name() == name.local
-            && recent.namespace() == name.uri
-            && recent.prefix() == name.prefix
-        {
-            return recent.clone();
+    /// The place of `name` among the tree's names, added if it is new.
+    fn name_of(&mut self, name: &QName) -> Result<u32, XmlError> {
+        self.name_index(
+            name.namespace(),
+            name.prefix(),
+            name.local_name(),
+            Some(name),
+        )
+    }
+
+    /// The place among the tree's names of the name with these parts,
+    /// added if it is new: as `made`, if the caller has the name, so that
+    /// none is made for it.
+    fn name_index(
+        &mut self,
+        uri: Option<&str>,
+        prefix: Option<&str>,
+        local: &str,
+        made: Option<&QName>,
+    ) -> Result<u32, XmlError> {
+        let is =
+            |q: &QName| q.local_name() == local && q.namespace() == uri && q.prefix() == prefix;
+        let make = || made.map_or_else(|| QName::new(uri, prefix, local), QName::clone);
+        // A tree of few names, such as an element a query constructs,
+        // looks through them and keeps no table: it owns no memory for
+        // its names.
+        if self.table.more.is_empty() {
+            // A constructor gives the name it was compiled with each
+            // time, so the name is most often the very one held, and
+            // that is seen without reading either.
+            if let Some(made) = made {
+                let held = |q: &Option<QName>| q.as_ref().is_some_and(|q| one_name(q, made));
+                if let Some(at) = self.table.first.iter().position(held) {
+                    return u32::try_from(at).map_err(|_| too_large());
+                }
+            }
+            let mut full = true;
+            for (at, name) in self.table.first.iter().enumerate() {
+                match name {
+                    Some(q) if is(q) => return u32::try_from(at).map_err(|_| too_large()),
+                    Some(_) => {}
+                    None => {
+                        full = false;
+                        break;
+                    }
+                }
+            }
+            if !full {
+                return self.table.push(make());
+            }
+            // One name more than lie in the tree: from here on the names
+            // are found through `recent` and `names`.
+            for (at, q) in self.table.first.iter().flatten().enumerate() {
+                let at = u32::try_from(at).map_err(|_| too_large())?;
+                self.names
+                    .entry(q.local_name().to_owned())
+                    .or_default()
+                    .push((
+                        q.namespace().map(str::to_owned),
+                        q.prefix().map(str::to_owned),
+                        at,
+                    ));
+            }
         }
-        let same = |n: &&Named| n.0.as_deref() == name.uri && n.1.as_deref() == name.prefix;
+        let slot = recent_slot(local);
+        if let Some(&at) = self.recent.get(slot)
+            && (self.table.get(at)).is_some_and(|q| made.is_some_and(|m| one_name(q, m)) || is(q))
+        {
+            return Ok(at);
+        }
+        let same = |n: &&Named| n.0.as_deref() == uri && n.1.as_deref() == prefix;
         let known = self
             .names
-            .get(name.local)
+            .get(local)
             .and_then(|v| v.iter().find(same))
-            .map(|known| known.2.clone());
-        let found = known.unwrap_or_else(|| {
-            let made = QName::new(name.uri, name.prefix, name.local);
-            self.names.entry(name.local.to_owned()).or_default().push((
-                name.uri.map(str::to_owned),
-                name.prefix.map(str::to_owned),
-                made.clone(),
-            ));
-            made
-        });
+            .map(|known| known.2);
+        let found = match known {
+            Some(at) => at,
+            None => {
+                let at = self.table.push(make())?;
+                self.names.entry(local.to_owned()).or_default().push((
+                    uri.map(str::to_owned),
+                    prefix.map(str::to_owned),
+                    at,
+                ));
+                at
+            }
+        };
         if self.recent.is_empty() {
-            self.recent.resize(RECENT_NAMES, None);
+            self.recent.resize(RECENT_NAMES, NONE);
         }
         if let Some(recent) = self.recent.get_mut(slot) {
-            *recent = Some(found.clone());
+            *recent = found;
         }
-        found
+        Ok(found)
+    }
+
+    /// The place among the tree's names of a name the parser read.
+    fn qname(&mut self, name: &crate::NameRef<'_>) -> Result<u32, XmlError> {
+        self.name_index(name.uri, name.prefix, name.local, None)
     }
 
     fn push(&mut self, node: Node) -> Result<u32, XmlError> {
@@ -1141,7 +1361,7 @@ impl TreeBuilder {
         let prev = self.last_child.last().copied().unwrap_or(NONE);
         if prev == NONE {
             if let Some(p) = self.nodes.get_mut(parent as usize) {
-                p.first_child = index;
+                p.set_link(0, index);
             }
         } else if let Some(p) = self.nodes.get_mut(prev as usize) {
             p.next = index;
@@ -1163,7 +1383,7 @@ impl TreeBuilder {
             return Ok(());
         }
         let mut node = Node::new(NodeKind::Text, NONE);
-        (node.value_block, node.value_start, node.value_len) = self.values.store(&self.text)?;
+        node.set_value(self.values.store(&self.text)?);
         // The buffer is kept for the next text node.
         self.text.clear();
         node.unescaped = unescaped;
@@ -1232,14 +1452,14 @@ impl TreeBuilder {
     fn start(&mut self, start: &crate::StartTag<'_>) -> Result<(), XmlError> {
         self.flush_text()?;
         let mut node = Node::new(NodeKind::Element, NONE);
-        node.name = Some(self.qname(&start.name));
+        node.name = self.qname(&start.name)?;
         if !start.namespaces.is_empty() {
             let declarations = start
                 .namespaces
                 .iter()
                 .map(|d| (Arc::from(d.prefix.unwrap_or("")), Arc::from(d.uri)))
                 .collect();
-            node.namespaces = self.declare(declarations)?;
+            node.set_link(2, self.declare(declarations)?);
         }
         let element = self.add_child(node)?;
         let outer = self.entity_depths.last().copied().unwrap_or(0);
@@ -1255,7 +1475,7 @@ impl TreeBuilder {
         let mut prev = NONE;
         for attr in start.attributes {
             let mut a = Node::new(NodeKind::Attribute, element);
-            a.name = Some(self.qname(&attr.name));
+            a.name = self.qname(&attr.name)?;
             self.set_value(&mut a, &attr.value)?;
             a.declared = attr.declared;
             let index = self.push(a)?;
@@ -1264,7 +1484,7 @@ impl TreeBuilder {
             }
             if prev == NONE {
                 if let Some(e) = self.nodes.get_mut(element as usize) {
-                    e.first_attribute = index;
+                    e.set_link(1, index);
                 }
             } else if let Some(p) = self.nodes.get_mut(prev as usize) {
                 p.next = index;
@@ -1321,6 +1541,7 @@ impl TreeBuilder {
         Ok(Arc::new(Tree {
             mark: mark.unwrap_or_else(TreeMark::fresh),
             nodes: self.nodes,
+            names: self.table,
             values: self.values,
             declarations: self.declarations,
             document_uri: self.document_uri,
@@ -2061,9 +2282,226 @@ mod tests {
 
     #[test]
     fn a_node_is_small() {
-        // A tree has a node for every node of its document: 48 bytes
-        // each where a pointer takes eight.
-        assert!(std::mem::size_of::<Node>() <= 6 * std::mem::size_of::<u64>());
+        // A tree has a node for every node of its document: 32 bytes
+        // each, whatever a pointer takes.
+        assert_eq!(std::mem::size_of::<Node>(), 32);
+    }
+
+    /// A document of more names than lie in the tree itself, and more
+    /// than a scan knows by their places: 80 element names, each also
+    /// with two prefixes of one namespace and in another namespace, an
+    /// attribute name for each, and processing instructions named as
+    /// the elements are. Each comes three times.
+    fn many_names() -> (String, Vec<(NodeKind, Option<String>)>) {
+        let mut xml = String::from("<r xmlns:p='u' xmlns:q='u' xmlns:o='v'>");
+        let mut nodes = vec![
+            (NodeKind::Document, None),
+            (NodeKind::Element, Some("r".to_owned())),
+        ];
+        for round in 0..3 {
+            for i in 0..80 {
+                xml.push_str(&format!(
+                    "<e{i} a{i}='{round}'><p:e{i}/><q:e{i}>{i}</q:e{i}><o:e{i}/><?e{i} d?></e{i}>"
+                ));
+                nodes.extend([
+                    (NodeKind::Element, Some(format!("e{i}"))),
+                    (NodeKind::Attribute, Some(format!("a{i}"))),
+                    (NodeKind::Element, Some(format!("p:e{i}"))),
+                    (NodeKind::Element, Some(format!("q:e{i}"))),
+                    (NodeKind::Text, None),
+                    (NodeKind::Element, Some(format!("o:e{i}"))),
+                    (NodeKind::ProcessingInstruction, Some(format!("e{i}"))),
+                ]);
+            }
+        }
+        xml.push_str("</r>");
+        (xml, nodes)
+    }
+
+    #[test]
+    fn a_tree_has_each_of_its_names_once() {
+        let (xml, nodes) = many_names();
+        let t = tree(&xml);
+        // `r`, and for each of the 80: the element's name (which the
+        // processing instruction has too), the attribute's, and the
+        // three with a prefix.
+        assert_eq!(INLINE_NAMES + t.names.more.len(), 1 + 80 * 5);
+        let found: Vec<_> = (0..t.len() as u64)
+            .map(|k| {
+                let k = NodeKey(k);
+                (t.kind(k), t.name(k).map(|q| q.to_string()))
+            })
+            .collect();
+        assert_eq!(found, nodes);
+        // The prefix a name was written with tells two names apart that
+        // are equal as names, and the namespace is the one it stood for.
+        let name = |k| t.name(NodeKey(k)).unwrap();
+        assert_eq!(name(4), name(5));
+        assert_eq!(name(4).namespace(), Some("u"));
+        assert_eq!(name(7).namespace(), Some("v"));
+        assert_ne!(name(4), name(7));
+        assert_eq!(name(2).namespace(), None);
+        assert_eq!(t.string_value(NodeKey(6)), "0");
+        assert_eq!(t.string_value(NodeKey(3)), "0");
+    }
+
+    #[test]
+    fn a_scan_knows_names_beyond_those_it_knows_by_place() {
+        let (xml, _) = many_names();
+        let t = tree(&xml);
+        let origin = t.root();
+        let mut all = Vec::new();
+        nodes_below(&t, origin, &mut all);
+        let names = [
+            (Some(""), Some("e0")),
+            (Some("u"), Some("e1")),
+            (Some("u"), Some("e79")),
+            (Some("v"), Some("e40")),
+            (None, Some("e79")),
+            (Some("v"), None),
+            (Some(""), Some("r")),
+            (Some("u"), Some("a3")),
+        ];
+        for kind in [None, Some(NodeKind::Element)] {
+            for name in names {
+                let expected: Vec<NodeKey> = all
+                    .iter()
+                    .copied()
+                    .filter(|&k| kind.is_none_or(|kind| t.kind(k) == kind))
+                    .filter(|&k| {
+                        t.name(k).is_some_and(|q| {
+                            name.0.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                                && name.1.is_none_or(|l| l == q.local_name())
+                        })
+                    })
+                    .collect();
+                for limit in [1, 7, 1000, 100_000] {
+                    assert_eq!(
+                        scanned(&*t, origin, kind, name, limit),
+                        expected,
+                        "{kind:?} {name:?} {limit}"
+                    );
+                }
+            }
+        }
+        // Three of each, and the processing instructions with the
+        // elements of their name where any kind is asked for.
+        let count = |kind, name| scanned(&*t, origin, kind, name, 1000).len();
+        assert_eq!(count(Some(NodeKind::Element), (Some("u"), Some("e79"))), 6);
+        assert_eq!(count(Some(NodeKind::Element), (Some(""), Some("e0"))), 3);
+        assert_eq!(count(None, (Some(""), Some("e0"))), 6);
+        assert_eq!(count(None, (Some("v"), None)), 240);
+        assert_eq!(count(None, (Some("u"), Some("a3"))), 0);
+    }
+
+    #[test]
+    fn a_built_tree_finds_its_names_again() {
+        // A tree of few names keeps no table of them, and one of more
+        // does; a name is found again either way, also after an element
+        // was renamed, a root namespace node and a processing
+        // instruction.
+        for names in [1usize, 2, 3, 200] {
+            let mut b = TreeBuilder::new();
+            b.start_element(QName::local("was"), Vec::new()).unwrap();
+            b.rename_open(QName::new(Some("u"), Some("p"), "n0"))
+                .unwrap();
+            // A name comes again as the name it was, as a constructor
+            // gives it, or as an equal name made apart.
+            let mut given: Vec<QName> = Vec::new();
+            for round in 0..2 {
+                for i in 0..names {
+                    let name = match given.get(i) {
+                        Some(name) if i % 2 == 0 => name.clone(),
+                        _ => QName::new(Some("u"), Some("p"), &format!("n{i}")),
+                    };
+                    given.push(name.clone());
+                    b.start_element(name, Vec::new()).unwrap();
+                    b.attribute(QName::local(&format!("n{i}")), "v").unwrap();
+                    b.processing_instruction(&format!("n{i}"), "d").unwrap();
+                    b.text(&format!("{round}"));
+                    b.end().unwrap();
+                }
+            }
+            b.end().unwrap();
+            let t = b.finish().unwrap();
+            // `was`, and each name with the prefix and without.
+            let held = t.names.first.iter().flatten().count() + t.names.more.len();
+            assert_eq!(held, 1 + 2 * names, "{names} names");
+            let root = t.root_handle().children().next().unwrap();
+            assert_eq!(root.name().unwrap().to_string(), "p:n0");
+            let mut at = 0;
+            for e in root.children() {
+                let i = at % names;
+                at += 1;
+                assert_eq!(e.name().unwrap().to_string(), format!("p:n{i}"));
+                assert_eq!(e.name().unwrap().namespace(), Some("u"));
+                let a = e.attributes().next().unwrap();
+                assert_eq!(a.name().unwrap().to_string(), format!("n{i}"));
+                assert_eq!(a.string_value(), "v");
+                let kids: Vec<_> = e
+                    .children()
+                    .map(|n| (n.kind(), n.name().map(|q| q.to_string()), n.string_value()))
+                    .collect();
+                assert_eq!(
+                    kids,
+                    [
+                        (
+                            NodeKind::ProcessingInstruction,
+                            Some(format!("n{i}")),
+                            "d".to_owned()
+                        ),
+                        (NodeKind::Text, None, format!("{}", (at - 1) / names)),
+                    ]
+                );
+            }
+            assert_eq!(at, 2 * names);
+        }
+        let mut b = TreeBuilder::fragment();
+        b.namespace("p", "urn:x").unwrap();
+        let t = b.finish().unwrap();
+        let ns = t.root_handle();
+        assert_eq!(ns.kind(), NodeKind::Namespace);
+        assert_eq!(ns.name().unwrap().to_string(), "p");
+        assert_eq!(ns.string_value(), "urn:x");
+    }
+
+    #[test]
+    fn a_node_says_its_links_or_its_value_and_not_both() {
+        // The three numbers of an element are links and those of any
+        // other node its value: neither is taken for the other.
+        let t = tree("<a x='long enough'><b/>some text<!--c--><?p data?><c y='2'/></a>");
+        for k in 0..t.len() as u64 {
+            let k = NodeKey(k);
+            let holds = matches!(t.kind(k), NodeKind::Document | NodeKind::Element);
+            if !holds {
+                assert_eq!(t.first_child(k), None, "{k:?}");
+                assert_eq!(t.first_attribute(k), None, "{k:?}");
+                assert!(!t.declares_namespaces(k), "{k:?}");
+            }
+        }
+        let values: Vec<_> = (0..t.len() as u64)
+            .map(|k| t.string_value(NodeKey(k)))
+            .collect();
+        assert_eq!(
+            values,
+            [
+                "some text",
+                "some text",
+                "long enough",
+                "",
+                "some text",
+                "c",
+                "data",
+                "",
+                "2"
+            ]
+        );
+        let a = t.root_handle().children().next().unwrap();
+        assert_eq!(a.attributes().count(), 1);
+        assert_eq!(a.children().count(), 5);
+        let c = a.children().last().unwrap();
+        assert_eq!(c.attributes().next().unwrap().string_value(), "2");
+        assert_eq!(c.children().count(), 0);
     }
 
     #[test]
