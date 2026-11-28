@@ -94,6 +94,31 @@ The table above is the first run of a process. A server runs the same stylesheet
 
 Urðr takes 1.3 to 3.2 times as long as Saxon here. It took 1.6 to 4.2 times as long the day before, and two to six times as long before the changes since #740: the cheaper reading of the source, the shortcuts for keys and rule choice (#748, #749, #750) and the evaluator's prepared steps (function bodies in #755, then `try`, `typeswitch`, maps and document nodes in #758, the frames of nested calls in #760, and paths, predicates and global variables in #762, which took TEI to HTML from 6.0 s to 4.3 s). The kept stylesheet does its part: reading the texts again and finding the plan takes under a millisecond, where compiling and planning take 0.06 to 0.2 s for the TEI stylesheets. What is left is the run itself. Saxon reads the 20 MB source, builds its tree and runs `stream` in 0.10 s, where Urðr needs 0.18 s to read it, and on the stylesheets with many expressions (`odd2odd`, `odd2relax`, `group`, TEI to HTML) Java's compiler turns Saxon's evaluation into machine code where Urðr interprets a plan step by step.
 
+### On several cores
+
+Since #770 the evaluator can run the turns of a loop on several threads (decision [`query-cores`](../decisions/query-cores.md)), and values count their holders per thread (decision [`values-per-thread`](../decisions/values-per-thread.md)). Nothing takes several threads by itself yet: the server and `urdr-xslt-run` run a transformation on one thread unless told a number, so the tables above stand. This is what `--cores` gives, measured on 28 November 2026 on `main` with #792, on the same machine with four cores. Saxon-HE evaluates a transformation on one thread.
+
+The same transformation again, the fastest run after the first. Saxon and "four threads" are 25 runs in one process each (`compare.py --again 25 --cores 4`); "one thread" and "two threads" are the fastest of four processes of eight runs, the settings taken in turn. "Processor" is the processor time of a process of eight runs on four threads against the same on one:
+
+| Workload | Saxon again | Urðr, one thread | two threads | four threads | Four / Saxon | Processor, four / one |
+| --- | --- | --- | --- | --- | --- | --- |
+| `odd2odd` | 0.25 s | 0.57 s | 0.59 s | 0.59 s | 2.4 | 1.4 |
+| `odd2relax` | 0.16 s | 0.45 s | 0.40 s | 0.32 s | 1.9 | 1.5 |
+| `tei2html` | 1.87 s | 3.78 s | 2.46 s | 1.61 s | 0.86 | 1.4 |
+| `identity` | 0.41 s | 0.58 s | 0.56 s | 0.55 s | 1.3 | 1.0 |
+| `group` | 0.33 s | 0.78 s | 0.76 s | 0.71 s | 2.2 | 1.2 |
+| `sort` | 0.79 s | 1.00 s | 1.07 s | 1.03 s | 1.3 | 1.1 |
+| `keys` | 0.15 s | 0.19 s | 0.22 s | 0.20 s | 1.35 | 1.5 |
+| `number` | 0.30 s | 0.39 s | 0.42 s | 0.31 s | 1.0 | 2.0 |
+| `templates` | 0.16 s | 0.21 s | 0.20 s | 0.19 s | 1.1 | 1.6 |
+| `stream` | 0.10 s | 0.15 s | 0.13 s | 0.16 s | 1.6 | 1.0 |
+
+On four threads TEI to HTML takes 1.6 s where Saxon takes 1.9 s, the first workload on which Urðr is ahead of Saxon at its best; its first run in a fresh process takes 1.8 s against Saxon's 5.3 s. `number` is level with Saxon, `templates` within a seventh. The transformation itself, without reading the source and writing the result, takes 3.7 s, 2.4 s and 1.5 s on one, two and four threads for TEI to HTML, 0.33 s, 0.34 s and 0.25 s for `number`, and 0.10 s, 0.09 s and 0.06 s for `templates`. `odd2odd` and `group` gain little: most of their time is one loop of a few long turns, or work that the turns of a loop cannot share. `identity`, `sort` and `stream` are level on any number: reading and writing 20 MB is most of their time, a streamed transformation stays on one thread, and one sort is not divided. `keys` is the one workload that is slower with threads than without, by about a hundredth of a second.
+
+The outputs are the same byte for byte on one, two and four threads on all ten workloads. A run without the option differs from them only in the names `generate-id()` gives nodes made inside a loop.
+
+The threads are not free: four of them use up to twice the processor time of one for the same work (`number`), and 1.4 times for the TEI stylesheets. For one user that buys time. For a server with many requests at once it is what the count of threads all queries share has to keep in check.
+
 ### Inside the database
 
 The tables above transform a file. A database transforms a document it has stored, and there the source is not parsed at all: Urðr reads the stored document, or takes it from the trees it keeps between requests (decision [`document-cache`](../decisions/document-cache.md), #753), and BaseX reads its own stored nodes and hands them to Saxon. Measured by hand on 27 November 2026 on `main` with #762, not by `compare.py`: the stylesheets and the 20 MB documents stored in a database of a local Urðr server and asked for with `POST /v1/transform` over HTTPS, nine requests, the median after the first two; and the same documents in BaseX 13.1 with Saxon-HE 12.5 on its class path, `xslt:transform-text(db:get(...), $xsl, map{}, map{'cache': true()})` twelve times in one Java process, the median after the first four. "Before" is Urðr's median the day before, on `main` with #755. The machine was unsteady on this day (see above), so a difference of a tenth between two medians says little: the fastest request was 0.91 s against 0.76 s for `group` and 1.34 s against 1.09 s for `sort`.
