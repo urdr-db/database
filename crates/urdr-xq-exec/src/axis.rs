@@ -294,7 +294,7 @@ pub(crate) fn scan<'a>(node: &NodeHandle, axis: Axis, test: &'a NodeTest) -> Opt
         && ((namespace.is_none() && local.is_none())
             || node.name().is_some_and(|q| {
                 local.is_none_or(|l| l == q.local_name())
-                    && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                    && namespace.is_none_or(|ns| q.in_namespace(ns))
             }));
     Some(Scanned {
         tree: node.local_tree().clone(),

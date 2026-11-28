@@ -598,12 +598,12 @@ fn copied_declarations(
             .or_else(|| lookup(real, p))
             .unwrap_or("");
         if !u.is_empty() {
-            if now != &**u {
+            if !same(now, u) {
                 bind(&mut changed, p, u);
             }
         } else if !apart && !now.is_empty() {
             let there = lookup(target, p).unwrap_or("");
-            if there != now {
+            if !same(there, now) {
                 bind(&mut changed, p, there);
             }
         }
@@ -612,7 +612,7 @@ fn copied_declarations(
         let now = lookup(&changed, prefix)
             .or_else(|| lookup(real, prefix))
             .unwrap_or("");
-        if now != uri {
+        if !same(now, uri) {
             bind(&mut changed, prefix, uri);
         }
     }
@@ -711,16 +711,25 @@ pub(crate) fn placed(e: DynamicError, cx: &Cx<'_>, outer: &Outer) -> DynamicErro
     }
 }
 
+/// Whether two prefixes or two namespaces are the same. Both are empty
+/// for every element in no namespace, and then no byte is compared:
+/// comparing two empty strings byte for byte is slow on some processors
+/// when one of them is the `""` of the program, which is at no address
+/// that can be read.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && (a.is_empty() || a == b)
+}
+
 fn lookup<'s>(scope: &'s [Binding], prefix: &str) -> Option<&'s str> {
     scope
         .iter()
         .rev()
-        .find(|(p, _)| &**p == prefix)
+        .find(|(p, _)| same(p, prefix))
         .map(|(_, u)| &**u)
 }
 
 fn bind(scope: &mut Vec<Binding>, prefix: &str, uri: &str) {
-    scope.retain(|(p, _)| &**p != prefix);
+    scope.retain(|(p, _)| !same(p, prefix));
     scope.push((Arc::from(prefix), Arc::from(uri)));
 }
 
@@ -899,8 +908,8 @@ impl<'c> Builder<'c> {
         let prefix = name.prefix().unwrap_or("");
         let uri = name.namespace().unwrap_or("");
         let mut fixup = Vec::new();
-        if prefix != "xml" && lookup(&scope, prefix).unwrap_or("") != uri {
-            if own.iter().any(|(p, _)| &**p == prefix) {
+        if prefix != "xml" && !same(lookup(&scope, prefix).unwrap_or(""), uri) {
+            if own.iter().any(|(p, _)| same(p, prefix)) {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
                     format!(
@@ -1076,10 +1085,10 @@ impl<'c> Builder<'c> {
         // A binding that conflicts with the element's own name: a prefix
         // fixup chose is renamed, anything else is an error.
         if let Some(name) = frame.name.clone()
-            && name.prefix().unwrap_or("") == prefix
-            && name.namespace().unwrap_or("") != uri
+            && same(name.prefix().unwrap_or(""), prefix)
+            && !name.in_namespace(uri)
         {
-            let from_fixup = frame.fixup.iter().any(|p| &**p == prefix);
+            let from_fixup = frame.fixup.iter().any(|p| same(p, prefix));
             if prefix.is_empty() && name.namespace().unwrap_or("").is_empty() {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
@@ -1113,11 +1122,11 @@ impl<'c> Builder<'c> {
             frame.name = Some(renamed);
             declare(&mut self.tree, frame, &chosen, name_uri, span)?;
         }
-        match frame.own.iter().find(|(p, _)| &**p == prefix) {
+        match frame.own.iter().find(|(p, _)| same(p, prefix)) {
             // A namespace node for the binding fixup made: the binding is
             // now the element's own, so another for the prefix conflicts.
-            Some((_, u)) if &**u == uri => {
-                frame.fixup.retain(|p| &**p != prefix);
+            Some((_, u)) if same(u, uri) => {
+                frame.fixup.retain(|p| !same(p, prefix));
                 return Ok(());
             }
             // A prefix this element undeclares may be bound again; the
@@ -1125,7 +1134,7 @@ impl<'c> Builder<'c> {
             // parent's fixup.
             Some((_, u))
                 if u.is_empty()
-                    && (!prefix.is_empty() || frame.released.iter().any(|p| &**p == prefix)) => {}
+                    && (!prefix.is_empty() || frame.released.iter().any(|p| same(p, prefix))) => {}
             Some(_) => {
                 return Err(DynamicError::w3c(
                     "XQDY0102",
@@ -1208,7 +1217,7 @@ impl<'c> Builder<'c> {
             None => {
                 for (p, u) in inherited.iter().rev() {
                     let taken = own.iter().any(|(q, _)| q == p)
-                        || (&**p == prefix && name.namespace().unwrap_or("") != &**u);
+                        || (same(p, prefix) && !name.in_namespace(u));
                     if !taken {
                         own.push((Arc::clone(p), Arc::clone(u)));
                     }
@@ -1221,7 +1230,7 @@ impl<'c> Builder<'c> {
                 for p in &parent.fixup {
                     let declared = own.iter().any(|(q, _)| q == p);
                     if !declared
-                        && &**p != prefix
+                        && !same(p, prefix)
                         && lookup(&parent.scope, p).is_some_and(|u| !u.is_empty())
                     {
                         own.push((Arc::clone(p), Arc::from("")));
@@ -2206,7 +2215,7 @@ impl<'c> Builder<'c> {
         };
         let scope = self.scope();
         for (p, u) in &source {
-            if &**p != "xml" && lookup(scope, p).unwrap_or("") != &**u {
+            if &**p != "xml" && !same(lookup(scope, p).unwrap_or(""), u) {
                 own.push((Arc::clone(p), Arc::clone(u)));
             }
         }

@@ -342,7 +342,7 @@ impl TreeSource for Tree {
                 kind.map_or(n.kind != NodeKind::Attribute, |kind| n.kind == kind)
                     && n.name.as_ref().is_some_and(|q| {
                         local.is_none_or(|l| l == q.local_name())
-                            && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                            && namespace.is_none_or(|ns| q.in_namespace(ns))
                     })
             })
         };

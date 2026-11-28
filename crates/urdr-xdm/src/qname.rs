@@ -42,6 +42,21 @@ impl QName {
         self.0.namespace.as_deref()
     }
 
+    /// Whether the name is in the namespace `uri`, the empty string
+    /// standing for no namespace.
+    ///
+    /// A name test asks this of every node it meets, and for a name in
+    /// no namespace it compares nothing: comparing two empty strings
+    /// byte for byte is slow on some processors when one of them is the
+    /// `""` of the program, which is at no address that can be read.
+    #[must_use]
+    pub fn in_namespace(&self, uri: &str) -> bool {
+        match self.namespace() {
+            Some(ns) => ns.len() == uri.len() && (uri.is_empty() || ns == uri),
+            None => uri.is_empty(),
+        }
+    }
+
     /// The prefix the name was written with, if any.
     pub fn prefix(&self) -> Option<&str> {
         self.0.prefix.as_deref()
@@ -84,5 +99,24 @@ impl fmt::Display for QName {
             (None, Some(ns)) => write!(f, "Q{{{ns}}}{}", self.local_name()),
             (None, None) => f.write_str(self.local_name()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QName;
+
+    #[test]
+    fn a_name_is_in_its_namespace_and_in_no_other() {
+        let plain = QName::local("a");
+        assert!(plain.in_namespace(""));
+        // An empty string at an address that can be read.
+        assert!(plain.in_namespace(&"urn:x"[..0]));
+        assert!(!plain.in_namespace("urn:x"));
+        let named = QName::new(Some("urn:x"), Some("x"), "a");
+        assert!(named.in_namespace("urn:x"));
+        assert!(!named.in_namespace("urn:y"));
+        assert!(!named.in_namespace("urn:xy"));
+        assert!(!named.in_namespace(""));
     }
 }

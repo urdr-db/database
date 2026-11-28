@@ -298,7 +298,7 @@ pub trait TreeSource: Send + Sync + fmt::Debug {
                 && ((namespace.is_none() && local.is_none())
                     || self.name(current).is_some_and(|q| {
                         local.is_none_or(|l| l == q.local_name())
-                            && namespace.is_none_or(|ns| ns == q.namespace().unwrap_or(""))
+                            && namespace.is_none_or(|ns| q.in_namespace(ns))
                     }))
             {
                 return Scan::Found(current);
