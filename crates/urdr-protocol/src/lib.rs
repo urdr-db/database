@@ -73,10 +73,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// `FullTextIndexInfo.lemmas` (work package FT-07). Minor 15 added
 /// `ManageSandbox` and `SandboxState`, the folders and hosts open to
 /// queries (P1-21). Minor 16 added `Execute.cores` and `Transform.cores`,
-/// the threads one request may use (decision `query-cores`).
+/// the threads one request may use (decision `query-cores`). Minor 17
+/// added `ManageLimits` and `LimitsState`, the limit administrators set
+/// while the server runs (decision `kept-limits`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 16,
+    minor: 17,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -171,6 +173,11 @@ pub const SANDBOX_MINOR: u32 = 15;
 /// older server ignores them and runs the request on one thread, with
 /// the same result.
 pub const QUERY_CORES_MINOR: u32 = 16;
+
+/// The first minor version of major 1 whose servers know `ManageLimits`
+/// and `LimitsState` (decision `kept-limits`). A client must not send it
+/// to an older server.
+pub const LIMITS_MINOR: u32 = 17;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -313,6 +320,10 @@ pub enum Message {
     ManageSandbox(v1::ManageSandbox),
     /// `FRAME_TYPE_SANDBOX_STATE`
     SandboxState(v1::SandboxState),
+    /// `FRAME_TYPE_MANAGE_LIMITS`
+    ManageLimits(v1::ManageLimits),
+    /// `FRAME_TYPE_LIMITS_STATE`
+    LimitsState(v1::LimitsState),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -406,6 +417,8 @@ impl Message {
             Message::SetCollectionSettings(_) => FrameType::SetCollectionSettings,
             Message::ManageSandbox(_) => FrameType::ManageSandbox,
             Message::SandboxState(_) => FrameType::SandboxState,
+            Message::ManageLimits(_) => FrameType::ManageLimits,
+            Message::LimitsState(_) => FrameType::LimitsState,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -492,6 +505,8 @@ impl Message {
             Message::SetCollectionSettings(m) => m.encode_raw(buf),
             Message::ManageSandbox(m) => m.encode_raw(buf),
             Message::SandboxState(m) => m.encode_raw(buf),
+            Message::ManageLimits(m) => m.encode_raw(buf),
+            Message::LimitsState(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -576,6 +591,8 @@ impl Message {
             Message::SetCollectionSettings(m) => m.encoded_len(),
             Message::ManageSandbox(m) => m.encoded_len(),
             Message::SandboxState(m) => m.encoded_len(),
+            Message::ManageLimits(m) => m.encoded_len(),
+            Message::LimitsState(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -766,6 +783,12 @@ impl Message {
             }
             FrameType::SandboxState => {
                 Message::SandboxState(v1::SandboxState::decode(payload).map_err(bad)?)
+            }
+            FrameType::ManageLimits => {
+                Message::ManageLimits(v1::ManageLimits::decode(payload).map_err(bad)?)
+            }
+            FrameType::LimitsState => {
+                Message::LimitsState(v1::LimitsState::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)

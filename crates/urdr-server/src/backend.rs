@@ -54,6 +54,17 @@ pub enum SandboxCommand {
     RemoveHost(String),
 }
 
+/// What a `ManageLimits` asks (spec/protocol §4d, decision `kept-limits`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LimitsCommand {
+    /// Only show what holds.
+    List,
+    /// Set the most threads one request may use.
+    SetQueryCores(std::num::NonZeroUsize),
+    /// Forget the number an administrator set.
+    ForgetQueryCores,
+}
+
 /// A change to users, roles or grants (spec/protocol §4b).
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
@@ -386,6 +397,18 @@ pub trait Backend: Send + Sync + 'static {
         Err(EngineError::new(
             ErrorCode::NIMP0001,
             "this server opens nothing to queries",
+        ))
+    }
+    /// Does `command` and returns the limit administrators set, after it.
+    fn manage_limits(
+        &self,
+        user: &str,
+        command: LimitsCommand,
+    ) -> Result<urdr_engine::QueryCoresState, EngineError> {
+        let _ = (user, command);
+        Err(EngineError::new(
+            ErrorCode::NIMP0001,
+            "this server's limits cannot be set while it runs",
         ))
     }
 }
@@ -746,6 +769,19 @@ impl Backend for Engine {
             }
         }
         Ok(session.sandbox())
+    }
+
+    fn manage_limits(
+        &self,
+        user: &str,
+        command: LimitsCommand,
+    ) -> Result<urdr_engine::QueryCoresState, EngineError> {
+        let session = self.session(user);
+        match command {
+            LimitsCommand::List => session.query_cores(),
+            LimitsCommand::SetQueryCores(cores) => session.set_query_cores(Some(cores)),
+            LimitsCommand::ForgetQueryCores => session.set_query_cores(None),
+        }
     }
 }
 

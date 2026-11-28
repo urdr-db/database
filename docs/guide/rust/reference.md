@@ -125,6 +125,7 @@ Types named `v1::...` are the protocol's own messages, re-exported as
 | `db.delete_backup(database, id)` | Deletes a backup. | `admin` role |
 | `db.read_server_log(after, limit)` | The request log's entries after id `after`. [Monitoring](../monitoring.md) | `admin` role |
 | `db.read_metrics()` | The server's counters: `v1::Metrics`. | `admin` role |
+| `db.limits()`, `db.set_query_cores(cores)`, `db.forget_query_cores()` | The most threads one query may use on the server and where the number comes from (`v1::LimitsState`), setting it while the server runs, and forgetting the number set (protocol 1.17). The server keeps it; a number of its configuration holds over it. [Changing the threads of a query](../security.md#changing-the-threads-of-a-query-while-the-server-runs) | `admin` role |
 | `db.list_sandbox()` | The folders and hosts queries may reach; users see what their grants cover (protocol 1.15). [Sandbox](../security.md#opening-folders-and-hosts-while-the-server-runs) | |
 | `db.open_folder(folder, writable)`, `db.close_folder(folder)`, `db.open_host(host)`, `db.close_host(host)` | Opens or closes a folder (under a folder root) or a host to queries while the server runs. | `admin` role |
 | `db.list_schemas()` | The schema sites and the kept copies of downloaded schemas. [Validation](../validation.md) | |

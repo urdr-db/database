@@ -138,6 +138,10 @@ enum FrameType {
   // the client).
   FRAME_TYPE_MANAGE_SANDBOX = 121;  // client -> server
   FRAME_TYPE_SANDBOX_STATE = 122;   // server -> client
+  // The limit administrators set while the server runs, from 1.17
+  // (request id chosen by the client).
+  FRAME_TYPE_MANAGE_LIMITS = 123;  // client -> server
+  FRAME_TYPE_LIMITS_STATE = 124;   // server -> client
 
   FRAME_TYPE_ERROR = 127;         // server -> client
 }
@@ -1582,6 +1586,64 @@ message SandboxState {
   repeated OpenFolder added_folders = 3;
   repeated string fixed_hosts = 4;
   repeated string added_hosts = 5;
+}
+
+// ---------------------------------------------------------------------------
+// The limit administrators set while the server runs (protocol 1.17)
+// ---------------------------------------------------------------------------
+//
+// A query or transformation runs the turns of its loops on several
+// threads, at most as many as the server allows (decision `query-cores`).
+// That number can be set while the server runs (decision `kept-limits`).
+// A number the server's configuration names holds, and only the
+// configuration can change it. Where it names none, the number an
+// administrator set here holds; the server keeps it and applies it to
+// every request that starts afterwards. Where there is none either, the
+// default holds: the machine's cores, at most four. A request can ask for
+// fewer threads (`Execute.cores`, `Transform.cores`), never for more.
+//
+// Nothing else is set this way. The count of threads for all queries
+// together stays with the configuration, so this number cannot raise what
+// all queries can hold in memory together.
+
+enum LimitsAction {
+  LIMITS_ACTION_UNSPECIFIED = 0;
+  // What holds, and where it comes from.
+  LIMITS_ACTION_LIST = 1;
+  // Sets the most threads one request may use to `query_cores`, from 1 to
+  // LimitsState.most_query_cores.
+  LIMITS_ACTION_SET_QUERY_CORES = 2;
+  // Forgets the number set with SET_QUERY_CORES, so that the default
+  // holds again.
+  LIMITS_ACTION_FORGET_QUERY_CORES = 3;
+}
+
+// Does `action`. Only administrators may send it: the built-in "admin"
+// user and users with the "admin" role. Answered with one LimitsState, the
+// state after it, then ResourceDone; or Error: urdr:PERM0001 for anyone
+// else, or for SET_QUERY_CORES while the server's configuration names a
+// number; urdr:RES0003 for a number that is 0 or over
+// LimitsState.most_query_cores, or for no action.
+message ManageLimits {
+  LimitsAction action = 1;
+  // With SET_QUERY_CORES: the number.
+  uint32 query_cores = 2;
+}
+
+message LimitsState {
+  // The threads a request that starts now may use, at least 1.
+  uint32 query_cores = 1;
+  // The number of the server's configuration (`[limits] query_cores`,
+  // `--max-query-cores`); 0 for none. While there is one it holds, and
+  // SET_QUERY_CORES is refused.
+  uint32 configured_query_cores = 2;
+  // The number an administrator set, which the server keeps; 0 for none.
+  // It holds where the configuration names none.
+  uint32 kept_query_cores = 3;
+  // What holds where neither is set: the machine's cores, at most four.
+  uint32 default_query_cores = 4;
+  // The largest number SET_QUERY_CORES takes.
+  uint32 most_query_cores = 5;
 }
 
 // ---------------------------------------------------------------------------

@@ -147,6 +147,40 @@ pub(crate) fn print_metrics(m: &v1::Metrics, out: &mut dyn Write) -> std::io::Re
     Ok(())
 }
 
+/// The most threads one query may use, and where the number comes from.
+pub(crate) fn print_limits(s: &v1::LimitsState, out: &mut dyn Write) -> std::io::Result<()> {
+    let n = s.query_cores;
+    let default = s.default_query_cores;
+    let most = s.most_query_cores;
+    if s.configured_query_cores > 0 {
+        writeln!(
+            out,
+            "a query may use {n} threads  set in the server's configuration, \
+             and only changed there"
+        )?;
+        if s.kept_query_cores > 0 {
+            writeln!(
+                out,
+                "an administrator's {} is kept, and holds once the configuration names none",
+                s.kept_query_cores
+            )?;
+        }
+    } else if s.kept_query_cores > 0 {
+        writeln!(
+            out,
+            "a query may use {n} threads  set by an administrator \
+             (default {default}, at most {most})"
+        )?;
+    } else {
+        writeln!(
+            out,
+            "a query may use {n} threads  the default: the machine's cores, up to 4 \
+             (at most {most} can be set)"
+        )?;
+    }
+    Ok(())
+}
+
 /// What queries may reach: one line per folder, host and folder root.
 pub(crate) fn print_sandbox(s: &v1::SandboxState, out: &mut dyn Write) -> std::io::Result<()> {
     let mut any = false;
@@ -366,6 +400,32 @@ mod tests {
         assert!(lines[3].ends_with("2.0 ms"), "{text}");
         assert_eq!(lines[4], "HTTP API: 200 x3, 401 x1; average 1.0 ms");
         assert_eq!(lines[5], "database dict: 2.5 MB");
+    }
+
+    #[test]
+    fn limits() {
+        let state = |configured, kept, in_force| v1::LimitsState {
+            query_cores: in_force,
+            configured_query_cores: configured,
+            kept_query_cores: kept,
+            default_query_cores: 4,
+            most_query_cores: 64,
+        };
+        assert_eq!(
+            printed(|o| print_limits(&state(0, 0, 4), o)),
+            "a query may use 4 threads  the default: the machine's cores, up to 4 \
+             (at most 64 can be set)\n"
+        );
+        assert_eq!(
+            printed(|o| print_limits(&state(0, 2, 2), o)),
+            "a query may use 2 threads  set by an administrator (default 4, at most 64)\n"
+        );
+        assert_eq!(
+            printed(|o| print_limits(&state(8, 2, 8), o)),
+            "a query may use 8 threads  set in the server's configuration, \
+             and only changed there\n\
+             an administrator's 2 is kept, and holds once the configuration names none\n"
+        );
     }
 
     #[test]

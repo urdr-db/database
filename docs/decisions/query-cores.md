@@ -156,6 +156,9 @@ The steps, each a pull request of its own:
       suite. The cost is processor time: up to twice the processor
       seconds of one thread on four, which the one count of threads
       for the whole server keeps in check.
+      From 28 Nov 2026 an administrator can set `query_cores` while the
+      server runs, where the configuration names no number (decision
+      `kept-limits`).
    4. The request option, in the protocol and every tool. Done:
       `cores` on `Execute` and `Transform` (protocol 1.16), `\cores N`
       in the shell, `cores` in the Rust and TypeScript clients and in

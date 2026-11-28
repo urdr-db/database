@@ -241,6 +241,8 @@ pub(crate) struct Resources {
     sandbox: RwLock<Arc<Sandbox>>,
     /// The folders and hosts administrators open while the server runs.
     pub(crate) openings: crate::openings::Openings,
+    /// The limit administrators set while the server runs.
+    pub(crate) kept_limits: crate::kept_limits::KeptLimits,
     /// TLS for queries' `https:` fetches; set by `Engine::with_schema_sites`.
     tls: RwLock<Option<Arc<dyn crate::fetch::SchemaTls>>>,
     /// The threads all queries and transformations together may start
@@ -560,6 +562,7 @@ impl Resources {
             build_threads,
             sandbox: RwLock::new(Arc::new(Sandbox::deny_all())),
             openings: crate::openings::Openings::default(),
+            kept_limits: crate::kept_limits::KeptLimits::load(root),
             tls: RwLock::new(None),
             helpers: RwLock::new((
                 default_helper_threads(),

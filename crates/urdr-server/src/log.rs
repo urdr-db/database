@@ -494,6 +494,13 @@ fn describe(message: &Message, e: &mut ServerLogEntry) {
             };
             format!("{action} {what}").trim_end().to_owned()
         }
+        Message::ManageLimits(m) => match v1::LimitsAction::try_from(m.action) {
+            Ok(v1::LimitsAction::SetQueryCores) => {
+                format!("LIMITS_ACTION_SET_QUERY_CORES {}", m.query_cores)
+            }
+            Ok(a) => a.as_str_name().to_owned(),
+            Err(_) => "unknown action".to_owned(),
+        },
         Message::Grant(m) => grant(&mut at, m.grant.as_ref(), holder(m.holder.as_ref()), "to"),
         Message::Revoke(m) => grant(
             &mut at,

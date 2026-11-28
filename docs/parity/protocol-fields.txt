@@ -330,6 +330,15 @@ SandboxState.fixed_folders              shell=yes rust=yes ts=yes studio=yes htt
 SandboxState.added_folders              shell=yes rust=yes ts=yes studio=yes http=n/a
 SandboxState.fixed_hosts                shell=yes rust=yes ts=yes studio=yes http=n/a
 SandboxState.added_hosts                shell=yes rust=yes ts=yes studio=yes http=n/a
+# Studio's Settings page for the threads of a query follows in its own
+# Studio-only pull request (decision `kept-limits`).
+ManageLimits.action                     shell=yes rust=yes ts=yes studio=gap http=n/a
+ManageLimits.query_cores                shell=yes rust=yes ts=yes studio=gap http=n/a
+LimitsState.query_cores                 shell=yes rust=yes ts=yes studio=gap http=n/a
+LimitsState.configured_query_cores      shell=yes rust=yes ts=yes studio=gap http=n/a
+LimitsState.kept_query_cores            shell=yes rust=yes ts=yes studio=gap http=n/a
+LimitsState.default_query_cores         shell=yes rust=yes ts=yes studio=gap http=n/a
+LimitsState.most_query_cores            shell=yes rust=yes ts=yes studio=gap http=n/a
 ReadServerLog.after                     audited
 ReadServerLog.limit                     audited
 ServerLogEntry.id                       audited

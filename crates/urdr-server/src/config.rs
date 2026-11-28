@@ -17,7 +17,8 @@
 //! result_size = "256MiB"
 //! query_time = "5m"
 //! running_queries = 32
-//! query_cores = 0            # threads one query may use; 0: the machine's cores, up to 4
+//! query_cores = 0            # threads one query may use; 0: the machine's cores, up to 4,
+//!                            # or what an administrator set while the server ran
 //! query_helper_threads = 8   # threads all queries may start beside their own
 //! connections = 512
 //! connections_per_address = 64
@@ -87,7 +88,7 @@ pub const DEFAULT_DOCUMENT_SIZE: u64 = 512 << 20;
 pub const MAX_BUILD_THREADS: usize = 64;
 
 /// Most threads `limits.query_cores` may ask for.
-pub const MAX_QUERY_CORES: usize = 64;
+pub const MAX_QUERY_CORES: usize = urdr_engine::MAX_QUERY_CORES;
 /// Most threads `limits.query_helper_threads` may ask for.
 pub const MAX_QUERY_HELPER_THREADS: usize = 1024;
 

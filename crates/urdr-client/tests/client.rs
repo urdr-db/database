@@ -1447,6 +1447,53 @@ async fn administrators_edit_the_schema_sites() {
 }
 
 #[tokio::test]
+async fn administrators_set_the_threads_one_query_may_use() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    let first = db.limits().await.unwrap();
+    assert_eq!(first.query_cores, first.default_query_cores);
+    assert_eq!(
+        (first.configured_query_cores, first.kept_query_cores),
+        (0, 0)
+    );
+    assert_eq!(first.most_query_cores, 64);
+
+    let set = db.set_query_cores(2).await.unwrap();
+    assert_eq!((set.query_cores, set.kept_query_cores), (2, 2));
+    assert_eq!(db.limits().await.unwrap(), set);
+    let e = db.set_query_cores(65).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0003"), "{e}");
+    let e = db.set_query_cores(0).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0003"), "{e}");
+
+    // Anyone else neither reads nor sets it.
+    db.create_user("ada", "ada's long password").await.unwrap();
+    let mut ada = Client::connect(&options(&server, "ada", "ada's long password"))
+        .await
+        .unwrap();
+    let e = ada.limits().await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+    let e = ada.set_query_cores(1).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+    let e = ada.forget_query_cores().await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+
+    assert_eq!(db.forget_query_cores().await.unwrap(), first);
+
+    // The configuration's number holds, and none is set over it.
+    let limits = urdr_engine::QueryLimits {
+        cores: std::num::NonZeroUsize::new(3),
+        ..urdr_engine::QueryLimits::default()
+    };
+    let server = start_with(|e| e.with_limits(limits)).await;
+    let mut db = admin(&server).await;
+    let state = db.limits().await.unwrap();
+    assert_eq!((state.query_cores, state.configured_query_cores), (3, 3));
+    let e = db.set_query_cores(2).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:PERM0001"), "{e}");
+}
+
+#[tokio::test]
 async fn administrators_open_folders_and_hosts() {
     let roots = tempfile::tempdir().unwrap();
     let root = roots.path().canonicalize().unwrap();
