@@ -147,8 +147,10 @@ fn size_of(dir: &Path) -> u64 {
         .sum()
 }
 
-/// Makes the directory entry for `path` durable where the platform can.
-fn sync_dir(path: &Path) -> Result<(), EngineError> {
+/// Makes the directory entry for `path` durable where the platform can:
+/// on Unix a rename or a new file in it survives a power cut only once
+/// the directory itself is synced.
+pub(crate) fn sync_dir(path: &Path) -> Result<(), EngineError> {
     #[cfg(unix)]
     {
         fs::File::open(path)

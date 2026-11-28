@@ -698,10 +698,22 @@ impl Resources {
                 .map(drop)
             }),
         };
+        // The root is synced after the rename: without it a power cut
+        // could take the new name back, and the next start would remove
+        // the database, with every write acknowledged in it since.
         let renamed =
             built.and_then(|()| fs::rename(&temp, &dir).map_err(|e| io_error("rename", &temp, &e)));
         if let Err(e) = renamed {
             let _ = fs::remove_dir_all(&temp);
+            return Err(e);
+        }
+        // Without syncing the root, a power cut could take the new name
+        // back, and the next start would remove the database with every
+        // write acknowledged in it since.
+        if let Err(e) = crate::backup::sync_dir(&self.root) {
+            if fs::rename(&dir, &temp).is_ok() {
+                let _ = fs::remove_dir_all(&temp);
+            }
             return Err(e);
         }
         let worker = Worker::start(
