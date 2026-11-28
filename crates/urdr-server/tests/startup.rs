@@ -282,6 +282,10 @@ fn serve_with_an_explicit_configuration_file() {
     served.wait_listening(listen);
     let log = served.log();
     assert!(log.contains("query limits: memory none"), "{log}");
+    // The memory all queries share is said too, and that one query
+    // without a limit of its own can take all of it.
+    assert!(log.contains("for all together"), "{log}");
+    assert!(log.contains("a query alone can use up"), "{log}");
     assert!(
         log.contains(&format!("configuration: {}", config.display())),
         "{log}"

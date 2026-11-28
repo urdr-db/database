@@ -183,7 +183,11 @@ fn evaluate_and_save(
         None => implicit_timezone,
     };
     let language = check_language(request)?;
-    let variables = crate::vars::convert(&request.variables)?;
+    // One count of memory for the whole request: the XML of its
+    // variables, read here, counts in it for as long as the trees live,
+    // with what each run of the query holds.
+    let interrupt = resources.interrupt(deadline, Some(cancel.flag()), limits.memory);
+    let (variables, _text) = crate::vars::convert(&request.variables, &interrupt)?;
     let (plan, outputs) = plan(resources, web, user, request, language, &variables)?;
     let params = params(request, &outputs)?;
     let values = single_values(&variables);
@@ -199,8 +203,8 @@ fn evaluate_and_save(
             Settings {
                 limits,
                 implicit_timezone,
-                deadline,
             },
+            interrupt.clone(),
             cancel,
             best_first,
             txn,
@@ -252,7 +256,6 @@ fn evaluate_and_save(
 struct Settings {
     limits: QueryLimits,
     implicit_timezone: i16,
-    deadline: Option<Instant>,
 }
 
 /// One run of a planned query: what the evaluator gave, and whether it
@@ -276,6 +279,7 @@ fn evaluate(
     values: HashMap<VarName, AtomicValue>,
     variables: HashMap<VarName, Sequence>,
     settings: Settings,
+    interrupt: Interrupt,
     cancel: &CancelToken,
     best_first: bool,
     txn: Option<(&str, u64)>,
@@ -285,11 +289,6 @@ fn evaluate(
     let mut context_item = None;
     let mut prefetched = None;
     let mut read = None;
-    let interrupt = Interrupt::with_memory_limit(
-        settings.deadline,
-        Some(cancel.flag()),
-        settings.limits.memory,
-    );
     let uses_documents = request.context.is_some()
         || !document_calls(&plan).is_empty()
         || index_scans(&plan).iter().any(|s| s.source.is_some())
@@ -534,7 +533,10 @@ pub(crate) fn explain(
     request: &QueryRequest,
 ) -> Result<String, EngineError> {
     let language = check_language(request)?;
-    let variables = crate::vars::convert(&request.variables)?;
+    // Not evaluated, so not limited per query; the server's queries
+    // share the memory the variables' XML takes all the same.
+    let interrupt = resources.interrupt(None, None, None);
+    let (variables, _text) = crate::vars::convert(&request.variables, &interrupt)?;
     let (plan, _) = plan(resources, web, user, request, language, &variables)?;
     let mut plan = resources.use_fulltext(
         user,
@@ -755,8 +757,8 @@ mod tests {
         let settings = Settings {
             limits: QueryLimits::default(),
             implicit_timezone: 0,
-            deadline: None,
         };
+        let cancel = CancelToken::new();
         let ran = evaluate(
             r,
             A,
@@ -765,7 +767,8 @@ mod tests {
             HashMap::new(),
             HashMap::new(),
             settings,
-            &CancelToken::new(),
+            r.interrupt(None, Some(cancel.flag()), None),
+            &cancel,
             false,
             None,
         )

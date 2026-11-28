@@ -25,7 +25,8 @@ the file's folder.
 | `--cert FILE` | `cert` | `<data-dir>/tls/server.crt` | TLS certificate chain (PEM). |
 | `--key FILE` | `key` | `<data-dir>/tls/server.key` | TLS private key (PEM). |
 | `--timezone OFFSET` | `timezone` | `Z` (UTC) | The timezone queries assume for dates and times written without one, and the one `current-dateTime()` reports: `+01:00`, `-05:00` or `Z`. A fixed offset, so it does not follow daylight saving. A query sent over HTTP can ask for its own. |
-| `--max-query-memory SIZE` | `[limits] query_memory` | `1GiB` | Most memory one query may hold while it runs. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
+| `--max-query-memory SIZE` | `[limits] query_memory` | `2GiB` | Most memory one query may hold while it runs. An XML document it reads or parses counts at the size of its tree, about four to six times its file, so the default allows files of about 280 MB. `0` turns the limit off. Over it: error `urdr:LIMT0001`. |
+| `--max-query-memory-total SIZE` | `[limits] query_memory_total` | half the machine's or container's memory; `8GiB` on macOS and Windows | Most memory all queries and transformations together may hold, counted as `query_memory` counts it. A query that needs more while the others hold it all fails with `urdr:LIMT0005` ("busy, try again later"). `0` turns it off. See [Memory](#memory). |
 | `--max-result-size SIZE` | `[limits] result_size` | `256MiB` | Most bytes of results one query may return. `0` turns it off. Over it: `urdr:LIMT0002`. |
 | `--max-query-time TIME` | `[limits] query_time` | `5m` | Longest one query or transformation may run, its wait for a turn included. A client may ask for less, never more. `0` turns it off. Over it: `urdr:TIME0001`. Raise it for long batch jobs. |
 | `--max-running-queries N` | `[limits] running_queries` | 4 per processor core | Most queries and transformations running at once, for all users together; more wait for their turn. `0` turns it off. |
@@ -77,7 +78,8 @@ key = "tls/server.key"
 timezone = "+01:00"
 
 [limits]
-query_memory = "1GiB"
+query_memory = "2GiB"
+query_memory_total = "8GiB"
 result_size = "256MiB"
 query_time = "5m"
 connections = 512
@@ -123,6 +125,17 @@ every = "24h"
 at = "03:00"
 keep = 7
 ```
+
+### Memory
+
+Two settings keep queries from taking more memory than the machine has. Picture a shared bank account with a card for each query: `query_memory` is the spending limit on one card, and `query_memory_total` is the balance of the account all cards draw on.
+
+- **What counts.** What a query holds while it runs: the items it collects (a sorted path result, a variable's value), the files it reads, and every XML tree it builds from text, at the tree's real size. A tree is about four to six times as large as its XML: a TEI dictionary about 4.6 times, a file of long text 3.5 times, a file of tiny records 6.4 times. That covers `doc()` and `collection()` of files and web addresses, `parse-xml()`, `json-to-xml()`, XML sent as a query variable, and a transformation's parameters and source text.
+- **While a document is read**, the query counts about five times its size, a quarter more when a large file is read on several threads, plus the file itself. It counts this before it reads the file, so a file too large for the query is refused with `urdr:LIMT0001` and a message saying how much it would take, without being read.
+- **One query** over `query_memory` stops with `urdr:LIMT0001`. Sending it again will fail the same way: make the query smaller, or raise the limit.
+- **All queries** together over `query_memory_total`: the query that needs more stops at once with `urdr:LIMT0005`. That one means the server is busy, so the same query may run when fewer others do. It does not wait, because a query waiting for memory holds what it has, and two of them could wait for each other forever. The HTTP API answers it with `503`.
+- **Defaults.** 2 GiB for one query, enough for files of about 280 MB. Half the server's memory for all queries: the machine's, or the container's limit when that is lower. On macOS and Windows, where the server cannot read it yet, 8 GiB. The other half stays free for the page caches, connections and the system. The server prints both numbers when it starts.
+- **Sizing.** For files larger than 280 MB, raise `query_memory` to about seven times the largest file. Keep `query_memory_total` well below the machine's memory, and at least as large as `query_memory`: the server warns at startup when it is smaller.
 
 ## `urdr init`
 

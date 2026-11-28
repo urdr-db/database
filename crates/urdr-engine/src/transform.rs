@@ -139,6 +139,10 @@ pub(crate) fn transform(
     let deadline = limits.deadline(started, request.timeout_ms);
     // Held while the stylesheet runs (see `crate::slots`).
     let _slot = slots.take(deadline, cancel)?;
+    // One count of memory for the whole request: the XML of its
+    // parameters and of a source sent as text counts in it for as long
+    // as their trees live, with what the run holds.
+    let interrupt = resources.interrupt(deadline, Some(cancel.flag()), limits.memory);
     let base = stylesheet_base(request);
     let loader = StoredLoader { resources, user };
     let packages = DatabasePackages::for_base(resources, user, &base);
@@ -173,11 +177,12 @@ pub(crate) fn transform(
                         user: user.to_owned(),
                         memory: limits.memory,
                     })),
-                    interrupt: Interrupt::with_memory_limit(
-                        deadline,
-                        Some(cancel.flag()),
-                        limits.memory,
-                    ),
+                    // Not the request's interrupt: what a static
+                    // expression makes can stay in the compiled
+                    // stylesheet, which the server keeps for later
+                    // requests, so it must not hold the request's count
+                    // in the budget all queries share.
+                    interrupt: interrupt.outside_the_budget(),
                 },
                 ..CompileOptions::default()
             },
@@ -209,7 +214,7 @@ pub(crate) fn transform(
     // Parameters given one value name documents as external variables
     // of a query do: those the stylesheet passes straight to `fn:doc` are
     // read before it runs (decision `late-reads`).
-    let converted = crate::vars::convert(&request.parameters)?;
+    let (converted, _text) = crate::vars::convert(&request.parameters, &interrupt)?;
     let (_, available) = resources.prepare(
         user,
         stored_source,
@@ -226,7 +231,6 @@ pub(crate) fn transform(
         .collect();
     if let Some(streamer) = &streamer {
         let sink = Arc::new(Messages::default());
-        let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
         available.count_memory_in(&interrupt);
         let mut options = TransformOptions {
             params,
@@ -283,6 +287,7 @@ pub(crate) fn transform(
             sent_source(&source_base(request)),
             &space,
             &readers,
+            &interrupt,
         )?),
         (Some(doc), None) => {
             let stored = available
@@ -310,6 +315,7 @@ pub(crate) fn transform(
                     },
                     &space,
                     &readers,
+                    &interrupt,
                 )?)
             }
         }
@@ -322,7 +328,6 @@ pub(crate) fn transform(
         ));
     }
     let sink = Arc::new(Messages::default());
-    let interrupt = Interrupt::with_memory_limit(deadline, Some(cancel.flag()), limits.memory);
     available.count_memory_in(&interrupt);
     let mut options = TransformOptions {
         context_item,
@@ -585,9 +590,17 @@ fn parse_source(
     options: ParseOptions<'_>,
     space: &SpaceRules,
     readers: &Readers,
+    interrupt: &Interrupt,
 ) -> Result<Item, EngineError> {
     let can_use = urdr_xml_parse::divide::threads_for(text.len()).saturating_sub(1);
     let lent = readers.all.lend(can_use.min(readers.most));
+    // Counted as a document `fn:doc` reads is: an estimate while it is
+    // parsed, a quarter more when in parts, then the tree's own size.
+    let estimate = urdr_xq_exec::parse_estimate(text.len());
+    let parts = if lent.count() > 0 { estimate / 4 } else { 0 };
+    let mut held = interrupt
+        .reserve(estimate.saturating_add(parts), Span::default())
+        .map_err(source_too_large)?;
     let read = urdr_xslt::parse_source_on(text, options, space, 1 + lent.count());
     drop(lent);
     let tree = read.map_err(|e| {
@@ -600,7 +613,21 @@ fn parse_source(
             ),
         )
     })?;
-    Ok(Item::Node(tree.root_handle()))
+    held.resize(tree.heap_bytes(), Span::default())
+        .map_err(source_too_large)?;
+    let root = tree.root_handle();
+    let _ = root.tree().keep_until_dropped(Box::new(held));
+    Ok(Item::Node(root))
+}
+
+/// The memory limit error `e`, for the source document.
+fn source_too_large(e: urdr_xq_exec::DynamicError) -> EngineError {
+    let code = if e.code == "LIMT0005" {
+        ErrorCode::LIMT0005
+    } else {
+        ErrorCode::LIMT0001
+    };
+    EngineError::new(code, format!("the source document: {}", e.message))
 }
 
 /// Reads imported and included stylesheet modules from the databases.
@@ -881,7 +908,9 @@ fn xslt_error(e: XsltError) -> EngineError {
 }
 
 /// Codes the evaluator raises in Urdr's own namespace.
-const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
+const URDR_CODES: &[&str] = &[
+    "TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "LIMT0005", "NIMP0001",
+];
 
 #[cfg(test)]
 mod tests {

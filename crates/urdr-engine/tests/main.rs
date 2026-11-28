@@ -29,6 +29,7 @@ mod limits;
 mod nesting_stack;
 mod outline;
 mod output;
+mod parsed_memory;
 mod path_index;
 mod permissions;
 mod range_index;

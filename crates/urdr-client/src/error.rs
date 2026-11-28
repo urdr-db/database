@@ -27,6 +27,15 @@ impl ServerError {
     pub fn is_version_conflict(&self) -> bool {
         self.code == "urdr:RES0004"
     }
+
+    /// True for `urdr:LIMT0005`: the queries running on the server held
+    /// all the memory it lets queries hold together, so the request was
+    /// stopped (decision `query-memory-budget`). Nothing was changed, and
+    /// sending it again once fewer queries run may succeed. Unlike
+    /// `urdr:LIMT0001`, it says nothing about the request's own size.
+    pub fn is_server_busy(&self) -> bool {
+        self.code == "urdr:LIMT0005"
+    }
 }
 
 impl From<v1::Error> for ServerError {

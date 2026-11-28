@@ -13,7 +13,8 @@
 //! timezone = "+01:00"
 //!
 //! [limits]
-//! query_memory = "1GiB"
+//! query_memory = "2GiB"
+//! query_memory_total = "8GiB"  # all queries together; half the machine's memory by default
 //! result_size = "256MiB"
 //! query_time = "5m"
 //! running_queries = 32
@@ -85,8 +86,62 @@ pub const FILE_NAME: &str = "urdr.toml";
 
 /// Default address to listen on.
 pub const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
-/// Default memory limit of a query.
-pub const DEFAULT_QUERY_MEMORY: u64 = 1 << 30;
+/// Default memory limit of a query. A document a query parses counts
+/// at the size of its tree, about four to six times its file, so this
+/// lets a query read files of a few hundred megabytes.
+pub const DEFAULT_QUERY_MEMORY: u64 = 2 << 30;
+
+/// What [`default_query_memory_total`] is where the memory of the machine
+/// cannot be read.
+pub const FALLBACK_QUERY_MEMORY_TOTAL: u64 = 8 << 30;
+
+/// Default memory all queries together may hold (decision
+/// `query-memory-budget`): half the memory the server may use, which is
+/// the machine's, or less where a container or a control group limits
+/// it. That leaves the other half for the page caches, connections and
+/// the system. Where it cannot be read (on systems other than Linux),
+/// [`FALLBACK_QUERY_MEMORY_TOTAL`].
+#[must_use]
+pub fn default_query_memory_total() -> u64 {
+    usable_memory().map_or(FALLBACK_QUERY_MEMORY_TOTAL, |m| m / 2)
+}
+
+/// The memory the server may use: the machine's, or the limit of its
+/// control group if that is lower. `None` where it cannot be read.
+fn usable_memory() -> Option<u64> {
+    let machine = std::fs::read_to_string("/proc/meminfo")
+        .ok()
+        .and_then(|m| mem_total(&m));
+    let group = [
+        // Control groups version 2, then version 1.
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .find_map(|path| {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| group_limit(&t))
+    });
+    match (machine, group) {
+        (Some(m), Some(g)) => Some(m.min(g)),
+        (m, g) => m.or(g),
+    }
+}
+
+/// `MemTotal` of `/proc/meminfo`, in bytes.
+fn mem_total(meminfo: &str) -> Option<u64> {
+    let line = meminfo.lines().find(|l| l.starts_with("MemTotal:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+/// The limit a control group file gives: none for `max`, or for the
+/// near-endless number version 1 writes when there is none.
+fn group_limit(text: &str) -> Option<u64> {
+    let bytes: u64 = text.trim().parse().ok()?;
+    (bytes < 1 << 60).then_some(bytes)
+}
 /// Default result-size limit of a query.
 pub const DEFAULT_RESULT_SIZE: u64 = 256 << 20;
 /// Default size of the largest document stored, and of an HTTP body.
@@ -291,6 +346,7 @@ struct FileStorage {
 #[serde(deny_unknown_fields)]
 struct FileLimits {
     query_memory: Option<Size>,
+    query_memory_total: Option<Size>,
     result_size: Option<Size>,
     query_time: Option<Time>,
     running_queries: Option<usize>,
@@ -370,6 +426,8 @@ pub struct Overrides {
     pub timezone: Option<i16>,
     /// `--max-query-memory`.
     pub query_memory: Option<u64>,
+    /// `--max-query-memory-total`.
+    pub query_memory_total: Option<u64>,
     /// `--max-result-size`.
     pub result_size: Option<u64>,
     /// `--max-query-time`.
@@ -454,6 +512,9 @@ pub struct Config {
     pub timezone: i16,
     /// Memory limit of a query in bytes; 0 for none.
     pub query_memory: u64,
+    /// Memory all queries and transformations together may hold, in
+    /// bytes; 0 for no such limit (decision `query-memory-budget`).
+    pub query_memory_total: u64,
     /// Result-size limit of a query in bytes; 0 for none.
     pub result_size: u64,
     /// Longest a query or transformation may evaluate, which a request
@@ -603,6 +664,12 @@ pub fn load(
         file.limits.query_memory.as_ref(),
         DEFAULT_QUERY_MEMORY,
         "limits.query_memory",
+    )?;
+    let query_memory_total = size(
+        overrides.query_memory_total,
+        file.limits.query_memory_total.as_ref(),
+        default_query_memory_total(),
+        "limits.query_memory_total",
     )?;
     let result_size = size(
         overrides.result_size,
@@ -843,6 +910,7 @@ pub fn load(
         key,
         timezone,
         query_memory,
+        query_memory_total,
         result_size,
         query_time,
         running_queries,
@@ -936,6 +1004,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_memory_the_server_may_use() {
+        let meminfo = "MemTotal:       16303908 kB\nMemFree:         7000000 kB\n";
+        assert_eq!(mem_total(meminfo), Some(16_303_908 * 1024));
+        assert_eq!(mem_total("nothing here"), None);
+        // Version 2 writes `max` for no limit; version 1 a near-endless
+        // number.
+        assert_eq!(group_limit("max\n"), None);
+        assert_eq!(group_limit("9223372036854771712\n"), None);
+        assert_eq!(group_limit("4294967296\n"), Some(4 << 30));
+        // Half of what can be read, or the fallback.
+        let total = default_query_memory_total();
+        match usable_memory() {
+            Some(m) => assert_eq!(total, m / 2),
+            None => assert_eq!(total, FALLBACK_QUERY_MEMORY_TOTAL),
+        }
+    }
+
+    #[test]
     fn sizes() {
         assert_eq!(parse_size("0"), Ok(0));
         assert_eq!(parse_size("1500"), Ok(1500));
@@ -954,6 +1040,9 @@ mod tests {
         assert_eq!(c.listen, DEFAULT_LISTEN.parse().unwrap());
         assert_eq!(c.cert, crate::datadir::certificate_file(dir.path()));
         assert_eq!(c.query_memory, DEFAULT_QUERY_MEMORY);
+        assert_eq!(c.query_memory, 2 << 30);
+        assert_eq!(c.query_memory_total, default_query_memory_total());
+        assert!(c.query_memory_total >= 1 << 20);
         assert_eq!(c.result_size, DEFAULT_RESULT_SIZE);
         assert_eq!(c.query_time, Duration::from_secs(300));
         assert_eq!(c.running_queries, default_running_queries());
@@ -1088,6 +1177,7 @@ timezone = "+01:00"
 
 [limits]
 query_memory = "64MiB"
+query_memory_total = "3GiB"
 result_size = 0
 query_time = "1h"
 running_queries = 3
@@ -1139,6 +1229,7 @@ listen = "127.0.0.1:9187"
         assert_eq!(c.key, key);
         assert_eq!(c.timezone, 60);
         assert_eq!((c.query_memory, c.result_size), (64 << 20, 0));
+        assert_eq!(c.query_memory_total, 3 << 30);
         assert_eq!(c.query_time, Duration::from_secs(3600));
         assert_eq!(c.running_queries, 3);
         assert_eq!((c.query_cores, c.query_helper_threads), (2, 6));
@@ -1177,6 +1268,7 @@ listen = "127.0.0.1:9187"
             Overrides {
                 listen: Some("127.0.0.1:1".parse().unwrap()),
                 query_memory: Some(5),
+                query_memory_total: Some(0),
                 query_time: Some(Duration::ZERO),
                 connections: Some(7),
                 cache: Some(1 << 20),
@@ -1199,6 +1291,7 @@ listen = "127.0.0.1:9187"
         .unwrap();
         assert_eq!(c.listen, "127.0.0.1:1".parse().unwrap());
         assert_eq!(c.query_memory, 5);
+        assert_eq!(c.query_memory_total, 0);
         assert_eq!(c.query_time, Duration::ZERO);
         assert_eq!(c.connections, 7);
         assert_eq!(c.requests_per_connection, 8, "the file's");

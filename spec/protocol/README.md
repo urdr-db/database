@@ -449,10 +449,11 @@ A 1.1 server does not know these frame types and ends the connection over them (
 | `urdr:CANC0001` | Request cancelled by the client | no |
 | `urdr:TIME0001` | Request exceeded its time limit, its own or the server's, including any wait for its turn | no |
 | `urdr:TIME0002` | An upload sent in pieces was dropped: its next piece did not arrive in time | no |
-| `urdr:LIMT0001` | Query exceeded the server's memory limit | no |
+| `urdr:LIMT0001` | Query exceeded the server's memory limit for one query; every XML tree it parses counts at its own size | no |
 | `urdr:LIMT0002` | Query results exceeded the server's result-size limit; results already sent stand | no |
 | `urdr:LIMT0003` | Too many requests in flight on this connection; nothing was done | no |
 | `urdr:LIMT0004` | The connection's unfinished uploads would hold more than the server allows; the upload was dropped | no |
+| `urdr:LIMT0005` | The queries running on the server hold all the memory it lets queries hold together (decision `query-memory-budget`). Nothing was changed; the request may succeed when sent again later, unlike `urdr:LIMT0001`, which the request itself caused | no |
 | `urdr:RES0001` | Database, collection, document, user, role, backup, full-text or range index not found | no |
 | `urdr:RES0002` | Database, collection, document, user, role, full-text or range index already exists | no |
 | `urdr:RES0003` | Invalid name or credential, or an attempt to change the built-in administrator | no |

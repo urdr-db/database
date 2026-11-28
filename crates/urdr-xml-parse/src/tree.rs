@@ -277,6 +277,18 @@ pub struct Tree {
     /// The ID values of the tree, built the first time `fn:id` or
     /// `fn:element-with-id` asks: the tree never changes.
     ids: std::sync::OnceLock<urdr_xdm::IdIndex>,
+    /// What a query counted for the tree, given back when the tree is
+    /// dropped ([`TreeSource::keep_until_dropped`]).
+    kept: std::sync::OnceLock<Kept>,
+}
+
+/// A value a tree keeps until it is dropped.
+struct Kept(#[allow(dead_code)] Box<dyn std::any::Any + Send + Sync>);
+
+impl std::fmt::Debug for Kept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Kept")
+    }
 }
 
 thread_local! {
@@ -284,6 +296,16 @@ thread_local! {
     /// made once on each thread, so that asking for an element's
     /// namespaces makes no string and building a tree makes none either.
     static XML_BINDING: Binding = (Arc::from("xml"), Arc::from(XML_NS));
+}
+
+/// The bytes a name holds behind its handle: shared names are counted
+/// once for each tree that holds them, which overstates a little.
+fn qname_bytes(name: &QName) -> usize {
+    // The parts and the shared allocation's counts.
+    4 * std::mem::size_of::<usize>()
+        + name.local_name().len()
+        + name.namespace().map_or(0, str::len)
+        + name.prefix().map_or(0, str::len)
 }
 
 fn link(k: u32) -> Option<NodeKey> {
@@ -300,6 +322,49 @@ impl Tree {
     pub fn len(&self) -> usize {
         self.nodes.len()
     }
+
+    /// The bytes the tree holds on the heap: its table of nodes, its
+    /// values, names and namespace declarations, as allocated (the room a
+    /// table keeps for growth included). This is what a query that holds
+    /// the tree counts against its memory limit; a tree of a document
+    /// is usually several times as large as the document's text, since
+    /// each node takes [`Self::NODE_BYTES`] bytes besides its value.
+    /// What the allocator keeps beside each allocation is not counted.
+    #[must_use]
+    pub fn heap_bytes(&self) -> usize {
+        let names = self.names.more.capacity() * std::mem::size_of::<QName>()
+            + self
+                .names
+                .first
+                .iter()
+                .flatten()
+                .chain(&self.names.more)
+                .map(qname_bytes)
+                .sum::<usize>();
+        let values = self.values.first.capacity()
+            + self.values.more.capacity() * std::mem::size_of::<String>()
+            + self.values.more.iter().map(String::capacity).sum::<usize>();
+        let declarations = self.declarations.capacity() * std::mem::size_of::<Vec<Binding>>()
+            + self
+                .declarations
+                .iter()
+                .map(|d| {
+                    d.capacity() * std::mem::size_of::<Binding>()
+                        + d.iter().map(|(p, u)| p.len() + u.len()).sum::<usize>()
+                })
+                .sum::<usize>();
+        let maps = self.entity_bases.capacity()
+            * (std::mem::size_of::<u64>() + std::mem::size_of::<Arc<str>>())
+            + self
+                .unparsed
+                .keys()
+                .map(|k| k.capacity() + std::mem::size_of::<urdr_xdm::UnparsedEntity>())
+                .sum::<usize>();
+        self.nodes.capacity() * Self::NODE_BYTES + names + values + declarations + maps
+    }
+
+    /// The bytes a node takes in the tree's table, besides its value.
+    pub const NODE_BYTES: usize = std::mem::size_of::<Node>();
 
     /// Always `false`: a tree has at least its document node.
     #[must_use]
@@ -369,6 +434,17 @@ fn resolve_uri(base: Option<&str>, reference: &str) -> Arc<str> {
 impl TreeSource for Tree {
     fn tree_id(&self) -> TreeId {
         self.mark.id()
+    }
+
+    fn heap_bytes(&self) -> usize {
+        Tree::heap_bytes(self)
+    }
+
+    fn keep_until_dropped(
+        &self,
+        held: Box<dyn std::any::Any + Send + Sync>,
+    ) -> Result<(), Box<dyn std::any::Any + Send + Sync>> {
+        self.kept.set(Kept(held)).map_err(|Kept(held)| held)
     }
 
     fn place(&self) -> Option<&urdr_xdm::Place> {
@@ -1836,6 +1912,7 @@ impl TreeBuilder {
             entity_bases: self.entity_bases,
             unparsed: self.unparsed,
             ids: std::sync::OnceLock::new(),
+            kept: std::sync::OnceLock::new(),
         }))
     }
 }

@@ -257,10 +257,14 @@ impl Outside {
         got
     }
 
-    /// The document node of `uri`, with the memory it holds: counted as
-    /// the file's size, a rough measure of its tree.
+    /// The document node of `uri`, with the memory it holds. While the
+    /// file is read and parsed, the query counts its bytes and an
+    /// estimate of the tree and of what the parser holds meanwhile
+    /// ([`parsing`]), from before the file is read, so a file too large
+    /// for the query's memory is not read at all; once it is parsed, only
+    /// the tree, at its own size ([`urdr_xml_parse::Tree::heap_bytes`]).
     fn parse(&self, uri: &str) -> Result<(NodeHandle, Option<Reservation>), DynamicError> {
-        let (bytes, held) = self.read(uri).map_err(|f| match f {
+        let (bytes, mut held) = self.read(uri, parsing).map_err(|f| match f {
             Failure::BadUri(why) => error("FODC0005", why),
             Failure::Unreadable(why) => error("FODC0002", why),
             Failure::TooLarge(why) => limit(why),
@@ -275,16 +279,31 @@ impl Outside {
         // (`urdr_xq_exec::lend_threads`). The tree is the one a single
         // reader builds, and the threads are back before the run goes on.
         let lent = urdr_xq_exec::lend_threads(divide::threads_for(bytes.len()).saturating_sub(1));
+        if let Some(r) = &mut held {
+            // As many parts as there are readers now.
+            let estimate = urdr_xq_exec::parse_estimate(bytes.len());
+            let parts = if lent.count() > 0 { estimate / 4 } else { 0 };
+            r.resize(
+                bytes.len().saturating_add(estimate).saturating_add(parts),
+                Span::default(),
+            )?;
+        }
         let tree = divide::parse_tree_on(&bytes, options, 1 + lent.count())
             .map_err(|e| error("FODC0002", format!("cannot read '{uri}' as XML: {e}")))?;
         drop(lent);
+        drop(bytes);
+        if let Some(r) = &mut held {
+            r.resize(tree.heap_bytes(), Span::default())?;
+        }
         Ok((tree.root_handle(), held))
     }
 
     /// The bytes of the file `uri`, for `fn:json-doc` and the external
     /// entities of `fn:parse-xml`.
     pub(crate) fn bytes(&self, uri: &str) -> Result<Vec<u8>, DynamicError> {
-        self.read(uri).map(|(bytes, _)| bytes).map_err(text_error)
+        self.read(uri, nothing_more)
+            .map(|(bytes, _)| bytes)
+            .map_err(text_error)
     }
 
     /// The text of the file `uri`, for `fn:unparsed-text`: decoded by its
@@ -302,7 +321,7 @@ impl Outside {
             })?),
             None => None,
         };
-        let (bytes, _held) = self.read(uri).map_err(text_error)?;
+        let (bytes, _held) = self.read(uri, nothing_more).map_err(text_error)?;
         // With no encoding asked for, a file that starts with an XML
         // declaration is read as it declares (one of the heuristics
         // F&O 3.1 section 14.8.5 leaves to the processor).
@@ -322,18 +341,20 @@ impl Outside {
 
     /// Reads the file `uri` if the sandbox allows it, and counts its
     /// bytes against the query's memory until the reservation it gives is
-    /// dropped.
-    fn read(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+    /// dropped, with `more(size)` bytes more for what the caller makes
+    /// of them: counted before a file is read, so one whose size says it
+    /// will not fit is not read.
+    fn read(&self, uri: &str, more: More) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         if is_web_uri(uri) {
-            self.fetch(uri)
+            self.fetch(uri, more)
         } else {
-            self.read_file(uri)
+            self.read_file(uri, more)
         }
     }
 
     /// Fetches `uri` from a host the sandbox opens, and counts its bytes
     /// against the query's memory.
-    fn fetch(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+    fn fetch(&self, uri: &str, more: More) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let max = self.max_bytes.map_or(DEFAULT_MAX_FILE_BYTES, |m| m as u64);
         let fetched = crate::fetch::get(
             &QueryGate { outside: self },
@@ -345,8 +366,14 @@ impl Outside {
         .map_err(|e| Failure::Unreadable(format!("cannot read '{uri}': {}", e.message)))?;
         let reservation = match self.interrupt.get() {
             Some(i) => Some(
-                i.reserve(fetched.bytes.len(), Span::default())
-                    .map_err(Failure::Total)?,
+                i.reserve(
+                    fetched
+                        .bytes
+                        .len()
+                        .saturating_add(more(fetched.bytes.len())),
+                    Span::default(),
+                )
+                .map_err(Failure::Total)?,
             ),
             None => None,
         };
@@ -354,18 +381,23 @@ impl Outside {
     }
 
     /// Reads the file `uri` if the sandbox allows it.
-    fn read_file(&self, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+    fn read_file(&self, uri: &str, more: More) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let path = urdr_xq_exec::file_uri_path(uri).ok_or_else(|| {
             Failure::BadUri(format!(
                 "'{uri}' is not a file URI this server can read: use file:///absolute/path"
             ))
         })?;
-        self.read_path(&path, uri)
+        self.read_path(&path, uri, more)
     }
 
     /// Reads the file `path`, named `uri` in messages, if the sandbox
     /// allows it.
-    fn read_path(&self, path: &Path, uri: &str) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
+    fn read_path(
+        &self,
+        path: &Path,
+        uri: &str,
+        more: More,
+    ) -> Result<(Vec<u8>, Option<Reservation>), Failure> {
         let unreadable = |why: String| Failure::Unreadable(format!("cannot read '{uri}': {why}"));
         // Opened from the allowed folder down without following links, so
         // nothing swapped in since the check can lead out of it.
@@ -390,15 +422,29 @@ impl Outside {
         // Counted with what the query already holds: many files that each
         // fit may not fit together.
         let over = |e: DynamicError| Failure::Total(e);
+        let len = usize::try_from(size).unwrap_or(usize::MAX);
+        let counted = len.saturating_add(more(len));
         let mut reservation = match self.interrupt.get() {
-            Some(i) => Some(
-                i.reserve(usize::try_from(size).unwrap_or(usize::MAX), Span::default())
-                    .map_err(over)?,
-            ),
+            Some(i) => Some(i.reserve(counted, Span::default()).map_err(|e| {
+                match self.max_bytes {
+                    // Said in full when it is what the caller makes of
+                    // the file that does not fit.
+                    Some(max) if counted > len && e.code == "LIMT0001" => {
+                        Failure::TooLarge(format!(
+                            "'{uri}' is {size} bytes; read as XML it takes about {counted} bytes \
+                         of memory, more than the query has left of its limit of {max} bytes"
+                        ))
+                    }
+                    _ => over(e),
+                }
+            })?),
             None => None,
         };
         let cap = self.max_bytes.map_or(u64::MAX, |m| m as u64 + 1);
+        // Room for the whole file at once: a list that grows as it is
+        // read would, for a moment, take half as much again.
         let mut bytes = Vec::new();
+        let _ = bytes.try_reserve_exact(len.saturating_add(1));
         file.take(cap)
             .read_to_end(&mut bytes)
             .map_err(|e| unreadable(e.to_string()))?;
@@ -481,7 +527,7 @@ impl Outside {
             Some(_) => {}
         }
         let name = path.display().to_string();
-        self.read_path(path, &name)
+        self.read_path(path, &name, nothing_more)
             .map(|(bytes, _)| bytes)
             .map_err(|f| match f {
                 Failure::BadUri(why) | Failure::Unreadable(why) => {
@@ -579,6 +625,28 @@ impl Outside {
         self.sandbox
             .rename(&self.access, &self.user, from, to)
             .map_err(|e| write_error(&e))
+    }
+}
+
+/// How many bytes a reader counts besides those of a file, given its
+/// size ([`Outside::read`]).
+type More = fn(usize) -> usize;
+
+/// Nothing besides the file: its bytes are what the caller holds.
+fn nothing_more(_: usize) -> usize {
+    0
+}
+
+/// For a file to be parsed into a tree: an estimate of the tree and of
+/// what the parser holds meanwhile ([`urdr_xq_exec::parse_estimate`]),
+/// and a quarter more for a file large enough to be read in parts side
+/// by side, each part with a table of its own until they are joined.
+fn parsing(len: usize) -> usize {
+    let estimate = urdr_xq_exec::parse_estimate(len);
+    if divide::threads_for(len) > 1 {
+        estimate.saturating_add(estimate / 4)
+    } else {
+        estimate
     }
 }
 

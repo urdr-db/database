@@ -250,6 +250,10 @@ pub(crate) struct Resources {
     /// `Engine::with_query_helper_threads`. With it, how many there are
     /// in all.
     helpers: RwLock<(usize, Arc<urdr_xq_exec::SharedCores>)>,
+    /// The memory all queries and transformations together may hold
+    /// (decision `query-memory-budget`); set by
+    /// `Engine::with_query_memory_budget`. `None` for no such limit.
+    budget: RwLock<Option<Arc<urdr_xq_exec::MemoryBudget>>>,
 }
 
 /// The paths of every collection of the database, as one snapshot shows
@@ -568,6 +572,7 @@ impl Resources {
                 default_helper_threads(),
                 urdr_xq_exec::SharedCores::new(default_helper_threads()),
             )),
+            budget: RwLock::new(None),
         })
     }
 
@@ -586,6 +591,35 @@ impl Resources {
     pub(crate) fn set_helpers(&self, threads: usize) {
         *self.helpers.write().unwrap_or_else(|e| e.into_inner()) =
             (threads, urdr_xq_exec::SharedCores::new(threads));
+    }
+
+    /// The memory all queries share, if it is limited.
+    pub(crate) fn budget(&self) -> Option<Arc<urdr_xq_exec::MemoryBudget>> {
+        self.budget
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Lets all queries together hold `bytes` at most; `None` for no
+    /// such limit. Queries that run now keep the budget they started
+    /// with.
+    pub(crate) fn set_budget(&self, bytes: Option<usize>) {
+        *self.budget.write().unwrap_or_else(|e| e.into_inner()) =
+            bytes.map(urdr_xq_exec::MemoryBudget::new);
+    }
+
+    /// A stop signal for a query or transformation: it fires when
+    /// `deadline` passes, when `cancel` is set, when the query holds
+    /// more than `memory` bytes, or when the queries that run hold all of
+    /// the budget they share.
+    pub(crate) fn interrupt(
+        &self,
+        deadline: Option<std::time::Instant>,
+        cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+        memory: Option<usize>,
+    ) -> urdr_xq_exec::Interrupt {
+        urdr_xq_exec::Interrupt::with_limits(deadline, cancel, memory, self.budget())
     }
 
     /// What queries may reach outside the database.
@@ -1725,7 +1759,11 @@ impl Resources {
                     }
                     out.databases.insert(db, got);
                 }
-                Err(e) if !is_context && e.code != ErrorCode::LIMT0001 => {
+                Err(e)
+                    if !is_context
+                        && e.code != ErrorCode::LIMT0001
+                        && e.code != ErrorCode::LIMT0005 =>
+                {
                     out.failed
                         .insert(db.clone(), available::database_error(&db, &e));
                 }

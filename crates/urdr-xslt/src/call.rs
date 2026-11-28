@@ -274,10 +274,12 @@ pub fn call_transform_kept(
         // with `disable-output-escaping` in effect.
         ignore_disable_output_escaping: false,
         // The static expressions of the stylesheet share the limits of
-        // the call.
+        // the call, but not its count in the budget all queries share:
+        // what they make can stay in the compiled stylesheet the server
+        // keeps for later calls.
         static_host: crate::static_eval::StaticHost {
             transformer: host.static_transformer(),
-            interrupt: interrupt.clone(),
+            interrupt: interrupt.outside_the_budget(),
         },
     };
     let compiled = match host.stylesheets() {
@@ -614,7 +616,9 @@ fn xslt_error(e: XsltError) -> DynamicError {
 }
 
 /// Codes the evaluator raises in Urdr's own namespace.
-const URDR_CODES: &[&str] = &["TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "NIMP0001"];
+const URDR_CODES: &[&str] = &[
+    "TIME0001", "CANC0001", "LIMT0001", "LIMT0002", "LIMT0005", "NIMP0001",
+];
 
 /// A single string option. A node is atomized, as the function
 /// conversion rules do: its string value.

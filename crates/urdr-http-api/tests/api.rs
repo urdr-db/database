@@ -1421,3 +1421,45 @@ async fn the_health_check_is_not_counted() {
     // Only the second request was counted.
     assert_eq!(*seen.lock().unwrap(), [401]);
 }
+
+/// A query that finds the memory all queries share used up answers `503`
+/// with `urdr:LIMT0005` (decision `query-memory-budget`).
+#[tokio::test]
+async fn a_query_over_the_servers_memory_budget_is_503() {
+    let dir = tempfile::tempdir().unwrap();
+    let access = Arc::new(AccessControl::in_memory(
+        ScramCredential::new(PASSWORD, 4096).unwrap(),
+    ));
+    let engine = Engine::open(dir.path(), Arc::clone(&access))
+        .unwrap()
+        .with_query_memory_budget(Some(256 << 10));
+    let api = Api::new(
+        engine.clone(),
+        access,
+        b"fake key".to_vec(),
+        1 << 20,
+        Default::default(),
+    );
+    let s = Setup {
+        _dir: dir,
+        engine,
+        router: api.router(),
+    };
+    let r = query(
+        &s,
+        "application/json",
+        serde_json::json!({
+            "query": "count(reverse(for $i in 1 to 200000 return string($i)))"
+        }),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::SERVICE_UNAVAILABLE, "{}", r.text());
+    assert_eq!(r.json()["code"], "urdr:LIMT0005");
+    let r = query(
+        &s,
+        "application/json",
+        serde_json::json!({"query": "count(1 to 10)"}),
+    )
+    .await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+}

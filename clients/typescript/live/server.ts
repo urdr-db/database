@@ -35,11 +35,12 @@ export function init(): string {
   return dataDir;
 }
 
-/** Starts `urdr serve` on a free port and waits until it listens. */
-export async function serve(dataDir: string): Promise<LiveServer> {
+/** Starts `urdr serve` on a free port and waits until it listens, with
+ * `flags` added to its command line. */
+export async function serve(dataDir: string, flags: string[] = []): Promise<LiveServer> {
   // tei-c.org is a listed schema site, so plain http hints to it are
   // reported for the user to agree to; the tests download nothing.
-  const child = spawn(binary(), ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--allow-schema-host", "tei-c.org"], {
+  const child = spawn(binary(), ["serve", "--data-dir", dataDir, "--listen", "127.0.0.1:0", "--allow-schema-host", "tei-c.org", ...flags], {
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";

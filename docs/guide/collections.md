@@ -169,7 +169,7 @@ answers again.
 Other queries still work, but read every document of the collection:
 `count(collection("library/glossary"))`, or a condition the indexes cannot
 answer such as `contains(@key, "r")`. If those documents would not fit
-in the query memory limit (`--max-query-memory`, 1 GiB by default), the
+in the query memory limit (`--max-query-memory`, 2 GiB by default), the
 query stops before reading with `urdr:LIMT0001`, and the message says so.
 `EXPLAIN` shows which kind you have: a fast lookup shows an `IndexScan`
 with `From` and `Value-index` lines.

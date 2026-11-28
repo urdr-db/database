@@ -67,6 +67,8 @@ impl From<EngineError> for ApiError {
                 "TIME0001" => StatusCode::GATEWAY_TIMEOUT,
                 "CANC0001" => StatusCode::SERVICE_UNAVAILABLE,
                 "LIMT0001" | "LIMT0002" => StatusCode::UNPROCESSABLE_ENTITY,
+                // Busy now, not too large: the request may be sent again.
+                "LIMT0005" => StatusCode::SERVICE_UNAVAILABLE,
                 // RES0003, DOC0001, INDX0001 and the rest: the request.
                 _ => StatusCode::BAD_REQUEST,
             }
