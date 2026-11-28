@@ -166,6 +166,167 @@ impl Marks {
     }
 }
 
+/// The calls of `memo` functions the threads of a run are computing
+/// right now. Threads that come to the same call at the same time would
+/// each compute it, and the calls every turn of a loop makes are the
+/// ones they come to together: the table of a key over a document, the
+/// places of the nodes an `xsl:number` counts. One thread computes such
+/// a table once; four computed it four times, each as long as the one.
+///
+/// So a thread *claims* a call before it computes it, and a thread that
+/// finds the call claimed waits for the result
+/// ([`Shared::claim_memo`]). A claim is the call's hash in a place of
+/// its own: taking and giving one costs two writes there and no lock,
+/// and only for a call whose result the thread does not have, which
+/// costs it a computation anyway. Two calls may come to the same place;
+/// the second is then not claimed, and may be computed twice as before.
+/// Nothing is kept for the claims until the first is taken: a run on
+/// one thread takes none.
+///
+/// A claim says who computes, never what the result is: a thread that
+/// waited takes the result from the run's table as any thread does, and
+/// computes the call itself when none came (the thread that had the
+/// claim keeps a small result to itself, or failed, or gave the claim
+/// up because it had to wait itself, [`Shared::release_claims`]).
+#[derive(Default)]
+pub(crate) struct Claims {
+    /// The hash of the call claimed in each place, zero for none.
+    places: std::sync::OnceLock<Box<[std::sync::atomic::AtomicU64]>>,
+    /// How many threads sleep until a claim is given up.
+    sleeping: std::sync::atomic::AtomicUsize,
+    lock: std::sync::Mutex<()>,
+    given_up: std::sync::Condvar,
+}
+
+impl Claims {
+    const PLACES: usize = 256;
+    /// How often a thread that finds a call claimed looks again before
+    /// it sleeps: a small result is there, or kept by its thread, within
+    /// microseconds, sooner than a sleeping thread is woken.
+    const LOOKS: u32 = 400;
+    /// How long a sleeping thread sleeps before it looks at the stop
+    /// signal of its query, and how many times at most: after that it
+    /// computes the call itself. Nothing should come to that (a thread
+    /// that must wait gives its claims up first), but a query never
+    /// hangs on a claim.
+    const NAP: std::time::Duration = std::time::Duration::from_millis(20);
+    const NAPS: u32 = 250;
+    /// How many times a thread waits for the same call: when the claim
+    /// was given up with no result in the run's table, another thread
+    /// that waited may have taken it.
+    const ROUNDS: u32 = 3;
+
+    /// The place of the call `key` and what is written there for it:
+    /// the same on every thread, and never zero.
+    fn place(key: &MemoKey) -> (usize, u64) {
+        use std::hash::Hash;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        key.hash(&mut hasher);
+        let hash = hasher.finish();
+        let place = usize::try_from(hash >> 8).unwrap_or(usize::MAX) % Self::PLACES;
+        (place, hash | 1)
+    }
+
+    /// Gives up the claim `tag` in `place`, if it is still there, and
+    /// wakes the threads that sleep until one is given up.
+    fn give_up(&self, place: usize, tag: u64) {
+        use std::sync::atomic::Ordering::SeqCst;
+        if let Some(at) = self.places.get().and_then(|places| places.get(place)) {
+            let _ = at.compare_exchange(tag, 0, SeqCst, SeqCst);
+        }
+        if self.sleeping.load(SeqCst) > 0 {
+            // Under the lock: a thread that has seen the claim and not
+            // yet slept sleeps before this is told.
+            drop(self.lock.lock());
+            self.given_up.notify_all();
+        }
+    }
+
+    /// Waits until the claim `tag` is no longer in `at`, or long enough:
+    /// `false` if it is still there.
+    ///
+    /// # Errors
+    /// The stop error of the query.
+    fn wait(
+        &self,
+        at: &std::sync::atomic::AtomicU64,
+        tag: u64,
+        interrupt: &crate::Interrupt,
+        span: Span,
+    ) -> R<bool> {
+        use std::sync::atomic::Ordering::{Relaxed, SeqCst};
+        for _ in 0..Self::LOOKS {
+            if at.load(Relaxed) != tag {
+                return Ok(true);
+            }
+            std::hint::spin_loop();
+        }
+        let mut lock = self
+            .lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sleeping.fetch_add(1, SeqCst);
+        let mut out = Ok(false);
+        for _ in 0..Self::NAPS {
+            if at.load(SeqCst) != tag {
+                out = Ok(true);
+                break;
+            }
+            lock = self
+                .given_up
+                .wait_timeout(lock, Self::NAP)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .0;
+            if let Err(stopped) = interrupt.look(span) {
+                out = Err(stopped);
+                break;
+            }
+        }
+        self.sleeping.fetch_sub(1, SeqCst);
+        out
+    }
+}
+
+/// What a thread found when it came to a call of a `memo` function it
+/// has no result for ([`Shared::claim_memo`]).
+pub(crate) enum Claimed {
+    /// Another thread computed the call meanwhile: this is its result.
+    Found(Sequence),
+    /// The call is this thread's to compute, until this is dropped.
+    Mine(Claim),
+    /// The thread computes the call without a claim: no other thread
+    /// reads the run's tables, or the call's place is taken.
+    Free,
+}
+
+/// A thread's claim to a call of a `memo` function, given up when this
+/// is dropped: after the result is kept, or when the computation failed.
+pub(crate) struct Claim {
+    wide: Arc<Wide>,
+    held: Rc<RefCell<Vec<(usize, u64)>>>,
+    place: usize,
+    tag: u64,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        // Not there when the thread gave its claims up meanwhile
+        // ([`Shared::release_claims`]): another thread may have the
+        // claim now.
+        let at = {
+            let mut held = self.held.borrow_mut();
+            let at = held.iter().rposition(|c| *c == (self.place, self.tag));
+            if let Some(at) = at {
+                held.swap_remove(at);
+            }
+            at
+        };
+        if at.is_some() {
+            self.wide.claims.give_up(self.place, self.tag);
+        }
+    }
+}
+
 fn sent_memo_key(key: &MemoKey) -> SentMemoKey {
     let items = key.2.iter().map(|item| match item {
         MemoItem::End => MemoItem::End,
@@ -293,6 +454,8 @@ pub(crate) struct Wide {
     memos: Held<HashMap<SentMemoKey, SentSequence>>,
     /// The calls that may have a result in `memos`.
     memo_marks: Marks,
+    /// The calls of `memo` functions being computed right now.
+    claims: Claims,
     /// The loops that went on alone when they were divided, and those
     /// that were found to gain, by where their turns are kept
     /// ([`Shared::goes_alone`], [`Shared::gains`]).
@@ -408,6 +571,9 @@ pub(crate) struct Shared {
     /// the thread keeps it to itself: if not, it is as it is in the
     /// run's table ([`Wide::memos`]), or will be once the run is open.
     memo: Rc<RefCell<HashMap<MemoKey, (Sequence, bool)>>>,
+    /// The claims this thread has to calls of `memo` functions it is
+    /// computing ([`Claims`]): the place and the hash of each.
+    claimed: Rc<RefCell<Vec<(usize, u64)>>>,
     /// The expressions `xpath:evaluate` compiled that this thread has
     /// kept or read so far ([`Wide::compiled`]).
     compiled: Rc<RefCell<HashMap<String, Item>>>,
@@ -545,6 +711,7 @@ impl Shared {
             ft: Held::default(),
             memos: Held::default(),
             memo_marks: Marks::default(),
+            claims: Claims::default(),
             alone: Marks::default(),
             gains: Marks::default(),
             result_documents: Held::default(),
@@ -696,6 +863,7 @@ impl Shared {
             depth: Rc::default(),
             guards: Rc::default(),
             memo: Rc::default(),
+            claimed: Rc::default(),
             compiled: Rc::default(),
             crossed: Rc::default(),
             traces: Rc::default(),
@@ -816,6 +984,89 @@ impl Shared {
         other
     }
 
+    /// Before this thread computes the call `key` of a `memo` function
+    /// it has no result for: claims the call, or waits for the thread
+    /// that has claimed it and takes its result ([`Claims`]). Nothing to
+    /// do in a run no other thread reads.
+    ///
+    /// # Errors
+    /// The stop error of the query, for a thread that waited.
+    pub(crate) fn claim_memo(
+        &self,
+        key: &MemoKey,
+        interrupt: &crate::Interrupt,
+        span: Span,
+    ) -> R<Claimed> {
+        use std::sync::atomic::Ordering::SeqCst;
+        if !self.is_open() {
+            return Ok(Claimed::Free);
+        }
+        let claims = &self.wide.claims;
+        let places = claims
+            .places
+            .get_or_init(|| (0..Claims::PLACES).map(|_| Default::default()).collect());
+        let (place, tag) = Claims::place(key);
+        let Some(at) = places.get(place) else {
+            return Ok(Claimed::Free);
+        };
+        for round in 0..=Claims::ROUNDS {
+            match at.compare_exchange(0, tag, SeqCst, SeqCst) {
+                Ok(_) => {
+                    // The thread that had the claim may have kept its
+                    // result since this one last looked.
+                    if round > 0
+                        && let Some(found) = self.memo(key)
+                    {
+                        claims.give_up(place, tag);
+                        return Ok(Claimed::Found(found));
+                    }
+                    self.claimed.borrow_mut().push((place, tag));
+                    return Ok(Claimed::Mine(Claim {
+                        wide: Arc::clone(&self.wide),
+                        held: Rc::clone(&self.claimed),
+                        place,
+                        tag,
+                    }));
+                }
+                // Another call is there, or this thread's own claim: a
+                // call inside a computation of the same call never
+                // ends, and is not waited for either.
+                Err(other)
+                    if other != tag
+                        || round == Claims::ROUNDS
+                        || self.claimed.borrow().contains(&(place, tag)) =>
+                {
+                    return Ok(Claimed::Free);
+                }
+                Err(_) => {}
+            }
+            let given_up = claims.wait(at, tag, interrupt, span)?;
+            if let Some(found) = self.memo(key) {
+                return Ok(Claimed::Found(found));
+            }
+            if !given_up {
+                // Waited long enough.
+                break;
+            }
+        }
+        Ok(Claimed::Free)
+    }
+
+    /// Gives up the claims this thread has, before it waits for another
+    /// thread: the thread it waits for may itself be waiting for one of
+    /// the calls. The computations go on when the wait is over, and
+    /// their results are kept as ever; a thread that waited for one
+    /// computes the call itself.
+    pub(crate) fn release_claims(&self) {
+        if self.claimed.borrow().is_empty() {
+            return;
+        }
+        let held = std::mem::take(&mut *self.claimed.borrow_mut());
+        for (place, tag) in held {
+            self.wide.claims.give_up(place, tag);
+        }
+    }
+
     /// What this thread keeps for program `p` of the run.
     fn local(&self, p: usize) -> Local {
         let mut locals = self.locals.borrow_mut();
@@ -876,6 +1127,11 @@ impl Query<'_> {
     pub(crate) fn come_to_front(&self, span: Span) -> R<()> {
         if !self.apart.records() {
             return Ok(());
+        }
+        if self.apart.is_behind() {
+            // The thread at the front may be waiting for a call this
+            // thread has claimed.
+            self.release_claims();
         }
         self.apart.come_to_front(self.ctx, span)
     }
@@ -1084,11 +1340,16 @@ impl Seed {
 
 impl Cx<'_> {
     /// What another thread needs to go on from here, in a call whose
-    /// frame is `frame`, with the turns of the loop at `under`. The
-    /// values are sent as part of `sending`.
+    /// frame is `frame`, with the turns of the loop at `under`, which
+    /// read the places `reads` of the frame and no other that is filled
+    /// yet ([`crate::steps::Turn::reads`]). The values are sent as part
+    /// of `sending`; a variable the turns do not read is not sent, and
+    /// is empty for the other thread: the call may hold sequences as
+    /// long as its whole input, and every thread would read each.
     pub(crate) fn seed<'s>(
         &'s self,
         frame: &'s [Sequence],
+        reads: &[usize],
         under: urdr_xdm::Place,
         sending: &mut Sending<'s>,
     ) -> Seed {
@@ -1121,7 +1382,17 @@ impl Cx<'_> {
                     )
                 })
                 .collect(),
-            frame: frame.iter().map(|v| v.to_sent_in(sending)).collect(),
+            frame: frame
+                .iter()
+                .enumerate()
+                .map(|(place, v)| {
+                    if reads.binary_search(&place).is_ok() {
+                        v.to_sent_in(sending)
+                    } else {
+                        SentSequence::empty()
+                    }
+                })
+                .collect(),
             stack: crate::stack::used(),
             under,
         }
@@ -5823,6 +6094,87 @@ mod tests {
         );
         assert_eq!(text(&third.memo(&key(9)).unwrap()), text(&string("ninth")));
         assert_eq!(own.memos.lock().len(), 2);
+    }
+
+    /// A thread that comes to a call of a `memo` function another
+    /// thread is computing waits for that thread's result and takes it
+    /// from the run's table. A thread does not wait for itself, takes
+    /// no claim in a run no other thread reads, and gives its claims up
+    /// before it waits for another thread.
+    #[test]
+    fn a_memo_call_another_thread_computes_is_waited_for() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let span = Span { start: 0, end: 0 };
+        let plan = Op {
+            kind: OpKind::Empty,
+            span,
+        };
+        let context = DynamicContext::default();
+        let (_, cx) = start(&plan, &context, Rc::default()).unwrap();
+        let string = |s: &str| Sequence::one(Item::Atomic(AtomicValue::string(s)));
+        let text = |s: &Sequence| s.iter().map(|i| format!("{i:?}")).collect::<String>();
+        let key = |function: usize| -> MemoKey { (0, function, vec![MemoItem::End]) };
+        let own = &cx.q.shared;
+        let interrupt = &context.interrupt;
+        let claimed_in = |key: &MemoKey| {
+            let (place, _) = Claims::place(key);
+            own.wide.claims.places.get().unwrap()[place].load(SeqCst)
+        };
+        assert!(matches!(
+            own.claim_memo(&key(1), interrupt, span),
+            Ok(Claimed::Free)
+        ));
+        assert!(own.wide.claims.places.get().is_none());
+        own.open();
+        let Ok(Claimed::Mine(claim)) = own.claim_memo(&key(1), interrupt, span) else {
+            panic!("the call is no one's yet");
+        };
+        assert_eq!(claimed_in(&key(1)), Claims::place(&key(1)).1);
+        // A call inside the computation of the same call.
+        assert!(matches!(
+            own.claim_memo(&key(1), interrupt, span),
+            Ok(Claimed::Free)
+        ));
+        // Another thread comes to the call, and sleeps until this one
+        // has kept its result and given the claim up.
+        let waited = std::thread::scope(|threads| {
+            let wide = Arc::clone(&own.wide);
+            let interrupt = interrupt.clone();
+            let other = threads.spawn(move || {
+                let other = Shared::of(wide, Rc::default());
+                match other.claim_memo(&key(1), &interrupt, span) {
+                    Ok(Claimed::Found(found)) => {
+                        found.iter().map(|i| format!("{i:?}")).collect::<String>()
+                    }
+                    Ok(Claimed::Mine(_)) => "claimed".into(),
+                    Ok(Claimed::Free) => "free".into(),
+                    Err(_) => "stopped".into(),
+                }
+            });
+            while own.wide.claims.sleeping.load(SeqCst) == 0 {
+                std::thread::yield_now();
+            }
+            assert!(own.keep_memo(key(1), string("first"), false).is_none());
+            drop(claim);
+            other.join().unwrap()
+        });
+        assert_eq!(waited, text(&string("first")));
+        assert_eq!(claimed_in(&key(1)), 0);
+        // A thread that has to wait gives its claims up; the thread that
+        // takes one of them keeps it when the first computation ends.
+        let Ok(Claimed::Mine(claim)) = own.claim_memo(&key(2), interrupt, span) else {
+            panic!("the call is no one's yet");
+        };
+        own.release_claims();
+        assert_eq!(claimed_in(&key(2)), 0);
+        let other = Shared::of(Arc::clone(&own.wide), Rc::default());
+        let Ok(Claimed::Mine(theirs)) = other.claim_memo(&key(2), interrupt, span) else {
+            panic!("the call was given up");
+        };
+        drop(claim);
+        assert_eq!(claimed_in(&key(2)), Claims::place(&key(2)).1);
+        drop(theirs);
+        assert_eq!(claimed_in(&key(2)), 0);
     }
 
     /// What a thread keeps for a program of its run is the same each

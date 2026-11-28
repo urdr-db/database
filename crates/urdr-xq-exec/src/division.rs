@@ -56,7 +56,12 @@
 //!   an earlier turn has the result: if one has, the turn is put back
 //!   where it was before the call. A step that needs the front fails
 //!   inside such a computation, which is then made again at the front.
-//!   The caller is [`crate::functions::call_declared`].
+//!   The caller is [`crate::functions::call_declared`]. The threads do
+//!   not each make the computation that all of them come to: the first
+//!   claims the call and the others wait for its result
+//!   ([`crate::eval::Claims`]). That wait may be for a later turn, so a
+//!   thread gives its claims up before it waits for the front: the
+//!   thread it would wait for may be waiting for one of them.
 //! - **Leaving.** When a turn fails or the taker has enough, the later
 //!   turns are no longer wanted ([`crate::Left`]): their threads stop at
 //!   their next look at the clock and what they recorded is dropped. A
@@ -1194,9 +1199,12 @@ impl<'a> Run<'a> {
             let q = std::rc::Rc::clone(&self.cx.q);
             let mut sending = q.sending();
             let sent = items.to_sent_in(&mut sending);
-            let seed = self
-                .cx
-                .seed(self.frame_of_call(), under.clone(), &mut sending);
+            let seed = self.cx.seed(
+                self.frame_of_call(),
+                &each.turn.reads,
+                under.clone(),
+                &mut sending,
+            );
             (Arc::new(seed), sent)
         };
         let items = items.as_slice();
@@ -1673,8 +1681,8 @@ fn help(own: &mut Own, job: &Job) {
     let (shared, ctx) = (&own.shared, &own.ctx);
     let each = each.each();
     // What the thread that came to the loop sent, as values of this
-    // thread: the variables of the call, and each turn's item when the
-    // turn is taken. A long sequence this thread has read for an earlier
+    // thread: the variables of the call that the turns read, and each
+    // turn's item when the turn is taken. A long sequence this thread has read for an earlier
     // loop is the one it has ([`urdr_xdm::Crossed`]).
     let crossed = std::rc::Rc::clone(&shared.crossed);
     let mut reading = Reading::with(&crossed);

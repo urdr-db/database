@@ -655,6 +655,71 @@ fn a_memo_computation_that_needs_the_front_is_made_there() {
     assert_eq!(traces, ["before: 1", "before: 2", "before: 0"]);
 }
 
+/// A table every turn of a loop needs is one call of a `memo` function
+/// that the threads come to together: one of them computes it, and the
+/// others wait for that result. The same holds for a result that is
+/// computed from the result of another call, which one thread may be at
+/// when another needs it.
+#[test]
+fn a_table_every_turn_needs_is_the_same_on_every_thread() {
+    let q = format!(
+        "{MEMO} local:table($n) {{
+           map:merge(for $i in 1 to $n return map:entry($i, $i * $i mod 97))
+         }};
+         {MEMO} local:upto($k) {{
+           if ($k le 1) then 1
+           else (local:upto($k - 1) + local:table(3000)($k)) mod 1000003
+         }};
+         declare function local:each($s) {{
+           for $x in $s
+           return local:table(3000)($x) + local:upto($x mod 40 + 1) + {WORK}
+         }};
+         (sum(local:each(1 to 400)), count(distinct-values(local:each(1 to 60))))"
+    );
+    let (result, traces) = same_as_ever(&q);
+    let result = result.unwrap();
+    assert_eq!(result.lines().count(), 2, "{result}");
+    assert!(traces.is_empty());
+}
+
+/// A thread that runs turns apart is sent the variables of the call
+/// that its turns read, however they read them: in the turn itself, in
+/// a loop or a predicate inside it, through a function item made before
+/// the loop. A variable no turn reads is not sent, and a turn finds
+/// every other as one thread does.
+#[test]
+fn a_turn_reads_the_variables_of_its_call_on_every_thread() {
+    let q = format!(
+        "declare function local:each($s, $a, $unread, $b) {{
+           let $long := (1 to 20000) ! string(.)
+           let $c := $a * 2
+           let $f := function($v) {{ $v + $b }}
+           let $d := <d n='{{$b}}'/>
+           for $x at $p in $s
+           let $inner := $c + $x
+           return (
+             $inner + $a + $f($p) + {WORK},
+             (for $y in 1 to 3 return $y * $c)[. gt $b],
+             string($d/@n),
+             count($s[. le $x])
+           )
+         }};
+         let $all := local:each(1 to 300, 7, (1 to 1000) ! <u/>, 5)
+         return (
+           count($all),
+           sum($all[. instance of xs:integer]),
+           $all[position() = (1, 2, 3, 4, 5, 6, last())]
+         )"
+    );
+    let (result, _) = same_as_ever(&q);
+    let result = result.unwrap();
+    let lines: Vec<&str> = result.lines().collect();
+    // Six items a turn: a sum, 14, 28 and 42, the attribute, a count.
+    assert_eq!(lines[0], "1800", "{result}");
+    assert_eq!(&lines[3..7], ["14", "28", "42", "\"5\""], "{result}");
+    assert_eq!(lines[8], "300", "{result}");
+}
+
 /// A `memo` computation that fails ahead of its turn fails where one
 /// thread would have it fail, and a turn that catches the error goes on.
 #[test]

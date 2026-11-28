@@ -741,6 +741,14 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
     let Some(key) = key else {
         return invoke(f, body, args, cx, span);
     };
+    // Another thread of the run may be computing this very call: its
+    // result is waited for, not computed again
+    // ([`crate::eval::Claims`]).
+    let _claim = match cx.q.claim_memo(&key, &cx.q.ctx.interrupt, span)? {
+        crate::eval::Claimed::Found(found) => return Ok(returned(&found)),
+        crate::eval::Claimed::Mine(claim) => Some(claim),
+        crate::eval::Claimed::Free => None,
+    };
     let always = f.memo == urdr_xq_plan::Memo::Always;
     let kept = |out: &Returned| match out {
         Returned::Single(None) => Sequence::empty(),
@@ -766,7 +774,9 @@ pub(crate) fn call_declared(i: usize, args: Vec<Sequence>, cx: &Cx<'_>, span: Sp
             Ok(out) => {
                 // It made nodes or wrote something: it is the call's
                 // result only if no earlier turn has one. What it wrote
-                // is held back until that is known.
+                // is held back until that is known. The thread at the
+                // front may be waiting for a call this one has claimed.
+                cx.q.release_claims();
                 let held =
                     cx.q.apart()
                         .come_to_front_holding(mark.given, cx.q.ctx, span)?;
