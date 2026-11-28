@@ -103,13 +103,26 @@ Unicode digit family (`01`, `#,##0`, `١`), `a`/`A` letters, `i`/`I` Roman
 numerals, `w`/`W`/`Ww` words, `n`/`N`/`Nn` names, `o` for ordinals, and
 a width such as `,3-3`.
 
+A name shorter than the least width is padded with spaces (`[MNn,6-9]`
+gives `May   `). The a.m./p.m. marker is not: `[PNn,3-3]` gives `Am`.
+A timezone with a greatest width under four and no other format shows
+that many digits of the hours, and the minutes when they are not zero:
+`[z,2-2]` gives `GMT-05` and `GMT+05:30`, `[z,1-1]` gives `GMT-5`. With a
+greatest width of four or more, or a least width alone, it is hours and
+minutes, as `[z]` alone (`[z,2-6]` gives `GMT-05:00`). The specification
+leaves both open (decision `tests-against-the-standard`).
+
 `fn:format-integer` spells numbers in English, German, French and Italian
 (`format-integer(2, 'Ww;o', 'fr')` is `Deuxième`); another language falls
 back to English. German numbers of a million and more are written with
 separate words (`zwei Millionen einhundert...`), and an Italian ordinal
 also takes a CLDR rule set name (`;o(%spellout-ordinal-feminine)` gives
 `prima`). The token `一` writes Japanese kanji numerals (二千二十五),
-up to 10^16, after which it falls back to digits.
+up to 10^16, after which it falls back to digits. The token `α` counts
+the 25 code points from α to ω, the final sigma `ς` among them (18 is
+`ς`), as other processors do; with a Greek language (`el`) it is the
+alphabet of 24 letters (18 is `σ`). The same holds for `xsl:number`
+(decision `greek-numbering-final-sigma`).
 
 A token that is a numbered Unicode symbol for one selects that symbol
 sequence, with zero where Unicode has a symbol for it: circled digits `①`
