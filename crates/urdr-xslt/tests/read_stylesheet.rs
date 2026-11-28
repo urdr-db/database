@@ -76,6 +76,36 @@ fn use_when_drops_declarations() {
 }
 
 #[test]
+fn use_when_drops_a_top_level_element_in_no_namespace() {
+    let sheet = |data: &str| {
+        format!(
+            r#"<xsl:stylesheet {XSL} version="3.0">
+                 <xsl:param name="debug" static="yes" select="false()"/>
+                 {data}
+                 <xsl:template name="a"/>
+               </xsl:stylesheet>"#
+        )
+    };
+    // Switched off, the element is not there, so its missing namespace is
+    // no error (XSLT 3.0, section 3.13.1).
+    let s = read(&sheet(r#"<data xsl:use-when="$debug"><item/></data>"#)).unwrap();
+    assert_eq!(names(&s), vec![("param", 0), ("template", 0)]);
+    // Kept, it is the error it was.
+    assert_eq!(
+        code(&sheet(r#"<data xsl:use-when="not($debug)"/>"#)),
+        "XTSE0130"
+    );
+    assert_eq!(code(&sheet("<data/>")), "XTSE0130");
+    // `use-when` in no namespace is the attribute of XSLT elements only.
+    assert_eq!(code(&sheet(r#"<data use-when="false()"/>"#)), "XTSE0130");
+    // An error in the attribute itself is still reported.
+    assert_eq!(
+        code(&sheet(r#"<data xsl:use-when="$nothing"/>"#)),
+        "XPST0008"
+    );
+}
+
+#[test]
 fn shadow_attributes_take_static_values() {
     // The shadow attribute `_name` names the template from a static variable.
     let s = read(&format!(

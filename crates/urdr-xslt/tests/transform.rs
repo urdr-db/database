@@ -808,6 +808,55 @@ fn on_completion_has_no_focus() {
 }
 
 #[test]
+fn a_global_variable_s_name_bound_again_in_its_declaration() {
+    // `for`, `let`, a quantifier and the parameter of an inline function
+    // bind the name anew, so the reference is not to the global variable.
+    let body = r#"<xsl:variable name="i" select="for $i in 1 to 3 return $i * 2"/>
+        <xsl:variable name="j" select="let $j := 5, $j := $j + 1 return $j"/>
+        <xsl:variable name="k" select="some $k in (1, 2) satisfies $k = 2"/>
+        <xsl:variable name="f" select="function($f) { $f + 1 }"/>
+        <xsl:variable name="g" select="(1 to 3)[for $g in . return $g mod 2 = 1]"/>
+        <xsl:template match="/">{$i}|{$j}|{$k}|{$f(1)}|{$g}</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "2 4 6|6|true|2|1 3");
+    // So do a local variable and a parameter of xsl:iterate, for what
+    // follows them.
+    let body = r#"<xsl:variable name="v"><xsl:variable name="v" select="1"/><b><xsl:value-of select="$v + 1"/></b></xsl:variable>
+        <xsl:variable name="n"><xsl:iterate select="1 to 3"><xsl:param name="n" select="0"/><xsl:on-completion>{$n}</xsl:on-completion><xsl:next-iteration><xsl:with-param name="n" select="$n + ."/></xsl:next-iteration></xsl:iterate></xsl:variable>
+        <xsl:template match="/">{$v}|{$n}</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "2|6");
+    // A name bound that way makes no dependency between two global
+    // variables: $a does not need $b here.
+    let body = r#"<xsl:variable name="a" select="for $b in 1 to 2 return $b"/>
+        <xsl:variable name="b" select="$a ! (. * 10)"/>
+        <xsl:template match="/">{$a}|{$b}</xsl:template>"#;
+    assert_eq!(run(body, "<a/>"), "1 2|10 20");
+    // Outside the part the binding governs, the name is the global
+    // variable, which is not in scope in its own declaration.
+    for select in [
+        "(for $v in 1 return $v), $v",
+        "let $v := $v return 1",
+        "some $v in $v satisfies true()",
+        "function($x) { $v }",
+    ] {
+        let body = format!(
+            r#"<xsl:variable name="v" select="{select}"/><xsl:template match="/">x</xsl:template>"#
+        );
+        assert_eq!(error(&body, "<a/>"), "XPST0008", "{select}");
+    }
+    let body = r#"<xsl:variable name="w"><xsl:value-of select="$w"/><xsl:variable name="w" select="1"/></xsl:variable>
+        <xsl:template match="/">x</xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XPST0008");
+    let body = r#"<xsl:variable name="w"><b><xsl:variable name="w" select="1"/></b><xsl:value-of select="$w"/></xsl:variable>
+        <xsl:template match="/">x</xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XPST0008");
+    // A circle through a reference that is free stays one.
+    let body = r#"<xsl:variable name="p" select="$q"/>
+        <xsl:variable name="q" select="for $x in 1 return $p"/>
+        <xsl:template match="/">{$p}</xsl:template>"#;
+    assert_eq!(error(body, "<a/>"), "XTDE0640");
+}
+
+#[test]
 fn error_codes_of_the_xslt_specification() {
     // A global variable used in its own declaration is out of scope.
     assert_eq!(
