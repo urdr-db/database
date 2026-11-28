@@ -668,6 +668,8 @@ pub(crate) fn walked(op: &Op) -> bool {
         if args.len() == 1 && is_attributes_first(function))
         || matches!(&op.kind, OpKind::DocumentConstructor { copy, .. }
             if copy.preserve && copy.inherit)
+        || matches!(&op.kind, OpKind::TransformWith { modify, copy, .. }
+            if matches!(modify.kind, OpKind::Empty) && copy.preserve)
 }
 
 /// Whether `op` is a node constructor that [`Builder::walk`] builds into
@@ -1415,6 +1417,31 @@ impl<'c> Builder<'c> {
                     && scope.strip_keeps_ids == self.keep_ids))
     }
 
+    /// The mode under which one copy of a node into the open node leaves
+    /// what two copies leave: the copy `transform with {}` makes in code
+    /// under `scope`, and then the copy of that copy into the open node.
+    /// The first copy keeps the types only where the copies of copy
+    /// clauses follow the construction mode
+    /// ([`urdr_xq_plan::StaticScope::typed_copy_clauses`]) and the mode
+    /// is `preserve`. A copy under `preserve` keeps what the node has, so
+    /// with one such copy the other one decides; two copies that both
+    /// lose the types keep the ID properties only if both keep them.
+    fn copied_twice(&self, scope: &urdr_xq_plan::StaticScope) -> (bool, bool) {
+        let first = if scope.typed_copy_clauses {
+            (!scope.construction_strip, scope.strip_keeps_ids)
+        } else {
+            (false, false)
+        };
+        let second = (self.preserve, self.keep_ids);
+        if second.0 {
+            first
+        } else if first.0 {
+            second
+        } else {
+            (false, first.1 && second.1)
+        }
+    }
+
     /// Starts a document node as the root of the tree, for a document
     /// constructor written at `span`.
     pub(crate) fn document_opens(&mut self, span: Span) -> R<()> {
@@ -1608,6 +1635,68 @@ impl<'c> Builder<'c> {
                         .map_err(|e| placed(e, cx, outer))?;
                     self.lead_closes(open);
                     Ok(())
+                }
+                // `base transform with {}` gives a copy of each node of
+                // `base`, and the content of a constructor copies that
+                // copy. The node is copied here once instead, as the
+                // two copies in turn would leave it
+                // ([`Self::copied_twice`]). `xsl:copy-of` is written
+                // that way.
+                OpKind::TransformWith {
+                    base,
+                    modify,
+                    copy: within,
+                } if matches!(modify.kind, OpKind::Empty)
+                    && within.preserve
+                    && !self.frames.is_empty() =>
+                {
+                    let items = crate::eval::values(base, cx)?;
+                    if items.iter().any(|i| !matches!(i, Item::Node(_))) {
+                        return Err(DynamicError::w3c(
+                            "XUTY0013",
+                            "a copy source must be exactly one node",
+                            base.span,
+                        ));
+                    }
+                    let mode = self.copied_twice(cx.scope());
+                    let outside = self.set_mode(mode);
+                    let mut added = Ok(());
+                    for item in items {
+                        added = match item {
+                            // An attribute a lead holds is copied when
+                            // the lead ends, under the mode of that
+                            // time: it is copied apart first, as it
+                            // was, where that is another mode.
+                            Item::Node(n)
+                                if mode != outside
+                                    && n.kind() == NodeKind::Attribute
+                                    && self.leads != 0
+                                    && self.frames.last().is_some_and(|f| f.lead.is_some()) =>
+                            {
+                                let copied = if cx.scope().typed_copy_clauses {
+                                    deep_copy(&n, *within, cx, base.span)
+                                } else {
+                                    untyped_copy(&n, *within, cx, base.span)
+                                };
+                                copied.and_then(|n| {
+                                    self.item(Item::Node(n), previous_atomic, copy, at)
+                                        .map_err(|e| placed(e, cx, outer))
+                                })
+                            }
+                            item => {
+                                // The copy would have been a tree of
+                                // its own.
+                                urdr_xdm::Place::skip();
+                                self.item(item, previous_atomic, copy, at)
+                                    .map_err(|e| placed(e, cx, outer))
+                            }
+                        };
+                        if added.is_err() {
+                            break;
+                        }
+                    }
+                    self.set_mode(outside);
+                    added
                 }
                 OpKind::Call { function, args }
                     if args.len() == 1

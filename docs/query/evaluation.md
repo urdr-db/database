@@ -1259,6 +1259,22 @@ own in between, when the namespaces of a copy are kept and inherited
 value of its own first, so that nothing of a body that fails is left in
 the open node.
 
+`base transform with {}` found there, with no update and under
+`copy-namespaces preserve`, copies each node of `base` into the open
+node once. Its value is a copy of each node as a tree of its own, and
+the content of a constructor copies its nodes, so a node used to be
+copied twice. `xsl:copy-of` is written that way. The one copy is made
+under the construction mode the two copies would leave together
+(`Builder::copied_twice`): a copy under `preserve` keeps what the node
+has, so with one such copy the mode of the other decides, and two copies
+that both lose the types keep the ID properties only if both keep them.
+The first copy follows the construction mode only for XSLT; in XQuery
+the copy of a copy clause is untyped. Every item of `base` must be a
+node (`XUTY0013`) before the first one is added, as before. An attribute
+that `urdr:attributes-first` holds back is added later, under the mode
+of the constructor, so where the two modes differ it is still copied
+apart first.
+
 These operators have steps: literals, local variables, global and
 external variables, the context item, axis steps with their predicates,
 paths, filters, the comma, conditionals, `and`, `or`, `fn:not`, `fn:boolean`,
