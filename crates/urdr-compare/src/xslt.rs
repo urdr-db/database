@@ -127,9 +127,12 @@ pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), E
     });
     let context_item = match &job.source {
         Some(source) => {
-            Some(Item::Node(files.doc(&file_uri(source)).map_err(|e| {
-                Error(format!("cannot read {}: {e}", source.display()))
-            })?))
+            // The source is read before the transformation starts, so
+            // the threads the transformation may use are free for it.
+            let threads = job.cores.map_or(1, std::num::NonZeroUsize::get);
+            Some(Item::Node(files.read(&file_uri(source), threads).map_err(
+                |e| Error(format!("cannot read {}: {e}", source.display())),
+            )?))
         }
         None => None,
     };
@@ -249,8 +252,10 @@ impl urdr_xml_parse::EntityResolver for Files {
     }
 }
 
-impl AvailableDocuments for Files {
-    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+impl Files {
+    /// The document at `uri`, read on up to `threads` threads if it is
+    /// not read yet.
+    fn read(&self, uri: &str, threads: usize) -> Result<NodeHandle, DynamicError> {
         if let Some(node) = self.doc_at_hand(uri) {
             return Ok(node);
         }
@@ -271,11 +276,19 @@ impl AvailableDocuments for Files {
             resolver: Some(self as &dyn urdr_xml_parse::EntityResolver),
             ..ParseOptions::default()
         };
-        let tree = urdr_xslt::parse_source(&bytes, options, &self.space)
+        let tree = urdr_xslt::parse_source_on(&bytes, options, &self.space, threads)
             .map_err(|e| error("FODC0002", format!("cannot parse '{uri}': {e}")))?;
         parsed.insert(file, Arc::clone(&tree));
         self.give(uri, &tree);
         Ok(tree.root_handle())
+    }
+}
+
+impl AvailableDocuments for Files {
+    /// A document the transformation asks for is read on the thread that
+    /// asks: the other threads of the run are the run's.
+    fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
+        self.read(uri, 1)
     }
 
     fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {
