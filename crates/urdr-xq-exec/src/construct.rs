@@ -626,8 +626,8 @@ fn copied_declarations(
             bind(&mut changed, prefix, uri);
         }
     }
-    for (p, u) in &changed {
-        bind(real, p, u);
+    for binding in &changed {
+        bind_shared(real, binding);
     }
     changed
 }
@@ -740,9 +740,28 @@ fn lookup<'s>(scope: &'s [Binding], prefix: &str) -> Option<&'s str> {
         .map(|(_, u)| &**u)
 }
 
+/// Binds `prefix` to `uri` in `scope`, as its last binding. The counted
+/// strings of the binding the prefix had there are kept where they say
+/// the same: an element that is given the bindings its parent has, as
+/// every element `xsl:copy` copies is, then allocates no string.
 fn bind(scope: &mut Vec<Binding>, prefix: &str, uri: &str) {
+    let was = scope
+        .iter()
+        .position(|(p, _)| same(p, prefix))
+        .map(|at| scope.remove(at));
     scope.retain(|(p, _)| !same(p, prefix));
-    scope.push((Arc::from(prefix), Arc::from(uri)));
+    scope.push(match was {
+        Some((p, u)) if same(&u, uri) => (p, u),
+        Some((p, _)) => (p, Arc::from(uri)),
+        None => (Arc::from(prefix), Arc::from(uri)),
+    });
+}
+
+/// [`bind`] for a binding that has its counted strings, which are
+/// shared and not made again.
+fn bind_shared(scope: &mut Vec<Binding>, binding: &Binding) {
+    scope.retain(|(p, _)| !same(p, &binding.0));
+    scope.push(binding.clone());
 }
 
 /// What the open node was before the content of a document constructor
@@ -914,8 +933,8 @@ impl<'c> Builder<'c> {
             self.scope().to_vec()
         };
         own.retain(|(p, _)| &**p != "xml");
-        for (p, u) in &own {
-            bind(&mut scope, p, u);
+        for binding in &own {
+            bind_shared(&mut scope, binding);
         }
         let prefix = name.prefix().unwrap_or("");
         let uri = name.namespace().unwrap_or("");
@@ -930,9 +949,10 @@ impl<'c> Builder<'c> {
                     span,
                 ));
             }
-            own.push((Arc::from(prefix), Arc::from(uri)));
-            bind(&mut scope, prefix, uri);
-            fixup.push(Arc::from(prefix));
+            let binding: Binding = (Arc::from(prefix), Arc::from(uri));
+            bind_shared(&mut scope, &binding);
+            fixup.push(Arc::clone(&binding.0));
+            own.push(binding);
         }
         let mut region = match parent {
             Some(p) if apart => Some(Region {
@@ -1157,7 +1177,10 @@ impl<'c> Builder<'c> {
             None => {}
         }
         bind(&mut frame.scope, prefix, uri);
-        bind(&mut frame.own, prefix, uri);
+        match frame.scope.last().cloned() {
+            Some(binding) => bind_shared(&mut frame.own, &binding),
+            None => bind(&mut frame.own, prefix, uri),
+        }
         declare(&mut self.tree, frame, prefix, uri, span)
     }
 
@@ -3064,8 +3087,9 @@ pub(crate) fn update_text(op: &Op, cx: &Cx<'_>) -> R<String> {
 mod tests {
     use std::collections::HashSet;
     use std::hash::BuildHasher;
+    use std::sync::Arc;
 
-    use super::{ByKey, NodeKey};
+    use super::{Binding, ByKey, NodeKey, bind, bind_shared, lookup};
 
     /// How many of 4,096 slots, and how many of the 128 marks, the keys
     /// `n << shift ^ fixed` for `n` below 4,096 use under `build`.
@@ -3146,5 +3170,31 @@ mod tests {
         assert!(slots.len() > 2048, "{} slots", slots.len());
         // Every table of a process starts from the same seed.
         assert_eq!(ByKey::default().0, ByKey::default().0);
+    }
+
+    /// A prefix bound again to the namespace it has keeps its counted
+    /// strings and becomes the last binding; bound to another namespace
+    /// it keeps the prefix's; a binding that has its strings shares
+    /// them. A scope never lists a prefix twice.
+    #[test]
+    fn a_binding_made_again_keeps_its_strings() {
+        let mut scope: Vec<Binding> = Vec::new();
+        bind(&mut scope, "a", "urn:a");
+        bind(&mut scope, "", "urn:d");
+        let (a, d) = (scope[0].clone(), scope[1].clone());
+        bind(&mut scope, "a", "urn:a");
+        assert_eq!(scope.len(), 2);
+        assert!(Arc::ptr_eq(&scope[0].0, &d.0) && Arc::ptr_eq(&scope[0].1, &d.1));
+        assert!(Arc::ptr_eq(&scope[1].0, &a.0) && Arc::ptr_eq(&scope[1].1, &a.1));
+        bind(&mut scope, "", "urn:e");
+        assert_eq!(scope.len(), 2);
+        assert!(Arc::ptr_eq(&scope[1].0, &d.0));
+        assert_eq!((&*scope[1].0, &*scope[1].1), ("", "urn:e"));
+        assert_eq!(lookup(&scope, "a"), Some("urn:a"));
+        assert_eq!(lookup(&scope, ""), Some("urn:e"));
+        let mut other: Vec<Binding> = vec![(Arc::from("a"), Arc::from("urn:old"))];
+        bind_shared(&mut other, &a);
+        assert_eq!(other.len(), 1);
+        assert!(Arc::ptr_eq(&other[0].0, &a.0) && Arc::ptr_eq(&other[0].1, &a.1));
     }
 }
