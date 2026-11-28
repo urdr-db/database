@@ -31,6 +31,7 @@
 // moment after each change, never to the server.
 import { checkOffline, find, outlineOffline, PROJECT_SCHEME, staticCheck, VALIDATOR_BUILT, type StaticProblem } from "../editor/offlineCheck";
 import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
+import { onOddCompile } from "../editor/odd";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -503,6 +504,16 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       }));
     },
   };
+  // Compiling an ODD the first time takes a while: say so.
+  useEffect(() => {
+    onOddCompile((odd) => {
+      const name = decodeURI(odd.slice(odd.lastIndexOf("/") + 1));
+      onStatus(`Compiling ${name} with the TEI Stylesheets; the first time takes a minute or more`);
+      return () => onStatus(`Compiled ${name}`);
+    });
+    return () => onOddCompile(undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   // Names on the server, for suggestions in the editor and the context form.
   const lister = useMemo<Lister>(
     () => ({

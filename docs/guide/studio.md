@@ -487,6 +487,17 @@ still checked by the server.
   address is downloaded by the browser over https and kept, so it works
   offline afterwards. An `http://` address, as TEI documents use, is
   downloaded over https, since browsers do not allow plain http here.
+- **A TEI ODD as the schema.** A hint may name an ODD file of the
+  project, such as `<?xml-model href="myproject.odd"
+  schematypens="http://relaxng.org/ns/structure/1.0"?>`. Studio compiles
+  it in the browser with the TEI Stylesheets (odd2odd, then odd2relax),
+  which come with Studio, against TEI P5 4.12.0, and checks the document
+  against the result, the ODD's Schematron rules included; suggestions
+  and hover cards use it too. The first compile takes a few seconds for a
+  small ODD and a few minutes for one as large as `tei_all`, with a note
+  in the status line; the result is kept until the ODD changes, also
+  after Studio is closed. Documents stored in Urðr cannot name an ODD
+  yet: the server checks those.
 - **When a download fails**, because the site has no https or does not
   allow browsers to download from it, the state above the editor says so;
   save a copy of the schema in the project and point the hint at it.

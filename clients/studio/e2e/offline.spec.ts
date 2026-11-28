@@ -311,3 +311,50 @@ test("the offline app suggests from a project file's schema and checks XQuery an
   await expect(query.locator(".cm-lintRange-error")).toHaveCount(0);
   await context.setOffline(false);
 });
+
+/** A small TEI customization: a few elements of four modules. */
+const ODD = `<TEI xmlns="http://www.tei-c.org/ns/1.0"><teiHeader><fileDesc><titleStmt><title>Mine</title></titleStmt>
+<publicationStmt><p>Test</p></publicationStmt><sourceDesc><p>Test</p></sourceDesc></fileDesc></teiHeader>
+<text><body><schemaSpec ident="mine" start="TEI">
+<moduleRef key="tei"/>
+<moduleRef key="core" include="p title"/>
+<moduleRef key="header" include="teiHeader fileDesc titleStmt publicationStmt sourceDesc"/>
+<moduleRef key="textstructure" include="TEI text body"/>
+</schemaSpec></body></text></TEI>`;
+
+test("the offline app checks a project file against a TEI ODD it names, compiled in the browser", async ({ page, context }) => {
+  // The first compile of an ODD against the whole TEI source.
+  test.setTimeout(300_000);
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Edition");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  await page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+  });
+  // No network: the TEI Stylesheets come with the app.
+  await context.setOffline(true);
+
+  await newFile(page, "mine.odd");
+  await replaceDocument(page, ODD);
+  await page.keyboard.press("ControlOrMeta+s");
+  await expect(page.locator(".statusline")).toContainText("Kept in the project");
+
+  await newFile(page, "one.xml");
+  const hint = `<?xml-model href="mine.odd" schematypens="http://relaxng.org/ns/structure/1.0"?>`;
+  const header = `<teiHeader><fileDesc><titleStmt><title>One</title></titleStmt><publicationStmt><p>x</p></publicationStmt><sourceDesc><p>x</p></sourceDesc></fileDesc></teiHeader>`;
+  await replaceDocument(page, `${hint}\n<TEI xmlns="http://www.tei-c.org/ns/1.0">${header}<text><body><p>Hi</p><div/></body></text></TEI>`);
+  const checks = page.getByRole("region", { name: "Checks" });
+  await page.getByRole("button", { name: "Problems", exact: true }).click();
+  // The customization has no div.
+  await expect(checks.locator(".message.problem")).toHaveCount(1, { timeout: 240_000 });
+  await expect(checks).toContainText("div");
+
+  await replaceDocument(page, `${hint}\n<TEI xmlns="http://www.tei-c.org/ns/1.0">${header}<text><body><p>Hi</p></body></text></TEI>`);
+  await expect(checks.locator(".message.problem")).toHaveCount(0, { timeout: 30_000 });
+  await expect(checks).toContainText("valid against mine.odd");
+  await context.setOffline(false);
+});
