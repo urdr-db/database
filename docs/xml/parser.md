@@ -247,16 +247,32 @@ bytes read, and an eighth more. The dictionary's tree then takes 180 MB.
 caller that copies a tree. Room the allocator declines is not an error:
 the table then doubles as before.
 
-A node is 48 bytes and owns no memory of its own apart from its name,
-which it shares with the other nodes of that name. The values of text
+A node is 32 bytes and owns no memory of its own. The values of text
 nodes, attributes, comments and processing instructions lie one after
 another in blocks of 64 KiB that the tree holds, and a node says where
 its value starts and how long it is; a value longer than a block has a
 block to itself. The namespace declarations of the elements that have
 any are in a table beside the nodes. So a node with a value costs no
 allocation, and a tree is freed block by block instead of node by
-node. With that the dictionary's tree takes 128 MB instead of 180, and
+node. With that the dictionary's tree took 128 MB instead of 180, and
 building it 2.19 thousand million instructions instead of 2.34.
+
+Two things make a node 32 bytes and not 48. A tree has each of its
+names once, in a list of its own, and a node holds the place of its
+name there: four bytes where a shared name took eight, and no count to
+raise for every element and attribute read or copied. And three numbers
+of a node say one thing of a document or element (its first child, its
+first attribute and its namespace declarations) and another of every
+other node (the block, start and length of its value), since no node
+needs both. The first four names lie in the tree itself, so a small
+tree has no list, and its builder looks through them instead of
+keeping a table. A scan for a name (`next_below`) compares each of the
+first 64 names of a tree once and then knows the nodes by the places of
+their names. A builder that is given a name it already holds, as an
+element constructor gives the name it was compiled with every time,
+sees that by where the name lies and reads none of it. Reading the
+dictionary takes 107 ms instead of 116, and the run that reads it has
+107 MB at its peak instead of 137.
 
 A small tree, such as an element a query constructs, pays for none of
 this: the first block lies in the tree itself and starts at 64 bytes,
