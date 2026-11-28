@@ -60,7 +60,7 @@ use urdr_security::scram::{
 pub use error::{ClientError, ServerError};
 pub use export::{
     ExportReport, MANIFEST_FORMAT, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestEntry,
-    export_file_name, read_manifest,
+    ManifestIndexes, export_file_name, read_manifest,
 };
 pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{

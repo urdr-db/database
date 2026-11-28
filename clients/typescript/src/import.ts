@@ -5,7 +5,16 @@
  * in `node.ts`), and browsers, which get one from a folder picker or a drop.
  */
 import { ConnectionClosedError, UrdrError } from "./errors.js";
-import { MANIFEST_NAME, parseManifest, type Manifest } from "./export.js";
+import {
+  MANIFEST_NAME,
+  fullTextFromManifest,
+  manifestIndexes,
+  parseManifest,
+  rangeFromManifest,
+  type Manifest,
+  type ManifestIndexes,
+} from "./export.js";
+import type { CollectionIndexes, FullTextIndex, RangeIndex } from "./client.js";
 import type { v1 } from "./frame.js";
 
 /**
@@ -80,6 +89,15 @@ export interface ImportOptions {
    * used when {@link ImportOptions.kind} is given.
    */
   all?: boolean;
+  /**
+   * For an export's folder: leave out the index settings its manifest
+   * lists, as `urdr import --no-indexes` does. Without it, they are
+   * declared again once the documents are stored, which needs `manage` on
+   * the collections; an index of the same name the collection has
+   * already, declared otherwise, rejects the import before anything is
+   * stored.
+   */
+  skipIndexes?: boolean;
   /** Told after each file is stored or fails. */
   onProgress?(progress: ImportProgress): void;
   /** Stops the import before the next file; the promise rejects with the
@@ -130,6 +148,9 @@ export interface ImportReport {
   buildLeftToServer: boolean;
   /** What the compaction at the end did, if one ran. */
   compacted?: v1.DatabaseCompacted;
+  /** Full-text and range indexes declared from an export's manifest. One
+   * the collection had already, declared the same, is not counted. */
+  indexes: number;
 }
 
 /** What the import needs of a client. */
@@ -141,6 +162,10 @@ export interface ImportTarget {
   storeBinary(database: string, path: string, content: Uint8Array, options: { mode: "upsert" }): Promise<string>;
   buildValueIndexes(database: string, collection: string): Promise<void>;
   compactDatabase(name: string): Promise<v1.DatabaseCompacted>;
+  listIndexes(database: string, collection: string): Promise<CollectionIndexes[]>;
+  createFullTextIndex(database: string, collection: string, name: string, index: FullTextIndex): Promise<void>;
+  createRangeIndex(database: string, collection: string, name: string, index: RangeIndex): Promise<void>;
+  setValueIndex(database: string, collection: string, on: boolean): Promise<void>;
 }
 
 /** Whether an error ends the import: the connection is unusable, rather
@@ -248,6 +273,7 @@ export async function importEntries(
     failed: [],
     bulk: false,
     buildLeftToServer: false,
+    indexes: 0,
   };
 
   // The tree, from the entries' paths.
@@ -325,6 +351,10 @@ export async function importEntries(
   // files directly in the folder fail.
   if (collection === "") await client.listCollection(database, "");
   else if (!(await ensure(collection, ""))) throw report.failed.pop()!.error;
+  // Index settings to declare once the documents are stored, checked
+  // before anything is stored.
+  const declare =
+    manifest && !options.skipIndexes ? await indexesToDeclare(client, manifest, database, collection) : [];
   const inCollection = (into: string, name: string) => (into ? `${into}/${name}` : name);
 
   // Files of a folder are stored before its sub-folders are entered, in
@@ -416,6 +446,7 @@ export async function importEntries(
       report.buildLeftToServer = true;
     }
   }
+  await declareIndexes(client, database, declare, report);
   const compact = compaction === "always" || (compaction === "auto" && report.bytes >= COMPACT_AFTER_IMPORT_BYTES);
   if (compact) {
     try {
@@ -427,6 +458,93 @@ export async function importEntries(
     }
   }
   return report;
+}
+
+/**
+ * The index settings of `manifest` to declare in `collection` of
+ * `database`, each with its target collection, less the indexes the target
+ * has already, declared the same, as the Rust client finds them. Rejects
+ * if the target has an index of a name the manifest lists, declared
+ * otherwise.
+ */
+async function indexesToDeclare(
+  client: ImportTarget,
+  manifest: Manifest,
+  database: string,
+  collection: string,
+): Promise<[string, ManifestIndexes][]> {
+  if (manifest.indexes.length === 0) return [];
+  const existing = await client.listIndexes(database, "");
+  const out: [string, ManifestIndexes][] = [];
+  for (const i of manifest.indexes) {
+    const target = i.collection === "" ? collection : collection ? `${collection}/${i.collection}` : i.collection;
+    const wanted: ManifestIndexes = { ...i, full_text: [...i.full_text], range: [...i.range] };
+    const has = existing.find((c) => c.collection === target);
+    if (has) {
+      const now = manifestIndexes(has, i.collection);
+      const differs = (what: string, name: string) =>
+        new Error(
+          `${database}/${target} has a ${what} index ${JSON.stringify(name)} already, declared otherwise than in the export, so nothing was imported. Drop that index, import somewhere else, or leave the export's index settings out (skipIndexes)`,
+        );
+      for (const kind of ["full_text", "range"] as const) {
+        for (const f of now[kind]) {
+          const list = wanted[kind] as { name: string }[];
+          const at = list.findIndex((w) => w.name === f.name);
+          if (at < 0) continue;
+          if (JSON.stringify(list[at]) !== JSON.stringify(f)) {
+            throw differs(kind === "range" ? "range" : "full-text", f.name);
+          }
+          list.splice(at, 1);
+        }
+      }
+    }
+    out.push([target, wanted]);
+  }
+  return out;
+}
+
+/**
+ * Declares the index settings {@link indexesToDeclare} gave: the value
+ * index turned off where the export had it off, and the full-text and
+ * range indexes, each built for the stored documents. One the server
+ * refuses is listed in {@link ImportReport.failed}.
+ */
+async function declareIndexes(
+  client: ImportTarget,
+  database: string,
+  declare: [string, ManifestIndexes][],
+  report: ImportReport,
+): Promise<void> {
+  for (const [target, i] of declare) {
+    if (target === "") {
+      report.failed.push({
+        path: `${database} (indexes)`,
+        error: new Error("the top level of a database has no indexes; import into a collection"),
+      });
+      continue;
+    }
+    const steps: [string, () => Promise<void>, boolean][] = [];
+    if (!i.value_index) steps.push(["value index off", () => client.setValueIndex(database, target, false), false]);
+    for (const f of i.full_text) {
+      steps.push([
+        `full-text index ${f.name}`,
+        () => client.createFullTextIndex(database, target, f.name, fullTextFromManifest(f)),
+        true,
+      ]);
+    }
+    for (const r of i.range) {
+      steps.push([`range index ${r.name}`, () => client.createRangeIndex(database, target, r.name, rangeFromManifest(r)), true]);
+    }
+    for (const [what, step, counted] of steps) {
+      try {
+        await step();
+        if (counted) report.indexes++;
+      } catch (e) {
+        if (endsImport(e)) throw e;
+        report.failed.push({ path: `${database}/${target} (${what})`, error: asError(e) });
+      }
+    }
+  }
 }
 
 /**

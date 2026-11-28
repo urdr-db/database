@@ -506,6 +506,12 @@ pub struct ImportArgs {
     /// files are stored.
     #[arg(long)]
     pub all: bool,
+    /// For an export's folder: leave out the full-text and range indexes
+    /// and value index settings its manifest lists. Without this, they
+    /// are declared again once the documents are stored, which needs
+    /// `manage` on the collections.
+    #[arg(long)]
+    pub no_indexes: bool,
 }
 
 impl ImportArgs {
@@ -531,6 +537,7 @@ impl ImportArgs {
             compaction,
             bulk,
             files,
+            skip_indexes: self.no_indexes,
         }
     }
 }
@@ -590,6 +597,17 @@ pub(crate) fn print_export(
         plural(report.collections, "collection", "collections"),
         report.folder.display()
     )?;
+    if report.indexes > 0 {
+        writeln!(
+            out,
+            "  with {}, which an import declares again",
+            plural(
+                report.indexes,
+                "full-text or range index",
+                "full-text and range indexes"
+            )
+        )?;
+    }
     for (stored, file) in &report.renamed {
         writeln!(out, "  {stored} written as {file}")?;
     }
@@ -712,11 +730,16 @@ pub(crate) fn print_report(
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     writeln!(
         out,
-        "stored {}, created {}, skipped {}, {} failed{}",
+        "stored {}, created {}, skipped {}, {} failed{}{}",
         plural(report.stored, "document", "documents"),
         plural(report.collections, "collection", "collections"),
         plural(report.skipped.len(), "file", "files"),
         report.failed.len(),
+        if report.indexes > 0 {
+            format!(", declared {}", plural(report.indexes, "index", "indexes"))
+        } else {
+            String::new()
+        },
         if report.build_left_to_server {
             ", value index built by the server once the database is idle"
         } else if report.bulk {

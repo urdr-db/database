@@ -24,6 +24,16 @@ fn err<T>(code: &'static str, span: Span, message: impl Into<String>) -> R<T> {
     Err(StaticError::new(code, message, span))
 }
 
+/// A name as the query writes it, for a message: with its prefix, or as
+/// a URI-qualified name.
+fn written(n: &Name) -> String {
+    match (&n.prefix, &n.uri) {
+        (Some(p), _) => format!("{p}:{}", n.local),
+        (None, Some(u)) if !u.is_empty() => format!("Q{{{u}}}{}", n.local),
+        _ => n.local.clone(),
+    }
+}
+
 /// Parses and analyzes a query.
 ///
 /// # Errors
@@ -1406,7 +1416,7 @@ impl<'g, 'c> ModuleAnalyzer<'g, 'c> {
             err(
                 "XPST0008",
                 name.span,
-                format!("the variable ${} is not declared", n.local),
+                format!("the variable ${} is not declared", written(name)),
             )
         }
     }

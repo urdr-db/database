@@ -304,6 +304,11 @@ await importPath(db, "./archive-export", "archive-restored", "/");
   browser, reads `urdr-export.json` and stores each collection and
   resource under its stored name and kind. `parseManifest(text)` reads it
   yourself.
+- The manifest also lists each collection's full-text and range indexes
+  (`report.indexes` counts them), and the import declares them again once
+  the documents are stored (`indexes` in its report). An index of the same
+  name the collection has already, declared otherwise, rejects the import
+  before anything is stored; `{ skipIndexes: true }` leaves them out.
 - To read a database at one moment without writing files, list and fetch
   in a transaction: `tx.listCollection(path)` and `tx.retrieve(path)`.
 

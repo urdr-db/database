@@ -306,15 +306,26 @@ struct Places {
     instructions: Vec<crate::tree::Pos>,
 }
 
+/// Where the code at `span` is written: an expression of the stylesheet,
+/// or else the instruction that generated code belongs to
+/// ([`crate::generate::Generated::places`]). `None` for generated code
+/// that belongs to no instruction.
+fn place_of(
+    xpath: &crate::xpath::XPathText,
+    sources: &crate::tree::SourceMap,
+    instructions: &[crate::tree::Pos],
+    span: urdr_xq_exec::Span,
+) -> Option<crate::Location> {
+    let pos = xpath.pos(span).or_else(|| {
+        let i = span.start.checked_sub(xpath.past())?;
+        instructions.get(i as usize).copied()
+    })?;
+    Some(sources.location(pos))
+}
+
 impl urdr_xq_exec::ErrorPlaces for Places {
     fn place(&self, span: urdr_xq_exec::Span) -> Option<urdr_xq_exec::ErrorPlace> {
-        // An expression written in the stylesheet, or else the instruction
-        // that generated code belongs to.
-        let pos = self.xpath.pos(span).or_else(|| {
-            let i = span.start.checked_sub(self.xpath.past())?;
-            self.instructions.get(i as usize).copied()
-        })?;
-        let at = self.sources.location(pos);
+        let at = place_of(&self.xpath, &self.sources, &self.instructions, span)?;
         Some(urdr_xq_exec::ErrorPlace {
             module: at.uri,
             line: at.line,
@@ -359,8 +370,16 @@ pub fn transform(stylesheet: &Stylesheet, options: TransformOptions) -> Result<T
 /// to evaluation. `None` calls `xsl:initial-template` if the stylesheet
 /// has one and applies the default mode otherwise.
 ///
+/// A tool that checks a stylesheet without running it calls this after
+/// [`crate::read_stylesheet`]: the static errors of expressions, such as
+/// a variable that is not declared (`XPST0008`) or a function that does
+/// not exist (`XPST0017`), are found here.
+///
 /// # Errors
-/// Static errors found while preparing the stylesheet to run.
+/// Static errors found while preparing the stylesheet to run, with the
+/// place of the expression in the stylesheet
+/// ([`XsltError::location`](crate::XsltError::location)) where it has
+/// one.
 pub fn prepare(stylesheet: &Stylesheet, entry: Option<&Entry>) -> Result<Prepared> {
     prepare_with(stylesheet, entry, None)
 }
@@ -391,6 +410,16 @@ pub(crate) fn prepare_with(
     let mode_names = generated.mode_names.clone();
     let mode_on_no_match = generated.mode_on_no_match.clone();
     let mut module = generated.module;
+    // Where a static error of the generated module is written in the
+    // stylesheet.
+    let place = |span| {
+        place_of(
+            &stylesheet.xpath,
+            &stylesheet.sources,
+            &generated.places,
+            span,
+        )
+    };
     let mut sc = StaticContext::new(Language::XQuery, Version::V3_1);
     sc.base_uri = Some(stylesheet.settings.base_uri.clone());
     // The imported schema is the in-scope schema definitions (section
@@ -406,7 +435,7 @@ pub(crate) fn prepare_with(
             "XQST0034" => "XTSE0770",
             c => c,
         };
-        XsltError::new(code, e.message().to_owned())
+        XsltError::new(code, e.message().to_owned()).at(place(e.span()))
     })?;
     let base = stylesheet.settings.base_uri.clone();
     let plan = urdr_xq_plan::lower_with(
@@ -434,7 +463,7 @@ pub(crate) fn prepare_with(
             "XQST0104" => "XTSE1520",
             c => c,
         };
-        XsltError::new(code, e.message.clone())
+        XsltError::new(code, e.message.clone()).at(place(e.span))
     })?;
     Ok(Prepared {
         plan,

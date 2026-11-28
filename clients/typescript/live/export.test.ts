@@ -28,7 +28,18 @@ before(async () => {
   await db.storeDocument("ed", "letters/con.xml", "<device/>");
   await db.storeDocument("ed", "a:b/urdr-export.json", "<not-a-manifest/>");
   await db.storeBinary("ed", "letters/scan", new Uint8Array([0x89, 0x50, 0, 1]));
+  await db.createFullTextIndex("ed", "letters", "words", { units: ["//p", "//letter"], skip: ["note"], language: "cs" });
+  await db.createRangeIndex("ed", "letters/1750", "text", {
+    target: "//letter",
+    fields: [{ expr: ".", type: "string", collation: "http://www.w3.org/2013/collation/UCA?lang=cs" }],
+  });
+  await db.setValueIndex("ed", "empty", false);
 });
+
+/** The index settings of a database, without what a build in progress shows. */
+async function indexSettings(database: string) {
+  return (await db.listIndexes(database, "")).map((c) => ({ ...c, valueIndexDeferred: false }));
+}
 
 after(async () => {
   db?.close();
@@ -93,6 +104,21 @@ test("an export imports back the same database", async () => {
   assert.deepEqual(back.failed, []);
   assert.equal(back.stored, 6);
   assert.deepEqual(await everything("copy"), await everything("ed"));
+  assert.equal(report.indexes, 2);
+  assert.equal(back.indexes, 2);
+  assert.deepEqual(await indexSettings("copy"), await indexSettings("ed"));
+  // Imported again, the indexes it has, declared the same, are kept.
+  const again = await importPath(db, folder, "copy", "/");
+  assert.deepEqual([again.failed, again.indexes], [[], 0]);
+  // And `urdr import` reads the same manifest.
+  await db.createDatabase("to-rust");
+  execFileSync(
+    binary(),
+    ["import", "--host", `localhost:${server.port}`, "--ca", join(server.dataDir, "tls", "server.crt"), folder, "to-rust", "/"],
+    { env: { ...process.env, URDR_PASSWORD: PASSWORD }, stdio: "pipe" },
+  );
+  assert.deepEqual(await everything("to-rust"), await everything("ed"));
+  assert.deepEqual(await indexSettings("to-rust"), await indexSettings("ed"));
 });
 
 test("an export needs a new or empty folder", async () => {
@@ -126,4 +152,6 @@ test("an export by `urdr export` imports back through this client", async () => 
   const back = await importPath(db, folder, "from-rust", "/");
   assert.deepEqual(back.failed, []);
   assert.deepEqual(await everything("from-rust"), await everything("ed"));
+  assert.equal(back.indexes, 2);
+  assert.deepEqual(await indexSettings("from-rust"), await indexSettings("ed"));
 });

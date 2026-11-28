@@ -695,7 +695,16 @@ stylesheet text
      first item of each operand and `subsequence` converts its
      arguments to numbers.
 7. **Running** (`transform.rs`). The generated module is analyzed,
-   planned and evaluated like any query. Source documents are built with
+   planned and evaluated like any query. The static errors of
+   expressions are found here, in `prepare`, before anything runs: a
+   variable that is not declared or not in scope (`XPST0008`), a
+   function that does not exist (`XPST0017`), a type that cannot fit
+   (`XPTY0004`). So a tool that checks a stylesheet without running it
+   calls `read_stylesheet` and then `prepare`. Such an error says where
+   the expression is written (`XsltError::location`: module, line and
+   column), found from its span the same way as the place `xsl:catch`
+   gives, and the message names a variable as the stylesheet writes it
+   (`$err:code`). Source documents are built with
    the stylesheet's `xsl:strip-space` rules applied while parsing
    (`space.rs`), so stripped text nodes never exist and node identity and
    document order stay as the parser made them. Whitespace-only text in

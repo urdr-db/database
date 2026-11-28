@@ -35,6 +35,9 @@ export {
   type ExportReport,
   type Manifest,
   type ManifestEntry,
+  type ManifestFullTextIndex,
+  type ManifestIndexes,
+  type ManifestRangeIndex,
 } from "./export.js";
 export {
   BULK_IMPORT_BYTES,

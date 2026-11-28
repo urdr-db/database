@@ -97,8 +97,9 @@ to the format, and it is written on your own machine, not the server's.
 Think of a photo library: the backup is the app's library file, the
 export is the folder of pictures.
 
-Keep both. A backup restores fast, with every index; an export is the
-copy that survives anything, and the one to keep somewhere else.
+Keep both. A backup restores fast, with every index already built; an
+export is the copy that survives anything, and the one to keep somewhere
+else. Its import builds the indexes again, which takes longer.
 
 ```sh
 URDR_PASSWORD=... urdr export --ca server.crt dict ./dict-2026-11-28
@@ -114,10 +115,11 @@ URDR_PASSWORD=... urdr import --ca server.crt ./dict-2026-11-28 dict-restored /
 ```
 
 Names are kept exactly, also those files cannot hold, which the export
-writes another way and the import turns back. Not in an export: users,
-roles and grants (on purpose: in loose files they would tell who may read
-what), and for now the declared full-text and range indexes, which you
-declare again after restoring. The details are in
+writes another way and the import turns back. The declared full-text and range
+indexes come along: the import declares them again once the documents are
+stored (`--no-indexes` leaves them out). Not in an export: users, roles
+and grants (on purpose: in loose files they would tell who may read
+what). The details are in
 [Exporting a database](../shell.md#exporting-a-database); decision
 `xml-export`.
 

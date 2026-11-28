@@ -912,6 +912,7 @@ fn export_and_import_back_in_the_shell() {
         "\\create-collection d c",
         "\\create-collection d c:odd",
         "fn:put(<a>caf&#xE9;</a>, 'd/c/a.xml')",
+        "\\create-fulltext-index d c words //a",
     ]));
     // In a transaction, \ls lists what the transaction sees.
     let o = run(&[
@@ -949,6 +950,10 @@ fn export_and_import_back_in_the_shell() {
         "{out}"
     );
     assert!(out.contains("c:odd written as c%3Aodd"), "{out}");
+    assert!(
+        out.contains("with 1 full-text or range index, which an import declares again"),
+        "{out}"
+    );
     assert_eq!(
         std::fs::read(folder.join("c/a.xml")).unwrap(),
         "<a>café</a>".as_bytes()
@@ -975,9 +980,21 @@ fn export_and_import_back_in_the_shell() {
     let again = run(&[&format!("\\import {} copy /", folder.display())]);
     assert_eq!(
         stdout(&again).trim(),
-        "stored 1 document, created 2 collections, skipped 0 files, 0 failed"
+        "stored 1 document, created 2 collections, skipped 0 files, 0 failed, declared 1 index"
     );
     assert_eq!(stdout(&run(&["\\get copy c/a.xml"])), "<a>café</a>\n");
+    assert!(stdout(&run(&["\\indexes copy c"])).contains("words"));
+    // Without the index settings.
+    stdout(&run(&["\\create-database plain"]));
+    let plain = run(&[&format!(
+        "\\import {} plain / --no-indexes",
+        folder.display()
+    )]);
+    assert_eq!(
+        stdout(&plain).trim(),
+        "stored 1 document, created 2 collections, skipped 0 files, 0 failed"
+    );
+    assert!(!stdout(&run(&["\\indexes plain c"])).contains("words"));
     assert!(stdout(&run(&["\\ls copy"])).contains("c:odd/"));
 
     // One collection, through the shell command.
