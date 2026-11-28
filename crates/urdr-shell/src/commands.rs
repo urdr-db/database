@@ -149,7 +149,12 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     (
         "import",
         "SOURCE DB COLLECTION [--all]",
-        "store a file, or a folder's XML and query files with sub-folders as sub-collections; --all keeps every file, others as binary",
+        "store a file, or a folder's XML and query files with sub-folders as sub-collections; --all keeps every file, others as binary; an export's folder as it was exported; COLLECTION / is the database's top level",
+    ),
+    (
+        "export",
+        "DB FOLDER [COLLECTION]",
+        "write a database, or one collection, into a new or empty folder as plain XML and binary files, read at one moment",
     ),
     (
         "compact",
@@ -402,6 +407,11 @@ fn transaction_command(
                     }
                 }
             }
+        }
+        ("ls", [d, p @ ..], Some((id, db))) if p.len() <= 1 && *d == db => {
+            let p = p.first().map_or("", |p| p.trim_matches('/'));
+            let listed = rt.block_on(shell.client.transaction(id, &db).list_collection(p));
+            print_listing(&shell.step_ended(listed)?, p, out)?;
         }
         ("delete", [d, p, version @ ..], Some((id, db))) if version.len() <= 1 => {
             same_database(d, &db)?;
@@ -679,6 +689,11 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
                     path.display()
                 )));
             }
+        }
+        ("export", [d, folder, c @ ..]) if c.len() <= 1 => {
+            let c = c.first().copied().unwrap_or("");
+            let report = rt.block_on(client.export(d, c, std::path::Path::new(folder)))?;
+            crate::print_export(&report, out)?;
         }
         ("compact", [d]) => {
             let report = rt.block_on(client.compact_database(d))?;

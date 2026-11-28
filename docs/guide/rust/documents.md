@@ -331,6 +331,32 @@ one, so it is about as fast as the server can store. There is no
 progress callback; for a progress bar, store the files yourself with
 `store_document`.
 
+
+## Exporting a database
+
+To write a database, or one collection, into a folder as plain files, as
+`urdr export` does (it uses this very method; decision `xml-export`):
+
+```rust
+let report = db.export("archive", "", Path::new("./archive-export")).await?; // "" for the whole database
+println!("{} documents, {} binary resources", report.documents, report.binaries);
+for (stored, file) in &report.renamed { println!("{stored} written as {file}"); }
+
+// Back, into a new database: "" is its top level.
+db.create_database("archive-restored").await?;
+db.import(Path::new("./archive-export"), "archive-restored", "").await?;
+```
+
+- The folder must be new or empty. Everything is read in one
+  transaction, so the export shows the database at one moment
+  (`report.one_moment`, protocol 1.18).
+- Names that files cannot hold are written another way
+  (`urdr_client::export_file_name`); `urdr-export.json`, written last,
+  maps every file back to its stored name and kind, and `import` reads it.
+  `urdr_client::read_manifest(folder)` reads it yourself.
+- To read a database at one moment without writing files, list and fetch
+  in a transaction: `tx.list_collection(path)` and `tx.retrieve(path)`.
+
 ## Checking a document against a schema
 
 `validate` checks a text against an XML Schema, RELAX NG or Schematron

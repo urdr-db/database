@@ -1,6 +1,6 @@
 # Track: production readiness
 
-Two things an operator needs before running Urdr for real: data written by one build must keep working after an update, and the operator must be able to see how the server is doing.
+Things an operator needs before running Urdr for real: data written by one build must keep working after an update, the operator must be able to see how the server is doing, and the data must be recoverable without Urdr's own format (PR-04, from the audit of database basics on 27 Nov 2026).
 
 ## Design decisions
 
@@ -11,6 +11,10 @@ Two things an operator needs before running Urdr for real: data written by one b
 | PR-D3 | When old data is upgraded | Decided by Martin (22 Nov 2026): by an explicit `urdr upgrade`; the server refuses old data with a message saying so, and `urdr serve --upgrade` upgrades at start for containers. Chosen over upgrading on every start (a surprise long start, no chance to back up) and over the command only (a manual step in container setups) |
 | PR-D4 | Where metrics are shown | Decided by Martin (22 Nov 2026): natively in Studio for administrators, and on an opt-in Prometheus page on a listener of its own (decision `server-metrics`) |
 | PR-D5 | The diagnostic log's format | Decided by Martin (22 Nov 2026): text by default, JSON lines on request (decision `diagnostic-log`) |
+| PR-D6 | Where an export runs | Decided by Martin (28 Nov 2026): on the client, like import (decision `xml-export`). Chosen over writing on the server's disk (needs file access the sandbox forbids, administrators only, and the copy stays on the same machine) |
+| PR-D7 | How exactly an export captures one moment | Decided by Martin (28 Nov 2026): it lists and reads in one transaction, with the new `ListCollection.transaction` (protocol 1.18). Chosen over listing outside the transaction (documents stored or deleted meanwhile are missed) and over exporting from a backup (administrators only, twice the disk space) |
+| PR-D8 | What an export includes | Decided by Martin (28 Nov 2026): documents, binary resources and collections now, declared indexes in the manifest next, users and grants never. Chosen over data only for good and over everything (who may read what, in loose files) |
+| PR-D9 | Names files cannot hold | Decided by Martin (28 Nov 2026): written as `%XX`, with the manifest giving each file's stored name; two names one file system takes as one stop the export. Chosen over refusing such names and over a zip file |
 
 ## Packages
 
@@ -28,3 +32,9 @@ Two things an operator needs before running Urdr for real: data written by one b
 - **Crates:** `urdr-server`, `urdr-http-api`; then `spec/protocol`, `urdr-protocol`, the TypeScript client and Studio (maintainer review for the protocol).
 - **Do:** PR-D4: counters for connections, requests and logins by kind and outcome with durations, HTTP API requests by status, database sizes; `--metrics-listen` serving them to Prometheus; then a protocol request that gives them to administrators and a Studio page that shows them.
 - **Done when:** unit tests check the counts and the page; the listener answers `GET /metrics`; Studio shows the metrics to an administrator and refuses others.
+
+### PR-04 Export as plain files
+- **Crates:** `urdr-client`, `urdr-shell`, `urdr-server`, `urdr-engine`, `urdr-http-api`; `spec/protocol` and `urdr-protocol` for `ListCollection.transaction` (maintainer review); the TypeScript client.
+- **Do:** PR-D6 to PR-D9 (decision `xml-export`): `urdr export DATABASE FOLDER [COLLECTION]` and `\export`, reading in one transaction; listing in a transaction in the engine, the protocol (1.18), the server, the HTTP API, both clients and `\ls`; the manifest `urdr-export.json`, written last; an import that reads it, and an import into a database's top level; the TypeScript client's `exportPath` and a manifest-aware folder import.
+- **Done when:** an export imported into a new database gives the same collections, names, kinds and bytes, with names files cannot hold and an XML document without an `.xml` ending, in the Rust client, the shell and the TypeScript client, and an export by `urdr export` imports back through the TypeScript client; a transaction lists its own snapshot in the engine, both clients and HTTP; an export refuses a folder that is not empty, writes no manifest when it fails, and stops on a name the file system already has.
+- **Next:** declared full-text and range indexes in the manifest, declared again on import (PR-D8); Studio's download of an export, in a Studio-only pull request.

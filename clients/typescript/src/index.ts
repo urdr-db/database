@@ -14,5 +14,5 @@
  * ```
  */
 export * from "./common.js";
-export { connect, importPath, readFolder, ALPN, DEFAULT_PORT, type ConnectOptions } from "./node.js";
+export { connect, exportPath, importPath, readFolder, ALPN, DEFAULT_PORT, type ConnectOptions } from "./node.js";
 export { connectWebSocket, websocketUrl, SUBPROTOCOL, WEBSOCKET_PATH, type WebSocketConnectOptions } from "./websocket.js";

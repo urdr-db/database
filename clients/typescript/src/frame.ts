@@ -42,9 +42,11 @@ export const HANDSHAKE_MAX_FRAME_SIZE = 64 * 1024;
  * P1-21); minor 16 added `Execute.cores` and `Transform.cores`, the
  * threads one request may use (decision `query-cores`); minor 17 added
  * `ManageLimits` and `LimitsState`, the limit administrators set while the
- * server runs (decision `kept-limits`).
+ * server runs (decision `kept-limits`); minor 18 added
+ * `ListCollection.transaction`, listing as an open transaction sees the
+ * database (decision `xml-export`).
  */
-export const PROTOCOL_VERSION = { major: 1, minor: 17 } as const;
+export const PROTOCOL_VERSION = { major: 1, minor: 18 } as const;
 /**
  * The first minor version whose servers honour `expectedVersion`; an older
  * server ignores it, so the client refuses to send it there.
@@ -152,6 +154,13 @@ export const QUERY_CORES_MINOR = 16;
  * does not know.
  */
 export const LIMITS_MINOR = 17;
+
+/**
+ * The first minor version of major 1 whose servers honour
+ * `ListCollection.transaction` (decision `xml-export`). An older server
+ * ignores it and lists what is committed now.
+ */
+export const LIST_IN_TRANSACTION_MINOR = 18;
 
 /** Message schema for each frame type. */
 export const MESSAGE_SCHEMAS = {

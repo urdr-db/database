@@ -233,7 +233,12 @@
           "429": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Transaction"
+          }
+        ]
       }
     },
     "/v1/databases/{database}/collections/{path}": {
@@ -292,7 +297,12 @@
           "429": {
             "$ref": "#/components/responses/Error"
           }
-        }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Transaction"
+          }
+        ]
       },
       "put": {
         "operationId": "createCollection",

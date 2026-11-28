@@ -2,7 +2,7 @@
 
 use urdr_protocol::{Message, TRANSACTIONS_MINOR};
 
-use crate::{Client, ClientError, Query, QueryResult, Retrieved, unexpected, v1};
+use crate::{Client, ClientError, Listing, Query, QueryResult, Retrieved, unexpected, v1};
 
 /// A transaction on one database, open across requests: its steps see
 /// each other's changes, and nobody else sees them until
@@ -27,7 +27,7 @@ use crate::{Client, ClientError, Query, QueryResult, Retrieved, unexpected, v1};
 /// ```
 #[derive(Debug)]
 pub struct Transaction<'c> {
-    client: &'c mut Client,
+    pub(crate) client: &'c mut Client,
     id: u64,
     database: String,
 }
@@ -174,6 +174,24 @@ impl Transaction<'_> {
     pub async fn retrieve(&mut self, path: &str) -> Result<Retrieved, ClientError> {
         let database = self.database.clone();
         self.client.retrieve_in(&database, path, self.id).await
+    }
+
+    /// What is directly in collection `path` as the transaction sees it,
+    /// or the database's top-level collections for an empty `path`, as
+    /// [`Client::list_collection`](crate::Client::list_collection)
+    /// (protocol 1.18). With [`retrieve`](Self::retrieve) it reads the
+    /// whole database as it was when the transaction began, as an export
+    /// does (decision `xml-export`).
+    ///
+    /// # Errors
+    /// As for `Client::list_collection`; [`ClientError::Config`] if the
+    /// server speaks a protocol older than 1.18, which would list what is
+    /// committed now instead.
+    pub async fn list_collection(&mut self, path: &str) -> Result<Listing, ClientError> {
+        let database = self.database.clone();
+        self.client
+            .list_collection_in(&database, path, self.id)
+            .await
     }
 
     /// Deletes a document in the transaction.

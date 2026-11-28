@@ -277,6 +277,36 @@ In a browser, or for files from anywhere else, `db.importFiles(database,
 collection, entries)` takes the files as a list of `{ path, size, read }`
 entries.
 
+## Exporting a database
+
+To write a database, or one collection, into a folder on disk as plain
+files, as `urdr export` does (Node.js; decision `xml-export`):
+
+```ts
+import { exportPath, importPath } from "@urdr/client";
+
+const report = await exportPath(db, "archive", "", "./archive-export"); // "" for the whole database
+// { documents: 1204, binaries: 3, collections: 12, oneMoment: true, renamed: [...], ... }
+
+// Back, into a new database: "/" is its top level.
+await db.createDatabase("archive-restored");
+await importPath(db, "./archive-export", "archive-restored", "/");
+```
+
+- The folder must be new or empty. Everything is read in one
+  transaction, so the export shows the database at one moment
+  (`oneMoment`, protocol 1.18).
+- Names that files cannot hold are written another way, listed in
+  `renamed`; `exportFileName(name, top)` gives the file name for a stored
+  name. `urdr-export.json`, written last, maps every file back to its
+  stored name and kind.
+- An import of the folder, with `importPath` or with `importFiles` in a
+  browser, reads `urdr-export.json` and stores each collection and
+  resource under its stored name and kind. `parseManifest(text)` reads it
+  yourself.
+- To read a database at one moment without writing files, list and fetch
+  in a transaction: `tx.listCollection(path)` and `tx.retrieve(path)`.
+
 ## Checking a document against a schema
 
 `validate` checks a text against an XML Schema, RELAX NG or Schematron

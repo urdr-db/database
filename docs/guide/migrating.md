@@ -204,6 +204,10 @@ A grant on a collection covers what is below it. See
 
 ## Moving the data
 
+The way out is the same as the way in: `urdr export` writes a database
+as a folder of plain XML files, exactly as stored, which eXist-db's and
+BaseX's own imports load too ([Exporting as plain files](backups.md#exporting-as-plain-files)).
+
 ### From eXist-db
 
 Make a backup as you usually do (the dashboard's **Trigger Backup**, or

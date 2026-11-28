@@ -75,10 +75,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// queries (P1-21). Minor 16 added `Execute.cores` and `Transform.cores`,
 /// the threads one request may use (decision `query-cores`). Minor 17
 /// added `ManageLimits` and `LimitsState`, the limit administrators set
-/// while the server runs (decision `kept-limits`).
+/// while the server runs (decision `kept-limits`). Minor 18 added
+/// `ListCollection.transaction`, listing as an open transaction sees the
+/// database (decision `xml-export`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 17,
+    minor: 18,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -178,6 +180,12 @@ pub const QUERY_CORES_MINOR: u32 = 16;
 /// and `LimitsState` (decision `kept-limits`). A client must not send it
 /// to an older server.
 pub const LIMITS_MINOR: u32 = 17;
+
+/// The first minor version of major 1 whose servers honour
+/// `ListCollection.transaction` (decision `xml-export`). An older server
+/// ignores it and lists what is committed now, so a client that needs one
+/// moment must not rely on it there.
+pub const LIST_IN_TRANSACTION_MINOR: u32 = 18;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]

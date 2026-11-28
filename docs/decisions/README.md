@@ -145,6 +145,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`value-index-lists`](value-index-lists.md) | 2026-11-20 | Value index entries are shared per path, folded value and document |
 | [`websocket-origin`](websocket-origin.md) | 2026-11-21 | The server refuses WebSocket upgrades from browser pages of origins other than its own and those listed |
 | [`write-lock-copies`](write-lock-copies.md) | 2026-11-25 | A transaction's write locks keep copying every key for now (deferred "D3 B"); replaced by `hashed-write-locks` |
+| [`xml-export`](xml-export.md) | 2026-11-28 | `urdr export` writes a database or a collection as plain files, read at one moment in a transaction (`ListCollection.transaction`, protocol 1.18), with a manifest that maps escaped file names back; no users or grants |
 | [`xml-to-json`](xml-to-json.md) | 2026-11-20 | A direct XML-to-JSON mapping with no XML strings |
 | [`xqft-resources`](xqft-resources.md) | 2026-11-24 | Full Text thesauri and stop-word lists named by URI are documents stored in a database, found as `fn:doc` finds them |
 | [`xqft-scoring`](xqft-scoring.md) | 2026-11-24 | The Full Text suite score never counts unsupported-feature errors (`FTST0001`–`0015`) as passes |

@@ -23,8 +23,9 @@ use urdr_engine::{
 };
 use urdr_protocol::v1::{self, FrameType};
 use urdr_protocol::{
-    BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE, Message,
-    PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR, TRANSFORM_MESSAGES_MINOR,
+    BINARY_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, Frame, HANDSHAKE_MAX_FRAME_SIZE,
+    LIST_IN_TRANSACTION_MINOR, Message, PROTOCOL_VERSION, ProtocolError, TOKENS_MINOR,
+    TRANSFORM_MESSAGES_MINOR,
 };
 use urdr_security::access::{ADMIN_ROLE, AccessControl, Action};
 use urdr_security::scram::{self, ChannelBinding, SCRAM_SHA_256, SCRAM_SHA_256_PLUS, ScramServer};
@@ -1154,6 +1155,13 @@ async fn dispatch<B: Backend>(
                     finish(rid, ctx, Err(EngineError::new(ErrorCode::RES0003, why))).await;
                 }
             }
+        }
+        Message::ListCollection(m)
+            if m.transaction != 0 && ctx.minor >= LIST_IN_TRANSACTION_MINOR =>
+        {
+            let (id, database) = (m.transaction, m.database.clone());
+            let job = list_job(rid, m, started, ctx);
+            queue_step(rid, id, Some(&database), job, ctx, txns);
         }
         Message::ListCollection(m) => spawn_list(rid, started, ctx, move |b, u, budget| {
             b.list_collection(u, &m.database, &m.path)
@@ -2306,6 +2314,34 @@ fn retrieve_job<B: Backend>(
     Box::new(move |slot| {
         let fetched = open_slot(slot, m.transaction).and_then(|txn| txn.retrieve(&m.path));
         Box::pin(async move { send_document(rid, fetched, started, piece_size, &ctx).await })
+    })
+}
+
+/// A `ListCollection` step of a transaction (protocol 1.18).
+fn list_job<B: Backend>(
+    rid: u32,
+    m: v1::ListCollection,
+    started: Instant,
+    ctx: &RequestContext<B>,
+) -> Job {
+    let budget = ctx.piece_size();
+    let ctx = ctx.detach();
+    Box::new(move |slot| {
+        let listed = open_slot(slot, m.transaction)
+            .and_then(|txn| txn.list_collection(&m.path))
+            .map(|(c, r)| admin::collection_lists(c, &r, budget));
+        Box::pin(async move {
+            let frames = match listed {
+                Ok(f) => f,
+                Err(e) => return finish(rid, &ctx, Err(e)).await,
+            };
+            for frame in frames {
+                if !ctx.out.send(rid, frame).await {
+                    return;
+                }
+            }
+            finish(rid, &ctx, Ok(started)).await;
+        })
     })
 }
 

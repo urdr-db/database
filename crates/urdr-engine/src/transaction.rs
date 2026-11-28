@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::error::EngineError;
 use crate::query::{CancelToken, QueryRequest};
-use crate::resources::{StoreMode, Version};
+use crate::resources::{ResourceInfo, StoreMode, Version};
 use crate::txns::Scope;
 use crate::{Engine, Executed, Resource};
 
@@ -125,6 +125,30 @@ impl Transaction {
                 .resources
                 .resource_in(&self.user, self.scope(), &self.database, path)?;
         Ok((crate::resource_of(found), version))
+    }
+
+    /// The paths of the collections of the transaction's database that the
+    /// user may read, in path order, as they were when the transaction
+    /// began: a collection created or dropped since is not seen. Like
+    /// [`crate::Session::collections`] otherwise.
+    pub fn collections(&self) -> Result<Vec<String>, EngineError> {
+        self.engine
+            .resources
+            .collections_in(&self.user, self.scope(), &self.database)
+    }
+
+    /// The XML documents and binary resources directly in `collection`, by
+    /// name, as the transaction sees them: its own stores and deletions
+    /// included, those others committed after it began not. Like
+    /// [`crate::Session::list`] otherwise: it needs read access.
+    ///
+    /// With [`Transaction::collections`] and
+    /// [`Transaction::retrieve_versioned`], a reader sees the whole
+    /// database at one moment, as an export does.
+    pub fn list(&self, collection: &str) -> Result<Vec<ResourceInfo>, EngineError> {
+        self.engine
+            .resources
+            .contents_in(&self.user, self.scope(), &self.database, collection)
     }
 
     /// Deletes a document in the transaction (`urdr:RES0001` if missing).

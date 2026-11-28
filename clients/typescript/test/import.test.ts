@@ -46,6 +46,10 @@ function server(refuse: (request: string) => Error | undefined = () => undefined
       await answer(`binary ${database}/${path}`);
       return "v1";
     },
+    async listCollection(database, path) {
+      await answer(`list ${database}/${path}`);
+      return { collections: [...collections].filter((c) => !c.includes("/")).sort() };
+    },
     buildValueIndexes: (database, path) => answer(`build ${database}/${path}`),
     async compactDatabase(name) {
       await answer(`compact ${name}`);
@@ -269,4 +273,74 @@ test("reads a folder from disk without following links", async () => {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("an export's folder is imported as its manifest lists it", async () => {
+  const s = server();
+  const manifest = {
+    format: "urdr-export",
+    version: 1,
+    database: "ed",
+    collection: "",
+    collections: [
+      { path: "letters", file: "letters" },
+      { path: "a:b", file: "a%3Ab" },
+      { path: "empty", file: "empty" },
+    ],
+    resources: [
+      { path: "letters/con.xml", file: "letters/%63on.xml", kind: "xml", size: 4 },
+      { path: "letters/scan", file: "letters/scan", kind: "binary", size: 2 },
+      { path: "letters/entry1", file: "letters/entry1", kind: "xml", size: 4 },
+      { path: "a:b/gone.xml", file: "a%3Ab/gone.xml", kind: "xml", size: 4 },
+    ],
+  };
+  const report = await importEntries(s.target, "copy", "/", [
+    file("urdr-export.json", JSON.stringify(manifest)),
+    file("letters/%63on.xml"),
+    file("letters/scan", "\x89P"),
+    file("letters/entry1"),
+    // Not listed, so not imported.
+    file("letters/extra.xml"),
+  ]);
+  assert.equal(report.stored, 3);
+  assert.deepEqual(
+    report.failed.map((f) => f.path),
+    ["a%3Ab/gone.xml"],
+  );
+  // Stores in flight may be answered in any order.
+  assert.deepEqual(s.log.slice(0, 4), ["list copy/", "create copy/a:b", "create copy/empty", "create copy/letters"]);
+  assert.deepEqual(s.log.slice(4).sort(), [
+    "binary copy/letters/scan",
+    "store copy/letters/con.xml",
+    "store copy/letters/entry1",
+  ]);
+});
+
+test("a file of that name that is not a manifest is imported as any other", async () => {
+  const s = server();
+  const report = await importEntries(s.target, "d", "c", [file("urdr-export.json", '{"name": "pkg"}'), file("a.xml")], {
+    all: true,
+  });
+  assert.equal(report.stored, 2);
+  assert.ok(s.log.includes("binary d/c/urdr-export.json"), s.log.join("\n"));
+});
+
+test("a manifest from a newer build ends the import before anything is stored", async () => {
+  const s = server();
+  await assert.rejects(
+    importEntries(s.target, "d", "c", [file("urdr-export.json", '{"format": "urdr-export", "version": 2}'), file("a.xml")]),
+    /newer build/,
+  );
+  assert.deepEqual(s.log, []);
+});
+
+test("at the top level, folders become collections and files fail", async () => {
+  const s = server();
+  const report = await importEntries(s.target, "d", "", [file("loose.xml"), file("top/a.xml")]);
+  assert.equal(report.stored, 1);
+  assert.deepEqual(
+    report.failed.map((f) => f.path),
+    ["loose.xml"],
+  );
+  assert.deepEqual(s.log, ["list d/", "create d/top", "store d/top/a.xml"]);
 });

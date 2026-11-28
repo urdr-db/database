@@ -57,15 +57,16 @@ Lines that start with `\` are commands, one per line, without `;`:
 | `\cores [N]` | run the queries and stylesheets that follow on at most N threads (0: the server's number, which N cannot go above); without N, show the setting. The result is the same for every number |
 | `\bind NAME VALUE`, `\bind NAME as TYPE VALUE` | give the external variable NAME a value, sent with every query and `\explain` until `\unbind` (see [Passing input to a query](#passing-input-to-a-query)); without arguments, list the bound variables |
 | `\unbind [NAME]` | forget NAME's value, or every value |
-| `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes and versions. Only what you may read is shown (decision `listing-requests`) |
+| `\ls [DB [PATH]]` | list the databases you may read; with DB, its top-level collections; with PATH, that collection's sub-collections (ending in `/`) and its documents with their sizes and versions. Only what you may read is shown (decision `listing-requests`). While a transaction on DB is open, it lists what the transaction sees (protocol 1.18) |
 | `\create-database NAME`, `\drop-database NAME` | databases |
 | `\create-collection DB PATH`, `\drop-collection DB PATH` | collections |
 | `\store DB PATH FILE [VERSION] [--create\|--replace]` | store a file as a document, replacing one that exists; with VERSION, as `\ls` shows it, only if the document is still at that version (decision `conditional-store`). `--create` stores only if nothing is at PATH yet (`urdr:RES0002` otherwise), `--replace` only if something is (`urdr:RES0001` otherwise) |
 | `\store-binary DB PATH FILE [VERSION] [--create\|--replace]` | store a file byte for byte as a binary resource, such as an image or an XQuery file, replacing what is there; with VERSION, only if it is still at that version; `--create` and `--replace` as for `\store`. Needs protocol 1.6 (decision `binary-store`) |
 | `\get DB PATH [FILE]` | print a document or binary resource, or save it to FILE |
 | `\delete DB PATH [VERSION]` | delete a document; with VERSION, only if it is still at that version |
-| `\begin DB`, `\commit`, `\rollback` | open a transaction on DB, then save or throw away everything it did. While it is open, queries (update queries too), `\store`, `\store-binary`, `\get` and `\delete` on DB run in it and see each other's changes, and the prompt shows `[txn DB]`. A write conflict (`urdr:TXN0001`) ends it. Ending the shell rolls an open transaction back (protocol 1.2, spec/protocol §4e) |
-| `\import SOURCE DB COLLECTION [--all]` | import a file or a folder tree; `--all` keeps every file (see below) |
+| `\begin DB`, `\commit`, `\rollback` | open a transaction on DB, then save or throw away everything it did. While it is open, queries (update queries too), `\store`, `\store-binary`, `\get`, `\delete` and `\ls` on DB run in it and see each other's changes, and the prompt shows `[txn DB]`. A write conflict (`urdr:TXN0001`) ends it. Ending the shell rolls an open transaction back (protocol 1.2, spec/protocol §4e) |
+| `\import SOURCE DB COLLECTION [--all]` | import a file or a folder tree; `--all` keeps every file; an export's folder as it was exported; COLLECTION `/` is the database's top level (see below) |
+| `\export DB FOLDER [COLLECTION]` | write the database, or one collection, into a new or empty folder as plain files, read at one moment (see below) |
 | `\http-schemas [on \| off]` | let the server download schemas on plain `http:` from listed sites when checking documents and describing schemas; turning it on prints what that risks: such a download can be read and changed on the way, and the server's copy is then used by everyone. Off by default; `--allow-http-schemas` turns it on from the start. Until it is on, `\validate` lists the plain `http:` schemas it did not download (decision `schema-sources`) |
 | `\validate DB PATH [SCHEMA]` | check a stored document against its schemas, in XML Schema, RELAX NG, Schematron and DTD: the SCHEMA given (`/db/path` or relative to PATH), or every one its location hints (`xml-model`, `xsi:`, DOCTYPE) name. Prints `valid` or `invalid` with one line per issue (path, message, constraint; `warning:` or `info:` for Schematron advice, which does not make the document invalid), or `not checked` with the reason; then `checked:` with the languages, `note:` with what was left out, and the schemas read (decision `validate-request`, guide page [Checking documents against a schema](guide/validation.md)) |
 | `\validate-file FILE DB PATH [SCHEMA]` | the same for a local file, checked as if stored at PATH; nothing is stored |
@@ -161,6 +162,25 @@ An import of 16 MB of XML or more also turns off the value, full-text and range 
 
 If an import stops halfway, for example because the connection dropped, the index stays off until the server builds it: after five minutes without requests to that database, or when the database next opens. `\reindex DB COLLECTION` in the shell, or `Session::build_value_indexes`, builds it at once; both need `manage` on the database.
 
+
+COLLECTION `/` imports into the database's top level: the folder's sub-folders become top-level collections, and files directly in the folder fail, since a database holds documents only inside collections. That is how a whole database's export comes back (below).
+
+## Exporting a database
+
+`urdr export` writes a database, or one collection, into a folder as plain files (decision `xml-export`). It takes the same connection options as the shell:
+
+```sh
+URDR_PASSWORD=... urdr export --ca server.crt dict ./dict-export           # the whole database
+URDR_PASSWORD=... urdr export --ca server.crt dict ./haller-export haller  # one collection
+```
+
+Each collection becomes a folder, each XML document a file with its bytes exactly as stored (entity references, CDATA sections, comments and the document type declaration included), and each binary resource a file with its bytes. The folder must be new or empty, so an export never mixes with other files or overwrites any. Everything is read in one transaction, so the export shows the database as it was when it began, whatever is stored meanwhile; until it ends, the database cannot be compacted or backed up. A server older than protocol 1.18 cannot list in a transaction: the export then says that documents stored meanwhile may be missing. Only what you may read is exported. Users, roles and grants are not part of an export, and index declarations are not yet.
+
+Names that files cannot hold are written another way, and the output lists each one (`letters/con.xml written as letters/%63on.xml`): `%`, control characters and `\ : * ? " < > |` become `%XX`, as do a leading `.`, a trailing `.` or space, and the first letter of a name Windows reserves (`con`, `nul.xml`). Last, the export writes `urdr-export.json`, which lists every collection and resource with its stored name, its file and whether it is XML or binary. A folder with that file holds a finished export; a failed export leaves none. Two names that a file system takes as one, such as `A.xml` and `a.xml` on Windows and macOS, stop the export with an error naming both; export to a disk that tells them apart, or rename one.
+
+The last line says what was done (`exported 1204 documents, 3 binary resources and 12 collections (41.3 MB) to ./dict-export`). Exit codes: 0 when everything was exported, 2 when the export failed. `\export DB FOLDER [COLLECTION]` in the shell does the same.
+
+To bring an export back, import its folder: `urdr import ./dict-export dict /` for a whole database (into a new, empty database), or `urdr import ./haller-export dict haller` for a collection. The import reads `urdr-export.json` and stores every collection and resource under its stored name and as the kind it was, whatever its file is called, and only what the file lists.
 
 ## Indexes from the shell
 

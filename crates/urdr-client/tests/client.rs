@@ -1667,3 +1667,225 @@ async fn query_streams_hand_out_items_and_cancel() {
     );
     t.commit().await.unwrap();
 }
+
+/// Every collection of `database` with its resources: path, kind and
+/// bytes, as the server has them.
+async fn everything(db: &mut Client, database: &str) -> Vec<(String, Option<(i32, Vec<u8>)>)> {
+    let mut out = Vec::new();
+    let mut pending = vec![String::new()];
+    while let Some(c) = pending.pop() {
+        let listing = db.list_collection(database, &c).await.unwrap();
+        for r in &listing.resources {
+            let path = format!("{c}/{}", r.name);
+            let got = db.retrieve(database, &path).await.unwrap();
+            out.push((path, Some((got.kind as i32, got.data))));
+        }
+        for sub in listing.collections {
+            out.push((sub.clone(), None));
+            pending.push(sub);
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A database with what an export must keep: nested and empty
+/// collections, the markup choices of invariant 21, an XML document
+/// without an `.xml` ending, binary resources, and names that files
+/// cannot hold as they are.
+async fn edition(db: &mut Client) {
+    db.create_database("ed").await.unwrap();
+    for c in ["letters", "letters/1750", "empty", "a:b"] {
+        db.create_collection("ed", c).await.unwrap();
+    }
+    let docs = [
+        (
+            "letters/1.xml",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE TEI [<!ENTITY eacute \"\u{e9}\">]>\n\
+             <?xml-model href=\"tei.rng\"?>\n<TEI xmlns=\"http://www.tei-c.org/ns/1.0\">\
+             <!-- a note --><p>caf&eacute; <![CDATA[<raw>]]>  two  spaces</p></TEI>",
+        ),
+        ("letters/1750/Dopis 12.xml", "<letter>vše</letter>"),
+        ("letters/entry1", "<entry>no ending</entry>"),
+        ("letters/a:b?.xml", "<odd/>"),
+        ("letters/.hidden.xml", "<hidden/>"),
+        ("letters/con.xml", "<device/>"),
+        ("letters/100%.xml", "<percent/>"),
+        ("a:b/urdr-export.json", "<not-a-manifest/>"),
+    ];
+    for (path, xml) in docs {
+        db.store_document("ed", path, v1::StoreMode::Create, xml.as_bytes())
+            .await
+            .unwrap();
+    }
+    for (path, bytes) in [
+        ("letters/scan", &b"\x89PNG\r\n\x1a\n\0\x01"[..]),
+        ("letters/count.xq", b"count(collection())"),
+    ] {
+        db.store_binary_if("ed", path, v1::StoreMode::Create, bytes, None)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_export_imports_back_the_same_database() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    edition(&mut db).await;
+    let out = tempfile::tempdir().unwrap();
+    let folder = out.path().join("ed-export");
+    let report = db.export("ed", "", &folder).await.unwrap();
+    assert!(report.one_moment);
+    assert_eq!((report.documents, report.binaries), (8, 2));
+    // letters, letters/1750, empty and a:b.
+    assert_eq!(report.collections, 4);
+    assert!(report.missed.is_empty());
+
+    // Plain files: the bytes as stored, names files can hold.
+    assert_eq!(
+        std::fs::read(folder.join("letters/1750/Dopis 12.xml")).unwrap(),
+        "<letter>vše</letter>".as_bytes()
+    );
+    let tei = std::fs::read_to_string(folder.join("letters/1.xml")).unwrap();
+    for kept in [
+        "&eacute;",
+        "<![CDATA[<raw>]]>",
+        "<!-- a note -->",
+        "<?xml-model",
+        "two  spaces",
+    ] {
+        assert!(tei.contains(kept), "{kept} in {tei}");
+    }
+    for file in [
+        "letters/a%3Ab%3F.xml",
+        "letters/%2Ehidden.xml",
+        "letters/%63on.xml",
+        "letters/100%25.xml",
+        "a%3Ab/urdr-export.json",
+        "letters/scan",
+        "empty",
+    ] {
+        assert!(folder.join(file).exists(), "{file}");
+    }
+    assert!(
+        report
+            .renamed
+            .contains(&("letters/con.xml".into(), "letters/%63on.xml".into()))
+    );
+    let manifest = urdr_client::read_manifest(&folder).unwrap().unwrap();
+    assert_eq!(manifest.database, "ed");
+    assert_eq!(manifest.resources.len(), 10);
+    assert!(!folder.join("urdr-export.json.part").exists());
+
+    // Imported into a new database, it is the same, names and kinds too.
+    db.create_database("copy").await.unwrap();
+    let back = db.import(&folder, "copy", "").await.unwrap();
+    assert!(back.failed.is_empty(), "{:?}", back.failed);
+    assert_eq!((back.stored, back.collections), (10, 4));
+    assert_eq!(
+        everything(&mut db, "ed").await,
+        everything(&mut db, "copy").await
+    );
+
+    // A bulk import at the top level builds the indexes at its end too.
+    db.create_database("bulk").await.unwrap();
+    let options = ImportOptions {
+        bulk: Bulk::Always,
+        ..ImportOptions::default()
+    };
+    let bulk = db.import_with(&folder, "bulk", "", options).await.unwrap();
+    assert!(bulk.bulk && !bulk.build_left_to_server);
+    assert_eq!(
+        everything(&mut db, "ed").await,
+        everything(&mut db, "bulk").await
+    );
+    let indexes = db.list_indexes("bulk", "").await.unwrap();
+    assert!(
+        indexes.iter().all(|c| !c.value_index_deferred),
+        "{indexes:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_collection_exports_and_imports_on_its_own() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    edition(&mut db).await;
+    let out = tempfile::tempdir().unwrap();
+    let report = db.export("ed", "a:b", out.path()).await.unwrap();
+    assert_eq!((report.documents, report.collections), (1, 0));
+    // A document named like the manifest keeps the manifest's name free.
+    assert!(out.path().join("%75rdr-export.json").exists());
+    let manifest = urdr_client::read_manifest(out.path()).unwrap().unwrap();
+    assert_eq!(manifest.collection, "a:b");
+    let back = db.import(out.path(), "ed", "restored").await.unwrap();
+    assert_eq!(back.stored, 1);
+    assert_eq!(
+        db.retrieve_document("ed", "restored/urdr-export.json")
+            .await
+            .unwrap(),
+        b"<not-a-manifest/>"
+    );
+    // The top level of a database holds no documents.
+    let flat = db.import(out.path(), "ed", "").await.unwrap();
+    assert_eq!(flat.stored, 0);
+    assert_eq!(flat.failed.len(), 1);
+}
+
+#[tokio::test]
+async fn an_export_needs_an_empty_folder_and_a_readable_collection() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    edition(&mut db).await;
+    let out = tempfile::tempdir().unwrap();
+    std::fs::write(out.path().join("mine.txt"), "keep me").unwrap();
+    let e = db.export("ed", "", out.path()).await.unwrap_err();
+    assert!(e.to_string().contains("not empty"), "{e}");
+    assert_eq!(
+        std::fs::read(out.path().join("mine.txt")).unwrap(),
+        b"keep me"
+    );
+    let fresh = out.path().join("new");
+    let e = db.export("ed", "missing", &fresh).await.unwrap_err();
+    assert_eq!(e.code(), Some("urdr:RES0001"), "{e:?}");
+    // A failed export writes no manifest, so it never passes for a
+    // finished one.
+    assert!(!fresh.join("urdr-export.json").exists());
+    // The transaction is over: the database can be compacted.
+    db.compact_database("ed").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_transaction_lists_what_it_sees() {
+    let server = start().await;
+    let mut db = admin(&server).await;
+    let mut other = admin(&server).await;
+    db.create_database("d").await.unwrap();
+    db.create_collection("d", "c").await.unwrap();
+    db.store_document("d", "c/a.xml", v1::StoreMode::Create, b"<a/>")
+        .await
+        .unwrap();
+    let mut tx = db.begin("d").await.unwrap();
+    other
+        .store_document("d", "c/b.xml", v1::StoreMode::Create, b"<b/>")
+        .await
+        .unwrap();
+    other.create_collection("d", "later").await.unwrap();
+    tx.store_document("c/mine.xml", v1::StoreMode::Create, b"<m/>")
+        .await
+        .unwrap();
+    let names = |l: urdr_client::Listing| -> Vec<String> {
+        l.resources.into_iter().map(|r| r.name).collect()
+    };
+    assert_eq!(
+        names(tx.list_collection("c").await.unwrap()),
+        ["a.xml", "mine.xml"]
+    );
+    assert_eq!(tx.list_collection("").await.unwrap().collections, ["c"]);
+    tx.rollback().await.unwrap();
+    assert_eq!(
+        names(db.list_collection("d", "c").await.unwrap()),
+        ["a.xml", "b.xml"]
+    );
+}

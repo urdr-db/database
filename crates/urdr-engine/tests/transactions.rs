@@ -175,6 +175,61 @@ fn open_transactions_see_their_own_snapshot() {
 }
 
 #[test]
+fn a_transaction_lists_its_own_snapshot() {
+    let (_dir, engine) = engine();
+    let s = engine.session("admin");
+    store(&s, "c/a.xml", "<a/>");
+    store(&s, "c/gone.xml", "<gone/>");
+    let t = s.begin("d").unwrap();
+    // Others change the database after the transaction began.
+    s.create_collection("d", "later").unwrap();
+    store(&s, "c/b.xml", "<b/>");
+    s.delete_document("d", "c/gone.xml").unwrap();
+    // The transaction's own store.
+    t.store_document("c/mine.xml", StoreMode::Create, b"<m/>".to_vec())
+        .unwrap();
+    let names = |t: &Transaction| -> Vec<String> {
+        t.list("c").unwrap().into_iter().map(|r| r.name).collect()
+    };
+    assert_eq!(t.collections().unwrap(), ["c"]);
+    assert_eq!(names(&t), ["a.xml", "gone.xml", "mine.xml"]);
+    assert_eq!(code(t.list("later")), "urdr:RES0001");
+    // Outside, the latest committed state.
+    assert_eq!(s.collections("d").unwrap(), ["c", "later"]);
+    let now: Vec<String> = s
+        .list("d", "c")
+        .unwrap()
+        .into_iter()
+        .map(|r| r.name)
+        .collect();
+    assert_eq!(now, ["a.xml", "b.xml"]);
+    t.rollback().unwrap();
+}
+
+#[test]
+fn a_transaction_lists_only_what_its_user_may_read() {
+    let (_dir, engine) = engine();
+    let a = engine.session("admin");
+    a.create_collection("d", "secret").unwrap();
+    store(&a, "c/a.xml", "<a/>");
+    a.create_user("reader", PASSWORD).unwrap();
+    a.grant_user(
+        "reader",
+        Grant::Collection {
+            database: "d".into(),
+            collection: "c".into(),
+            privilege: Privilege::Read,
+        },
+    )
+    .unwrap();
+    let r = engine.session("reader");
+    let t = r.begin("d").unwrap();
+    assert_eq!(t.collections().unwrap(), ["c"]);
+    assert_eq!(code(t.list("secret")), "urdr:PERM0001");
+    t.rollback().unwrap();
+}
+
+#[test]
 fn the_second_writer_gets_a_write_conflict() {
     let (_dir, engine) = engine();
     let s = engine.session("admin");

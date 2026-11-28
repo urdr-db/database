@@ -1116,9 +1116,14 @@ async fn listing(
 }
 
 fn list_collection(database: &str, path: &str) -> Message {
+    list_collection_in(database, path, 0)
+}
+
+fn list_collection_in(database: &str, path: &str, transaction: u64) -> Message {
     Message::ListCollection(v1::ListCollection {
         database: database.into(),
         path: path.into(),
+        transaction,
     })
 }
 
@@ -2658,7 +2663,7 @@ async fn welcome_offers_protocol_1_6_and_update_queries() {
         w.version,
         Some(v1::ProtocolVersion {
             major: 1,
-            minor: 17
+            minor: 18
         })
     );
     assert!(
@@ -4046,4 +4051,62 @@ async fn transform_sends_messages_before_results_and_errors() {
         matches!(rest.last(), Some(Message::ResultEnd(_))),
         "{rest:?}"
     );
+}
+
+/// From 1.18 a listing can be a step of a transaction: it sees the
+/// transaction's snapshot and its own stores (decision `xml-export`).
+#[tokio::test]
+async fn listings_are_steps_of_a_transaction_from_1_18() {
+    let server = start().await;
+    dict(&server).await;
+    let minor = urdr_protocol::PROTOCOL_VERSION.minor;
+    let mut c = Client::ready_at(&server, 0, minor).await;
+    let mut other = Client::ready_at(&server, 0, minor).await;
+    let txn = begin(&mut c, 1, "dict").await;
+    assert!(done(
+        &other
+            .request(1, store_in("dict", "c/later.xml", "<l/>", 0))
+            .await
+    ));
+    assert!(done(
+        &c.request(2, store_in("dict", "c/mine.xml", "<m/>", txn))
+            .await
+    ));
+    let names =
+        |l: v1::ResourceList| -> Vec<String> { l.resources.into_iter().map(|r| r.name).collect() };
+    let inside = listing(&mut c, 3, list_collection_in("dict", "c", txn))
+        .await
+        .unwrap();
+    assert_eq!(names(inside), ["a.xml", "mine.xml"]);
+    let top = listing(&mut c, 4, list_collection_in("dict", "", txn))
+        .await
+        .unwrap();
+    assert_eq!(top.collections, ["c"]);
+    let outside = listing(&mut c, 5, list_collection("dict", "c"))
+        .await
+        .unwrap();
+    assert_eq!(names(outside), ["a.xml", "later.xml"]);
+    // Another database, or a transaction that is not open.
+    let m = Message::CreateDatabase(v1::CreateDatabase { name: "e".into() });
+    assert!(done(&c.request(6, m).await));
+    let elsewhere = listing(&mut c, 7, list_collection_in("e", "", txn))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(&elsewhere), "urdr:TXN0002");
+    let unknown = listing(&mut c, 8, list_collection_in("dict", "c", 999))
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(&unknown), "urdr:TXN0003");
+    // At 1.17 the field is ignored: the listing shows what is committed.
+    let mut old = Client::ready_at(&server, 0, 17).await;
+    let txn = begin(&mut old, 1, "dict").await;
+    assert!(done(
+        &other
+            .request(2, store_in("dict", "c/newer.xml", "<n/>", 0))
+            .await
+    ));
+    let ignored = listing(&mut old, 2, list_collection_in("dict", "c", txn))
+        .await
+        .unwrap();
+    assert!(names(ignored).contains(&"newer.xml".to_owned()));
 }

@@ -879,6 +879,10 @@ message ListDatabases {
 message ListCollection {
   string database = 1;
   string path = 2;
+  // The open transaction to list in (protocol 1.18): the collection as that
+  // transaction sees it, its own stores and deletions included. 0 means
+  // none.
+  uint64 transaction = 3;
 }
 
 enum ResourceKind {

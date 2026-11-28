@@ -31,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 mod error;
+mod export;
 mod grant;
 mod import;
 mod stream;
@@ -48,8 +49,8 @@ use tokio_rustls::client::TlsStream;
 use urdr_protocol::{
     BINARY_STORE_MINOR, CONDITIONAL_STORE_MINOR, DEFAULT_MAX_FRAME_SIZE, DESCRIBE_SCHEMA_MINOR,
     FULLTEXT_LEMMAS_MINOR, Frame, HANDSHAKE_MAX_FRAME_SIZE, INDEX_ADMIN_MINOR, LIMITS_MINOR,
-    METRICS_MINOR, Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR, TRANSFORM_MINOR,
-    VALIDATE_MINOR,
+    LIST_IN_TRANSACTION_MINOR, METRICS_MINOR, Message, SANDBOX_MINOR, SCHEMAS_MINOR, TOKENS_MINOR,
+    TRANSFORM_MINOR, VALIDATE_MINOR,
 };
 use urdr_security::scram::{
     ChannelBinding, DEFAULT_ITERATIONS, ScramClient, ScramCredential, TLS_EXPORTER_LABEL,
@@ -57,6 +58,10 @@ use urdr_security::scram::{
 };
 
 pub use error::{ClientError, ServerError};
+pub use export::{
+    ExportReport, MANIFEST_FORMAT, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestEntry,
+    export_file_name, read_manifest,
+};
 pub use grant::{Grant, Holder, Privilege, Privileges, RoleInfo, UserInfo};
 pub use import::{
     BULK_IMPORT_BYTES, Bulk, COMPACT_AFTER_IMPORT_BYTES, Compaction, IMPORT_BINARY_EXTENSIONS,
@@ -1945,10 +1950,30 @@ impl Client {
         database: &str,
         path: &str,
     ) -> Result<Listing, ClientError> {
+        self.list_collection_in(database, path, 0).await
+    }
+
+    /// Lists a collection as transaction `txn` sees it, or as committed
+    /// for 0.
+    pub(crate) async fn list_collection_in(
+        &mut self,
+        database: &str,
+        path: &str,
+        txn: u64,
+    ) -> Result<Listing, ClientError> {
+        // An older server would list what is committed now, not what the
+        // transaction sees.
+        if txn != 0 && self.minor() < LIST_IN_TRANSACTION_MINOR {
+            return Err(ClientError::Config(format!(
+                "this server cannot list in a transaction (it needs protocol \
+                 1.{LIST_IN_TRANSACTION_MINOR})"
+            )));
+        }
         let mut out = Listing::default();
         let msg = Message::ListCollection(v1::ListCollection {
             database: database.into(),
             path: path.into(),
+            transaction: txn,
         });
         self.request(msg, |m| match m {
             Message::ResourceList(l) => {

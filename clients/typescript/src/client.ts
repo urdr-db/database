@@ -16,6 +16,7 @@ import {
   METRICS_MINOR,
   SCHEMAS_MINOR,
   LIMITS_MINOR,
+  LIST_IN_TRANSACTION_MINOR,
   SANDBOX_MINOR,
   TOKENS_MINOR,
   INDEX_ADMIN_MINOR,
@@ -1728,7 +1729,7 @@ export class Client {
       | typeof v1.FrameType.SHOW_PRIVILEGES,
     item: v1.FrameType,
     take: (f: Frame) => T[],
-    message: { database?: string; path?: string; collection?: string } = {},
+    message: { database?: string; path?: string; collection?: string; transaction?: bigint } = {},
   ): Promise<T[]> {
     return new Promise((resolve, reject) => {
       const all: T[] = [];
@@ -1762,11 +1763,25 @@ export class Client {
    * a collection they may not read at all fails with `urdr:PERM0001`.
    */
   async listCollection(database: string, path = ""): Promise<Listing> {
+    return this.listCollectionIn(database, path, 0n);
+  }
+
+  /** Lists a collection as transaction `transaction` sees it, or as
+   * committed for 0. */
+  private async listCollectionIn(database: string, path: string, transaction: bigint): Promise<Listing> {
+    const v = this.welcome?.version;
+    // An older server would list what is committed now, not what the
+    // transaction sees.
+    if (transaction !== 0n && v && v.major === 1 && v.minor < LIST_IN_TRANSACTION_MINOR) {
+      throw new Error(
+        `the server speaks protocol ${v.major}.${v.minor}, which cannot list in a transaction; that needs 1.${LIST_IN_TRANSACTION_MINOR}`,
+      );
+    }
     const pieces = await this.list(
       v1.FrameType.LIST_COLLECTION,
       v1.FrameType.RESOURCE_LIST,
       (f) => [f.message as v1.ResourceList],
-      { database, path },
+      { database, path, transaction },
     );
     return {
       collections: pieces.flatMap((l) => l.collections),
@@ -2316,6 +2331,7 @@ export class Client {
       store: (p, c, o) => this.storeIn(database, p, c, o, id),
       storeBinary: (p, c, o) => this.storeIn(database, p, c, { ...o, binary: true }, id),
       retrieve: (p) => this.retrieveIn(database, p, id),
+      list: (p) => this.listCollectionIn(database, p, id),
       remove: (p, o) => this.deleteIn(database, p, o, id),
       end: (commit) =>
         commit
@@ -2639,6 +2655,7 @@ interface TransactionSteps {
   store(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
   storeBinary(path: string, content: string | Uint8Array, options: { mode?: StoreMode; expectedVersion?: string }): Promise<string>;
   retrieve(path: string): Promise<Retrieved>;
+  list(path: string): Promise<Listing>;
   remove(path: string, options: { expectedVersion?: string }): Promise<void>;
   end(commit: boolean): Promise<void>;
 }
@@ -2736,6 +2753,18 @@ export class Transaction {
   /** A document as the transaction sees it, decoded as UTF-8. */
   async retrieveDocumentText(path: string): Promise<string> {
     return utf8.decode(await this.retrieveDocument(path));
+  }
+
+  /**
+   * What is directly in collection `path` as the transaction sees it, or
+   * the database's top-level collections for an empty `path`, as
+   * {@link Client.listCollection} (protocol 1.18). With {@link retrieve}
+   * it reads the whole database as it was when the transaction began, as
+   * an export does (decision `xml-export`). Rejects on a server older than
+   * 1.18, which would list what is committed now instead.
+   */
+  listCollection(path = ""): Promise<Listing> {
+    return this.steps.list(path);
   }
 
   /** Deletes a document in the transaction. */
