@@ -30,6 +30,7 @@
 //! ```
 #![forbid(unsafe_code)]
 
+mod backup;
 mod error;
 mod export;
 mod grant;
@@ -57,6 +58,7 @@ use urdr_security::scram::{
     TLS_EXPORTER_LEN,
 };
 
+pub use backup::{BACKUP_PIECE, DownloadedBackup};
 pub use error::{ClientError, ServerError};
 pub use export::{
     ExportReport, MANIFEST_FORMAT, MANIFEST_NAME, MANIFEST_VERSION, Manifest, ManifestEntry,

@@ -126,6 +126,9 @@ Explained in [Users, security and limits](../security.md). All need
 | `db.listBackups(database?)` | The backups you may see. | |
 | `db.restoreDatabase(database, id, name)` | Makes a new database `name` from a backup. | `admin` role |
 | `db.deleteBackup(database, id)` | Deletes a backup. | `admin` role |
+| `downloadBackup(db, database, id, folder)` | Node.js: writes a backup's files into a new or empty folder. | `admin` role |
+| `uploadBackup(db, folder, database)` | Node.js: sends such a folder back as a backup of `database`, to restore. | `admin` role |
+| `db.backupFiles(database, id)`, `db.readBackupFile(...)`, `db.startBackupUpload(database)`, `db.writeBackupUpload(...)`, `db.finishBackupUpload(...)`, `db.cancelBackupUpload(...)` | The steps of a download and an upload, one request each (protocol 1.19). | `admin` role |
 | `db.readServerLog(after, limit)` | The server's request log from an entry on. [Monitoring](../monitoring.md) | administrator |
 | `db.readMetrics()` | What the server has counted since it started. [Monitoring](../monitoring.md) | administrator |
 | `db.limits()`, `db.setQueryCores(cores)`, `db.forgetQueryCores()` | The most threads one query may use on the server and where the number comes from (`LimitsState`), setting it while the server runs, and forgetting the number set (protocol 1.17). The server keeps it; a number of its configuration holds over it. [Changing the threads of a query](../security.md#changing-the-threads-of-a-query-while-the-server-runs) | administrator |

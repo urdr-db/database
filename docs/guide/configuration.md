@@ -143,7 +143,7 @@ see [Upgrading Urdr](upgrading.md). Stop the server first.
 | `--data-dir DIR` | `urdr-data` | The data directory. |
 | `--check` | off | Only report which databases need an upgrade; change nothing. |
 
-## Client commands (`urdr shell`, `urdr import`, `urdr compact`)
+## Client commands (`urdr shell`, `urdr import`, `urdr export`, `urdr compact`, `urdr backup`, `urdr upload-backup`)
 
 These share the connection options:
 
@@ -173,6 +173,9 @@ PDFs and CSS, byte for byte as binary resources; hidden files and
 folders are still skipped. The shell's `\import SOURCE DB COLLECTION
 --all` does the same (decision `import-all-files`). Every import skips
 eXist-db's `__contents__.xml` backup descriptors.
+`urdr backup` takes `--id ID` to download a backup the server already
+has instead of making one now; see [Copying a backup to another
+machine](backups.md#copying-a-backup-to-another-machine).
 
 ## Environment variables
 

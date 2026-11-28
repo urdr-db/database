@@ -77,10 +77,12 @@ pub const HANDSHAKE_MAX_FRAME_SIZE: u32 = 64 * 1024;
 /// added `ManageLimits` and `LimitsState`, the limit administrators set
 /// while the server runs (decision `kept-limits`). Minor 18 added
 /// `ListCollection.transaction`, listing as an open transaction sees the
-/// database (decision `xml-export`).
+/// database (decision `xml-export`). Minor 19 added `TransferBackup` and
+/// `BackupTransfer`, which download a backup's files and upload them to
+/// another server (decision `backup-transfer`).
 pub const PROTOCOL_VERSION: v1::ProtocolVersion = v1::ProtocolVersion {
     major: 1,
-    minor: 18,
+    minor: 19,
 };
 
 /// The first minor version of major 1 whose servers honour
@@ -186,6 +188,11 @@ pub const LIMITS_MINOR: u32 = 17;
 /// ignores it and lists what is committed now, so a client that needs one
 /// moment must not rely on it there.
 pub const LIST_IN_TRANSACTION_MINOR: u32 = 18;
+
+/// The first minor version of major 1 whose servers know `TransferBackup`
+/// and `BackupTransfer` (decision `backup-transfer`). A client must not
+/// send it to an older server.
+pub const BACKUP_TRANSFER_MINOR: u32 = 19;
 
 /// A decoded message body, tagged by its frame type.
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +339,10 @@ pub enum Message {
     ManageLimits(v1::ManageLimits),
     /// `FRAME_TYPE_LIMITS_STATE`
     LimitsState(v1::LimitsState),
+    /// `FRAME_TYPE_TRANSFER_BACKUP`
+    TransferBackup(v1::TransferBackup),
+    /// `FRAME_TYPE_BACKUP_TRANSFER`
+    BackupTransfer(v1::BackupTransfer),
     /// `FRAME_TYPE_BACKUP_DATABASE`
     BackupDatabase(v1::BackupDatabase),
     /// `FRAME_TYPE_DATABASE_BACKED_UP`
@@ -427,6 +438,8 @@ impl Message {
             Message::SandboxState(_) => FrameType::SandboxState,
             Message::ManageLimits(_) => FrameType::ManageLimits,
             Message::LimitsState(_) => FrameType::LimitsState,
+            Message::TransferBackup(_) => FrameType::TransferBackup,
+            Message::BackupTransfer(_) => FrameType::BackupTransfer,
             Message::BackupDatabase(_) => FrameType::BackupDatabase,
             Message::DatabaseBackedUp(_) => FrameType::DatabaseBackedUp,
             Message::ListBackups(_) => FrameType::ListBackups,
@@ -515,6 +528,8 @@ impl Message {
             Message::SandboxState(m) => m.encode_raw(buf),
             Message::ManageLimits(m) => m.encode_raw(buf),
             Message::LimitsState(m) => m.encode_raw(buf),
+            Message::TransferBackup(m) => m.encode_raw(buf),
+            Message::BackupTransfer(m) => m.encode_raw(buf),
             Message::BackupDatabase(m) => m.encode_raw(buf),
             Message::DatabaseBackedUp(m) => m.encode_raw(buf),
             Message::ListBackups(m) => m.encode_raw(buf),
@@ -601,6 +616,8 @@ impl Message {
             Message::SandboxState(m) => m.encoded_len(),
             Message::ManageLimits(m) => m.encoded_len(),
             Message::LimitsState(m) => m.encoded_len(),
+            Message::TransferBackup(m) => m.encoded_len(),
+            Message::BackupTransfer(m) => m.encoded_len(),
             Message::BackupDatabase(m) => m.encoded_len(),
             Message::DatabaseBackedUp(m) => m.encoded_len(),
             Message::ListBackups(m) => m.encoded_len(),
@@ -797,6 +814,12 @@ impl Message {
             }
             FrameType::LimitsState => {
                 Message::LimitsState(v1::LimitsState::decode(payload).map_err(bad)?)
+            }
+            FrameType::TransferBackup => {
+                Message::TransferBackup(v1::TransferBackup::decode(payload).map_err(bad)?)
+            }
+            FrameType::BackupTransfer => {
+                Message::BackupTransfer(v1::BackupTransfer::decode(payload).map_err(bad)?)
             }
             FrameType::BackupDatabase => {
                 Message::BackupDatabase(v1::BackupDatabase::decode(payload).map_err(bad)?)

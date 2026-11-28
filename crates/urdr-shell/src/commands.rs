@@ -213,6 +213,16 @@ pub(crate) const COMMANDS: &[(&str, &str, &str)] = &[
     ),
     ("delete-backup", "DB ID", "delete backup ID of DB"),
     (
+        "download-backup",
+        "DB ID FOLDER",
+        "copy backup ID of DB from the server into a new or empty local FOLDER (administrators)",
+    ),
+    (
+        "upload-backup",
+        "FOLDER DB",
+        "copy a downloaded backup from local FOLDER to the server as a backup of DB, to restore (administrators)",
+    ),
+    (
         "log",
         "[N | all | after ID]",
         "show the newest N entries of the server log (20), all it keeps, or those after ID",
@@ -745,6 +755,14 @@ pub(crate) fn run(shell: &mut Shell, line: &str, out: &mut dyn Write) -> Result<
         }
         ("restore", [d, id, n]) => rt.block_on(client.restore_database(d, id, n))?,
         ("delete-backup", [d, id]) => rt.block_on(client.delete_backup(d, id))?,
+        ("download-backup", [d, id, folder]) => {
+            let got = rt.block_on(client.download_backup(d, id, std::path::Path::new(folder)))?;
+            crate::admin::print_downloaded(d, id, &got, out)?;
+        }
+        ("upload-backup", [folder, d]) => {
+            let b = rt.block_on(client.upload_backup(std::path::Path::new(folder), d))?;
+            crate::admin::print_uploaded(&b, out)?;
+        }
         ("log", a) => {
             let (after, limit) = match a {
                 [] => (0, crate::admin::LOG_DEFAULT),

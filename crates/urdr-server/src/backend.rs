@@ -5,10 +5,10 @@
 //! implementation.
 
 use urdr_engine::{
-    BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine, EngineError,
-    ErrorCode, Executed, FullTextSpec, Grant, KeyField, QueryRequest, Resource, ResourceInfo,
-    SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem, StoreMode, Transaction,
-    TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
+    BackupFile, BackupInfo, CachedSchema, CancelToken, CollectionIndexes, CompactReport, Engine,
+    EngineError, ErrorCode, Executed, FullTextSpec, Grant, KeyField, QueryRequest, Resource,
+    ResourceInfo, SchemaDescription, SchemaSiteList, ScramCredential, SerializedItem, StoreMode,
+    Transaction, TransformOutput, TransformRequest, UserInfo, ValidationReport, Version,
 };
 
 /// Result items of a query, produced one at a time.
@@ -63,6 +63,56 @@ pub enum LimitsCommand {
     SetQueryCores(std::num::NonZeroUsize),
     /// Forget the number an administrator set.
     ForgetQueryCores,
+}
+
+/// What a `TransferBackup` asks (spec/protocol §4c, decision
+/// `backup-transfer`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum BackupTransferCommand {
+    /// The files of a backup.
+    ListFiles { database: String, id: String },
+    /// A piece of one of them.
+    Read {
+        database: String,
+        id: String,
+        path: String,
+        offset: u64,
+        length: usize,
+    },
+    /// Starts an upload.
+    StartUpload { database: String },
+    /// Writes a piece of an upload's file.
+    Write {
+        database: String,
+        upload: String,
+        path: String,
+        offset: u64,
+        data: Vec<u8>,
+    },
+    /// Makes an upload a backup.
+    FinishUpload {
+        database: String,
+        upload: String,
+        files: Vec<BackupFile>,
+    },
+    /// Drops an upload.
+    CancelUpload { database: String, upload: String },
+}
+
+/// What a [`BackupTransferCommand`] gave.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BackupTransferAnswer {
+    /// A backup's files.
+    Files(Vec<BackupFile>),
+    /// A piece of a file.
+    Data(Vec<u8>),
+    /// The token of the upload started.
+    Upload(String),
+    /// The backup an upload became.
+    Backup(BackupInfo),
+    /// Nothing to tell.
+    Done,
 }
 
 /// A change to users, roles or grants (spec/protocol §4b).
@@ -413,6 +463,19 @@ pub trait Backend: Send + Sync + 'static {
         Err(EngineError::new(
             ErrorCode::NIMP0001,
             "this server opens nothing to queries",
+        ))
+    }
+    /// Copies a backup's files out, or an upload's in (decision
+    /// `backup-transfer`).
+    fn transfer_backup(
+        &self,
+        user: &str,
+        command: BackupTransferCommand,
+    ) -> Result<BackupTransferAnswer, EngineError> {
+        let _ = (user, command);
+        Err(EngineError::new(
+            ErrorCode::NIMP0001,
+            "this server cannot copy backups",
         ))
     }
     /// Does `command` and returns the limit administrators set, after it.
@@ -785,6 +848,46 @@ impl Backend for Engine {
             }
         }
         Ok(session.sandbox())
+    }
+
+    fn transfer_backup(
+        &self,
+        user: &str,
+        command: BackupTransferCommand,
+    ) -> Result<BackupTransferAnswer, EngineError> {
+        use BackupTransferAnswer as A;
+        use BackupTransferCommand as C;
+        let session = self.session(user);
+        Ok(match command {
+            C::ListFiles { database, id } => A::Files(session.backup_files(&database, &id)?),
+            C::Read {
+                database,
+                id,
+                path,
+                offset,
+                length,
+            } => A::Data(session.read_backup_file(&database, &id, &path, offset, length)?),
+            C::StartUpload { database } => A::Upload(session.start_backup_upload(&database)?),
+            C::Write {
+                database,
+                upload,
+                path,
+                offset,
+                data,
+            } => {
+                session.write_backup_upload(&database, &upload, &path, offset, &data)?;
+                A::Done
+            }
+            C::FinishUpload {
+                database,
+                upload,
+                files,
+            } => A::Backup(session.finish_backup_upload(&database, &upload, &files)?),
+            C::CancelUpload { database, upload } => {
+                session.cancel_backup_upload(&database, &upload)?;
+                A::Done
+            }
+        })
     }
 
     fn manage_limits(

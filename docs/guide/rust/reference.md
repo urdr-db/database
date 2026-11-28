@@ -123,6 +123,9 @@ Types named `v1::...` are the protocol's own messages, re-exported as
 | `db.list_backups(database)` | The backups you may see; `""` for every database. | `manage` |
 | `db.restore_database(database, id, name)` | A new database `name` from a backup. | `admin` role |
 | `db.delete_backup(database, id)` | Deletes a backup. | `admin` role |
+| `db.download_backup(database, id, folder)` | Writes a backup's files into a new or empty folder. | `admin` role |
+| `db.upload_backup(folder, database)` | Sends such a folder back as a backup of `database`, to restore. | `admin` role |
+| `db.backup_files(..)`, `read_backup_file(..)`, `start_backup_upload(..)`, `write_backup_upload(..)`, `finish_backup_upload(..)`, `cancel_backup_upload(..)` | The steps of a download and an upload, one request each (protocol 1.19). | `admin` role |
 | `db.read_server_log(after, limit)` | The request log's entries after id `after`. [Monitoring](../monitoring.md) | `admin` role |
 | `db.read_metrics()` | The server's counters: `v1::Metrics`. | `admin` role |
 | `db.limits()`, `db.set_query_cores(cores)`, `db.forget_query_cores()` | The most threads one query may use on the server and where the number comes from (`v1::LimitsState`), setting it while the server runs, and forgetting the number set (protocol 1.17). The server keeps it; a number of its configuration holds over it. [Changing the threads of a query](../security.md#changing-the-threads-of-a-query-while-the-server-runs) | `admin` role |

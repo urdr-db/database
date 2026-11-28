@@ -627,6 +627,83 @@ pub(crate) fn print_export(
     Ok(())
 }
 
+/// Command-line options of `urdr backup`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct BackupArgs {
+    /// The server.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// The database.
+    pub database: String,
+    /// The local folder to write the backup into; created if it does not
+    /// exist, and it must be empty if it does.
+    pub folder: PathBuf,
+    /// Download this backup, one the server has already made, instead of
+    /// backing the database up now.
+    #[arg(long)]
+    pub id: Option<String>,
+}
+
+/// Runs `urdr backup`; returns the process exit code: 0 if the backup is
+/// in the folder, 2 if not.
+pub fn backup_main(args: &BackupArgs) -> i32 {
+    let run = || -> Result<(), ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-backup")?;
+        let mut out = std::io::stdout();
+        let id = match &args.id {
+            Some(id) => id.clone(),
+            None => {
+                let made = runtime.block_on(client.backup_database(&args.database))?;
+                admin::print_backed_up(&made, &mut out)?;
+                made.id
+            }
+        };
+        let got = runtime.block_on(client.download_backup(&args.database, &id, &args.folder))?;
+        admin::print_downloaded(&args.database, &id, &got, &mut out)?;
+        let _ = runtime.block_on(client.close());
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("urdr backup: {e}");
+            2
+        }
+    }
+}
+
+/// Command-line options of `urdr upload-backup`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct UploadBackupArgs {
+    /// The server.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// The local folder `urdr backup` wrote.
+    pub folder: PathBuf,
+    /// The database the backup is kept for on the server; it need not
+    /// exist.
+    pub database: String,
+}
+
+/// Runs `urdr upload-backup`; returns the process exit code: 0 if the
+/// server keeps the backup, 2 if not.
+pub fn upload_backup_main(args: &UploadBackupArgs) -> i32 {
+    let run = || -> Result<(), ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-upload-backup")?;
+        let b = runtime.block_on(client.upload_backup(&args.folder, &args.database))?;
+        admin::print_uploaded(&b, &mut std::io::stdout())?;
+        let _ = runtime.block_on(client.close());
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("urdr upload-backup: {e}");
+            2
+        }
+    }
+}
+
 /// Command-line options of `urdr compact`.
 #[derive(Clone, Debug, clap::Args)]
 pub struct CompactArgs {
