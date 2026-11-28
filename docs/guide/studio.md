@@ -192,6 +192,13 @@ schema requires the attribute), the ids in the document when the
 attribute points to one, such as TEI's `ref="#…"`, or, without a schema,
 the values the document already uses. Click a value to set it.
 
+**Pointing at an element's name** shows what the schema says of it: its
+documentation, such as the TEI Guidelines' one-line description, the
+attributes it takes (required ones highlighted) and what it may contain.
+An attribute's card shows its documentation too. Studio reads the
+documentation from the schema itself (RELAX NG's `a:documentation`, XML
+Schema's `xs:documentation`), as the Urðr-XML VS Code extension does.
+
 Pointing at a marked problem shows its message, with a short label
 under it saying what kind of problem it is: **well-formedness**,
 **references**, **schema**, or a query's error code.

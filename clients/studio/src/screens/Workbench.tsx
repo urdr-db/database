@@ -30,6 +30,7 @@
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
 import { checkOffline, find, PROJECT_SCHEME, VALIDATOR_BUILT } from "../editor/offlineCheck";
+import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
@@ -490,6 +491,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
   /** Each document tab's schema outline for suggestions (ST-11 part 2):
    * the schemas validation named when it was asked, and when. */
   const outlines = useRef(new Map<number, { outline?: SchemaOutline; key: string; at: number; asking: boolean }>());
+  /** The documentation the schemas carry, by the schemas read (an
+   * outline's `schemas`, joined): read once for every tab that uses them. */
+  const schemaDocs = useRef(new Map<string, SchemaDocs | "reading">());
   const [closing, setClosing] = useState<number>();
   const [conflict, setConflict] = useState<number>();
   // Schemas on plain http: (decision `schema-sources`): the user is asked
@@ -1623,10 +1627,43 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
     outline: (id) => outlines.current.get(id)?.outline,
+    docs: (id) => {
+      const outline = outlines.current.get(id)?.outline;
+      if (!outline?.found || outline.schemas.length === 0) return undefined;
+      const known = schemaDocs.current.get(outline.schemas.join("\n"));
+      if (known === undefined) readSchemaDocs(outline.schemas, tabsRef.current.find((t) => t.id === id)?.file?.project ?? project?.id);
+      return known === "reading" ? undefined : known;
+    },
     onShowProblems: () => patch(activeRef.current, () => ({ view: "problems" })),
     onFound: (found) => patch(activeRef.current, () => ({ found, view: "found" })),
     navigate: (_tab, v, what) => navigate(v, what),
   };
+
+  /** Reads the schema texts an outline names, a stored document such as
+   * `/archive/letters.xsd`, a project file or a web address, for the
+   * documentation they carry (`schemaDocs.ts`). A text that cannot be read
+   * is left out. */
+  function readSchemaDocs(schemas: string[], projectId: string | undefined) {
+    const key = schemas.join("\n");
+    schemaDocs.current.set(key, "reading");
+    const one = async (s: string): Promise<string | undefined> => {
+      const stored = /^\/([^/]+)\/(.+)$/.exec(s);
+      if (stored) {
+        if (!client) return undefined;
+        const ref = { database: stored[1]!, path: stored[2]! };
+        try {
+          return (await client.retrieveDocumentTextVersioned(ref.database, ref.path)).text;
+        } catch {
+          return (await retrieveText(client, ref)).text;
+        }
+      }
+      const found = await find(projectId, s);
+      return "text" in found ? found.text : undefined;
+    };
+    void Promise.all(schemas.map((s) => one(s).catch(() => undefined))).then((texts) =>
+      schemaDocs.current.set(key, readDocs(texts.filter((t): t is string => t !== undefined))),
+    );
+  }
 
   /** Asks the server for the outline of a document tab's schema when there
    * is none yet, when validation names other schemas than it did, or when

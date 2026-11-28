@@ -58,6 +58,15 @@ const SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <xs:element name="date" type="xs:string"/>
 </xs:schema>`;
 
+/** A schema that documents its element and attribute, as TEI's do. */
+const DOC_SCHEMA = `<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <xs:element name="p"><xs:annotation><xs:documentation>A paragraph of prose.</xs:documentation></xs:annotation>
+    <xs:complexType mixed="true"><xs:choice minOccurs="0" maxOccurs="unbounded"><xs:element ref="hi"/></xs:choice></xs:complexType></xs:element>
+  <xs:element name="hi"><xs:complexType mixed="true">
+    <xs:attribute name="rend" use="required"><xs:annotation><xs:documentation>How the text looks.</xs:documentation></xs:annotation></xs:attribute>
+  </xs:complexType></xs:element>
+</xs:schema>`;
+
 const DOC = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="p.xsd">Dear <name>Ann</name> and all</p>`;
 
 /** A list of people that another document points into. */
@@ -79,6 +88,7 @@ async function openDoc(page: Page) {
     await c.storeDocument("elements", "box/p.xsd", SCHEMA);
     await c.storeDocument("elements", "box/one.xml", DOC);
     await c.storeDocument("elements", "box/persons.xml", PERSONS);
+    await c.storeDocument("elements", "box/doc.xsd", DOC_SCHEMA);
   }
   await c.close();
 
@@ -313,6 +323,63 @@ test("TEI id links into another document: F12 on persons.xml#dee opens it at the
   await expect(page.getByRole("textbox", { name: "Document" })).toContainText('xml:id="dee"');
   await expect(status).toContainText("Ln 3");
   await expect(status).toContainText(`Col ${'<person xml:id="'.length + 1}`);
+});
+
+/** Points the mouse at the `k`th character of the first `needle` in the
+ * editor's text. */
+async function hoverAt(page: Page, needle: string, k: number) {
+  const box = await page.locator(".cm-content").evaluate(
+    (content, [needle, k]) => {
+      const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
+      const nodes: Text[] = [];
+      for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+      const all = nodes.map((n) => n.data).join("");
+      let at = all.indexOf(needle as string) + (k as number);
+      for (const n of nodes) {
+        if (at < n.data.length) {
+          const r = document.createRange();
+          r.setStart(n, at);
+          r.setEnd(n, at + 1);
+          const b = r.getBoundingClientRect();
+          return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+        }
+        at -= n.data.length;
+      }
+      return null;
+    },
+    [needle, k] as const,
+  );
+  if (!box) throw new Error(`${needle} is not in the editor`);
+  await page.mouse.move(box.x, box.y);
+}
+
+test("hovers: an element's documentation, attributes and content; an attribute's documentation", async ({ page }) => {
+  await openDoc(page);
+  const doc = `<p xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="doc.xsd">Some <hi rend="b">bold</hi> text</p>`;
+  await setDoc(page, doc, "Some ");
+  const card = page.locator(".cm-attrHint");
+
+  // The outline and the schema's text come after the first check.
+  await expect.poll(async () => {
+    await page.mouse.move(0, 0);
+    await hoverAt(page, "<hi", 2);
+    // The card opens a moment after the mouse stops.
+    await card.waitFor({ timeout: 1_000 }).catch(() => undefined);
+    return (await card.isVisible()) && ((await card.textContent()) ?? "").includes("rend");
+  }, { timeout: 15_000 }).toBe(true);
+  await expect(card).toContainText("<hi>");
+  await expect(card.getByText("rend", { exact: true })).toHaveClass(/cm-attrHint-current/);
+
+  await page.mouse.move(0, 0);
+  await hoverAt(page, "<p", 1);
+  await expect(card).toContainText("A paragraph of prose.");
+  await expect(card).toContainText("May contain");
+  await expect(card).toContainText("hi, and text");
+
+  await page.mouse.move(0, 0);
+  await hoverAt(page, "rend", 1);
+  await expect(card).toContainText("How the text looks.");
+  await expect(card).toContainText("required");
 });
 
 test("quick fixes for schema problems: a required attribute, an element the parent does not allow", async ({ page }) => {
