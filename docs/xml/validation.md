@@ -68,9 +68,12 @@ What it reads so far, which is what the QT3 `atomic` schema needs:
   supplies (`xsd::load_with`): the crate opens no files and no URLs. An
   included document without a target namespace takes the including
   document's ("chameleon" include), and so do the unqualified names it
-  refers to. Each document is read once, so include and import cycles end,
-  provided the resolver gives the same tree for a document asked for twice
-  (the engine's does, for the length of one check). A schema is read from
+  refers to. Each document is read once, so include and import cycles end
+  (the TEI's `tei_all.xsd` and its examples namespace import each other).
+  A document is the same document when the resolver gives the same tree
+  for it, or a tree with the same base URI: the browser's and the
+  editor's resolvers parse a document again each time it is named. A
+  schema is read from
   at most 1,024 documents (`xsd::MAX_DOCUMENTS`), and includes and imports
   nest at most 64 documents deep (`xsd::MAX_DEPTH`), so a hostile chain of
   documents cannot exhaust memory or the stack.

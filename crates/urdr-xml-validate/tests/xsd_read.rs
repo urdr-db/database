@@ -1524,3 +1524,96 @@ fn too_many_schema_documents_are_refused() {
     let e = xsd::load_with(&[main(n + 1)], &Fan).unwrap_err();
     assert!(e.to_string().contains("more than 1024"), "{e}");
 }
+
+/// The TEI's `tei_all.xsd` in miniature, with the shape of the real
+/// schema's imports: the TEI namespace imports the TEI examples namespace
+/// (`teix.xsd`), which imports the TEI namespace back, and both import
+/// the XML namespace (`xml.xsd`).
+const TEI_ALL: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    elementFormDefault="qualified" targetNamespace="http://www.tei-c.org/ns/1.0"
+    xmlns:tei="http://www.tei-c.org/ns/1.0" xmlns:teix="http://www.tei-c.org/ns/Examples"
+    xmlns:xml="http://www.w3.org/XML/1998/namespace">
+  <xs:import namespace="http://www.tei-c.org/ns/Examples" schemaLocation="teix.xsd"/>
+  <xs:import namespace="http://www.w3.org/XML/1998/namespace" schemaLocation="xml.xsd"/>
+  <xs:element name="TEI">
+    <xs:complexType>
+      <xs:sequence>
+        <xs:element ref="tei:p" maxOccurs="unbounded"/>
+        <xs:element ref="teix:egXML" minOccurs="0"/>
+      </xs:sequence>
+      <xs:attribute ref="xml:id"/>
+    </xs:complexType>
+  </xs:element>
+  <xs:element name="p" type="xs:string"/>
+</xs:schema>"#;
+
+const TEIX: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    elementFormDefault="qualified" targetNamespace="http://www.tei-c.org/ns/Examples"
+    xmlns:tei="http://www.tei-c.org/ns/1.0" xmlns:xml="http://www.w3.org/XML/1998/namespace">
+  <xs:import namespace="http://www.tei-c.org/ns/1.0" schemaLocation="tei_all.xsd"/>
+  <xs:import namespace="http://www.w3.org/XML/1998/namespace" schemaLocation="xml.xsd"/>
+  <xs:element name="egXML">
+    <xs:complexType>
+      <xs:sequence><xs:element ref="tei:p" minOccurs="0"/></xs:sequence>
+      <xs:attribute ref="xml:lang"/>
+    </xs:complexType>
+  </xs:element>
+</xs:schema>"#;
+
+const TEI_XML: &str = r#"<xs:schema xmlns:xs="http://www.w3.org/2001/XMLSchema"
+    targetNamespace="http://www.w3.org/XML/1998/namespace">
+  <xs:attribute name="id" type="xs:ID"/>
+  <xs:attribute name="lang" type="xs:language"/>
+</xs:schema>"#;
+
+/// Parses a document again each time it is named, as a resolver that
+/// keeps nothing does (the browser's and the editor's), so that each
+/// reading is a new tree with the document's URI as its base.
+struct Reparse {
+    reads: std::cell::Cell<usize>,
+}
+
+impl xsd::SchemaResolver for Reparse {
+    fn resolve(
+        &self,
+        _base: Option<&str>,
+        location: Option<&str>,
+        _namespace: Option<&str>,
+    ) -> Result<Option<urdr_xdm::NodeHandle>, String> {
+        let text = match location {
+            Some("tei_all.xsd") => TEI_ALL,
+            Some("teix.xsd") => TEIX,
+            Some("xml.xsd") => TEI_XML,
+            _ => return Ok(None),
+        };
+        self.reads.set(self.reads.get() + 1);
+        Ok(Some(reparse(location.unwrap(), text)))
+    }
+}
+
+fn reparse(name: &str, text: &str) -> urdr_xdm::NodeHandle {
+    let uri = format!("file:///tei/{name}");
+    let options = ParseOptions {
+        base_uri: Some(&uri),
+        ..ParseOptions::default()
+    };
+    parse_tree(text.as_bytes(), options).unwrap().root_handle()
+}
+
+#[test]
+fn an_import_cycle_is_read_once_when_each_reading_is_a_new_tree() {
+    let resolver = Reparse {
+        reads: std::cell::Cell::new(0),
+    };
+    let schema = xsd::load_with(&[reparse("tei_all.xsd", TEI_ALL)], &resolver).unwrap();
+    let tei = "http://www.tei-c.org/ns/1.0";
+    assert!(schema.element(tei, "TEI").is_some());
+    assert!(
+        schema
+            .element("http://www.tei-c.org/ns/Examples", "egXML")
+            .is_some()
+    );
+    // teix.xsd, xml.xsd, tei_all.xsd again from teix.xsd, xml.xsd again:
+    // each named once more is recognised by its URI and not followed.
+    assert_eq!(resolver.reads.get(), 4);
+}

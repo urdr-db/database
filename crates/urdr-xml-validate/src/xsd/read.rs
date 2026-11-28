@@ -238,6 +238,12 @@ struct Reader {
     lists: HashMap<AtomicType, TypeId>,
     /// The schema documents read, by tree.
     docs: HashMap<TreeId, DocInfo>,
+    /// The tree each schema document with a base URI was first read as.
+    /// A resolver may parse a document again each time it is named, which
+    /// gives a new tree; this keeps that from reading it twice, and keeps
+    /// an import cycle (`a.xsd` imports `b.xsd`, which imports `a.xsd`)
+    /// from being followed round and round.
+    uris: HashMap<Arc<str>, TreeId>,
     /// Named model groups (`xs:group`) and attribute groups
     /// (`xs:attributeGroup`) not built yet, by name.
     groups: HashMap<Name, (NodeHandle, DocContext)>,
@@ -951,7 +957,12 @@ impl Reader {
         including: Option<Arc<str>>,
         replace: &Replacements,
     ) -> R<()> {
-        let tree = doc.tree().tree_id();
+        let uri = doc.tree().base_uri(doc.key());
+        // The same document again, if it was read before under its URI.
+        let tree = uri
+            .as_ref()
+            .and_then(|u| self.uris.get(u).copied())
+            .unwrap_or_else(|| doc.tree().tree_id());
         if !replace.is_empty() && !self.replaced_docs.insert(tree) {
             return Err(unsupported(
                 "a schema document redefined or overridden twice is not supported yet",
@@ -1021,6 +1032,9 @@ impl Reader {
             (None, Some(t)) => Arc::clone(t),
             (None, None) => Arc::from(""),
         };
+        if let Some(u) = uri {
+            self.uris.insert(u, tree);
+        }
         self.docs.insert(
             tree,
             DocInfo {
