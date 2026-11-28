@@ -90,7 +90,7 @@ fn groups(groups: Vec<Group>) -> Sequence {
 /// rounds the former), and a date or time with a timezone beside one
 /// without (which takes the implicit timezone).
 #[derive(Clone, Copy, PartialEq)]
-enum Loose {
+pub(super) enum Loose {
     Exact,
     Binary,
     Zoned,
@@ -98,7 +98,7 @@ enum Loose {
 }
 
 impl Loose {
-    fn of(value: &AtomicValue) -> Option<Self> {
+    pub(super) fn of(value: &AtomicValue) -> Option<Self> {
         match value.payload() {
             Payload::Integer(_) | Payload::Decimal(_) => Some(Self::Exact),
             Payload::Float(_) | Payload::Double(_) => Some(Self::Binary),
@@ -110,7 +110,7 @@ impl Loose {
 
     /// The kind whose values may equal a value of this kind though they
     /// are other map keys.
-    fn other(self) -> Self {
+    pub(super) fn other(self) -> Self {
         match self {
             Self::Exact => Self::Binary,
             Self::Binary => Self::Exact,
