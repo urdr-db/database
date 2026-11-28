@@ -226,7 +226,8 @@ fn error(code: &'static str, message: String) -> DynamicError {
 
 impl Files {
     fn file(&self, uri: &str) -> Option<PathBuf> {
-        let path = uri.strip_prefix("file://")?.replace("%20", " ");
+        // `file:///C:/x` is `C:/x` on Windows, not `/C:/x`.
+        let path = urdr_qt3_runner::urdr::uri_path(uri)?;
         let path = Path::new(&path).canonicalize().ok()?;
         path.starts_with(&self.root).then_some(path)
     }

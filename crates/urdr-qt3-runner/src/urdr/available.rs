@@ -70,8 +70,9 @@ pub fn file_uri(path: &Path) -> String {
     }
 }
 
-/// The path a `file:` URI made by [`file_uri`] names, percent-decoded.
-pub(super) fn uri_path(uri: &str) -> Option<String> {
+/// The path a `file:` URI made by [`file_uri`] names, percent-decoded:
+/// `file:///D:/x` is the Windows path `D:/x`, `file:///x` the path `/x`.
+pub fn uri_path(uri: &str) -> Option<String> {
     let path = percent_decode(uri.strip_prefix("file://")?)?;
     // `/D:/x` is the Windows path `D:/x`.
     let b = path.as_bytes();
