@@ -712,6 +712,20 @@ your query tabs. If it is open already, Studio switches to its tab.
   `</`. In an attribute that refers to ids, the suggestions are the ids
   the document has, as `#id` in a TEI pointer, each with the element
   that has it.
+- **In a stylesheet**, the `xsl:` elements, attributes and values come
+  from the XSLT 3.0 schema that ships with Studio. Inside templates come
+  the elements the stylesheet writes, from a schema picked by the
+  namespaces it writes in: TEI (`tei_all`) and HTML ship with Studio, and
+  HTML in no namespace counts when the stylesheet has
+  `<xsl:output method="html"/>` or uses HTML's names. Inside a `<p>` you
+  get what the schema allows in a `<p>`, plus the instructions; the
+  schema cannot know where a template's output ends up. In `select`,
+  `test`, `match` and the other attributes that hold XPath, and in the
+  `{…}` of attribute value templates, Studio suggests the functions
+  (XPath's, XSLT's and the stylesheet's own) and, after `$`, the
+  variables and parameters in scope. `xsl:call-template name="…"`
+  suggests the named templates, and `mode="…"` the modes. All of this
+  works without a server.
 - **Format** (Shift+Alt+F, or Ctrl+Shift+P with Oxygen's keys) puts
   each element of element-only content on its own line, indented. Text,
   mixed content such as `<p>Dear <name>Ada</name>,</p>`, `xsl:text`,

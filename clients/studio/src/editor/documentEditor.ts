@@ -22,6 +22,7 @@ import { presetKeys } from "./keymaps";
 import type { Found } from "../lib/found";
 import { deleteElementTags, elementActions, findPointers, goToId, goToMatchingTag, joinElements, selectElement, renameElement, splitElement, surroundWithLastTag, surroundWithTags } from "./elementActions";
 import { documentCompletions } from "./xmlComplete";
+import { xsltCompletions } from "./xslComplete";
 import { attributeHover } from "./xmlHover";
 import type { SchemaDocs } from "./schemaDocs";
 import type { SchemaOutline } from "@urdr/client";
@@ -170,8 +171,9 @@ export function documentExtensions(handlers: { current: DocumentHandlers }, tab:
     lintGutter(),
     // XML, with the XPath in XSLT and Schematron attributes coloured.
     xmlWithXPath(),
-    // Overrides the XML support's own source, which knows no names.
-    completion([documentCompletions(() => handlers.current.outline?.(tab))]),
+    // Overrides the XML support's own source, which knows no names. In a
+    // stylesheet, the XPath in its attributes has its own (xslComplete.ts).
+    completion([xsltCompletions(), documentCompletions(() => handlers.current.outline?.(tab))]),
     // Pointing at an attribute shows the values it may take.
     attributeHover(
       () => handlers.current.outline?.(tab),

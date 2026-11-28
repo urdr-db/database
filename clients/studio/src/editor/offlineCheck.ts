@@ -16,7 +16,8 @@
 import type { SchemaOutline } from "@urdr/client";
 import { readFile } from "../lib/projects";
 import type { Op } from "../validator/worker";
-import { compileOdd, ODD_RNG, rewriteOddModels, TEI_SCHEME, teiFile } from "./odd";
+import { compileOdd, ODD_RNG, rewriteOddModels, shippedFile, TEI_SCHEME, teiFile } from "./odd";
+import { normalizeOutline, outputSchemas, SCHEMAS_SCHEME, SHIPPED_PARTS, stylesheetOutline, XHTML_NS } from "./xslComplete";
 import { VALIDATOR_BUILT } from "../validator/available";
 
 /** One issue, as the server's `Validate` reports it. */
@@ -80,6 +81,11 @@ export async function find(project: string | undefined, uri: string): Promise<Fo
   // compiles to (`odd.ts`).
   if (uri.startsWith(TEI_SCHEME)) {
     const text = await teiFile(uri);
+    return text === undefined ? { missing: `${uri} is not part of this Studio` } : { text };
+  }
+  // The schemas that ship with Studio, for stylesheet tabs (xslComplete.ts).
+  if (uri.startsWith(SCHEMAS_SCHEME)) {
+    const text = await shippedFile(`schemas/${uri.slice(SCHEMAS_SCHEME.length)}`);
     return text === undefined ? { missing: `${uri} is not part of this Studio` } : { text };
   }
   if (uri.startsWith(ODD_RNG)) {
@@ -150,8 +156,8 @@ export async function checkOffline(project: string, path: string, text: string):
  * for suggestions, quick fixes and hover cards, as the server's
  * DescribeSchema gives it for a stored document. Its `schemas` are
  * `project:/` URIs or web addresses. */
-export async function outlineOffline(project: string, path: string, text: string): Promise<SchemaOutline> {
-  const files: Record<string, string> = {};
+export async function outlineOffline(project: string, path: string, text: string, known: Record<string, string> = {}): Promise<SchemaOutline> {
+  const files: Record<string, string> = { ...known };
   const missing = new Map<string, string>();
   const request = { document: withOdds(text, path), base: `${PROJECT_SCHEME}${encodeURI(path)}`, files };
   for (let round = 0; round < ROUNDS; round++) {
@@ -169,6 +175,43 @@ export async function outlineOffline(project: string, path: string, text: string
     }
   }
   throw new Error("the schemas name each other too many times over");
+}
+
+/** The outlines of the schemas that ship with Studio, by file, each read
+ * once; a miss is tried again next time. */
+const shipped = new Map<string, Promise<SchemaOutline>>();
+
+function shippedOutline(file: string): Promise<SchemaOutline> {
+  let p = shipped.get(file);
+  if (!p) {
+    const doc = `<?xml-model href="${SCHEMAS_SCHEME}${file}" schematypens="http://relaxng.org/ns/structure/1.0"?><x/>`;
+    // The files a schema includes, read first: the validator asks for
+    // includes over more rounds than it allows.
+    const parts = SHIPPED_PARTS[file] ?? [];
+    p = Promise.all(parts.map(async (f) => [SCHEMAS_SCHEME + f, await shippedFile(`schemas/${f}`)] as const))
+      .then((read) => outlineOffline("", "schemas.xml", doc, Object.fromEntries(read.filter((r): r is readonly [string, string] => r[1] !== undefined))))
+      .then((o) => {
+      if (!o.found) throw new Error(o.note);
+      return o;
+    });
+    p.catch(() => shipped.delete(file));
+    shipped.set(file, p);
+  }
+  return p;
+}
+
+/** The outline of a stylesheet tab, `text`: the XSLT schema's, with the
+ * TEI or HTML schema of what it writes (xslComplete.ts). Throws when this
+ * Studio was built without the validator or the XSLT schema is missing. */
+export async function stylesheetOutlineOffline(text: string): Promise<SchemaOutline> {
+  const xslt = await shippedOutline("xslt30.rnc");
+  const outputs = await Promise.all(
+    outputSchemas(text).map(async (s) => {
+      const o = await shippedOutline(s.file).catch(() => undefined);
+      return o && { elements: normalizeOutline(o.elements, s.as !== undefined ? XHTML_NS : undefined, s.as), schemas: o.schemas };
+    }),
+  );
+  return stylesheetOutline(xslt, outputs.filter((o) => o !== undefined));
 }
 
 /** A problem a static check found: `from`..`to` in the checked text when

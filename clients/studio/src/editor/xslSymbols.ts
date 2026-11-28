@@ -14,7 +14,7 @@ import { elements } from "./elements";
 const XSLT_NS = "http://www.w3.org/1999/XSL/Transform";
 
 /** Attributes of XSLT instructions that hold an expression or pattern. */
-const XPATH = new Set([
+export const XPATH = new Set([
   "select",
   "test",
   "match",
