@@ -4,7 +4,17 @@ use std::path::{Path, PathBuf};
 
 use urdr_protocol::v1;
 
+use crate::export::{Manifest, read_manifest};
 use crate::{Client, ClientError};
+
+/// `a/b` from `a` and `b`, or `b` alone when `a` is empty.
+fn join(a: &str, b: &str) -> String {
+    if a.is_empty() {
+        b.to_owned()
+    } else {
+        format!("{a}/{b}")
+    }
+}
 
 /// An import in [`Compaction::Auto`] mode asks the server to compact the
 /// database at its end once it stored at least this much XML (decision
@@ -275,9 +285,19 @@ impl Client {
     /// the source is stored as XML unless its name says it is a query file
     /// (or, with [`ImportFiles::All`], anything but an XML file).
     /// `collection` is created if it does not exist (its parent must), and
-    /// so are the sub-collections. Documents that exist are
+    /// so are the sub-collections. An empty `collection` is the database's
+    /// top level: a folder's sub-folders become top-level collections, and
+    /// files directly in the folder fail, as a database holds documents
+    /// only inside collections. Documents that exist are
     /// replaced, so running an import again brings the database up to date
     /// with the folder.
+    ///
+    /// A folder an export wrote ([`Client::export`]) is imported as its
+    /// manifest ([`MANIFEST_NAME`](crate::MANIFEST_NAME)) lists it: each
+    /// collection and resource under its stored name and as the kind it
+    /// was, whatever its file is called, and only what the manifest lists.
+    /// A manifest from a newer build, or one naming files outside the
+    /// folder, ends the import before anything is stored.
     ///
     /// A file the server refuses (not well-formed, a name it does not
     /// accept, no permission) is listed in [`ImportReport::failed`] and the
@@ -298,7 +318,8 @@ impl Client {
     /// otherwise.
     ///
     /// # Errors
-    /// The connection failed, or `source` cannot be read at all.
+    /// The connection failed, `source` cannot be read at all, or it holds
+    /// an export manifest this build cannot read.
     pub async fn import(
         &mut self,
         source: &Path,
@@ -339,13 +360,28 @@ impl Client {
             },
             ..ImportReport::default()
         };
-        if !self
+        // An empty collection is the database's top level, which holds
+        // collections only: a folder's sub-folders become top-level
+        // collections, and its files cannot be stored.
+        if collection.is_empty() {
+            // A missing database ends the import here, as it does below
+            // for a collection.
+            self.list_collection(database, "").await?;
+        } else if !self
             .ensure_collection(database, collection, &mut report)
             .await?
         {
             return Err(report.failed.pop().map_or(ClientError::Closed, |(_, e)| e));
         }
-        if meta.is_dir() {
+        let manifest = if meta.is_dir() {
+            read_manifest(source)?
+        } else {
+            None
+        };
+        if let Some(manifest) = manifest {
+            self.import_export(source, &manifest, database, collection, &mut report)
+                .await?;
+        } else if meta.is_dir() {
             self.import_folder(source, files, database, collection, &mut report)
                 .await?;
         } else if meta.is_file() {
@@ -360,8 +396,20 @@ impl Client {
         } else {
             report.skipped.push(source.to_owned());
         }
-        if report.bulk {
-            match self.build_value_indexes(database, collection).await {
+        // The build covers the whole database, but names a collection the
+        // import filled: at the top level, the first top-level one.
+        let build_in = match (report.bulk, collection.is_empty()) {
+            (false, _) => None,
+            (true, false) => Some(collection.to_owned()),
+            (true, true) => self
+                .list_collection(database, "")
+                .await?
+                .collections
+                .into_iter()
+                .next(),
+        };
+        if let Some(build_in) = build_in {
+            match self.build_value_indexes(database, &build_in).await {
                 Ok(()) => {}
                 // Building needs `manage` on the database; an import that
                 // chose bulk mode itself leaves the build to the server.
@@ -439,6 +487,32 @@ impl Client {
             ));
             return Ok(());
         };
+        let path = join(collection, name);
+        self.import_file_as(file, kind, database, &path, report, flight)
+            .await
+    }
+
+    /// Sends `file` to be stored as `path`, and waits for answers until
+    /// fewer than [`IN_FLIGHT`] stores are unanswered.
+    async fn import_file_as(
+        &mut self,
+        file: &Path,
+        kind: ImportKind,
+        database: &str,
+        path: &str,
+        report: &mut ImportReport,
+        flight: &mut InFlight,
+    ) -> Result<(), ClientError> {
+        // A database holds documents only inside collections.
+        if !path.contains('/') {
+            report.failed.push((
+                file.to_owned(),
+                ClientError::Config(
+                    "a document must be stored in a collection; name one to import into".into(),
+                ),
+            ));
+            return Ok(());
+        }
         let data = match std::fs::read(file) {
             Ok(d) => d,
             Err(e) => {
@@ -455,11 +529,10 @@ impl Client {
             report.failed.push((file.to_owned(), e));
             return Ok(());
         }
-        let path = format!("{collection}/{name}");
         match self
             .send_store(
                 database,
-                &path,
+                path,
                 v1::StoreMode::Upsert,
                 &data,
                 "",
@@ -518,6 +591,65 @@ impl Client {
         Ok(())
     }
 
+    /// Imports the export in `folder` as its `manifest` lists it: each
+    /// collection and resource under its stored name, each resource as the
+    /// kind it was, whatever its file is called (decision `xml-export`).
+    /// Files the manifest does not list are left out.
+    async fn import_export(
+        &mut self,
+        folder: &Path,
+        manifest: &Manifest,
+        database: &str,
+        collection: &str,
+        report: &mut ImportReport,
+    ) -> Result<(), ClientError> {
+        let on_disk = |file: &str| {
+            file.split('/')
+                .fold(folder.to_owned(), |p, part| p.join(part))
+        };
+        // Collections whose creation failed, so nothing is stored in them.
+        let mut refused: Vec<String> = Vec::new();
+        let inside = |path: &str, refused: &[String]| {
+            refused.iter().any(|r| {
+                path.strip_prefix(r.as_str())
+                    .is_some_and(|rest| rest.starts_with('/'))
+            })
+        };
+        for c in &manifest.collections {
+            if inside(&c.path, &refused) {
+                refused.push(c.path.clone());
+                continue;
+            }
+            let target = join(collection, &c.path);
+            if !self.ensure_collection(database, &target, report).await? {
+                refused.push(c.path.clone());
+            }
+        }
+        let mut flight = InFlight::default();
+        for r in &manifest.resources {
+            if inside(&r.path, &refused) {
+                report.skipped.push(on_disk(&r.file));
+                continue;
+            }
+            let kind = if r.binary {
+                ImportKind::Binary
+            } else {
+                ImportKind::Xml
+            };
+            let target = join(collection, &r.path);
+            self.import_file_as(
+                &on_disk(&r.file),
+                kind,
+                database,
+                &target,
+                report,
+                &mut flight,
+            )
+            .await?;
+        }
+        self.settle_all(&mut flight, report).await
+    }
+
     async fn import_folder(
         &mut self,
         folder: &Path,
@@ -574,7 +706,7 @@ impl Client {
                     ));
                     continue;
                 };
-                let child = format!("{collection}/{name}");
+                let child = join(&collection, name);
                 if self.ensure_collection(database, &child, report).await? {
                     pending.push((sub, child));
                 }

@@ -897,6 +897,97 @@ fn transactions_in_the_shell() {
 }
 
 #[test]
+fn export_and_import_back_in_the_shell() {
+    let (dir, data) = init();
+    let live = serve(&data);
+    let doc = dir.path().join("b.xml");
+    std::fs::write(&doc, "<b/>").unwrap();
+    let doc = doc.to_str().unwrap();
+    let run = |statements: &[&str]| {
+        let args: Vec<&str> = statements.iter().flat_map(|s| ["-c", s]).collect();
+        shell(&data, live.port, &args, None)
+    };
+    stdout(&run(&[
+        "\\create-database d",
+        "\\create-collection d c",
+        "\\create-collection d c:odd",
+        "fn:put(<a>caf&#xE9;</a>, 'd/c/a.xml')",
+    ]));
+    // In a transaction, \ls lists what the transaction sees.
+    let o = run(&[
+        "\\begin d",
+        &format!("\\store d c/b.xml {doc}"),
+        "\\ls d c",
+        "\\rollback",
+    ]);
+    let out = stdout(&o);
+    assert!(out.contains("c/b.xml  version"), "{out}");
+    assert!(!stdout(&run(&["\\ls d c"])).contains("b.xml"));
+
+    let export = |args: &[&std::ffi::OsStr]| {
+        Command::new(BIN)
+            .arg("export")
+            .args(["--host", &format!("localhost:{}", live.port)])
+            .arg("--ca")
+            .arg(data.join("tls").join("server.crt"))
+            .args(args)
+            .env("URDR_PASSWORD", PASSWORD)
+            .output()
+            .unwrap()
+    };
+    let folder = dir.path().join("export");
+    let o = export(&["d".as_ref(), folder.as_os_str()]);
+    assert_eq!(
+        o.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&o.stderr)
+    );
+    let out = String::from_utf8_lossy(&o.stdout);
+    assert!(
+        out.starts_with("exported 1 document, 0 binary resources and 2 collections"),
+        "{out}"
+    );
+    assert!(out.contains("c:odd written as c%3Aodd"), "{out}");
+    assert_eq!(
+        std::fs::read(folder.join("c/a.xml")).unwrap(),
+        "<a>café</a>".as_bytes()
+    );
+    assert!(folder.join("c%3Aodd").is_dir());
+    // Into a folder that is not empty: refused, exit code 2.
+    let o = export(&["d".as_ref(), folder.as_os_str()]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("not empty"));
+
+    // Imported back at the database's top level, in a new database.
+    let o = Command::new(BIN)
+        .arg("import")
+        .args(["--host", &format!("localhost:{}", live.port)])
+        .arg("--ca")
+        .arg(data.join("tls").join("server.crt"))
+        .arg(&folder)
+        .args(["copy", "/"])
+        .env("URDR_PASSWORD", PASSWORD)
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2), "the database does not exist yet");
+    stdout(&run(&["\\create-database copy"]));
+    let again = run(&[&format!("\\import {} copy /", folder.display())]);
+    assert_eq!(
+        stdout(&again).trim(),
+        "stored 1 document, created 2 collections, skipped 0 files, 0 failed"
+    );
+    assert_eq!(stdout(&run(&["\\get copy c/a.xml"])), "<a>café</a>\n");
+    assert!(stdout(&run(&["\\ls copy"])).contains("c:odd/"));
+
+    // One collection, through the shell command.
+    let one = dir.path().join("one");
+    let out = stdout(&run(&[&format!("\\export d {} c", one.display())]));
+    assert!(out.starts_with("exported 1 document"), "{out}");
+    assert!(one.join("a.xml").is_file() && one.join("urdr-export.json").is_file());
+}
+
+#[test]
 fn store_create_only_or_replace_only() {
     let (dir, data) = init();
     let live = serve(&data);

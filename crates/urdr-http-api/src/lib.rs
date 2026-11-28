@@ -36,7 +36,8 @@ use serde::Deserialize;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tower::ServiceExt as _;
 use urdr_engine::{
-    AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Version,
+    AccessControl, Engine, EngineError, ErrorCode, Resource, ResourceKind, StoreMode, Transaction,
+    Version,
 };
 
 use crate::auth::{Caller, Peer, stored_key};
@@ -490,8 +491,14 @@ async fn list_collections(
     Path(database): Path<String>,
 ) -> Result<Response, ApiError> {
     let format = Format::from_headers(&headers)?;
+    let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
-    let paths = blocking(move || session.collections(&database)).await?;
+    let paths = blocking(move || match step {
+        // As the transaction sees the database (decision `xml-export`).
+        Some((id, open)) => open.run(&id, Transaction::collections),
+        None => session.collections(&database),
+    })
+    .await?;
     let xml = paths
         .iter()
         .map(|p| format!("<collection path=\"{}\"/>", escape(p)))
@@ -510,12 +517,20 @@ async fn list_collection(
     Path((database, path)): Path<(String, String)>,
 ) -> Result<Response, ApiError> {
     let format = Format::from_headers(&headers)?;
+    let step = api.txns.step(&caller.user, &headers, Some(&database))?;
     let session = api.engine.session(&caller.user);
     let at = path.clone();
-    let (all, resources) = blocking(move || {
-        let resources = session.list(&database, &at)?;
-        let all = session.collections(&database)?;
-        Ok((all, resources))
+    let (all, resources) = blocking(move || match step {
+        // As the transaction sees the collection (decision `xml-export`).
+        Some((id, open)) => open.run(&id, |txn| {
+            let resources = txn.list(&at)?;
+            Ok((txn.collections()?, resources))
+        }),
+        None => {
+            let resources = session.list(&database, &at)?;
+            let all = session.collections(&database)?;
+            Ok((all, resources))
+        }
     })
     .await?;
     let prefix = format!("{path}/");

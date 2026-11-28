@@ -27,6 +27,16 @@ export {
   type ScramCredential,
 } from "./scram.js";
 export {
+  MANIFEST_FORMAT,
+  MANIFEST_NAME,
+  MANIFEST_VERSION,
+  exportFileName,
+  parseManifest,
+  type ExportReport,
+  type Manifest,
+  type ManifestEntry,
+} from "./export.js";
+export {
   BULK_IMPORT_BYTES,
   COMPACT_AFTER_IMPORT_BYTES,
   IMPORT_BINARY_EXTENSIONS,

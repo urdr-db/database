@@ -138,7 +138,7 @@ The whole result is computed before the answer starts, under the server's memory
 
 ## Transactions
 
-Each request is a transaction of its own, unless it names an open one (work package U-06; the wire protocol's §4e works the same way). `POST /v1/databases/{database}/transactions` begins one and answers `201` with its id, `{"id": "kq3…"}`. Requests that send the id as `Urdr-Transaction` are its steps: `GET`, `PUT` and `DELETE` on documents of that database, and `POST /v1/query`. They see the transaction's earlier steps, and nobody else sees them until `POST /v1/transactions/{id}/commit`, which saves everything at once and answers `204`. `DELETE /v1/transactions/{id}` throws everything away, and answers `204` also when there is nothing left to roll back.
+Each request is a transaction of its own, unless it names an open one (work package U-06; the wire protocol's §4e works the same way). `POST /v1/databases/{database}/transactions` begins one and answers `201` with its id, `{"id": "kq3…"}`. Requests that send the id as `Urdr-Transaction` are its steps: `GET`, `PUT` and `DELETE` on documents of that database, `GET` on its collections, which then lists what the transaction sees (decision `xml-export`), and `POST /v1/query`. They see the transaction's earlier steps, and nobody else sees them until `POST /v1/transactions/{id}/commit`, which saves everything at once and answers `204`. `DELETE /v1/transactions/{id}` throws everything away, and answers `204` also when there is nothing left to roll back.
 
 ```sh
 T=$(curl -s -X POST https://localhost:7878/v1/databases/dict/transactions -u admin | jq -r .id)

@@ -85,3 +85,46 @@ A backup is about the size of the database after compaction: in the
 nightly dictionary benchmark, about 3 times the size of the XML (see
 [How Urdr is measured](measurements.md#disk-size)). Making one also
 needs that much free space while the copy is written.
+
+## Exporting as plain files
+
+A backup is in Urdr's own packed format: only Urdr can read it, and only
+a build that knows its data-format version. An **export** is the same
+data as plain files: every collection a folder, every XML document an
+`.xml` file exactly as stored, every binary resource a file with its
+bytes. Any tool can read it, it stays readable whatever later builds do
+to the format, and it is written on your own machine, not the server's.
+Think of a photo library: the backup is the app's library file, the
+export is the folder of pictures.
+
+Keep both. A backup restores fast, with every index; an export is the
+copy that survives anything, and the one to keep somewhere else.
+
+```sh
+URDR_PASSWORD=... urdr export --ca server.crt dict ./dict-2026-11-28
+```
+
+The export reads the whole database as it was at one moment, even while
+others write, and writes `urdr-export.json` last, listing what it wrote.
+To bring it back, import the folder into a new database:
+
+```sh
+urdr shell -c '\create-database dict-restored'
+URDR_PASSWORD=... urdr import --ca server.crt ./dict-2026-11-28 dict-restored /
+```
+
+Names are kept exactly, also those files cannot hold, which the export
+writes another way and the import turns back. Not in an export: users,
+roles and grants (on purpose: in loose files they would tell who may read
+what), and for now the declared full-text and range indexes, which you
+declare again after restoring. The details are in
+[Exporting a database](../shell.md#exporting-a-database); decision
+`xml-export`.
+
+| Where | How |
+| --- | --- |
+| Shell | `urdr export DB FOLDER [COLLECTION]`, `\export DB FOLDER [COLLECTION]`; back with `urdr import FOLDER DB /` |
+| Rust client | `export(database, collection, folder)` (`""` for the whole database), then `import(folder, database, "")` |
+| TypeScript client (Node.js) | `exportPath(client, database, collection, folder)`, then `importPath(client, folder, database, "/")` |
+| HTTP | no export route; a script can list in a transaction (`GET` on collections with `Urdr-Transaction`) and fetch each document in it |
+| Studio | not yet |

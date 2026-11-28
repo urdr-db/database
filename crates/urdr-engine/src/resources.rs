@@ -254,8 +254,8 @@ pub(crate) struct Resources {
 
 /// The paths of every collection of the database, as one snapshot shows
 /// them.
-async fn collection_names(ctx: &Ctx) -> Result<Vec<String>, EngineError> {
-    let snapshot = ctx.db.snapshot();
+async fn collection_names(ctx: &Ctx, scope: Scope, user: &str) -> Result<Vec<String>, EngineError> {
+    let snapshot = crate::txns::snapshot(ctx, scope, user)?;
     let all = ctx.catalog.collections(&snapshot).await;
     Ok(all
         .map_err(catalog_error)?
@@ -1303,10 +1303,24 @@ impl Resources {
         user: &str,
         database: &str,
     ) -> Result<Vec<String>, EngineError> {
+        self.collections_in(user, Scope::Auto, database)
+    }
+
+    /// Like [`collections`](Self::collections), as `scope` sees the
+    /// database: in an open transaction, those of its snapshot.
+    pub(crate) fn collections_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+    ) -> Result<Vec<String>, EngineError> {
         if let Some(denied) = self.unknown_database(user, database)? {
             return Err(denied);
         }
-        let all = self.call(database, |ctx| Box::pin(collection_names(ctx)))?;
+        let owner = user.to_owned();
+        let all = self.call(database, move |ctx| {
+            Box::pin(async move { collection_names(ctx, scope, &owner).await })
+        })?;
         readable(&self.access, user, database, all)
     }
 
@@ -1334,6 +1348,17 @@ impl Resources {
         database: &str,
         collection: &str,
     ) -> Result<Vec<ResourceInfo>, EngineError> {
+        self.contents_in(user, Scope::Auto, database, collection)
+    }
+
+    /// Like [`contents`](Self::contents), as `scope` sees the collection.
+    pub(crate) fn contents_in(
+        &self,
+        user: &str,
+        scope: Scope,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<ResourceInfo>, EngineError> {
         names::path("collection", collection)?;
         names::database(database)?;
         self.check(
@@ -1344,9 +1369,10 @@ impl Resources {
             },
         )?;
         let collection = collection.to_owned();
+        let user = user.to_owned();
         self.call(database, move |ctx| {
             Box::pin(async move {
-                let snapshot = ctx.db.snapshot();
+                let snapshot = crate::txns::snapshot(ctx, scope, &user)?;
                 let found = ctx.catalog.collection(&snapshot, &collection).await;
                 if found.map_err(catalog_error)?.is_none() {
                     return Err(not_found("collection", &collection));
@@ -1632,7 +1658,7 @@ impl Resources {
                 let kept = (Arc::clone(&self.documents), worker.incarnation);
                 worker.call(move |ctx| {
                     Box::pin(async move {
-                        let all = match collection_names(ctx).await {
+                        let all = match collection_names(ctx, Scope::Auto, &user).await {
                             Ok(all) => all,
                             Err(e) => return Ok(Err(e)),
                         };

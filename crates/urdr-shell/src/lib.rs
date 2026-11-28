@@ -535,6 +535,80 @@ impl ImportArgs {
     }
 }
 
+/// Command-line options of `urdr export`.
+#[derive(Clone, Debug, clap::Args)]
+pub struct ExportArgs {
+    /// The server to export from.
+    #[command(flatten)]
+    pub connect: ConnectArgs,
+    /// The database.
+    pub database: String,
+    /// The folder to write; created if it does not exist, and it must be
+    /// empty if it does.
+    pub folder: PathBuf,
+    /// One collection to export, with the collections inside it. Without
+    /// it, the whole database.
+    pub collection: Option<String>,
+}
+
+/// Runs `urdr export`; returns the process exit code: 0 if everything was
+/// exported, 2 if the export failed (it then writes no manifest).
+pub fn export_main(args: &ExportArgs) -> i32 {
+    let run = || -> Result<(), ClientError> {
+        let (runtime, mut client) = args.connect.connect("urdr-export")?;
+        let collection = args.collection.as_deref().unwrap_or("");
+        let report = runtime.block_on(client.export(&args.database, collection, &args.folder))?;
+        print_export(&report, &mut std::io::stdout())?;
+        let _ = runtime.block_on(client.close());
+        Ok(())
+    };
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("urdr export: {e}");
+            2
+        }
+    }
+}
+
+/// What an export did: one line, then a line for each name written
+/// another way and each resource missed, and a warning when the server
+/// could not read everything at one moment.
+pub(crate) fn print_export(
+    report: &urdr_client::ExportReport,
+    out: &mut dyn std::io::Write,
+) -> std::io::Result<()> {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    #[allow(clippy::cast_precision_loss)] // Shown to one decimal.
+    let mb = report.bytes as f64 / 1e6;
+    writeln!(
+        out,
+        "exported {}, {} and {} ({mb:.1} MB) to {}",
+        plural(report.documents, "document", "documents"),
+        plural(report.binaries, "binary resource", "binary resources"),
+        plural(report.collections, "collection", "collections"),
+        report.folder.display()
+    )?;
+    for (stored, file) in &report.renamed {
+        writeln!(out, "  {stored} written as {file}")?;
+    }
+    for missed in &report.missed {
+        writeln!(
+            out,
+            "  {missed} was deleted while the export ran, and is not in it"
+        )?;
+    }
+    if !report.one_moment {
+        writeln!(
+            out,
+            "note: this server is older than protocol 1.18, so documents stored while the \
+             export ran may be missing; export again when nobody writes"
+        )?;
+    }
+    Ok(())
+}
+
 /// Command-line options of `urdr compact`.
 #[derive(Clone, Debug, clap::Args)]
 pub struct CompactArgs {

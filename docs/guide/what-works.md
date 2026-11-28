@@ -36,6 +36,7 @@ Urdr as a Rust library can use it.
 | Read the server's metrics (administrators, [guide](monitoring.md)) | no | no (Prometheus page with `--metrics-listen`) | yes | yes |
 | Upgrade databases to a new data format ([guide](upgrading.md)) | `urdr upgrade` | no | no | no |
 | Import a folder tree | `urdr import`, `\import` | no | yes | yes |
+| Export a database as plain files, read at one moment ([guide](backups.md#exporting-as-plain-files)) | `urdr export`, `\export` | no (lists in a transaction) | yes (Node.js) | yes |
 | Users, roles and grants | yes | no | yes | yes |
 | Compact a database | `urdr compact`, `\compact` | no | yes | yes |
 | Back up, list, restore and delete backups | no | no | yes | yes |

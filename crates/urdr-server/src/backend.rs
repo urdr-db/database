@@ -121,6 +121,10 @@ pub trait TxnHandle: Send + 'static {
     /// An XML document or a binary resource, with its version.
     fn retrieve(&self, path: &str) -> Result<(Resource, Version), EngineError>;
     fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError>;
+    /// The sub-collections and resources directly in `path` (the top-level
+    /// collections for an empty one), as the transaction sees them, like
+    /// [`Backend::list_collection`] (protocol 1.18, decision `xml-export`).
+    fn list_collection(&self, path: &str) -> Result<(Vec<String>, Vec<ResourceInfo>), EngineError>;
     fn execute(
         &self,
         request: &QueryRequest,
@@ -161,6 +165,18 @@ impl TxnHandle for Transaction {
 
     fn delete_document(&self, path: &str, expected: Option<&Version>) -> Result<(), EngineError> {
         self.delete_document_if(path, expected)
+    }
+
+    fn list_collection(&self, path: &str) -> Result<(Vec<String>, Vec<ResourceInfo>), EngineError> {
+        // As `Backend::list_collection`: the contents first, which checks
+        // read access to the collection.
+        let resources = if path.is_empty() {
+            Vec::new()
+        } else {
+            self.list(path)?
+        };
+        let all = self.collections()?;
+        Ok((children(&all, path), resources))
     }
 
     fn execute(

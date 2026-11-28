@@ -2955,6 +2955,7 @@ version = "0.4.0"
 dependencies = [
  "rustls",
  "rustls-native-certs",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-rustls",

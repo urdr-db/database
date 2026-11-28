@@ -279,6 +279,18 @@ enum Command {
     /// on. Such an import then compacts the database, if the user may;
     /// --compact and --no-compact decide otherwise.
     Import(urdr_shell::ImportArgs),
+    /// Export a database, or one collection, of a running server into a
+    /// folder as plain files.
+    ///
+    /// Each collection becomes a folder, each XML document a file with
+    /// its bytes exactly as stored, and each binary resource a file with
+    /// its bytes; everything is read at one moment. Names that files cannot
+    /// hold are written another way, and urdr-export.json lists every stored
+    /// name, so `urdr import FOLDER DATABASE /` (or a collection, for a
+    /// collection's export) gives back the same database. The folder must
+    /// be new or empty. Only what the user may read is exported. Exits
+    /// with 2 if the export failed; it then writes no urdr-export.json.
+    Export(urdr_shell::ExportArgs),
     /// Compact a database of a running server: copy it, packed, into fresh
     /// files that replace the old ones, so it takes less disk space.
     ///
@@ -294,6 +306,9 @@ fn main() -> ExitCode {
     }
     if let Command::Import(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::import_main(args)).unwrap_or(2));
+    }
+    if let Command::Export(args) = &cli.command {
+        return ExitCode::from(u8::try_from(urdr_shell::export_main(args)).unwrap_or(2));
     }
     if let Command::Compact(args) = &cli.command {
         return ExitCode::from(u8::try_from(urdr_shell::compact_main(args)).unwrap_or(2));
@@ -652,7 +667,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             }
             upgrade_databases(&data_dir, check)
         }
-        Command::Shell(_) | Command::Import(_) | Command::Compact(_) => Ok(()),
+        Command::Shell(_) | Command::Import(_) | Command::Export(_) | Command::Compact(_) => Ok(()),
     }
 }
 

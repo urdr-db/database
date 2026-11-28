@@ -5,6 +5,7 @@
  * in `node.ts`), and browsers, which get one from a folder picker or a drop.
  */
 import { ConnectionClosedError, UrdrError } from "./errors.js";
+import { MANIFEST_NAME, parseManifest, type Manifest } from "./export.js";
 import type { v1 } from "./frame.js";
 
 /**
@@ -134,6 +135,7 @@ export interface ImportReport {
 /** What the import needs of a client. */
 export interface ImportTarget {
   createCollection(database: string, path: string): Promise<void>;
+  listCollection(database: string, path: string): Promise<{ collections: string[] }>;
   deferValueIndex(database: string, collection: string): Promise<void>;
   storeDocument(database: string, path: string, content: Uint8Array, options: { mode: "upsert" }): Promise<string>;
   storeBinary(database: string, path: string, content: Uint8Array, options: { mode: "upsert" }): Promise<string>;
@@ -216,9 +218,28 @@ export async function importEntries(
   entries: Iterable<ImportEntry>,
   options: ImportOptions = {},
 ): Promise<ImportReport> {
-  const { compaction = "auto", bulk = "auto", all = false, onProgress, signal } = options;
-  const kind = options.kind ?? ((path: string) => importKind(path, { all }));
+  const { compaction = "auto", bulk = "auto", onProgress, signal } = options;
+  let { all = false } = options;
+  let kind = options.kind ?? ((path: string) => importKind(path, { all }));
   collection = collection.replace(/^\/+|\/+$/g, "");
+  // A folder an export wrote is imported as its manifest lists it
+  // (decision `xml-export`).
+  const listed = [...entries];
+  const manifestEntry = listed.find((e) => e.kind !== "folder" && e.kind !== "skip" && e.path === MANIFEST_NAME);
+  let missing: { path: string; error: Error }[] = [];
+  const manifest =
+    manifestEntry && manifestEntry.kind !== "folder" && manifestEntry.kind !== "skip"
+      ? parseManifest(new TextDecoder().decode(await manifestEntry.read()))
+      : undefined;
+  if (manifest) {
+    const remapped = fromManifest(manifest, listed);
+    entries = remapped.entries;
+    missing = remapped.missing;
+    kind = (path: string) => remapped.kinds.get(path) ?? "skip";
+    all = false;
+  } else {
+    entries = listed;
+  }
   const report: ImportReport = {
     stored: 0,
     bytes: 0,
@@ -273,6 +294,7 @@ export async function importEntries(
     total++;
   }
   report.skipped.push(...hiddenFolders);
+  report.failed.push(...missing);
   report.bulk = bulk === "always" || (bulk === "auto" && xmlBytes >= BULK_IMPORT_BYTES);
 
   const progress = (path: string) =>
@@ -298,7 +320,12 @@ export async function importEntries(
     }
   };
 
-  if (!(await ensure(collection, ""))) throw report.failed.pop()!.error;
+  // An empty collection is the database's top level, which holds
+  // collections only: top-level folders become top-level collections, and
+  // files directly in the folder fail.
+  if (collection === "") await client.listCollection(database, "");
+  else if (!(await ensure(collection, ""))) throw report.failed.pop()!.error;
+  const inCollection = (into: string, name: string) => (into ? `${into}/${name}` : name);
 
   // Files of a folder are stored before its sub-folders are entered, in
   // name order, as the Rust client does.
@@ -332,6 +359,14 @@ export async function importEntries(
         progress(file.path);
         continue;
       }
+      if (into === "") {
+        report.failed.push({
+          path: file.path,
+          error: new Error("a document must be stored in a collection; name one to import into"),
+        });
+        progress(file.path);
+        continue;
+      }
       const send = file.binary ? client.storeBinary.bind(client) : client.storeDocument.bind(client);
       const store: Promise<void> = send(database, `${into}/${name}`, data, { mode: "upsert" })
         .then(
@@ -358,14 +393,22 @@ export async function importEntries(
     const next: [Folder, string, string][] = [];
     for (const [name, sub] of byName(dir.folders)) {
       const shown = inside ? `${inside}/${name}` : name;
-      if (await ensure(`${into}/${name}`, shown)) next.push([sub, `${into}/${name}`, shown]);
+      const child = inCollection(into, name);
+      if (await ensure(child, shown)) next.push([sub, child, shown]);
     }
     pending.push(...next.reverse());
   }
 
-  if (report.bulk) {
+  // The build covers the whole database, but names a collection the
+  // import filled: at the top level, the first top-level one.
+  const buildIn = !report.bulk
+    ? undefined
+    : collection !== ""
+      ? collection
+      : (await client.listCollection(database, "")).collections[0];
+  if (buildIn !== undefined) {
     try {
-      await client.buildValueIndexes(database, collection);
+      await client.buildValueIndexes(database, buildIn);
     } catch (e) {
       // Building needs `manage` on the database; an import that chose bulk
       // mode itself leaves the build to the server.
@@ -384,4 +427,35 @@ export async function importEntries(
     }
   }
   return report;
+}
+
+/**
+ * The entries an import stores for an export's `manifest`, from the entries
+ * of its folder: each collection and resource under its stored path,
+ * reading the file the manifest names, and the kind of each resource by
+ * that path. Files the manifest does not list are left out; a listed file
+ * that is not there is reported. Names are compared in Unicode normal form
+ * C, as macOS may give them in another.
+ */
+function fromManifest(
+  manifest: Manifest,
+  listed: ImportEntry[],
+): { entries: ImportEntry[]; kinds: Map<string, "xml" | "binary">; missing: { path: string; error: Error }[] } {
+  const files = new Map<string, Extract<ImportEntry, { read(): Promise<Uint8Array> }>>();
+  for (const e of listed) {
+    if (e.kind !== "folder" && e.kind !== "skip") files.set(e.path.normalize("NFC"), e);
+  }
+  const entries: ImportEntry[] = manifest.collections.map((c) => ({ kind: "folder" as const, path: c.path }));
+  const kinds = new Map<string, "xml" | "binary">();
+  const missing: { path: string; error: Error }[] = [];
+  for (const r of manifest.resources) {
+    const file = files.get(r.file.normalize("NFC"));
+    if (!file) {
+      missing.push({ path: r.file, error: new Error(`${MANIFEST_NAME} lists it, but the folder does not have it`) });
+      continue;
+    }
+    entries.push({ path: r.path, size: file.size, read: () => file.read() });
+    kinds.set(r.path, r.kind ?? "xml");
+  }
+  return { entries, kinds, missing };
 }

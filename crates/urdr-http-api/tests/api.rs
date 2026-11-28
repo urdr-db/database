@@ -1140,6 +1140,38 @@ async fn binary_resources_are_steps_of_a_transaction() {
     assert_eq!(gone.status, StatusCode::NOT_FOUND);
 }
 
+/// A listing in a transaction shows what the transaction sees (decision
+/// `xml-export`), so a script reads the database at one moment.
+#[tokio::test]
+async fn listings_are_steps_of_a_transaction() {
+    let s = setup();
+    dict(&s).await;
+    let t = begin(&s, &admin(), "dict").await;
+    // Others store and create after the transaction began.
+    let later = step(&s, "PUT", &doc_uri("later.xml"), "", b"<l/>").await;
+    assert_eq!(later.status, StatusCode::NO_CONTENT);
+    let created = step(&s, "PUT", "/v1/databases/dict/collections/new", "", b"").await;
+    assert_eq!(created.status, StatusCode::CREATED, "{}", created.text());
+    let mine = step(&s, "PUT", &doc_uri("mine.xml"), &t, b"<m/>").await;
+    assert_eq!(mine.status, StatusCode::NO_CONTENT);
+    let names = |a: &Answer| -> Vec<String> {
+        a.json()["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let inside = step(&s, "GET", "/v1/databases/dict/collections/c", &t, b"").await;
+    assert_eq!(names(&inside), ["a.xml", "mine.xml"]);
+    let all = step(&s, "GET", "/v1/databases/dict/collections", &t, b"").await;
+    assert_eq!(all.json(), serde_json::json!(["c"]));
+    let outside = step(&s, "GET", "/v1/databases/dict/collections/c", "", b"").await;
+    assert_eq!(names(&outside), ["a.xml", "later.xml"]);
+    let all = step(&s, "GET", "/v1/databases/dict/collections", "", b"").await;
+    assert_eq!(all.json(), serde_json::json!(["c", "new"]));
+}
+
 #[tokio::test]
 async fn rollback_throws_every_step_away() {
     let s = setup();
