@@ -89,7 +89,7 @@ mod validation;
 mod vars;
 mod worker;
 
-pub use backup::BackupInfo;
+pub use backup::{BackupInfo, ScheduledBackup};
 pub use compact::CompactReport;
 pub use doc_cache::DEFAULT_DOCUMENT_CACHE_BYTES;
 pub use error::{EngineError, ErrorCode, FILE_ERRORS, URDR_ERRORS, W3C_ERRORS};
@@ -379,6 +379,32 @@ impl Engine {
             .set(dir)
             .map_err(|_| resources::storage_error("the engine already has a backups folder"))?;
         Ok(self)
+    }
+
+    /// Backs up database `name` as the server's backup schedule does
+    /// (decision `backup-schedule`), then deletes its oldest scheduled
+    /// backups beyond the newest `keep` (0 keeps them all). Backups made by
+    /// hand ([`Session::backup_database`]) are neither counted nor deleted.
+    /// No user is checked: this is for the program that runs the engine,
+    /// not for requests.
+    ///
+    /// # Errors
+    /// `urdr:RES0001` if the database does not exist, `urdr:NIMP0001`
+    /// without a backups folder, `urdr:STOR0001` if the storage failed;
+    /// a failed backup leaves nothing behind, and deletes nothing.
+    pub fn scheduled_backup(
+        &self,
+        name: &str,
+        keep: usize,
+    ) -> Result<ScheduledBackup, EngineError> {
+        self.resources.scheduled_backup(name, keep)
+    }
+
+    /// Every database, by name, whatever any user may see: for the program
+    /// that runs the engine, such as a backup schedule.
+    #[must_use]
+    pub fn database_names(&self) -> Vec<String> {
+        self.resources.all_databases()
     }
 
     /// Sets the memory and result-size limits every query runs under,

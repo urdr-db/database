@@ -239,6 +239,31 @@ enum Command {
         /// monitoring can reach, such as 127.0.0.1:9187. Off by default.
         #[arg(long, value_name = "ADDR")]
         metrics_listen: Option<SocketAddr>,
+        /// The folder backups are kept in, such as a second disk or a
+        /// network share mounted on this machine
+        /// [default: <data-dir>/backups].
+        #[arg(long, value_name = "DIR")]
+        backups_folder: Option<PathBuf>,
+        /// Back up every database (or those of --backup-database) this
+        /// often: seconds, or with m, h or d, at least 1m. Writes to a
+        /// database wait while it is copied, so choose a quiet time with
+        /// --backup-at. Off by default.
+        #[arg(long, value_name = "TIME", value_parser = config::parse_duration)]
+        backup_every: Option<std::time::Duration>,
+        /// The time of day of the first scheduled backup, such as 03:00, in
+        /// the server's timezone (--timezone). Without it, the first comes
+        /// --backup-every after the server starts.
+        #[arg(long, value_name = "HH:MM", value_parser = config::parse_time_of_day)]
+        backup_at: Option<(u8, u8)>,
+        /// How many scheduled backups of each database to keep: after each
+        /// new one, older scheduled ones beyond this are deleted. Backups
+        /// made by hand are never deleted. 0 keeps all [default: 7].
+        #[arg(long, value_name = "N")]
+        backup_keep: Option<usize>,
+        /// A database the schedule backs up (repeatable). Without it,
+        /// every database.
+        #[arg(long = "backup-database", value_name = "NAME")]
+        backup_databases: Vec<String>,
         /// Before serving, upgrade databases written in an older data
         /// format, as `urdr upgrade` does, instead of refusing to start.
         #[arg(long)]
@@ -248,7 +273,8 @@ enum Command {
     ///
     /// An update of Urdr that changes how data is stored refuses to open
     /// databases in the older format until they are upgraded. Each such
-    /// database is first backed up into <data-dir>/backups, then rewritten
+    /// database is first backed up into the backups folder (<data-dir>/backups,
+    /// or `[backups] folder` of <data-dir>/urdr.toml), then rewritten
     /// into a new copy that replaces it; that needs free disk space for one
     /// more copy of the largest database. Stop the server first. A crash
     /// leaves every database whole; run the command again to carry on.
@@ -399,6 +425,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             log_format,
             log_level,
             metrics_listen,
+            backups_folder,
+            backup_every,
+            backup_at,
+            backup_keep,
+            backup_databases,
             upgrade,
         } => {
             let settings = config::load(
@@ -439,6 +470,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     log_format,
                     log_level,
                     metrics_listen,
+                    backups_folder,
+                    backup_every,
+                    backup_at,
+                    backup_keep,
+                    backup_databases,
                 },
             )?;
             urdr_server::diagnostics::init(settings.log_format, settings.log_level);
@@ -472,8 +508,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 ..SchemaSitesConfig::default()
             })?;
             let schema_summary = schema_sites.to_string();
+            check_backups_folder(&data_dir, &settings.backups_folder)?;
             if upgrade {
-                upgrade_databases(&data_dir, false)?;
+                upgrade_databases(&data_dir, &settings.backups_folder, false)?;
             }
             let databases = datadir::databases_dir(&data_dir);
             let opening = std::time::Instant::now();
@@ -486,7 +523,7 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     document_cache_bytes: settings.document_cache,
                 },
             )?
-            .with_backups(datadir::backups_dir(&data_dir))?
+            .with_backups(&settings.backups_folder)?
             .with_sandbox(sandbox)
             .with_schema_sites(
                 schema_sites,
@@ -504,6 +541,8 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             .with_max_running(settings.running_queries)
             .with_implicit_timezone(settings.timezone)?
             .with_transaction_timeout(settings.transaction_idle_time);
+            // The schedule's own handle on the engine.
+            let scheduled = engine.clone();
             // The threads one query uses, for the line at startup.
             let engine_cores = engine.limits().threads();
             tracing::info!(
@@ -634,6 +673,31 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                     },
                     settings.log_keep
                 );
+                tracing::info!("backups: kept in {}", settings.backups_folder.display());
+                let backup_task = settings.backup_schedule.clone().map(|schedule| {
+                    tracing::info!(
+                        "backups: {} every {}{}, keeping {} scheduled ones of each",
+                        if schedule.databases.is_empty() {
+                            "every database".to_owned()
+                        } else {
+                            schedule.databases.join(", ")
+                        },
+                        shown_time(schedule.every),
+                        schedule.at.map_or(String::new(), |(h, m)| format!(
+                            ", the first at {h:02}:{m:02}"
+                        )),
+                        match schedule.keep {
+                            0 => "all".to_owned(),
+                            n => n.to_string(),
+                        },
+                    );
+                    tokio::spawn(urdr_server::schedule::run(
+                        scheduled,
+                        schedule,
+                        settings.timezone,
+                        std::sync::Arc::clone(&metrics),
+                    ))
+                });
                 let metrics_task = match settings.metrics_listen {
                     Some(addr) => {
                         let listener = metrics::bind(addr).await.map_err(|e| {
@@ -658,6 +722,9 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(task) = metrics_task {
                     task.abort();
                 }
+                if let Some(task) = backup_task {
+                    task.abort();
+                }
                 Ok::<(), Box<dyn std::error::Error>>(())
             })
         }
@@ -665,7 +732,11 @@ fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             if !data_dir.is_dir() {
                 return Err(format!("{} is not a directory", data_dir.display()).into());
             }
-            upgrade_databases(&data_dir, check)
+            // Upgrades back up into the folder `urdr serve` keeps
+            // backups in, so they can be restored as any other.
+            let settings = config::load(&data_dir, None, Overrides::default())?;
+            check_backups_folder(&data_dir, &settings.backups_folder)?;
+            upgrade_databases(&data_dir, &settings.backups_folder, check)
         }
         Command::Shell(_) | Command::Import(_) | Command::Export(_) | Command::Compact(_) => Ok(()),
     }
@@ -700,15 +771,33 @@ async fn stop_signal() -> &'static str {
     }
 }
 
+/// Refuses a backups folder that was set and does not exist: most often a
+/// network share that is not mounted, where backups would otherwise fill
+/// the local disk unseen. The default folder is created as needed.
+fn check_backups_folder(
+    data_dir: &std::path::Path,
+    folder: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if folder != datadir::backups_dir(data_dir) && !folder.is_dir() {
+        return Err(format!(
+            "the backups folder {} does not exist; create it, or mount the disk or share it is on",
+            folder.display()
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Upgrades, or with `check` reports on, the databases of `data_dir`, and
 /// says what it did on standard output.
 fn upgrade_databases(
     data_dir: &std::path::Path,
+    backups: &std::path::Path,
     check: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let reports = Engine::upgrade(
         datadir::databases_dir(data_dir),
-        Some(&datadir::backups_dir(data_dir)),
+        Some(backups),
         urdr_engine::DEFAULT_CACHE_BYTES,
         check,
     )?;

@@ -60,6 +60,13 @@
 //!
 //! [metrics]
 //! listen = "127.0.0.1:9187"
+//!
+//! [backups]
+//! folder = "/mnt/nas/urdr-backups"   # <data-dir>/backups by default
+//! every = "24h"        # scheduled backups of every database; none by default
+//! at = "03:00"         # the time of day of the first, in `timezone`
+//! keep = 7             # scheduled backups kept of each database; 0 keeps all
+//! databases = []       # the databases backed up; empty for all
 //! ```
 //!
 //! Unknown keys are refused, so a misspelled setting is not silently
@@ -135,6 +142,53 @@ struct File {
     log: FileLog,
     #[serde(default)]
     metrics: FileMetrics,
+    #[serde(default)]
+    backups: FileBackups,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FileBackups {
+    folder: Option<PathBuf>,
+    every: Option<Time>,
+    at: Option<String>,
+    keep: Option<usize>,
+    databases: Option<Vec<String>>,
+}
+
+/// Scheduled backups default to keeping this many of each database.
+pub const DEFAULT_BACKUP_KEEP: usize = 7;
+
+/// The shortest time between scheduled backups.
+pub const MIN_BACKUP_EVERY: Duration = Duration::from_secs(60);
+
+/// When and what the server backs up by itself (decision
+/// `backup-schedule`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackupSchedule {
+    /// Time between scheduled backups; at least [`MIN_BACKUP_EVERY`].
+    pub every: Duration,
+    /// The time of day of the first, as hours and minutes in the server's
+    /// `timezone`; `None` for `every` after the server starts.
+    pub at: Option<(u8, u8)>,
+    /// Scheduled backups kept of each database; 0 keeps every one.
+    pub keep: usize,
+    /// The databases backed up; empty for every database.
+    pub databases: Vec<String>,
+}
+
+/// A time of day such as `03:00` or `23:30`, as hours and minutes.
+///
+/// # Errors
+/// The text is not `HH:MM` with hours below 24 and minutes below 60.
+pub fn parse_time_of_day(text: &str) -> Result<(u8, u8), String> {
+    let bad = || format!("{text:?} is not a time of day such as 03:00");
+    let (h, m) = text.trim().split_once(':').ok_or_else(bad)?;
+    let (h, m): (u8, u8) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
+    if h > 23 || m > 59 || text.trim().len() != 5 {
+        return Err(bad());
+    }
+    Ok((h, m))
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -374,6 +428,16 @@ pub struct Overrides {
     pub log_level: Option<LogLevel>,
     /// `--metrics-listen`.
     pub metrics_listen: Option<SocketAddr>,
+    /// `--backups-folder`.
+    pub backups_folder: Option<PathBuf>,
+    /// `--backup-every`.
+    pub backup_every: Option<Duration>,
+    /// `--backup-at`.
+    pub backup_at: Option<(u8, u8)>,
+    /// `--backup-keep`.
+    pub backup_keep: Option<usize>,
+    /// `--backup-database`.
+    pub backup_databases: Vec<String>,
 }
 
 /// The settings `urdr serve` runs with.
@@ -463,6 +527,11 @@ pub struct Config {
     /// Address of the metrics listener (decision `server-metrics`);
     /// `None`, the default, serves no metrics.
     pub metrics_listen: Option<SocketAddr>,
+    /// The folder backups are kept in (decision `database-backup`).
+    pub backups_folder: PathBuf,
+    /// The backups the server makes by itself; `None`, the default, makes
+    /// none.
+    pub backup_schedule: Option<BackupSchedule>,
     /// The file the settings came from, if any.
     pub file: Option<PathBuf>,
 }
@@ -713,6 +782,51 @@ pub fn load(
         ),
         (None, None) => None,
     };
+    let backups_folder = overrides
+        .backups_folder
+        .or_else(|| file.backups.folder.map(relative))
+        .unwrap_or_else(|| crate::datadir::backups_dir(data_dir));
+    let backup_every = match (overrides.backup_every, &file.backups.every) {
+        (Some(d), _) => Some(d),
+        (None, Some(t)) => Some(t.duration().map_err(|e| bad("backups.every", e))?),
+        (None, None) => None,
+    };
+    let backup_at = match (overrides.backup_at, &file.backups.at) {
+        (Some(at), _) => Some(at),
+        (None, Some(text)) => Some(parse_time_of_day(text).map_err(|e| bad("backups.at", e))?),
+        (None, None) => None,
+    };
+    let backup_keep = overrides
+        .backup_keep
+        .or(file.backups.keep)
+        .unwrap_or(DEFAULT_BACKUP_KEEP);
+    let backup_databases = if overrides.backup_databases.is_empty() {
+        file.backups.databases.unwrap_or_default()
+    } else {
+        overrides.backup_databases
+    };
+    let backup_schedule = match backup_every {
+        Some(every) if every < MIN_BACKUP_EVERY => {
+            return Err(bad(
+                "backups.every",
+                "must be at least 1m: each backup copies the whole database".into(),
+            ));
+        }
+        Some(every) => Some(BackupSchedule {
+            every,
+            at: backup_at,
+            keep: backup_keep,
+            databases: backup_databases,
+        }),
+        None if backup_at.is_some() || !backup_databases.is_empty() => {
+            return Err(bad(
+                "backups.every",
+                "is needed with backups.at and backups.databases: it says how often to back up"
+                    .into(),
+            ));
+        }
+        None => None,
+    };
     let origins = if overrides.origins.is_empty() {
         file.websocket.origins.unwrap_or_default()
     } else {
@@ -758,6 +872,8 @@ pub fn load(
         log_level,
         log_keep,
         metrics_listen,
+        backups_folder,
+        backup_schedule,
         file: path,
     })
 }
@@ -870,6 +986,67 @@ mod tests {
         assert_eq!(c.transaction_idle_time, urdr_engine::DEFAULT_IDLE_TIMEOUT);
         assert_eq!(c.build_threads, 0);
         assert_eq!(c.log_keep, crate::log::KEEP);
+        assert_eq!(c.backups_folder, crate::datadir::backups_dir(dir.path()));
+        assert!(c.backup_schedule.is_none());
+    }
+
+    #[test]
+    fn backup_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(FILE_NAME),
+            "[backups]\nfolder = \"nas/urdr\"\nevery = \"24h\"\nat = \"03:00\"\nkeep = 14\ndatabases = [\"dict\"]\n",
+        )
+        .unwrap();
+        let c = load(dir.path(), None, Overrides::default()).unwrap();
+        assert_eq!(c.backups_folder, dir.path().join("nas/urdr"));
+        assert_eq!(
+            c.backup_schedule,
+            Some(BackupSchedule {
+                every: Duration::from_secs(86_400),
+                at: Some((3, 0)),
+                keep: 14,
+                databases: vec!["dict".into()],
+            })
+        );
+        let c = load(
+            dir.path(),
+            None,
+            Overrides {
+                backups_folder: Some("/srv/backups".into()),
+                backup_every: Some(Duration::from_secs(3600)),
+                backup_at: Some((23, 30)),
+                backup_keep: Some(0),
+                backup_databases: vec!["a".into(), "b".into()],
+                ..Overrides::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(c.backups_folder, PathBuf::from("/srv/backups"));
+        let s = c.backup_schedule.unwrap();
+        assert_eq!(
+            (s.every, s.at, s.keep, s.databases),
+            (
+                Duration::from_secs(3600),
+                Some((23, 30)),
+                0,
+                vec!["a".to_owned(), "b".to_owned()]
+            )
+        );
+        // Every database, keeping the default number.
+        std::fs::write(dir.path().join(FILE_NAME), "[backups]\nevery = \"6h\"\n").unwrap();
+        let s = load(dir.path(), None, Overrides::default())
+            .unwrap()
+            .backup_schedule
+            .unwrap();
+        assert_eq!(
+            (s.at, s.keep, s.databases.len()),
+            (None, DEFAULT_BACKUP_KEEP, 0)
+        );
+        assert_eq!(parse_time_of_day("07:05"), Ok((7, 5)));
+        for bad in ["7:05", "24:00", "12:60", "noon", "12:00:00", ""] {
+            assert!(parse_time_of_day(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -1093,6 +1270,12 @@ listen = "127.0.0.1:9187"
             ),
             ("[indexes]\nthreads = 2", "unknown field"),
             ("[log]\nkeep = -1", "c.toml"),
+            ("[backups]\nevery = \"30s\"", "backups.every"),
+            ("[backups]\nevery = \"soon\"", "backups.every"),
+            ("[backups]\nat = \"03:00\"", "backups.every"),
+            ("[backups]\ndatabases = [\"dict\"]", "backups.every"),
+            ("[backups]\nevery = \"24h\"\nat = \"3am\"", "backups.at"),
+            ("[backups]\nschedule = \"daily\"", "unknown field"),
         ] {
             std::fs::write(&path, text).unwrap();
             let e = load(dir.path(), Some(&path), Overrides::default())

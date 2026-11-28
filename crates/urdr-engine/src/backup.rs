@@ -26,6 +26,16 @@ const MANIFEST: &str = "backup.json";
 /// The database directory inside a backup.
 const DATABASE: &str = "database";
 
+/// What [`Engine::scheduled_backup`](crate::Engine::scheduled_backup) did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduledBackup {
+    /// The backup made.
+    pub backup: BackupInfo,
+    /// The ids of the older scheduled backups of the database deleted to
+    /// keep the number asked for, oldest first.
+    pub removed: Vec<String>,
+}
+
 /// One backup.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackupInfo {
@@ -167,11 +177,13 @@ pub(crate) fn clean(dir: &Path) -> Result<(), EngineError> {
 
 /// Makes a backup of database `name` in `parent`, its folder in the
 /// backups folder: `copy` writes the database into the directory it is
-/// given and returns the records it copied. The backup gets its id only
+/// given and returns the records it copied. `scheduled` marks a backup the
+/// server's schedule made, which only the schedule deletes. The backup gets its id only
 /// once it is durable; if anything fails, nothing is left behind.
 pub(crate) fn store_backup(
     parent: &Path,
     name: &str,
+    scheduled: bool,
     copy: impl FnOnce(&Path) -> Result<u64, EngineError>,
 ) -> Result<BackupInfo, EngineError> {
     fs::create_dir_all(parent).map_err(|e| io_error("create", parent, &e))?;
@@ -186,7 +198,7 @@ pub(crate) fn store_backup(
     let made = fs::create_dir_all(&target)
         .map_err(|e| io_error("create", &target, &e))
         .and_then(|()| copy(&target))
-        .and_then(|records| write_manifest(&temp, now, records).map(|()| records));
+        .and_then(|records| write_manifest(&temp, now, records, scheduled).map(|()| records));
     let finished = made.and_then(|records| {
         // The first free id of this second; ids sort by time.
         let base = backup_id(now);
@@ -219,15 +231,23 @@ pub(crate) fn store_backup(
 }
 
 /// Writes the manifest of a backup made at `now` into `temp`.
-fn write_manifest(temp: &Path, now: SystemTime, records: u64) -> Result<(), EngineError> {
+fn write_manifest(
+    temp: &Path,
+    now: SystemTime,
+    records: u64,
+    scheduled: bool,
+) -> Result<(), EngineError> {
     let millis = now
         .duration_since(UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
         .as_millis();
-    let manifest = json!({
+    let mut manifest = json!({
         "created_unix_millis": u64::try_from(millis).unwrap_or(u64::MAX),
         "records": records,
     });
+    if scheduled {
+        manifest["scheduled"] = json!(true);
+    }
     let path = temp.join(MANIFEST);
     fs::write(&path, manifest.to_string().as_bytes())
         // Windows flushes only a handle opened for writing.
@@ -272,10 +292,15 @@ impl Resources {
                 format!("user {user} may not back up database {name}: that needs manage on it"),
             ));
         }
+        self.make_backup(name, false)
+    }
+
+    /// Backs up `name`, marked as `scheduled` or not, for whoever may.
+    fn make_backup(&self, name: &str, scheduled: bool) -> Result<BackupInfo, EngineError> {
         let worker = self.worker(name)?;
         let parent = self.backups_dir()?.join(names::directory(name)?);
         let fs_handle = self.fs.clone();
-        store_backup(&parent, name, move |into| {
+        store_backup(&parent, name, scheduled, move |into| {
             let into = into.to_path_buf();
             let stats = worker.call(move |ctx| {
                 Box::pin(async move {
@@ -287,6 +312,47 @@ impl Resources {
             })?;
             Ok(stats.records)
         })
+    }
+
+    /// A scheduled backup of `name`, then the deletion of its oldest
+    /// scheduled backups beyond the newest `keep` (0: none deleted).
+    /// Backups made by hand are never deleted, nor counted.
+    pub(crate) fn scheduled_backup(
+        &self,
+        name: &str,
+        keep: usize,
+    ) -> Result<ScheduledBackup, EngineError> {
+        names::database(name)?;
+        let backup = self.make_backup(name, true)?;
+        let mut removed = Vec::new();
+        if keep > 0 {
+            let parent = self.backups_dir()?.join(names::directory(name)?);
+            let mut scheduled = Vec::new();
+            for entry in fs::read_dir(&parent).map_err(|e| io_error("read", &parent, &e))? {
+                let entry = entry.map_err(|e| io_error("read", &parent, &e))?;
+                let Some(id) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if !valid_id(&id) {
+                    continue;
+                }
+                let Ok(text) = fs::read(entry.path().join(MANIFEST)) else {
+                    continue;
+                };
+                let json: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+                if json["scheduled"] == true {
+                    let made = json["created_unix_millis"].as_i64().unwrap_or(0);
+                    scheduled.push((made, id));
+                }
+            }
+            scheduled.sort();
+            let extra = scheduled.len().saturating_sub(keep);
+            for (_, id) in scheduled.into_iter().take(extra) {
+                remove_backup(&parent.join(&id))?;
+                removed.push(id);
+            }
+        }
+        Ok(ScheduledBackup { backup, removed })
     }
 
     pub(crate) fn list_backups(
@@ -361,19 +427,22 @@ impl Resources {
         id: &str,
     ) -> Result<(), EngineError> {
         self.check_admin(user, "delete backups")?;
-        let dir = self.backup_dir(database, id)?;
-        let mut random = [0u8; 8];
-        getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
-        let parent = dir.parent().unwrap_or(&dir).to_path_buf();
-        let temp = parent.join(format!(
-            "{TEMP_PREFIX}deleting-{}",
-            u64::from_le_bytes(random)
-        ));
-        // Renamed first, so a crash mid-way leaves only a temporary
-        // directory, which the next start removes.
-        fs::rename(&dir, &temp).map_err(|e| io_error("rename", &dir, &e))?;
-        fs::remove_dir_all(&temp).map_err(|e| io_error("remove", &temp, &e))
+        remove_backup(&self.backup_dir(database, id)?)
     }
+}
+
+/// Deletes the backup in `dir`. It is renamed first, so a crash mid-way
+/// leaves only a temporary directory, which the next start removes.
+fn remove_backup(dir: &Path) -> Result<(), EngineError> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| storage_error(format!("no random name: {e}")))?;
+    let parent = dir.parent().unwrap_or(dir).to_path_buf();
+    let temp = parent.join(format!(
+        "{TEMP_PREFIX}deleting-{}",
+        u64::from_le_bytes(random)
+    ));
+    fs::rename(dir, &temp).map_err(|e| io_error("rename", dir, &e))?;
+    fs::remove_dir_all(&temp).map_err(|e| io_error("remove", &temp, &e))
 }
 
 impl Session {

@@ -72,6 +72,22 @@ start when the address is not a loopback one.
 | `urdr_http_requests_total` | counter | `status` |
 | `urdr_http_request_duration_seconds` | histogram | |
 | `urdr_database_size_bytes` | gauge | `database` |
+| `urdr_scheduled_backups_total` | counter | `database`, `outcome` |
+| `urdr_scheduled_backup_last_success_timestamp_seconds` | gauge | `database` |
+
+With a [backup schedule](backups.md#scheduled-backups), alert when a
+backup fails, or when none succeeded for longer than the schedule's
+interval:
+
+```yaml
+# Prometheus alerting rule: no good backup for more than a day and a bit.
+- alert: UrdrBackupMissing
+  expr: time() - urdr_scheduled_backup_last_success_timestamp_seconds > 26 * 3600
+```
+
+The timestamp starts once the first scheduled backup succeeded after a
+start; `urdr_scheduled_backups_total{outcome="failed"}` counts the
+failures.
 
 ## Is the server up?
 

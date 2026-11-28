@@ -55,6 +55,11 @@ the file's folder.
 | `--log-format FORMAT` | `[log] format` | `text` | How the server writes its own events (start, databases opened, listen address, failures) to standard error: `text`, one line per event for people, or `json`, one JSON object per line for log collectors. See [Monitoring](monitoring.md). |
 | `--log-level LEVEL` | `[log] level` | `info` | The least severe of those events written: `error`, `warn`, `info`, `debug` or `trace`. |
 | `--metrics-listen ADDR` | `[metrics] listen` | none (off) | Also answer `GET /metrics` for Prometheus on this address, such as `127.0.0.1:9187`, in plain HTTP and without a login. The server warns at start if the address is not a loopback one. See [Monitoring](monitoring.md). |
+| `--backups-folder DIR` | `[backups] folder` | `<data-dir>/backups` | Where backups are kept, made by hand or by the schedule, and where `urdr upgrade` backs up. Point it at a second disk or a network share mounted on this machine, so a backup survives the loss of the databases' disk. Relative to the config file in the file. A folder set here must exist; the server refuses to start without it, so an unmounted share cannot fill the local disk. See [Backups](backups.md#where-backups-live). |
+| `--backup-every TIME` | `[backups] every` | none (off) | Back up every database (or those of `databases`) this often, such as `24h` or `6h`; at least `1m`. Writes to a database wait while it is copied. See [Scheduled backups](backups.md#scheduled-backups). |
+| `--backup-at HH:MM` | `[backups] at` | none | The time of day of the first scheduled backup, such as `03:00`, in `timezone`; each next one comes `every` later. A server started within that minute backs up at once. Without it, the first comes `every` after the start. Needs `every`. |
+| `--backup-keep N` | `[backups] keep` | `7` | How many scheduled backups of each database to keep: after each new one, older scheduled ones beyond this are deleted. Backups made by hand are never deleted, nor counted. `0` keeps all. |
+| `--backup-database NAME` | `[backups] databases` | all | A database the schedule backs up. Repeatable. Needs `every`. |
 | `--upgrade` | (flag only) | off | Before serving, upgrade databases written in an older data format, as `urdr upgrade` does, instead of refusing to open them. See [Upgrading Urdr](upgrading.md). |
 
 Sizes are bytes, or a string ending in `KiB`, `MiB` or `GiB` (powers of
@@ -111,6 +116,12 @@ keep = 10000
 
 [metrics]
 listen = "127.0.0.1:9187"
+
+[backups]
+folder = "/mnt/nas/urdr-backups"
+every = "24h"
+at = "03:00"
+keep = 7
 ```
 
 ## `urdr init`

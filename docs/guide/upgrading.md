@@ -33,7 +33,8 @@ $ urdr upgrade --data-dir urdr-data
 `--check` only reports and changes nothing. Without it, for each old
 database, `urdr upgrade`:
 
-1. **Backs it up** into `<data-dir>/backups`, like any other backup (see
+1. **Backs it up** into the backups folder (`<data-dir>/backups`, or
+   `folder` under `[backups]` in `urdr.toml`), like any other backup (see
    [Backups and restore](backups.md)), so you can go back.
 2. **Copies it into the new format**, one version step at a time, the way
    [compaction](compaction.md) copies a database, and swaps the copy in.

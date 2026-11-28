@@ -258,7 +258,7 @@ fn upgrade_one(
     }
     if let Some(backups) = plan.backups {
         let parent = backups.join(names::directory(name)?);
-        let made = store_backup(&parent, name, |into| {
+        let made = store_backup(&parent, name, false, |into| {
             block_on(db.backup_into(fs, into, DbConfig::default()))
                 .map(|stats| stats.records)
                 .map_err(|e| txn_err(dir, &e))
