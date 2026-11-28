@@ -283,6 +283,27 @@ fn bytes_that_are_not_utf8() {
 }
 
 #[test]
+fn a_byte_that_is_not_utf8_at_every_place_of_a_long_document() {
+    // Long enough for the check of the whole input to go several bytes at
+    // a step, with characters of two, three and four bytes.
+    let part = "<a b='é'>dům — 𝄞<b>žluťoučký kůň</b><!-- úpěl --><c d='ďábelské'/>ódy €</a>";
+    let good = format!("<r>{}</r>", part.repeat(3));
+    assert!(good.len() > 256);
+    let (_, _, error) = same(good.as_bytes(), ParseOptions::default(), "as written");
+    assert_eq!(error, None);
+    for at in 0..good.len() {
+        let mut doc = good.as_bytes().to_vec();
+        doc[at] = 0xFF;
+        let (_, _, error) = same(&doc, ParseOptions::default(), &format!("0xFF at {at}"));
+        assert!(error.is_some(), "0xFF at {at}");
+        // The document cut short, inside a character too.
+        let cut = &good.as_bytes()[..at];
+        let (_, _, error) = same(cut, ParseOptions::default(), &format!("cut at {at}"));
+        assert!(error.is_some(), "cut at {at}");
+    }
+}
+
+#[test]
 fn byte_order_marks() {
     let bom = "\u{feff}".as_bytes();
     let with = |n: usize, rest: &str| {

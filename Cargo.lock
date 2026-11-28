@@ -3347,6 +3347,7 @@ dependencies = [
  "memchr",
  "proptest",
  "quick-xml",
+ "simdutf8",
  "urdr-xdm",
 ]
 

@@ -12,6 +12,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+simdutf8 = "0.1.5"
 urdr-xdm = { path = "../urdr-xdm" }
 quick-xml = "0.42"
 memchr = "2"
