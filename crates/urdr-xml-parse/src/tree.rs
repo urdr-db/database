@@ -534,6 +534,45 @@ impl TreeSource for Tree {
         out
     }
 
+    /// The bindings [`Self::in_scope_namespaces`] lists, in its order,
+    /// without the list: no counted string is copied, and the prefixes
+    /// already met are kept in place while there are few.
+    fn each_in_scope_namespace(&self, node: NodeKey, visit: &mut dyn FnMut(&str, &str) -> bool) {
+        if self.get(node).is_none_or(|n| n.kind != NodeKind::Element) {
+            return;
+        }
+        if !visit("xml", XML_NS) {
+            return;
+        }
+        // The prefixes met so far, bound or undeclared: a declaration
+        // further up does not count for them.
+        let mut few = ["xml"; 8];
+        let mut met = 1;
+        let mut more: Vec<&str> = Vec::new();
+        let mut current = Some(node);
+        while let Some(n) = current.and_then(|k| self.get(k)) {
+            for (prefix, uri) in self.declared(n) {
+                let prefix: &str = prefix;
+                if few.get(..met).is_some_and(|few| few.contains(&prefix)) || more.contains(&prefix)
+                {
+                    continue;
+                }
+                match few.get_mut(met) {
+                    Some(place) => {
+                        *place = prefix;
+                        met += 1;
+                    }
+                    None => more.push(prefix),
+                }
+                // An empty URI undeclares the default namespace.
+                if !uri.is_empty() && !visit(prefix, uri) {
+                    return;
+                }
+            }
+            current = link(n.parent);
+        }
+    }
+
     /// An element without declarations of its own has the namespaces of
     /// its parent.
     fn declares_namespaces(&self, node: NodeKey) -> bool {
@@ -2699,6 +2738,82 @@ mod tests {
         assert_eq!(count(None, (Some(""), Some("e0"))), 6);
         assert_eq!(count(None, (Some("v"), None)), 240);
         assert_eq!(count(None, (Some("u"), Some("a3"))), 0);
+    }
+
+    #[test]
+    fn bindings_are_visited_as_they_are_listed() {
+        // Declarations at every level: a prefix bound again nearer to
+        // the node, the default namespace bound, undeclared and bound
+        // again, more prefixes than are kept in place, and the `xml`
+        // prefix declared as it may be.
+        let mut many = String::new();
+        for i in 0..12 {
+            many.push_str(&format!(" xmlns:m{i}='u:m{i}'"));
+        }
+        let xml = format!(
+            "<a xmlns='u:a' xmlns:p='u:p1' xmlns:q='u:q'{many}>\
+               <b xmlns:p='u:p2' xmlns:xml='http://www.w3.org/XML/1998/namespace'>\
+                 <c xmlns='' xmlns:m3='u:other' at='1'>text\
+                   <d xmlns='u:d' xmlns:r='u:r'><e/></d>\
+                 </c>\
+               </b>\
+               <f/>\
+             </a>"
+        );
+        let tree = crate::parse_tree(xml.as_bytes(), crate::ParseOptions::default()).unwrap();
+        let source: &Tree = &tree;
+        let mut elements = 0;
+        for key in (0..tree.len() as u64).map(NodeKey) {
+            // What the list gives: every pair but one with an empty URI.
+            let listed: Vec<(String, String)> = source
+                .in_scope_namespaces(key)
+                .iter()
+                .filter(|(_, uri)| !uri.is_empty())
+                .map(|(p, u)| (p.to_string(), u.to_string()))
+                .collect();
+            let mut visited = Vec::new();
+            source.each_in_scope_namespace(key, &mut |p, u| {
+                visited.push((p.to_owned(), u.to_owned()));
+                true
+            });
+            assert_eq!(visited, listed, "node {}", key.0);
+            if source.kind(key) == NodeKind::Element {
+                elements += 1;
+                assert_eq!(visited.first().map(|b| b.0.as_str()), Some("xml"));
+            } else {
+                assert!(visited.is_empty());
+            }
+            // The visit ends when the visitor says so.
+            for stop in 1..=listed.len() {
+                let mut seen = 0;
+                source.each_in_scope_namespace(key, &mut |_, _| {
+                    seen += 1;
+                    seen < stop
+                });
+                assert_eq!(seen, stop);
+            }
+        }
+        assert_eq!(elements, 6);
+        // In `c` the default namespace is undeclared and `p` is the
+        // nearer one; in `d` the default is bound again.
+        let bindings = |local: &str| {
+            let key = (0..tree.len() as u64)
+                .map(NodeKey)
+                .find(|k| source.name(*k).is_some_and(|n| n.local_name() == local))
+                .unwrap();
+            let mut found = Vec::new();
+            source.each_in_scope_namespace(key, &mut |p, u| {
+                found.push(format!("{p}={u}"));
+                true
+            });
+            found
+        };
+        let c = bindings("c");
+        assert!(c.contains(&"p=u:p2".to_owned()) && c.contains(&"m3=u:other".to_owned()));
+        assert!(!c.iter().any(|b| b.starts_with('=')));
+        assert_eq!(c.len(), 1 + 2 + 12);
+        assert!(bindings("d").contains(&"=u:d".to_owned()));
+        assert!(bindings("f").contains(&"=u:a".to_owned()));
     }
 
     #[test]
