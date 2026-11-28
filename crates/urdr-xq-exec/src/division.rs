@@ -1843,6 +1843,24 @@ impl Cx<'_> {
 mod tests {
     use super::*;
 
+    /// A run of `cores` threads may start one fewer: the thread that
+    /// began it is one of them. What it gives back it can take again,
+    /// and no more.
+    #[test]
+    fn a_run_starts_one_thread_fewer_than_its_number() {
+        let run = |cores| Permits::new(std::num::NonZeroUsize::new(cores), None);
+        assert_eq!(run(4).take(10), 3);
+        assert_eq!(run(2).take(10), 1);
+        assert_eq!(run(1).take(10), 0);
+        assert_eq!(Permits::new(None, None).take(10), 0);
+        let three = run(3);
+        assert_eq!(three.take(1), 1);
+        assert_eq!(three.take(5), 1);
+        assert_eq!(three.take(5), 0);
+        three.give(2);
+        assert_eq!(three.take(5), 2);
+    }
+
     /// A loop of `total` turns that is divided from turn `first` on, in
     /// runs of `run` turns now.
     fn divided(first: usize, total: usize, run: usize, paced: bool, helpers: usize) -> Loop {
