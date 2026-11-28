@@ -120,7 +120,11 @@ pub fn run_kept(job: &Job, kept: &StylesheetCache) -> Result<(Output, Phases), E
     let started = Instant::now();
     let space = Arc::new(SpaceRules::of(stylesheet));
     let files = Arc::new(Files {
-        root: std::path::absolute(&job.root)?,
+        // Canonical, as the paths it is compared with are: on macOS the
+        // temporary folder /var/folders/... is /private/var/folders/...
+        root: std::path::absolute(&job.root)?
+            .canonicalize()
+            .or_else(|_| std::path::absolute(&job.root))?,
         space: Arc::clone(&space),
         parsed: Mutex::default(),
         given: Mutex::default(),
