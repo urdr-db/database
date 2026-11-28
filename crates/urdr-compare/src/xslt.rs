@@ -286,9 +286,16 @@ impl Files {
 
 impl AvailableDocuments for Files {
     /// A document the transformation asks for is read on the thread that
-    /// asks: the other threads of the run are the run's.
+    /// asks and on those the run has free (`urdr_xq_exec::lend_threads`),
+    /// as many as a document of its length can use.
     fn doc(&self, uri: &str) -> Result<NodeHandle, DynamicError> {
-        self.read(uri, 1)
+        let len = self
+            .file(uri)
+            .and_then(|file| std::fs::metadata(file).ok())
+            .map_or(0, |data| usize::try_from(data.len()).unwrap_or(usize::MAX));
+        let can_use = urdr_xml_parse::divide::threads_for(len).saturating_sub(1);
+        let lent = urdr_xq_exec::lend_threads(can_use);
+        self.read(uri, 1 + lent.count())
     }
 
     fn doc_at_hand(&self, uri: &str) -> Option<NodeHandle> {

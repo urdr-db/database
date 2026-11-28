@@ -51,7 +51,7 @@ use crate::error::{EngineError, ErrorCode};
 use crate::fetch::{Gate, SchemaTls};
 use urdr_security::access::AccessError;
 use urdr_xdm::{NodeHandle, Place, TreeId};
-use urdr_xml_parse::{ParseOptions, parse_tree};
+use urdr_xml_parse::{ParseOptions, divide};
 use urdr_xq_exec::{DynamicError, FileData, FileEntry, Interrupt, Reservation};
 use urdr_xq_plan::Span;
 
@@ -270,8 +270,14 @@ impl Outside {
             base_uri: Some(uri),
             ..ParseOptions::default()
         };
-        let tree = parse_tree(&bytes, options)
+        // A large document is read in parts side by side, on threads
+        // the run has free under its own number and the server's
+        // (`urdr_xq_exec::lend_threads`). The tree is the one a single
+        // reader builds, and the threads are back before the run goes on.
+        let lent = urdr_xq_exec::lend_threads(divide::threads_for(bytes.len()).saturating_sub(1));
+        let tree = divide::parse_tree_on(&bytes, options, 1 + lent.count())
             .map_err(|e| error("FODC0002", format!("cannot read '{uri}' as XML: {e}")))?;
+        drop(lent);
         Ok((tree.root_handle(), held))
     }
 

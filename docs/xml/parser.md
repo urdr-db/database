@@ -130,6 +130,11 @@ between the parser and the builder (`PartHandler`), as the XSLT source
 reader has (`urdr_xslt::parse_source_on`). The caller says how many
 threads it may use, this one among them; the threads are the standard
 library's scoped threads, started for one document and ended with it.
+`divide::threads_for(len)` says how many a document of `len` bytes can
+use (one for each 256 KiB; below two the single reader reads it), for
+a caller that has to take its threads from somebody: the server and the
+XSLT runner take that many, less the one they are on, from the query
+that asked for the document (decision `read-on-threads`).
 
 In three steps:
 
