@@ -68,8 +68,15 @@
 //! [`RUN`] ([`Loop::paced`]), so one turn where the turns are long and
 //! hundreds where they are short. A run is taken, recorded on one tape
 //! and handed on as one. The clock that is read for it decides only
-//! which thread runs a turn, never whether a loop is divided, so no
-//! result and no count of the run depends on it.
+//! which thread runs a turn, so no result and no count of the run
+//! depends on it.
+//!
+//! Threads are not always faster than one: turns that each come to the
+//! front run one at a time, with a sleep and a wake between them. So a
+//! divided loop that lasts is timed, tried for a moment on the thread
+//! that came to it, and timed again ([`Judged`]). If it was no faster
+//! divided, it goes on *alone* ([`Turns::alone`]): the helpers leave,
+//! and the loop is not divided again in this run.
 //!
 //! The helpers leave a run for the front to run in place
 //! ([`Turns::kept`]), so that the front computes as much as a helper. A
@@ -93,7 +100,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use urdr_xdm::{Item, Place, PlaceScope, Reading, SentItem, SentSequence, Sequence};
 use urdr_xq_plan::Span;
@@ -139,8 +146,27 @@ const TURNS: u64 = 128;
 /// every node a path visits, so a turn of ten microseconds makes over a
 /// thousand of them in one stylesheet and sixteen in another. How long
 /// the runs are changes which thread runs a turn, which no result
-/// depends on; whether a loop is divided still depends on no clock.
+/// depends on.
 const RUN: Duration = Duration::from_millis(2);
+
+/// How long the threads of a divided loop run before their pace is
+/// measured ([`Judged`]): threads that were just started have little at
+/// hand yet.
+const WARMED: Duration = Duration::from_millis(4);
+
+/// How long the pace of a divided loop is measured for, at least, before
+/// the loop is tried on one thread, and once more after the trial. The
+/// turns are handed on a run at a time ([`RUN`]), so a shorter stretch
+/// would be a run or two of a thread out, as much as the difference
+/// that is looked for.
+const MEASURED: Duration = Duration::from_millis(32);
+
+/// How long the thread that came to a loop runs turns in place for its
+/// trial on one thread, at least, and how many turns; and how long the
+/// trial may take before it is given up.
+const TRIED: Duration = Duration::from_millis(2);
+const TRIED_TURNS: usize = 8;
+const TRIED_MOST: Duration = Duration::from_millis(12);
 
 /// How long a thread waits for another before it looks at its own stop
 /// signal again.
@@ -531,8 +557,238 @@ enum Slot {
     Taken,
     /// What its helper waited for is so.
     Granted,
-    /// It has ended, with this tape and this result.
-    Done { tape: Vec<Entry>, out: R<()> },
+    /// It has ended, with this tape and this result; its turns made so
+    /// many trees and nodes.
+    Done {
+        tape: Vec<Entry>,
+        out: R<()>,
+        made: u64,
+    },
+}
+
+/// How much of a loop was got through in how much time: so many turns,
+/// which made so many trees and nodes ([`PlaceScope::counted`]). The
+/// turns of a loop differ, and often by what they build, so a stretch
+/// of few long turns is not slow for its few turns. What a turn makes
+/// is counted the same whichever thread runs it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Pace {
+    turns: usize,
+    made: u64,
+    time: Duration,
+}
+
+impl Pace {
+    /// This and then `ran`, which took `took`.
+    fn and(self, ran: Ran, took: Duration) -> Pace {
+        Pace {
+            turns: self.turns + ran.0,
+            made: self.made.saturating_add(ran.1),
+            time: self.time.saturating_add(took),
+        }
+    }
+
+    /// Whether this is at most `tenths` tenths as fast as `other`, both
+    /// by the turns and by what they made, if they made anything.
+    fn at_most(self, tenths: u128, other: Pace) -> bool {
+        let (mine, others) = (self.time.as_nanos(), other.time.as_nanos());
+        let slow = |mine_did: u128, others_did: u128| {
+            mine_did.saturating_mul(others).saturating_mul(10)
+                <= others_did.saturating_mul(mine).saturating_mul(tenths)
+        };
+        slow(self.turns as u128, other.turns as u128)
+            && (self.made == 0
+                || other.made == 0
+                || slow(u128::from(self.made), u128::from(other.made)))
+    }
+
+    /// Whether this is no faster than `other`.
+    fn no_faster_than(self, other: Pace) -> bool {
+        self.at_most(10, other)
+    }
+}
+
+/// What a run of turns ran: so many turns, which made so many trees
+/// and nodes.
+type Ran = (usize, u64);
+
+/// How a divided loop is judged: whether its threads get through the
+/// turns faster than one thread does. They do not always. Turns that
+/// each read a document, or write a result document, come to the front
+/// first ([`Apart::come_to_front`]), so one thread works at a time and
+/// every hand-over costs a sleep and a wake on top: such a loop took
+/// nearly twice as long on four threads as on one. And threads that
+/// all work may still be slower than one, when each must build for
+/// itself what one thread builds once, or they meet on what they
+/// share.
+///
+/// No count tells that, so the loop is timed, as the length of a run is
+/// ([`RUN`]): what the times decide is which thread runs a turn, which
+/// no result depends on. The turns handed on while the loop is divided
+/// are held against the turns the thread that came to the loop runs in
+/// place while the helpers are held back for a few milliseconds, the
+/// *trial*. Turns differ, so the two stretches are next to each other,
+/// and a loop goes on alone ([`Turns::alone`]) only when it was no
+/// faster divided both before the trial and after it. Turns that get
+/// shorter or longer along the loop then say the opposite once, and so
+/// do threads that each built a table in the first stretch which one
+/// thread builds once: the stretch after the trial has it built.
+///
+/// A loop is tried once in a run: what was found for it holds for the
+/// times it is run again ([`crate::eval::Shared::goes_alone`],
+/// [`crate::eval::Shared::gains`]). A loop that ends within a few dozen
+/// milliseconds is never tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Judged {
+    /// Not judged, or no longer: a loop whose division was asked for
+    /// whatever its turns do, one that was found to gain, here or
+    /// earlier in the run, and one whose trial was given up.
+    Settled,
+    /// The threads run until `until` before their pace is measured, the
+    /// first time or, with the pace of the trial, the second.
+    Warming { until: Instant, alone: Option<Pace> },
+    /// The pace of the divided loop is being measured: `ran` has been
+    /// handed on since `since`.
+    Divided {
+        since: Instant,
+        ran: Ran,
+        alone: Option<Pace>,
+    },
+    /// The trial: the helpers take no run, and the thread that came to
+    /// the loop has run so many turns in place in so much time, the
+    /// first of them begun at `began`, once what the helpers still had
+    /// was handed on. `divided` is the pace measured before.
+    Alone {
+        began: Option<Instant>,
+        ran: Pace,
+        divided: Pace,
+    },
+}
+
+/// What a judged loop was found to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Found {
+    /// Its threads were no faster than one.
+    Alone,
+    /// They were faster, or the trial was given up.
+    Gains,
+}
+
+impl Judged {
+    /// A loop that is divided at `now`.
+    fn from(now: Instant) -> Judged {
+        Judged::Warming {
+            until: now + WARMED,
+            alone: None,
+        }
+    }
+
+    /// Whether the helpers are held back.
+    fn holds_back(self) -> bool {
+        matches!(self, Judged::Alone { .. })
+    }
+
+    /// The thread that came to the loop begins a run in place at `now`:
+    /// if it is the first of the trial, the trial is timed from here.
+    fn begins_here(&mut self, now: Instant) {
+        if let Judged::Alone { began, .. } = self {
+            began.get_or_insert(now);
+        }
+    }
+
+    /// Whether a trial has taken longer than a trial may by `now`: the
+    /// thread that came to the loop is at turns too long to try.
+    fn tried_too_long(self, now: Instant) -> bool {
+        matches!(self, Judged::Alone { began: Some(began), .. }
+            if now.saturating_duration_since(began) >= TRIED_MOST)
+    }
+
+    /// A run that ran `ran` has been handed on at `now`, by a loop of
+    /// `threads` threads; `here` is how long the thread that came to
+    /// the loop took for it if it ran it in place. Says what was found,
+    /// once it is.
+    fn handed(
+        &mut self,
+        ran: Ran,
+        here: Option<Duration>,
+        now: Instant,
+        threads: usize,
+    ) -> Option<Found> {
+        match *self {
+            Judged::Settled => None,
+            Judged::Warming { until, alone } => {
+                if now >= until {
+                    *self = Judged::Divided {
+                        since: now,
+                        ran: (0, 0),
+                        alone,
+                    };
+                }
+                None
+            }
+            Judged::Divided {
+                since,
+                ran: before,
+                alone,
+            } => {
+                let ran = (before.0 + ran.0, before.1.saturating_add(ran.1));
+                let time = now.saturating_duration_since(since);
+                if time < MEASURED || ran.0 < 4 * TRIED_TURNS * threads {
+                    *self = Judged::Divided { since, ran, alone };
+                    return None;
+                }
+                let divided = Pace::default().and(ran, time);
+                match alone {
+                    None => {
+                        *self = Judged::Alone {
+                            began: None,
+                            ran: Pace::default(),
+                            divided,
+                        };
+                        None
+                    }
+                    Some(alone) => {
+                        *self = Judged::Settled;
+                        Some(if divided.no_faster_than(alone) {
+                            Found::Alone
+                        } else {
+                            Found::Gains
+                        })
+                    }
+                }
+            }
+            Judged::Alone {
+                began,
+                ran: before,
+                divided,
+            } => {
+                let alone = here.map_or(before, |took| before.and(ran, took));
+                if alone.time >= TRIED && alone.turns >= TRIED_TURNS {
+                    if divided.no_faster_than(alone) {
+                        // Once more, to be held against the same trial.
+                        *self = Judged::Warming {
+                            until: now + WARMED,
+                            alone: Some(alone),
+                        };
+                        return None;
+                    }
+                    *self = Judged::Settled;
+                    return Some(Found::Gains);
+                }
+                if self.tried_too_long(now) {
+                    // Such a loop is left divided.
+                    *self = Judged::Settled;
+                    return Some(Found::Gains);
+                }
+                *self = Judged::Alone {
+                    began,
+                    ran: alone,
+                    divided,
+                };
+                None
+            }
+        }
+    }
 }
 
 /// Where the turns of a divided loop are. A thread takes the turns in
@@ -575,6 +831,15 @@ struct Turns {
     /// does. A run that is kept at once has a slot ([`Slot::Kept`],
     /// [`Loop::keep`]) and is not named here.
     kept: Option<usize>,
+    /// Whether the threads get through the turns faster than one does,
+    /// and what was found ([`Judged`]). A loop whose threads do not goes
+    /// on *alone*: the helpers end the runs they have and take no more,
+    /// and the thread that came to the loop runs the turns that are
+    /// left in place, as it would have run them all had the loop not
+    /// been divided.
+    judged: Judged,
+    found: Option<Found>,
+    alone: bool,
 }
 
 /// A loop whose turns several threads run: what they tell each other.
@@ -655,6 +920,31 @@ impl Loop {
         turns.run = fit.clamp(turns.run / 2, turns.run.saturating_mul(2)).max(1);
     }
 
+    /// A run that ran `ran` has been handed on at `now`; `here` is how
+    /// long this thread took for it if it ran it in place
+    /// ([`Judged::handed`]).
+    fn handed(&self, turns: &mut Turns, ran: Ran, here: Option<Duration>, now: Instant) {
+        let held_back = turns.judged.holds_back();
+        if let Some(found) = turns.judged.handed(ran, here, now, turns.helpers + 1) {
+            self.found(turns, found);
+        }
+        if held_back && !turns.judged.holds_back() && turns.waiting > 0 {
+            self.changed.notify_all();
+        }
+    }
+
+    /// The loop was found to do `found`.
+    fn found(&self, turns: &mut Turns, found: Found) {
+        turns.found = Some(found);
+        if found == Found::Alone {
+            turns.alone = true;
+            turns.kept = None;
+        }
+        if turns.waiting > 0 {
+            self.changed.notify_all();
+        }
+    }
+
     /// How many runs may be begun and not yet handed on: [`WINDOW`]
     /// turns, and no fewer runs than two for each thread.
     fn window(turns: &Turns) -> usize {
@@ -674,8 +964,19 @@ impl Loop {
     fn claim(&self) -> Option<(usize, std::ops::Range<usize>)> {
         let mut turns = self.lock();
         loop {
-            if turns.over || turns.at >= self.total {
+            if turns.over || turns.alone || turns.at >= self.total {
                 return None;
+            }
+            if turns.judged.holds_back() {
+                // Held back for the trial, but not for long: the thread
+                // that came to the loop may be at a turn that takes it
+                // much longer than a trial is to take.
+                if !turns.judged.tried_too_long(Instant::now()) {
+                    turns = self.wait(turns);
+                    continue;
+                }
+                turns.judged = Judged::Settled;
+                self.found(&mut turns, Found::Gains);
             }
             if turns.next - turns.front < Self::window(&turns) {
                 if turns.kept == Some(turns.next) {
@@ -689,18 +990,19 @@ impl Loop {
     }
 
     /// A helper's run has ended: with its last turn, or with the error
-    /// of the turn it stopped at. It ran `ran` turns, which took `took`.
-    fn done(&self, run: usize, tape: Vec<Entry>, out: R<()>, ran: usize, took: Duration) {
+    /// of the turn it stopped at. It ran `ran`, which took `took`.
+    fn done(&self, run: usize, tape: Vec<Entry>, out: R<()>, ran: Ran, took: Duration) {
         let mut turns = self.lock();
         if turns.over {
             return;
         }
         if out.is_ok() {
-            self.paced(&mut turns, ran, took);
+            self.paced(&mut turns, ran.0, took);
         }
         let at = run - turns.front;
         if let Some(slot) = turns.slots.get_mut(at) {
-            *slot = Slot::Done { tape, out };
+            let made = ran.1;
+            *slot = Slot::Done { tape, out, made };
         }
         self.tell(turns);
     }
@@ -806,13 +1108,19 @@ impl<'a> Run<'a> {
         let items = items.as_slice();
         let mut scope = Place::enter_turns_here();
         let mut work = 0u64;
+        // A loop that went on alone earlier in the run, for want of
+        // gain, is not divided again.
+        let mut alone = false;
         for turn in 0..items.len() {
             let rest = items.len() - turn;
             let from = ctx.cores_from.unwrap_or(REST);
-            if cores > 1 && rest >= 2 && worth(from, work, turn, rest) {
+            if cores > 1 && !alone && rest >= 2 && worth(from, work, turn, rest) {
                 let permits = self.cx.q.permits();
                 let helpers = permits.take((cores - 1).min(rest - 1));
-                if helpers > 0 {
+                if helpers > 0 && self.cx.q.went_alone(each.turn) {
+                    permits.give(helpers);
+                    alone = true;
+                } else if helpers > 0 {
                     let under = scope.place();
                     let part = (turn, from > 0);
                     return self.divided(all, part, each, taker, &under, &mut scope, helpers);
@@ -862,6 +1170,13 @@ impl<'a> Run<'a> {
                 working: helpers,
                 panicked: false,
                 kept: None,
+                judged: if paced && !self.cx.q.gained(each.turn) {
+                    Judged::from(Instant::now())
+                } else {
+                    Judged::Settled
+                },
+                found: None,
+                alone: false,
             }),
             changed: Condvar::new(),
             total: items.len(),
@@ -908,6 +1223,13 @@ impl<'a> Run<'a> {
             let _ended_if_unwound = EndIfUnwound(&lp);
             self.front(&lp, items, each, taker, scope)
         };
+        // What was found for the loop holds for the rest of the run.
+        let found = lp.lock().found;
+        match found {
+            Some(Found::Alone) => self.cx.q.goes_alone(each.turn),
+            Some(Found::Gains) => self.cx.q.gains(each.turn),
+            None => {}
+        }
         lp.end(matches!(flow, Ok(Flow::More)));
         // A job no helper has taken is taken back. The helpers that took
         // one are waited for: a call around this loop made the trees its
@@ -963,7 +1285,10 @@ impl<'a> Run<'a> {
                 // ahead: then this thread is the one the loop waits
                 // for, and it only hands on until it has caught up.
                 let next = run + turns.helpers + 1;
-                if next >= turns.next {
+                if turns.alone {
+                    // No helper takes a run any more.
+                    turns.kept = None;
+                } else if next >= turns.next {
                     turns.kept = Some(next);
                 } else if turns.next - turns.front < Loop::window(&turns) {
                     lp.keep(&mut turns);
@@ -971,18 +1296,23 @@ impl<'a> Run<'a> {
                     turns.kept = None;
                 }
                 let span = turns.spans.front().cloned().unwrap_or(0..0);
+                let began = Instant::now();
+                turns.judged.begins_here(began);
                 drop(turns);
-                let began = std::time::Instant::now();
+                let mut made = 0u64;
                 for turn in span.clone() {
                     scope.turn(turn_number(turn));
                     self.begin_turn(each, &items[turn], turn)?;
                     if taker(self, Out::Here(scope))? == Flow::Stop {
                         return Ok(Flow::Stop);
                     }
+                    made = made.saturating_add(scope.counted());
                 }
-                let took = began.elapsed();
+                let now = Instant::now();
                 turns = lp.lock();
+                let took = now.saturating_duration_since(began);
                 lp.paced(&mut turns, span.len(), took);
+                lp.handed(&mut turns, (span.len(), made), Some(took), now);
                 turns.slots.pop_front();
                 turns.spans.pop_front();
                 turns.front += 1;
@@ -994,7 +1324,7 @@ impl<'a> Run<'a> {
                 return Ok(Flow::More);
             };
             match std::mem::replace(slot, Slot::Taken) {
-                Slot::Done { tape, out } => {
+                Slot::Done { tape, out, made } => {
                     drop(turns);
                     if scope.outside(|| self.replay(tape, taker))? == Flow::Stop {
                         return Ok(Flow::Stop);
@@ -1005,7 +1335,10 @@ impl<'a> Run<'a> {
                     }
                     turns = lp.lock();
                     turns.slots.pop_front();
-                    turns.spans.pop_front();
+                    let ran = turns.spans.pop_front().map_or(0, |span| span.len());
+                    if turns.judged != Judged::Settled {
+                        lp.handed(&mut turns, (ran, made), None, Instant::now());
+                    }
                     turns.front += 1;
                     if turns.waiting > 0 {
                         lp.changed.notify_all();
@@ -1036,7 +1369,7 @@ impl<'a> Run<'a> {
                     // this thread has woken. So that this thread does
                     // not only wait for one run after another, a run is
                     // kept for it to run in place when it comes to it.
-                    if !turns.slots.iter().any(|slot| matches!(slot, Slot::Kept)) {
+                    if !turns.alone && !turns.slots.iter().any(|slot| matches!(slot, Slot::Kept)) {
                         lp.keep(&mut turns);
                     }
                     turns = lp.wait(turns);
@@ -1360,7 +1693,7 @@ fn help(own: &mut Own, job: &Job) {
         // the first that fails: the front hands the tape on and raises
         // that error where one thread would.
         let mut out = Ok(());
-        let (began, mut ran) = (std::time::Instant::now(), 0);
+        let (began, mut ran): (_, Ran) = (Instant::now(), (0, 0));
         for turn in span {
             // A turn is behind until it has come to the front itself.
             apart.at_front.set(false);
@@ -1382,7 +1715,7 @@ fn help(own: &mut Own, job: &Job) {
             if out.is_err() {
                 break;
             }
-            ran += 1;
+            ran = (ran.0 + 1, ran.1.saturating_add(scope.counted()));
         }
         let took = began.elapsed();
         let tape = std::mem::take(&mut *apart.tape.borrow_mut());
@@ -1441,6 +1774,9 @@ mod tests {
                 working: 0,
                 panicked: false,
                 kept: None,
+                judged: Judged::Settled,
+                found: None,
+                alone: false,
             }),
             changed: Condvar::new(),
             total,
@@ -1538,7 +1874,7 @@ mod tests {
         assert_eq!(lp.claim(), Some((0, 0..1)));
         lp.keep(&mut lp.lock());
         // The helper ends its run and takes the next but one.
-        lp.done(0, Vec::new(), Ok(()), 1, Duration::ZERO);
+        lp.done(0, Vec::new(), Ok(()), (1, 0), Duration::ZERO);
         assert_eq!(lp.claim(), Some((2, 2..3)));
         {
             let turns = lp.lock();
@@ -1558,5 +1894,125 @@ mod tests {
         lp.keep(&mut lp.lock());
         assert_eq!(lp.lock().slots.len(), 6);
         assert_eq!(claim(&lp), None);
+    }
+
+    /// A divided loop is timed, then tried on one thread, and goes on
+    /// alone only if it was no faster divided before the trial and
+    /// after it.
+    #[test]
+    fn a_divided_loop_is_tried_on_one_thread() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let at = |millis: u64| start + ms(millis);
+        assert_eq!((WARMED, MEASURED), (ms(4), ms(32)));
+        assert_eq!((TRIED, TRIED_TURNS, TRIED_MOST), (ms(2), 8, ms(12)));
+        // Two threads, and turns that make nothing. Nothing is measured
+        // while the threads warm up.
+        let tried = |trial: &[(usize, u64, u64)]| {
+            let mut judged = Judged::from(start);
+            assert_eq!(judged.handed((10, 0), None, at(2), 2), None);
+            assert!(matches!(judged, Judged::Warming { .. }));
+            assert_eq!(judged.handed((10, 0), None, at(4), 2), None);
+            // Thirty-two milliseconds and sixty-four turns at least.
+            assert_eq!(judged.handed((200, 0), None, at(20), 2), None);
+            assert!(!judged.holds_back());
+            assert_eq!(judged.handed((200, 0), None, at(36), 2), None);
+            // The trial: 400 turns in 32 ms are to be beaten, 25 in
+            // two. What the helpers still hand on does not count.
+            assert!(judged.holds_back());
+            assert_eq!(judged.handed((50, 0), None, at(36), 2), None);
+            // The trial is timed from its first run in place, however
+            // long the helpers' last runs took to hand on.
+            assert!(!judged.tried_too_long(at(1000)));
+            judged.begins_here(at(36));
+            judged.begins_here(at(37));
+            assert!(!judged.tried_too_long(at(47)));
+            assert!(judged.tried_too_long(at(48)));
+            for (ran, took, now) in trial {
+                if let Some(found) = judged.handed((*ran, 0), Some(ms(*took)), at(*now), 2) {
+                    assert_eq!(judged, Judged::Settled);
+                    return Ok(found);
+                }
+            }
+            Err(judged)
+        };
+        // One thread ran 20 turns in 2 ms.
+        assert_eq!(tried(&[(10, 1, 37), (10, 1, 38)]), Ok(Found::Gains));
+        // Turns too long for a trial: it is given up.
+        assert_eq!(tried(&[(1, 5, 41), (1, 8, 49)]), Ok(Found::Gains));
+        // One thread ran 27 turns in 2 ms, a little more than the two,
+        // or 40. The helpers go on, and the loop is measured once more.
+        let again = |alone: usize, turns: usize| {
+            let trial = [(alone / 2, 1, 37), (alone - alone / 2, 1, 38)];
+            let mut judged = tried(&trial).expect_err("measured once more");
+            assert!(!judged.holds_back());
+            assert_eq!(judged.handed((30, 0), None, at(40), 2), None);
+            assert_eq!(judged.handed((30, 0), None, at(42), 2), None);
+            assert_eq!(judged.handed((turns / 2, 0), None, at(58), 2), None);
+            judged.handed((turns / 2, 0), None, at(74), 2)
+        };
+        // 432 turns in 32 ms are as many as one thread ran: no faster.
+        assert_eq!(again(27, 432), Some(Found::Alone));
+        assert_eq!(again(27, 300), Some(Found::Alone));
+        assert_eq!(again(40, 640), Some(Found::Alone));
+        // The turns had only become shorter along the loop, or the
+        // threads had each built in the first stretch what one thread
+        // builds once.
+        assert_eq!(again(27, 480), Some(Found::Gains));
+        assert_eq!(again(40, 700), Some(Found::Gains));
+    }
+
+    /// Few long turns are not slow for being few: a pace is also what
+    /// the turns made, and a stretch is no faster than another only if
+    /// it is neither by its turns nor by what they made.
+    #[test]
+    fn a_pace_is_turns_and_what_they_made() {
+        let ms = Duration::from_millis;
+        let pace = |turns, made, time| Pace::default().and((turns, made), ms(time));
+        // Ten long turns that made 5,000 nodes in 32 ms, against eight
+        // short ones that made 100 in 2 ms.
+        let (divided, alone) = (pace(10, 5000, 32), pace(8, 100, 2));
+        assert!(!divided.no_faster_than(alone));
+        assert!(alone.no_faster_than(pace(160, 1600, 32)));
+        // By both: 100 turns and 1,000 nodes in 32 ms against 8 and 80
+        // in 2 ms.
+        assert!(pace(100, 1000, 32).no_faster_than(alone));
+        assert!(pace(128, 1600, 32).no_faster_than(alone));
+        assert!(!pace(128, 1700, 32).no_faster_than(alone));
+        // Turns that make nothing are held against each other as turns.
+        assert!(pace(100, 0, 32).no_faster_than(pace(8, 0, 2)));
+        assert!(pace(100, 0, 32).no_faster_than(alone));
+        assert!(!pace(200, 0, 32).no_faster_than(alone));
+    }
+
+    /// A loop that was found no faster goes on alone: it gives its
+    /// helpers no more runs and keeps none for the front. During the
+    /// trial the helpers are held back, but not for longer than a trial
+    /// may take.
+    #[test]
+    fn a_loop_that_is_no_faster_goes_on_alone() {
+        let lp = divided(0, 1000, 1, true, 1);
+        assert_eq!(lp.claim(), Some((0, 0..1)));
+        lp.lock().kept = Some(3);
+        lp.found(&mut lp.lock(), Found::Alone);
+        assert_eq!(lp.lock().kept, None);
+        assert_eq!(lp.claim(), None);
+        // The thread that came to the loop still takes the runs.
+        assert_eq!(lp.take(&mut lp.lock(), Slot::Here), Some((1, 1..2)));
+        assert_eq!(lp.lock().found, Some(Found::Alone));
+        // A trial that began longer ago than a trial may take.
+        let lp = divided(0, 1000, 1, true, 1);
+        let pace = Pace::default();
+        let Some(began) = Instant::now().checked_sub(2 * TRIED_MOST) else {
+            return;
+        };
+        lp.lock().judged = Judged::Alone {
+            began: Some(began),
+            ran: pace,
+            divided: pace,
+        };
+        assert_eq!(lp.claim(), Some((0, 0..1)));
+        assert_eq!(lp.lock().judged, Judged::Settled);
+        assert_eq!(lp.lock().found, Some(Found::Gains));
     }
 }
