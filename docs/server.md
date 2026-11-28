@@ -116,7 +116,7 @@ Containers that start the server unattended can use `urdr serve --upgrade`, whic
 
 The server logs every login attempt and every request of a Ratatoskr session, over TCP or WebSocket: when it came, the user and their address, what it asked for, a query's first 4 KB, how long it took and how it ended (decision `server-log`). It never logs a document's contents, a password or the value of a query's variables. It keeps the newest 10,000 entries in memory (`[log] keep`, `--log-keep`), which administrators read with `ReadServerLog` (spec/protocol §4d) or on Studio's Logs page, and loses them when it stops.
 
-With `--log-file` or `[log] file`, the server also appends every entry to that file, one JSON object per line, as `ServerLogEntry` appears in the protocol's JSON mapping. A thread of its own writes it, so a slow disk does not slow requests. The file only grows, so rotate it by copying and then truncating it (logrotate's `copytruncate`); the server keeps appending at its end. If a write fails, the server says so once on standard error and goes on. Requests to the HTTP API are not logged yet.
+With `--log-file` or `[log] file`, the server also appends every entry to that file, one JSON object per line, as `ServerLogEntry` appears in the protocol's JSON mapping. A thread of its own writes it, so a slow disk does not slow requests. The file only grows, so rotate it by copying and then truncating it (logrotate's `copytruncate`); the server keeps appending at its end. If a write fails, the server says so once on standard error and goes on. Requests to the HTTP API are logged too, each as the protocol request that does the same (see [the HTTP API](http-api.md#logging-in)).
 
 ## Diagnostic log
 

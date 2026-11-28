@@ -148,7 +148,9 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-/// Writes `data` to `path` through a temporary file and a rename.
+/// Writes `data` to `path` through a temporary file and a rename, and
+/// syncs the folder, so that after a power cut `path` holds the old
+/// bytes or the new ones, and the new ones once this returns.
 pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), EngineError> {
     let temp = path.with_extension(TEMP.trim_start_matches('.'));
     let mut f = fs::File::create(&temp).map_err(|e| io_error("create", &temp, &e))?;
@@ -156,7 +158,11 @@ pub(crate) fn write_atomic(path: &Path, data: &[u8]) -> Result<(), EngineError> 
         .and_then(|()| f.sync_all())
         .map_err(|e| io_error("write", &temp, &e))?;
     drop(f);
-    fs::rename(&temp, path).map_err(|e| io_error("rename", &temp, &e))
+    fs::rename(&temp, path).map_err(|e| io_error("rename", &temp, &e))?;
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => crate::backup::sync_dir(dir),
+        _ => crate::backup::sync_dir(Path::new(".")),
+    }
 }
 
 impl SchemaStore {
