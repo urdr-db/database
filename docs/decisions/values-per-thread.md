@@ -266,6 +266,20 @@ after its second part, and the engine's default and the request option
      the back-off of `query-cores`; whether a loop is divided the
      first time still depends on no clock, and no result depends on
      the trial.
+   - **Threads that work one at a time.** Done. The trial did not
+     find every such loop: two cases of the suite that read a file in
+     every turn and then work on it for a millisecond (`catalog-005`,
+     `catalog-006`) were still 20% to 30% slower on two and on four
+     threads, though nothing in them was done twice (4% more with
+     every thread on one processor). One thread worked at a time, on
+     a different processor with every turn, and eight turns of a
+     trial were too few to tell that from turns that differ. So the
+     time the threads work is added up while the pace is measured,
+     and a loop whose threads worked for less than five quarters of
+     the stretch between them goes on alone without a trial.
+     `catalog-005` on one / two / four threads: 9.6 / 10.7 / 12.0 s
+     before, 9.7 / 9.5 / 9.7 after; `catalog-006`: 8.1 / 8.1 / 10.1
+     before, 7.8 / 8.0 / 8.0 after. The ten are level.
    - **Work no thread does twice.** Done. With the threads kept to
      one processor, where none gains from another, the ten still took
      10% to 60% longer on four threads than on one: work that the
