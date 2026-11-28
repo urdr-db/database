@@ -10,6 +10,11 @@
 #   cargo xtask build-wasm clients/studio/src/validator/pkg
 #   docker build -t urdr .
 #
+# `--target headless` builds the same image without Studio: only the
+# binary, serving no /studio/. It needs neither Node nor the validator.
+#
+#   docker build --target headless -t urdr:headless .
+#
 # Data lives in the /data volume; the server runs as the distroless
 # `nonroot` user (65532) and serves Studio under /studio/. See "Docker"
 # in docs/server.md and docs/studio/running.md.
@@ -34,13 +39,20 @@ RUN cd clients/studio && npm run build
 FROM busybox:1.37 AS layout
 RUN mkdir -p /data && chown 65532:65532 /data && chmod 0700 /data
 
-FROM gcr.io/distroless/static-debian12:nonroot
+# The server alone. The server serves Studio only when given a folder
+# (`--studio`), so leaving the folder and the flag out is all it takes.
+FROM gcr.io/distroless/static-debian12:nonroot AS headless
 ARG URDR_BINARY=target/x86_64-unknown-linux-musl/release/urdr
 COPY --from=layout --chown=65532:65532 /data /data
-COPY --from=studio /src/clients/studio/dist /usr/share/urdr/studio
 COPY --chmod=0755 ${URDR_BINARY} /usr/local/bin/urdr
 VOLUME ["/data"]
 EXPOSE 7878
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/urdr"]
+CMD ["serve", "--data-dir", "/data", "--listen", "0.0.0.0:7878"]
+
+# The default image: the server with Studio. Last, so a plain
+# `docker build .` builds it.
+FROM headless AS with-studio
+COPY --from=studio /src/clients/studio/dist /usr/share/urdr/studio
 CMD ["serve", "--data-dir", "/data", "--listen", "0.0.0.0:7878", "--studio", "/usr/share/urdr/studio"]

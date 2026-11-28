@@ -7,7 +7,8 @@ name: Release
 # still compiles and lints both platforms on Linux for every pull request.
 #
 # It also packages a release (P1-26, decision 73): static `urdr` binaries,
-# the Docker image (tested with the slice 1 scenario), the npm package of
+# the Docker image, with Studio and without it (`-headless` tags), both
+# tested with the slice 1 scenario, the npm package of
 # the TypeScript client and zips of the built Urðr Studio: one for
 # `urdr serve --studio DIR` (ST-05) and the offline app, which needs no
 # server (ST-13 part 4). A pushed `v*` tag attaches them to a draft GitHub
@@ -32,7 +33,7 @@ on:
   workflow_dispatch:
     inputs:
       docker:
-        description: "Docker image (with Urðr Studio inside), pushed to GHCR"
+        description: "Docker images (with Urðr Studio, and -headless without it), pushed to GHCR"
         type: boolean
         default: true
       studio:
@@ -374,16 +375,20 @@ jobs:
         with:
           key: validator
       - uses: ./.github/actions/validator
-      - name: Build the image from the release binary
+      # Two images from the same binary: with Urðr Studio (the Dockerfile's
+      # default target) and without it (`--target headless`).
+      - name: Build the images from the release binary
         run: |
           tar -xzf dist/urdr-*-x86_64-unknown-linux-musl.tar.gz -C dist --strip-components=1
-          docker build --build-arg URDR_BINARY=dist/urdr \
-            --label org.opencontainers.image.source=https://github.com/${{ github.repository }} \
-            --label org.opencontainers.image.version=${{ needs.version.outputs.version }} \
-            --label org.opencontainers.image.revision=${{ needs.version.outputs.sha }} \
-            --label org.opencontainers.image.licenses=Apache-2.0 \
-            -t urdr:release .
-      # Phase 1 slice 1 (tests/slice1) against the image.
+          labels=(
+            --label org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            --label org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            --label org.opencontainers.image.revision=${{ needs.version.outputs.sha }}
+            --label org.opencontainers.image.licenses=Apache-2.0
+          )
+          docker build --build-arg URDR_BINARY=dist/urdr "${labels[@]}" -t urdr:release .
+          docker build --build-arg URDR_BINARY=dist/urdr "${labels[@]}" --target headless -t urdr:release-headless .
+      # Phase 1 slice 1 (tests/slice1) against both images.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -392,7 +397,16 @@ jobs:
       - run: node --test tests/slice1/scenario.mjs
         env:
           URDR_DOCKER_IMAGE: urdr:release
-      - run: docker save urdr:release | gzip > urdr-image.tar.gz
+      - run: node --test tests/slice1/scenario.mjs
+        env:
+          URDR_DOCKER_IMAGE: urdr:release-headless
+      - name: The headless image has no Studio
+        run: |
+          if docker cp "$(docker create urdr:release-headless)":/usr/share/urdr/studio studio-copy 2> /dev/null; then
+            echo "::error::urdr:release-headless contains /usr/share/urdr/studio"
+            exit 1
+          fi
+      - run: docker save urdr:release urdr:release-headless | gzip > urdr-image.tar.gz
       - uses: actions/upload-artifact@v7
         with:
           name: docker-image
@@ -565,10 +579,15 @@ jobs:
           gunzip -c urdr-image.tar.gz | docker load
           docker tag urdr:release "$image:$VERSION"
           docker push "$image:$VERSION"
-          # Pre-releases (versions with a hyphen) never move `latest`.
+          docker tag urdr:release-headless "$image:$VERSION-headless"
+          docker push "$image:$VERSION-headless"
+          # Pre-releases (versions with a hyphen) never move `latest` or
+          # `headless`.
           if [[ "$VERSION" != *-* ]]; then
             docker tag urdr:release "$image:latest"
             docker push "$image:latest"
+            docker tag urdr:release-headless "$image:headless"
+            docker push "$image:headless"
           fi
       - name: Create the draft release
         if: env.ATTACH == 'true'
@@ -578,7 +597,7 @@ jobs:
           prerelease=()
           [[ "$VERSION" == *-* ]] && prerelease=(--prerelease)
           notes=()
-          [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`.")
+          [ "$DOCKER" = true ] && notes+=("Docker image, with Urðr Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION\`; without Studio: \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/urdr:$VERSION-headless\`.")
           ls dist/urdr-client-*.tgz > /dev/null 2>&1 && notes+=("The npm package is attached; publish it with \`npm publish\` (docs/releasing.md).")
           ls dist/urdr-studio-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-$VERSION.zip\` is Urðr Studio for \`urdr serve --studio DIR\`.")
           ls dist/urdr-studio-app-*.zip > /dev/null 2>&1 && notes+=("\`urdr-studio-app-$VERSION.zip\` is the offline Studio, which needs no server: publish it on an HTTPS site (docs/studio/running.md).")

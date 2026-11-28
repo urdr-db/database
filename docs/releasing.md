@@ -18,10 +18,11 @@
 | `urdr-studio-VERSION-linux-x86_64.AppImage`, `urdr-studio-VERSION-linux-amd64.deb`, `urdr-studio-VERSION-linux-x86_64.rpm` | Linux | The desktop app's packages; added by the **Desktop app** workflow |
 | `SHA256SUMS` | | Checksums of the files above |
 | `ghcr.io/silencesys/urdr:VERSION` | Linux | Docker image of the Linux binary and Studio (see "Docker" in `docs/server.md`) |
+| `ghcr.io/silencesys/urdr:VERSION-headless` | Linux | The same image without Studio: only the server |
 
 Each archive holds `urdr` (or `urdr.exe`), `LICENSE` and `README.md`. macOS has no fully static binaries; the macOS build links only the system libraries every Mac has.
 
-Before anything is published, the Docker image must pass the slice 1 scenario (`tests/slice1`, run with `URDR_DOCKER_IMAGE`), the npm package must pass its tests and `npm publish --dry-run`, and `cargo test --workspace` must pass on all three platforms.
+Before anything is published, both Docker images must pass the slice 1 scenario (`tests/slice1`, run with `URDR_DOCKER_IMAGE`), the npm package must pass its tests and `npm publish --dry-run`, and `cargo test --workspace` must pass on all three platforms.
 
 ## Dry run
 
@@ -54,7 +55,7 @@ Or set the version yourself first:
    - **By pushing a tag:** `git tag v0.1.0 && git push origin v0.1.0` on the merge commit.
 
    Either way the workflow refuses a version that does not match both files, and a tag that already exists.
-3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` tag.
+3. When the workflow is green, the image is on GHCR and a draft release with the archives is on the Releases page. A version with a hyphen (`0.1.0-alpha.1`) is marked as a pre-release and does not move the image's `latest` or `headless` tags.
 4. Wait for the **Desktop app** run of the tag to attach the desktop installers (about half an hour), then check the draft and publish it.
 5. Publish the npm package by hand from the release's `urdr-client-VERSION.tgz`, so npm gets exactly the tested file:
 
@@ -68,7 +69,7 @@ Or set the version yourself first:
 
 ## Image-only release
 
-To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` (and `latest`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
+To publish only the Docker image, after setting the version run **Release** from the Actions tab with only **docker** ticked, or push an `image-v` tag instead of a `v` tag: `git tag image-v0.1.0 && git push origin image-v0.1.0`. The workflow then runs the Linux tests, builds only the Linux binary, tests the image with the slice 1 scenario and pushes it to GHCR as `VERSION` and `VERSION-headless` (and `latest` and `headless`, unless the version has a hyphen). It uses no macOS or Windows runners and makes no GitHub release, so there are no archives, npm package or Studio zip to publish. The version must still match `Cargo.toml` and `package.json`. A later full release of the same version can be made by pushing `vVERSION` on the same commit; it pushes the same image tag again.
 
 The first GHCR push creates a private package. To let anyone pull the image, set its visibility to public once under the package's settings on GitHub.
 
