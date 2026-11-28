@@ -2389,14 +2389,19 @@ streamed one, static expressions and a transformation `fn:transform`
 starts stay on one thread. The conformance runners take
 `default_cores()` for the query or transformation of each test
 (`--cores N` says otherwise, `--cores 0` turns the option off), so the
-suites run as a user's query will. No other host sets a number yet.
-The engine, the server setting and the request option wait: measured on
-ten real stylesheets, four threads were slower than one on seven,
-because the threads write the same reference counts (decision
-`values-per-thread`).
+suites run as a user's query does. The engine gives every query and
+every transformation that is not streamed `QueryLimits::cores`, or
+`default_cores()` where the host set none, and one count of threads for
+all of them (`Engine::with_query_helper_threads`, one per core unless
+the host says otherwise); the server sets both from
+`limits.query_cores` and `limits.query_helper_threads`. A request
+cannot ask for fewer yet; that option comes with the next step.
 
-That decision changes how a value is held: by counts of the thread that
-works with it, and in a second form where it crosses to another thread
+Several threads were at first slower than one on seven of ten real
+stylesheets, because the threads wrote the same reference counts.
+Decision `values-per-thread` changed how a value is held: by counts of
+the thread that works with it, and in a second form where it crosses to
+another thread
 (`urdr_xdm::sent`: `SentNode`, `SentItem`, `SentSequence`, `SentMap`,
 `SentArray`, `SentFunction`, made with `to_sent` and read with
 `to_local`). A node handle counts for its thread

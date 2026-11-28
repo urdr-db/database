@@ -321,6 +321,8 @@ write fails, the server says so once on standard error and carries on.
 | Results one query may return | 256 MiB | `--max-result-size`, `[limits] result_size` |
 | Time one query may run | 5 minutes | `--max-query-time`, `[limits] query_time` |
 | Queries running at once, all users | 4 per processor core | `--max-running-queries`, `[limits] running_queries` |
+| Threads one query may use | the machine's cores, up to 4 | `--max-query-cores`, `[limits] query_cores` |
+| Threads all queries start beside their own | 1 per processor core | `--max-query-helper-threads`, `[limits] query_helper_threads` |
 
 Clients cannot raise these limits; a client may ask for a shorter time
 (`\timeout MS` in the shell). A query beyond the running cap waits for

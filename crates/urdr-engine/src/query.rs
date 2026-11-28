@@ -1,5 +1,6 @@
 //! Query requests and serialized results.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -215,9 +216,28 @@ pub struct QueryLimits {
     /// M2). A request's own `timeout_ms` can shorten it, never lengthen
     /// it; one that runs longer fails with `urdr:TIME0001`.
     pub time: Option<Duration>,
+    /// Most threads a query or transformation runs the turns of its
+    /// loops on (decision `query-cores`). `None`, the default, is what
+    /// the evaluator takes when nobody set a number
+    /// (`urdr_xq_exec::default_cores`): the machine's cores, at most
+    /// four. One is one thread. The result is the same for every number.
+    /// Each thread counts [`QueryLimits::memory`] as one alone would, so
+    /// a query on several threads can hold that many times the limit;
+    /// the threads of all queries together are capped by
+    /// [`crate::Engine::with_query_helper_threads`].
+    pub cores: Option<NonZeroUsize>,
 }
 
 impl QueryLimits {
+    /// The threads a query may use: [`QueryLimits::cores`], or the
+    /// evaluator's default where none was set. `None` only where the
+    /// machine cannot say how many cores it has; a query then runs on
+    /// one thread.
+    #[must_use]
+    pub fn threads(&self) -> Option<NonZeroUsize> {
+        self.cores.or_else(urdr_xq_exec::default_cores)
+    }
+
     /// When a request started at `started` with `timeout_ms` (0 for none)
     /// must stop: the earlier of its own limit and [`QueryLimits::time`].
     #[must_use]

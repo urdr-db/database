@@ -64,10 +64,10 @@ compiler accepts by itself: it is built from `Arc` and from values that
 are `Send`, and there is no `unsafe impl Send` on anything that holds a
 value of one thread.
 
-Until this is on main and the ten stylesheets gain, a query stays on
-one thread unless a host asks otherwise: step 6 of `query-cores` stops
-after its second part, and the engine's default and the request option
-(parts 3 and 4) wait.
+Until this was on main and the ten stylesheets gained, a query stayed
+on one thread unless a host asked otherwise: step 6 of `query-cores`
+stopped after its second part. With step 5 below done, the engine's
+default is back (part 3); the request option (part 4) follows.
 
 ## How it is built
 
@@ -312,7 +312,8 @@ after its second part, and the engine's default and the request option
      threads meet on those counts often enough to matter is measured
      when the default of four threads is brought back.
 6. Then the ten stylesheets are measured again, and parts 3 and 4 of
-   `query-cores` follow.
+   `query-cores` follow. Part 3, the engine's default and the server
+   settings, is done; part 4, the request option, is next.
 
 ## What a value costs to send
 

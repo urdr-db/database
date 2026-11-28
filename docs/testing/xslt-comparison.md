@@ -50,7 +50,7 @@ target/release/urdr-xslt-run --root DIR --xsl S.xsl --source D.xml --out R.xml n
 
 It prints the time of each phase as JSON on standard error. With `--repeat N` it runs N times in the one process and prints a line for each run; from the second run on, `compile_ms` is the time to read the stylesheet's texts and find them unchanged, and `prepare_ms` the time to look the plan up. `fn:doc` and `fn:unparsed-text` read only files under `--root`.
 
-A transformation runs on one thread, as the server runs one today. `--cores N` lets it use N threads (decision [`query-cores`](../decisions/query-cores.md)), and `compare.py --cores N` passes that on. Each JSON line names the number as `cores`, 0 without the option, so a measurement says which one it is. The output is the same for every N; without the option only the names `fn:generate-id` gives nodes made inside a loop differ, which the comparison of outputs ignores. Saxon-HE evaluates a transformation on one thread.
+A transformation takes the machine's cores, at most four, as the server gives one (decision [`query-cores`](../decisions/query-cores.md)). `--cores N` says another number, `--cores 0` is one thread with no loop divided, and `compare.py --cores N` passes that on. Each JSON line names the number as `cores`, so a measurement says which one it is. The output is the same for every N; with 0 only the names `fn:generate-id` gives nodes made inside a loop differ, which the comparison of outputs ignores. Saxon-HE evaluates a transformation on one thread.
 
 ## Comparing outputs
 
@@ -96,7 +96,7 @@ Urðr takes 1.3 to 3.2 times as long as Saxon here. It took 1.6 to 4.2 times as 
 
 ### On several cores
 
-Since #770 the evaluator can run the turns of a loop on several threads (decision [`query-cores`](../decisions/query-cores.md)), and values count their holders per thread (decision [`values-per-thread`](../decisions/values-per-thread.md)). Nothing takes several threads by itself yet: the server and `urdr-xslt-run` run a transformation on one thread unless told a number, so the tables above stand. This is what `--cores` gives, measured on 28 November 2026 on `main` with #792, on the same machine with four cores. Saxon-HE evaluates a transformation on one thread.
+Since #770 the evaluator can run the turns of a loop on several threads (decision [`query-cores`](../decisions/query-cores.md)), and values count their holders per thread (decision [`values-per-thread`](../decisions/values-per-thread.md)). The server and `urdr-xslt-run` now give a transformation the machine's cores, at most four, unless told a number; the tables above are the one-thread numbers of 27 November, measured before that default. This is what the threads give, measured on 28 November 2026 on `main` with #792, on the same machine with four cores. Saxon-HE evaluates a transformation on one thread.
 
 The same transformation again, the fastest run after the first. Saxon and "four threads" are 25 runs in one process each (`compare.py --again 25 --cores 4`); "one thread" and "two threads" are the fastest of four processes of eight runs, the settings taken in turn. "Processor" is the processor time of a process of eight runs on four threads against the same on one:
 

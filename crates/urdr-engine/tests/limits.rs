@@ -242,3 +242,76 @@ fn queries_beyond_the_running_cap_wait_their_turn() {
         .count();
     assert_eq!(items, 1);
 }
+
+/// What `query` gives under `limits`, with `helpers` threads for all
+/// queries together (`None` for the engine's own number).
+fn on_threads(limits: QueryLimits, helpers: Option<usize>, query: &str) -> Vec<Vec<u8>> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = Engine::open(dir.path(), admin_only())
+        .unwrap()
+        .with_limits(limits);
+    if let Some(helpers) = helpers {
+        engine = engine.with_query_helper_threads(helpers);
+        assert_eq!(engine.query_helper_threads(), helpers);
+    } else {
+        assert!(engine.query_helper_threads() >= 1);
+    }
+    let request = QueryRequest {
+        query: query.into(),
+        output_method: Some(OutputMethod::Xml),
+        ..QueryRequest::default()
+    };
+    engine
+        .session("admin")
+        .execute(&request, &CancelToken::new())
+        .unwrap()
+        .map(|item| item.unwrap().data)
+        .collect()
+}
+
+#[test]
+fn a_query_gives_the_same_on_every_number_of_threads() {
+    // A loop in a function, long enough for its turns to be handed to
+    // other threads (decision `query-cores`). Each turn makes trees and
+    // names them, so a tree named by the thread that made it would show.
+    let query = "declare function local:rows($s) { \
+                   for $x in $s return <r n='{$x}'>{ \
+                     sum(for $i in 1 to 40 return $i * $x) }</r> }; \
+                 let $rows := local:rows(1 to 3000) \
+                 return (count($rows), count(distinct-values($rows ! generate-id(.))), \
+                         $rows[1], $rows[1500], $rows[3000], \
+                         deep-equal($rows, local:rows(1 to 3000)), \
+                         every $i in 2 to 3000 satisfies $rows[$i - 1] << $rows[$i])";
+    let cores = |n: usize| QueryLimits {
+        cores: std::num::NonZeroUsize::new(n),
+        ..QueryLimits::default()
+    };
+    let one = on_threads(cores(1), None, query);
+    assert_eq!(one.len(), 7);
+    assert_eq!(one[0], b"3000");
+    assert_eq!(one[1], b"3000", "every tree has a name of its own");
+    assert_eq!(one[2], b"<r n=\"1\">820</r>");
+    assert_eq!(one[5], b"true");
+    assert_eq!(one[6], b"true", "the trees are in the order of the turns");
+    // The engine's own number (the machine's cores, at most four), two,
+    // four, and four with no thread to start: the same bytes as on one.
+    assert_eq!(on_threads(QueryLimits::default(), None, query), one);
+    assert_eq!(on_threads(cores(2), None, query), one);
+    assert_eq!(on_threads(cores(4), None, query), one);
+    assert_eq!(on_threads(cores(4), Some(0), query), one);
+    assert_eq!(on_threads(cores(4), Some(1), query), one);
+}
+
+#[test]
+fn the_engine_takes_the_evaluators_number_of_threads_when_none_is_set() {
+    assert_eq!(
+        QueryLimits::default().threads(),
+        urdr_xq_exec::default_cores()
+    );
+    let three = std::num::NonZeroUsize::new(3);
+    let limits = QueryLimits {
+        cores: three,
+        ..QueryLimits::default()
+    };
+    assert_eq!(limits.threads(), three);
+}
