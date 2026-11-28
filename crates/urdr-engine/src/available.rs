@@ -2243,8 +2243,6 @@ impl AvailableDocuments for Available {
 }
 
 impl Available {
-    /// The files and hosts open to the query, for the EXPath File
-    /// functions.
     /// The files of the folder that the collection URI `uri` names, with
     /// what reads them; `None` if `uri` is not a `file:` URI, so names a
     /// stored collection (decision `folder-collections`).
@@ -2264,6 +2262,8 @@ impl Available {
         Ok(Some((outside, uris)))
     }
 
+    /// The files and hosts open to the query, for the EXPath File
+    /// functions.
     fn files(&self, path: &Path) -> Result<&crate::outside::Outside, DynamicError> {
         self.outside.as_ref().ok_or_else(|| {
             DynamicError::file(
