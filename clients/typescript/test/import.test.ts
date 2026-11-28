@@ -10,11 +10,15 @@ import { readFolder } from "../src/node.js";
 import { ConnectionClosedError, UrdrError } from "../src/errors.js";
 import { v1 } from "../src/frame.js";
 import { create } from "@bufbuild/protobuf";
+import type { CollectionIndexes } from "../src/client.js";
 
 const urdr = (local: string, fatal = false) => new UrdrError("urn:urdr:errors", "urdr", local, local, undefined, fatal);
 
 /** Records every request; `refuse` answers some with an error. */
-function server(refuse: (request: string) => Error | undefined = () => undefined) {
+function server(
+  refuse: (request: string) => Error | undefined = () => undefined,
+  indexes: CollectionIndexes[] = [],
+) {
   const log: string[] = [];
   const collections = new Set<string>(["c"]);
   let inFlight = 0;
@@ -55,6 +59,15 @@ function server(refuse: (request: string) => Error | undefined = () => undefined
       await answer(`compact ${name}`);
       return create(v1.DatabaseCompactedSchema, {});
     },
+    async listIndexes(database) {
+      await answer(`indexes ${database}`);
+      return indexes;
+    },
+    createFullTextIndex: (database, path, name, index) =>
+      answer(`fulltext ${database}/${path} ${name} ${index.units.join(",")} ${index.language ?? ""}`),
+    createRangeIndex: (database, path, name, index) =>
+      answer(`range ${database}/${path} ${name} ${index.target} ${index.fields.map((f) => `${f.expr}:${f.type}:${f.collation ?? ""}`).join(",")}`),
+    setValueIndex: (database, path, on) => answer(`value-index ${database}/${path} ${on}`),
   };
   return { target, log, mostInFlight: () => mostInFlight };
 }
@@ -343,4 +356,99 @@ test("at the top level, folders become collections and files fail", async () => 
     ["loose.xml"],
   );
   assert.deepEqual(s.log, ["list d/", "create d/top", "store d/top/a.xml"]);
+});
+
+/** A manifest with index settings: a full-text index on `letters`, a
+ * range index on `letters/1750`, and `empty` without a value index. */
+const indexed = () => ({
+  format: "urdr-export",
+  version: 1,
+  database: "ed",
+  collection: "",
+  collections: [
+    { path: "empty", file: "empty" },
+    { path: "letters", file: "letters" },
+    { path: "letters/1750", file: "letters/1750" },
+  ],
+  resources: [{ path: "letters/1750/a.xml", file: "letters/1750/a.xml", kind: "xml", size: 4 }],
+  indexes: [
+    { collection: "empty", value_index: false, full_text: [], range: [] },
+    {
+      collection: "letters",
+      value_index: true,
+      full_text: [
+        {
+          name: "words",
+          units: ["//p"],
+          inline: [],
+          replace_inline: false,
+          skip: ["note"],
+          language: "cs",
+          no_latin_rules: false,
+          lemmas: false,
+        },
+      ],
+      range: [],
+    },
+    {
+      collection: "letters/1750",
+      value_index: true,
+      full_text: [],
+      range: [{ name: "when", target: "//letter", fields: [{ expr: "@when", type: "date_time", collation: "" }] }],
+    },
+  ],
+});
+
+test("an export's index settings are declared again once its documents are stored", async () => {
+  const s = server();
+  const report = await importEntries(s.target, "copy", "/", [
+    file("urdr-export.json", JSON.stringify(indexed())),
+    file("letters/1750/a.xml"),
+  ]);
+  assert.equal(report.stored, 1);
+  assert.equal(report.indexes, 2);
+  assert.deepEqual(report.failed, []);
+  const stored = s.log.indexOf("store copy/letters/1750/a.xml");
+  assert.ok(s.log.indexOf("indexes copy") < stored, s.log.join("\n"));
+  assert.deepEqual(s.log.slice(stored + 1), [
+    "value-index copy/empty false",
+    "fulltext copy/letters words //p cs",
+    "range copy/letters/1750 when //letter @when:dateTime:",
+  ]);
+});
+
+test("an index of the same name declared otherwise ends the import before anything is stored", async () => {
+  const has = (units: string[]): CollectionIndexes[] => [
+    {
+      collection: "letters",
+      valueIndex: true,
+      valueIndexDeferred: false,
+      fullText: [{ name: "words", units, inline: [], replaceInline: false, skip: ["note"], language: "cs", noLatinRules: false, lemmas: false }],
+      range: [],
+    },
+  ];
+  const entries = () => [file("urdr-export.json", JSON.stringify(indexed())), file("letters/1750/a.xml")];
+  const clash = server(undefined, has(["//head"]));
+  await assert.rejects(importEntries(clash.target, "copy", "", entries()), /"words" already, declared otherwise/);
+  assert.ok(!clash.log.some((l) => l.startsWith("store") || l.startsWith("create")), clash.log.join("\n"));
+  // Declared the same, it is kept as it is.
+  const same = server(undefined, has(["//p"]));
+  const report = await importEntries(same.target, "copy", "", entries());
+  assert.equal(report.indexes, 1);
+  assert.ok(!same.log.some((l) => l.startsWith("fulltext")), same.log.join("\n"));
+  // Left out, nothing is checked or declared.
+  const skipped = server(undefined, has(["//head"]));
+  const plain = await importEntries(skipped.target, "copy", "", entries(), { skipIndexes: true });
+  assert.equal(plain.indexes, 0);
+  assert.equal(plain.stored, 1);
+  assert.ok(!skipped.log.some((l) => /^(indexes|fulltext|range|value-index)/.test(l)), skipped.log.join("\n"));
+});
+
+test("one collection's index settings go to the collection imported into", async () => {
+  const s = server();
+  const m = { ...indexed(), collection: "letters", collections: [], resources: [], indexes: [indexed().indexes[1]!] };
+  m.indexes[0] = { ...m.indexes[0]!, collection: "" };
+  const report = await importEntries(s.target, "copy", "restored", [file("urdr-export.json", JSON.stringify(m))]);
+  assert.equal(report.indexes, 1);
+  assert.ok(s.log.includes("fulltext copy/restored words //p cs"), s.log.join("\n"));
 });

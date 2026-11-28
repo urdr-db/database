@@ -127,6 +127,9 @@ pub struct ExportReport {
     /// Resources listed but gone when they were read, which happens only
     /// without [`one_moment`](Self::one_moment).
     pub missed: Vec<String>,
+    /// Full-text and range indexes the manifest declares, for an import
+    /// to declare again.
+    pub indexes: usize,
 }
 
 /// One resource in the manifest.
@@ -282,11 +285,18 @@ impl Client {
         prepare(folder)?;
         let one_moment = self.minor() >= LIST_IN_TRANSACTION_MINOR;
         let server = self.welcome.server_version.clone();
+        // The index declarations, read just before the transaction begins:
+        // listing them is not a step of one.
+        let indexes = exported_indexes(self.list_indexes(database, "").await?, &collection);
         let tx = self.begin(database).await?;
         let txn = tx.id();
         let mut report = ExportReport {
             folder: folder.to_owned(),
             one_moment,
+            indexes: indexes
+                .iter()
+                .map(|i| i.full_text.len() + i.range.len())
+                .sum(),
             ..ExportReport::default()
         };
         let mut collections = Vec::new();
@@ -328,6 +338,7 @@ impl Client {
                     "size": e.size,
                 }))
                 .collect::<Vec<Value>>(),
+            "indexes": indexes.iter().map(indexes_json).collect::<Vec<Value>>(),
         });
         let text = serde_json::to_vec_pretty(&manifest)
             .map_err(|e| ClientError::Config(format!("the manifest: {e}")))?;
@@ -464,8 +475,24 @@ pub struct ManifestEntry {
     pub binary: bool,
 }
 
+/// The index settings of one collection in an export's manifest: those
+/// that differ from a new collection's, so an import can declare them
+/// again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ManifestIndexes {
+    /// The collection's stored path, relative to the exported collection:
+    /// empty for the exported collection itself.
+    pub collection: String,
+    /// Whether it keeps a value index; false when it was turned off.
+    pub value_index: bool,
+    /// Its full-text indexes, as `ListIndexes` gave them.
+    pub full_text: Vec<v1::FullTextIndexInfo>,
+    /// Its declared range indexes, as `ListIndexes` gave them.
+    pub range: Vec<v1::RangeIndexInfo>,
+}
+
 /// What an export's manifest lists, as an import reads it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Manifest {
     /// The database exported.
     pub database: String,
@@ -475,6 +502,142 @@ pub struct Manifest {
     pub collections: Vec<ManifestEntry>,
     /// The resources.
     pub resources: Vec<ManifestEntry>,
+    /// The collections' index settings, where they differ from a new
+    /// collection's: in path order.
+    pub indexes: Vec<ManifestIndexes>,
+}
+
+/// The index settings of `collection` and the collections inside it
+/// (all of them for an empty `collection`), as the manifest keeps them:
+/// paths relative to `collection`, and only collections with a full-text
+/// or range index, or with the value index turned off.
+fn exported_indexes(all: Vec<v1::CollectionIndexes>, collection: &str) -> Vec<ManifestIndexes> {
+    all.into_iter()
+        .filter_map(|c| {
+            let relative = if collection.is_empty() {
+                c.collection.clone()
+            } else if c.collection == collection {
+                String::new()
+            } else {
+                c.collection
+                    .strip_prefix(collection)?
+                    .strip_prefix('/')?
+                    .to_owned()
+            };
+            let plain = c.value_index && c.full_text.is_empty() && c.range.is_empty();
+            (!plain).then_some(ManifestIndexes {
+                collection: relative,
+                value_index: c.value_index,
+                full_text: c.full_text,
+                range: c.range,
+            })
+        })
+        .collect()
+}
+
+/// The name a range key type has in a manifest: `date` for
+/// `RANGE_KEY_TYPE_DATE`.
+fn key_type_name(t: i32) -> String {
+    v1::RangeKeyType::try_from(t)
+        .unwrap_or(v1::RangeKeyType::Unspecified)
+        .as_str_name()
+        .trim_start_matches("RANGE_KEY_TYPE_")
+        .to_ascii_lowercase()
+}
+
+/// One collection's index settings as the manifest writes them.
+fn indexes_json(i: &ManifestIndexes) -> Value {
+    json!({
+        "collection": i.collection,
+        "value_index": i.value_index,
+        "full_text": i.full_text.iter().map(|f| json!({
+            "name": f.name,
+            "units": f.units,
+            "inline": f.inline,
+            "replace_inline": f.replace_inline,
+            "skip": f.skip,
+            "language": f.language,
+            "no_latin_rules": f.no_latin_rules,
+            "lemmas": f.lemmas,
+        })).collect::<Vec<Value>>(),
+        "range": i.range.iter().map(|r| json!({
+            "name": r.name,
+            "target": r.target,
+            "fields": r.fields.iter().map(|k| json!({
+                "expr": k.expr,
+                "type": key_type_name(k.r#type),
+                "collation": k.collation,
+            })).collect::<Vec<Value>>(),
+        })).collect::<Vec<Value>>(),
+    })
+}
+
+/// One collection's index settings from a manifest; `None` if a part is
+/// missing or of the wrong type.
+fn indexes_from_json(v: &Value) -> Option<ManifestIndexes> {
+    let text = |v: &Value, key: &str| v[key].as_str().map(str::to_owned);
+    let texts = |v: &Value, key: &str| -> Option<Vec<String>> {
+        match &v[key] {
+            Value::Null => Some(Vec::new()),
+            Value::Array(a) => a.iter().map(|s| s.as_str().map(str::to_owned)).collect(),
+            _ => None,
+        }
+    };
+    let flag = |v: &Value, key: &str| match &v[key] {
+        Value::Null => Some(false),
+        b => b.as_bool(),
+    };
+    let list = |v: &Value, key: &str| match &v[key] {
+        Value::Null => Some(Vec::new()),
+        Value::Array(a) => Some(a.clone()),
+        _ => None,
+    };
+    let full_text = list(v, "full_text")?
+        .iter()
+        .map(|f| {
+            Some(v1::FullTextIndexInfo {
+                name: text(f, "name")?,
+                units: texts(f, "units")?,
+                inline: texts(f, "inline")?,
+                replace_inline: flag(f, "replace_inline")?,
+                skip: texts(f, "skip")?,
+                language: text(f, "language").unwrap_or_default(),
+                no_latin_rules: flag(f, "no_latin_rules")?,
+                lemmas: flag(f, "lemmas")?,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let range = list(v, "range")?
+        .iter()
+        .map(|r| {
+            let fields = list(r, "fields")?
+                .iter()
+                .map(|k| {
+                    let name = format!("RANGE_KEY_TYPE_{}", text(k, "type")?.to_ascii_uppercase());
+                    let t = v1::RangeKeyType::from_str_name(&name)?;
+                    Some(v1::RangeKeyField {
+                        expr: text(k, "expr")?,
+                        r#type: t as i32,
+                        collation: text(k, "collation").unwrap_or_default(),
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(v1::RangeIndexInfo {
+                name: text(r, "name")?,
+                target: text(r, "target")?,
+                fields,
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(ManifestIndexes {
+        collection: text(v, "collection")?,
+        value_index: match &v["value_index"] {
+            Value::Null => true,
+            b => b.as_bool()?,
+        },
+        full_text,
+        range,
+    })
 }
 
 /// A stored path from a manifest: parts separated by `/`, none empty, `.`
@@ -563,6 +726,18 @@ pub fn read_manifest(folder: &Path) -> Result<Option<Manifest>, ClientError> {
         manifest
             .resources
             .push(ManifestEntry { path, file, binary });
+    }
+    for e in list("indexes") {
+        let Some(i) = indexes_from_json(&e) else {
+            return Err(bad(&format!("the index settings {e} are not complete")));
+        };
+        if !i.collection.is_empty() && !stored_relative(&i.collection) {
+            return Err(bad(&format!(
+                "indexes of {:?}, which is not inside the export",
+                i.collection
+            )));
+        }
+        manifest.indexes.push(i);
     }
     Ok(Some(manifest))
 }
@@ -660,6 +835,88 @@ mod tests {
         let m = read_manifest(dir.path()).unwrap().unwrap();
         assert_eq!(m.resources[0].path, "c/a:b");
         assert!(m.resources[0].binary);
+    }
+
+    #[test]
+    fn index_settings_read_back_as_written() {
+        let all = vec![
+            v1::CollectionIndexes {
+                collection: "d".into(),
+                value_index: true,
+                ..v1::CollectionIndexes::default()
+            },
+            v1::CollectionIndexes {
+                collection: "d/e".into(),
+                value_index: false,
+                full_text: vec![v1::FullTextIndexInfo {
+                    name: "w".into(),
+                    units: vec!["//p".into()],
+                    inline: vec!["hi".into()],
+                    replace_inline: true,
+                    skip: vec!["note".into()],
+                    language: "la".into(),
+                    no_latin_rules: true,
+                    lemmas: true,
+                }],
+                range: vec![v1::RangeIndexInfo {
+                    name: "r".into(),
+                    target: "//e/@when".into(),
+                    fields: vec![v1::RangeKeyField {
+                        expr: ".".into(),
+                        r#type: v1::RangeKeyType::DateTime.into(),
+                        collation: String::new(),
+                    }],
+                }],
+                ..v1::CollectionIndexes::default()
+            },
+            v1::CollectionIndexes {
+                collection: "dx".into(),
+                value_index: false,
+                ..v1::CollectionIndexes::default()
+            },
+        ];
+        // Only `d` and what is inside it, and only what a new collection
+        // would not have.
+        let kept = exported_indexes(all.clone(), "d");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].collection, "e");
+        let json = indexes_json(&kept[0]);
+        assert_eq!(json["range"][0]["fields"][0]["type"], "date_time");
+        assert_eq!(indexes_from_json(&json).as_ref(), Some(&kept[0]));
+        assert_eq!(exported_indexes(all, "").len(), 2);
+        // A part missing or of the wrong type.
+        let mut broken = json.clone();
+        broken["range"][0]["fields"][0]["type"] = json!("colour");
+        assert_eq!(indexes_from_json(&broken), None);
+        broken = json;
+        broken["full_text"][0]["units"] = json!("//p");
+        assert_eq!(indexes_from_json(&broken), None);
+        assert_eq!(indexes_from_json(&json!({})), None);
+    }
+
+    #[test]
+    fn manifests_without_index_settings_have_none() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(MANIFEST_NAME),
+            r#"{"format": "urdr-export", "version": 1, "collections": [], "resources": []}"#,
+        )
+        .unwrap();
+        assert!(
+            read_manifest(dir.path())
+                .unwrap()
+                .unwrap()
+                .indexes
+                .is_empty()
+        );
+        std::fs::write(
+            dir.path().join(MANIFEST_NAME),
+            r#"{"format": "urdr-export", "version": 1,
+                "indexes": [{"collection": "../up", "full_text": [], "range": []}]}"#,
+        )
+        .unwrap();
+        let e = read_manifest(dir.path()).unwrap_err();
+        assert!(e.to_string().contains("not inside"), "{e}");
     }
 
     #[test]

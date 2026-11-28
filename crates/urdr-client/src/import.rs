@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use urdr_protocol::v1;
 
-use crate::export::{Manifest, read_manifest};
+use crate::export::{Manifest, ManifestIndexes, read_manifest};
 use crate::{Client, ClientError};
 
 /// `a/b` from `a` and `b`, or `b` alone when `a` is empty.
@@ -79,6 +79,9 @@ pub struct ImportOptions {
     pub bulk: Bulk,
     /// Which files of a folder to store.
     pub files: ImportFiles,
+    /// For an export's folder: leave out the index settings its manifest
+    /// lists, rather than declaring them again.
+    pub skip_indexes: bool,
 }
 
 impl From<Compaction> for ImportOptions {
@@ -148,6 +151,9 @@ pub struct ImportReport {
     pub build_left_to_server: bool,
     /// What the compaction at the end did, if one ran.
     pub compacted: Option<v1::DatabaseCompacted>,
+    /// Full-text and range indexes declared from an export's manifest.
+    /// One the collection had already, declared the same, is not counted.
+    pub indexes: usize,
 }
 
 /// An error that ends the import: the connection is unusable, rather than
@@ -348,6 +354,7 @@ impl Client {
             compaction,
             bulk,
             files,
+            skip_indexes,
         } = options.into();
         let collection = collection.trim_matches('/');
         let meta = std::fs::symlink_metadata(source)
@@ -378,7 +385,14 @@ impl Client {
         } else {
             None
         };
+        // Index settings to declare once the documents are stored.
+        let mut declare = Vec::new();
         if let Some(manifest) = manifest {
+            if !skip_indexes {
+                declare = self
+                    .indexes_to_declare(&manifest, database, collection)
+                    .await?;
+            }
             self.import_export(source, &manifest, database, collection, &mut report)
                 .await?;
         } else if meta.is_dir() {
@@ -419,6 +433,7 @@ impl Client {
                 Err(e) => return Err(e),
             }
         }
+        self.declare_indexes(database, declare, &mut report).await?;
         let compact = match compaction {
             Compaction::Auto => report.bytes >= COMPACT_AFTER_IMPORT_BYTES,
             Compaction::Always => true,
@@ -648,6 +663,138 @@ impl Client {
             .await?;
         }
         self.settle_all(&mut flight, report).await
+    }
+
+    /// The index settings of `manifest` to declare in `collection` of
+    /// `database`: each with its target collection, less the indexes the
+    /// target has already, declared the same.
+    ///
+    /// # Errors
+    /// The target has an index of a name the manifest lists, declared
+    /// otherwise: checked before anything is stored, so nothing is half
+    /// imported.
+    async fn indexes_to_declare(
+        &mut self,
+        manifest: &Manifest,
+        database: &str,
+        collection: &str,
+    ) -> Result<Vec<(String, ManifestIndexes)>, ClientError> {
+        if manifest.indexes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let existing = self.list_indexes(database, "").await?;
+        let mut out = Vec::new();
+        for wanted in &manifest.indexes {
+            let target = if wanted.collection.is_empty() {
+                collection.to_owned()
+            } else {
+                join(collection, &wanted.collection)
+            };
+            let mut wanted = wanted.clone();
+            if let Some(has) = existing.iter().find(|c| c.collection == target) {
+                let differs = |what: &str, name: &str| {
+                    ClientError::Config(format!(
+                        "{database}/{target} has a {what} index {name:?} already, declared \
+                         otherwise than in the export, so nothing was imported. Drop that \
+                         index, import somewhere else, or leave the export's index settings \
+                         out (`urdr import --no-indexes`)"
+                    ))
+                };
+                for f in &has.full_text {
+                    match wanted.full_text.iter().position(|w| w.name == f.name) {
+                        Some(at) if wanted.full_text[at] == *f => {
+                            wanted.full_text.remove(at);
+                        }
+                        Some(_) => return Err(differs("full-text", &f.name)),
+                        None => {}
+                    }
+                }
+                for r in &has.range {
+                    match wanted.range.iter().position(|w| w.name == r.name) {
+                        Some(at) if wanted.range[at] == *r => {
+                            wanted.range.remove(at);
+                        }
+                        Some(_) => return Err(differs("range", &r.name)),
+                        None => {}
+                    }
+                }
+            }
+            out.push((target, wanted));
+        }
+        Ok(out)
+    }
+
+    /// Declares the index settings [`indexes_to_declare`](Self::indexes_to_declare)
+    /// gave: the value index turned off where the export had it off, and
+    /// the full-text and range indexes, each built for the stored
+    /// documents. One the server refuses (no `manage` on the collection, a
+    /// collection that was not imported) is listed in
+    /// [`ImportReport::failed`].
+    async fn declare_indexes(
+        &mut self,
+        database: &str,
+        declare: Vec<(String, ManifestIndexes)>,
+        report: &mut ImportReport,
+    ) -> Result<(), ClientError> {
+        let place =
+            |target: &str, what: &str| PathBuf::from(format!("{database}/{target} ({what})"));
+        for (target, i) in declare {
+            // The database's top level holds collections only.
+            if target.is_empty() {
+                report.failed.push((
+                    place("", "indexes"),
+                    ClientError::Config(
+                        "the top level of a database has no indexes; import into a collection"
+                            .into(),
+                    ),
+                ));
+                continue;
+            }
+            let mut outcomes = Vec::new();
+            if !i.value_index {
+                let r = self.set_value_index(database, &target, false).await;
+                outcomes.push(("value index off".to_owned(), r, false));
+            }
+            for f in i.full_text {
+                let name = format!("full-text index {}", f.name);
+                let r = self
+                    .create_fulltext_index(v1::CreateFullTextIndex {
+                        database: database.into(),
+                        collection: target.clone(),
+                        name: f.name,
+                        units: f.units,
+                        inline: f.inline,
+                        replace_inline: f.replace_inline,
+                        skip: f.skip,
+                        language: f.language,
+                        no_latin_rules: f.no_latin_rules,
+                        lemmas: f.lemmas,
+                    })
+                    .await;
+                outcomes.push((name, r, true));
+            }
+            for r in i.range {
+                let name = format!("range index {}", r.name);
+                let done = self
+                    .create_range_index(v1::CreateRangeIndex {
+                        database: database.into(),
+                        collection: target.clone(),
+                        name: r.name,
+                        target: r.target,
+                        fields: r.fields,
+                    })
+                    .await;
+                outcomes.push((name, done, true));
+            }
+            for (what, outcome, counted) in outcomes {
+                match outcome {
+                    Ok(()) => report.indexes += usize::from(counted),
+                    Err(e) if ends_import(&e) => return Err(e),
+                    Err(e) => report.failed.push((place(&target, &what), e)),
+                }
+            }
+        }
+        Ok(())
     }
 
     async fn import_folder(

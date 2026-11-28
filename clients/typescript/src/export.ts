@@ -6,6 +6,8 @@
  * imports in browsers, which read an export's folder back.
  */
 
+import type { CollectionIndexes, FullTextIndex, RangeIndex, RangeKeyType } from "./client.js";
+
 /** The manifest an export writes into its folder, last. */
 export const MANIFEST_NAME = "urdr-export.json";
 
@@ -91,6 +93,113 @@ export interface ManifestEntry {
   size?: number;
 }
 
+/** A full-text index as a manifest writes it: `ListIndexes`'s fields. */
+export interface ManifestFullTextIndex {
+  name: string;
+  units: string[];
+  inline: string[];
+  replace_inline: boolean;
+  skip: string[];
+  language: string;
+  no_latin_rules: boolean;
+  lemmas: boolean;
+}
+
+/** A range index as a manifest writes it; `type` as the protocol names it
+ * (`date_time` for {@link RangeKeyType} `dateTime`). */
+export interface ManifestRangeIndex {
+  name: string;
+  target: string;
+  fields: { expr: string; type: string; collation: string }[];
+}
+
+/**
+ * The index settings of one collection in a manifest, as the Rust client
+ * writes them: only collections whose settings differ from a new
+ * collection's.
+ */
+export interface ManifestIndexes {
+  /** Its stored path, relative to the exported collection; `""` for the
+   * exported collection itself. */
+  collection: string;
+  /** Whether it keeps a value index; false when that was turned off. */
+  value_index: boolean;
+  full_text: ManifestFullTextIndex[];
+  range: ManifestRangeIndex[];
+}
+
+const keyTypeToManifest = (t: RangeKeyType) => (t === "dateTime" ? "date_time" : t);
+const KEY_TYPES: RangeKeyType[] = ["string", "integer", "decimal", "double", "date", "dateTime", "boolean"];
+const keyTypeFromManifest = (t: string) => KEY_TYPES.find((k) => keyTypeToManifest(k) === t);
+
+/** One collection's indexes as a manifest writes them. */
+export function manifestIndexes(c: CollectionIndexes, relative: string): ManifestIndexes {
+  return {
+    collection: relative,
+    value_index: c.valueIndex,
+    full_text: c.fullText.map((f) => ({
+      name: f.name,
+      units: [...f.units],
+      inline: [...(f.inline ?? [])],
+      replace_inline: f.replaceInline ?? false,
+      skip: [...(f.skip ?? [])],
+      language: f.language ?? "",
+      no_latin_rules: f.noLatinRules ?? false,
+      lemmas: f.lemmas ?? false,
+    })),
+    range: c.range.map((r) => ({
+      name: r.name,
+      target: r.target,
+      fields: r.fields.map((k) => ({ expr: k.expr, type: keyTypeToManifest(k.type), collation: k.collation ?? "" })),
+    })),
+  };
+}
+
+/**
+ * The index settings an export of `collection` keeps (all collections for
+ * `""`), from {@link Client.listIndexes} of its database: paths relative
+ * to `collection`, and only collections with a full-text or range index
+ * or the value index turned off, as the Rust client keeps them.
+ */
+export function exportedIndexes(all: CollectionIndexes[], collection: string): ManifestIndexes[] {
+  const out: ManifestIndexes[] = [];
+  for (const c of all) {
+    let relative: string;
+    if (collection === "") relative = c.collection;
+    else if (c.collection === collection) relative = "";
+    else if (c.collection.startsWith(`${collection}/`)) relative = c.collection.slice(collection.length + 1);
+    else continue;
+    if (c.valueIndex && c.fullText.length === 0 && c.range.length === 0) continue;
+    out.push(manifestIndexes(c, relative));
+  }
+  return out;
+}
+
+/** A manifest's full-text index, as {@link Client.createFullTextIndex} takes it. */
+export function fullTextFromManifest(f: ManifestFullTextIndex): FullTextIndex {
+  return {
+    units: f.units,
+    inline: f.inline,
+    replaceInline: f.replace_inline,
+    skip: f.skip,
+    language: f.language as FullTextIndex["language"],
+    noLatinRules: f.no_latin_rules,
+    lemmas: f.lemmas,
+  };
+}
+
+/** A manifest's range index, as {@link Client.createRangeIndex} takes it. */
+export function rangeFromManifest(r: ManifestRangeIndex): RangeIndex {
+  return {
+    target: r.target,
+    fields: r.fields.map((k) => ({
+      expr: k.expr,
+      type: keyTypeFromManifest(k.type) ?? "string",
+      ...(k.collation ? { collation: k.collation } : {}),
+    })),
+  };
+}
+
 /** What an export's manifest holds. */
 export interface Manifest {
   format: typeof MANIFEST_FORMAT;
@@ -109,6 +218,9 @@ export interface Manifest {
   collections: ManifestEntry[];
   /** The resources. */
   resources: ManifestEntry[];
+  /** The collections' index settings, where they differ from a new
+   * collection's, in path order. */
+  indexes: ManifestIndexes[];
 }
 
 const storedRelative = (p: string) =>
@@ -164,7 +276,75 @@ export function parseManifest(text: string): Manifest | undefined {
     one_moment: v.one_moment === true,
     collections: list("collections", "collection", false),
     resources: list("resources", "resource", true),
+    indexes: ((v.indexes as unknown[] | undefined) ?? []).map((raw) => {
+      const i = indexesFrom(raw);
+      if (!i) throw new Error(`${MANIFEST_NAME}: the index settings ${JSON.stringify(raw)} are not complete`);
+      if (i.collection !== "" && !storedRelative(i.collection)) {
+        throw new Error(`${MANIFEST_NAME}: indexes of ${JSON.stringify(i.collection)}, which is not inside the export`);
+      }
+      return i;
+    }),
   };
+}
+
+/** One collection's index settings from a manifest, as the Rust client's
+ * reader takes them; `undefined` if a part is missing or of the wrong type. */
+function indexesFrom(raw: unknown): ManifestIndexes | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const v = raw as Record<string, unknown>;
+  const text = (o: Record<string, unknown>, key: string, fallback?: string) =>
+    typeof o[key] === "string" ? (o[key] as string) : o[key] === undefined ? fallback : undefined;
+  const texts = (o: Record<string, unknown>, key: string) =>
+    o[key] === undefined
+      ? []
+      : Array.isArray(o[key]) && (o[key] as unknown[]).every((s) => typeof s === "string")
+        ? [...(o[key] as string[])]
+        : undefined;
+  const flag = (o: Record<string, unknown>, key: string, fallback = false) =>
+    typeof o[key] === "boolean" ? (o[key] as boolean) : o[key] === undefined ? fallback : undefined;
+  const list = (o: Record<string, unknown>, key: string) =>
+    o[key] === undefined ? [] : Array.isArray(o[key]) ? (o[key] as Record<string, unknown>[]) : undefined;
+  const collection = text(v, "collection");
+  const valueIndex = flag(v, "value_index", true);
+  const fullTexts = list(v, "full_text");
+  const ranges = list(v, "range");
+  if (collection === undefined || valueIndex === undefined || !fullTexts || !ranges) return undefined;
+  const full_text: ManifestFullTextIndex[] = [];
+  for (const f of fullTexts) {
+    if (typeof f !== "object" || f === null) return undefined;
+    const name = text(f, "name");
+    const units = texts(f, "units");
+    const inline = texts(f, "inline");
+    const skip = texts(f, "skip");
+    const replace_inline = flag(f, "replace_inline");
+    const no_latin_rules = flag(f, "no_latin_rules");
+    const lemmas = flag(f, "lemmas");
+    const language = text(f, "language", "");
+    if (name === undefined || !units || !inline || !skip || language === undefined) return undefined;
+    if (replace_inline === undefined || no_latin_rules === undefined || lemmas === undefined) return undefined;
+    full_text.push({ name, units, inline, replace_inline, skip, language, no_latin_rules, lemmas });
+  }
+  const range: ManifestRangeIndex[] = [];
+  for (const r of ranges) {
+    if (typeof r !== "object" || r === null) return undefined;
+    const name = text(r, "name");
+    const target = text(r, "target");
+    const keys = list(r, "fields");
+    if (name === undefined || target === undefined || !keys) return undefined;
+    const fields: ManifestRangeIndex["fields"] = [];
+    for (const k of keys) {
+      if (typeof k !== "object" || k === null) return undefined;
+      const expr = text(k, "expr");
+      const type = text(k, "type");
+      const collation = text(k, "collation", "");
+      if (expr === undefined || type === undefined || !keyTypeFromManifest(type) || collation === undefined) {
+        return undefined;
+      }
+      fields.push({ expr, type, collation });
+    }
+    range.push({ name, target, fields });
+  }
+  return { collection, value_index: valueIndex, full_text, range };
 }
 
 /** What an export did, as the Rust client's `ExportReport` says it. */
@@ -186,4 +366,7 @@ export interface ExportReport {
   renamed: { path: string; file: string }[];
   /** Resources listed but gone when read; only without {@link oneMoment}. */
   missed: string[];
+  /** Full-text and range indexes the manifest declares, for an import to
+   * declare again. */
+  indexes: number;
 }

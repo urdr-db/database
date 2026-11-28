@@ -10,6 +10,7 @@ import {
   MANIFEST_VERSION,
   MAX_FILE_NAME,
   exportFileName,
+  exportedIndexes,
   shortenedFileName,
   type ExportReport,
   type ManifestEntry,
@@ -188,6 +189,9 @@ export async function exportPath(
   }
   const oneMoment = minor >= LIST_IN_TRANSACTION_MINOR;
   const taken = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  // The index declarations, read just before the transaction begins:
+  // listing them is not a step of one.
+  const indexes = exportedIndexes(await client.listIndexes(database, ""), collection);
   const report: ExportReport = {
     folder,
     documents: 0,
@@ -197,6 +201,7 @@ export async function exportPath(
     oneMoment,
     renamed: [],
     missed: [],
+    indexes: indexes.reduce((n, i) => n + i.full_text.length + i.range.length, 0),
   };
   const collections: ManifestEntry[] = [];
   const resources: ManifestEntry[] = [];
@@ -279,6 +284,7 @@ export async function exportPath(
     one_moment: oneMoment,
     collections,
     resources,
+    indexes,
   };
   // Written under another name first, so a manifest is whole when it is there.
   const part = join(folder, `${MANIFEST_NAME}.part`);

@@ -354,6 +354,12 @@ db.import(Path::new("./archive-export"), "archive-restored", "").await?;
   (`urdr_client::export_file_name`); `urdr-export.json`, written last,
   maps every file back to its stored name and kind, and `import` reads it.
   `urdr_client::read_manifest(folder)` reads it yourself.
+- The manifest also lists each collection's full-text and range indexes
+  (`report.indexes` counts them), and `import` declares them again once
+  the documents are stored (`ImportReport::indexes`). An index of the same
+  name the collection has already, declared otherwise, fails the import
+  before anything is stored; `ImportOptions { skip_indexes: true, .. }`
+  leaves them out.
 - To read a database at one moment without writing files, list and fetch
   in a transaction: `tx.list_collection(path)` and `tx.retrieve(path)`.
 

@@ -2,7 +2,15 @@
 // match the Rust client's (`urdr-client/src/export.rs`).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { exportFileName, MAX_FILE_NAME, parseManifest, shortenedFileName } from "../src/export.js";
+import {
+  exportFileName,
+  exportedIndexes,
+  MAX_FILE_NAME,
+  parseManifest,
+  rangeFromManifest,
+  shortenedFileName,
+} from "../src/export.js";
+import type { CollectionIndexes } from "../src/client.js";
 
 test("file names match the Rust client's", () => {
   for (const [name, top, file] of [
@@ -64,4 +72,41 @@ test("manifests stay inside their folder", () => {
   assert.equal(parseManifest("not json"), undefined);
   assert.equal(parseManifest('{"name": "pkg"}'), undefined);
   assert.throws(() => parseManifest('{"format": "urdr-export", "version": 2}'), /newer build/);
+});
+
+test("index settings are kept as the Rust client keeps them, and read back", () => {
+  const all: CollectionIndexes[] = [
+    { collection: "d", valueIndex: true, valueIndexDeferred: false, fullText: [], range: [] },
+    {
+      collection: "d/e",
+      valueIndex: false,
+      valueIndexDeferred: false,
+      fullText: [
+        { name: "w", units: ["//p"], inline: ["hi"], replaceInline: true, skip: [], language: "la", noLatinRules: true, lemmas: true },
+      ],
+      range: [{ name: "r", target: "//e/@when", fields: [{ expr: ".", type: "dateTime" }] }],
+    },
+    { collection: "dx", valueIndex: false, valueIndexDeferred: false, fullText: [], range: [] },
+  ];
+  const kept = exportedIndexes(all, "d");
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0]?.collection, "e");
+  assert.equal(kept[0]?.range[0]?.fields[0]?.type, "date_time");
+  assert.equal(exportedIndexes(all, "").length, 2);
+  const text = JSON.stringify({ format: "urdr-export", version: 1, indexes: kept });
+  const back = parseManifest(text);
+  assert.deepEqual(back?.indexes, kept);
+  assert.deepEqual(rangeFromManifest(back!.indexes[0]!.range[0]!), { target: "//e/@when", fields: [{ expr: ".", type: "dateTime" }] });
+  // Without index settings, a manifest has none; broken ones are refused.
+  assert.deepEqual(parseManifest('{"format": "urdr-export", "version": 1}')?.indexes, []);
+  const broken = structuredClone(kept);
+  broken[0]!.range[0]!.fields[0]!.type = "colour";
+  assert.throws(() => parseManifest(JSON.stringify({ format: "urdr-export", version: 1, indexes: broken })), /not complete/);
+  assert.throws(
+    () =>
+      parseManifest(
+        JSON.stringify({ format: "urdr-export", version: 1, indexes: [{ collection: "../up", full_text: [], range: [] }] }),
+      ),
+    /not inside/,
+  );
 });
