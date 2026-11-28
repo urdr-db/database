@@ -989,6 +989,20 @@ sections you may use, and the server's group only in Manage (see
   database and collection in the same table, and switches its server-wide
   rights. **Duplicate** makes a new role with the same grants and no
   members.
+- **Backups** lists the backups of the databases you manage, with when
+  each was taken and its size; **Back up a database** makes one now (see
+  [Backups](backups.md)). Administrators also **Restore** one as a new
+  database, delete one, and copy one off the server and back (decision
+  `backup-transfer`). The download button beside a backup writes its files
+  into a new or empty folder you pick, as `urdr backup` does, in Chrome,
+  Edge and the desktop app; Firefox and Safari download a zip holding that
+  folder instead, of up to 4 GB. **Upload a backup** takes such a folder
+  (unpack a zip first) and asks which database it is a backup of, the name
+  in the folder's name to start with; the server keeps it as a backup of
+  that database, which need not exist, and **Restore** makes a database
+  from it. Files your system leaves in folders, such as `.DS_Store`, are
+  skipped; anything else that is not part of a backup makes the upload
+  stop, and the server keeps nothing of it.
 
 ## Logs
 

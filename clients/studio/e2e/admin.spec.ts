@@ -2,12 +2,14 @@
 // backups and compaction, schema sites, and indexes, each through the UI,
 // with the permission rules of spec/protocol §4a, §4b, §4c and §4d (work
 // packages ST-06 and SA-08).
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { connect } from "@urdr/client";
 import { choose } from "./controls";
 import { PASSWORD } from "./server";
+import { readZip } from "../src/lib/zip";
 
 async function login(page: Page, user = "admin", password = PASSWORD) {
   await page.goto("./");
@@ -179,6 +181,9 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await sections(as).getByRole("button", { name: "Backups" }).click();
   await expect(as.getByRole("table").getByRole("row")).toHaveCount(2);
   await expect(as.getByRole("button", { name: "Restore" })).toHaveCount(0);
+  // Copying one off the server is the administrators' too (decision `backup-transfer`).
+  await expect(as.getByRole("button", { name: /^Download backup/ })).toHaveCount(0);
+  await expect(as.getByRole("button", { name: "Upload a backup" })).toHaveCount(0);
   await as.getByRole("button", { name: "Back up a database" }).click();
   await expect(dialog(as).getByLabel("Database")).toHaveText("archive");
   await dialog(as).getByRole("button", { name: "Back up" }).click();
@@ -204,6 +209,116 @@ test("backs up, compacts, restores and deletes backups", async ({ page, browser 
   await page.getByRole("tree", { name: "Databases" }).getByRole("button", { name: "archive-restored" }).click();
   await page.getByRole("row", { name: /c Collection/ }).click();
   await expect(page.getByRole("row", { name: /a\.xml/ })).toBeVisible();
+});
+
+test("downloads a backup into a folder or a zip, and uploads it again to restore", async ({ page, browser }) => {
+  const setup = await admin();
+  let id: string;
+  let files: { path: string; size: number }[];
+  try {
+    await setup.createDatabase("keepsake");
+    await setup.createCollection("keepsake", "c");
+    await setup.storeDocument("keepsake", "c/a.xml", "<a>kept</a>");
+    id = (await setup.backupDatabase("keepsake")).id;
+    files = await setup.backupFiles("keepsake", id);
+  } finally {
+    setup.close();
+  }
+
+  // Where folders can be opened: into the folder picked, here one in the
+  // page's private storage, standing in for the folder the user would pick.
+  await page.addInitScript(() => {
+    const w = window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>; picked?: FileSystemDirectoryHandle };
+    w.showDirectoryPicker = async () => {
+      const root = await navigator.storage.getDirectory();
+      w.picked = await root.getDirectoryHandle(`backup-${Date.now()}`, { create: true });
+      return w.picked;
+    };
+  });
+  await login(page);
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await sections(page).getByRole("button", { name: "Backups" }).click();
+  await page.getByRole("button", { name: `Download backup ${id} of keepsake` }).click();
+  const downloaded = page.getByRole("status").filter({ hasText: "Downloaded the backup of keepsake taken" });
+  await expect(downloaded).toContainText(`${files.length} files`);
+  const written = await page.evaluate(async () => {
+    const out: Record<string, number> = {};
+    const walk = async (dir: FileSystemDirectoryHandle, at: string) => {
+      for await (const h of (dir as unknown as { values(): AsyncIterable<FileSystemHandle> }).values()) {
+        const path = at ? `${at}/${h.name}` : h.name;
+        if (h.kind === "directory") await walk(h as FileSystemDirectoryHandle, path);
+        else out[path] = (await (h as FileSystemFileHandle).getFile()).size;
+      }
+    };
+    await walk((window as unknown as { picked: FileSystemDirectoryHandle }).picked, "");
+    return out;
+  });
+  expect(written).toEqual(Object.fromEntries(files.map((f) => [f.path, f.size])));
+  // A folder that is not empty is refused.
+  await page.evaluate(() => {
+    const w = window as unknown as { showDirectoryPicker: () => Promise<FileSystemDirectoryHandle>; picked: FileSystemDirectoryHandle };
+    const used = w.picked;
+    w.showDirectoryPicker = async () => used;
+  });
+  await page.getByRole("button", { name: `Download backup ${id} of keepsake` }).click();
+  await expect(page.getByRole("alert")).toContainText("is not empty");
+
+  // Without folders, as in Firefox and Safari: a zip holding one folder.
+  const context = await browser.newContext();
+  const zipPage = await context.newPage();
+  await zipPage.addInitScript(() => {
+    (window as unknown as { showDirectoryPicker?: unknown }).showDirectoryPicker = undefined;
+  });
+  const dir = mkdtempSync(join(tmpdir(), "urdr-backup-zip-"));
+  try {
+    await login(zipPage);
+    await zipPage.getByRole("button", { name: "Settings", exact: true }).click();
+    await sections(zipPage).getByRole("button", { name: "Backups" }).click();
+    const download = zipPage.waitForEvent("download");
+    await zipPage.getByRole("button", { name: `Download backup ${id} of keepsake` }).click();
+    const file = await download;
+    expect(file.suggestedFilename()).toBe(`keepsake-${id}.zip`);
+    await expect(zipPage.getByRole("status").filter({ hasText: "Downloaded the backup" })).toContainText(`as keepsake-${id}.zip`);
+    const path = join(dir, "backup.zip");
+    await file.saveAs(path);
+    const entries = (await readZip(new Uint8Array(readFileSync(path)))).filter((e) => !e.path.endsWith("/"));
+    expect(Object.fromEntries(entries.map((e) => [e.path, e.data.length]))).toEqual(
+      Object.fromEntries(files.map((f) => [`keepsake-${id}/${f.path}`, f.size])),
+    );
+
+    // Unpacked, Upload a backup takes the folder, as a backup of a
+    // database named after it unless the user names another.
+    for (const e of entries) {
+      const to = join(dir, ...e.path.split("/"));
+      mkdirSync(join(to, ".."), { recursive: true });
+      writeFileSync(to, e.data);
+    }
+    writeFileSync(join(dir, `keepsake-${id}`, ".DS_Store"), "left by the system, and skipped");
+    await zipPage.getByLabel("Upload a backup folder").setInputFiles(join(dir, `keepsake-${id}`));
+    await expect(dialog(zipPage).getByLabel("A backup of the database")).toHaveValue("keepsake");
+    await dialog(zipPage).getByLabel("A backup of the database").fill("keepsake-copy");
+    await dialog(zipPage).getByRole("button", { name: "Upload" }).click();
+    await expect(zipPage.getByRole("status").filter({ hasText: "Uploaded a backup of keepsake-copy taken" })).toBeVisible();
+    const row = zipPage.getByRole("table").getByRole("row").filter({ hasText: "keepsake-copy" });
+    await row.getByRole("button", { name: "Restore" }).click();
+    await dialog(zipPage).getByRole("button", { name: "Restore" }).click();
+    await expect(zipPage.getByText("Restored keepsake-copy as keepsake-copy-restored.")).toBeVisible();
+    const check = await admin();
+    try {
+      expect(await check.retrieveDocumentText("keepsake-copy-restored", "c/a.xml")).toBe("<a>kept</a>");
+    } finally {
+      check.close();
+    }
+
+    // A folder without backup.json is no backup.
+    mkdirSync(join(dir, "notes"));
+    writeFileSync(join(dir, "notes", "a.txt"), "not a backup");
+    await zipPage.getByLabel("Upload a backup folder").setInputFiles(join(dir, "notes"));
+    await expect(zipPage.getByRole("alert")).toContainText("That folder holds no backup");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    await context.close();
+  }
 });
 
 test("lists, creates and drops full-text indexes and defers and builds value indexes", async ({ page, browser }) => {

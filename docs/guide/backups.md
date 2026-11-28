@@ -184,7 +184,7 @@ urdr shell -c '\restore dict 20261128T020000Z dict'
 | TypeScript client (Node.js) | `downloadBackup(client, database, id, folder)`, `uploadBackup(client, folder, database)`; the steps as `backupFiles`, `readBackupFile`, `startBackupUpload`, `writeBackupUpload`, `finishBackupUpload`, `cancelBackupUpload` |
 | Protocol | `TransferBackup`, answered by `BackupTransfer` (protocol 1.19) |
 | HTTP | no; backups are administration, which the HTTP API leaves out (decision `http-scope`) |
-| Studio | not yet |
+| Studio | Settings › Backups: the download button beside a backup writes it into a folder, or a zip where the browser cannot open folders; **Upload a backup** takes such a folder |
 
 ## How much space it takes
 
