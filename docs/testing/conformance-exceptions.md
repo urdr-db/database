@@ -10,7 +10,7 @@ Keep it current: a pull request that makes a listed test pass, or adds a departu
 
 ## Where the suites stand
 
-Measured on 25 Nov 2026 (XSLT on 26 Nov 2026), with every test case run (`--select all`):
+Measured on 28 Nov 2026, with every test case run (`--select all`) and a query free to use several threads (decision [`query-cores`](../decisions/query-cores.md); four on the machine that measured). Every test case of the five suites has the same outcome on one thread (`--cores 1`) and with the option off (`--cores 0`):
 
 | Suite | Applicable | Pass | Fail | Not applicable |
 |---|---:|---:|---:|---:|
