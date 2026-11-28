@@ -34,7 +34,7 @@ mod compat;
 mod construct;
 mod division;
 pub use construct::{DOCUMENT_CONTENT, NO_NAMESPACE_DEFAULT, RESULT_CONTENT};
-pub use division::SharedCores;
+pub use division::{Lent, SharedCores, lend_threads};
 pub use flwor::ORDER_KEYS;
 mod documents;
 mod eval;

@@ -41,6 +41,7 @@ mod json_validate;
 mod kept_runs;
 mod keyed_filter;
 mod keyed_paths;
+mod lent_threads;
 mod library_calls;
 mod modules;
 mod namespace_axis;

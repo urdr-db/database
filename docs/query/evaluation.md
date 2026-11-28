@@ -2473,6 +2473,19 @@ host's count, so that count holds strictly. `urdr_xq_exec::default_cores`
 is the number a host takes when it was told none: the machine's cores,
 at most four.
 
+A host may use threads of its own for work it does for a query, such as
+reading a large document on several threads. Those threads count like a
+loop's helpers. Inside `AvailableDocuments::doc`, on the thread the run
+called it on, `urdr_xq_exec::lend_threads(most)` takes up to `most`
+threads: no more than the run may still start under its own number
+(its cores, less its threads at work) and under the host's count over
+all queries. Outside a run (a document read before the query begins),
+`SharedCores::lend(most)` takes them from the host's count alone, and
+the host asks for no more than the query's cores less one. Neither
+waits for a thread; with none lent the work is done on the one thread,
+with the same result. The threads are given back when the value
+returned (`Lent`) is dropped, which the host does before it returns.
+
 What a divided loop does not do yet: a loop over a path or another
 expression is not divided (only a variable's value, which is how the
 XSLT processor writes `xsl:apply-templates` and `xsl:for-each`), nor a
