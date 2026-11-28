@@ -41,6 +41,7 @@ mod eval;
 mod evaluate;
 mod file;
 mod flwor;
+mod folder;
 mod fulltext;
 mod functions;
 mod held;
@@ -65,6 +66,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::time::Instant;
 
 pub use file::{file_uri_path, writes_files};
+pub use folder::FolderCollection;
 pub use functions::builtin_schema_documents;
 pub use schema_xpath::SchemaXPath;
 pub use stack::set_thread_stack;

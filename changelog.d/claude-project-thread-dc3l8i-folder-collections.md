@@ -1,0 +1,3 @@
+- `urdr-engine`: a `file:` URI given to `fn:collection` or `fn:uri-collection` names a folder, and the collection is its files: those named `*.xml`, or those a `select` pattern matches (`file:///srv/tei/letters?select=1848-*.xml`), with `recurse=yes` also those of the folders inside. It needs the `files` grant and an opened folder, as `fn:doc` and `file:list` do; symbolic links are left out (decision `folder-collections`) (X-05).
+- `urdr-xq-exec`: `FolderCollection` reads such a URI and walks the folder through a listing the host gives (X-05).
+- `urdr-compare`: `urdr-xslt-run` reads a folder under its root as a collection, by the same rules (X-05).

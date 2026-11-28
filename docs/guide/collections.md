@@ -29,6 +29,10 @@ collection. Documents come in path order: `glossary/a.xml`, `glossary/b.xml`,
 `doc()` accepts them back. Only XML documents are included; binary
 resources are not.
 
+A name that starts with `file:` is a folder of files on the server, not
+a stored collection: see [Folders as
+collections](security.md#folders-as-collections).
+
 You only see what you may read: sub-collections you have no read grant on
 are left out, and a collection, document or database you may not read
 raises the same error as one that does not exist (`FODC0002`), so a query

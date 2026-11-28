@@ -127,6 +127,47 @@ and in stylesheets. The URI may be computed by the query. The rules:
   `FOUT1170` for the text functions), and `doc-available` and
   `unparsed-text-available` answer `false`. The message says why.
 
+### Folders as collections
+
+A `file:` URI given to `collection` or `uri-collection` names a folder,
+and the collection is the files in it (decision `folder-collections`):
+
+```xquery
+collection("file:///srv/tei/letters")//persName,
+collection("file:///srv/tei/letters?select=1848-*.xml"),
+uri-collection("file:///srv/tei/lists?select=*.txt") ! unparsed-text-lines(.),
+count(collection("file:///srv/tei?select=*.xml;recurse=yes"))
+```
+
+- Without `select` the collection is the files named `*.xml`. `select`
+  is a pattern for the file name: `*` is any run of characters, `?` is
+  one character. Upper and lower case differ.
+- `recurse=yes` also takes the files of the folders inside, at any
+  depth. Files come in path order.
+- Separate the two with `;`, or with `&`, which a query writes as
+  `&amp;` inside a string.
+- `collection` gives, for each file, the document `doc` gives for it,
+  and fails with `FODC0002` if one of them is not XML. `uri-collection`
+  only lists the files, as `file:` URIs.
+- The same rules hold as for `doc`: the `files` grant, a folder inside
+  an opened one, and every file counted toward the memory limit. A
+  folder that is missing or not opened gives `FODC0002`.
+- Symbolic links are left out, files and folders.
+- Any other parameter is refused (`FODC0004`). If you bring a
+  stylesheet that uses Saxon's `on-error`, `xinclude` or `parser`
+  parameters, take them out first.
+- A name without `file:` is a stored collection, as always. In a
+  stylesheet stored in a database, write the whole `file:` URI: a
+  relative reference such as `.?select=*.xml` resolves inside the
+  database there.
+
+This is how a stylesheet merges or converts a folder of files:
+
+```xml
+<xsl:merge-source for-each-source="uri-collection('file:///srv/tei/letters?select=*.xml')"
+                  select="/TEI/text/body/div">
+```
+
 ### Fetching from hosts in queries
 
 With a host opened (`--allow-host`) and the `network` grant, the same

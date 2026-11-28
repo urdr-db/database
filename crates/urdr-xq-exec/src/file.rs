@@ -615,7 +615,7 @@ fn ends_with_separator(text: &str) -> bool {
 }
 
 /// The `file:` URI of the absolute path `path`, escaped.
-fn path_uri(path: &Path) -> String {
+pub(crate) fn path_uri(path: &Path) -> String {
     let text = path.to_string_lossy();
     let text = if cfg!(windows) {
         format!("/{}", text.replace('\\', "/"))
@@ -687,7 +687,7 @@ fn boolean(b: bool) -> Vec<Item> {
     vec![Item::Atomic(AtomicValue::boolean(b))]
 }
 
-fn is_file_uri(text: &str) -> bool {
+pub(crate) fn is_file_uri(text: &str) -> bool {
     text.get(..5)
         .is_some_and(|s| s.eq_ignore_ascii_case("file:"))
 }
@@ -741,7 +741,7 @@ fn local(path: &str) -> &str {
     path
 }
 
-fn percent_decode(text: &str) -> Option<String> {
+pub(crate) fn percent_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
