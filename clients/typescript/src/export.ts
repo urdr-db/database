@@ -2,11 +2,13 @@
  * Exports as plain files (`urdr export`, work package PR-04, decision
  * `xml-export`), as the Rust client has them (`Client::export`): the names
  * an export gives files, and the manifest it writes last. The same code
- * serves Node.js, which writes the folder (`exportPath` in `node.ts`), and
- * imports in browsers, which read an export's folder back.
+ * serves Node.js, which writes the folder (`exportPath` in `node.ts`),
+ * browsers, which write it where they can ({@link exportTo}), and imports
+ * in browsers, which read an export's folder back.
  */
 
-import type { CollectionIndexes, FullTextIndex, RangeIndex, RangeKeyType } from "./client.js";
+import type { Client, CollectionIndexes, FullTextIndex, RangeIndex, RangeKeyType } from "./client.js";
+import { LIST_IN_TRANSACTION_MINOR, TRANSACTIONS_MINOR } from "./frame.js";
 
 /** The manifest an export writes into its folder, last. */
 export const MANIFEST_NAME = "urdr-export.json";
@@ -369,4 +371,155 @@ export interface ExportReport {
   /** Full-text and range indexes the manifest declares, for an import to
    * declare again. */
   indexes: number;
+}
+
+/**
+ * Where {@link exportTo} writes an export: a folder on disk, a folder a
+ * browser was given, or a zip archive. Paths are relative to the export's
+ * folder, with `/` between parts.
+ */
+export interface ExportSink {
+  /** What the report names as the folder written. */
+  name: string;
+  /** Whether `path` is taken already. */
+  exists(path: string): Promise<boolean>;
+  /** Makes folder `path`; false if it exists already. */
+  folder(path: string): Promise<boolean>;
+  /** Writes new file `path`; false if it exists already. */
+  file(path: string, data: Uint8Array): Promise<boolean>;
+  /** Writes {@link MANIFEST_NAME}, last, once everything else is written. */
+  manifest(text: string): Promise<void>;
+}
+
+/** Rejects unless the server can export: it needs transactions (protocol 1.2). */
+export function checkExport(client: Client): void {
+  const version = client.welcome?.version;
+  const minor = version?.major === 1 ? version.minor : 0;
+  if (minor < TRANSACTIONS_MINOR) throw new Error(`this server cannot export: it needs protocol 1.${TRANSACTIONS_MINOR}`);
+}
+
+/** The error for a file or folder the sink has already: two stored names
+ * it takes as one, as the Rust client says it. */
+function clash(stored: string, file: string): Error {
+  return new Error(
+    `${stored}: ${file} exists already, written for another name. This file system takes names that differ only in case, or in how accents are written, as one name, so the export stopped. Export to a disk that tells them apart (most Linux file systems do), or rename one of the two`,
+  );
+}
+
+const joinPath = (a: string, b: string) => (a ? `${a}/${b}` : b);
+
+/**
+ * Exports `collection` of `database`, or the whole database for an empty
+ * `collection`, into `sink`, as `urdr export` does (decision `xml-export`):
+ * each collection a folder, each XML document a file with its bytes exactly
+ * as stored, each binary resource a file with its bytes, names files cannot
+ * hold written another way ({@link exportFileName}), and last
+ * {@link MANIFEST_NAME}. Everything is read in one transaction, so the
+ * export shows the database at one moment (protocol 1.18;
+ * {@link ExportReport.oneMoment} says whether it could). Rejects at the
+ * first error, and writes no manifest then. `exportPath` in the Node.js
+ * entry point writes a folder on disk with it.
+ */
+export async function exportTo(
+  client: Client,
+  database: string,
+  collection: string,
+  sink: ExportSink,
+): Promise<ExportReport> {
+  checkExport(client);
+  collection = collection.replace(/^\/+|\/+$/g, "");
+  const version = client.welcome?.version;
+  const minor = version?.major === 1 ? version.minor : 0;
+  const oneMoment = minor >= LIST_IN_TRANSACTION_MINOR;
+  const taken = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  // The index declarations, read just before the transaction begins:
+  // listing them is not a step of one.
+  const indexes = exportedIndexes(await client.listIndexes(database, ""), collection);
+  const report: ExportReport = {
+    folder: sink.name,
+    documents: 0,
+    binaries: 0,
+    collections: 0,
+    bytes: 0,
+    oneMoment,
+    renamed: [],
+    missed: [],
+    indexes: indexes.reduce((n, i) => n + i.full_text.length + i.range.length, 0),
+  };
+  const collections: ManifestEntry[] = [];
+  const resources: ManifestEntry[] = [];
+  const tx = await client.begin(database);
+  try {
+    const list = (path: string) => (oneMoment ? tx.listCollection(path) : client.listCollection(database, path));
+    // Collections to visit: stored path, path inside the export, folder.
+    const pending: [string, string, string][] = [[collection, "", ""]];
+    while (pending.length > 0) {
+      const [stored, relative, file] = pending.pop()!;
+      const listing = await list(stored);
+      const top = relative === "";
+      let cut = 0;
+      const nameFor = async (name: string) => {
+        const full = exportFileName(name, top);
+        if (utf8.encode(full).length <= MAX_FILE_NAME) return full;
+        for (;;) {
+          const candidate = shortenedFileName(full, `%~${++cut}`);
+          if (!(await sink.exists(joinPath(file, candidate)))) return candidate;
+        }
+      };
+      for (const r of listing.resources) {
+        const path = joinPath(relative, r.name);
+        const name = await nameFor(r.name);
+        const filePath = joinPath(file, name);
+        let got;
+        try {
+          got = await tx.retrieve(`${stored}/${r.name}`);
+        } catch (e) {
+          // Deleted since it was listed: only when listing and reading are
+          // not one moment.
+          if (!oneMoment && (e as { code?: string }).code === "urdr:RES0001") {
+            report.missed.push(path);
+            continue;
+          }
+          throw e;
+        }
+        if (!(await sink.file(filePath, got.data))) throw clash(path, filePath);
+        const binary = got.kind === "binary";
+        if (binary) report.binaries++;
+        else report.documents++;
+        report.bytes += got.data.byteLength;
+        if (name !== r.name) report.renamed.push({ path, file: filePath });
+        resources.push({ path, file: filePath, kind: binary ? "binary" : "xml", size: got.data.byteLength });
+      }
+      const subs: [string, string, string][] = [];
+      for (const child of listing.collections) {
+        const name = child.slice(child.lastIndexOf("/") + 1);
+        const path = joinPath(relative, name);
+        const dirName = await nameFor(name);
+        const dirFile = joinPath(file, dirName);
+        if (!(await sink.folder(dirFile))) throw clash(path, dirFile);
+        report.collections++;
+        if (dirName !== name) report.renamed.push({ path, file: dirFile });
+        collections.push({ path, file: dirFile });
+        subs.push([child, path, dirFile]);
+      }
+      pending.push(...subs.reverse());
+    }
+  } finally {
+    // The transaction only read; ending it lets compaction and backups run.
+    await tx.rollback();
+  }
+  const manifest = {
+    format: MANIFEST_FORMAT,
+    version: MANIFEST_VERSION,
+    database,
+    collection,
+    taken,
+    server: client.welcome?.serverVersion ?? "",
+    one_moment: oneMoment,
+    collections,
+    resources,
+    indexes,
+  };
+  await sink.manifest(JSON.stringify(manifest, null, 2) + "\n");
+  return report;
 }

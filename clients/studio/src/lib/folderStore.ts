@@ -63,10 +63,12 @@ export class ChangedOnDiskError extends Error {
   }
 }
 
-export async function pickFolder(): Promise<FileSystemDirectoryHandle> {
+/** Asks the user for a folder; `id` makes the browser start where the
+ * last folder picked for the same purpose was. */
+export async function pickFolder(id = "urdr-project"): Promise<FileSystemDirectoryHandle> {
   if (DESKTOP) return pickNativeFolder();
   if (!window.showDirectoryPicker) throw new Error("This browser cannot open folders on disk. Chrome and Edge can.");
-  return window.showDirectoryPicker({ id: "urdr-project", mode: "readwrite" });
+  return window.showDirectoryPicker({ id, mode: "readwrite" });
 }
 
 /** Whether Studio may read and write the folder now. */

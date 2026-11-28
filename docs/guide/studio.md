@@ -602,6 +602,34 @@ does (decision `import-all-files`). Hidden files (names starting with
 `.`) are never stored, and the `__contents__.xml` files of an eXist-db
 backup are always left out, so a backup folder uploads as it is.
 
+A folder that `urdr export` or Studio's Export wrote comes back as it was
+exported: the stored names, kinds and index declarations in its
+`urdr-export.json` are used, and the message says how many full-text and
+range indexes it declared.
+
+### Exporting a database or a collection
+
+**Export to folder…** in the menu of a database or a collection writes
+it out as plain files, exactly as `urdr export` does (decision
+`studio-export`): every collection a folder, every XML document a file
+with its bytes as stored, every binary resource a file, names a file
+cannot hold written another way, and last `urdr-export.json`, which lists
+every stored name and the collections' full-text and range indexes.
+Everything is read at one moment, even while others write. Pick a new or
+empty folder; Studio refuses one with anything in it, and never
+overwrites a file. Chrome, Edge and the desktop app can write into a
+folder.
+
+Firefox and Safari cannot, so there the item is **Export as zip**: the
+same files, in a zip file named after the database (and collection) that
+the browser downloads. Unpacked, it is the export's folder. The zip is
+built in the browser's memory and can hold up to 4 GB; for a larger
+export use Chrome or Edge, or `urdr export`.
+
+Either way, Upload folder, `urdr import FOLDER DATABASE /`, or the
+TypeScript client's `importPath` brings it back. Only what you may read
+is exported. Users, roles and grants are not part of an export.
+
 ### Stored XQuery and XPath files
 
 A binary resource has no content type, so Studio goes by two things.
