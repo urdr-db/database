@@ -435,7 +435,14 @@ units reads the documents as before. `EXPLAIN` shows the same plan.
 (`FullTextHandle::search_units`), so the answer is the same with or without
 an index whose definition reads text as the default one does, only slower:
 each node's text is read and analyzed, and a collection's documents are
-read whole.
+read whole. This holds also when the index stops answering between
+planning and reading, which are two jobs of the database's thread: a
+document stored in batches defers its collection's indexes until its
+entries are added, an index can be dropped, and a collection can get a
+sub-collection, whose documents its index does not hold. The read checks
+all of this again in its own snapshot; when no index answers the search
+any more, it reads the documents whole and the nodes are searched directly
+(production audit S0, which found queries failing with `FODC0002` here).
 
 **Declaring an index.** `Session::create_fulltext_index` (Rust) declares
 one, and so do clients, with the protocol message `CreateFullTextIndex`
