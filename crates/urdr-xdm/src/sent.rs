@@ -15,6 +15,13 @@
 //! it is kept, not each time it is read: the reader keeps what
 //! `to_local` gave for as long as it needs it.
 //!
+//! A large map is the exception: the reader's map reads the entries
+//! where they are kept, and makes a value of an entry when it first
+//! reads it ([`SentMap`]). A thread that looks a few keys up in the
+//! table of a whole document, as every turn of a divided loop does with
+//! the table of an `xsl:key`, then makes those few values and no copy of
+//! the table.
+//!
 //! A value may hold the same storage in several places: a long sequence
 //! bound to two variables, a map that is a member of two arrays, the
 //! variables two inline functions close over. One sending ([`Sending`])
@@ -33,13 +40,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::ops::Range;
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, OnceLock, Weak};
 
 use crate::array::XdmArray;
 use crate::atomic::AtomicValue;
 use crate::function::{FunctionItem, SentFunction};
 use crate::item::Item;
-use crate::map::XdmMap;
+use crate::map::{MapKey, XdmMap};
 use crate::node::{NodeHandle, NodeKey, TreeSource};
 use crate::sequence::{Sequence, SequenceIdentity};
 
@@ -501,18 +508,47 @@ impl Sequence {
 }
 
 /// A map, as it crosses threads: its entries in their order.
+///
+/// A large one is not copied by the thread that reads it
+/// ([`SentMap::to_local`]): that thread's map reads the entries here,
+/// and finds a key by a table of the keys' places that the first thread
+/// to look a key up makes for all of them.
 #[derive(Clone, Debug, Default)]
-pub struct SentMap(Arc<[(AtomicValue, SentSequence)]>);
+pub struct SentMap(Arc<Entries>);
+
+#[derive(Debug, Default)]
+struct Entries {
+    entries: Box<[(AtomicValue, SentSequence)]>,
+    /// The place of each key in `entries`.
+    places: OnceLock<HashMap<MapKey, usize>>,
+}
 
 impl SentMap {
     /// The number of entries.
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.0.entries.len()
     }
 
     /// Returns `true` if the map has no entries.
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.entries.is_empty()
+    }
+
+    /// The entries in their order.
+    pub(crate) fn entries(&self) -> &[(AtomicValue, SentSequence)] {
+        &self.0.entries
+    }
+
+    /// The place of the entry for `key` in [`Self::entries`], if there
+    /// is one.
+    pub(crate) fn place(&self, key: &MapKey) -> Option<usize> {
+        let places = self.0.places.get_or_init(|| {
+            let entries = self.0.entries.iter().enumerate();
+            entries
+                .map(|(at, (key, _))| (MapKey::new(key.clone()), at))
+                .collect()
+        });
+        places.get(key).copied()
     }
 
     /// The map, for the thread that calls this.
@@ -528,11 +564,16 @@ impl SentMap {
         {
             return read.clone();
         }
-        let local: XdmMap = self
-            .0
-            .iter()
-            .map(|(key, value)| (key.clone(), value.to_local_in(reading)))
-            .collect();
+        let local: XdmMap = if self.len() > crate::map::SMALL {
+            // Read where it is: the reader makes values of the entries
+            // it reads, when it reads them.
+            XdmMap::far(self.clone())
+        } else {
+            let entries = self.0.entries.iter();
+            entries
+                .map(|(key, value)| (key.clone(), value.to_local_in(reading)))
+                .collect()
+        };
         if let Some(at) = shared {
             reading.seen().maps.insert(at, local.clone());
         }
@@ -548,17 +589,24 @@ impl XdmMap {
 
     /// As [`XdmMap::to_sent`], as part of `sending`.
     pub fn to_sent_in<'a>(&'a self, sending: &mut Sending<'a>) -> SentMap {
+        if let Some(sent) = self.as_far() {
+            // Read from this form and not changed since.
+            return sent.clone();
+        }
         let shared = self.shared_storage();
         if let Some(at) = shared
             && let Some(sent) = sending.seen.as_ref().and_then(|s| s.maps.get(&at))
         {
             return sent.clone();
         }
-        let sent = SentMap(
-            self.iter()
-                .map(|(key, value)| (key.clone(), value.to_sent_in(sending)))
-                .collect(),
-        );
+        let entries = self
+            .iter()
+            .map(|(key, value)| (key.clone(), value.to_sent_in(sending)))
+            .collect();
+        let sent = SentMap(Arc::new(Entries {
+            entries,
+            places: OnceLock::new(),
+        }));
         if let Some(at) = shared {
             sending.seen().maps.insert(at, sent.clone());
         }
@@ -849,5 +897,116 @@ mod tests {
         assert!(Sequence::empty().to_sent().is_empty());
         assert!(SentSequence::empty().to_local().is_empty());
         assert_eq!(text("z").to_sent().to_local(), text("z"));
+    }
+
+    /// A map of `n` entries: the key `k` (an integer) has the numbers
+    /// from 1 to `k % 4`.
+    fn table(n: i64) -> XdmMap {
+        (0..n)
+            .map(|k| (AtomicValue::integer(k), numbers(k % 4)))
+            .collect()
+    }
+
+    /// A large map is not copied by the thread that reads it: it is
+    /// read where it is kept, and is the same map to look at.
+    #[test]
+    fn a_large_map_is_read_where_it_is_kept() {
+        let map = table(100);
+        let sent = map.to_sent();
+        let far = sent.to_local();
+        assert!(far.as_far().is_some());
+        // A small one is read whole, as it costs less than a table.
+        assert!(table(32).to_sent().to_local().as_far().is_none());
+
+        assert_eq!(far.len(), 100);
+        assert!(!far.is_empty());
+        for k in 0..100 {
+            assert_eq!(far.get(&AtomicValue::integer(k)), Some(&numbers(k % 4)));
+        }
+        // A key is found as in any map: by `op:same-key`.
+        assert_eq!(far.get(&AtomicValue::double(7.0)), Some(&numbers(3)));
+        assert_eq!(far.get(&AtomicValue::integer(100)), None);
+        assert_eq!(far.get(&AtomicValue::string("7")), None);
+        assert!(far.contains_key(&AtomicValue::integer(99)));
+        // An entry read twice is one value of the reader.
+        let long = AtomicValue::integer(3);
+        assert!(
+            far.get(&long)
+                .zip(far.get(&long))
+                .is_some_and(|(once, again)| one_storage(once, again))
+        );
+
+        // The entries in their order, and equal to the map it was.
+        let keys: Vec<_> = far.keys().cloned().collect();
+        let before: Vec<_> = map.keys().cloned().collect();
+        assert_eq!(keys, before);
+        let values: Vec<_> = far.iter().map(|(_, v)| v.clone()).collect();
+        let values_before: Vec<_> = map.iter().map(|(_, v)| v.clone()).collect();
+        assert_eq!(values, values_before);
+        assert_eq!(far.iter().len(), 100);
+        assert_eq!(far, map);
+        assert_eq!(map, far);
+        assert_ne!(far, table(101));
+
+        // Sent on, it is the form it was read from.
+        assert!(Arc::ptr_eq(&far.to_sent().0, &sent.0));
+        // And read on another thread it is the same map.
+        let there = std::thread::scope(|threads| {
+            threads
+                .spawn(|| {
+                    let far = sent.to_local();
+                    let seven = far.get(&AtomicValue::integer(7)).map(Sequence::len);
+                    (seven, far.len(), far.to_sent())
+                })
+                .join()
+        })
+        .expect("the reading thread ends");
+        assert_eq!((there.0, there.1), (Some(3), 100));
+        assert_eq!(there.2.to_local(), map);
+    }
+
+    /// A map read where it is kept becomes a map of the thread when it
+    /// is changed, with every entry in its place; the map it was read
+    /// from, and other holders of it, see no change.
+    #[test]
+    fn a_map_read_where_it_is_kept_is_changed_as_any_map() {
+        let map = table(100);
+        let far = map.to_sent().to_local();
+        let seven = AtomicValue::integer(7);
+        let _ = far.get(&seven);
+
+        let mut put = far.clone();
+        put.insert(AtomicValue::double(7.0), numbers(9));
+        put.insert(AtomicValue::string("new"), Sequence::empty());
+        assert!(put.as_far().is_none());
+        assert_eq!(put.len(), 101);
+        assert_eq!(put.get(&seven), Some(&numbers(9)));
+        let mut expected = map.clone();
+        expected.insert(AtomicValue::double(7.0), numbers(9));
+        expected.insert(AtomicValue::string("new"), Sequence::empty());
+        let keys: Vec<_> = put.keys().cloned().collect();
+        let expected_keys: Vec<_> = expected.keys().cloned().collect();
+        assert_eq!(keys, expected_keys);
+        assert_eq!(put, expected);
+
+        let mut removed = far.clone();
+        assert_eq!(removed.remove(&seven), Some(numbers(3)));
+        assert_eq!(removed.remove(&seven), None);
+        assert_eq!(removed.remove(&AtomicValue::integer(500)), None);
+        assert_eq!(removed.len(), 99);
+        let keys: Vec<_> = removed.keys().cloned().collect();
+        let mut expected = map.clone();
+        expected.remove(&seven);
+        let expected_keys: Vec<_> = expected.keys().cloned().collect();
+        assert_eq!(keys, expected_keys);
+        assert_eq!(removed, expected);
+
+        // The map that was read is as it was.
+        assert!(far.as_far().is_some());
+        assert_eq!(far, map);
+        // A removal that finds nothing changes nothing.
+        let mut same = far.clone();
+        assert_eq!(same.remove(&AtomicValue::integer(500)), None);
+        assert!(same.as_far().is_some());
     }
 }

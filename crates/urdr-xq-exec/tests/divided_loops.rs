@@ -682,6 +682,46 @@ fn a_table_every_turn_needs_is_the_same_on_every_thread() {
     assert!(traces.is_empty());
 }
 
+/// A large map another thread made is read where it is kept, not
+/// copied: a turn finds in it what one thread finds, in the same order,
+/// and a map it makes of it by adding or removing an entry is its own,
+/// which leaves the table as it was for every other turn.
+#[test]
+fn a_table_from_another_thread_is_read_and_changed_as_on_one_thread() {
+    let q = format!(
+        "{MEMO} local:table($n) {{
+           map:merge(for $i in 1 to $n return map:entry($i, ($i, 'v' || $i)))
+         }};
+         declare function local:each($s) {{
+           for $x in $s
+           let $t := local:table(500)
+           let $put := map:put(map:put($t, $x, 'new'), 'k' || $x, $x)
+           let $less := map:remove($t, $x + 1)
+           return string-join((
+             $t($x)[2], $t($x + 0.0)[1] + {WORK}, $put($x), $put('k' || $x),
+             map:size($t), map:size($put), map:size($less),
+             map:keys($less)[position() = (1, $x, last())],
+             map:keys($put)[last()],
+             exists($less($x + 1)), map:contains($t, 501),
+             sum(map:for-each($t, function($k, $v) {{ $v[1] }})),
+             deep-equal($t, map:put($less, $x + 1, ($x + 1, 'v' || ($x + 1))))
+           ) ! string(.), ' ')
+         }};
+         let $all := local:each(1 to 200)
+         return (count($all), $all[position() = (1, 2, 200)])"
+    );
+    let (result, _) = same_as_ever(&q);
+    let result = result.unwrap();
+    let lines: Vec<&str> = result.lines().collect();
+    assert_eq!(lines[0], "200", "{result}");
+    // The second value, the entry put, the sizes of the three maps, the
+    // keys of the map with one removed, the last key put, and the rest.
+    assert_eq!(
+        lines[1], "\"v1 904 new 1 500 501 499 1 500 k1 false false 125250 true\"",
+        "{result}"
+    );
+}
+
 /// A thread that runs turns apart is sent the variables of the call
 /// that its turns read, however they read them: in the turn itself, in
 /// a loop or a predicate inside it, through a function item made before

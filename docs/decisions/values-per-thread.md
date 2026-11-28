@@ -279,6 +279,14 @@ after its second part, and the engine's default and the request option
      threads: 566 / 445 / 364 ms before, 550 / 414 / 286 after;
      `group`: 953 / 929 / 879 before, 950 / 873 / 819 after; the
      others are level.
+   - **Tables read where they are kept.** Done. Every thread that
+     read the table of a key or of `xsl:number` from the run's tables
+     made a whole map of its own of it, to look a few keys up. A map
+     of more than 32 entries is now read in its sent form (see "What
+     a value costs to send"). With the threads kept to one processor
+     `keys` on four threads does about a tenth more work than on one
+     (a fifth before) and `number` 5% (11%); on four processors
+     `number` takes 269 ms (292 before) and `keys` on two 105 (112).
    - **Variable bindings.** Done. The list of a call's local
      variables (`eval::Env`) was the last shared count that held
      values of one thread; it is a count of the thread now, and
@@ -294,9 +302,9 @@ after its second part, and the engine's default and the request option
 
 ## What a value costs to send
 
-`to_sent` and `to_local` walk the whole value, and a map is hashed
-again when it is read. Three things keep that from being paid where it
-buys nothing.
+`to_sent` and `to_local` walk the whole value, and a small map is
+hashed again when it is read. Four things keep that from being paid
+where it buys nothing.
 
 - **One thread pays nothing.** A run keeps the values of its variables
   and the results of its `memo` functions to itself, and the run's
@@ -322,6 +330,20 @@ buys nothing.
   once and is shared again on the other side. Without that a chain of
   inline functions that each close over the one before would double
   with every link.
+- **A large map is read where it is kept.** The table of an `xsl:key`
+  has an entry for every value in a document, and a thread that helps
+  with a loop looks a few of them up. Reading a map of more than 32
+  entries makes no copy: the reader's map (`XdmMap`, its far form)
+  holds the sent form, finds a key in a table of the keys' places
+  that the first thread to look one up makes for all threads
+  (`SentMap::place`), and makes its own value of an entry the first
+  time it reads that entry, which it keeps. `map:put` and
+  `map:remove` on such a map first make it a persistent map of the
+  thread, with every entry in its place. Sent on, it is the form it
+  was read from. The sent form is never written once it is made, but
+  for that table of places, which is made once behind a lock that is
+  taken only then. What is given up: storage that two entries of such
+  a map share is read once for each entry.
 
 A reader keeps what it read: a thread's own table of the global
 variables it has read is what makes a key table cost one reading per
@@ -331,6 +353,7 @@ thread, not one per lookup.
 
 Nodes are: a node is its tree and its key, and the tree is not copied.
 Atomic values are. A map, an array and a sequence are equal to what
-was sent and have storage of their own. A function item is a new item
+was sent and have storage of their own (a large map the storage of
+the entries it has read). A function item is a new item
 (XPath has no way to ask whether two function items are the same
 one); the clones of one item within one value stay clones of one item.

@@ -1,5 +1,6 @@
 //! XDM maps and the `op:same-key` key equality they use.
 
+use std::cell::OnceCell;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
@@ -12,6 +13,7 @@ use crate::atomic::{AtomicType, AtomicValue, Payload};
 use crate::datetime::Duration;
 use crate::numeric::Decimal;
 use crate::qname::QName;
+use crate::sent::{SentMap, SentSequence};
 use crate::sequence::Sequence;
 
 /// An atomic value used as a map key, compared with XPath's `op:same-key`.
@@ -154,6 +156,13 @@ impl fmt::Debug for MapKey {
 /// There each entry records its place in insertion order, and iterating
 /// sorts by it.
 ///
+/// A large map that another thread made is read where it is kept
+/// ([`SentMap`]): the thread that reads it makes a value of its own of
+/// an entry when it first reads that entry, and of no other, so a
+/// thread that looks a few keys up in a table of a whole document does
+/// not copy the table. Such a map becomes a persistent one of the
+/// thread the first time it is changed.
+///
 /// Equality compares entries regardless of order, with keys matched by
 /// `op:same-key` and values by sequence equality.
 ///
@@ -162,7 +171,7 @@ impl fmt::Debug for MapKey {
 pub struct XdmMap(Rc<Repr>);
 
 /// The most entries a map holds as a plain hash table.
-const SMALL: usize = 32;
+pub(crate) const SMALL: usize = 32;
 
 #[derive(Clone)]
 enum Repr {
@@ -173,6 +182,18 @@ enum Repr {
         /// The place the next new key takes.
         next: u64,
     },
+    /// A map another thread made, read where it is kept.
+    Far {
+        sent: SentMap,
+        /// This thread's value of each entry, in the order of `sent`:
+        /// made when the entry is first read.
+        read: Box<[OnceCell<Sequence>]>,
+    },
+}
+
+/// This thread's value of the entry `sent` of a far map, kept in `cell`.
+fn far_value<'a>(cell: &'a OnceCell<Sequence>, sent: &SentSequence) -> &'a Sequence {
+    cell.get_or_init(|| sent.to_local())
 }
 
 impl Default for Repr {
@@ -192,11 +213,28 @@ impl XdmMap {
         Self::default()
     }
 
+    /// The map `sent` holds, read where it is kept: an entry is made a
+    /// value of this thread when it is first read.
+    pub(crate) fn far(sent: SentMap) -> Self {
+        let read = (0..sent.len()).map(|_| OnceCell::new()).collect();
+        XdmMap(Rc::new(Repr::Far { sent, read }))
+    }
+
+    /// The form the map was read from, if it is still read where that
+    /// is kept.
+    pub(crate) fn as_far(&self) -> Option<&SentMap> {
+        match &*self.0 {
+            Repr::Far { sent, .. } => Some(sent),
+            _ => None,
+        }
+    }
+
     /// The number of entries.
     pub fn len(&self) -> usize {
         match &*self.0 {
             Repr::Small(m) => m.len(),
             Repr::Large { entries, .. } => entries.size(),
+            Repr::Far { sent, .. } => sent.len(),
         }
     }
 
@@ -211,6 +249,11 @@ impl XdmMap {
         match &*self.0 {
             Repr::Small(m) => m.get(&key),
             Repr::Large { entries, .. } => entries.get(&key).map(|(_, v)| v),
+            Repr::Far { sent, read } => {
+                let at = sent.place(&key)?;
+                let (_, value) = sent.entries().get(at)?;
+                Some(far_value(read.get(at)?, value))
+            }
         }
     }
 
@@ -226,6 +269,7 @@ impl XdmMap {
         // A shared small map is copied whole; a shared large one copies
         // one pointer, and then only the trie nodes on the key's path.
         let repr = Rc::make_mut(&mut self.0);
+        repr.at_hand();
         if let Repr::Small(m) = repr {
             if let Some(i) = m.get_index_of(&key) {
                 if let Some((k, v)) = m.get_index_mut2(i) {
@@ -263,13 +307,17 @@ impl XdmMap {
         if !self.contains_key(key) {
             return None;
         }
-        match Rc::make_mut(&mut self.0) {
+        let repr = Rc::make_mut(&mut self.0);
+        repr.at_hand();
+        match repr {
             Repr::Small(m) => m.shift_remove(&probe),
             Repr::Large { entries, .. } => {
                 let value = entries.get(&probe).map(|(_, v)| v.clone());
                 entries.remove_mut(&probe);
                 value
             }
+            // Made a map of this thread just above.
+            Repr::Far { .. } => None,
         }
     }
 
@@ -285,6 +333,7 @@ impl XdmMap {
                 sorted.sort_unstable_by_key(|(place, _, _)| *place);
                 Iter::Large(sorted.into_iter())
             }
+            Repr::Far { sent, read } => Iter::Far(sent.entries().iter().zip(read.iter())),
         }
     }
 
@@ -305,6 +354,26 @@ impl Repr {
         }
         Repr::Large { entries, next }
     }
+
+    /// Makes a far map a map of this thread, with the same entries in
+    /// the same order, before it is changed. Any other map is left as
+    /// it is.
+    fn at_hand(&mut self) {
+        if !matches!(self, Repr::Far { .. }) {
+            return;
+        }
+        let Repr::Far { sent, read } = std::mem::take(self) else {
+            return;
+        };
+        let mut entries = HashTrieMap::new_with_degree(TRIE_DEGREE);
+        let mut next = 0;
+        for ((key, value), cell) in sent.entries().iter().zip(read.into_vec()) {
+            let value = cell.into_inner().unwrap_or_else(|| value.to_local());
+            entries.insert_mut(MapKey(key.clone()), (next, value));
+            next += 1;
+        }
+        *self = Repr::Large { entries, next };
+    }
 }
 
 /// The trie's branching factor. Copying a node touches each child's
@@ -316,6 +385,12 @@ const TRIE_DEGREE: u8 = 16;
 enum Iter<'a> {
     Small(indexmap::map::Iter<'a, MapKey, Sequence>),
     Large(std::vec::IntoIter<(u64, &'a MapKey, &'a Sequence)>),
+    Far(
+        std::iter::Zip<
+            std::slice::Iter<'a, (AtomicValue, SentSequence)>,
+            std::slice::Iter<'a, OnceCell<Sequence>>,
+        >,
+    ),
 }
 
 impl<'a> Iterator for Iter<'a> {
@@ -325,6 +400,9 @@ impl<'a> Iterator for Iter<'a> {
         match self {
             Iter::Small(i) => i.next().map(|(k, v)| (&k.0, v)),
             Iter::Large(i) => i.next().map(|(_, k, v)| (&k.0, v)),
+            Iter::Far(i) => i
+                .next()
+                .map(|((key, value), cell)| (key, far_value(cell, value))),
         }
     }
 
@@ -332,6 +410,7 @@ impl<'a> Iterator for Iter<'a> {
         match self {
             Iter::Small(i) => i.size_hint(),
             Iter::Large(i) => i.size_hint(),
+            Iter::Far(i) => i.size_hint(),
         }
     }
 }
