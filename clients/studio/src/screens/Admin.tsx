@@ -5,7 +5,7 @@
 // 1.15, work package P1-21); indexes (§4a, in Indexes.tsx). Each section shows
 // only the actions the user may take; the server still checks each one.
 import { Fragment, useCallback, useEffect, useState } from "react";
-import type { BackupInfo, Client, Grant, GrantHolder, Privileges, RoleInfo, SandboxState, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
+import type { BackupInfo, Client, Grant, GrantHolder, LimitsState, Privileges, RoleInfo, SandboxState, SchemaState, ServerLogEntry, UserInfo } from "@urdr/client";
 import { ConfirmDialog, Dialog, FieldError, FormDialog, NameDialog } from "../components/Dialog";
 import { Combobox, rank } from "../components/Combobox";
 import { AccessTable, Avatar, initials, LevelMeter, levelChange, ServerRights, Switch, type Scope } from "../components/Access";
@@ -26,10 +26,10 @@ import { PRESETS, setKeymapPreset, useKeymapPreset } from "../editor/keymaps";
 import { formatSize } from "./Browse";
 import { Indexes } from "./Indexes";
 
-export type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "sandbox" | "indexes";
+export type Section = "account" | "studio" | "users" | "roles" | "backups" | "schemas" | "sandbox" | "limits" | "indexes";
 
 /** The sections, in two groups: what is the user's own, and the server's. */
-const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "folder" | "index"; group?: string }[] = [
+const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users" | "shield" | "backup" | "globe" | "folder" | "server" | "index"; group?: string }[] = [
   { id: "account", label: "My account", icon: "user", group: "You" },
   { id: "studio", label: "Studio", icon: "monitor" },
   { id: "users", label: "Users", icon: "users", group: "Server" },
@@ -37,6 +37,7 @@ const SECTIONS: { id: Section; label: string; icon: "user" | "monitor" | "users"
   { id: "backups", label: "Backups", icon: "backup" },
   { id: "schemas", label: "Schema sites", icon: "globe" },
   { id: "sandbox", label: "Folders and hosts", icon: "folder" },
+  { id: "limits", label: "Limits", icon: "server" },
   { id: "indexes", label: "Indexes", icon: "index" },
 ];
 
@@ -119,6 +120,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
   const [backups, setBackups] = useState<BackupInfo[]>();
   const [schemas, setSchemas] = useState<SchemaState>();
   const [sandbox, setSandbox] = useState<SandboxState>();
+  const [limits, setLimits] = useState<LimitsState>();
   const [databases, setDatabases] = useState<string[]>([]);
   const [selected, setSelected] = useState<string>();
   const [filter, setFilter] = useState("");
@@ -151,6 +153,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
       }
       if (section === "schemas") setSchemas(await client.listSchemas());
       if (section === "sandbox") setSandbox(await client.listSandbox());
+      if (section === "limits") setLimits(await client.limits());
     } catch (e) {
       setError(message(e));
     }
@@ -199,7 +202,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
   const visible = SECTIONS.filter(
     (s) =>
       (manager || (s.id !== "users" && s.id !== "roles")) &&
-      (admin || (s.id !== "schemas" && s.id !== "sandbox")) &&
+      (admin || (s.id !== "schemas" && s.id !== "sandbox" && s.id !== "limits")) &&
       (mode === "manage" || s.id === "account" || s.id === "studio"),
   );
   // A section asked for, and back to My account when the one shown goes
@@ -238,7 +241,7 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
       </aside>
       <Splitter axis="x" label="Resize the sections" value={explorerWidth} size={EXPLORER} onChange={setExplorerWidth} />
       {section === "indexes" && <Indexes client={client} perms={perms} />}
-      {(section === "account" || section === "studio") && (
+      {(section === "account" || section === "studio" || section === "limits") && (
         <main className="browse">
           <section className="panel settings-page" aria-label={SECTIONS.find((s) => s.id === section)?.label}>
             {notice && (
@@ -265,10 +268,24 @@ export function Admin({ client, session, perms, theme, onTheme, onChanged, onLog
               />
             )}
             {section === "studio" && <StudioPreferences theme={theme} onTheme={onTheme} current={session} />}
+            {section === "limits" && admin && limits && (
+              <Limits
+                state={limits}
+                busy={busy}
+                onSet={(cores) =>
+                  change(
+                    () => (cores ? client.setQueryCores(cores) : client.forgetQueryCores()),
+                    cores
+                      ? `A query may now use ${cores} ${cores === 1 ? "core" : "cores"}. Queries already running keep theirs.`
+                      : "The number set here is forgotten.",
+                  )
+                }
+              />
+            )}
           </section>
         </main>
       )}
-      {section !== "indexes" && section !== "account" && section !== "studio" && (
+      {section !== "indexes" && section !== "account" && section !== "studio" && section !== "limits" && (
         <main className="browse">
           <section className={section === "users" ? "panel listing people-list" : "panel listing"} aria-label={SECTIONS.find((s) => s.id === section)?.label}>
             <div className="listing-head">
@@ -1985,6 +2002,70 @@ function OpenFolderDialog({
         </p>
       )}
     </FormDialog>
+  );
+}
+
+/** The numbers the picker offers besides the default; the server's own
+ * most and the number in force are added when they are not among them. */
+const CORE_CHOICES = [1, 2, 4, 8, 16, 32, 64];
+
+/** The limit administrators set while the server runs: the most threads
+ * one query may use (protocol 1.17, decision `kept-limits`). */
+function Limits({ state, busy, onSet }: { state: LimitsState; busy: boolean; onSet(cores: number | undefined): void }) {
+  const cores = (n: number) => `${n} ${n === 1 ? "core" : "cores"}`;
+  const configured = state.configuredQueryCores;
+  const kept = state.keptQueryCores;
+  const numbers = [...new Set([...CORE_CHOICES.filter((n) => n <= state.mostQueryCores), ...(kept ? [kept] : [])])].sort((a, b) => a - b);
+  const options = [{ value: 0, label: `Default (${state.defaultQueryCores})` }, ...numbers.map((n) => ({ value: n, label: String(n) }))];
+  return (
+    <div className="settings">
+      <header className="page-intro">
+        <h1 className="section-title">Limits</h1>
+        <p>What one query or stylesheet may take on this server. The change holds for everyone, and the server keeps it when it restarts.</p>
+      </header>
+
+      <section className="settings-group" aria-labelledby="limits-queries">
+        <h2 id="limits-queries" className="settings-label">
+          Queries
+        </h2>
+        <div className="settings-card">
+          <div className="settings-row">
+            <Icon name="server" size={16} />
+            <span className="text">
+              <span className="title">Cores one query may use</span>
+              <span className="detail">
+                {configured
+                  ? `${cores(configured)}, set in the server's configuration (query_cores in urdr.toml, or --max-query-cores). It can only be changed there.`
+                  : `Now ${cores(state.queryCores)}. A long loop runs on that many at most; the result is the same for every number. A tab can ask for fewer with its Cores picker, never for more.`}
+              </span>
+            </span>
+            {configured ? (
+              <span className="detail" aria-label="Cores one query may use">
+                {configured}
+              </span>
+            ) : (
+              <Select small label="Cores one query may use" value={kept ?? 0} options={options} onChange={(n) => !busy && onSet(n || undefined)} />
+            )}
+          </div>
+          {configured && kept && (
+            <div className="settings-row">
+              <Icon name="history" size={16} />
+              <span className="text">
+                <span className="title">Number set in Studio: {kept}</span>
+                <span className="detail">It is kept, and holds once the server's configuration names none.</span>
+              </span>
+              <button type="button" className="btn small" disabled={busy} onClick={() => onSet(undefined)}>
+                Forget it
+              </button>
+            </div>
+          )}
+        </div>
+        <p className="settings-foot">
+          Queries already running keep the number they started with. This does not change how much memory all queries together may
+          hold: the cores they share are set in the server's configuration.
+        </p>
+      </section>
+    </div>
   );
 }
 

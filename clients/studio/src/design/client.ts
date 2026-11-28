@@ -60,7 +60,7 @@ class DesignServer {
   /** As the real client's handshake: what the server is and speaks. */
   readonly welcome = {
     serverVersion: "design stand-in",
-    version: { major: 1, minor: 15 },
+    version: { major: 1, minor: 17 },
     languages: ["XQUERY31", "XPATH31", "XQUF30", "XSLT30"],
     authMechanisms: [],
     maxFrameSize: 0,
@@ -340,6 +340,32 @@ class DesignServer {
     await wait();
     this.schemas.copies = this.schemas.copies.filter((c) => !urls.includes(c.url));
     return clone(this.schemas);
+  }
+
+  // ---- limits ----
+
+  private keptCores: number | undefined;
+
+  private limitsState() {
+    return { queryCores: this.keptCores ?? 4, keptQueryCores: this.keptCores, defaultQueryCores: 4, mostQueryCores: 64 };
+  }
+
+  async limits() {
+    await wait();
+    return this.limitsState();
+  }
+
+  async setQueryCores(cores: number) {
+    await wait();
+    if (!Number.isInteger(cores) || cores < 1 || cores > 64) throw new Error(`a query may use at most 64 threads, not ${cores}`);
+    this.keptCores = cores;
+    return this.limitsState();
+  }
+
+  async forgetQueryCores() {
+    await wait();
+    this.keptCores = undefined;
+    return this.limitsState();
   }
 
   // ---- folders and hosts ----
