@@ -45,6 +45,7 @@ New decisions get a file here instead, so pull requests made in parallel never c
 | [`exsl-document`](exsl-document.md) | 2026-11-28 | EXSLT's `exsl:document` is run as `xsl:result-document`, so XSLT 1.0 stylesheets such as DocBook's write their chunks; `version` is read as `output-version` |
 | [`fn-transform`](fn-transform.md) | 2026-11-22 | `fn:transform` in a query reads its stylesheet and the documents it names when the call runs |
 | [`fold-collation`](fold-collation.md) | 2026-11-20 | Accent- and case-insensitive matching is an Urdr collation equal to the value index's fold |
+| [`folder-collections`](folder-collections.md) | 2026-11-28 | A `file:` URI given to `fn:collection` or `fn:uri-collection` names a folder: its `*.xml` files, or those `select` matches, with `recurse=yes` also in its folders; listed and read through the sandbox as `file:list` and `fn:doc` are |
 | [`folder-import`](folder-import.md) | 2026-11-23 | A folder import stores the folder's contents in the given collection, sub-folders as sub-collections, and takes XML, schemas, stylesheets and query files; Studio's Upload folder does the same in the open collection |
 | [`format-date-languages`](format-date-languages.md) | 2026-11-20 | Dates are formatted with English, Czech and German names; other languages fall back to English |
 | [`format-upgrade`](format-upgrade.md) | 2026-11-22 | Each database records a data-format version; old ones are refused until `urdr upgrade` backs them up and copies them into the new format |

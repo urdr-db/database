@@ -81,7 +81,60 @@ pub(super) fn uri_path(uri: &str) -> Option<String> {
     Some(path)
 }
 
+/// The `file:` URIs of the files of the folder collection `folder`
+/// (decision `folder-collections`), for a tool that reads the files under
+/// `root` itself; the server asks its sandbox for each folder instead. A
+/// folder outside `root` is no collection.
+///
+/// # Errors
+/// `FODC0002` for a folder that cannot be listed or is outside `root`.
+pub fn folder_files(
+    folder: &urdr_xq_exec::FolderCollection,
+    root: &Path,
+) -> Result<Vec<String>, DynamicError> {
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    folder.uris(&mut |path| {
+        let unreadable = |why: &dyn std::fmt::Display| {
+            error(
+                "FODC0002",
+                format!("cannot read the folder '{}': {why}", path.display()),
+            )
+        };
+        let dir = path.canonicalize().map_err(|e| unreadable(&e))?;
+        if !dir.starts_with(&root) {
+            return Err(unreadable(&"it is outside the files this run reads"));
+        }
+        let mut entries = Vec::new();
+        for entry in std::fs::read_dir(&dir).map_err(|e| unreadable(&e))? {
+            let entry = entry.map_err(|e| unreadable(&e))?;
+            let link = entry.file_type().map_err(|e| unreadable(&e))?.is_symlink();
+            // A link that leads nowhere is not listed.
+            let Ok(metadata) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            entries.push(urdr_xq_exec::FileEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                folder: metadata.is_dir(),
+                file: metadata.is_file(),
+                link,
+                size: metadata.len(),
+                modified: None,
+            });
+        }
+        Ok(entries)
+    })
+}
+
 impl Available {
+    /// The files of the folder of the suite that the collection URI `uri`
+    /// names; `None` if `uri` is not a `file:` URI.
+    fn folder(&self, uri: Option<&str>) -> Result<Option<Vec<String>>, DynamicError> {
+        let Some(folder) = uri.and_then(urdr_xq_exec::FolderCollection::parse) else {
+            return Ok(None);
+        };
+        folder_files(&folder?, &self.root).map(Some)
+    }
+
     /// The suite file a `file:` URI names, if it is inside the suite.
     pub(crate) fn suite_file(&self, uri: &str) -> Option<PathBuf> {
         let path = uri_path(uri)?;
@@ -258,18 +311,11 @@ impl AvailableDocuments for Available {
             return Ok(items.iter().map(SentItem::to_local).collect());
         }
         // A folder of the suite is the collection of the XML documents in
-        // it, in name order (feature `directory-as-collection-uri`).
-        if let Some(dir) = uri.and_then(|u| self.suite_file(u)).filter(|p| p.is_dir()) {
-            let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
-                .map_err(|e| error("FODC0002", format!("cannot read '{}': {e}", dir.display())))?
-                .filter_map(|e| e.ok().map(|e| e.path()))
-                .filter(|p| p.extension().is_some_and(|x| x == "xml"))
-                .collect();
-            files.sort();
-            return files
-                .iter()
-                .map(|f| self.doc(&file_uri(f)).map(Item::Node))
-                .collect();
+        // it, in name order (feature `directory-as-collection-uri`), or
+        // of the files its `select` names, as in the server (decision
+        // `folder-collections`).
+        if let Some(files) = self.folder(uri)? {
+            return files.iter().map(|f| self.doc(f).map(Item::Node)).collect();
         }
         None.ok_or_else(|| {
             error(
@@ -283,6 +329,12 @@ impl AvailableDocuments for Available {
     }
 
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        // The files of a folder are listed, not read.
+        if !self.collections.contains_key(&uri.map(str::to_owned))
+            && let Some(files) = self.folder(uri)?
+        {
+            return Ok(files);
+        }
         // Documents of a collection are only reachable as nodes here.
         let nodes = self.collection(uri)?;
         Ok(nodes

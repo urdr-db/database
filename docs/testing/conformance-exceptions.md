@@ -16,7 +16,7 @@ Measured on 28 Nov 2026, with every test case run (`--select all`) and a query f
 |---|---:|---:|---:|---:|
 | QT3, XQuery 3.1 | 31,631 | 31,630 | 1 | 190 |
 | QT3, XPath 3.1 | 22,462 | 22,462 | 0 | 9,359 |
-| XSLT 3.0 | 11,840 | 11,800 | 40 | 2,761 |
+| XSLT 3.0 | 11,840 | 11,803 | 37 | 2,761 |
 | XQuery Update (XQUTS) | 808 | 807 | 1 | 7 |
 | XQuery Full Text (XQFTTS) | 692 | 685 | 7 | 0 |
 
@@ -96,8 +96,8 @@ Their tests do not apply. Each feature could be added later to bring its tests i
 
 - **QT3:** nothing besides `ST-Data001` above. `itunes` passes since repeated filters are answered from a lookup table ([evaluation](../query/evaluation.md#evaluation-p1-03-decision-27)); it takes about 3 seconds.
 - **XQUTS:** one test, believed wrong: in the group for processors that offer `revalidation:lax`, it expects `XUST0026` (lax revalidation not supported) from its first state and a result from its second. See [XQUTS](xquts.md).
-- **XSLT:** 38 visible and 2 holdout tests. Of the visible ones, 33 are listed above as departures or as tests believed wrong. The others:
-  - **The test's environment, not Urdr** (5): `merge-097`, `-097s`, `-097sf` (collection URIs in another processor's own form, a directory with `?select=` and a file name pattern; the catalog says itself that they are not interoperable), `unparsed-text-2002`, `-2003` (need the network). `docbook-001` passes since EXSLT's `exsl:document` is run as `xsl:result-document` (decision [`exsl-document`](../decisions/exsl-document.md)).
+- **XSLT:** 35 visible and 2 holdout tests. Of the visible ones, 33 are listed above as departures or as tests believed wrong. The others:
+  - **The test's environment, not Urdr** (2): `unparsed-text-2002`, `-2003` (need the network). `docbook-001` passes since EXSLT's `exsl:document` is run as `xsl:result-document` (decision [`exsl-document`](../decisions/exsl-document.md)). `merge-097`, `-097s` and `-097sf` pass since a `file:` collection URI names a folder of files, with `select` for a file name pattern (decision [`folder-collections`](../decisions/folder-collections.md)); the catalog says itself that these URIs are another processor's form and not interoperable.
   - **Holdout tests** (2), by what they ask for and not by name:
     - one calls `fn:load-xquery-module` for a namespace no module has, without location hints, and expects `XQST0059` or `FOQM0006`. Functions and Operators 3.1 gives `FOQM0002` for a module that cannot be found, which Urdr raises. The maintainer let its source be read (28 Nov 2026), and it is a test believed wrong;
     - one, about `xsl:evaluate`, looks up `document()` with `fn:function-lookup` and reads a document from a web server, which the runner does not do (it needs the network, like the two `unparsed-text` tests above). The lookup itself works (decision `evaluate-function-lookup`); the test also accepts `XTDE3160`, which a lookup may not raise. Its source is not read.

@@ -308,18 +308,24 @@ impl AvailableDocuments for Files {
         given.get(uri).map(|t| t.root_handle())
     }
 
+    /// A folder under the root is the collection of its files, as in
+    /// the server (decision `folder-collections`); they are read one
+    /// after the other, on the thread that asks.
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
-        Err(error(
-            "FODC0002",
-            format!("there is no collection {}", uri.unwrap_or("(default)")),
-        ))
+        self.uri_collection(uri)?
+            .iter()
+            .map(|file| self.read(file, None))
+            .collect()
     }
 
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
-        Err(error(
-            "FODC0002",
-            format!("there is no collection {}", uri.unwrap_or("(default)")),
-        ))
+        match uri.and_then(urdr_xq_exec::FolderCollection::parse) {
+            Some(folder) => urdr_qt3_runner::urdr::folder_files(&folder?, &self.root),
+            None => Err(error(
+                "FODC0002",
+                format!("there is no collection {}", uri.unwrap_or("(default)")),
+            )),
+        }
     }
 
     fn unparsed_text(&self, uri: &str, _encoding: Option<&str>) -> Result<String, DynamicError> {

@@ -587,3 +587,50 @@ fn a_folder_collection_counts_against_the_query_memory() {
         "urdr:LIMT0001"
     );
 }
+
+#[test]
+fn a_stylesheet_reads_a_folder_collection() {
+    let t = Setup::new(QueryLimits::default());
+    std::fs::write(t.dir.path().join("open/b.xml"), "<a>\n  <b>three</b>\n</a>").unwrap();
+    let open = t.uri("open");
+    // With and without `xsl:strip-space`, which reads each document of
+    // the collection a second time (decision `strip-space-read-documents`).
+    for (strip, texts) in [("", "0 2"), (r#"<xsl:strip-space elements="*"/>"#, "0 0")] {
+        let stylesheet = format!(
+            r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>{strip}
+  <xsl:template name="xsl:initial-template">
+    <xsl:value-of select="collection('{open}?select=?.xml')//b"/>
+    <xsl:text>|</xsl:text>
+    <xsl:value-of select="collection('{open}')/a/count(text())"/>
+    <xsl:text>|</xsl:text>
+    <xsl:merge>
+      <xsl:merge-source for-each-source="uri-collection('{open}?select=*.xml;recurse=yes')" select="/*">
+        <xsl:merge-key select="name()"/>
+      </xsl:merge-source>
+      <xsl:merge-action><xsl:value-of select="name(), count(current-merge-group())"/>;</xsl:merge-action>
+    </xsl:merge>
+  </xsl:template>
+</xsl:stylesheet>"#
+        );
+        let request = urdr_engine::TransformRequest {
+            stylesheet_text: Some(stylesheet.into_bytes()),
+            ..urdr_engine::TransformRequest::default()
+        };
+        let out = t
+            .session("files")
+            .transform(&request, &CancelToken::new())
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(out.principal.data).unwrap(),
+            format!("one two three|{texts}|a 2;c 1;"),
+            "{strip}"
+        );
+        // Without the files grant the stylesheet reads no folder.
+        let refused = t
+            .session("plain")
+            .transform(&request, &CancelToken::new())
+            .unwrap_err();
+        assert_eq!(refused.code.to_string(), "err:FODC0002", "{strip}");
+    }
+}

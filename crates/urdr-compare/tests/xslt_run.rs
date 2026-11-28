@@ -132,3 +132,78 @@ fn several_threads_give_what_one_gives() {
     assert_eq!(plain_messages, messages);
     assert_eq!(cut(&plain, false), cut(&one, false));
 }
+
+/// A folder under the root is a collection of its files, as in the
+/// server (decision `folder-collections`).
+#[test]
+fn a_folder_is_a_collection() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("root");
+    std::fs::create_dir_all(root.join("letters/later")).unwrap();
+    std::fs::create_dir_all(dir.path().join("outside")).unwrap();
+    for (file, text) in [
+        ("root/letters/l-2.xml", "<l>two</l>"),
+        ("root/letters/l-1.xml", "<l>one</l>"),
+        ("root/letters/notes.txt", "no XML"),
+        ("root/letters/other.xml", "<o/>"),
+        ("root/letters/later/l-3.xml", "<l>three</l>"),
+        ("outside/secret.xml", "<s/>"),
+    ] {
+        std::fs::write(dir.path().join(file), text).unwrap();
+    }
+    let run_with = |select: &str| {
+        let xsl = root.join("s.xsl");
+        std::fs::write(
+            &xsl,
+            format!(
+                r#"<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:output method="text"/>
+  <xsl:template name="main">
+    <xsl:value-of select="{select}" separator=","/>
+  </xsl:template>
+</xsl:stylesheet>"#
+            ),
+        )
+        .unwrap();
+        let job = Job {
+            stylesheet: xsl,
+            source: None,
+            initial_template: Some("main".to_owned()),
+            params: Vec::new(),
+            root: root.clone(),
+            cores: None,
+        };
+        run(&job).map(|(output, _)| String::from_utf8(output.principal).unwrap())
+    };
+    // A relative reference resolves against the stylesheet's own URI.
+    assert_eq!(
+        run_with("collection('letters?select=l-*.xml')/l").unwrap(),
+        "one,two"
+    );
+    assert_eq!(run_with("count(collection('letters'))").unwrap(), "3");
+    assert_eq!(
+        run_with("collection('letters/?select=l-*.xml;recurse=yes')/l").unwrap(),
+        "one,two,three"
+    );
+    assert_eq!(
+        run_with("uri-collection('letters?select=*.txt') ! tokenize(., '/')[last()]").unwrap(),
+        "notes.txt"
+    );
+    assert_eq!(
+        run_with(
+            "uri-collection('letters?select=l-*') ! (doc(.) is collection('letters?select=l-*')[1])"
+        )
+        .unwrap(),
+        "true,false"
+    );
+    // Not a folder, a folder outside the root, a parameter not offered.
+    for bad in [
+        "collection('nowhere')",
+        "collection('../outside')",
+        "uri-collection('../outside?select=*')",
+        "collection('letters?on-error=ignore')",
+        "collection('letters?select=*.txt')",
+    ] {
+        assert!(run_with(bad).is_err(), "{bad}");
+    }
+}

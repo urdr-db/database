@@ -16,6 +16,7 @@
 //! cannot pass a test that expects "any error".
 
 pub(crate) mod available;
+pub use available::folder_files;
 pub mod compare;
 pub(crate) mod transform;
 

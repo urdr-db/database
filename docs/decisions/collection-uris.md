@@ -18,3 +18,8 @@ forms, and a query whose meaning depends on a request setting) and over an
 `urdr:` URI scheme (verbose, and unlike the queries people bring from eXist
 or BaseX). Updates decision 32: a query is no longer limited to its
 context document.
+
+Since 28 Nov 2026 a `file:` URI given to `fn:collection` or
+`fn:uri-collection` names a folder of files (decision
+[`folder-collections`](folder-collections.md)). Names without a scheme
+are as above.
