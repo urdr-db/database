@@ -74,7 +74,13 @@ export function rewriteOddModels(text: string, resolve: (ref: string) => string)
 /** A file of the TEI Stylesheets that ship with Studio, by its
  * {@link TEI_SCHEME} address; undefined when it is not there. */
 export async function teiFile(uri: string): Promise<string | undefined> {
-  const url = new URL(`tei-stylesheets/${uri.slice(TEI_SCHEME.length)}`, document.baseURI);
+  return shippedFile(`tei-stylesheets/${uri.slice(TEI_SCHEME.length)}`);
+}
+
+/** A file that ships with Studio, at `path` under `public/`; undefined
+ * when it is not there. */
+export async function shippedFile(path: string): Promise<string | undefined> {
+  const url = new URL(path, document.baseURI);
   const response = await fetch(url).catch(() => undefined);
   if (response?.ok) return response.text();
   // Offline, before the app's service worker controls the page: its copy.

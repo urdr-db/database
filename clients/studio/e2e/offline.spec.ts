@@ -358,3 +358,50 @@ test("the offline app checks a project file against a TEI ODD it names, compiled
   await expect(checks).toContainText("valid against mine.odd");
   await context.setOffline(false);
 });
+
+test("the offline app suggests a stylesheet's xsl: names, the TEI or HTML it writes, and its XPath", async ({ page }) => {
+  await page.goto("./");
+  await start(page).getByRole("button", { name: "Start without a server" }).click();
+  await page.getByRole("button", { name: "New project" }).first().click();
+  await dialog(page).getByLabel("Name").fill("Stylesheets");
+  await dialog(page).getByRole("radio", { name: "This browser" }).click();
+  await dialog(page).getByRole("button", { name: "Create" }).click();
+  await expect(dialog(page)).toHaveCount(0);
+  const labels = () => page.getByRole("listbox").locator(".cm-completionLabel");
+  /** Puts `text` in the editor with the cursor at `|`, asks for
+   * suggestions (Ctrl/⌘.) and waits for `wanted`, asking again while the
+   * schemas load. */
+  const offers = async (text: string, wanted: string[]) => {
+    const [before, after] = text.split("|") as [string, string];
+    await expect(async () => {
+      await page.keyboard.press("Escape");
+      await replaceDocument(page, before + after);
+      await page.keyboard.press("ControlOrMeta+Home");
+      for (const _ of before.split("\n").slice(1)) await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Home");
+      for (let i = 0; i < before.length - before.lastIndexOf("\n") - 1; i++) await page.keyboard.press("ArrowRight");
+      await page.keyboard.press("ControlOrMeta+Period");
+      for (const w of wanted) await expect(labels().getByText(w, { exact: true })).toBeVisible({ timeout: 1000 });
+    }).toPass({ timeout: 20_000 });
+    await page.keyboard.press("Escape");
+  };
+
+  // A stylesheet that writes TEI: TEI's elements before any is used,
+  // those TEI allows in a <p>, with the instructions.
+  await newFile(page, "tei.xsl");
+  const tei = (inside: string) =>
+    `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform" xmlns="http://www.tei-c.org/ns/1.0">\n<xsl:param name="lang"/>\n<xsl:template match="/"><p>${inside}</p></xsl:template>\n</xsl:stylesheet>`;
+  await offers(tei("<pers|"), ["persName"]);
+  await offers(tei("<xsl:value|"), ["xsl:value-of"]);
+  // In XPath: the parameters in scope and the functions.
+  await offers(tei('<xsl:value-of select="$|"/>'), ["$lang"]);
+  await offers(tei('<xsl:value-of select="conc|"/>'), ["concat"]);
+  await offers(tei('<xsl:value-of select="current-g|"/>'), ["current-group"]);
+
+  // HTML in no namespace, by the output method.
+  await newFile(page, "page.xsl");
+  await offers(
+    `<xsl:stylesheet version="3.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">\n<xsl:output method="html"/>\n<xsl:template match="/"><table><tb|</table></xsl:template>\n</xsl:stylesheet>`,
+    ["tbody"],
+  );
+});

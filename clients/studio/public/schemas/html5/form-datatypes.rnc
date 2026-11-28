@@ -1,0 +1,59 @@
+
+# #####################################################################
+##  RELAX NG Schema for HTML 5: Datatypes related to forms            #
+# #####################################################################
+
+## MIME types
+		
+	form.data.mimetypelist = 
+		string
+		
+
+## ECMAScript Regular Expression
+		
+	form.data.pattern = 
+		string
+		
+## Temporal
+		
+	form.data.datetime-local =
+		string
+	
+	form.data.date =
+		string
+	
+	form.data.month =
+		string
+	
+	form.data.week =
+		string
+	
+	form.data.time =
+		string
+
+## Email
+
+	form.data.emailaddress =
+		string
+
+	form.data.emailaddresslist =
+		string
+
+## Color
+
+	form.data.color =
+		string
+#		xsd:string {
+#			pattern = "#[a-fA-F0-9]{6}"
+#		}
+
+## Text without line breaks
+
+	form.data.stringwithoutlinebreaks =
+		string
+
+## Non-empty string
+
+	form.data.nonemptystring =
+		string
+

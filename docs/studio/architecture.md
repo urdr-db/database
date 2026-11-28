@@ -71,6 +71,19 @@ offer depends on the tab:
   the elements, attributes and values it allows. Besides those, and when
   there is no schema, the names the document already uses. Closing tags
   come from the syntax tree.
+- **Stylesheet tabs** (`xslComplete.ts`): one outline made in the
+  browser by the schema validator (`stylesheetOutlineOffline` in
+  `offlineCheck.ts`) from schemas that ship in `public/schemas`
+  (read at `file:///urdr-schemas/`): XSLT 3.0's, and TEI's or HTML's
+  for the namespaces the stylesheet writes in (its literal result
+  elements, and what its root binds that `exclude-result-prefixes`
+  leaves in). The output elements may stand wherever a sequence
+  constructor may, and hold the instructions. A second source suggests
+  in the attributes that hold XPath and in attribute value templates:
+  the server's built-in functions (`BUILTIN_FUNCTIONS`), XSLT's own,
+  and the stylesheet's functions, variables, templates and modes, from
+  the same reading as code navigation (`xslSymbols.ts`). Both are
+  ported from the Urðr-XML VS Code extension, which suggests the same.
 
 There is no language server process. The crates `urdr-xq-lsp` and
 `urdr-xq-fmt` are placeholders for a later one. Completion runs in the

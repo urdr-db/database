@@ -74,7 +74,7 @@ function arityText(f: { arities: number[]; variadicFrom?: number }): string {
 
 /** An entry that puts in `name(` and `)`, the cursor between them unless
  * the function takes no arguments. */
-function functionCompletion(label: string, insert: string, takesNone: boolean, detail: string, info?: string, boost = 0): Completion {
+export function functionCompletion(label: string, insert: string, takesNone: boolean, detail: string, info?: string, boost = 0): Completion {
   return withGhost(
     {
       label,
@@ -92,7 +92,7 @@ function functionCompletion(label: string, insert: string, takesNone: boolean, d
   );
 }
 
-function builtinCompletion(f: BuiltinFunction, prefixed: boolean): Completion {
+export function builtinCompletion(f: BuiltinFunction, prefixed: boolean): Completion {
   const name = prefixed ? `${f.prefix}:${f.name}` : f.name;
   const takesNone = f.arities.length === 1 && f.arities[0] === 0 && f.variadicFrom === undefined;
   const info = `${f.prefix}:${f.name}, ${arityText(f) || "no arguments"}. In ${PREFIXES[f.prefix]}${f.since === "1.0" ? "" : `, since XQuery ${f.since}`}.`;
@@ -139,7 +139,7 @@ const WORD = /[A-Za-z_][\w.-]*(?::[\w.-]*)?$/;
 const PATH = /\b(?:fn:)?(collection|doc|doc-available|uri-collection)\(\s*(["'])([^"']*)$/;
 
 /** Inside a comment `(: … :)` or a string literal, before `pos`. */
-function inCommentOrString(text: string): boolean {
+export function inCommentOrString(text: string): boolean {
   let depth = 0;
   let quote: string | undefined;
   for (let i = 0; i < text.length; i++) {

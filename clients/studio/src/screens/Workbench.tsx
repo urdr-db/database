@@ -29,7 +29,8 @@
 // like a query tab, an XML file is checked like a document tab, and an
 // XSLT file runs like a stylesheet tab. Its text goes to the project a
 // moment after each change, never to the server.
-import { checkOffline, find, outlineOffline, PROJECT_SCHEME, staticCheck, VALIDATOR_BUILT, type StaticProblem } from "../editor/offlineCheck";
+import { checkOffline, find, outlineOffline, PROJECT_SCHEME, staticCheck, stylesheetOutlineOffline, VALIDATOR_BUILT, type StaticProblem } from "../editor/offlineCheck";
+import { outputSchemas } from "../editor/xslComplete";
 import { readDocs, type SchemaDocs } from "../editor/schemaDocs";
 import { onOddCompile } from "../editor/odd";
 import { OfflineTransformError, projectUri, transformOffline } from "../editor/offlineTransform";
@@ -1641,6 +1642,9 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
       // A project file is checked in the browser, logged in or not: the
       // server cannot see it (decision `offline-validation`).
       const file = tab?.file;
+      // A stylesheet's suggestions come from the XSLT schema and the
+      // schema of what it writes, both shipped with Studio.
+      if (tab?.stylesheet) outlineStylesheet(id, text);
       if (!file && (!ref || !client)) return { problems: [], languages: [] };
       let schema: SchemaCheck;
       let problems: Problem[] = [];
@@ -1680,14 +1684,24 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
         }
       }
       const key = schema.schemas.join("\n");
-      if (ref && client) refreshOutline(id, key, () => client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }));
-      // A project file's schema is outlined in the browser, as it is
-      // checked there.
-      else if (file && VALIDATOR_BUILT) refreshOutline(id, key, () => outlineOffline(file.project, file.path, text));
+      // A stylesheet is outlined above.
+      if (!tab?.stylesheet) {
+        if (ref && client) refreshOutline(id, key, () => client.describeSchema(ref.database, ref.path, text, { allowHttp: httpAnswer.current === "allowed" }));
+        // A project file's schema is outlined in the browser, as it is
+        // checked there.
+        else if (file && VALIDATOR_BUILT) refreshOutline(id, key, () => outlineOffline(file.project, file.path, text));
+      }
       return { problems, languages };
     },
     checkReferences: (id) => !tabs.find((t) => t.id === id)?.stylesheet,
-    outline: (id) => outlines.current.get(id)?.outline,
+    outline: (id) => {
+      // A stylesheet typed into while it is not well-formed is not checked
+      // yet: its outline is asked for when suggestions are.
+      if (!outlines.current.has(id) && id === activeRef.current && view.current && tabsRef.current.find((t) => t.id === id)?.stylesheet) {
+        outlineStylesheet(id, view.current.state.doc.toString());
+      }
+      return outlines.current.get(id)?.outline;
+    },
     docs: (id) => {
       const outline = outlines.current.get(id)?.outline;
       if (!outline?.found || outline.schemas.length === 0) return undefined;
@@ -1724,6 +1738,13 @@ export function Workbench({ client, project, onSwitchProject, onProjects, onBrow
     void Promise.all(schemas.map((s) => one(s).catch(() => undefined))).then((texts) =>
       schemaDocs.current.set(key, readDocs(texts.filter((t): t is string => t !== undefined))),
     );
+  }
+
+  /** Asks for a stylesheet tab's outline: the XSLT schema's and that of
+   * what it writes, both shipped with Studio, made in the browser. */
+  function outlineStylesheet(id: number, text: string) {
+    if (!VALIDATOR_BUILT) return;
+    refreshOutline(id, ["xslt", ...outputSchemas(text).map((s) => `${s.file} ${s.as ?? s.namespace}`)].join("\n"), () => stylesheetOutlineOffline(text));
   }
 
   /** Asks for the outline of a document tab's schema (the server's, or the
