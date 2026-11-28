@@ -1,0 +1,1 @@
+- `urdr-xq-exec`: two tests for mistakes the suite let through when they were planted in the code (the last check of decision `query-cores`): a run of N threads starts N - 1, and a key index one thread built over one sequence does not answer another thread's filter over another sequence. No code changes.
