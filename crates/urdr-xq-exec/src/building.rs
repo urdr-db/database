@@ -91,6 +91,25 @@ impl<'a> Run<'a> {
                     b.lead_closes(open);
                     Ok(())
                 }
+                StepKind::Call {
+                    function,
+                    args,
+                    rules,
+                    bindings: true,
+                    ..
+                } if b.takes_bindings() && args.len() == 1 => {
+                    let given = self.argument(&args[0])?;
+                    b.bindings_of(
+                        function,
+                        *rules,
+                        given,
+                        &self.cx,
+                        w.outer,
+                        w.copy,
+                        (span, w.at),
+                        previous_atomic,
+                    )
+                }
                 StepKind::UserCall {
                     function,
                     args,
@@ -489,8 +508,11 @@ impl<'a> Run<'a> {
                     at: step.span,
                 };
                 // Only where a copy keeps and inherits namespaces is a
-                // node built in place the node its copy would be.
-                if copy.preserve && copy.inherit && kind.walked() {
+                // node built in place the node its copy would be. The
+                // bindings of namespace nodes are the same in every
+                // mode.
+                let bindings = matches!(kind, StepKind::Call { bindings: true, .. });
+                if bindings || (copy.preserve && copy.inherit && kind.walked()) {
                     self.build(step, b, &w, &mut previous_atomic)
                 } else {
                     self.items(step, b, &w, &mut previous_atomic)

@@ -2897,7 +2897,12 @@ agree), the element is their parent, and they sort after the element and
 before its attributes and children.
 `NodeHandle::declared_namespace_nodes` gives the same nodes without `xml`
 in the order the tree lists the namespaces, for `urdr:in-scope-namespaces`
-(a sequence that is not in document order). The default namespace's node has no
+(a sequence that is not in document order). A call of that function
+written in the content of an element constructor makes no nodes: the
+evaluator takes the prefixes and URIs (`NodeHandle::declared_namespaces`)
+and adds each binding where its node would be added, in the same order
+and with the same errors. `xsl:copy` is written that way, so copying an
+element makes no tree of namespace nodes beside the copy. The default namespace's node has no
 name: `namespace::*` matches it, `namespace::Q{}*` does not. The
 `ancestor`, `following` and `preceding` axes from a namespace node go
 through its element.

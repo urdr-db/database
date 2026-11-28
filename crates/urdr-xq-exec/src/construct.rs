@@ -553,6 +553,12 @@ pub(crate) fn is_attributes_first(function: &urdr_xq_functions::BuiltinFunction)
     function.namespace == urdr_xq_functions::Namespace::Urdr && function.local == "attributes-first"
 }
 
+/// Whether `function` is `urdr:in-scope-namespaces`.
+pub(crate) fn is_in_scope_namespaces(function: &urdr_xq_functions::BuiltinFunction) -> bool {
+    function.namespace == urdr_xq_functions::Namespace::Urdr
+        && function.local == "in-scope-namespaces"
+}
+
 /// Where an element stands that [`Builder::walk`] builds straight into
 /// the node a copy of it would go to, instead of building it as a tree of
 /// its own and copying that.
@@ -1364,8 +1370,11 @@ impl<'c> Builder<'c> {
             _ => {
                 let mut previous_atomic = false;
                 // Only where a copy keeps and inherits namespaces is a node
-                // built in place the node its copy would be.
-                if copy.preserve && copy.inherit && walked(op) {
+                // built in place the node its copy would be. The bindings
+                // of namespace nodes are the same in every mode.
+                let bindings = matches!(&op.kind, OpKind::Call { function, args }
+                    if args.len() == 1 && is_in_scope_namespaces(function));
+                if bindings || (copy.preserve && copy.inherit && walked(op)) {
                     self.walk(op, cx, &cx.scope, copy, span, &mut previous_atomic)
                 } else {
                     self.items(op, cx, &cx.scope, copy, span, &mut previous_atomic)
@@ -1507,8 +1516,10 @@ impl<'c> Builder<'c> {
     /// those of [`Self::items`]: an element is built as a [`Region`], so
     /// it is the copy, under `copy-namespaces preserve, inherit`, of the
     /// element it would be on its own. The caller walks only under that
-    /// mode. To build the body of a function into the open node, call
-    /// this with the body and the context the body runs in.
+    /// mode, but for a call of `urdr:in-scope-namespaces`, whose bindings
+    /// are the same in every mode ([`Self::bindings_of`]). To build the
+    /// body of a function into the open node, call this with the body
+    /// and the context the body runs in.
     pub(crate) fn walk(
         &mut self,
         mut op: &Op,
@@ -1597,6 +1608,28 @@ impl<'c> Builder<'c> {
                         .map_err(|e| placed(e, cx, outer))?;
                     self.lead_closes(open);
                     Ok(())
+                }
+                OpKind::Call { function, args }
+                    if args.len() == 1
+                        && is_in_scope_namespaces(function)
+                        && self.takes_bindings() =>
+                {
+                    // Under the rules of another language version the
+                    // call is answered as it is anywhere else.
+                    let Some(rules) = crate::functions::library_rules(function, 1, cx) else {
+                        return self.items(op, cx, outer, copy, at, previous_atomic);
+                    };
+                    let given = crate::eval::argument(&args[0], cx)?;
+                    self.bindings_of(
+                        function,
+                        rules,
+                        given,
+                        cx,
+                        outer,
+                        copy,
+                        (span, at),
+                        previous_atomic,
+                    )
                 }
                 // A document node in the content gives its children, so
                 // its content is built as the children of the open node.
@@ -1858,6 +1891,79 @@ impl<'c> Builder<'c> {
                 .map_err(|e| placed(e, cx, outer))?;
         }
         Ok(())
+    }
+
+    /// Whether a call of `urdr:in-scope-namespaces` in the content gives
+    /// its bindings straight to the open node ([`Self::bindings_of`]):
+    /// there is an open node.
+    pub(crate) fn takes_bindings(&self) -> bool {
+        !self.frames.is_empty()
+    }
+
+    /// Adds what `urdr:in-scope-namespaces` gives for `given`, its one
+    /// argument, as [`Self::item`] adds the namespace nodes of its value
+    /// one by one. This is how `xsl:copy` gives an element the namespaces
+    /// of the one it copies, so it runs once for every element an
+    /// identity transformation writes.
+    ///
+    /// For an element the nodes are not made: each binding goes where
+    /// its node would go, in the same order and with the same errors.
+    /// Anything else, and a function whose `rules` do more than keep the
+    /// argument, the function library answers, as it does for a call
+    /// that is not built here.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn bindings_of(
+        &mut self,
+        function: &urdr_xq_functions::BuiltinFunction,
+        rules: Option<&[crate::functions::ArgumentRule]>,
+        given: urdr_xdm::Sequence,
+        cx: &Cx<'_>,
+        outer: &Outer,
+        copy: CopyNamespaces,
+        (span, at): (Span, Span),
+        previous_atomic: &mut bool,
+    ) -> R<()> {
+        let kept = rules
+            .unwrap_or_default()
+            .iter()
+            .all(|r| matches!(r, crate::functions::ArgumentRule::Keep));
+        let element = match given.as_slice() {
+            [Item::Node(n)] if kept && n.kind() == NodeKind::Element => Some(n),
+            _ => None,
+        };
+        let Some(element) = element else {
+            let nodes = crate::functions::library_given(function, rules, &mut [given], cx, span)?;
+            for node in nodes.iter() {
+                self.item(node.clone(), previous_atomic, copy, at)
+                    .map_err(|e| placed(e, cx, outer))?;
+            }
+            return Ok(());
+        };
+        cx.q.ctx.interrupt.check(span)?;
+        for (prefix, uri) in element.declared_namespaces() {
+            *previous_atomic = false;
+            self.binding(&prefix, &uri, at)
+                .map_err(|e| placed(e, cx, outer))?;
+        }
+        Ok(())
+    }
+
+    /// Adds the binding of a namespace node that came as an item of the
+    /// content, as [`Self::item`] adds the node: held if the open element
+    /// is under a [`Lead`] that still holds its leading nodes, and added
+    /// now otherwise.
+    fn binding(&mut self, prefix: &str, uri: &str, span: Span) -> R<()> {
+        if self.leads != 0
+            && let Some(held) = self
+                .frames
+                .last_mut()
+                .and_then(|f| f.lead.as_mut())
+                .and_then(|l| l.held.as_mut())
+        {
+            held.push(Held::Namespace(prefix.to_owned(), uri.to_owned()));
+            return Ok(());
+        }
+        self.namespace(prefix, uri, span)
     }
 
     /// Whether the argument of `urdr:attributes-first`, called where the

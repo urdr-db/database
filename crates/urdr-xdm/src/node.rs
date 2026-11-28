@@ -752,9 +752,18 @@ impl NodeHandle {
         self.namespace_nodes_in(false)
     }
 
-    /// The namespace nodes of an element: sorted by prefix with `xml`
-    /// among them (`axis`), or as the tree lists them without `xml`.
-    fn namespace_nodes_in(&self, axis: bool) -> Vec<NodeHandle> {
+    /// The prefix and namespace URI of each of
+    /// [`declared_namespace_nodes`](Self::declared_namespace_nodes), in
+    /// their order, without making the nodes: what a copy of the element
+    /// declares. Empty for other nodes.
+    pub fn declared_namespaces(&self) -> Vec<(Arc<str>, Arc<str>)> {
+        self.bindings(false)
+    }
+
+    /// The in-scope namespaces of an element as the tree lists them, each
+    /// prefix once: without `xml` unless `axis`, and without an undeclared
+    /// default namespace. Empty for other nodes.
+    fn bindings(&self, axis: bool) -> Vec<(Arc<str>, Arc<str>)> {
         if self.kind() != NodeKind::Element {
             return Vec::new();
         }
@@ -769,6 +778,16 @@ impl NodeHandle {
                 None => bindings.push((prefix, uri)),
             }
         }
+        bindings
+    }
+
+    /// The namespace nodes of an element: sorted by prefix with `xml`
+    /// among them (`axis`), or as the tree lists them without `xml`.
+    fn namespace_nodes_in(&self, axis: bool) -> Vec<NodeHandle> {
+        if self.kind() != NodeKind::Element {
+            return Vec::new();
+        }
+        let mut bindings = self.bindings(axis);
         if axis {
             if !bindings.iter().any(|(p, _)| &**p == "xml") {
                 bindings.push((Arc::from("xml"), Arc::from(XML_NAMESPACE)));

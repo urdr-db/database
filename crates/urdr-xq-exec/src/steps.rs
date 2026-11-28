@@ -357,6 +357,10 @@ pub(crate) enum StepKind {
         /// straight into an open element under the rules the function
         /// stands for ([`crate::building`]).
         lead: bool,
+        /// `urdr:in-scope-namespaces` of one argument, whose bindings
+        /// go straight to an open element, without a namespace node for
+        /// each ([`crate::building`]).
+        bindings: bool,
     },
     /// A call of a declared function.
     UserCall {
@@ -978,6 +982,7 @@ impl Places<'_> {
                     rules,
                     single,
                     lead: args.len() == 1 && crate::construct::is_attributes_first(function),
+                    bindings: args.len() == 1 && crate::construct::is_in_scope_namespaces(function),
                 },
                 None => self.old(op),
             },
