@@ -119,6 +119,13 @@ text stay in your browser between visits.
   keeps its variables, and a query that declares none ignores them.
 - **Output** picks how results are written (XML, JSON, text and so on),
   and **Timeout** how long a query may run.
+- **Cores** says how many processor cores the run may use for its
+  loops: **Auto** leaves it to the server (its cores, at most four,
+  unless its administrator chose otherwise), and 1, 2 or 4 ask for that
+  many. A run can ask for fewer than the server allows, never for more,
+  and gives the same result on any number. Pick 1 to see what several
+  cores gain, or to leave the others to other people's queries. The tab
+  keeps its choice. A server before 1.16 ignores it.
 
 Below the editor, **Results** lists the items, numbered. **Copy** and
 **Download** take all of them; several JSON items become one JSON array.
@@ -709,7 +716,8 @@ next to the data, in stylesheet tabs of the query workbench.
   or the other, not both), and
   **Check xsl:assert**: assertions are skipped unless you tick it, as the
   XSLT specification asks; ticked, a false one stops the run with
-  `XTMM9001`. **Timeout** limits the run as for queries.
+  `XTMM9001`. **Timeout** limits the run and **Cores** says how many
+  processor cores it may use, as for queries.
 - **Run** (Ctrl+Enter) runs it. **Results** lists the principal result
   first, then each `xsl:result-document` by its `href`, with its output
   method and size. Copy or download each one; an HTML result has
@@ -962,7 +970,8 @@ lives (`database / path` for a stored file, which shows it in Browse;
 **Project** and the path for a project file; *Unsaved query* or
 *Unsaved stylesheet* for a tab kept only in Studio), then its state (the
 check result, Read only, a schema's language), then the settings for
-running it (Context, Variables, Source, Parameters, Output, Timeout). On
+running it (Context, Variables, Source, Parameters, Output, Timeout,
+Cores). On
 the right: the **⋯** menu, at most two other buttons (Explain, Format,
 Save or Save…), and last the one filled button for what the tab is for:
 **Run** on a query or stylesheet, **Save** on a document or schema. A

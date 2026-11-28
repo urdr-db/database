@@ -11,6 +11,9 @@ export interface StoredTab {
   context: DocumentRef | null;
   output: OutputMethod | "auto";
   timeoutMs: number;
+  /** The most threads a run of the tab asks the server for (protocol
+   * 1.16, decision `query-cores`); unset for the server's own number. */
+  cores?: number;
   /** Set on a document tab, which edits a stored XML document instead of
    * a query. Its `text` is kept only while it has unsaved changes. */
   document?: StoredDocument;

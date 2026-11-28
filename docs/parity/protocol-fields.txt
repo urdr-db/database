@@ -67,7 +67,7 @@ Execute.context_path                    audited
 Execute.explain                         audited
 Execute.transaction                     audited
 # Studio's part is follow-up work, in a Studio-only pull request.
-Execute.cores                           shell=yes rust=yes ts=yes studio=gap http=yes
+Execute.cores                           shell=yes rust=yes ts=yes studio=yes http=yes
 ResultItem.kind                         audited
 ResultItem.type_name                    audited
 ResultItem.data                         audited
@@ -88,7 +88,7 @@ Transform.initial_mode                  audited
 Transform.timeout_ms                    audited
 Transform.assertions                    audited
 # Studio's part is follow-up work, in a Studio-only pull request.
-Transform.cores                         shell=yes rust=yes ts=yes studio=gap http=yes
+Transform.cores                         shell=yes rust=yes ts=yes studio=yes http=yes
 TransformMessage.text                   audited
 TransformOutput.href                    audited
 TransformOutput.method                  audited
