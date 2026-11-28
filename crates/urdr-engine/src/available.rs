@@ -2150,6 +2150,11 @@ impl AvailableDocuments for Available {
     }
 
     fn collection(&self, uri: Option<&str>) -> Result<Vec<NodeHandle>, DynamicError> {
+        // A folder (decision `folder-collections`): each file is the
+        // document `fn:doc` gives for its URI.
+        if let Some((outside, uris)) = self.folder(uri)? {
+            return uris.iter().map(|u| outside.doc(u)).collect();
+        }
         let (db, paths) = self.collection_paths(uri)?;
         paths
             .iter()
@@ -2162,11 +2167,20 @@ impl AvailableDocuments for Available {
 
     /// The catalog's list of the collection's documents says how many
     /// there are, whether they were read or only listed.
+    ///
+    /// The files of a folder are counted by reading them, so a count
+    /// fails for a file that is not XML as the collection itself does.
     fn collection_count(&self, uri: Option<&str>) -> Option<Result<usize, DynamicError>> {
+        if uri.is_some_and(|u| urdr_xq_exec::FolderCollection::parse(u).is_some()) {
+            return None;
+        }
         Some(self.collection_paths(uri).map(|(_, paths)| paths.len()))
     }
 
     fn uri_collection(&self, uri: Option<&str>) -> Result<Vec<String>, DynamicError> {
+        if let Some((_, uris)) = self.folder(uri)? {
+            return Ok(uris);
+        }
         let (db, paths) = self.collection_paths(uri)?;
         Ok(paths.iter().map(|p| join(&db, p)).collect())
     }
@@ -2231,6 +2245,25 @@ impl AvailableDocuments for Available {
 impl Available {
     /// The files and hosts open to the query, for the EXPath File
     /// functions.
+    /// The files of the folder that the collection URI `uri` names, with
+    /// what reads them; `None` if `uri` is not a `file:` URI, so names a
+    /// stored collection (decision `folder-collections`).
+    fn folder(
+        &self,
+        uri: Option<&str>,
+    ) -> Result<Option<(&crate::outside::Outside, Vec<String>)>, DynamicError> {
+        let Some(uri) = uri else { return Ok(None) };
+        let Some(folder) = urdr_xq_exec::FolderCollection::parse(uri) else {
+            return Ok(None);
+        };
+        let folder = folder?;
+        let Some(outside) = crate::outside::Outside::for_uri(self.outside.as_ref(), uri)? else {
+            return Ok(None);
+        };
+        let uris = outside.folder_uris(uri, &folder)?;
+        Ok(Some((outside, uris)))
+    }
+
     fn files(&self, path: &Path) -> Result<&crate::outside::Outside, DynamicError> {
         self.outside.as_ref().ok_or_else(|| {
             DynamicError::file(

@@ -376,3 +376,214 @@ fn a_loop_that_opens_a_file_each_turn_gives_the_same_on_every_number_of_threads(
     assert_eq!(run(2), one);
     assert_eq!(run(4), one);
 }
+
+/// The names of the files `fn:uri-collection` gives for the collection
+/// `uri`, after the temporary folder.
+fn listed(t: &Setup, s: &Session, uri: &str) -> String {
+    let root = t.uri("");
+    run(
+        s,
+        &format!("uri-collection('{uri}') ! substring-after(., '{root}')"),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_folder_is_a_collection_of_its_files() {
+    // Decision `folder-collections`.
+    let t = Setup::new(QueryLimits::default());
+    let s = t.session("files");
+    let open = t.uri("open");
+    std::fs::write(t.dir.path().join("open/b.xml"), "<b>three</b>").unwrap();
+    // Without `select`, the files named *.xml, in name order.
+    assert_eq!(listed(&t, &s, &open), "open/a.xml open/b.xml");
+    assert_eq!(listed(&t, &s, &format!("{open}/")), "open/a.xml open/b.xml");
+    assert_eq!(
+        run(&s, &format!("collection('{open}')/*/name()")).unwrap(),
+        "a b"
+    );
+    assert_eq!(
+        run(&s, &format!("count(collection('{open}'))")).unwrap(),
+        "2"
+    );
+    // Each is the document fn:doc gives for its URI.
+    let a = t.uri("open/a.xml");
+    assert_eq!(
+        run(&s, &format!("collection('{open}')[1] is doc('{a}')")).unwrap(),
+        "true"
+    );
+    assert_eq!(
+        run(
+            &s,
+            &format!(
+                "for $u at $i in uri-collection('{open}') return doc($u) is collection('{open}')[$i]"
+            )
+        )
+        .unwrap(),
+        "true true"
+    );
+    // `select` is a pattern for the file name.
+    assert_eq!(
+        listed(&t, &s, &format!("{open}?select=*.txt")),
+        "open/notes.txt"
+    );
+    assert_eq!(
+        listed(&t, &s, &format!("{open}?select=*")),
+        "open/a.xml open/b.xml open/data.json open/notes.txt"
+    );
+    assert_eq!(
+        listed(&t, &s, &format!("{open}?select=?.xml&amp;recurse=no")),
+        "open/a.xml open/b.xml"
+    );
+    assert_eq!(listed(&t, &s, &format!("{open}?select=b*")), "open/b.xml");
+    assert_eq!(listed(&t, &s, &format!("{open}?select=none-*")), "");
+    assert_eq!(
+        run(&s, &format!("count(collection('{open}?select=none-*'))")).unwrap(),
+        "0"
+    );
+    // `recurse=yes` goes into the folders in it, in path order.
+    assert_eq!(
+        listed(&t, &s, &format!("{open}?recurse=yes")),
+        "open/a.xml open/b.xml open/sub%20dir/c.xml"
+    );
+    assert_eq!(
+        run(
+            &s,
+            &format!("collection('{open}?select=c*;recurse=yes')/*/name()")
+        )
+        .unwrap(),
+        "c"
+    );
+    // The files can be read as text as well.
+    assert_eq!(
+        run(
+            &s,
+            &format!("uri-collection('{open}?select=*.txt') ! unparsed-text-lines(.)[2]")
+        )
+        .unwrap(),
+        "second"
+    );
+    // A file that is not XML fails the collection, and its count.
+    for query in [
+        format!("collection('{open}?select=*.txt')"),
+        format!("count(collection('{open}?select=*'))"),
+    ] {
+        assert_eq!(code(run(&s, &query)), "err:FODC0002", "{query}");
+    }
+    // A URI the query computes works too.
+    assert_eq!(
+        run(
+            &s,
+            &format!("count(collection(concat('{open}', '?select=', 'a', '.xml')))")
+        )
+        .unwrap(),
+        "1"
+    );
+}
+
+#[test]
+fn a_folder_collection_goes_through_the_sandbox() {
+    let t = Setup::new(QueryLimits::default());
+    let open = t.uri("open");
+    // Without the files grant nothing is listed or read.
+    let plain = t.session("plain");
+    for f in ["collection", "uri-collection"] {
+        assert_eq!(
+            code(run(&plain, &format!("{f}('{open}')"))),
+            "err:FODC0002",
+            "{f}"
+        );
+    }
+    let s = t.session("files");
+    // A folder the server does not open, one that does not exist, and a
+    // file are no collections.
+    for rel in ["closed", "open/nowhere", "open/a.xml", "", "data"] {
+        for f in ["collection", "uri-collection"] {
+            let uri = t.uri(rel);
+            assert_eq!(
+                code(run(&s, &format!("{f}('{uri}')"))),
+                "err:FODC0002",
+                "{f} of {rel}"
+            );
+            assert_eq!(
+                code(run(&s, &format!("{f}('{uri}?select=*&amp;recurse=yes')"))),
+                "err:FODC0002",
+                "{f} of {rel}, everything"
+            );
+        }
+    }
+    // `..` does not lead out.
+    let up = format!("{open}/../closed");
+    assert_eq!(
+        code(run(&s, &format!("uri-collection('{up}')"))),
+        "err:FODC0002"
+    );
+    // What is not a folder collection is refused as such.
+    for bad in [
+        format!("{open}?on-error=ignore"),
+        format!("{open}?select=../closed/*.xml"),
+        format!("{open}?recurse=maybe"),
+        format!("{open}#part"),
+        "file:open".to_owned(),
+    ] {
+        for f in ["collection", "uri-collection", "count(collection"] {
+            let close = if f.starts_with("count") { "))" } else { ")" };
+            assert_eq!(
+                code(run(&s, &format!("{f}('{bad}'{close}"))),
+                "err:FODC0004",
+                "{f} of {bad}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_collection_leaves_links_out() {
+    let t = Setup::new(QueryLimits::default());
+    let root = t.dir.path();
+    std::os::unix::fs::symlink(root.join("closed/secret.xml"), root.join("open/link.xml")).unwrap();
+    std::os::unix::fs::symlink(root.join("closed"), root.join("open/door")).unwrap();
+    // Links that stay inside the open folder are left out as well, so a
+    // collection is the folder's own files and a loop of links cannot
+    // make it endless.
+    std::os::unix::fs::symlink(root.join("open/a.xml"), root.join("open/again.xml")).unwrap();
+    std::os::unix::fs::symlink(root.join("open"), root.join("open/sub dir/back")).unwrap();
+    let s = t.session("files");
+    let open = t.uri("open");
+    assert_eq!(
+        listed(&t, &s, &format!("{open}?recurse=yes")),
+        "open/a.xml open/sub%20dir/c.xml"
+    );
+    assert_eq!(
+        run(&s, &format!("collection('{open}?recurse=yes')/*/name()")).unwrap(),
+        "a c"
+    );
+}
+
+#[test]
+fn a_folder_collection_counts_against_the_query_memory() {
+    let t = Setup::new(QueryLimits {
+        memory: Some(64 << 10),
+        ..QueryLimits::default()
+    });
+    let big = format!("<big>{}</big>", "x".repeat(40 * 1024));
+    for name in ["big1.xml", "big2.xml"] {
+        std::fs::write(t.dir.path().join("open").join(name), &big).unwrap();
+    }
+    let s = t.session("files");
+    let open = t.uri("open");
+    // Listing reads nothing; each file fits, the two together do not.
+    assert_eq!(
+        run(&s, &format!("count(uri-collection('{open}?select=big*'))")).unwrap(),
+        "2"
+    );
+    assert_eq!(
+        run(&s, &format!("count(collection('{open}?select=big1.xml'))")).unwrap(),
+        "1"
+    );
+    assert_eq!(
+        code(run(&s, &format!("count(collection('{open}?select=big*'))"))),
+        "urdr:LIMT0001"
+    );
+}

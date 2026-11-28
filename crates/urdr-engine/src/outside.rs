@@ -418,6 +418,32 @@ impl Outside {
     }
 }
 
+/// Folders as collections (decision `folder-collections`).
+impl Outside {
+    /// The `file:` URIs of the files of the folder collection `uri`, for
+    /// `fn:uri-collection`, and for `fn:collection` to read with
+    /// [`Self::doc`]. Every folder is listed through the sandbox, as
+    /// `file:list` lists it: the user needs the `files` grant and the
+    /// folder must lie in one the server opens. Nothing is read here.
+    pub(crate) fn folder_uris(
+        &self,
+        uri: &str,
+        folder: &urdr_xq_exec::FolderCollection,
+    ) -> Result<Vec<String>, DynamicError> {
+        folder.uris(&mut |path| {
+            self.sandbox
+                .list(&self.access, &self.user, path)
+                .map(|l| l.into_iter().map(file_entry).collect())
+                .map_err(|e| {
+                    error(
+                        "FODC0002",
+                        format!("cannot read the collection '{uri}': {e}"),
+                    )
+                })
+        })
+    }
+}
+
 /// The EXPath File functions (`file:exists`, `file:list`,
 /// `file:read-text` and their relatives) on absolute paths, through the
 /// same sandbox as `file:` URIs.
